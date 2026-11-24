@@ -4303,6 +4303,28 @@ resolve_wayland_target() {
   return 1
 }
 
+# Check whether the running kernel's module directory exists in /usr/lib/modules.
+# Sets $1 (or prints) the warning message and returns 1 when missing; returns 0 when present.
+check_kernel_modules() {
+  command -v uname >/dev/null 2>&1 || return 0
+  local kver=""
+  kver="$(uname -r 2>/dev/null || true)"
+  [[ -n "$kver" ]] || return 0
+
+  local modules_dir="${KERNEL_MODULES_DIR:-/usr/lib/modules}"
+  [[ -d "$modules_dir/$kver" ]] && return 0
+
+  local mod_msg=""
+  printf -v mod_msg 'running kernel %s has no modules in %s (kernel updated without a reboot) — reboot before starting the desktop' \
+    "$kver" "$modules_dir"
+  if [[ -n "${1:-}" ]]; then
+    printf -v "$1" '%s' "$mod_msg"
+  else
+    printf '%s\n' "$mod_msg"
+  fi
+  return 1
+}
+
 # Check whether nvidia_drm modesetting is off: reads N or 0 from parameter file.
 # Returns 0 when modeset parameter file exists and reads N or 0; 1 otherwise.
 nvidia_drm_modeset_is_off() {
@@ -4429,6 +4451,11 @@ run_preflight() {
   if ! check_system_locale missing_locale; then
     printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
     diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if ! check_kernel_modules diag_msg; then
+    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
 
@@ -5981,6 +6008,11 @@ run_doctor() {
   if ! check_system_locale missing_locale; then
     printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
     diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if ! check_kernel_modules diag_msg; then
+    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
 
@@ -8405,15 +8437,15 @@ Options:
                     (standalone with optional --gpg-ssh and --dry-run, or combined with install)
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
   --preflight       check user/sudo, pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
-                    console keymap vs X11 layout, system locale, NVIDIA modesetting for Wayland, login shell, systemd-homed
-                    account, and installed desktops without sudo or changes,
+                    console keymap vs X11 layout, system locale, running kernel modules, NVIDIA modesetting for Wayland, login shell,
+                    systemd-homed account, and installed desktops without sudo or changes,
                     then suggest the next command (use alone, or with --json)
   --guided          interactive first-run onboarding wizard: runs --preflight first, helps pick a detected or custom
                     .desktop session or built-in desktop, keyring/autologin mode, and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules, default keyring/wallet,
-                    .pacnew drift, console keymap vs X11 layout, system locale, NVIDIA modesetting for Wayland, and systemd
-                    boot health without sudo or changes, with fix commands (use alone, or with --json)
+                    .pacnew drift, console keymap vs X11 layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
+                    and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
                     ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
