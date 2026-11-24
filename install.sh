@@ -5308,6 +5308,30 @@ run_doctor() {
     fi
   fi
 
+  if [[ -f "$template" && "$template" == "$HOME/.config/lightxdm/"* ]]; then
+    local tmpl_err=""
+    if ! tmpl_err="$(check_template_syntax "$template" 2>&1)" ||
+      ! tmpl_err="$(check_session_commands "$template" 2>&1)"; then
+      case "$de" in
+        plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
+          printf -v diag_msg '%s — To fall back to the bundled %s template, move the user template aside: %s' \
+            "${tmpl_err#=> }" "$de" "$(printf 'mv %q %q' "$template" "${template}.broken")"
+          ;;
+        *)
+          printf -v diag_msg '%s — Fix %s (custom desktop %s has no bundled fallback).' \
+            "${tmpl_err#=> }" "$template" "$de"
+          ;;
+      esac
+      diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -n "$active_launcher" && -r "$active_launcher" ]] &&
+      [[ "$(sha256sum <"$active_launcher")" != "$(sha256sum <"$template")" ]]; then
+      printf -v diag_msg '%s differs from %s — apply with: %s' "$template" "$active_launcher" "$update_cmd"
+      diag_record_check "$json_mode" "Session template" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
   local syntax_file="" syntax_err="" syntax_issues=()
   for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
     if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then

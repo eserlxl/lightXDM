@@ -19596,6 +19596,74 @@ else
   fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
 fi
 
+# ---------------------------------------------------------------------------
+# install.sh --doctor validates ~/.config/lightxdm user template and warns on unapplied edits
+# ---------------------------------------------------------------------------
+doc_user_tmpl_ok=1
+doc_user_tmpl_report=""
+
+# 1) Broken user template fails Session template with fallback hint even when active launcher is valid
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm"
+doc_user_tmpl="$doctor_home/.config/lightxdm/.wayland-session-gnome"
+printf '#!/usr/bin/env bash\nif broken; then\nexec /usr/bin/gnome-session\n' >"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"Invalid Bash syntax in $doc_user_tmpl"* ||
+  "$doc_out" != *"To fall back to the bundled gnome template, move the user template aside"* ||
+  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" broken-syntax-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# Broken command in user template also fails Session template with fallback hint
+printf '#!/usr/bin/env bash\nexec /usr/bin/missing-gnome-session\n' >"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"Missing command: /usr/bin/missing-gnome-session"* ||
+  "$doc_out" != *"move the user template aside"* ||
+  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" broken-cmd-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Valid user template differing from active launcher warns with update command
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doc_user_tmpl"
+printf '\n# unapplied user template edit\n' >>"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
+  "$doc_out" != *"$doc_user_tmpl"* ||
+  "$doc_out" != *"$doctor_home/.wayland-session"* ||
+  "$doc_out" != *"--update"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" unapplied-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) Matching user template and active launcher passes without Session template check or warning
+cp "$doc_user_tmpl" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"Session template"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" matching-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $doc_user_tmpl_ok -eq 1 ]]; then
+  pass "install.sh --doctor validates ~/.config/lightxdm user template and warns when edits are not applied"
+else
+  fail "install.sh --doctor user template checks:$doc_user_tmpl_report"
+fi
+
 # --- install.sh --setup-shell and uninstall.sh hook cleanup ---
 setup_shell_dir="$TMP_DIR/setup_shell_test"
 setup_shell_home="$setup_shell_dir/home"
