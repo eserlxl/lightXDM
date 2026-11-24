@@ -13989,6 +13989,52 @@ PY
   fi
 done
 
+# 2e) GNOME session-type PAM block gated on another user reports that user and the --pam-only fix in --status and --status --json.
+sed 's/statususer/otheruser/' "$status_cmd_dir/active_login" >"$status_cmd_dir/other_user_login"
+: >"$status_sudo_log"
+set +e
+status_other_gnome_out="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/active_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/other_user_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status 2>&1
+)"
+status_other_gnome_rc=$?
+status_other_gnome_json="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/active_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/other_user_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null
+)"
+status_other_gnome_json_rc=$?
+set -e
+if [[ $status_other_gnome_rc -ne 0 || $status_other_gnome_json_rc -ne 0 || -s "$status_sudo_log" ||
+  "$status_other_gnome_out" != *"PAM GNOME session type: configured for otheruser ($status_cmd_dir/state/gnome-session-type.conf) — rewrite for statususer with: "*"install.sh --pam-only --de gnome"* ]] ||
+  ! JSON_OUT="$status_other_gnome_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["pam"]["gnome_session_type"] == "other-user", d["pam"]
+PY
+then
+  status_cmd_report+=" [other-user gnome block: rc=$status_other_gnome_rc/$status_other_gnome_json_rc, sudo=$(cat "$status_sudo_log"), out=$status_other_gnome_out, json=$status_other_gnome_json]"
+fi
+
 # 3) Unreadable PAM and state files stay read-only without sudo or Permission denied.
 if [[ $EUID -ne 0 ]]; then
   mkdir -p "$status_cmd_dir/priv"
@@ -17435,6 +17481,35 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ]]; then
   doctor_ok=0
   doctor_report+=" missing-gnome-conf rc=$doc_rc out=[$doc_out];"
+fi
+
+# GNOME session-type PAM block gated on another user warns with that user's name and the --pam-only fix
+reset_doctor_gnome_fixture
+sed -i 's/user != testuser/user != otheruser/' "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: WARN (configured for otheruser ($doctor_etc/lightxdm/gnome-session-type.conf) — rewrite for testuser with: "*"install.sh --pam-only --de gnome)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" other-user-gnome-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_other_gnome="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_other_gnome.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_other_gnome.err" ]] ||
+  ! JSON_OUT="$doc_js_other_gnome" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "warn", checks
+assert "otheruser" in checks["PAM GNOME session type"]["detail"], checks
+assert "--pam-only --de gnome" in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" other-user-gnome-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_gnome.err") out=[$doc_js_other_gnome];"
 fi
 
 # Masked getty@tty1 + re-enabled DM

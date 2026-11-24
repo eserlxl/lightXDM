@@ -3126,13 +3126,14 @@ inspect_gnome_pam_status() {
   fi
   if [[ $has_gnome_block -eq 1 ]]; then
     local user_re='[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*'
-    local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != ${user_re}$"
-    local check_line check_tty check_user check_env block_valid=1
+    local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != (${user_re})$"
+    local check_line check_tty check_user check_env block_valid=1 gated_user=""
     while IFS= read -r check_line || [[ -n "$check_line" ]]; do
       [[ "$check_line" == "$gnome_marker" ]] || continue
       if ! {
         IFS= read -r check_tty && [[ "$check_tty" == "$gnome_tty_gate" ]] &&
           IFS= read -r check_user && [[ "$check_user" =~ $user_gate_re ]] &&
+          { gated_user="${BASH_REMATCH[1]}"; true; } &&
           { IFS= read -r check_env || [[ -n "$check_env" ]]; } && [[ "$check_env" == "$gnome_env_line" ]]
       }; then
         block_valid=0
@@ -3141,8 +3142,13 @@ inspect_gnome_pam_status() {
     done <<<"$login_content"
     if [[ $block_valid -eq 1 ]]; then
       if [[ -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
-        GNOME_PAM_STATUS_ID="configured"
-        GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
+        if [[ -n "$real_user" && "$gated_user" != "$real_user" ]]; then
+          GNOME_PAM_STATUS_ID="other-user"
+          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) --pam-only --de gnome"
+        else
+          GNOME_PAM_STATUS_ID="configured"
+          GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
+        fi
       elif pam_path_needs_sudo "$GNOME_SESSION_TYPE_DEST" 1; then
         GNOME_PAM_STATUS_ID="block-present-needs-root"
         GNOME_PAM_STATUS_MSG="block present ($GNOME_SESSION_TYPE_DEST: unknown, needs root)"
@@ -5721,6 +5727,10 @@ run_doctor() {
       configured)
         diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
         ;;
+      other-user)
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+        warnings=$((warnings + 1))
+        ;;
       symlink-ignored)
         printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$GNOME_SESSION_TYPE_DEST"
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
@@ -6225,7 +6235,7 @@ inspect_fix_pam_state() {
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
     inspect_gnome_pam_status "$login_content" "$real_user"
     case "$GNOME_PAM_STATUS_ID" in
-      configured) ;;
+      configured | other-user) ;;
       block-present-needs-root)
         if [[ $probe_preview -eq 1 ]]; then
           FIX_NEED_PAM_PROBE=1
