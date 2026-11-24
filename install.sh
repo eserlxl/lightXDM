@@ -5299,6 +5299,22 @@ run_doctor() {
     fi
   fi
 
+  local syntax_file="" syntax_err="" syntax_issues=()
+  for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
+    if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then
+      if ! syntax_err="$(LC_ALL=C bash -O extglob -n -- "$syntax_file" 2>&1)"; then
+        syntax_issues+=("Invalid Bash syntax in $syntax_file: ${syntax_err//$'\n'/ }")
+      fi
+    fi
+  done
+  if [[ ${#syntax_issues[@]} -gt 0 ]]; then
+    local syntax_joined=""
+    printf -v syntax_joined '%s; ' "${syntax_issues[@]}"
+    printf -v diag_msg '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
+    diag_record_check "$json_mode" "Shell syntax" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status

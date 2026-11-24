@@ -19398,6 +19398,120 @@ else
   fail "install.sh --doctor default keyring/wallet checks:$doctor_default_report"
 fi
 
+# ---------------------------------------------------------------------------
+# install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax
+# ---------------------------------------------------------------------------
+doc_shell_syntax_ok=1
+doc_shell_syntax_report=""
+
+# 1) Valid ~/.bash_profile (no shebang, with extglob) and valid shebangless ~/.gpg-agent-gnome keep --doctor unchanged
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  # shellcheck disable=SC2016  # literal template text written to a fixture
+  printf '\n# extglob test\nif [[ "${XDG_SESSION_TYPE:-}" == @(wayland|x11) ]]; then\n  :\nfi\n'
+} >"$doctor_home/.bash_profile"
+printf '# valid shebangless gpg helper\nexport GPG_TEST_VAR=1\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* || "$doc_out" == *"Shell syntax"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" valid-bp-and-helper rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Syntax-broken ~/.bash_profile (even without shebang and with TTY1 trigger) fails with parse error and --recover
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.bash_profile"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ||
+  "$doc_out" == *"--update"* ||
+  "$doc_out" == *"lightxdm-update"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-bash-profile rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) Syntax-broken shebangless ~/.gpg-agent-gnome fails with parse error and --recover
+reset_doctor_gnome_fixture
+printf '# broken helper without shebang\nif true; then\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.gpg-agent-gnome"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-gpg-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) Syntax-broken shebangless ~/.gpg-agent-kwallet fails with parse error and --recover
+reset_doctor_gnome_fixture
+printf '# broken kwallet helper without shebang\nif true; then\n' >"$doctor_home/.gpg-agent-kwallet"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.gpg-agent-kwallet"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-gpg-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Multiple broken shell/helper files emit a single unique "Shell syntax" check in --doctor --json
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$doctor_home/.bash_profile"
+printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_js_syntax="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_syntax.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_syntax.err" ]] ||
+  ! JSON_OUT="$doc_js_syntax" BP_PATH="$doctor_home/.bash_profile" GPG_PATH="$doctor_home/.gpg-agent-gnome" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Shell syntax"]["status"] == "fail", checks
+detail = checks["Shell syntax"]["detail"]
+assert os.environ["BP_PATH"] in detail, detail
+assert os.environ["GPG_PATH"] in detail, detail
+assert "syntax error" in detail, detail
+assert "--recover" in detail, detail
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail"), d
+PY
+then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-multi-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_syntax.err" 2>/dev/null) out=[$doc_js_syntax];"
+fi
+
+# 6) Unreadable ~/.gpg-agent-gnome is skipped by bash -n and handled by Helper dotfiles
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome" 2>/dev/null || true
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL"* || "$doc_out" != *"is unreadable"* || "$doc_out" == *"Shell syntax"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" unreadable-gpg-gnome rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+if [[ $doc_shell_syntax_ok -eq 1 ]]; then
+  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs"
+else
+  fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
+fi
+
 # --- install.sh --setup-shell and uninstall.sh hook cleanup ---
 setup_shell_dir="$TMP_DIR/setup_shell_test"
 setup_shell_home="$setup_shell_dir/home"
