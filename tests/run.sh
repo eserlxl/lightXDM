@@ -21797,6 +21797,46 @@ if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
   fix_report+=" broken-gpg-helper-live rc=$fx_rc out=[$fx_out];"
 fi
 
+# 9c. Syntax-broken inactive gpg-agent helper refuses early in --fix --dry-run and live --fix without changing files or invoking sudo;
+# a valid inactive helper leaves --fix --dry-run and live --fix healthy
+reset_fix_fixture i3
+rm -f "$fix_home/.xinitrc"
+printf '# broken inactive helper without shebang\nif true; then\n' >"$fix_home/.gpg-agent-kwallet"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Invalid Bash syntax in $fix_home/.gpg-agent-kwallet; inspect or remove it before running --fix."* ]]; then
+  fix_ok=0
+  fix_report+=" broken-inactive-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" ||
+  -e "$fix_home/.xinitrc" ||
+  -e "$fix_home/.gpg-agent-kwallet.lightxdm-edited" ||
+  "$fx_out" != *"Invalid Bash syntax in $fix_home/.gpg-agent-kwallet; inspect or remove it before running --fix."* ||
+  "$(cat "$fix_home/.gpg-agent-kwallet" 2>/dev/null)" != $'# broken inactive helper without shebang\nif true; then' ]]; then
+  fix_ok=0
+  fix_report+=" broken-inactive-gpg-helper-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+printf '# valid inactive helper\ntrue\n' >"$fix_home/.gpg-agent-kwallet"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-inactive-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-inactive-gpg-helper-live rc=$fx_rc out=[$fx_out];"
+fi
+
 if [[ $EUID -ne 0 ]]; then
   reset_fix_fixture i3
   chmod 000 "$fix_home/.gpg-agent-gnome"

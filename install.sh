@@ -6504,6 +6504,10 @@ run_fix() {
   if [[ -L "$inactive_gpg_helper" && ( ! -e "$inactive_gpg_helper" || ! -f "$inactive_gpg_helper" ) ]]; then
     log "ERROR: $inactive_gpg_helper is a broken or non-regular symlink; inspect or remove it before running --fix."
     return 1
+  elif [[ -f "$inactive_gpg_helper" && -r "$inactive_gpg_helper" ]] &&
+    ! LC_ALL=C bash -O extglob -n -- "$inactive_gpg_helper" >/dev/null 2>&1; then
+    log "ERROR: Invalid Bash syntax in $inactive_gpg_helper; inspect or remove it before running --fix."
+    return 1
   fi
   for fix_dot in \
     "$HOME/.bash_profile" \
