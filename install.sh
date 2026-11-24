@@ -3092,9 +3092,9 @@ dotfile_status_line() {
   esac
 }
 
-# Inspect GNOME TTY1 pam_env status against $LOGIN_FILE ($1) and desktop user ($2) into GNOME_PAM_STATUS_*.
+# Inspect GNOME TTY1 pam_env status against $LOGIN_FILE ($1), desktop user ($2), and optional DE ($3) into GNOME_PAM_STATUS_*.
 inspect_gnome_pam_status() {
-  local login_content="$1" real_user="$2"
+  local login_content="$1" real_user="$2" target_de="${3:-}"
   local gnome_marker gnome_tty_gate gnome_env_line has_gnome_block=0 gnome_dest_dir=""
   local gnome_block=()
   mapfile -t gnome_block < <(gnome_session_type_block "$real_user")
@@ -3142,7 +3142,7 @@ inspect_gnome_pam_status() {
     done <<<"$login_content"
     if [[ $block_valid -eq 1 ]]; then
       if [[ -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
-        if [[ -n "$real_user" && "$gated_user" != "$real_user" ]]; then
+        if [[ ( -z "$target_de" || "$target_de" == gnome ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
           GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) --pam-only --de gnome"
         else
@@ -3667,7 +3667,7 @@ show_install_status() {
     fi
 
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
-    inspect_gnome_pam_status "$login_content" "$real_user"
+    inspect_gnome_pam_status "$login_content" "$real_user" "$de"
     gnome_status_id="$GNOME_PAM_STATUS_ID"
     gnome_status="$GNOME_PAM_STATUS_MSG"
   elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
@@ -4313,6 +4313,15 @@ check_kernel_modules() {
 
   local modules_dir="${KERNEL_MODULES_DIR:-/usr/lib/modules}"
   [[ -d "$modules_dir/$kver" ]] && return 0
+
+  local has_any_kdir=0 kdir=""
+  for kdir in "$modules_dir"/*/; do
+    if [[ -d "$kdir" ]]; then
+      has_any_kdir=1
+      break
+    fi
+  done
+  [[ $has_any_kdir -eq 1 ]] || return 0
 
   local mod_msg=""
   printf -v mod_msg 'running kernel %s has no modules in %s (kernel updated without a reboot) — reboot before starting the desktop' \
@@ -5779,14 +5788,18 @@ run_doctor() {
     fi
 
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
-    inspect_gnome_pam_status "$login_content" "$real_user"
+    inspect_gnome_pam_status "$login_content" "$real_user" "$de"
     case "$GNOME_PAM_STATUS_ID" in
       configured)
         diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
         ;;
       other-user)
-        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
-        warnings=$((warnings + 1))
+        if [[ -z "$de" || "$de" == gnome ]]; then
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+          warnings=$((warnings + 1))
+        else
+          diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
+        fi
         ;;
       symlink-ignored)
         printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$GNOME_SESSION_TYPE_DEST"
@@ -6304,7 +6317,7 @@ inspect_fix_pam_state() {
     fi
 
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
-    inspect_gnome_pam_status "$login_content" "$real_user"
+    inspect_gnome_pam_status "$login_content" "$real_user" "$target_de"
     case "$GNOME_PAM_STATUS_ID" in
       configured | other-user) ;;
       block-present-needs-root)
@@ -6497,6 +6510,12 @@ run_fix() {
     "$active_gpg_helper" \
     "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
     if [[ -L "$fix_dot" && ( ! -e "$fix_dot" || ! -f "$fix_dot" ) ]]; then
+      need_home_recover=1
+    fi
+  done
+  for fix_dot in "$HOME/.bash_profile" "$active_gpg_helper"; do
+    if [[ -f "$fix_dot" && -r "$fix_dot" ]] &&
+      ! LC_ALL=C bash -O extglob -n -- "$fix_dot" >/dev/null 2>&1; then
       need_home_recover=1
     fi
   done
@@ -8087,7 +8106,7 @@ run_login_mode() {
     local login_check_txt=""
     login_check_txt="$(read_pam_file "$LOGIN_FILE" 0)" || return 1
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
-    inspect_gnome_pam_status "$login_check_txt" "$real_user"
+    inspect_gnome_pam_status "$login_check_txt" "$real_user" "$target_de"
     if [[ "$GNOME_PAM_STATUS_ID" == "edited-block" ]]; then
       log "ERROR: Edited lightXDM GNOME block in $LOGIN_FILE; remove lightXDM's GNOME lines by hand or restore ${LOGIN_FILE}.lightxdm.bak."
       return 1

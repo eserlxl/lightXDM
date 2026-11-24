@@ -13992,7 +13992,7 @@ PY
   fi
 done
 
-# 2e) GNOME session-type PAM block gated on another user reports that user and the --pam-only fix in --status and --status --json.
+# 2e) GNOME session-type PAM block gated on another user reports that user and the --pam-only fix in --status and --status --json for gnome/unknown, while non-GNOME installs treat it as configured.
 sed 's/statususer/otheruser/' "$status_cmd_dir/active_login" >"$status_cmd_dir/other_user_login"
 : >"$status_sudo_log"
 set +e
@@ -14026,16 +14026,52 @@ status_other_gnome_json="$(
     bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null
 )"
 status_other_gnome_json_rc=$?
+status_other_xfce_out="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/nokey_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/other_user_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status 2>&1
+)"
+status_other_xfce_rc=$?
+status_other_xfce_json="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/nokey_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/other_user_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null
+)"
+status_other_xfce_json_rc=$?
 set -e
-if [[ $status_other_gnome_rc -ne 0 || $status_other_gnome_json_rc -ne 0 || -s "$status_sudo_log" ||
-  "$status_other_gnome_out" != *"PAM GNOME session type: configured for otheruser ($status_cmd_dir/state/gnome-session-type.conf) — rewrite for statususer with: "*"install.sh --pam-only --de gnome"* ]] ||
-  ! JSON_OUT="$status_other_gnome_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+if [[ $status_other_gnome_rc -ne 0 || $status_other_gnome_json_rc -ne 0 ||
+  $status_other_xfce_rc -ne 0 || $status_other_xfce_json_rc -ne 0 || -s "$status_sudo_log" ||
+  "$status_other_gnome_out" != *"PAM GNOME session type: configured for otheruser ($status_cmd_dir/state/gnome-session-type.conf) — rewrite for statususer with: "*"install.sh --pam-only --de gnome"* ||
+  "$status_other_xfce_out" != *"PAM GNOME session type: configured ($status_cmd_dir/state/gnome-session-type.conf)"* ||
+  "$status_other_xfce_out" == *"otheruser"* ||
+  "$status_other_xfce_out" == *"--pam-only --de gnome"* ]] ||
+  ! JSON_OUT="$status_other_gnome_json" XFCE_JSON="$status_other_xfce_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["pam"]["gnome_session_type"] == "other-user", d["pam"]
+x = json.loads(os.environ["XFCE_JSON"])
+assert x["pam"]["gnome_session_type"] == "configured", x["pam"]
 PY
 then
-  status_cmd_report+=" [other-user gnome block: rc=$status_other_gnome_rc/$status_other_gnome_json_rc, sudo=$(cat "$status_sudo_log"), out=$status_other_gnome_out, json=$status_other_gnome_json]"
+  status_cmd_report+=" [other-user gnome block: rc=$status_other_gnome_rc/$status_other_gnome_json_rc/$status_other_xfce_rc/$status_other_xfce_json_rc, sudo=$(cat "$status_sudo_log"), out=$status_other_gnome_out, xfce_out=$status_other_xfce_out, json=$status_other_gnome_json, xfce_json=$status_other_xfce_json]"
 fi
 
 # 3) Unreadable PAM and state files stay read-only without sudo or Permission denied.
@@ -17158,7 +17194,7 @@ fi
 
 preflight_kmod_dir="$preflight_dir/kmod_fixtures"
 preflight_kmod_bin="$preflight_kmod_dir/bin"
-mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1"
+mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1" "$preflight_kmod_dir/empty"
 for b in cut dirname grep readlink stat date find id getent sudo pacman systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_kmod_bin/$b"
 done
@@ -17230,11 +17266,21 @@ pf_kmod_ok="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_
   KERNEL_MODULES_DIR="$preflight_kmod_dir/present" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_kmod_ok_rc=$?
+pf_kmod_empty="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$preflight_pacman_db" \
+  LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" \
+  VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/empty" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_kmod_empty_rc=$?
 set -e
 if [[ $pf_kmod_ok_rc -ne 0 || "$pf_kmod_ok" == *"Kernel modules"* ||
-  "$pf_kmod_ok" != *"Preflight: PASS"* ]]; then
+  "$pf_kmod_ok" != *"Preflight: PASS"* ||
+  $pf_kmod_empty_rc -ne 0 || "$pf_kmod_empty" == *"Kernel modules"* ||
+  "$pf_kmod_empty" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
-  preflight_report+=" [present kernel modules preflight rc=$pf_kmod_ok_rc out=$pf_kmod_ok]"
+  preflight_report+=" [present/empty kernel modules preflight rc=$pf_kmod_ok_rc/$pf_kmod_empty_rc out=$pf_kmod_ok | $pf_kmod_empty]"
 fi
 
 if [[ $preflight_ok -eq 1 ]]; then
@@ -17656,6 +17702,37 @@ PY
 then
   doctor_ok=0
   doctor_report+=" other-user-gnome-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_gnome.err") out=[$doc_js_other_gnome];"
+fi
+
+# Non-GNOME install (xfce) with another user's GNOME PAM block treats it as configured without warning
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: ok ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" == *"WARN"* || "$doc_out" == *"otheruser"* || "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS" ]]; then
+  doctor_ok=0
+  doctor_report+=" other-user-xfce-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_other_xfce="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_other_xfce.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_other_xfce.err" ]] ||
+  ! JSON_OUT="$doc_js_other_xfce" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "pass", d
+assert d["issues"] == 0 and d["warnings"] == 0, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "ok", checks
+assert "otheruser" not in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" other-user-xfce-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_xfce.err") out=[$doc_js_other_xfce];"
 fi
 
 # Masked getty@tty1 + re-enabled DM
@@ -18498,7 +18575,7 @@ rm -f "$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
 reset_doctor_gnome_fixture
 
 doctor_kmod_dir="$doctor_dir/kmod_fixtures"
-mkdir -p "$doctor_kmod_dir/present/6.12.1-arch1-1" "$doctor_kmod_dir/updated/6.12.2-arch1-1"
+mkdir -p "$doctor_kmod_dir/present/6.12.1-arch1-1" "$doctor_kmod_dir/updated/6.12.2-arch1-1" "$doctor_kmod_dir/empty"
 cat >"$doctor_bin/uname" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-r" ]]; then
@@ -18547,6 +18624,13 @@ doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/present" run_doctor_cmd -
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-kmod-present rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-kmod-empty rc=$doc_rc out=[$doc_out];"
 fi
 
 rm -f "$doctor_bin/uname"
@@ -21662,6 +21746,55 @@ if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.gpg-agent-gnome" ||
   ! -f "$fix_home/.bash_profile" || -L "$fix_home/.bash_profile" || "$fx_out" != *"Doctor: PASS"* ]]; then
   fix_ok=0
   fix_report+=" helper-broken-sym-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 9b. Syntax-broken ~/.bash_profile (with TTY1 trigger still intact) and active gpg-agent helper trigger home recovery in --fix --dry-run and live --fix
+reset_fix_fixture i3
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$fix_home/.bash_profile"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Recovering lightXDM home session for de=i3 (dry run; no files changed)"* ||
+  "$fx_out" != *"Dotfile: $fix_home/.bash_profile"* ||
+  "$fx_out" == *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" broken-bash-profile-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  ! -f "$fix_home/.bash_profile.lightxdm-edited" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! cmp -s "$fix_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile"; then
+  fix_ok=0
+  fix_report+=" broken-bash-profile-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+printf '# broken helper without shebang\nif true; then\n' >"$fix_home/.gpg-agent-gnome"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Dotfile: $fix_home/.gpg-agent-gnome"* ||
+  "$fx_out" == *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" broken-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  ! -f "$fix_home/.gpg-agent-gnome.lightxdm-edited" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! cmp -s "$fix_home/.gpg-agent-gnome" "$REPO_ROOT/dotfiles/.gpg-agent-gnome"; then
+  fix_ok=0
+  fix_report+=" broken-gpg-helper-live rc=$fx_rc out=[$fx_out];"
 fi
 
 if [[ $EUID -ne 0 ]]; then
