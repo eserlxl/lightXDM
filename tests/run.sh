@@ -208,6 +208,8 @@ export PACMAN_DB_DIR="$TMP_DIR/pacman_db"
 # The console keymap check consults systemd's kbd-model-map; use a small fixture copy.
 printf 'uk\tgb\tpc105\t-\tterminate:ctrl_alt_bksp\nsv-latin1\tse\tpc105\t-\tterminate:ctrl_alt_bksp\n' >"$TMP_DIR/kbd-model-map"
 export KBD_MODEL_MAP="$TMP_DIR/kbd-model-map"
+export VCONSOLE_CONF=/nonexistent
+export X11_KEYBOARD_CONF=/nonexistent
 # --preflight and --doctor read /etc/locale.conf; keep every run off the host file.
 mkdir -p "$TMP_DIR/etc" && : >"$TMP_DIR/etc/locale.conf"
 export LOCALE_CONF="$TMP_DIR/etc/locale.conf"
@@ -17199,6 +17201,9 @@ run_doctor_cmd() {
     DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
     LOCALE_CONF="${DOCTOR_LOCALE_CONF:-$LOCALE_CONF}" \
     NVIDIA_DRM_MODESET="${DOCTOR_NVIDIA_DRM_MODESET:-$NVIDIA_DRM_MODESET}" \
+    KBD_MODEL_MAP="${DOCTOR_KBD_MODEL_MAP:-$KBD_MODEL_MAP}" \
+    VCONSOLE_CONF="${DOCTOR_VCONSOLE_CONF:-${VCONSOLE_CONF:-/nonexistent}}" \
+    X11_KEYBOARD_CONF="${DOCTOR_X11_KEYBOARD_CONF:-${X11_KEYBOARD_CONF:-/nonexistent}}" \
     PATH="$doctor_bin:/usr/bin:/bin" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
@@ -18039,6 +18044,86 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 reset_doctor_gnome_fixture
+
+# Doctor warns when console keymap differs from X11 desktop layout and is quiet when they match
+doctor_km_dir="$doctor_dir/km_fixtures"
+mkdir -p "$doctor_km_dir"
+printf 'KEYMAP=de\n' >"$doctor_km_dir/vconsole_de.conf"
+printf 'KEYMAP=tr\n' >"$doctor_km_dir/vconsole_tr.conf"
+printf 'KEYMAP=trq\n' >"$doctor_km_dir/vconsole_trq.conf"
+printf 'KEYMAP=uk\n' >"$doctor_km_dir/vconsole_uk.conf"
+: >"$doctor_km_dir/vconsole_empty.conf"
+printf 'Section "InputClass"\n  Option "XkbLayout" "tr"\nEndSection\n' >"$doctor_km_dir/x11_tr.conf"
+printf 'Section "InputClass"\n  Option "XkbLayout" "gb"\nEndSection\n' >"$doctor_km_dir/x11_gb.conf"
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix with: sudo localectl set-keymap tr"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_gb.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix with: sudo localectl set-keymap uk"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff-map-suggest rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_km_js="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_km_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_km_js.err" ]] ||
+  ! JSON_OUT="$doc_km_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Console keymap"]["status"] == "warn"
+assert "console keymap 'us' differs from desktop layout 'tr' — fix with: sudo localectl set-keymap tr" in checks["Console keymap"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_js.err") out=[$doc_km_js];"
+fi
+
+for doc_km_pair in \
+  "$doctor_km_dir/vconsole_tr.conf:$doctor_km_dir/x11_tr.conf" \
+  "$doctor_km_dir/vconsole_trq.conf:$doctor_km_dir/x11_tr.conf" \
+  "$doctor_km_dir/vconsole_uk.conf:$doctor_km_dir/x11_gb.conf"; do
+  doc_rc=0
+  doc_out="$(DOCTOR_VCONSOLE_CONF="${doc_km_pair%%:*}" DOCTOR_X11_KEYBOARD_CONF="${doc_km_pair#*:}" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-keymap-match($doc_km_pair) rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
+doc_rc=0
+doc_km_match_js="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_tr.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_km_match_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_km_match_js.err" ]] ||
+  ! JSON_OUT="$doc_km_match_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "pass"
+assert d["issues"] == 0
+assert d["warnings"] == 0
+checks = {c["name"]: c for c in d["checks"]}
+assert "Console keymap" not in checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-match-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_match_js.err") out=[$doc_km_match_js];"
+fi
 
 # Doctor warns on missing system locale
 doctor_loc_dir="$doctor_dir/loc_fixtures"

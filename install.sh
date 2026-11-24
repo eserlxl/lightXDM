@@ -4174,6 +4174,50 @@ collect_ready_custom_sessions() {
   done
 }
 
+# The TTY1 password is typed with the console keymap: compare it with the desktop layout.
+# Sets $1 (or prints) the warning message and returns 1 when they differ; returns 0 when matching or absent.
+check_console_keymap() {
+  local vconsole_file="${VCONSOLE_CONF:-/etc/vconsole.conf}"
+  local x11_file="${X11_KEYBOARD_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}"
+  local console_keymap="" x11_layout="" kb_line
+  if [[ -f "$vconsole_file" && -r "$vconsole_file" ]]; then
+    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+      [[ "$kb_line" =~ ^[[:space:]]*KEYMAP=[\"\']?([^\"\'[:space:]#]+) ]] && console_keymap="${BASH_REMATCH[1]}"
+    done <"$vconsole_file"
+  fi
+  if [[ -f "$x11_file" && -r "$x11_file" ]]; then
+    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+      [[ "$kb_line" =~ ^[[:space:]]*Option[[:space:]]+\"XkbLayout\"[[:space:]]+\"([^\",]+) ]] && x11_layout="${BASH_REMATCH[1]}"
+    done <"$x11_file"
+  fi
+
+  [[ -n "$x11_layout" ]] || return 0
+
+  local effective_keymap="${console_keymap:-us}" suggest_keymap="$x11_layout" km_match=0 km_console km_layouts _
+  # Console keymaps extend the layout name (trq for tr, de-latin1 for de): compare by prefix, and
+  # accept the pairs systemd's kbd-model-map lists (uk for gb, sv-latin1 for se).
+  if [[ "$effective_keymap" == "$x11_layout"* ]]; then
+    km_match=1
+  elif [[ -r "${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}" ]]; then
+    while read -r km_console km_layouts _; do
+      [[ -n "$km_console" && "$km_console" != "#"* && "${km_layouts%%,*}" == "$x11_layout" ]] || continue
+      [[ "$km_console" == "$effective_keymap" ]] && km_match=1
+      [[ "$suggest_keymap" != "$x11_layout" ]] || suggest_keymap="$km_console"
+    done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
+  fi
+  [[ $km_match -eq 0 ]] || return 0
+
+  local km_msg=""
+  printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl set-keymap %s" \
+    "$effective_keymap" "$x11_layout" "$suggest_keymap"
+  if [[ -n "${1:-}" ]]; then
+    printf -v "$1" '%s' "$km_msg"
+  else
+    printf '%s\n' "$km_msg"
+  fi
+  return 1
+}
+
 # Check if LANG in /etc/locale.conf is generated in `locale -a`.
 # Sets $1 (or prints) the missing locale and returns 1 when not generated; returns 0 when valid, C/POSIX, or absent.
 check_system_locale() {
@@ -4370,40 +4414,9 @@ run_preflight() {
     diag_record_check "$json_mode" "getty@tty1.service" "skipped" "systemctl unavailable"
   fi
 
-  # The TTY1 password is typed with the console keymap: compare it with the desktop layout.
-  local vconsole_file="${VCONSOLE_CONF:-/etc/vconsole.conf}"
-  local x11_file="${X11_KEYBOARD_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}"
-  local console_keymap="" x11_layout="" kb_line
-  if [[ -f "$vconsole_file" && -r "$vconsole_file" ]]; then
-    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
-      [[ "$kb_line" =~ ^[[:space:]]*KEYMAP=[\"\']?([^\"\'[:space:]#]+) ]] && console_keymap="${BASH_REMATCH[1]}"
-    done <"$vconsole_file"
-  fi
-  if [[ -f "$x11_file" && -r "$x11_file" ]]; then
-    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
-      [[ "$kb_line" =~ ^[[:space:]]*Option[[:space:]]+\"XkbLayout\"[[:space:]]+\"([^\",]+) ]] && x11_layout="${BASH_REMATCH[1]}"
-    done <"$x11_file"
-  fi
-
-  if [[ -n "$x11_layout" ]]; then
-    local effective_keymap="${console_keymap:-us}" suggest_keymap="$x11_layout" km_match=0 km_console km_layouts _
-    # Console keymaps extend the layout name (trq for tr, de-latin1 for de): compare by prefix, and
-    # accept the pairs systemd's kbd-model-map lists (uk for gb, sv-latin1 for se).
-    if [[ "$effective_keymap" == "$x11_layout"* ]]; then
-      km_match=1
-    elif [[ -r "${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}" ]]; then
-      while read -r km_console km_layouts _; do
-        [[ -n "$km_console" && "$km_console" != "#"* && "${km_layouts%%,*}" == "$x11_layout" ]] || continue
-        [[ "$km_console" == "$effective_keymap" ]] && km_match=1
-        [[ "$suggest_keymap" != "$x11_layout" ]] || suggest_keymap="$km_console"
-      done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
-    fi
-    if [[ $km_match -eq 0 ]]; then
-      printf -v diag_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl set-keymap %s" \
-        "$effective_keymap" "$x11_layout" "$suggest_keymap"
-      diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
+  if ! check_console_keymap diag_msg; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
   fi
 
   local missing_locale=""
@@ -5947,6 +5960,11 @@ run_doctor() {
     else
       diag_record_check "$json_mode" "Autologin" "ok" "disabled"
     fi
+  fi
+
+  if ! check_console_keymap diag_msg; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
   fi
 
   local missing_locale=""
@@ -8375,8 +8393,8 @@ Options:
                     .desktop session or built-in desktop, keyring/autologin mode, and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules, default keyring/wallet,
-                    .pacnew drift, system locale, NVIDIA modesetting for Wayland, and systemd boot health without sudo or
-                    changes, with fix commands (use alone, or with --json)
+                    .pacnew drift, console keymap vs X11 layout, system locale, NVIDIA modesetting for Wayland, and systemd
+                    boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
                     ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
