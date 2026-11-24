@@ -5407,8 +5407,22 @@ run_doctor() {
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable — fix permissions (chmod u+rx ~/.config/lightxdm)"
     issues=$((issues + 1))
   elif [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
-    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — check logs: journalctl -b -t lightxdm, then resume: rm ~/.config/lightxdm/no-autostart"
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — check logs: journalctl -b -t lightxdm, then resume: rm ~/.config/lightxdm/no-autostart"
+    elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
+      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+        pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
+      fi
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      printf -v diag_msg '~/.config/lightxdm/no-autostart disables TTY1 auto-start — check %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart' "$pause_xorg_log"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
+    else
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart"
+    fi
     issues=$((issues + 1))
   else
     local attempts_file="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"

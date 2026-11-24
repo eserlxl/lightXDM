@@ -17515,14 +17515,75 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/fish
   doctor_report+=" valid-fish rc=$doc_rc out=[$doc_out];"
 fi
 
-# no-autostart pause detection
+# no-autostart pause detection (Wayland/X11 with and without session-journal)
 reset_doctor_gnome_fixture
 : >"$doctor_home/.config/lightxdm/no-autostart"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"journalctl"* || "$doc_out" == *"Xorg.0.log"* ]]; then
   doctor_ok=0
-  doctor_report+=" pause-marker rc=$doc_rc out=[$doc_out];"
+  doctor_report+=" pause-marker-wayland-no-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_home/.config/lightxdm/session-journal"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" == *"Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-wayland-with-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"~/.local/share/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"journalctl"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-no-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_x11_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"$doctor_dir/custom_x11_data/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"journalctl"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-custom-xdg rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_home/.config/lightxdm/session-journal"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" == *"Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-with-journal rc=$doc_rc out=[$doc_out];"
 fi
 
 # PAM login.pacnew package replacement + dropped keyring lines
