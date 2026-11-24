@@ -18464,8 +18464,9 @@ if [[ $rec_rc -ne 0 ]] || ! cmp -s "$doctor_home/.xinitrc" "$REPO_ROOT/dotfiles/
   recover_report+=" explicit-de rc=$rec_rc out=[$rec_out];"
 fi
 
-# Bad custom template aborts before clearing no-autostart or modifying dotfiles
+# Bad custom template aborts before clearing no-autostart or modifying dotfiles and prints fix-it note
 reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state/lightxdm"
 : >"$doctor_home/.config/lightxdm/no-autostart"
 printf '#!/usr/bin/env bash\nif broken; then\nexec startxfce4\n' >"$doctor_home/.config/lightxdm/.xinitrc-badtm"
 printf 'de=badtm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
@@ -18473,9 +18474,44 @@ before_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
 rec_rc=0
 rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
 after_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
-if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" || "$before_bp_sum" != "$after_bp_sum" ]]; then
+if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" || "$before_bp_sum" != "$after_bp_sum" ||
+  "$rec_out" != *"Fix $doctor_home/.config/lightxdm/.xinitrc-badtm and re-run --recover (custom desktop badtm has no bundled fallback)."* ||
+  "$rec_out" == *"mv "* ]]; then
   recover_ok=0
   recover_report+=" bad-template-abort rc=$rec_rc out=[$rec_out];"
+fi
+
+# Broken user template for a built-in desktop aborts, prints the mv fallback command, and succeeds once moved aside
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+builtin_user_tmpl="$doctor_home/.config/lightxdm/.wayland-session-gnome"
+printf '#!/usr/bin/env bash\nif broken; then\nexec gnome-session\n' >"$builtin_user_tmpl"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  "$rec_out" != *"mv $builtin_user_tmpl $builtin_user_tmpl.broken"* ]]; then
+  recover_ok=0
+  recover_report+=" bad-builtin-template-hint rc=$rec_rc out=[$rec_out];"
+fi
+mv "$builtin_user_tmpl" "${builtin_user_tmpl}.broken"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  "$rec_out" == *"mv "* || "$rec_out" == *"bundled fallback"* ]]; then
+  recover_ok=0
+  recover_report+=" bad-builtin-template-fallback rc=$rec_rc out=[$rec_out];"
+fi
+
+# Healthy user template for a built-in desktop prints no fallback or fix-it hint
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm"
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.config/lightxdm/.wayland-session-gnome"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" == *"mv "* || "$rec_out" == *".broken"* || "$rec_out" == *"bundled fallback"* ]]; then
+  recover_ok=0
+  recover_report+=" healthy-user-template-extra-msg rc=$rec_rc out=[$rec_out];"
 fi
 
 # Non-bash shell reminder does not alter user shell rc

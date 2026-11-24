@@ -6039,12 +6039,12 @@ run_doctor() {
 
 # Resolve and validate the target desktop and session template for --recover and --fix.
 validate_repair_target_de() {
-  local caller_flag="$1" target_de="$2" template=""
+  local caller_flag="$1" target_de="$2" template="" is_builtin=0
   if [[ -z "$target_de" ]]; then
     target_de="$(saved_install_de)" || return 1
   fi
   case "$target_de" in
-    plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
+    plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) is_builtin=1 ;;
     *)
       if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
         log "Unsupported desktop environment for $caller_flag: $target_de"
@@ -6059,9 +6059,18 @@ validate_repair_target_de() {
     log "Create a custom template first with: $(script_cmd install.sh) --init-template --de $target_de"
     return 1
   fi
-  check_template_syntax "$template" || return 1
-  check_template_not_self "$target_de" "$template" || return 1
-  check_session_commands "$template" || return 1
+  if ! check_template_syntax "$template" ||
+    ! check_template_not_self "$target_de" "$template" ||
+    ! check_session_commands "$template"; then
+    if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
+      if [[ $is_builtin -eq 1 ]]; then
+        log "To fall back to the bundled $target_de template, move the user template aside and re-run $caller_flag: $(printf 'mv %q %q' "$template" "${template}.broken")"
+      else
+        log "Fix $template and re-run $caller_flag (custom desktop $target_de has no bundled fallback)."
+      fi
+    fi
+    return 1
+  fi
   REPAIR_TARGET_DE="$target_de"
   REPAIR_TEMPLATE="$template"
 }
