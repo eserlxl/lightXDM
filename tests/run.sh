@@ -11605,7 +11605,11 @@ if [[ -r /dev/kvm && -w /dev/kvm ]]; then
   qemu_rebuild_bin="$TMP_DIR/qemu_rebuild/bin"
   qemu_rebuild_vm="$TMP_DIR/qemu_rebuild/vm"
   qemu_rebuild_log="$TMP_DIR/qemu_rebuild/docker-runs.log"
+  qemu_rebuild_marker="$TMP_DIR/qemu_rebuild/dockerenv"
+  qemu_rebuild_mountinfo="$TMP_DIR/qemu_rebuild/mountinfo"
   mkdir -p "$qemu_rebuild_bin" "$qemu_rebuild_vm"
+  : >"$qemu_rebuild_marker"
+  printf '36 25 0:31 / /out rw,relatime - ext4 /dev/sda1 rw\n' >"$qemu_rebuild_mountinfo"
 
   cat >"$qemu_rebuild_bin/docker" <<EOF
 #!/usr/bin/env bash
@@ -11613,8 +11617,16 @@ if [[ "\$1" == info ]]; then
   exit 0
 elif [[ "\$1" == run ]]; then
   echo "run" >>"$qemu_rebuild_log"
+  qemu_container_token=""
   while [[ \$# -gt 0 ]]; do
-    if [[ "\$1" == -v ]]; then
+    if [[ "\$1" == -e ]]; then
+      shift
+      case "\${1:-}" in
+        LIGHTXDM_IN_CONTAINER=*)
+          qemu_container_token="\${1#LIGHTXDM_IN_CONTAINER=}"
+          ;;
+      esac
+    elif [[ "\$1" == -v ]]; then
       shift
       case "\${1%%:*}" in
         "$TMP_DIR/qemu_rebuild/"*) ;;
@@ -11623,6 +11635,14 @@ elif [[ "\$1" == run ]]; then
     fi
     shift
   done
+  if [[ -n "\$qemu_container_token" ]] &&
+    bash "$REPO_ROOT/tests/qemu/build-image.sh" --check-confinement \
+      "\$qemu_container_token" "$qemu_rebuild_marker" "$TMP_DIR/qemu_rebuild/missing-marker" "$qemu_rebuild_mountinfo"; then
+    echo "token=\$qemu_container_token" >>"$qemu_rebuild_log"
+  else
+    touch "$TMP_DIR/qemu_rebuild/invalid-token"
+    exit 1
+  fi
   touch "\$LIGHTXDM_VM_DIR/BUILD_DONE"
   exit 0
 fi
@@ -11664,7 +11684,8 @@ EOF
   PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
     bash "$REPO_ROOT/tests/qemu-arch.sh" --rebuild-image xfce >/dev/null 2>&1
   rebuilt_with_docker=0
-  if [[ -f "$qemu_rebuild_log" ]] && grep -Fxq "run" "$qemu_rebuild_log"; then
+  if [[ -f "$qemu_rebuild_log" && ! -e "$TMP_DIR/qemu_rebuild/invalid-token" ]] &&
+    grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log"; then
     rebuilt_with_docker=1
   fi
   rm -f "$qemu_rebuild_log"
@@ -11675,7 +11696,8 @@ EOF
   )
   relative_mounts_ok=0
   if [[ -f "$qemu_rebuild_log" && -f "$TMP_DIR/qemu_rebuild/relative-vm/build-image.sh" ]] &&
-    grep -Fxq "run" "$qemu_rebuild_log" && [[ ! -e "$TMP_DIR/qemu_rebuild/invalid-mount" ]]; then
+    grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log" &&
+    [[ ! -e "$TMP_DIR/qemu_rebuild/invalid-mount" && ! -e "$TMP_DIR/qemu_rebuild/invalid-token" ]]; then
     relative_mounts_ok=1
   fi
   set -e
@@ -11752,6 +11774,298 @@ if [[ $strict_default_status -eq 0 && "$strict_default_output" == *"SKIP: docker
   pass "Docker and QEMU strict mode fails on skips; Docker help and unknown arguments avoid Docker"
 else
   fail "Integration strict mode (default=$strict_default_status: $strict_default_output; flag=$strict_flag_status: $strict_flag_output; env=$strict_env_status: $strict_env_output; help=$strict_help_status, no Docker=$strict_help_no_docker: $strict_help_output; unknown=$strict_unknown_status, no Docker=$strict_unknown_no_docker: $strict_unknown_output; qemu=$strict_qemu_status: $strict_qemu_output)"
+fi
+
+# Hermetic guest-entrypoint refusal, 3-of-3 confinement probe, and wrapper token handoff checks.
+guest_conf_dir="$TMP_DIR/guest_confinement"
+guest_conf_bin="$guest_conf_dir/bin"
+guest_conf_wrap_bin="$guest_conf_dir/wrap_bin"
+guest_conf_stub_log="$guest_conf_dir/mutating-stubs.log"
+guest_conf_marker1="$guest_conf_dir/dockerenv"
+guest_conf_marker2="$guest_conf_dir/containerenv"
+guest_conf_missing1="$guest_conf_dir/no-marker-1"
+guest_conf_missing2="$guest_conf_dir/no-marker-2"
+guest_conf_marker_dir="$guest_conf_dir/marker-dir"
+guest_conf_mountinfo_repo="$guest_conf_dir/mountinfo-repo"
+guest_conf_mountinfo_out="$guest_conf_dir/mountinfo-out"
+guest_conf_mountinfo_bad="$guest_conf_dir/mountinfo-bad"
+mkdir -p "$guest_conf_bin" "$guest_conf_wrap_bin" "$guest_conf_marker_dir"
+: >"$guest_conf_marker1"
+: >"$guest_conf_marker2"
+cat >"$guest_conf_mountinfo_repo" <<'EOF'
+36 25 0:31 / / rw,relatime - overlay overlay rw
+42 36 8:1 /work/lightXDM /repo ro,relatime - ext4 /dev/sda1 rw
+EOF
+cat >"$guest_conf_mountinfo_out" <<'EOF'
+36 25 0:31 / / rw,relatime - overlay overlay rw
+43 36 8:1 /cache/lightxdm-vm /out rw,relatime - ext4 /dev/sda1 rw
+EOF
+cat >"$guest_conf_mountinfo_bad" <<'EOF'
+36 25 0:31 / / rw,relatime - overlay overlay rw
+44 36 8:1 /repo /mnt/host ro,relatime - ext4 /dev/sda1 rw
+45 36 8:1 /out /mnt/out rw,relatime - ext4 /dev/sda1 rw
+46 36 8:1 / /repo/sub ro,relatime - ext4 /dev/sda1 rw
+47 36 8:1 / /out/sub rw,relatime - ext4 /dev/sda1 rw
+# 48 36 8:1 / /repo ro,relatime - ext4 /dev/sda1 rw
+# 49 36 8:1 / /out rw,relatime - ext4 /dev/sda1 rw
+EOF
+
+for guest_mut_tool in pacman useradd chpasswd pacstrap arch-chroot mkfs.ext4; do
+  cat >"$guest_conf_bin/$guest_mut_tool" <<EOF
+#!/usr/bin/env bash
+echo "$guest_mut_tool \$*" >>"$guest_conf_stub_log"
+exit 0
+EOF
+  chmod +x "$guest_conf_bin/$guest_mut_tool"
+done
+
+guest_refusal_ok=1
+guest_refusal_report=""
+set +e
+docker_direct_out="$(env -u LIGHTXDM_IN_CONTAINER PATH="$guest_conf_bin:$PATH" \
+  bash "$REPO_ROOT/tests/docker-arch.sh" --in-container 2>"$guest_conf_dir/docker-direct.err")"
+docker_direct_rc=$?
+docker_direct_err="$(cat "$guest_conf_dir/docker-direct.err")"
+docker_host_tok_out="$(LIGHTXDM_IN_CONTAINER=1 PATH="$guest_conf_bin:$PATH" \
+  bash "$REPO_ROOT/tests/docker-arch.sh" --in-container 2>"$guest_conf_dir/docker-host-tok.err")"
+docker_host_tok_rc=$?
+docker_host_tok_err="$(cat "$guest_conf_dir/docker-host-tok.err")"
+build_direct_out="$(env -u LIGHTXDM_IN_CONTAINER PATH="$guest_conf_bin:$PATH" \
+  bash "$REPO_ROOT/tests/qemu/build-image.sh" 1000 1000 2>"$guest_conf_dir/build-direct.err")"
+build_direct_rc=$?
+build_direct_err="$(cat "$guest_conf_dir/build-direct.err")"
+build_host_tok_out="$(LIGHTXDM_IN_CONTAINER=1 PATH="$guest_conf_bin:$PATH" \
+  bash "$REPO_ROOT/tests/qemu/build-image.sh" 1000 1000 2>"$guest_conf_dir/build-host-tok.err")"
+build_host_tok_rc=$?
+build_host_tok_err="$(cat "$guest_conf_dir/build-host-tok.err")"
+set -e
+
+if [[ $docker_direct_rc -ne 1 || -n "$docker_direct_out" ||
+  "$docker_direct_err" != *"Error: refusing --in-container execution outside the wrapper-launched container (missing or invalid LIGHTXDM_IN_CONTAINER token). Run 'bash tests/docker-arch.sh' instead."* ]]; then
+  guest_refusal_ok=0
+  guest_refusal_report+=" [docker-direct rc=$docker_direct_rc out=$docker_direct_out err=$docker_direct_err]"
+fi
+if [[ $docker_host_tok_rc -ne 1 || -n "$docker_host_tok_out" ||
+  "$docker_host_tok_err" != *"Error: refusing --in-container execution"* ||
+  "$docker_host_tok_err" != *"Run 'bash tests/docker-arch.sh' instead."* ]]; then
+  guest_refusal_ok=0
+  guest_refusal_report+=" [docker-host-tok rc=$docker_host_tok_rc out=$docker_host_tok_out err=$docker_host_tok_err]"
+fi
+if [[ $build_direct_rc -ne 1 || -n "$build_direct_out" ||
+  "$build_direct_err" != *"Error: refusing build-image.sh execution outside the wrapper-launched container (missing or invalid LIGHTXDM_IN_CONTAINER token). Run 'bash tests/qemu-arch.sh' instead."* ]]; then
+  guest_refusal_ok=0
+  guest_refusal_report+=" [build-direct rc=$build_direct_rc out=$build_direct_out err=$build_direct_err]"
+fi
+if [[ $build_host_tok_rc -ne 1 || -n "$build_host_tok_out" ||
+  "$build_host_tok_err" != *"Error: refusing build-image.sh execution"* ||
+  "$build_host_tok_err" != *"Run 'bash tests/qemu-arch.sh' instead."* ]]; then
+  guest_refusal_ok=0
+  guest_refusal_report+=" [build-host-tok rc=$build_host_tok_rc out=$build_host_tok_out err=$build_host_tok_err]"
+fi
+
+for bad_uid_gid_case in "none" "one:1000" "three:1000:1000:1000" "alpha-uid:root:1000" \
+  "alpha-gid:1000:wheel" "neg-uid:-1:1000" "empty-uid::1000" "empty-gid:1000:"; do
+  case "$bad_uid_gid_case" in
+    none) bad_uid_gid_args=() ;;
+    one:*) bad_uid_gid_args=(1000) ;;
+    three:*) bad_uid_gid_args=(1000 1000 1000) ;;
+    alpha-uid:*) bad_uid_gid_args=(root 1000) ;;
+    alpha-gid:*) bad_uid_gid_args=(1000 wheel) ;;
+    neg-uid:*) bad_uid_gid_args=(-1 1000) ;;
+    empty-uid:*) bad_uid_gid_args=("" 1000) ;;
+    empty-gid:*) bad_uid_gid_args=(1000 "") ;;
+  esac
+  set +e
+  bad_ug_out="$(LIGHTXDM_IN_CONTAINER=1 PATH="$guest_conf_bin:$PATH" \
+    bash "$REPO_ROOT/tests/qemu/build-image.sh" "${bad_uid_gid_args[@]}" 2>"$guest_conf_dir/bad-ug.err")"
+  bad_ug_rc=$?
+  bad_ug_err="$(cat "$guest_conf_dir/bad-ug.err")"
+  set -e
+  if [[ $bad_ug_rc -ne 1 || -n "$bad_ug_out" ||
+    "$bad_ug_err" != *"Error: refusing build-image.sh execution with missing or invalid numeric uid/gid arguments"* ]]; then
+    guest_refusal_ok=0
+    guest_refusal_report+=" [uid-gid($bad_uid_gid_case) rc=$bad_ug_rc out=$bad_ug_out err=$bad_ug_err]"
+  fi
+done
+
+if [[ -s "$guest_conf_stub_log" || -e /out/BUILD_FAILED || -e "$guest_conf_dir/BUILD_FAILED" ]]; then
+  guest_refusal_ok=0
+  guest_refusal_report+=" [stubs=$(cat "$guest_conf_stub_log" 2>/dev/null || true)]"
+fi
+if [[ $guest_refusal_ok -eq 1 ]]; then
+  pass "docker-arch.sh --in-container and qemu/build-image.sh refuse direct host execution and invalid uid/gid without invoking mutating tools"
+else
+  fail "guest entrypoint direct host refusal:$guest_refusal_report"
+fi
+
+guest_probe_ok=1
+guest_probe_report=""
+for probe_target in "docker-arch|$REPO_ROOT/tests/docker-arch.sh|/repo|$guest_conf_mountinfo_repo|$guest_conf_mountinfo_out" \
+  "build-image|$REPO_ROOT/tests/qemu/build-image.sh|/out|$guest_conf_mountinfo_out|$guest_conf_mountinfo_repo"; do
+  IFS='|' read -r probe_name probe_script probe_mount probe_good_mi probe_other_mi <<<"$probe_target"
+
+  for bad_tok in "" "0" "invalid"; do
+    set +e
+    p_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement \
+      "$bad_tok" "$guest_conf_marker1" "$guest_conf_missing2" "$probe_good_mi" 2>"$guest_conf_dir/probe.err")"
+    p_rc=$?
+    p_err="$(cat "$guest_conf_dir/probe.err")"
+    set -e
+    if [[ $p_rc -ne 1 || -n "$p_out" || "$p_err" != *"missing or invalid LIGHTXDM_IN_CONTAINER token"* ]]; then
+      guest_probe_ok=0
+      guest_probe_report+=" [$probe_name bad-tok($bad_tok) rc=$p_rc out=$p_out err=$p_err]"
+    fi
+  done
+
+  for bad_marker_pair in "$guest_conf_missing1|$guest_conf_missing2" "$guest_conf_marker_dir|$guest_conf_missing2"; do
+    IFS='|' read -r bm1 bm2 <<<"$bad_marker_pair"
+    set +e
+    p_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement \
+      "1" "$bm1" "$bm2" "$probe_good_mi" 2>"$guest_conf_dir/probe.err")"
+    p_rc=$?
+    p_err="$(cat "$guest_conf_dir/probe.err")"
+    set -e
+    if [[ $p_rc -ne 1 || -n "$p_out" || "$p_err" != *"without a container runtime marker"* ]]; then
+      guest_probe_ok=0
+      guest_probe_report+=" [$probe_name bad-marker($bm1,$bm2) rc=$p_rc out=$p_out err=$p_err]"
+    fi
+  done
+
+  for unreadable_mi in "$guest_conf_dir/no-such-mountinfo" "$guest_conf_marker_dir"; do
+    set +e
+    p_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement \
+      "1" "$guest_conf_marker1" "$guest_conf_missing2" "$unreadable_mi" 2>"$guest_conf_dir/probe.err")"
+    p_rc=$?
+    p_err="$(cat "$guest_conf_dir/probe.err")"
+    set -e
+    if [[ $p_rc -ne 1 || -n "$p_out" || "$p_err" != *"without a readable mountinfo file"* ]]; then
+      guest_probe_ok=0
+      guest_probe_report+=" [$probe_name unreadable-mi($unreadable_mi) rc=$p_rc out=$p_out err=$p_err]"
+    fi
+  done
+
+  for wrong_mi in "$guest_conf_mountinfo_bad" "$probe_other_mi"; do
+    set +e
+    p_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement \
+      "1" "$guest_conf_marker1" "$guest_conf_missing2" "$wrong_mi" 2>"$guest_conf_dir/probe.err")"
+    p_rc=$?
+    p_err="$(cat "$guest_conf_dir/probe.err")"
+    set -e
+    if [[ $p_rc -ne 1 || -n "$p_out" || "$p_err" != *"without $probe_mount mounted in"* ]]; then
+      guest_probe_ok=0
+      guest_probe_report+=" [$probe_name wrong-mi($wrong_mi) rc=$p_rc out=$p_out err=$p_err]"
+    fi
+  done
+
+  set +e
+  p_arity_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement "1" "$guest_conf_marker1" 2>"$guest_conf_dir/probe.err")"
+  p_arity_rc=$?
+  p_arity_err="$(cat "$guest_conf_dir/probe.err")"
+  p_comb_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --in-container --check-confinement 2>"$guest_conf_dir/probe.err")"
+  p_comb_rc=$?
+  p_comb_err="$(cat "$guest_conf_dir/probe.err")"
+  set -e
+  if [[ $p_arity_rc -ne 1 || -n "$p_arity_out" || "$p_arity_err" != *"Error: --check-confinement requires 4 arguments"* ||
+    $p_comb_rc -ne 1 || -n "$p_comb_out" || "$p_comb_err" != *"Error: --check-confinement cannot be combined with other arguments"* ]]; then
+    guest_probe_ok=0
+    guest_probe_report+=" [$probe_name cli-validation arity=$p_arity_rc comb=$p_comb_rc]"
+  fi
+
+  for good_marker_pair in "$guest_conf_marker1|$guest_conf_missing2" "$guest_conf_missing1|$guest_conf_marker2"; do
+    IFS='|' read -r gm1 gm2 <<<"$good_marker_pair"
+    set +e
+    p_out="$(PATH="$guest_conf_bin:$PATH" bash "$probe_script" --check-confinement \
+      "1" "$gm1" "$gm2" "$probe_good_mi" 2>"$guest_conf_dir/probe.err")"
+    p_rc=$?
+    p_err="$(cat "$guest_conf_dir/probe.err")"
+    set -e
+    if [[ $p_rc -ne 0 || -n "$p_out" || -n "$p_err" ]]; then
+      guest_probe_ok=0
+      guest_probe_report+=" [$probe_name accept($gm1,$gm2) rc=$p_rc out=$p_out err=$p_err]"
+    fi
+  done
+
+  set +e
+  (
+    export PATH="$guest_conf_bin:$PATH"
+    harness_sentinel=0
+    pass() { harness_sentinel=42; }
+    fail() { harness_sentinel=99; }
+    # shellcheck disable=SC1090,SC1091
+    source "$probe_script" || exit 10
+    pass "keep"
+    [[ $harness_sentinel -eq 42 ]] || exit 11
+    fail "keep"
+    [[ $harness_sentinel -eq 99 ]] || exit 16
+    check_confinement "1" "$guest_conf_marker1" "$guest_conf_missing2" "$probe_good_mi" || exit 12
+    ! check_confinement "" "$guest_conf_marker1" "$guest_conf_missing2" "$probe_good_mi" 2>/dev/null || exit 13
+    ! check_confinement "1" "$guest_conf_missing1" "$guest_conf_missing2" "$probe_good_mi" 2>/dev/null || exit 14
+    ! check_confinement "1" "$guest_conf_marker1" "$guest_conf_missing2" "$guest_conf_mountinfo_bad" 2>/dev/null || exit 15
+  )
+  subshell_rc=$?
+  set -e
+  if [[ $subshell_rc -ne 0 ]]; then
+    guest_probe_ok=0
+    guest_probe_report+=" [$probe_name subshell-source rc=$subshell_rc]"
+  fi
+done
+
+if [[ -s "$guest_conf_stub_log" || -e /out/BUILD_FAILED || -e "$guest_conf_dir/BUILD_FAILED" ]]; then
+  guest_probe_ok=0
+  guest_probe_report+=" [stubs=$(cat "$guest_conf_stub_log" 2>/dev/null || true)]"
+fi
+if [[ $guest_probe_ok -eq 1 ]]; then
+  pass "docker-arch.sh and qemu/build-image.sh 3-of-3 confinement checks reject each missing signal and accept matching fixtures"
+else
+  fail "guest entrypoint 3-of-3 confinement checks:$guest_probe_report"
+fi
+
+cat >"$guest_conf_wrap_bin/docker" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == info ]]; then
+  exit 0
+elif [[ "\$1" == run ]]; then
+  shift
+  docker_token=""
+  repo_mount_ok=0
+  while [[ \$# -gt 0 ]]; do
+    if [[ "\$1" == -e ]]; then
+      shift
+      case "\${1:-}" in
+        LIGHTXDM_IN_CONTAINER=*)
+          docker_token="\${1#LIGHTXDM_IN_CONTAINER=}"
+          ;;
+      esac
+    elif [[ "\$1" == -v ]]; then
+      shift
+      if [[ "\${1:-}" == "$REPO_ROOT:/repo:ro" ]]; then
+        repo_mount_ok=1
+      fi
+    fi
+    shift
+  done
+  if [[ \$repo_mount_ok -eq 1 && -n "\$docker_token" ]] &&
+    bash "$REPO_ROOT/tests/docker-arch.sh" --check-confinement \
+      "\$docker_token" "$guest_conf_marker1" "$guest_conf_missing2" "$guest_conf_mountinfo_repo"; then
+    echo "token=\$docker_token" >"$guest_conf_dir/docker-wrap.log"
+    exit 0
+  fi
+  exit 1
+fi
+exit 1
+EOF
+chmod +x "$guest_conf_wrap_bin/docker"
+
+set +e
+docker_wrap_out="$(env -u LIGHTXDM_IN_CONTAINER PATH="$guest_conf_wrap_bin:$guest_conf_bin:$PATH" \
+  bash "$REPO_ROOT/tests/docker-arch.sh" 2>&1)"
+docker_wrap_rc=$?
+set -e
+if [[ $docker_wrap_rc -eq 0 && -z "$docker_wrap_out" && ! -s "$guest_conf_stub_log" ]] &&
+  grep -Fxq "token=1" "$guest_conf_dir/docker-wrap.log" 2>/dev/null; then
+  pass "docker-arch.sh passes the container confinement token accepted by its guest entrypoint to docker run"
+else
+  fail "docker-arch.sh wrapper token handoff (rc=$docker_wrap_rc, log=$(cat "$guest_conf_dir/docker-wrap.log" 2>/dev/null || true), out=$docker_wrap_out)"
 fi
 
 qemu_spec_ok=1
