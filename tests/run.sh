@@ -20645,6 +20645,39 @@ then
   doctor_default_report+=" kwallet-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_kwallet.err" 2>/dev/null) out=[$doc_js];"
 fi
 
+# 12) GNOME with no_keyring=0 after uninstall.sh --keyring-only (no PAM keyring lines, PAM_KEYRING_STATE absent): skips Default keyring warning
+reset_doctor_gnome_fixture
+printf 'de=gnome\nno_packages=1\nno_keyring=0\n' >"$doctor_state/lightxdm/install-choices"
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+EOF
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-keyring-removed rc=$doc_rc out=[$doc_out];"
+fi
+
+# 13) Same fixture with PAM_KEYRING_STATE present (gnome) still emits the Default keyring warning
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default keyring is \"other\""* ||
+  "$doc_out" != *"PAM unlocks login"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-record-present-warns rc=$doc_rc out=[$doc_out];"
+fi
+
 # Cleanup custom test directories
 rm -rf "$doctor_dir/custom_data" "$doctor_dir/custom_conf"
 

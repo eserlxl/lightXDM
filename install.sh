@@ -111,6 +111,13 @@ check_keyring_unlocked() {
   return "$result"
 }
 
+# Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
+keyring_unlock_removed() {
+  [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
+    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE" &&
+    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
+}
+
 # Verify the live desktop session (TTY1, session type against saved template, and keyring unlock).
 run_verify_session() {
   local LC_ALL=C json_mode=0
@@ -259,9 +266,7 @@ run_verify_session() {
   # A --no-keyring install (autologin) leaves the keyring locked on purpose.
   if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]]; then
     keyring_rc=3
-  elif [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE" &&
-    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]; then
+  elif keyring_unlock_removed; then
     keyring_rc=4
   else
     keyring_out="$(check_keyring_unlocked "$keyring_backend" 2>&1)" || keyring_rc=$?
@@ -6134,17 +6139,19 @@ run_doctor() {
     fi
 
     local expected_backend=""
-    if [[ "${choices_no_keyring:-0}" -ne 1 ]]; then
-      expected_backend="${pam_expected:-${saved_keyring:-$builtin_backend}}"
-      if [[ -z "$expected_backend" ]]; then
-        if [[ $has_kwallet_line -eq 1 && $has_gnome_line -eq 0 ]]; then
-          expected_backend="kwallet"
-        elif [[ $has_gnome_line -eq 1 && $has_kwallet_line -eq 0 ]]; then
-          expected_backend="gnome"
+    if ! keyring_unlock_removed; then
+      if [[ "${choices_no_keyring:-0}" -ne 1 ]]; then
+        expected_backend="${pam_expected:-${saved_keyring:-$builtin_backend}}"
+        if [[ -z "$expected_backend" ]]; then
+          if [[ $has_kwallet_line -eq 1 && $has_gnome_line -eq 0 ]]; then
+            expected_backend="kwallet"
+          elif [[ $has_gnome_line -eq 1 && $has_kwallet_line -eq 0 ]]; then
+            expected_backend="gnome"
+          fi
         fi
+      elif [[ -n "$pam_expected" ]]; then
+        expected_backend="$pam_expected"
       fi
-    elif [[ -n "$pam_expected" ]]; then
-      expected_backend="$pam_expected"
     fi
     if [[ "$expected_backend" == gnome ]]; then
       local gnome_default_file="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings/default"
