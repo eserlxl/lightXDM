@@ -22501,6 +22501,18 @@ if [[ $upd_rec_rc -ne 0 || "$upd_rec_out" != *"older managed TTY1 hook"* || "$up
   upd_ss_ok=0
   upd_ss_report+=" recover-stale rc=$upd_rec_rc out=[$upd_rec_out];"
 fi
+# A dry run writes nothing, so a read-only hook file must not stop --recover --dry-run --setup-shell.
+if [[ $EUID -ne 0 && -f "$upd_ss_home/.zprofile" ]]; then
+  upd_ro_mode="$(stat -c '%a' "$upd_ss_home/.zprofile")"
+  chmod 444 "$upd_ss_home/.zprofile"
+  upd_ro_rc=0
+  upd_ro_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --recover --dry-run --setup-shell zsh 2>&1)" || upd_ro_rc=$?
+  chmod "$upd_ro_mode" "$upd_ss_home/.zprofile"
+  if [[ $upd_ro_rc -ne 0 || "$upd_ro_out" == *"Cannot write"* ]]; then
+    upd_ss_ok=0
+    upd_ss_report+=" recover-dry-readonly-hook rc=$upd_ro_rc out=[$upd_ro_out];"
+  fi
+fi
 upd_main_rc=0
 upd_main_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --de i3 --no-packages --no-keyring --non-interactive 2>&1)" || upd_main_rc=$?
 if [[ $upd_main_rc -ne 0 || "$upd_main_out" != *"older lightXDM TTY1 auto-start block"* || "$upd_main_out" != *"--setup-shell zsh"* ]]; then

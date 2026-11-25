@@ -6585,7 +6585,7 @@ run_recover() {
       log "--setup-shell remove must be run standalone (not combined with --recover)."
       return 1
     fi
-    validate_setup_shell "$setup_shell" || return 1
+    validate_setup_shell "$setup_shell" "$preview" || return 1
     resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
   fi
 
