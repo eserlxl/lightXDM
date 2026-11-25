@@ -12912,7 +12912,7 @@ po_run() {
 }
 po_report=""
 po_out="$(po_run --dry-run --pam-only --de gnome --no-keyring)" || po_report+=" [dry-run failed: $po_out]"
-if [[ "$po_out" != *"Desktop: gnome (--pam-only: no packages, dotfiles, display managers or saved choices)"* ||
+if [[ "$po_out" != *"Desktop: gnome (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)"* ||
   "$po_out" != *"PAM keyring: skipped (--no-keyring)"* || "$po_out" != *"$gnome_marker"* || "$po_out" == *"Dotfile"* ||
   "$po_out" == *"Packages"* || "$po_out" == *"Display manager"* || "$po_out" == *"Install choices"* ]]; then
   po_report+=" [dry-run output: $po_out]"
@@ -13022,6 +13022,55 @@ if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
     "$po_saved_out" != *"leaving saved install choices"* ||
     "$po_saved_out" != *"de=i3"* || "$po_saved_out" != *"targeted plasma"* ]]; then
   po_saved_report+=" [other-de: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+# 4) Clobber sequence: a saved custom kwallet desktop keeps kwallet after --pam-only for another desktop rewrote pam-keyring to gnome.
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+printf 'kwallet\n' >"$po_saved_dir/pam-keyring"
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --pam-only --de i3)" || po_saved_report+=" [clobber step1 --de i3 failed: $po_saved_out]"
+if [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+  "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]]; then
+  po_saved_report+=" [clobber step1 state: rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1)]"
+fi
+po_saved_out="$(po_saved_run --dry-run --pam-only)" || po_saved_report+=" [clobber dry-run failed: $po_saved_out]"
+if [[ "$po_saved_out" != *"Desktop: sway (--pam-only:"* || "$po_saved_out" != *"pam_kwallet5.so"* ||
+  "$po_saved_out" == *"add:"*"pam_gnome_keyring.so"* ]]; then
+  po_saved_report+=" [clobber dry-run: out=$po_saved_out]"
+fi
+po_saved_out="$(po_saved_run --pam-only)" || po_saved_report+=" [clobber step2 --pam-only failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_gnome_keyring.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]]; then
+  po_saved_report+=" [clobber step2: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+# 5) Foreign kwallet record: an unsaved custom desktop and a saved custom no_keyring=1 desktop both default to gnome instead of inheriting kwallet.
+printf '#!/bin/bash\nexec river\n' >"$po_saved_home/.config/lightxdm/.wayland-session-river"
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+printf '%s\n%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$po_saved_dir/login"
+printf 'kwallet\n' >"$po_saved_dir/pam-keyring"
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --pam-only --de river)" || po_saved_report+=" [unsaved custom river failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_kwallet5.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+    "$po_saved_out" != *"leaving saved install choices"* ]]; then
+  po_saved_report+=" [unsaved custom river: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+printf '%s\n%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$po_saved_dir/login"
+printf 'kwallet\n' >"$po_saved_dir/pam-keyring"
+printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --pam-only)" || po_saved_report+=" [saved no_keyring=1 foreign kwallet failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_kwallet5.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ]]; then
+  po_saved_report+=" [saved no_keyring=1 foreign kwallet: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
 fi
 if [[ -z "$po_saved_report" ]]; then
   pass "install.sh --pam-only defaults to saved desktop/keyring, keeps custom kwallet, and preserves install-choices for other desktops"
@@ -25722,6 +25771,59 @@ if [[ $lm_sim_other_de_rc -ne 0 ||
   ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
   lm_ok=0
   lm_report+=" [sim-other-de-preserves-choices rc=$lm_sim_other_de_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_sim_other_de_out]"
+fi
+
+# Clobber sequence and foreign kwallet record in --login-mode password:
+# 1) Saved custom kwallet desktop keeps kwallet after a run for another desktop rewrote pam-keyring to gnome.
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_clob_other_out="$(run_lm_sim_cmd --login-mode password --de i3 --non-interactive 2>&1)"
+lm_sim_clob_other_rc=$?
+lm_sim_clob_saved_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_clob_saved_rc=$?
+set -e
+if [[ $lm_sim_clob_other_rc -ne 0 || $lm_sim_clob_saved_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-clobber-custom-kwallet other_rc=$lm_sim_clob_other_rc saved_rc=$lm_sim_clob_saved_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_clob_other_out/$lm_sim_clob_saved_out]"
+fi
+# 2) Unsaved custom desktop defaults to gnome even when pam-keyring and login have kwallet from the saved desktop.
+printf '#!/bin/bash\nexec river\n' >"$lm_case/home/.config/lightxdm/.wayland-session-river"
+ln -sf /bin/true "$lm_case/bin/river"
+set +e
+lm_sim_unsaved_custom_out="$(run_lm_sim_cmd --login-mode password --de river --non-interactive 2>&1)"
+lm_sim_unsaved_custom_rc=$?
+set -e
+if [[ $lm_sim_unsaved_custom_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+  "$lm_sim_unsaved_custom_out" != *"leaving saved install choices"* ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-unsaved-custom-defaults-gnome rc=$lm_sim_unsaved_custom_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_unsaved_custom_out]"
+fi
+# 3) Saved custom no_keyring=1 desktop defaults to gnome instead of inheriting a foreign kwallet record.
+printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_foreign_kw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_foreign_kw_rc=$?
+set -e
+if [[ $lm_sim_foreign_kw_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-foreign-kwallet-no-keyring rc=$lm_sim_foreign_kw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_foreign_kw_out]"
 fi
 
 # Live round-trip with real uninstall.sh --keyring-only and enable-autologin.sh via unshare -r (if available)

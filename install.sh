@@ -2891,7 +2891,7 @@ disable_display_managers() {
 preview_pam_only() {
   local de="$1" no_keyring="$2" keyring="${3:-}" real_user
   real_user="${USER:-$(id -un)}"
-  printf 'Desktop: %s (--pam-only: no packages, dotfiles, display managers or saved choices)\n' "$de"
+  printf 'Desktop: %s (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)\n' "$de"
   if [[ $no_keyring -eq 1 ]]; then
     printf 'PAM keyring: skipped (--no-keyring)\n'
   else
@@ -8540,7 +8540,8 @@ _login_mode_check_state_target() {
 }
 
 # Resolve the keyring backend for --login-mode password or --pam-only:
-# built-in desktop backend, explicit --keyring, PAM_KEYRING_STATE, install-choices for the same desktop,
+# built-in desktop backend, explicit --keyring, install-choices (its keyring for the saved desktop,
+# or gnome when install-choices names another desktop or records no_keyring), PAM_KEYRING_STATE,
 # active login PAM lines, or default gnome.
 _resolve_password_keyring_backend() {
   local target_de="$1" explicit_keyring="${2:-}" probe_preview="${3:-1}"
@@ -8555,14 +8556,23 @@ _resolve_password_keyring_backend() {
     printf '%s\n' "$explicit_keyring"
     return 0
   fi
+  if read_install_choices; then
+    if [[ -n "$SAVED_CHOICES_DE" && "$SAVED_CHOICES_DE" != "$target_de" ]]; then
+      printf 'gnome\n'
+      return 0
+    fi
+    if [[ -n "$SAVED_CHOICES_KEYRING" ]]; then
+      printf '%s\n' "$SAVED_CHOICES_KEYRING"
+      return 0
+    fi
+    if [[ -n "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      printf 'gnome\n'
+      return 0
+    fi
+  fi
   rec="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null || true)"
   if [[ "$rec" == "gnome" || "$rec" == "kwallet" ]]; then
     printf '%s\n' "$rec"
-    return 0
-  fi
-  if read_install_choices && [[ -n "$SAVED_CHOICES_KEYRING" ]] &&
-    [[ -z "$SAVED_CHOICES_DE" || "$SAVED_CHOICES_DE" == "$target_de" ]]; then
-    printf '%s\n' "$SAVED_CHOICES_KEYRING"
     return 0
   fi
   pam_txt="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null || true)"
