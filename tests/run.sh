@@ -18434,6 +18434,7 @@ done
 for gs_mate_pair in \
   "mate_de:['de', 'us']" \
   "mate_us:['us']" \
+  "mate_de_variant:['de\\tnodeadkeys']" \
   "mate_empty:@as []"; do
   gs_name="${gs_mate_pair%%:*}"
   gs_val="${gs_mate_pair#*:}"
@@ -18579,6 +18580,22 @@ if [[ $pf_km_gs_mate_us_rc -ne 0 || "$pf_km_gs_mate_us" == *"Console keymap"* ||
   "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate us preflight rc=$pf_km_gs_mate_us_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_us]"
+fi
+
+# MATE stores a variant after a tab, which gsettings prints as the two characters \t.
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_mate_var="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=mate-session-manager PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de_variant" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_mate_var_rc=$?
+set -e
+if [[ $pf_km_gs_mate_var_rc -ne 0 ||
+  "$pf_km_gs_mate_var" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings mate variant preflight rc=$pf_km_gs_mate_var_rc out=$pf_km_gs_mate_var]"
 fi
 
 : >"$gsettings_stub_log"

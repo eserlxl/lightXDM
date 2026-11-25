@@ -4596,7 +4596,7 @@ check_console_keymap() {
   fi
   # Not as root: gsettings would read root's dconf, or leave root-owned dconf files in a preserved $HOME.
   if [[ -z "$x11_layout" && $EUID -ne 0 ]]; then
-    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)" gs_mate_re="\\[[[:space:]]*'([^'+[:space:],]+)"
+    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)" gs_mate_re="\\[[[:space:]]*'([^'+[:space:],\\\\]+)"
     if command -v "$gsettings_bin" >/dev/null 2>&1; then
       gs_out="$("$gsettings_bin" get org.gnome.desktop.input-sources sources 2>/dev/null)" || gs_out=""
       [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
