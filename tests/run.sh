@@ -24093,6 +24093,39 @@ if [[ $fx_doc_rc -ne 1 || "$fx_doc_out" != *"Helper dotfiles: FAIL"* || "$fx_doc
   fix_report+=" helper-dir-symlink-fix doc_rc=$fx_doc_rc fx_rc=$fx_rc doc=[$fx_doc_out] out=[$fx_out];"
 fi
 
+# 10. Failed rm of pause marker or pending dotfile update under --fix and --recover exits non-zero without reporting success
+reset_fix_fixture i3
+mkdir -p "$fix_home/.config/lightxdm" "$fix_home/.xinitrc.lightxdm-new"
+: >"$fix_home/.config/lightxdm/no-autostart"
+fx_rm_dir_rc=0
+fx_rm_dir_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_dir_rc=$?
+rmdir "$fix_home/.xinitrc.lightxdm-new"
+if [[ $fx_rm_dir_rc -eq 0 || "$fx_rm_dir_out" == *"Home recovery complete"* || "$fx_rm_dir_out" == *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" undeletable-new-dir-fix rc=$fx_rm_dir_rc out=[$fx_rm_dir_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  chmod 555 "$fix_home/.config/lightxdm"
+  fx_rm_pause_rc=0
+  fx_rm_pause_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_pause_rc=$?
+  rec_rm_pause_rc=0
+  rec_rm_pause_out="$(run_fix_cmd --recover 2>&1)" || rec_rm_pause_rc=$?
+  chmod 755 "$fix_home/.config/lightxdm"
+  if [[ $fx_rm_pause_rc -eq 0 || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_rm_pause_out" == *"Removed auto-start pause marker"* ||
+    "$fx_rm_pause_out" == *"Home recovery complete"* ||
+    "$fx_rm_pause_out" == *"Doctor: PASS"* ||
+    $rec_rm_pause_rc -eq 0 ||
+    "$rec_rm_pause_out" == *"Removed auto-start pause marker"* ||
+    "$rec_rm_pause_out" == *"Home recovery complete"* ]]; then
+    fix_ok=0
+    fix_report+=" undeletable-pause-fix-recover fx_rc=$fx_rm_pause_rc rec_rc=$rec_rm_pause_rc fx_out=[$fx_rm_pause_out] rec_out=[$rec_rm_pause_out];"
+  fi
+fi
+
 if [[ $fix_ok -eq 1 ]]; then
   pass "install.sh --fix diagnoses and repairs home, shell hooks, PAM, and systemd/DM health cleanly and preserves valid user edits"
 else
@@ -24980,6 +25013,9 @@ fi
 if [[ "${1:-}" == "-v" ]]; then
   exit 0
 fi
+if [[ -n "${LM_SUDO_FAIL_CMD:-}" && "${1:-}" == "$LM_SUDO_FAIL_CMD" ]]; then
+  exit 1
+fi
 if [[ "${LM_USE_UNSHARE:-0}" == "1" ]]; then
   exec unshare -r "$@"
 fi
@@ -25562,6 +25598,39 @@ if [[ $lm_blk_pw_dir_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf"
 fi
 rmdir "$lm_case/etc/lightxdm/pam-keyring"
 rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+
+# Failed sudo tee or sudo sed during --login-mode password propagates non-zero exit without reporting success
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+set +e
+lm_fail_tee_out="$(LM_SUDO_FAIL_CMD="tee" run_lm_sim_cmd --login-mode password --de xfce --non-interactive 2>&1)"
+lm_fail_tee_rc=$?
+set -e
+if [[ $lm_fail_tee_rc -eq 0 ||
+  "$lm_fail_tee_out" == *"Configured pam_gnome_keyring.so"* ||
+  "$lm_fail_tee_out" == *"Login mode switched to password login"* ]]; then
+  lm_ok=0
+  lm_report+=" [fail-sudo-tee rc=$lm_fail_tee_rc out=$lm_fail_tee_out]"
+fi
+
+cat >"$lm_case/etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+auth       optional   pam_kwallet5.so
+session    optional   pam_kwallet5.so force_run
+EOF
+set +e
+lm_fail_sed_out="$(LM_SUDO_FAIL_CMD="sed" run_lm_sim_cmd --login-mode password --de xfce --non-interactive 2>&1)"
+lm_fail_sed_rc=$?
+set -e
+if [[ $lm_fail_sed_rc -eq 0 ||
+  "$lm_fail_sed_out" == *"Removed '"* ||
+  "$lm_fail_sed_out" == *"Login mode switched to password login"* ]]; then
+  lm_ok=0
+  lm_report+=" [fail-sudo-sed rc=$lm_fail_sed_rc out=$lm_fail_sed_out]"
+fi
 
 if [[ $lm_ok -eq 1 ]]; then
   pass "install.sh --login-mode <password|autologin> validation, dry-run, preflight guards, and round-trip switching"

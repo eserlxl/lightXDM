@@ -2027,7 +2027,7 @@ copy_dotfiles() {
           printf 'Remove dotfile (preserving existing content): %s\n' "$wl_session"
         else
           preserve_dotfile "$wl_session" "${wl_templates[@]}" || return
-          rm -f -- "$wl_session"
+          rm -f -- "$wl_session" || return 1
           log "Removed $wl_session so $de can start on TTY1 (originals: ${wl_session}.lightxdm.bak; saved edits: ${wl_session}.lightxdm-edited*)."
         fi
       fi
@@ -2461,7 +2461,7 @@ configure_pam() {
       fi
     done < <(pam_lines_to_remove "$auth_line" "$session_line" 0)
     if [[ ${#pam_sed[@]} -gt 0 ]]; then
-      sudo sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE"
+      sudo sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE" || return 1
       for stale_line in "${stale_lines[@]}"; do
         log "Removed '$stale_line' from $LOGIN_FILE."
       done
@@ -2475,9 +2475,9 @@ configure_pam() {
     prepare_login_base_record 0 || return 1
     backup_login_pam_file || return 1
     if [[ -n "$(read_pam_file "$LOGIN_FILE" 0 | tail -c 1)" ]]; then
-      printf '\n' | sudo tee -a "$LOGIN_FILE" > /dev/null
+      printf '\n' | sudo tee -a "$LOGIN_FILE" > /dev/null || return 1
     fi
-    printf '%s\n' "${lines_to_add[@]}" | sudo tee -a "$LOGIN_FILE" > /dev/null
+    printf '%s\n' "${lines_to_add[@]}" | sudo tee -a "$LOGIN_FILE" > /dev/null || return 1
     log "Configured $module in $LOGIN_FILE."
     record_login_base || return 1
   else
@@ -6613,7 +6613,7 @@ run_recover() {
       if [[ $preview -eq 1 ]]; then
         printf 'Remove pending update: %s.lightxdm-new\n' "$candidate_dot"
       else
-        rm -f -- "${candidate_dot}.lightxdm-new"
+        rm -f -- "${candidate_dot}.lightxdm-new" || return 1
       fi
     fi
   done
@@ -6625,7 +6625,7 @@ run_recover() {
     elif [[ $preview -eq 1 ]]; then
       printf 'Remove auto-start pause marker: %s\n' "$pause_marker"
     else
-      rm -f -- "$pause_marker"
+      rm -f -- "$pause_marker" || return 1
       log "Removed auto-start pause marker $pause_marker"
     fi
   fi
@@ -6640,7 +6640,7 @@ run_recover() {
     elif [[ $preview -eq 1 ]]; then
       printf 'Clear crash-loop attempt counter: %s\n' "$attempts_file"
     else
-      rm -f -- "$attempts_file"
+      rm -f -- "$attempts_file" || return 1
     fi
   fi
 
