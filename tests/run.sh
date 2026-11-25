@@ -19658,6 +19658,45 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" ||
   doc_user_tmpl_report+=" matching-user-tmpl rc=$doc_rc out=[$doc_out];"
 fi
 
+# 4) User-edited launcher differing from user template does not warn (since --update leaves edited launchers alone)
+printf '\n# direct user edit to launcher\n' >>"$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"Session template"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" edited-launcher-no-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Unchanged launcher recorded in installed-dotfiles behind a newer user template warns with update command
+mkdir -p "$doctor_state/lightxdm"
+doc_recorded_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+printf '%s  .wayland-session\n' "${doc_recorded_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+printf '\n# newer user template edit\n' >>"$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
+  "$doc_out" != *"$doc_user_tmpl"* ||
+  "$doc_out" != *"$doctor_home/.wayland-session"* ||
+  "$doc_out" != *"--update"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" recorded-unchanged-launcher-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+# 6) User template symlinked to the active launcher itself fails Session template
+ln -sf "$doctor_home/.wayland-session" "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"The template for gnome is ~/.wayland-session itself: $doc_user_tmpl"* ||
+  "$doc_out" != *"move the user template aside"* ||
+  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" self-linked-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
 if [[ $doc_user_tmpl_ok -eq 1 ]]; then
   pass "install.sh --doctor validates ~/.config/lightxdm user template and warns when edits are not applied"
 else
