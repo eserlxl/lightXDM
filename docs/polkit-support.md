@@ -71,6 +71,7 @@ Desktop environments such as KDE Plasma, GNOME, LXQt, LXDE, MATE, Cinnamon, and 
 * Plug in a USB drive — it should mount without password prompts.
 * Click shutdown or suspend from the KDE application launcher — it should work instantly.
 * Run `pkcheck --action-id org.freedesktop.login1.power-off --process $$` in a terminal of the session — it exits 0 without printing anything when power-off is allowed.
+* Run `bash install.sh --verify-session` (or `--verify-session --json`) in the session — it runs the same `pkcheck` call and reports it as the `Power-off` check.
 
 ---
 

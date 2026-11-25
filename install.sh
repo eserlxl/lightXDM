@@ -263,6 +263,30 @@ run_verify_session() {
       ;;
   esac
 
+  local power_status="ok" power_detail="" power_fix=""
+  local pkcheck_bin="${PKCHECK_BIN:-pkcheck}"
+  if [[ -z "$session_id" ]]; then
+    power_status="skip"
+    power_detail="XDG_SESSION_ID is unset; run from inside the desktop session"
+  elif ! command -v "$pkcheck_bin" >/dev/null 2>&1; then
+    power_status="skip"
+    power_detail="pkcheck not found (install polkit to check power-off authorization)"
+  else
+    local pkcheck_out="" pkcheck_rc=0 pkcheck_err=""
+    pkcheck_out="$("$pkcheck_bin" --action-id org.freedesktop.login1.power-off --process $$ 2>&1)" || pkcheck_rc=$?
+    if [[ $pkcheck_rc -eq 0 ]]; then
+      power_detail="org.freedesktop.login1.power-off is allowed without a password"
+    else
+      power_status="fail"
+      pkcheck_err="${pkcheck_out//$'\r'/}"
+      pkcheck_err="${pkcheck_err//$'\n'/ }"
+      power_detail="org.freedesktop.login1.power-off needs authentication (pkcheck exited $pkcheck_rc)"
+      [[ -z "$pkcheck_err" ]] || power_detail+=": $pkcheck_err"
+      power_fix="log in on TTY1 so the session is active and local (check with: loginctl session-status), then see docs/polkit-support.md"
+      failures=$((failures + 1))
+    fi
+  fi
+
   if [[ $json_mode -eq 1 ]]; then
     local ok_bool="false" overall_status="fail"
     if [[ $failures -eq 0 ]]; then
@@ -295,8 +319,10 @@ run_verify_session() {
       "$(json_str "$tty_status")" "$(json_str "$tty_detail")" "$(json_str_or_null "$tty_fix")"
     printf '    {"name": "type", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$type_status")" "$(json_str "$type_detail")" "$(json_str_or_null "$type_fix")"
-    printf '    {"name": "keyring", "status": %s, "detail": %s, "fix": %s}\n' \
+    printf '    {"name": "keyring", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$keyring_status")" "$(json_str "$keyring_detail")" "$(json_str_or_null "$keyring_fix")"
+    printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s}\n' \
+      "$(json_str "$power_status")" "$(json_str "$power_detail")" "$(json_str_or_null "$power_fix")"
     printf '  ]\n'
     printf '}\n'
     if [[ $failures -eq 0 ]]; then
@@ -306,11 +332,11 @@ run_verify_session() {
   fi
 
   local label check_status check_detail check_fix idx
-  local -a check_labels=("TTY" "Session type" "Keyring")
-  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status")
-  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail")
-  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix")
-  for idx in 0 1 2; do
+  local -a check_labels=("TTY" "Session type" "Keyring" "Power-off")
+  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status" "$power_status")
+  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail" "$power_detail")
+  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix" "$power_fix")
+  for idx in 0 1 2 3; do
     label="${check_labels[$idx]}"
     check_status="${check_statuses[$idx]}"
     check_detail="${check_details[$idx]}"

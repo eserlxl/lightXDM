@@ -8368,6 +8368,17 @@ fi
 printf '%s\n' "${LOGINCTL_OUTPUT:-}"
 EOF
 chmod +x "$vs_dir/bin/loginctl"
+cat >"$vs_dir/bin/pkcheck" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${PKCHECK_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$PKCHECK_LOG"
+fi
+if [[ -n "${PKCHECK_OUTPUT:-}" ]]; then
+  printf '%s\n' "$PKCHECK_OUTPUT"
+fi
+exit "${PKCHECK_EXIT:-0}"
+EOF
+chmod +x "$vs_dir/bin/pkcheck"
 
 if [[ $EUID -eq 0 ]]; then
   skip "--verify-session live session checks (requires a non-root user)"
@@ -8465,6 +8476,7 @@ assert [(c["name"], c["status"], c["fix"]) for c in d["checks"]] == [
     ("tty", "ok", None),
     ("type", "ok", None),
     ("keyring", "ok", None),
+    ("power_off", "ok", None),
 ], d
 PY
     then
@@ -8649,6 +8661,143 @@ PY
     pass "--verify-session infers wayland from a custom .wayland-session template and resolves saved keyring"
   else
     fail "--verify-session custom wayland template (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 5b) Power-off Polkit authorization check (allow, deny in prose and JSON, missing pkcheck, --json allow, unset XDG_SESSION_ID).
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$vs_dir/pkcheck.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  vs_pargs="$(cat "$vs_dir/pkcheck.log")"
+  vs_pk_re='^--action-id org\.freedesktop\.login1\.power-off --process [0-9]+$'
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Power-off: ok (org.freedesktop.login1.power-off is allowed without a password)"* &&
+    "$vs_pargs" =~ $vs_pk_re && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session reports Power-off ok when pkcheck authorizes power-off without interaction"
+  else
+    fail "--verify-session power-off allow (status=$vs_status, out=$vs_output, pkcheck=$vs_pargs)"
+  fi
+
+  : >"$vs_dir/pkcheck.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" PKCHECK_EXIT=2 PKCHECK_OUTPUT="Authorization requires authentication" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Power-off: fail (org.freedesktop.login1.power-off needs authentication (pkcheck exited 2): Authorization requires authentication) — fix: log in on TTY1 so the session is active and local (check with: loginctl session-status), then see docs/polkit-support.md"* ]]; then
+    pass "--verify-session fails Power-off with fix when pkcheck denies power-off"
+  else
+    fail "--verify-session power-off deny prose (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/pkcheck.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" PKCHECK_EXIT=2 PKCHECK_OUTPUT="Authorization requires authentication" \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" &&
+    "$vs_output" == *'"ok": false'* &&
+    "$vs_output" == *'"name": "power_off", "status": "fail"'* ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["power_off"]["status"] == "fail", checks
+assert "pkcheck exited 2" in checks["power_off"]["detail"] and "Authorization requires authentication" in checks["power_off"]["detail"], checks
+assert "docs/polkit-support.md" in checks["power_off"]["fix"], checks
+PY
+  then
+    pass "--verify-session --json reports power_off fail when pkcheck denies power-off"
+  else
+    fail "--verify-session --json power-off deny (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  : >"$vs_dir/pkcheck.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_BIN=/nonexistent/pkcheck PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/pkcheck.log" &&
+    "$vs_output" == *"Power-off: skip (pkcheck not found (install polkit to check power-off authorization))"* ]]; then
+    pass "--verify-session skips Power-off when pkcheck is missing"
+  else
+    fail "--verify-session missing pkcheck (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/pkcheck.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" &&
+    "$vs_output" == *'"name": "power_off", "status": "ok"'* ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["power_off"] == {
+    "name": "power_off",
+    "status": "ok",
+    "detail": "org.freedesktop.login1.power-off is allowed without a password",
+    "fix": None,
+}, checks
+PY
+  then
+    pass "--verify-session --json reports power_off with status ok"
+  else
+    fail "--verify-session --json power-off allow (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  : >"$vs_dir/pkcheck.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/pkcheck.log" &&
+    "$vs_output" == *"Power-off: skip (XDG_SESSION_ID is unset; run from inside the desktop session)"* ]]; then
+    pass "--verify-session skips Power-off without calling pkcheck when XDG_SESSION_ID is unset"
+  else
+    fail "--verify-session power-off unset XDG_SESSION_ID (status=$vs_status, out=$vs_output, pkcheck=$(cat "$vs_dir/pkcheck.log"))"
   fi
 fi
 
