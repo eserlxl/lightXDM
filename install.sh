@@ -4576,6 +4576,22 @@ check_console_keymap() {
       [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
     fi
   fi
+  if [[ -z "$x11_layout" ]]; then
+    local xfce_file="${XFCE_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xfconf/xfce-perchannel-xml/keyboard-layout.xml}"
+    if [[ -f "$xfce_file" && -r "$xfce_file" ]]; then
+      local xfce_layout="" xfce_disable=0 xfce_re='name="XkbLayout"[^>]*value="([^",]*)'
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        kb_line="${kb_line%$'\r'}"
+        [[ "$kb_line" == *'name="XkbDisable"'* && "$kb_line" == *'value="true"'* ]] && xfce_disable=1
+        if [[ "$kb_line" =~ $xfce_re ]]; then
+          xfce_layout="${BASH_REMATCH[1]}"
+          xfce_layout="${xfce_layout#"${xfce_layout%%[![:space:]]*}"}"
+          xfce_layout="${xfce_layout%"${xfce_layout##*[![:space:]]}"}"
+        fi
+      done <"$xfce_file"
+      [[ $xfce_disable -eq 0 && -n "$xfce_layout" ]] && x11_layout="$xfce_layout"
+    fi
+  fi
 
   [[ -n "$x11_layout" ]] || return 0
 
