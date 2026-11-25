@@ -4937,7 +4937,7 @@ run_preflight() {
           fi
           ;;
         missing | missing-trigger)
-          if validate_setup_shell "$hook_kind" 1 >/dev/null 2>&1; then
+          if validate_setup_shell "$hook_kind" 0 >/dev/null 2>&1; then
             printf -v diag_msg '%s does not read ~/.bash_profile — run: %s --setup-shell %s (or: %s --shell-snippet %s >> %s)' \
               "$login_shell" "$install_cmd" "$hook_kind" "$install_cmd" "$hook_kind" "$hook_display"
             missing_hook_kind="$hook_kind"
@@ -5868,12 +5868,17 @@ run_doctor() {
             issues=$((issues + 1))
             ;;
           *)
-            if validate_setup_shell "$doc_hook_kind" 1 >/dev/null 2>&1; then
-              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix)' \
-                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd"
+            if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd"
+              else
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
             else
-              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --shell-snippet %s >> %s' \
-                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$doc_hook_display"
+              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — add the block printed by: %s --shell-snippet %s' \
+                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
             fi
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
             issues=$((issues + 1))
@@ -6756,10 +6761,10 @@ run_recover() {
         log "Note: Login shell is $login_shell and shell hook at $SHELL_HOOK_STATUS_DISPLAY cannot be trusted or read ($SHELL_HOOK_STATUS_STATE); inspect it and update with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
         ;;
       *)
-        if validate_setup_shell "$SHELL_HOOK_STATUS_KIND" 1 >/dev/null 2>&1; then
+        if validate_setup_shell "$SHELL_HOOK_STATUS_KIND" 0 >/dev/null 2>&1; then
           log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; run: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
         else
-          log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; run: $(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND >> $SHELL_HOOK_STATUS_DISPLAY"
+          log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; add the block printed by: $(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND"
         fi
         ;;
     esac

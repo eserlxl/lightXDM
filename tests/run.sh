@@ -19471,7 +19471,7 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM keyring module: FAIL"* ]]; then
   doctor_report+=" missing-so rc=$doc_rc out=[$doc_out];"
 fi
 
-# zsh and fish login shell checks (missing vs unsafe fallback vs snippet-present)
+# zsh and fish login shell checks (missing vs without install-choices vs unsafe/read-only fallback vs snippet-present)
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -19485,6 +19485,15 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"--setup-shell fish (or:"*"--fix)"* || "$d
   doctor_ok=0
   doctor_report+=" missing-fish rc=$doc_rc out=[$doc_out];"
 fi
+rm -f "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"lacks TTY1 auto-start block in ~/.zprofile — run:"*"--setup-shell zsh)"* ||
+  "$doc_out" == *"--fix"* || "$doc_out" == *"--shell-snippet"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-zsh-no-choices rc=$doc_rc out=[$doc_out];"
+fi
+reset_doctor_gnome_fixture
 doc_rc=0
 # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
 doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
@@ -19498,9 +19507,23 @@ doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
   KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent \
   GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
   bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_doctor 0' _ "$REPO_ROOT" 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"--shell-snippet zsh >> ~/.zprofile"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
+  "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
   doctor_ok=0
   doctor_report+=" missing-zsh-fallback rc=$doc_rc out=[$doc_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  printf '# read-only zprofile without trigger\n' >"$doctor_home/.zprofile"
+  chmod 444 "$doctor_home/.zprofile"
+  doc_rc=0
+  doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 644 "$doctor_home/.zprofile"
+  rm -f "$doctor_home/.zprofile"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
+    "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
+    doctor_ok=0
+    doctor_report+=" readonly-zsh-fallback rc=$doc_rc out=[$doc_out];"
+  fi
 fi
 bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$doctor_home/.zprofile"
 doc_rc=0
@@ -21001,9 +21024,23 @@ rec_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
   AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
   PATH="$doctor_bin:/usr/bin:/bin" \
   bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_recover "" 0 ""' _ "$REPO_ROOT" 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 0 || "$rec_out" != *"--shell-snippet zsh >> ~/.zprofile"* || "$rec_out" == *"--setup-shell zsh"* || -e "$doctor_home/.zprofile" ]]; then
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; add the block printed by:"*"--shell-snippet zsh"* ||
+  "$rec_out" == *">>"* || "$rec_out" == *"--setup-shell zsh"* || -e "$doctor_home/.zprofile" ]]; then
   recover_ok=0
   recover_report+=" zsh-note-fallback rc=$rec_rc out=[$rec_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  printf '# read-only zprofile without trigger\n' >"$doctor_home/.zprofile"
+  chmod 444 "$doctor_home/.zprofile"
+  rec_rc=0
+  rec_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  chmod 644 "$doctor_home/.zprofile"
+  rm -f "$doctor_home/.zprofile"
+  if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; add the block printed by:"*"--shell-snippet zsh"* ||
+    "$rec_out" == *">>"* || "$rec_out" == *"--setup-shell zsh"* ]]; then
+    recover_ok=0
+    recover_report+=" zsh-readonly-fallback rc=$rec_rc out=[$rec_out];"
+  fi
 fi
 
 # Disallowed flag combinations exit 1 without side effects
@@ -25179,11 +25216,13 @@ assert len(broken_sec) == 1, broken_sec
   onb_report+=" [list-sessions onboarding prose rc=$onb_ls_rc out=$onb_ls_out]"
 fi
 
-mkdir -p "$onb_case/sym_home" "$onb_case/inc_home" "$onb_case/reg_home"
+mkdir -p "$onb_case/sym_home" "$onb_case/inc_home" "$onb_case/reg_home" "$onb_case/ro_home"
 : >"$onb_case/sym_home/ztarget"
 ln -s ztarget "$onb_case/sym_home/.zprofile"
 printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$onb_case/inc_home/.zprofile"
 printf '# regular zsh profile without hook\n' >"$onb_case/reg_home/.zprofile"
+printf '# read-only zsh profile without hook\n' >"$onb_case/ro_home/.zprofile"
+chmod 444 "$onb_case/ro_home/.zprofile"
 
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
@@ -25207,7 +25246,13 @@ onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bi
   DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
+onb_ro_out="$(env -i HOME="$onb_case/ro_home" USER=testuser PATH="$onb_case/bin" \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+onb_ro_rc=$?
 set -e
+chmod 644 "$onb_case/ro_home/.zprofile"
 if [[ $onb_sym_rc -ne 0 || $onb_sym_json_rc -ne 0 || -s "$onb_sym_json_err" ||
   "$onb_sym_out" != *"cannot be auto-configured"* ||
   "$onb_sym_out" != *"--shell-snippet zsh"* ||
@@ -25216,7 +25261,10 @@ if [[ $onb_sym_rc -ne 0 || $onb_sym_json_rc -ne 0 || -s "$onb_sym_json_err" ||
   $onb_inc_rc -ne 0 || "$onb_inc_out" != *"cannot be auto-configured"* ||
   "$onb_inc_out" != *"--shell-snippet zsh"* ||
   "$onb_inc_out" == *"--setup-shell zsh"* ||
-  $onb_reg_rc -ne 0 || "$onb_reg_out" != *"--setup-shell zsh"* ]] ||
+  $onb_reg_rc -ne 0 || "$onb_reg_out" != *"--setup-shell zsh"* ||
+  ( $EUID -ne 0 && ( $onb_ro_rc -ne 0 || "$onb_ro_out" != *"cannot be auto-configured"* ||
+    "$onb_ro_out" != *"--shell-snippet zsh"* || "$onb_ro_out" == *"--setup-shell zsh"* ||
+    "$onb_ro_out" == *">> ~/.zprofile"* ) ) ]] ||
   { [[ $onb_have_python -eq 1 ]] && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 d = json.loads(sys.argv[1])
@@ -25228,7 +25276,7 @@ assert checks["Login shell"]["status"] == "warn", checks
 assert "cannot be auto-configured" in detail and "--shell-snippet zsh" in detail and "--setup-shell" not in detail, detail
 ' "$onb_sym_json"; }; then
   onb_ok=0
-  onb_report+=" [unsafe/marker preflight sym=$onb_sym_rc:$onb_sym_out inc=$onb_inc_rc:$onb_inc_out reg=$onb_reg_rc:$onb_reg_out err=$(cat "$onb_sym_json_err") json=$onb_sym_json]"
+  onb_report+=" [unsafe/marker preflight sym=$onb_sym_rc:$onb_sym_out inc=$onb_inc_rc:$onb_inc_out reg=$onb_reg_rc:$onb_reg_out ro=$onb_ro_rc:$onb_ro_out err=$(cat "$onb_sym_json_err") json=$onb_sym_json]"
 fi
 
 if [[ $onb_have_python -eq 0 ]]; then
