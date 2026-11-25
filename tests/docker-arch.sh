@@ -5,6 +5,44 @@
 set -euo pipefail
 
 REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+LIGHTXDM_CONTAINER_TOKEN="1"
+
+check_confinement() {
+  if [[ $# -ne 4 ]]; then
+    echo "Error: check_confinement requires 4 arguments: <token> <marker1> <marker2> <mountinfo>" >&2
+    return 1
+  fi
+  local token=$1 marker1=$2 marker2=$3 mountinfo=$4
+  if [[ "$token" != "$LIGHTXDM_CONTAINER_TOKEN" ]]; then
+    echo "Error: refusing --in-container execution outside the wrapper-launched container (missing or invalid LIGHTXDM_IN_CONTAINER token). Run 'bash tests/docker-arch.sh' instead." >&2
+    return 1
+  fi
+  if [[ ( -z "$marker1" || ! -e "$marker1" || -d "$marker1" ) && ( -z "$marker2" || ! -e "$marker2" || -d "$marker2" ) ]]; then
+    echo "Error: refusing --in-container execution without a container runtime marker ($marker1 or $marker2). Run 'bash tests/docker-arch.sh' instead." >&2
+    return 1
+  fi
+  if [[ -z "$mountinfo" || ! -r "$mountinfo" || -d "$mountinfo" ]]; then
+    echo "Error: refusing --in-container execution without a readable mountinfo file ($mountinfo). Run 'bash tests/docker-arch.sh' instead." >&2
+    return 1
+  fi
+  local IFS=$' \t\n'
+  local f1 _f2 _f3 _f4 mountpoint _rest has_repo_mount=0
+  while read -r f1 _f2 _f3 _f4 mountpoint _rest || [[ -n "${f1:-}" ]]; do
+    if [[ -n "${f1:-}" && "$f1" != \#* && "${mountpoint:-}" == "/repo" ]]; then
+      has_repo_mount=1
+      break
+    fi
+  done <"$mountinfo"
+  if [[ $has_repo_mount -ne 1 ]]; then
+    echo "Error: refusing --in-container execution without /repo mounted in $mountinfo. Run 'bash tests/docker-arch.sh' instead." >&2
+    return 1
+  fi
+  return 0
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 usage() {
   cat <<EOF
@@ -13,6 +51,17 @@ Run package list and real PAM checks in an Arch Linux Docker container.
 --strict fails on SKIP (also enabled by LIGHTXDM_STRICT_TESTS=1).
 EOF
 }
+
+if [[ "${1:-}" == "--check-confinement" ]]; then
+  if [[ $# -ne 5 ]]; then
+    echo "Error: --check-confinement requires 4 arguments: <token> <marker1> <marker2> <mountinfo>" >&2
+    exit 1
+  fi
+  if check_confinement "$2" "$3" "$4" "$5"; then
+    exit 0
+  fi
+  exit 1
+fi
 
 strict=0
 in_container=0
@@ -24,6 +73,10 @@ for arg in "$@"; do
     -h | --help) usage; exit 0 ;;
     --strict) strict=1 ;;
     --in-container) in_container=1 ;;
+    --check-confinement)
+      echo "Error: --check-confinement cannot be combined with other arguments" >&2
+      exit 1
+      ;;
     *) echo "Unknown argument: $arg" >&2; usage >&2; exit 1 ;;
   esac
 done
@@ -34,11 +87,15 @@ if [[ $in_container -eq 0 ]]; then
     exit "$strict"
   fi
 
-  if ! docker run --rm -v "$REPO_ROOT:/repo:ro" archlinux:latest bash /repo/tests/docker-arch.sh --in-container; then
+  if ! docker run --rm -e LIGHTXDM_IN_CONTAINER=1 -v "$REPO_ROOT:/repo:ro" archlinux:latest bash /repo/tests/docker-arch.sh --in-container; then
     echo "FAIL: Docker Arch package/PAM test failed"
     exit 1
   fi
   exit 0
+fi
+
+if ! check_confinement "${LIGHTXDM_IN_CONTAINER:-}" /.dockerenv /run/.containerenv /proc/self/mountinfo; then
+  exit 1
 fi
 
 failures=0
