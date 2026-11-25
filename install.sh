@@ -2334,6 +2334,11 @@ pam_restore_hint() {
 }
 
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
+# A PAM write failed part-way: $LOGIN_FILE may be half-written, and its pre-lightXDM backup exists.
+pam_write_failed() {
+  log "ERROR: could not finish writing $LOGIN_FILE. Check it before logging out; if it is broken, restore the original with: sudo cp -p ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+}
+
 configure_pam() {
   local de preview="${2:-0}" keyring="${3:-gnome}"
   de=$1
@@ -2461,7 +2466,7 @@ configure_pam() {
       fi
     done < <(pam_lines_to_remove "$auth_line" "$session_line" 0)
     if [[ ${#pam_sed[@]} -gt 0 ]]; then
-      sudo sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE" || return 1
+      sudo sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE" || { pam_write_failed; return 1; }
       for stale_line in "${stale_lines[@]}"; do
         log "Removed '$stale_line' from $LOGIN_FILE."
       done
@@ -2475,9 +2480,9 @@ configure_pam() {
     prepare_login_base_record 0 || return 1
     backup_login_pam_file || return 1
     if [[ -n "$(read_pam_file "$LOGIN_FILE" 0 | tail -c 1)" ]]; then
-      printf '\n' | sudo tee -a "$LOGIN_FILE" > /dev/null || return 1
+      printf '\n' | sudo tee -a "$LOGIN_FILE" > /dev/null || { pam_write_failed; return 1; }
     fi
-    printf '%s\n' "${lines_to_add[@]}" | sudo tee -a "$LOGIN_FILE" > /dev/null || return 1
+    printf '%s\n' "${lines_to_add[@]}" | sudo tee -a "$LOGIN_FILE" > /dev/null || { pam_write_failed; return 1; }
     log "Configured $module in $LOGIN_FILE."
     record_login_base || return 1
   else
@@ -6644,7 +6649,7 @@ run_recover() {
       if [[ $preview -eq 1 ]]; then
         printf 'Remove pending update: %s.lightxdm-new\n' "$candidate_dot"
       else
-        rm -f -- "${candidate_dot}.lightxdm-new" || return 1
+        rm -f -- "${candidate_dot}.lightxdm-new" || log "WARNING: could not remove ${candidate_dot}.lightxdm-new; remove it by hand."
       fi
     fi
   done
@@ -6671,7 +6676,7 @@ run_recover() {
     elif [[ $preview -eq 1 ]]; then
       printf 'Clear crash-loop attempt counter: %s\n' "$attempts_file"
     else
-      rm -f -- "$attempts_file" || return 1
+      rm -f -- "$attempts_file" || log "WARNING: could not clear the crash-loop attempt counter $attempts_file; remove it by hand."
     fi
   fi
 
@@ -9173,7 +9178,8 @@ Options:
                     systemd-homed account, and installed desktops without sudo or changes,
                     then suggest the next command (use alone, or with --json)
   --guided          interactive first-run onboarding wizard: runs --preflight first, helps pick a detected or custom
-                    .desktop session or built-in desktop, keyring/autologin mode, and zsh/fish shell hook, prints the
+                    .desktop session or built-in desktop, keyring/autologin mode, --uwsm for a custom Wayland session,
+                    and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules, default keyring/wallet,
                     .pacnew drift, console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,

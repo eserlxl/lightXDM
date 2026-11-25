@@ -24093,14 +24093,14 @@ if [[ $fx_doc_rc -ne 1 || "$fx_doc_out" != *"Helper dotfiles: FAIL"* || "$fx_doc
   fix_report+=" helper-dir-symlink-fix doc_rc=$fx_doc_rc fx_rc=$fx_rc doc=[$fx_doc_out] out=[$fx_out];"
 fi
 
-# 10. Failed rm of pause marker or pending dotfile update under --fix and --recover exits non-zero without reporting success
+# 10. A pending dotfile update that cannot be removed is a warning, not a stop: --fix names it and goes on
 reset_fix_fixture i3
 mkdir -p "$fix_home/.config/lightxdm" "$fix_home/.xinitrc.lightxdm-new"
 : >"$fix_home/.config/lightxdm/no-autostart"
 fx_rm_dir_rc=0
 fx_rm_dir_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_dir_rc=$?
 rmdir "$fix_home/.xinitrc.lightxdm-new"
-if [[ $fx_rm_dir_rc -eq 0 || "$fx_rm_dir_out" == *"Home recovery complete"* || "$fx_rm_dir_out" == *"Doctor: PASS"* ]]; then
+if [[ "$fx_rm_dir_out" != *"WARNING: could not remove $fix_home/.xinitrc.lightxdm-new"* || -e "$fix_home/.config/lightxdm/no-autostart" ]]; then
   fix_ok=0
   fix_report+=" undeletable-new-dir-fix rc=$fx_rm_dir_rc out=[$fx_rm_dir_out];"
 fi
@@ -25699,7 +25699,8 @@ lm_fail_tee_rc=$?
 set -e
 if [[ $lm_fail_tee_rc -eq 0 ||
   "$lm_fail_tee_out" == *"Configured pam_gnome_keyring.so"* ||
-  "$lm_fail_tee_out" == *"Login mode switched to password login"* ]]; then
+  "$lm_fail_tee_out" == *"Login mode switched to password login"* ||
+  "$lm_fail_tee_out" != *"restore the original with: sudo cp -p"* ]]; then
   lm_ok=0
   lm_report+=" [fail-sudo-tee rc=$lm_fail_tee_rc out=$lm_fail_tee_out]"
 fi
