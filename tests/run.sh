@@ -94,6 +94,9 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 unset SUDO_USER LIGHTXDM_STRICT_TESTS XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
+# Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_DIR GIT_WORK_TREE
 
 STUB_BIN="$TMP_DIR/bin"
 mkdir -p "$STUB_BIN"
@@ -180,7 +183,13 @@ cat >"$STUB_BIN/chown" <<'EOF'
 exit 0
 EOF
 
-chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown"
+# No account is systemd-homed unless a test says so: never ask the host's homed.
+cat >"$STUB_BIN/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+
+chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl"
 for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
@@ -17824,7 +17833,7 @@ touch -d "8 days ago" "$pf_db_both/sync/core.db"
 set +e
 pf_db_locked_out="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_locked" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_locked" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_db_locked_rc=$?
 set -e
@@ -17840,7 +17849,7 @@ fi
 set +e
 pf_db_locked_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_locked" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_locked" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_db_locked.err")"
 pf_db_locked_js_rc=$?
 set -e
@@ -17867,7 +17876,7 @@ fi
 set +e
 pf_db_stale_out="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_stale" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_stale" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_db_stale_rc=$?
 set -e
@@ -17883,7 +17892,7 @@ fi
 set +e
 pf_db_stale_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_stale" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_stale" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_db_stale.err")"
 pf_db_stale_js_rc=$?
 set -e
@@ -17910,7 +17919,7 @@ fi
 set +e
 pf_db_missing_out="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_missing" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_missing" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_db_missing_rc=$?
 set -e
@@ -17925,7 +17934,7 @@ fi
 set +e
 pf_db_missing_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_missing" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_missing" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_db_missing.err")"
 pf_db_missing_js_rc=$?
 set -e
@@ -17951,7 +17960,7 @@ fi
 set +e
 pf_db_fresh_out="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_fresh" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_fresh" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_db_fresh_rc=$?
 set -e
@@ -17965,7 +17974,7 @@ fi
 set +e
 pf_db_fresh_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_fresh" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_fresh" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_db_fresh.err")"
 pf_db_fresh_js_rc=$?
 set -e
@@ -17990,7 +17999,7 @@ fi
 set +e
 pf_db_both_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_both" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service" PACMAN_DB_DIR="$pf_db_both" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_db_both.err")"
 pf_db_both_js_rc=$?
 set -e
@@ -23786,13 +23795,13 @@ onb_report=""
 set +e
 onb_custom_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_custom_rc=$?
 onb_custom_json_err="$onb_case/custom_json.err"
 onb_custom_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_custom_json_err")"
 onb_custom_json_rc=$?
 set -e
@@ -23812,7 +23821,7 @@ fi
 set +e
 onb_way_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/fish ONB_PKGS="" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_way_rc=$?
 set -e
@@ -23851,12 +23860,12 @@ printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/instal
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_gnome_rc=$?
 onb_gnome_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
 onb_gnome_json_rc=$?
 set -e
@@ -23918,23 +23927,23 @@ printf '# regular zsh profile without hook\n' >"$onb_case/reg_home/.zprofile"
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_sym_rc=$?
 onb_sym_json_err="$onb_case/sym_json.err"
 onb_sym_json="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_sym_json_err")"
 onb_sym_json_rc=$?
 onb_inc_out="$(env -i HOME="$onb_case/inc_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_inc_rc=$?
 onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
 set -e
