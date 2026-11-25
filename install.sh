@@ -9285,8 +9285,9 @@ Options:
                     (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
                     managers change, and the saved choices only record the keyring it turns on when
                     targeting the saved desktop (with --no-keyring, only GNOME's block)
-  --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state, disabled display
-                    managers and TTY1 autologin status without sudo or changes (use alone, or with --json)
+  --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
+                    stale-non-gnome in --json when a current-user GNOME block remains on a non-GNOME desktop), disabled
+                    display managers and TTY1 autologin status without sudo or changes (use alone, or with --json)
   --json            with --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session, print the read-only result as structured JSON on stdout
   --list-sessions   scan installed X11 and Wayland session entries (system /usr/share and user ~/.local/share),
                     check executables, and suggest --init-template --from-session commands without sudo or changes (use alone, or with --json)
@@ -9307,14 +9308,16 @@ Options:
                     .desktop session or built-in desktop, keyring/autologin mode, --uwsm for a custom Wayland session,
                     and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
-  --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules, default keyring/wallet,
-                    .pacnew drift, console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
+  --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules (warning on another user or a
+                    current-user GNOME block left on a non-GNOME desktop, stale-non-gnome), default keyring/wallet, .pacnew drift,
+                    console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
                     and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
                     ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
   --fix             automatically diagnose and repair broken/paused home dotfiles, missing non-bash shell hooks,
-                    PAM keyring/GNOME rules, masked/disabled getty@tty1.service, and re-enabled display
+                    missing/partial PAM keyring or GNOME rules (and remove a stale-non-gnome current-user GNOME block left
+                    on a non-GNOME desktop), masked/disabled getty@tty1.service, and re-enabled display
                     managers; preserves valid user-edited templates, elevates with sudo only when system
                     state needs repair or inspection, and re-runs --doctor
                     (optional --dry-run, --non-interactive, and --de <id>)
