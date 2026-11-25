@@ -25875,6 +25875,47 @@ if [[ $lm_sim_foreign_kw_rc -ne 0 ||
   lm_ok=0
   lm_report+=" [sim-foreign-kwallet-no-keyring rc=$lm_sim_foreign_kw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_foreign_kw_out]"
 fi
+# 4) Saved custom gnome desktop (or no_keyring=1 desktop) keeps gnome across autologin -> password even when pam-keyring says kwallet.
+printf 'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_sway_gn_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_sway_gn_auto_rc=$?
+lm_sim_sway_gn_auto_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)"
+lm_sim_sway_gn_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_sway_gn_pw_rc=$?
+set -e
+if [[ $lm_sim_sway_gn_auto_rc -ne 0 || $lm_sim_sway_gn_pw_rc -ne 0 ||
+  "$lm_sim_sway_gn_auto_choices" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=1' ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-gnome-foreign-kwallet-autologin auto_rc=$lm_sim_sway_gn_auto_rc pw_rc=$lm_sim_sway_gn_pw_rc auto_choices=$lm_sim_sway_gn_auto_choices choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_sway_gn_auto_out/$lm_sim_sway_gn_pw_out]"
+fi
+printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_sway_nk_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_sway_nk_auto_rc=$?
+lm_sim_sway_nk_auto_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)"
+lm_sim_sway_nk_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_sway_nk_pw_rc=$?
+set -e
+if [[ $lm_sim_sway_nk_auto_rc -ne 0 || $lm_sim_sway_nk_pw_rc -ne 0 ||
+  "$lm_sim_sway_nk_auto_choices" != $'de=sway\nno_packages=1\nno_keyring=1' ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-nokeyring-foreign-kwallet-autologin auto_rc=$lm_sim_sway_nk_auto_rc pw_rc=$lm_sim_sway_nk_pw_rc auto_choices=$lm_sim_sway_nk_auto_choices choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_sway_nk_auto_out/$lm_sim_sway_nk_pw_out]"
+fi
 
 # Live round-trip with real uninstall.sh --keyring-only and enable-autologin.sh via unshare -r (if available)
 if unshare -r true >/dev/null 2>&1; then

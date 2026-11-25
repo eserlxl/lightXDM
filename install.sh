@@ -8697,18 +8697,23 @@ run_login_mode() {
       return 1
     fi
     local prior_keyring=""
-    prior_keyring="$(read_pam_state_file "$PAM_KEYRING_STATE" 0 2>/dev/null || true)"
-    case "$prior_keyring" in
-      gnome | kwallet) ;;
-      *) prior_keyring="" ;;
-    esac
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      if ! prior_keyring="$(builtin_de_keyring_backend "$SAVED_CHOICES_DE" 2>/dev/null)"; then
+        prior_keyring="$(read_pam_state_file "$PAM_KEYRING_STATE" 0 2>/dev/null || true)"
+        case "$prior_keyring" in
+          gnome | kwallet) ;;
+          *) prior_keyring="" ;;
+        esac
+      fi
+    fi
     _login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only || return 1
     if _login_mode_has_custom_env; then
       _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$real_user" || return 1
     else
       enable_autologin "$real_user" || return 1
     fi
-    update_install_choices_keyring "$prior_keyring" 1
+    update_install_choices_keyring "$prior_keyring" 1 "$target_de"
     log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
     return 0
   fi
