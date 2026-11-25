@@ -5184,7 +5184,9 @@ else
 fi
 # The pinned list must name every version of every bundled home template, the current ones included.
 if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if template_history="$(bash "$REPO_ROOT/tests/template-history.sh")" &&
+  if [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" == true ]]; then
+    skip "dotfiles/template-history.sha256 matches the git history (shallow clone)"
+  elif template_history="$(bash "$REPO_ROOT/tests/template-history.sh")" &&
     [[ -n "$template_history" && "$template_history" == "$(<"$REPO_ROOT/dotfiles/template-history.sha256")" ]]; then
     pass "dotfiles/template-history.sha256 lists every version of the bundled home templates"
   else
@@ -5192,6 +5194,52 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 else
   skip "dotfiles/template-history.sha256 matches the git history (not a git checkout)"
+fi
+
+# tests/template-history.sh skips --check and refuses generate in a shallow clone
+if ! command -v git >/dev/null 2>&1; then
+  skip "tests/template-history.sh shallow-clone skip and generate refusal (git unavailable)"
+else
+  th_full_dir="$TMP_DIR/th-full"
+  th_shallow_dir="$TMP_DIR/th-shallow"
+  rm -rf -- "$th_full_dir" "$th_shallow_dir"
+  mkdir -p "$th_full_dir/tests" "$th_full_dir/dotfiles"
+  cp -- "$REPO_ROOT/tests/template-history.sh" "$th_full_dir/tests/template-history.sh"
+  printf '#!/usr/bin/env bash\necho v1\n' >"$th_full_dir/dotfiles/.bash_profile"
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" init -q
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" add -- tests/template-history.sh dotfiles/.bash_profile
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m first
+  printf '#!/usr/bin/env bash\necho v2\n' >"$th_full_dir/dotfiles/.bash_profile"
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" add -- dotfiles/.bash_profile
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m second
+  env -u GIT_DIR -u GIT_WORK_TREE git clone -q --depth 1 "file://$th_full_dir" "$th_shallow_dir"
+
+  th_sh_chk_out_file="$TMP_DIR/th-shallow-check.out"
+  th_sh_chk_err_file="$TMP_DIR/th-shallow-check.err"
+  th_sh_gen_out_file="$TMP_DIR/th-shallow-gen.out"
+  th_sh_gen_err_file="$TMP_DIR/th-shallow-gen.err"
+  set +e
+  (
+    cd "$th_shallow_dir" || exit 1
+    env -u GIT_DIR -u GIT_WORK_TREE bash tests/template-history.sh --check
+  ) >"$th_sh_chk_out_file" 2>"$th_sh_chk_err_file"
+  th_sh_chk_rc=$?
+  (
+    cd "$th_shallow_dir" || exit 1
+    env -u GIT_DIR -u GIT_WORK_TREE bash tests/template-history.sh
+  ) >"$th_sh_gen_out_file" 2>"$th_sh_gen_err_file"
+  th_sh_gen_rc=$?
+  set -e
+  th_sh_chk_out="$(<"$th_sh_chk_out_file")"
+  th_sh_gen_out="$(<"$th_sh_gen_out_file")"
+  th_sh_gen_err="$(<"$th_sh_gen_err_file")"
+  if [[ $th_sh_chk_rc -eq 0 && "$th_sh_chk_out" == *"shallow clone"* &&
+    $th_sh_gen_rc -eq 1 && -z "$th_sh_gen_out" &&
+    "$th_sh_gen_err" == *"refusing to regenerate"* && "$th_sh_gen_err" == *"git fetch --unshallow"* ]]; then
+    pass "tests/template-history.sh skips --check and refuses generate in a shallow clone"
+  else
+    fail "tests/template-history.sh shallow-clone behavior (chk_rc=$th_sh_chk_rc chk_out=$th_sh_chk_out gen_rc=$th_sh_gen_rc gen_out=$th_sh_gen_out gen_err=$th_sh_gen_err)"
+  fi
 fi
 
 # lint.sh checks a hand-written list; every tracked shell script and session template must be on it.

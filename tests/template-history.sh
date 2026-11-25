@@ -17,7 +17,7 @@ home-dotfile template in git history and tracked working-tree files.
 
   (no args)   Print sorted "<sha256>  <pathspec>" lines to stdout.
   --check     Compare generated lines against dotfiles/template-history.sha256
-              (skips with exit 0 when .git is absent; exits 1 on drift).
+              (skips with exit 0 when .git is absent or shallow; exits 1 on drift).
   -h, --help  Show this help message and exit.
 EOF
 }
@@ -68,9 +68,21 @@ generate_history() {
   done | LC_ALL=C sort -u
 }
 
+in_git_work_tree() {
+  [[ -e .git ]] && command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1
+}
+
+is_shallow() {
+  [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == true ]]
+}
+
 if [[ "$mode" == "check" ]]; then
-  if [[ ! -e .git ]] || ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if ! in_git_work_tree; then
     echo "Skipping dotfiles/template-history.sha256 check (.git absent or not a git work tree)."
+    exit 0
+  fi
+  if is_shallow; then
+    echo "Skipping dotfiles/template-history.sha256 check (shallow clone; run git fetch --unshallow for the full history)."
     exit 0
   fi
   if [[ ! -f dotfiles/template-history.sha256 ]]; then
@@ -88,6 +100,11 @@ if [[ "$mode" == "check" ]]; then
   if command -v diff >/dev/null 2>&1; then
     diff -u dotfiles/template-history.sha256 <(printf '%s\n' "$generated") >&2 || true
   fi
+  exit 1
+fi
+
+if in_git_work_tree && is_shallow; then
+  echo "Error: refusing to regenerate dotfiles/template-history.sha256 in a shallow clone; run git fetch --unshallow first." >&2
   exit 1
 fi
 
