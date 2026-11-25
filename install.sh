@@ -3000,12 +3000,17 @@ save_install_choices() {
   fi
 }
 # Update keyring= ($1 when non-empty, else keep existing) and no_keyring= ($2) in install-choices in place.
+# When target_de ($3) is given and differs from the saved de=, leave install-choices unchanged with a note.
 update_install_choices_keyring() {
-  local new_keyring="${1:-}" new_no_keyring="${2:-}" file
+  local new_keyring="${1:-}" new_no_keyring="${2:-}" target_de="${3:-}" file
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   local -a saved_pkgs=()
   file="$(install_choices_file)"
   read_install_choices "$file" && [[ -n "$SAVED_CHOICES_DE" ]] || return 0
+  if [[ -n "$target_de" && "$target_de" != "$SAVED_CHOICES_DE" ]]; then
+    log "Note: leaving saved install choices ($file, de=$SAVED_CHOICES_DE) unchanged because this run targeted $target_de."
+    return 0
+  fi
   [[ -n "$new_keyring" ]] && SAVED_CHOICES_KEYRING="$new_keyring"
   SAVED_CHOICES_NO_KEYRING="$new_no_keyring"
   if [[ -n "$SAVED_CHOICES_PACKAGES" ]]; then
@@ -8537,6 +8542,41 @@ _login_mode_check_state_target() {
   fi
 }
 
+# Resolve the keyring backend for --login-mode password or --pam-only:
+# built-in desktop backend, explicit --keyring, PAM_KEYRING_STATE, install-choices for the same desktop,
+# active login PAM lines, or default gnome.
+_resolve_password_keyring_backend() {
+  local target_de="$1" explicit_keyring="${2:-}" probe_preview="${3:-1}"
+  local builtin_backend="" rec="" pam_txt=""
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
+  if [[ -n "$builtin_backend" ]]; then
+    printf '%s\n' "$builtin_backend"
+    return 0
+  fi
+  if [[ -n "$explicit_keyring" ]]; then
+    printf '%s\n' "$explicit_keyring"
+    return 0
+  fi
+  rec="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null || true)"
+  if [[ "$rec" == "gnome" || "$rec" == "kwallet" ]]; then
+    printf '%s\n' "$rec"
+    return 0
+  fi
+  if read_install_choices && [[ -n "$SAVED_CHOICES_KEYRING" ]] &&
+    [[ -z "$SAVED_CHOICES_DE" || "$SAVED_CHOICES_DE" == "$target_de" ]]; then
+    printf '%s\n' "$SAVED_CHOICES_KEYRING"
+    return 0
+  fi
+  pam_txt="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null || true)"
+  if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$pam_txt" &&
+    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$pam_txt"; then
+    printf 'kwallet\n'
+    return 0
+  fi
+  printf 'gnome\n'
+}
+
 # Switch an existing lightXDM setup between password+PAM keyring unlock and passwordless TTY1 autologin
 # without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
@@ -8691,35 +8731,6 @@ run_login_mode() {
     return 1
   fi
 
-  _resolve_password_keyring_backend() {
-    local probe_preview="${1:-1}" rec="" pam_txt=""
-    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
-    if [[ -n "$builtin_backend" ]]; then
-      printf '%s\n' "$builtin_backend"
-      return 0
-    fi
-    if [[ -n "$keyring" ]]; then
-      printf '%s\n' "$keyring"
-      return 0
-    fi
-    rec="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null || true)"
-    if [[ "$rec" == "gnome" || "$rec" == "kwallet" ]]; then
-      printf '%s\n' "$rec"
-      return 0
-    fi
-    if read_install_choices && [[ -n "$SAVED_CHOICES_KEYRING" ]]; then
-      printf '%s\n' "$SAVED_CHOICES_KEYRING"
-      return 0
-    fi
-    pam_txt="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null || true)"
-    if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$pam_txt" &&
-      ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$pam_txt"; then
-      printf 'kwallet\n'
-      return 0
-    fi
-    printf 'gnome\n'
-  }
-
   check_tty1_getty || return 1
   if [[ ! -f "$SCRIPT_DIR/enable-autologin.sh" ]]; then
     log "ERROR: Missing enable-autologin.sh under $SCRIPT_DIR."
@@ -8733,7 +8744,7 @@ run_login_mode() {
 
   local resolved_keyring=""
   if [[ $preview -eq 1 ]]; then
-    resolved_keyring="$(_resolve_password_keyring_backend 1)"
+    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 1)"
     printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' "$target_de" "$resolved_keyring"
     local auto_status_out="" auto_line="" auto_file="" auto_needs_root=0
     local -a auto_warnings=() auto_notes=()
@@ -8775,7 +8786,7 @@ run_login_mode() {
 
   check_root || return $?
   authenticate_sudo "$non_interactive" "$real_user"
-  resolved_keyring="$(_resolve_password_keyring_backend 0)"
+  resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 0)"
 
   local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 0
@@ -8812,7 +8823,7 @@ run_login_mode() {
   if [[ "$target_de" == "gnome" ]]; then
     configure_gnome_session_type "$target_de" "$real_user" 0 0 || return 1
   fi
-  update_install_choices_keyring "$resolved_keyring" 0
+  update_install_choices_keyring "$resolved_keyring" 0 "$target_de"
   log "Login mode switched to password login with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
 }
 
@@ -9157,10 +9168,10 @@ Options:
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
                     enabled stay enabled, PAM lines you removed stay removed (ones a .pacnew merge removed
                     come back); autologin stays as it is (combinable with --dry-run and --non-interactive)
-  --pam-only        only add lightXDM's lines for --de <id> to /etc/pam.d/login (keyring unlock, and GNOME's
-                    session-type block); no packages, dotfiles or display managers change, and the saved
-                    choices only record the keyring it turns on
-                    (with --no-keyring, only GNOME's block)
+  --pam-only        only add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
+                    (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
+                    managers change, and the saved choices only record the keyring it turns on when
+                    targeting the saved desktop (with --no-keyring, only GNOME's block)
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state, disabled display
                     managers and TTY1 autologin status without sudo or changes (use alone, or with --json)
   --json            with --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session, print the read-only result as structured JSON on stdout
@@ -9761,9 +9772,8 @@ EOF
       exit 1
     fi
     if [[ $de_specified -eq 0 ]]; then
-      log "--pam-only requires --de <id>"
-      echo "$usage" >&2
-      exit 1
+      de="$(saved_install_de)" || exit 1
+      de_specified=1
     fi
     # A PAM-only run installs no packages (custom ids need --no-packages anyway).
     no_packages=1
@@ -9963,7 +9973,11 @@ EOF
 
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
-      preview_pam_only "$de" "$no_keyring" "$keyring"
+      local pam_only_keyring="$keyring"
+      if [[ $no_keyring -eq 0 && -z "$pam_only_keyring" ]]; then
+        pam_only_keyring="$(_resolve_password_keyring_backend "$de" "" 1)"
+      fi
+      preview_pam_only "$de" "$no_keyring" "$pam_only_keyring"
     elif [[ -n "$install_session" ]]; then
       local mode_label="x11" template_action="create" preview_rc=0 preview_tmpl_dir=""
       local SESSION_PREVIEW_TEMPLATE="" SESSION_PREVIEW_DEST=""
@@ -10089,8 +10103,10 @@ EOF
     if [[ $no_keyring -eq 1 ]]; then
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
-      configure_pam "$de" 0 "$keyring"
-      update_install_choices_keyring "$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")" 0
+      local pam_only_keyring=""
+      pam_only_keyring="$(_resolve_password_keyring_backend "$de" "$keyring" 0)"
+      configure_pam "$de" 0 "$pam_only_keyring"
+      update_install_choices_keyring "$pam_only_keyring" 0 "$de"
     fi
     configure_gnome_session_type "$de" "$real_user"
     log "Done (--pam-only): only $LOGIN_FILE and GNOME's session-type file were set up; packages, dotfiles and display managers are unchanged, and the saved choices change only to record the keyring now in use."

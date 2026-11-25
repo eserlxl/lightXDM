@@ -12904,7 +12904,7 @@ printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session 
 po_run() {
   : >"$po_dir/stub.log"
   # shellcheck disable=SC2016  # expand inside the child shell
-  env HOME="$po_home" PATH="$dr_bin:$STUB_BIN:$PATH" STUB_LOG="$po_dir/stub.log" LOGIN_FILE="$po_dir/login" \
+  env -u XDG_STATE_HOME HOME="$po_home" PATH="$dr_bin:$STUB_BIN:$PATH" STUB_LOG="$po_dir/stub.log" LOGIN_FILE="$po_dir/login" \
     PAM_KEYRING_STATE="$po_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$po_dir/pam-login-base" \
     GNOME_SESSION_TYPE_DEST="$po_dir/gnome-session-type.conf" DM_STATE_FILE="$po_dir/dm-state" \
     DISPLAY_MANAGER_LINK="$po_dir/display-manager.service" AUTOLOGIN_DROPIN_DIR="$po_dir/getty.d" \
@@ -12936,12 +12936,97 @@ set +e
 po_out="$(po_run --pam-only)"
 status=$?
 set -e
-[[ $status -eq 1 && ! -s "$po_dir/stub.log" && "$po_out" == *"--pam-only requires --de <id>"* && "$po_out" == *"Usage:"* ]] ||
-  po_report+=" [without --de: status=$status, log=$(cat "$po_dir/stub.log"), output=$po_out]"
+[[ $status -eq 1 && ! -s "$po_dir/stub.log" && "$po_out" == *"No saved install choices"* ]] ||
+  po_report+=" [without --de and no saved choices: status=$status, log=$(cat "$po_dir/stub.log"), output=$po_out]"
 if [[ -z "$po_report" ]]; then
   pass "install.sh --pam-only adds only lightXDM's PAM lines and GNOME block, and previews only that"
 else
   fail "install.sh --pam-only:$po_report"
+fi
+
+# --pam-only defaults to saved install-choices when --de is omitted, preserves a custom desktop's
+# recorded kwallet backend when --keyring is omitted, and leaves install-choices untouched (with a note)
+# when --de targets a different desktop than the saved one.
+po_saved_dir="$TMP_DIR/pam_only_saved"
+po_saved_home="$po_saved_dir/home"
+mkdir -p "$po_saved_home/.local/state/lightxdm" "$po_saved_home/.config/lightxdm"
+po_saved_choices="$po_saved_home/.local/state/lightxdm/install-choices"
+po_saved_stock="$po_saved_dir/stock"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$po_saved_stock"
+po_saved_run() {
+  : >"$po_saved_dir/stub.log"
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env -u XDG_STATE_HOME HOME="$po_saved_home" PATH="$dr_bin:$STUB_BIN:$PATH" STUB_LOG="$po_saved_dir/stub.log" \
+    LOGIN_FILE="$po_saved_dir/login" PAM_KEYRING_STATE="$po_saved_dir/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$po_saved_dir/pam-login-base" GNOME_SESSION_TYPE_DEST="$po_saved_dir/gnome-session-type.conf" \
+    DM_STATE_FILE="$po_saved_dir/dm-state" DISPLAY_MANAGER_LINK="$po_saved_dir/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$po_saved_dir/getty.d" \
+    bash -c 'source "$1/install.sh"; shift; check_root() { :; }; main "$@"' _ "$REPO_ROOT" "$@" 2>&1
+}
+po_saved_report=""
+# 1) Built-in saved desktop (plasma): --pam-only without --de previews and applies kwallet and updates install-choices.
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+rm -f -- "$po_saved_dir/pam-keyring" "$po_saved_dir/pam-login-base" "$po_saved_dir/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\nno_keyring=1\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --dry-run --pam-only)" || po_saved_report+=" [plasma dry-run failed: $po_saved_out]"
+if [[ "$po_saved_out" != *"Desktop: plasma (--pam-only:"* || "$po_saved_out" != *"pam_kwallet5.so"* ||
+  -e "$po_saved_dir/pam-keyring" || "$(cat "$po_saved_choices")" != $'de=plasma\nno_packages=1\nno_keyring=1' ]]; then
+  po_saved_report+=" [plasma dry-run: out=$po_saved_out choices=$(cat "$po_saved_choices" 2>&1)]"
+fi
+po_saved_out="$(po_saved_run --pam-only)" || po_saved_report+=" [plasma live failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_gnome_keyring.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=plasma\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]]; then
+  po_saved_report+=" [plasma live: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+# 2) Custom kwallet desktop: --pam-only without --de/--keyring and --pam-only --de sway without --keyring keep pam_kwallet5.so.
+printf '#!/bin/bash\nexec sway\n' >"$po_saved_home/.config/lightxdm/.wayland-session-sway"
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+rm -f -- "$po_saved_dir/pam-keyring" "$po_saved_dir/pam-login-base"
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=1\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --dry-run --pam-only)" || po_saved_report+=" [custom dry-run failed: $po_saved_out]"
+if [[ "$po_saved_out" != *"Desktop: sway (--pam-only:"* || "$po_saved_out" != *"pam_kwallet5.so"* ||
+  "$po_saved_out" == *"pam_gnome_keyring.so"* ]]; then
+  po_saved_report+=" [custom dry-run: out=$po_saved_out]"
+fi
+po_saved_out="$(po_saved_run --pam-only)" || po_saved_report+=" [custom live no-de failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_gnome_keyring.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]]; then
+  po_saved_report+=" [custom live no-de: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+# Custom desktop with legacy install-choices (no keyring=) and kwallet in pam-keyring keeps pam_kwallet5.so via --de sway.
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+printf 'kwallet\n' >"$po_saved_dir/pam-keyring"
+printf 'de=sway\nno_packages=1\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --pam-only --de sway)" || po_saved_report+=" [custom legacy --de sway failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$po_saved_dir/login" ||
+  grep -Fq 'pam_gnome_keyring.so' "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]]; then
+  po_saved_report+=" [custom legacy --de sway: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+# 3) --pam-only targeting another desktop than install-choices leaves install-choices unchanged with a note.
+cp -- "$po_saved_stock" "$po_saved_dir/login"
+rm -f -- "$po_saved_dir/pam-keyring"
+printf 'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$po_saved_choices"
+po_saved_out="$(po_saved_run --pam-only --de plasma)" || po_saved_report+=" [other-de failed: $po_saved_out]"
+if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
+  [[ "$(cat "$po_saved_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+    "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+    "$po_saved_out" != *"leaving saved install choices"* ||
+    "$po_saved_out" != *"de=i3"* || "$po_saved_out" != *"targeted plasma"* ]]; then
+  po_saved_report+=" [other-de: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
+fi
+if [[ -z "$po_saved_report" ]]; then
+  pass "install.sh --pam-only defaults to saved desktop/keyring, keeps custom kwallet, and preserves install-choices for other desktops"
+else
+  fail "install.sh --pam-only saved desktop/keyring:$po_saved_report"
 fi
 # --pam-only (the command --update suggests) puts lightXDM's lines back into a login file a .pacnew
 # merge replaced outside --update; it records the merged version too, so removing the lines by hand
@@ -25553,6 +25638,23 @@ set -e
 if [[ $lm_sim_old_rc -ne 0 || "$lm_sim_old_out" != *"Login mode: password (de=sway, keyring=gnome; dry run"* ]]; then
   lm_ok=0
   lm_report+=" [sim-old-choices-fallback rc=$lm_sim_old_rc out=$lm_sim_old_out]"
+fi
+# --login-mode password targeting another desktop than install-choices leaves install-choices unchanged with a note.
+printf 'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring" "$lm_case/etc/lightxdm/gnome-session-type.conf"
+set +e
+lm_sim_other_de_out="$(run_lm_sim_cmd --login-mode password --de plasma --non-interactive 2>&1)"
+lm_sim_other_de_rc=$?
+set -e
+if [[ $lm_sim_other_de_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+  "$lm_sim_other_de_out" != *"leaving saved install choices"* ||
+  "$lm_sim_other_de_out" != *"de=i3"* || "$lm_sim_other_de_out" != *"targeted plasma"* ]] ||
+  ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-other-de-preserves-choices rc=$lm_sim_other_de_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_sim_other_de_out]"
 fi
 
 # Live round-trip with real uninstall.sh --keyring-only and enable-autologin.sh via unshare -r (if available)
