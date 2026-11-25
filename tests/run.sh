@@ -8360,6 +8360,11 @@ vs_dir="$TMP_DIR/verify-session"
 mkdir -p "$vs_dir/bin"
 cat >"$vs_dir/bin/loginctl" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$*" == "show-session auto -p Id" ]]; then
+  printf '%s\n' "$*" >>"${LOGINCTL_AUTO_LOG:-/dev/null}"
+  printf '%s\n' "${LOGINCTL_AUTO_OUTPUT:-}"
+  exit "${LOGINCTL_AUTO_EXIT:-0}"
+fi
 printf '%s\n' "$*" >>"$LOGINCTL_LOG"
 if [[ -n "${LOGINCTL_EXIT:-}" && "$LOGINCTL_EXIT" != 0 ]]; then
   printf '%s\n' "${LOGINCTL_ERR:-Session error}" >&2
@@ -8551,7 +8556,7 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert d["mode"] == "verify-session", d
 assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
-assert d["de"] == "plasma" and d["session_id"] == "2", d
+assert d["de"] == "plasma" and d["session_id"] == "2" and d["session_id_source"] == "env", d
 assert d["session"] == {
     "tty": "tty1",
     "expected_tty": "tty1",
@@ -9010,6 +9015,100 @@ PY
     pass "--verify-session skips Power-off without calling pkcheck when XDG_SESSION_ID is unset"
   else
     fail "--verify-session power-off unset XDG_SESSION_ID (status=$vs_status, out=$vs_output, pkcheck=$(cat "$vs_dir/pkcheck.log"))"
+  fi
+
+  # 5c) Unset XDG_SESSION_ID resolves the session via `loginctl show-session auto -p Id` when available.
+  : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/loginctl-auto.log"
+  : >"$ck_dir/busctl.log"
+  : >"$vs_dir/pkcheck.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_AUTO_LOG="$vs_dir/loginctl-auto.log" LOGINCTL_AUTO_OUTPUT="Id=7" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  vs_largs="$(cat "$vs_dir/loginctl.log")"
+  vs_aargs="$(cat "$vs_dir/loginctl-auto.log")"
+  vs_pargs="$(cat "$vs_dir/pkcheck.log")"
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"TTY: ok (tty1, class=user; session 7 resolved by loginctl (XDG_SESSION_ID unset))"* &&
+    "$vs_output" == *"Session type: ok (wayland for plasma)"* &&
+    "$vs_output" == *"Keyring: ok (kwallet collection 'kdewallet' is unlocked)"* &&
+    "$vs_output" == *"Power-off: ok (org.freedesktop.login1.power-off is allowed without a password)"* &&
+    "$vs_aargs" == "show-session auto -p Id" &&
+    "$vs_largs" == "show-session 7 -p TTY -p Type -p Class" &&
+    -s "$vs_dir/pkcheck.log" && "$vs_pargs" =~ $vs_pk_re && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session resolves session via loginctl show-session auto when XDG_SESSION_ID is unset"
+  else
+    fail "--verify-session loginctl auto resolve (status=$vs_status, out=$vs_output, auto=$vs_aargs, loginctl=$vs_largs, pkcheck=$vs_pargs)"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/loginctl-auto.log"
+  : >"$ck_dir/busctl.log"
+  : >"$vs_dir/pkcheck.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_AUTO_LOG="$vs_dir/loginctl-auto.log" LOGINCTL_AUTO_EXIT=1 \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/loginctl.log" && ! -s "$vs_dir/pkcheck.log" && ! -s "$STUB_LOG" &&
+    "$vs_output" == *"TTY: skip (XDG_SESSION_ID is unset; run from inside the desktop session)"* &&
+    "$vs_output" == *"Session type: skip (XDG_SESSION_ID is unset; run from inside the desktop session)"* &&
+    "$vs_output" == *"Power-off: skip (XDG_SESSION_ID is unset; run from inside the desktop session)"* ]]; then
+    pass "--verify-session skips TTY, Session type, and Power-off when loginctl show-session auto fails"
+  else
+    fail "--verify-session loginctl auto failure (status=$vs_status, out=$vs_output, loginctl=$(cat "$vs_dir/loginctl.log"), pkcheck=$(cat "$vs_dir/pkcheck.log"))"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/loginctl-auto.log"
+  : >"$ck_dir/busctl.log"
+  : >"$vs_dir/pkcheck.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_AUTO_LOG="$vs_dir/loginctl-auto.log" LOGINCTL_AUTO_OUTPUT="Id=7" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    PKCHECK_LOG="$vs_dir/pkcheck.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" && ! -s "$STUB_LOG" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert d["session_id"] == "7" and d["session_id_source"] == "loginctl", d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["tty"]["status"] == "ok", checks
+assert checks["tty"]["detail"] == "tty1, class=user; session 7 resolved by loginctl (XDG_SESSION_ID unset)", checks
+assert checks["type"]["status"] == "ok" and checks["power_off"]["status"] == "ok", checks
+PY
+  then
+    pass "--verify-session --json reports session_id and session_id_source loginctl when resolved via show-session auto"
+  else
+    fail "--verify-session --json loginctl auto resolve (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
 fi
 

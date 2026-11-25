@@ -140,7 +140,26 @@ run_verify_session() {
     expected_type="x11"
   fi
 
-  local session_id="${XDG_SESSION_ID:-}"
+  local session_id="${XDG_SESSION_ID:-}" session_id_source="" session_resolved=0
+  if [[ -n "$session_id" ]]; then
+    session_id_source="env"
+  elif command -v loginctl >/dev/null 2>&1; then
+    local auto_out="" auto_line="" auto_id=""
+    if auto_out="$(loginctl show-session auto -p Id 2>/dev/null)"; then
+      while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+        case "$auto_line" in
+          Id=*)
+            auto_id="${auto_line#Id=}"
+            if [[ -n "$auto_id" && "$auto_id" =~ ^[[:alnum:]_.-]+$ ]]; then
+              session_id="$auto_id"
+              session_id_source="loginctl"
+              session_resolved=1
+            fi
+            ;;
+        esac
+      done <<<"$auto_out"
+    fi
+  fi
   local session_tty="" session_type="" logind_type="" session_class="" type_source=""
   local tty_status="ok" tty_detail="" tty_fix=""
   local type_status="ok" type_detail="" type_fix=""
@@ -229,6 +248,7 @@ run_verify_session() {
         failures=$((failures + 1))
       fi
     fi
+    [[ $session_resolved -eq 0 ]] || tty_detail+="; session $session_id resolved by loginctl (XDG_SESSION_ID unset)"
   fi
 
   local keyring_backend="" keyring_collection="login" keyring_out="" keyring_rc=0
@@ -320,6 +340,7 @@ run_verify_session() {
     printf '  "failures": %d,\n' "$failures"
     printf '  "de": %s,\n' "$(json_str_or_null "$de")"
     printf '  "session_id": %s,\n' "$(json_str_or_null "$session_id")"
+    printf '  "session_id_source": %s,\n' "$(json_str_or_null "$session_id_source")"
     printf '  "session": {\n'
     printf '    "tty": %s,\n' "$(json_str_or_null "$session_tty")"
     printf '    "expected_tty": "tty1",\n'
