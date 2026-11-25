@@ -224,6 +224,7 @@ export X11_KEYBOARD_CONF=/nonexistent
 export KXKB_CONF=/nonexistent
 export GSETTINGS_BIN=/nonexistent
 export XFCE_KEYBOARD_CONF=/nonexistent
+export LXQT_KEYBOARD_CONF=/nonexistent
 # --preflight and --doctor read /etc/locale.conf; keep every run off the host file.
 mkdir -p "$TMP_DIR/etc" && : >"$TMP_DIR/etc/locale.conf"
 export LOCALE_CONF="$TMP_DIR/etc/locale.conf"
@@ -17737,6 +17738,7 @@ preflight_env=(
   KXKB_CONF=/nonexistent
   GSETTINGS_BIN=/nonexistent
   XFCE_KEYBOARD_CONF=/nonexistent
+  LXQT_KEYBOARD_CONF=/nonexistent
 )
 preflight_ok=1
 preflight_report=""
@@ -18406,8 +18408,43 @@ for gs_pair in \
   gs_val="${gs_pair#*:}"
   cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
 #!/bin/sh
-printf '%s\n' "\$*" >"$gsettings_stub_log"
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
 printf '%s\n' "$gs_val"
+EOF
+  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
+done
+
+for gs_cinn_pair in \
+  "cinnamon_de:[('xkb', 'de'), ('xkb', 'us')]" \
+  "cinnamon_us:[('xkb', 'us')]"; do
+  gs_name="${gs_cinn_pair%%:*}"
+  gs_val="${gs_cinn_pair#*:}"
+  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
+if [ "\$2" = "org.cinnamon.desktop.input-sources" ]; then
+  printf '%s\n' "$gs_val"
+else
+  printf '%s\n' "@a(ss) []"
+fi
+EOF
+  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
+done
+
+for gs_mate_pair in \
+  "mate_de:['de', 'us']" \
+  "mate_us:['us']" \
+  "mate_empty:@as []"; do
+  gs_name="${gs_mate_pair%%:*}"
+  gs_val="${gs_mate_pair#*:}"
+  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
+if [ "\$2" = "org.mate.peripherals-keyboard-xkb.kbd" ]; then
+  printf '%s\n' "$gs_val"
+else
+  printf '%s\n' "@a(ss) []"
+fi
 EOF
   chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
 done
@@ -18456,7 +18493,7 @@ pf_km_gs_empty_rc=$?
 set -e
 if [[ $pf_km_gs_empty_rc -ne 0 || "$pf_km_gs_empty" == *"Console keymap"* ||
   "$pf_km_gs_empty" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings empty preflight rc=$pf_km_gs_empty_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_empty]"
 fi
@@ -18476,6 +18513,88 @@ if [[ $pf_km_gs_fr_rc -ne 0 || "$pf_km_gs_fr" != *"Console keymap: WARN"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings ibus+fr preflight rc=$pf_km_gs_fr_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_fr]"
+fi
+
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_cinn_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=cinnamon PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_cinn_de_rc=$?
+set -e
+if [[ $pf_km_gs_cinn_de_rc -ne 0 || "$pf_km_gs_cinn_de" != *"Console keymap: WARN"* ||
+  "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_gs_cinn_de" != *"Preflight: PASS"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings cinnamon de preflight rc=$pf_km_gs_cinn_de_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_cinn_de]"
+fi
+
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_cinn_us="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=cinnamon PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_us" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_cinn_us_rc=$?
+set -e
+if [[ $pf_km_gs_cinn_us_rc -ne 0 || "$pf_km_gs_cinn_us" == *"Console keymap"* ||
+  "$pf_km_gs_cinn_us" != *"Preflight: PASS"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings cinnamon us preflight rc=$pf_km_gs_cinn_us_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_cinn_us]"
+fi
+
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_mate_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=mate-session-manager PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_mate_de_rc=$?
+set -e
+if [[ $pf_km_gs_mate_de_rc -ne 0 || "$pf_km_gs_mate_de" != *"Console keymap: WARN"* ||
+  "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_gs_mate_de" != *"Preflight: PASS"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings mate de preflight rc=$pf_km_gs_mate_de_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_de]"
+fi
+
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_mate_us="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=mate-session-manager PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_us" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_mate_us_rc=$?
+set -e
+if [[ $pf_km_gs_mate_us_rc -ne 0 || "$pf_km_gs_mate_us" == *"Console keymap"* ||
+  "$pf_km_gs_mate_us" != *"Preflight: PASS"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings mate us preflight rc=$pf_km_gs_mate_us_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_us]"
+fi
+
+: >"$gsettings_stub_log"
+set +e
+pf_km_gs_mate_empty="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=mate-session-manager PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_empty" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_gs_mate_empty_rc=$?
+set -e
+if [[ $pf_km_gs_mate_empty_rc -ne 0 || "$pf_km_gs_mate_empty" == *"Console keymap"* ||
+  "$pf_km_gs_mate_empty" != *"Preflight: PASS"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  preflight_ok=0
+  preflight_report+=" [gsettings mate empty preflight rc=$pf_km_gs_mate_empty_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_empty]"
 fi
 
 : >"$gsettings_stub_log"
@@ -18574,6 +18693,87 @@ if [[ $pf_km_xfce_missing_rc -ne 0 || "$pf_km_xfce_missing" == *"Console keymap"
   "$pf_km_xfce_missing" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [xfce missing preflight rc=$pf_km_xfce_missing_rc out=$pf_km_xfce_missing]"
+fi
+
+cat >"$TMP_DIR/lxqt_session_de.conf" <<'EOF'
+[General]
+__userfile__=true
+window_manager=openbox
+
+[Keyboard]
+beep=false
+layout=de,us
+model=pc105
+variant=
+EOF
+cat >"$TMP_DIR/lxqt_session_us.conf" <<'EOF'
+[General]
+__userfile__=true
+layout=de
+
+[Keyboard]
+layout=us
+EOF
+cat >"$TMP_DIR/lxqt_session_empty.conf" <<'EOF'
+[Keyboard]
+layout=
+model=pc105
+EOF
+
+set +e
+pf_km_lxqt_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=lxqt-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_de.conf" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_lxqt_de_rc=$?
+set -e
+if [[ $pf_km_lxqt_de_rc -ne 0 || "$pf_km_lxqt_de" != *"Console keymap: WARN"* ||
+  "$pf_km_lxqt_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_lxqt_de" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [lxqt de preflight rc=$pf_km_lxqt_de_rc out=$pf_km_lxqt_de]"
+fi
+
+set +e
+pf_km_lxqt_us="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=lxqt-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_us.conf" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_lxqt_us_rc=$?
+set -e
+if [[ $pf_km_lxqt_us_rc -ne 0 || "$pf_km_lxqt_us" == *"Console keymap"* ||
+  "$pf_km_lxqt_us" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [lxqt us preflight rc=$pf_km_lxqt_us_rc out=$pf_km_lxqt_us]"
+fi
+
+set +e
+pf_km_lxqt_empty="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=lxqt-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_empty.conf" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_lxqt_empty_rc=$?
+set -e
+if [[ $pf_km_lxqt_empty_rc -ne 0 || "$pf_km_lxqt_empty" == *"Console keymap"* ||
+  "$pf_km_lxqt_empty" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [lxqt empty preflight rc=$pf_km_lxqt_empty_rc out=$pf_km_lxqt_empty]"
+fi
+
+set +e
+pf_km_lxqt_missing="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=lxqt-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_lxqt_missing_rc=$?
+set -e
+if [[ $pf_km_lxqt_missing_rc -ne 0 || "$pf_km_lxqt_missing" == *"Console keymap"* ||
+  "$pf_km_lxqt_missing" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [lxqt missing preflight rc=$pf_km_lxqt_missing_rc out=$pf_km_lxqt_missing]"
 fi
 
 set +e
@@ -19316,6 +19516,7 @@ run_doctor_cmd() {
     KXKB_CONF="${DOCTOR_KXKB_CONF-${KXKB_CONF:-/nonexistent}}" \
     GSETTINGS_BIN="${DOCTOR_GSETTINGS_BIN-${GSETTINGS_BIN:-/nonexistent}}" \
     XFCE_KEYBOARD_CONF="${DOCTOR_XFCE_KEYBOARD_CONF-${XFCE_KEYBOARD_CONF:-/nonexistent}}" \
+    LXQT_KEYBOARD_CONF="${DOCTOR_LXQT_KEYBOARD_CONF-${LXQT_KEYBOARD_CONF:-/nonexistent}}" \
     PATH="$doctor_bin:/usr/bin:/bin" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
@@ -19505,7 +19706,7 @@ doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
   AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
   LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
   KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent \
-  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
+  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
   bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_doctor 0' _ "$REPO_ROOT" 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
   "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
@@ -20603,7 +20804,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
-  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -20617,6 +20818,55 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-fr rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-cinn-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-cinn-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
 
 : >"$gsettings_stub_log"
@@ -20655,6 +20905,36 @@ doc_out="$(XFCE_KEYBOARD_CONF=/nonexistent run_doctor_cmd --doctor 2>&1)" || doc
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-xfce-missing rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-de rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_us.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-us rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_empty.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-empty rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF=/nonexistent run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-missing rc=$doc_rc out=[$doc_out];"
 fi
 
 # Doctor warns on missing system locale
@@ -25152,13 +25432,13 @@ onb_report=""
 set +e
 onb_custom_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_custom_rc=$?
 onb_custom_json_err="$onb_case/custom_json.err"
 onb_custom_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_custom_json_err")"
 onb_custom_json_rc=$?
 set -e
@@ -25178,7 +25458,7 @@ fi
 set +e
 onb_way_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/fish ONB_PKGS="" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_way_rc=$?
 set -e
@@ -25217,12 +25497,12 @@ printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/instal
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_gnome_rc=$?
 onb_gnome_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
 onb_gnome_json_rc=$?
 set -e
@@ -25286,28 +25566,28 @@ chmod 444 "$onb_case/ro_home/.zprofile"
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_sym_rc=$?
 onb_sym_json_err="$onb_case/sym_json.err"
 onb_sym_json="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_sym_json_err")"
 onb_sym_json_rc=$?
 onb_inc_out="$(env -i HOME="$onb_case/inc_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_inc_rc=$?
 onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
 onb_ro_out="$(env -i HOME="$onb_case/ro_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_ro_rc=$?
 set -e

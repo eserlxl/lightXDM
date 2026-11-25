@@ -4596,10 +4596,18 @@ check_console_keymap() {
   fi
   # Not as root: gsettings would read root's dconf, or leave root-owned dconf files in a preserved $HOME.
   if [[ -z "$x11_layout" && $EUID -ne 0 ]]; then
-    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)"
+    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)" gs_mate_re="\\[[[:space:]]*'([^'+[:space:],]+)"
     if command -v "$gsettings_bin" >/dev/null 2>&1; then
       gs_out="$("$gsettings_bin" get org.gnome.desktop.input-sources sources 2>/dev/null)" || gs_out=""
       [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
+      if [[ -z "$x11_layout" ]]; then
+        gs_out="$("$gsettings_bin" get org.cinnamon.desktop.input-sources sources 2>/dev/null)" || gs_out=""
+        [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
+      fi
+      if [[ -z "$x11_layout" ]]; then
+        gs_out="$("$gsettings_bin" get org.mate.peripherals-keyboard-xkb.kbd layouts 2>/dev/null)" || gs_out=""
+        [[ "$gs_out" =~ $gs_mate_re ]] && x11_layout="${BASH_REMATCH[1]}"
+      fi
     fi
   fi
   if [[ -z "$x11_layout" ]]; then
@@ -4616,6 +4624,29 @@ check_console_keymap() {
         fi
       done <"$xfce_file"
       [[ $xfce_disable -eq 0 && -n "$xfce_layout" ]] && x11_layout="$xfce_layout"
+    fi
+  fi
+  if [[ -z "$x11_layout" ]]; then
+    local lxqt_file="${LXQT_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/lxqt/session.conf}"
+    if [[ -f "$lxqt_file" && -r "$lxqt_file" ]]; then
+      local in_keyboard=0 lxqt_layout=""
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        kb_line="${kb_line%$'\r'}"
+        kb_line="${kb_line#"${kb_line%%[![:space:]]*}"}"
+        case "$kb_line" in
+          "[Keyboard]"* | "[keyboard]"*) in_keyboard=1 ;;
+          "["*"]"*) in_keyboard=0 ;;
+          "layout="* | "layout ="* | "Layout="* | "Layout ="*)
+            if [[ $in_keyboard -eq 1 ]]; then
+              lxqt_layout="${kb_line#*=}"
+              lxqt_layout="${lxqt_layout#"${lxqt_layout%%[![:space:]\"\']*}"}"
+              lxqt_layout="${lxqt_layout%%,*}"
+              lxqt_layout="${lxqt_layout%"${lxqt_layout##*[![:space:]\"\']}"}"
+            fi
+            ;;
+        esac
+      done <"$lxqt_file"
+      [[ -n "$lxqt_layout" ]] && x11_layout="$lxqt_layout"
     fi
   fi
 
