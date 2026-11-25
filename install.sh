@@ -4563,7 +4563,8 @@ check_console_keymap() {
       *) x11_layout="$kxkb_layout" ;;
     esac
   fi
-  if [[ -z "$x11_layout" ]]; then
+  # Not as root: gsettings would read root's dconf, or leave root-owned dconf files in a preserved $HOME.
+  if [[ -z "$x11_layout" && $EUID -ne 0 ]]; then
     local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)"
     if command -v "$gsettings_bin" >/dev/null 2>&1; then
       gs_out="$("$gsettings_bin" get org.gnome.desktop.input-sources sources 2>/dev/null)" || gs_out=""
@@ -9114,14 +9115,14 @@ Options:
                     (standalone with optional --gpg-ssh and --dry-run, or combined with install)
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
   --preflight       check user/sudo, pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
-                    console keymap vs X11 layout, system locale, running kernel modules, NVIDIA modesetting for Wayland, login shell,
+                    console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland, login shell,
                     systemd-homed account, and installed desktops without sudo or changes,
                     then suggest the next command (use alone, or with --json)
   --guided          interactive first-run onboarding wizard: runs --preflight first, helps pick a detected or custom
                     .desktop session or built-in desktop, keyring/autologin mode, and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules, default keyring/wallet,
-                    .pacnew drift, console keymap vs X11 layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
+                    .pacnew drift, console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
                     and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
