@@ -129,6 +129,10 @@ wrong_pw="WrongPass_lightXDM_99!"
 useradd -m "$test_user"
 printf '%s:%s\n' "$test_user" "$right_pw" | chpasswd
 
+# A real Arch install enables getty@tty1 by default; the container image does not, and install.sh
+# refuses a disabled getty@tty1 (the next boot would have no TTY1 login).
+systemctl enable getty@tty1.service
+
 orig_login="$(mktemp)"
 trap 'rm -f "$orig_login"' EXIT
 cp /etc/pam.d/login "$orig_login"
