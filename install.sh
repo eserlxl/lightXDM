@@ -1433,6 +1433,9 @@ init_xinitrc_template() {
         return 1
         ;;
     esac
+    if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
+      wayland=1
+    fi
   fi
   if [[ $wayland -eq 1 ]]; then
     case "$id" in
@@ -9806,6 +9809,9 @@ EOF
       local RESOLVED_SESSION_ENTRY=""
       resolve_session_name_arg "$from_session" --from-session || exit 1
       from_session="$RESOLVED_SESSION_ENTRY"
+      if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
+        wayland=1
+      fi
     fi
     init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"
     exit $?

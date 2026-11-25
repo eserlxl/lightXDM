@@ -23233,11 +23233,36 @@ if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
 fi
 is_rc=0
 is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --de x --from-session sway 2>&1)" || is_rc=$?
-if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-x" || -s "$isess_sudo_log" ]] ||
-  ! grep -Fxq 'exec sway --unsupported-gpu' "$isess_home/.config/lightxdm/.xinitrc-x" ||
-  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$isess_home/.config/lightxdm/.xinitrc-x"; then
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-x" || -e "$isess_home/.config/lightxdm/.xinitrc-x" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway --unsupported-gpu' "$isess_home/.config/lightxdm/.wayland-session-x" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$isess_home/.config/lightxdm/.wayland-session-x" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-x"; then
   is_ok=0
-  is_report+=" name-from-session rc=$is_rc out=[$is_out];"
+  is_report+=" name-from-session-wl rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --de x --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" ||
+  "$is_out" != *"template=reuse $isess_home/.config/lightxdm/.wayland-session-x"* ]]; then
+  is_ok=0
+  is_report+=" name-from-session-wl-reuse rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --de ob --from-session openbox 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-ob" || -e "$isess_home/.config/lightxdm/.wayland-session-ob" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec openbox --sm-disable' "$isess_home/.config/lightxdm/.xinitrc-ob" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$isess_home/.config/lightxdm/.xinitrc-ob" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=x11' "$isess_home/.config/lightxdm/.xinitrc-ob"; then
+  is_ok=0
+  is_report+=" name-from-session-x11 rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de wb --from-session "$isess_custom/waybox.desktop" 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-wb" || -e "$isess_home/.config/lightxdm/.xinitrc-wb" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec waybox' "$isess_home/.config/lightxdm/.wayland-session-wb" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-wb"; then
+  is_ok=0
+  is_report+=" explicit-wayland-from-session rc=$is_rc out=[$is_out];"
 fi
 # A slash-less *.desktop file in the current directory stays a literal path.
 reset_isess_fixture
