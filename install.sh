@@ -141,7 +141,7 @@ run_verify_session() {
   fi
 
   local session_id="${XDG_SESSION_ID:-}"
-  local session_tty="" session_type="" session_class=""
+  local session_tty="" session_type="" logind_type="" session_class="" type_source=""
   local tty_status="ok" tty_detail="" tty_fix=""
   local type_status="ok" type_detail="" type_fix=""
   local failures=0
@@ -181,6 +181,16 @@ run_verify_session() {
           Class=*) session_class="${line#Class=}" ;;
         esac
       done <<<"$loginctl_out"
+      logind_type="$session_type"
+      if [[ "$session_type" == "tty" && "$de" != "gnome" ]]; then
+        if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+          session_type="wayland"
+          type_source="WAYLAND_DISPLAY"
+        elif [[ -n "${DISPLAY:-}" ]]; then
+          session_type="x11"
+          type_source="DISPLAY"
+        fi
+      fi
 
       local class_note=""
       [[ -z "$session_class" ]] || class_note=", class=$session_class"
@@ -205,6 +215,7 @@ run_verify_session() {
         type_detail="got ${session_type:-none}; no saved install choices or session launcher to infer expected type"
       elif [[ "$session_type" == "$expected_type" ]]; then
         type_detail="${session_type}${de_note}"
+        [[ -z "$type_source" ]] || type_detail+=" (logind type $logind_type; from $type_source)"
       else
         type_status="fail"
         type_detail="got ${session_type:-none}, expected ${expected_type}${de_note}"
@@ -304,6 +315,7 @@ run_verify_session() {
     printf '    "tty": %s,\n' "$(json_str_or_null "$session_tty")"
     printf '    "expected_tty": "tty1",\n'
     printf '    "type": %s,\n' "$(json_str_or_null "$session_type")"
+    printf '    "logind_type": %s,\n' "$(json_str_or_null "$logind_type")"
     printf '    "expected_type": %s,\n' "$(json_str_or_null "$expected_type")"
     printf '    "class": %s\n' "$(json_str_or_null "$session_class")"
     printf '  },\n'

@@ -8462,6 +8462,7 @@ assert d["session"] == {
     "tty": "tty1",
     "expected_tty": "tty1",
     "type": "wayland",
+    "logind_type": "wayland",
     "expected_type": "wayland",
     "class": "user",
 }, d
@@ -8585,6 +8586,123 @@ PY
     pass "--verify-session --json flags wayland-vs-x11 mismatch and locked keyring together"
   else
     fail "--verify-session --json xfce mismatch + locked (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 3b) Non-GNOME TTY1 sessions with logind Type=tty derive session type from WAYLAND_DISPLAY / DISPLAY; GNOME stays strict.
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Session type: ok (wayland for plasma (logind type tty; from WAYLAND_DISPLAY))"* &&
+    ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session accepts logind Type=tty for plasma when WAYLAND_DISPLAY is set"
+  else
+    fail "--verify-session plasma tty + WAYLAND_DISPLAY (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" && ! -s "$STUB_LOG" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert d["session"]["type"] == "wayland" and d["session"]["logind_type"] == "tty", d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["type"]["status"] == "ok", checks
+assert checks["type"]["detail"] == "wayland for plasma (logind type tty; from WAYLAND_DISPLAY)", checks
+assert checks["type"]["fix"] is None, checks
+PY
+  then
+    pass "--verify-session --json reports effective wayland type and logind_type tty for plasma"
+  else
+    fail "--verify-session --json plasma tty + WAYLAND_DISPLAY (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  printf 'de=xfce\nno_packages=0\n' >"$vs_xfce_home/state/lightxdm/install-choices"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 \
+    HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+    LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Session type: ok (x11 for xfce (logind type tty; from DISPLAY))"* &&
+    ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session accepts logind Type=tty for xfce when DISPLAY is set"
+  else
+    fail "--verify-session xfce tty + DISPLAY (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+    HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
+    LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Session type: fail (got tty, expected wayland for gnome) — fix:"* &&
+    "$vs_output" == *"--pam-only --de gnome"* &&
+    ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session rejects logind Type=tty for GNOME even when WAYLAND_DISPLAY is set"
+  else
+    fail "--verify-session gnome tty + WAYLAND_DISPLAY (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Session type: fail (got tty, expected wayland for plasma)"* &&
+    ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session fails logind Type=tty for plasma when neither WAYLAND_DISPLAY nor DISPLAY is set"
+  else
+    fail "--verify-session plasma tty without display vars (status=$vs_status, out=$vs_output)"
   fi
 
   # 4) Unset XDG_SESSION_ID skips loginctl checks with a note and still checks keyring.
