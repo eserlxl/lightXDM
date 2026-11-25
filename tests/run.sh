@@ -19821,6 +19821,39 @@ then
   doctor_report+=" other-user-xfce-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_xfce.err") out=[$doc_js_other_xfce];"
 fi
 
+# Non-GNOME install (xfce) carrying a GNOME PAM block for the current user warns with --fix
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: WARN ("*"fix with: "*"install.sh --fix)"* ||
+  "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" stale-non-gnome-xfce-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_stale_xfce="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_stale_xfce.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_stale_xfce.err" ]] ||
+  ! JSON_OUT="$doc_js_stale_xfce" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "warn", checks
+assert "fix with:" in checks["PAM GNOME session type"]["detail"], checks
+assert "--fix" in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" stale-non-gnome-xfce-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_stale_xfce.err") out=[$doc_js_stale_xfce];"
+fi
+
 # Masked getty@tty1 + re-enabled DM
 reset_doctor_gnome_fixture
 doc_rc=0
@@ -24335,6 +24368,32 @@ if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ||
   ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
   fix_ok=0
   fix_report+=" xfce-mismatch-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 6e. xfce carrying a GNOME session-type block for the current user previews and removes the block and file
+reset_fix_fixture xfce
+run_fix_cmd --pam-only --de gnome --non-interactive >/dev/null 2>&1
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=xfce"* ||
+  "$fx_out" != *"remove the lightXDM GNOME block"* ||
+  "$fx_out" != *"remove $fix_etc/lightxdm/gnome-session-type.conf"* ||
+  ! -f "$fix_etc/lightxdm/gnome-session-type.conf" ]] ||
+  ! grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" xfce-stale-gnome-pam-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
+  -e "$fix_etc/lightxdm/gnome-session-type.conf" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" xfce-stale-gnome-pam-live rc=$fx_rc out=[$fx_out];"
 fi
 
 # 7. Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs work in --fix --dry-run and live --fix; broken/non-regular symlinks fail cleanly

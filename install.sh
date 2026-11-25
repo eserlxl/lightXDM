@@ -3458,6 +3458,9 @@ inspect_gnome_pam_status() {
         if [[ ( -z "$target_de" || "$target_de" == gnome ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
           GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd)"
+        elif [[ -n "$target_de" && "$target_de" != gnome && ( -z "$real_user" || "$gated_user" == "$real_user" ) ]]; then
+          GNOME_PAM_STATUS_ID="stale-non-gnome"
+          GNOME_PAM_STATUS_MSG="configured for $gated_user on de=$target_de ($GNOME_SESSION_TYPE_DEST) — fix with: $(script_cmd install.sh) --fix"
         else
           GNOME_PAM_STATUS_ID="configured"
           GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
@@ -6297,6 +6300,10 @@ run_doctor() {
       configured)
         diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
         ;;
+      stale-non-gnome)
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+        warnings=$((warnings + 1))
+        ;;
       other-user)
         if [[ -z "$de" || "$de" == gnome ]]; then
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
@@ -6846,6 +6853,10 @@ inspect_fix_pam_state() {
     inspect_gnome_pam_status "$login_content" "$real_user" "$target_de"
     case "$GNOME_PAM_STATUS_ID" in
       configured | other-user) ;;
+      stale-non-gnome)
+        FIX_NEED_GNOME_PAM=1
+        FIX_GNOME_DE="$target_de"
+        ;;
       block-present-needs-root)
         if [[ $probe_preview -eq 1 ]]; then
           FIX_NEED_PAM_PROBE=1
