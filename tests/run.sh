@@ -3104,7 +3104,8 @@ else
     fail "uninstall.sh failed enable (status=$status, output=$output)"
   fi
 
-  # Case 41c: a first unit that fails to enable does not prevent restoring the remaining units
+  # Case 41c: a newest unit that fails to enable does not prevent restoring an older one, and once one is
+  # back the failure is a warning (only one display manager can be enabled), so the uninstall finishes
   # (systemctl is-enabled reports an installed, unmasked unit that failed to enable as disabled)
   dm_partial_state="$TMP_DIR/dm_partial_state"
   printf '%s\n' greetd.service sddm.service >"$dm_partial_state"
@@ -3114,11 +3115,11 @@ else
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  if [[ $status -ne 0 && -f "$dm_partial_state" ]] &&
-    [[ "$(cat "$dm_partial_state")" == 'sddm.service' ]] &&
+  if [[ $status -eq 0 && ! -e "$dm_partial_state" ]] &&
     [[ "$log_content" == $'systemctl enable sddm.service\nsystemctl is-enabled sddm.service\nsystemctl enable greetd.service' ]] &&
-    [[ "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]]; then
-    pass "uninstall.sh restores later display managers and keeps only failed units"
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept greetd.service."* ]] &&
+    [[ "$output" != *"Failed to re-enable"* ]]; then
+    pass "uninstall.sh restores an older display manager when the newest fails and finishes with a warning"
   else
     fail "uninstall.sh partial display manager restore (status=$status, log=$log_content, output=$output)"
   fi
@@ -14210,7 +14211,7 @@ cat >"$atomic_dir/priv/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
   enable)
-    if [[ "${2:-}" == "sddm.service" ]]; then
+    if [[ "${2:-}" == "sddm.service" || "${2:-}" == "lightdm.service" ]]; then
       exit 1
     fi
     exit 0
@@ -14318,7 +14319,7 @@ else
     atomic_priv_report+=" [uninstall DM_STATE_FILE fail: rc=$uninst_dm_fail_rc, temps=$dm_temps, out=$uninst_dm_fail]"
   fi
 
-  # 2) uninstall.sh DM_STATE_FILE partial failure rewrites atomically with mode 0644 under umask 077.
+  # 2) uninstall.sh DM_STATE_FILE rewrite after every unit failed is atomic, keeps record order, and is mode 0644 under umask 077.
   set +e
   uninst_dm_ok="$(
     umask 077
@@ -14336,7 +14337,7 @@ else
   uninst_dm_ok_rc=$?
   set -e
   if [[ $uninst_dm_ok_rc -ne 1 ||
-    "$(cat "$atomic_dir/priv/state/disabled-display-managers")" != "sddm.service" ||
+    "$(cat "$atomic_dir/priv/state/disabled-display-managers")" != $'lightdm.service\nsddm.service' ||
     "$(stat -c %a -- "$atomic_dir/priv/state/disabled-display-managers")" != "644" ]]; then
     atomic_priv_report+=" [uninstall DM_STATE_FILE umask077: rc=$uninst_dm_ok_rc, mode=$(stat -c %a -- "$atomic_dir/priv/state/disabled-display-managers" 2>/dev/null), out=$uninst_dm_ok]"
   fi

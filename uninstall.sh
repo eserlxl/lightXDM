@@ -1410,16 +1410,17 @@ main() {
         case "$(systemctl is-enabled "$dm_unit" 2>/dev/null)" in
           not-found) echo "Warning: $dm_unit is not installed any more; skipping it." >&2 ;;
           masked | masked-runtime) echo "Warning: $dm_unit is masked; unmask it to use it again." >&2 ;;
-          *)
-            if [[ ${#re_enabled[@]} -gt 0 ]]; then
-              echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept ${re_enabled[0]}." >&2
-            else
-              failed+=("$dm_unit")
-            fi
-            ;;
+          *) failed=("$dm_unit" "${failed[@]}") ;; # keep the record in its original order
         esac
       fi
     done
+    # Only one display manager can own display-manager.service: once one is back, the rest are warnings.
+    if [[ ${#re_enabled[@]} -gt 0 && ${#failed[@]} -gt 0 ]]; then
+      for dm_unit in "${failed[@]}"; do
+        echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept ${re_enabled[0]}." >&2
+      done
+      failed=()
+    fi
     if [[ ${#failed[@]} -eq 0 ]]; then
       rm -f -- "$DM_STATE_FILE"
     else
