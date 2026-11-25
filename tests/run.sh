@@ -15584,6 +15584,30 @@ if [[ $EUID -ne 0 ]]; then
     dry_un_report+=" [sudo -u dry run: rc=$sudo_u_un_rc, out=$sudo_u_un_out]"
   fi
 fi
+# Two recorded display managers: the preview names the newest for re-enabling and warns about the older one, like the live run.
+printf 'sddm.service\ngdm.service\n' >"$dry_un_dir/state/two-dms"
+set +e
+two_dm_out="$(env -u SUDO_USER TARGET_HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+  DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/two-dms" \
+  OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+two_dm_rc=$?
+two_dm_json="$(env -u SUDO_USER TARGET_HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+  DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/two-dms" \
+  OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+two_dm_json_rc=$?
+set -e
+two_dm_json_ok=0
+if printf '%s' "$two_dm_json" | python3 -c 'import json,sys; d=json.load(sys.stdin)["display_managers"]; sys.exit(0 if d["reenable"]==["gdm.service"] and d["skip"]==["sddm.service"] else 1)' 2>/dev/null; then
+  two_dm_json_ok=1
+fi
+if [[ $two_dm_rc -ne 0 || $two_dm_json_rc -ne 0 || $two_dm_json_ok -ne 1 || -s "$dry_un_sys_log" ||
+  "$two_dm_out" != *"Would re-enable display manager: gdm.service"* ||
+  "$two_dm_out" == *"Would re-enable display manager: sddm.service"* ||
+  "$two_dm_out" != *"Warning: sddm.service would not be re-enabled if it cannot be enabled next to gdm.service"* ]]; then
+  dry_un_report+=" [two recorded display managers: rc=$two_dm_rc/$two_dm_json_rc, json_ok=$two_dm_json_ok, out=$two_dm_out, json=$two_dm_json]"
+fi
 help_un_out="$(bash "$REPO_ROOT/uninstall.sh" --help 2>&1)"
 if [[ "$help_un_out" != *"--dry-run"* ]]; then
   dry_un_report+=" [help missing --dry-run]"

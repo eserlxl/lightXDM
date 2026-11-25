@@ -1043,8 +1043,14 @@ preview_uninstall() {
             dm_skip+=("$dm_unit")
             ;;
           *)
-            dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
-            dm_reenable+=("$dm_unit")
+            # The live run keeps the newest unit it re-enables; an older one that cannot be enabled next to it is a warning.
+            if [[ ${#dm_reenable[@]} -gt 0 ]]; then
+              dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to ${dm_reenable[0]}: only one display manager can be enabled."
+              dm_skip+=("$dm_unit")
+            else
+              dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
+              dm_reenable+=("$dm_unit")
+            fi
             ;;
         esac
       done
