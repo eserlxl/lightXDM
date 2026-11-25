@@ -3990,7 +3990,8 @@ show_install_status() {
   if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
     pacnew_waiting=1
   fi
-  if login_file_replaced_by_package 1; then
+  if [[ ( ( "$pam_record_kind" == gnome || "$pam_record_kind" == kwallet ) && "$keyring_status_id" == none ) ||
+    $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1; then
     pacnew_replaced=1
   fi
 
@@ -4036,11 +4037,7 @@ show_install_status() {
   if [[ "$choices_kind" == readable && -n "$de" ]] &&
     reproduce_output="$(
       (
-        UPDATE_RESTORE_PAM=0
-        capture_replaced_login_sum 1 || true
-        if [[ -n "$UPDATE_LOGIN_SUM" ]]; then
-          UPDATE_RESTORE_PAM=1
-        fi
+        UPDATE_RESTORE_PAM="$pacnew_replaced"
         saved_install_args 1
       ) 2>/dev/null
     )" && [[ -n "$reproduce_output" ]]; then

@@ -15417,6 +15417,73 @@ PY
 done
 rm -f "$status_cmd_dir/pacnew_login.pacnew"
 
+# A kept .lightxdm.bak with no keyring record (after uninstall or on a --no-keyring install) and a
+# healthy install with lightXDM's keyring lines in place never report a package-replaced login or
+# call pacman when no .pacnew is waiting.
+status_pacman_log="$status_cmd_dir/pacman.log"
+cp "$status_cmd_dir/fresh_login" "$status_cmd_dir/active_login.lightxdm.bak"
+rm -f "$status_cmd_dir/active_login.pacnew"
+for status_skip_pac_case in \
+  "uninstalled|$status_cmd_dir/fresh_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|" \
+  "no-keyring|$status_cmd_dir/nokey_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|--de xfce --no-packages --no-keyring" \
+  "healthy|$status_cmd_dir/active_home|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages"; do
+  IFS='|' read -r status_skip_name status_skip_home status_skip_login status_skip_pam status_skip_repro <<<"$status_skip_pac_case"
+  status_skip_out=""
+  status_skip_json=""
+  : >"$status_sudo_log"
+  : >"$status_pacman_log"
+  set +e
+  for status_skip_flags in "--status" "--status --json"; do
+    read -r -a status_skip_argv <<<"$status_skip_flags"
+    status_skip_one="$(
+      env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+        HOME="$status_skip_home" \
+        USER=statususer \
+        PATH="$status_no_update_path" \
+        STATUS_SUDO_LOG="$status_sudo_log" \
+        STUB_LOG="$status_pacman_log" \
+        LOGIN_FILE="$status_skip_login" \
+        GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+        PAM_KEYRING_STATE="$status_skip_pam" \
+        PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+        DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+        AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+        STUB_PACMAN_OWNER=util-linux \
+        STUB_PACMAN_BACKUP="$status_skip_login [unmodified]" \
+        bash "$REPO_ROOT/install.sh" "${status_skip_argv[@]}" 2>/dev/null
+    )"
+    status_skip_rc=$?
+    if [[ $status_skip_rc -ne 0 ]]; then
+      status_cmd_report+=" [skip-pacman $status_skip_name '$status_skip_flags': rc=$status_skip_rc]"
+    fi
+    if [[ "$status_skip_flags" == --status ]]; then
+      status_skip_out="$status_skip_one"
+    else
+      status_skip_json="$status_skip_one"
+    fi
+  done
+  set -e
+  if [[ -s "$status_sudo_log" || -s "$status_pacman_log" || "$status_skip_out" == *"PAM pacnew:"* ]]; then
+    status_cmd_report+=" [skip-pacman $status_skip_name: sudo=$(cat "$status_sudo_log"), pacman=$(cat "$status_pacman_log"), out=$status_skip_out]"
+  fi
+  if [[ -n "$status_skip_repro" && "$status_skip_out" != *$'\n'"Reproduce with: bash install.sh $status_skip_repro"$'\n'* ]]; then
+    status_cmd_report+=" [skip-pacman $status_skip_name repro: out=$status_skip_out]"
+  fi
+  if ! JSON_OUT="$status_skip_json" EXPECTED_REPRO="$status_skip_repro" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+repro = os.environ["EXPECTED_REPRO"]
+expected = repro.split() if repro else None
+assert d["install_choices"]["reproduce_args"] == expected, d["install_choices"]
+assert d["pam"]["pacnew_waiting"] is False, d["pam"]
+assert d["pam"]["pacnew_package_replaced"] is False, d["pam"]
+PY
+  then
+    status_cmd_report+=" [skip-pacman $status_skip_name json: out=$status_skip_json]"
+  fi
+done
+rm -f "$status_cmd_dir/active_login.lightxdm.bak"
+
 # 2e) GNOME session-type PAM block gated on another user reports that user and the --pam-only fix in --status and --status --json for gnome/unknown, while non-GNOME installs treat it as configured.
 sed 's/statususer/otheruser/' "$status_cmd_dir/active_login" >"$status_cmd_dir/other_user_login"
 : >"$status_sudo_log"
