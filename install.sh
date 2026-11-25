@@ -9078,8 +9078,9 @@ Options:
   --check-keyring <gnome|kwallet|auto> report the existing collection's state from your desktop session and exit
                     (use alone or with --json, without sudo; no service activation or prompts; 0=unlocked, 1=locked, 2=unavailable;
                     auto picks the backend as --setup-gpg auto does and names it on stderr)
-  --verify-session  verify the live desktop session (TTY1, session type against saved template, and keyring unlock) and exit
-                    (use alone or with --json, without sudo; 0 when all checks pass, 1 on any mismatch)
+  --verify-session  verify the live desktop session (TTY1, session type vs template, keyring unlock, power-off via pkcheck)
+                    and exit (use alone or with --json, without sudo; uses loginctl if XDG_SESSION_ID is unset; skips
+                    keyring on --no-keyring or unconfigured PAM and power-off if pkcheck is missing; 0=ok, 1=mismatch)
   --no-keyring      skip keyring packages and keyring PAM lines (use with autologin)
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
