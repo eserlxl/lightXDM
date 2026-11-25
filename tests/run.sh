@@ -15018,6 +15018,7 @@ if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" != *"getty@tty1.service: enabled"* ||
   "$status_fresh_out" != *"Disabled display managers: none recorded"* ||
   "$status_fresh_out" != *"TTY1 autologin: disabled"* ||
+  "$status_fresh_out" == *"PAM pacnew:"* ||
   "$status_fresh_out" == *"Reproduce with:"* ]]; then
   status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), out=$status_fresh_out]"
 fi
@@ -15192,7 +15193,9 @@ PY
 done
 
 # 2d) A login file a .pacnew merge replaced: Reproduce line and reproduce_args match what --update
-# would run (no --no-keyring); a hand removal without a merge still prints --no-keyring.
+# would run (no --no-keyring), and --status / --status --json report the package replacement even
+# after the .pacnew file was moved over the login file; a hand removal without a merge still prints
+# --no-keyring and no PAM pacnew notice.
 mkdir -p "$status_cmd_dir/pacnew_home/.local/state/lightxdm" \
   "$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm"
 printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/pacnew_home/.local/state/lightxdm/install-choices"
@@ -15201,12 +15204,13 @@ printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session 
 printf 'kwallet\n' >"$status_cmd_dir/state/pam-keyring-kwallet"
 chmod 644 "$status_cmd_dir/state/pam-keyring-kwallet"
 printf '%s\n' '#%PAM-1.0' '# stock login stack after a .pacnew merge' 'auth       include      system-local-login' 'session    include      system-local-login' >"$status_cmd_dir/pacnew_login"
+rm -f "$status_cmd_dir/pacnew_login.pacnew"
 for status_pac_case in \
-  "gnome-merge|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages" \
-  "gnome-hand|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [modified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring" \
-  "kwallet-merge|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [unmodified]|--de plasma --no-packages|--de plasma --no-packages" \
-  "kwallet-hand|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [modified]|--de plasma --no-packages --no-keyring|--de plasma --no-packages --no-keyring"; do
-  IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args <<<"$status_pac_case"
+  "gnome-merge|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1" \
+  "gnome-hand|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [modified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
+  "kwallet-merge|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [unmodified]|--de plasma --no-packages|--de plasma --no-packages|1" \
+  "kwallet-hand|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [modified]|--de plasma --no-packages --no-keyring|--de plasma --no-packages --no-keyring|0"; do
+  IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args status_pac_replaced <<<"$status_pac_case"
   status_pac_out=""
   status_pac_json=""
   : >"$status_sudo_log"
@@ -15217,7 +15221,7 @@ for status_pac_case in \
       env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
         HOME="$status_pac_home" \
         USER=statususer \
-        PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+        PATH="$status_no_update_path" \
         STATUS_SUDO_LOG="$status_sudo_log" \
         LOGIN_FILE="$status_cmd_dir/pacnew_login" \
         GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
@@ -15244,19 +15248,89 @@ for status_pac_case in \
     "$status_pac_out" != *$'\n'"Reproduce with: bash install.sh $status_pac_expected_str"$'\n'* ]]; then
     status_cmd_report+=" [pacnew-merge $status_pac_name text: sudo=$(cat "$status_sudo_log"), out=$status_pac_out]"
   fi
-  if [[ "$status_pac_name" == *-merge && "$status_pac_out" == *" --no-keyring"* ]]; then
-    status_cmd_report+=" [pacnew-merge $status_pac_name unexpectedly has --no-keyring: out=$status_pac_out]"
+  if [[ "$status_pac_replaced" == 1 ]]; then
+    if [[ "$status_pac_out" == *" --no-keyring"* ]]; then
+      status_cmd_report+=" [pacnew-merge $status_pac_name unexpectedly has --no-keyring: out=$status_pac_out]"
+    fi
+    if [[ "$status_pac_out" != *$'\n'"PAM pacnew: $status_cmd_dir/pacnew_login looks package-replaced (run $status_install_cmd)"$'\n'* ||
+      "$status_pac_out" == *"waiting"* ]]; then
+      status_cmd_report+=" [pacnew-merge $status_pac_name missing replaced line: out=$status_pac_out]"
+    fi
+  elif [[ "$status_pac_out" == *"PAM pacnew:"* ]]; then
+    status_cmd_report+=" [pacnew-merge $status_pac_name unexpected PAM pacnew line: out=$status_pac_out]"
   fi
-  if ! JSON_OUT="$status_pac_json" EXPECTED_ARGS="$status_pac_expected_args" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+  if ! JSON_OUT="$status_pac_json" EXPECTED_ARGS="$status_pac_expected_args" EXPECTED_REPLACED="$status_pac_replaced" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 expected = os.environ["EXPECTED_ARGS"].split()
+replaced = os.environ["EXPECTED_REPLACED"] == "1"
 assert d["install_choices"]["reproduce_args"] == expected, d["install_choices"]
+assert d["pam"]["pacnew_waiting"] is False, d["pam"]
+assert d["pam"]["pacnew_package_replaced"] is replaced, d["pam"]
 PY
   then
     status_cmd_report+=" [pacnew-merge $status_pac_name json: out=$status_pac_json]"
   fi
 done
+
+# When lightxdm-update is on PATH (with or without a waiting .pacnew), the replaced-login line names it.
+for status_rep_pacnew in 0 1; do
+  if [[ $status_rep_pacnew -eq 1 ]]; then
+    : >"$status_cmd_dir/pacnew_login.pacnew"
+    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login.pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)"
+  else
+    rm -f "$status_cmd_dir/pacnew_login.pacnew"
+    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)"
+  fi
+  set +e
+  status_rep_out="$(
+    env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+      HOME="$status_cmd_dir/pacnew_home" \
+      USER=statususer \
+      PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
+      STATUS_SUDO_LOG="$status_sudo_log" \
+      LOGIN_FILE="$status_cmd_dir/pacnew_login" \
+      GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+      DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+      STUB_PACMAN_OWNER=util-linux \
+      STUB_PACMAN_BACKUP="$status_cmd_dir/pacnew_login [unmodified]" \
+      bash "$REPO_ROOT/install.sh" --status 2>&1
+  )"
+  status_rep_rc=$?
+  status_rep_json="$(
+    env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+      HOME="$status_cmd_dir/pacnew_home" \
+      USER=statususer \
+      PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
+      STATUS_SUDO_LOG="$status_sudo_log" \
+      LOGIN_FILE="$status_cmd_dir/pacnew_login" \
+      GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+      DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+      STUB_PACMAN_OWNER=util-linux \
+      STUB_PACMAN_BACKUP="$status_cmd_dir/pacnew_login [unmodified]" \
+      bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null
+  )"
+  status_rep_json_rc=$?
+  set -e
+  if [[ $status_rep_rc -ne 0 || $status_rep_json_rc -ne 0 ||
+    "$status_rep_out" != *$'\n'"$status_rep_expect"$'\n'* ]] ||
+    ! JSON_OUT="$status_rep_json" EXPECT_WAITING="$status_rep_pacnew" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["pam"]["pacnew_waiting"] is (os.environ["EXPECT_WAITING"] == "1"), d["pam"]
+assert d["pam"]["pacnew_package_replaced"] is True, d["pam"]
+PY
+  then
+    status_cmd_report+=" [pacnew-replaced pacnew=$status_rep_pacnew: rc=$status_rep_rc/$status_rep_json_rc, out=$status_rep_out, json=$status_rep_json]"
+  fi
+done
+rm -f "$status_cmd_dir/pacnew_login.pacnew"
 
 # 2e) GNOME session-type PAM block gated on another user reports that user and the --pam-only fix in --status and --status --json for gnome/unknown, while non-GNOME installs treat it as configured.
 sed 's/statususer/otheruser/' "$status_cmd_dir/active_login" >"$status_cmd_dir/other_user_login"
