@@ -4563,6 +4563,13 @@ check_console_keymap() {
       *) x11_layout="$kxkb_layout" ;;
     esac
   fi
+  if [[ -z "$x11_layout" ]]; then
+    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)"
+    if command -v "$gsettings_bin" >/dev/null 2>&1; then
+      gs_out="$("$gsettings_bin" get org.gnome.desktop.input-sources sources 2>/dev/null)" || gs_out=""
+      [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
+    fi
+  fi
 
   [[ -n "$x11_layout" ]] || return 0
 
