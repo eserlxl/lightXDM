@@ -8771,12 +8771,36 @@ PY
   set -e
   if [[ $vs_status -eq 1 && "$vs_output" == *"TTY: ok (tty1, class=user)"* &&
     "$vs_output" == *"Session type: fail (got x11, expected wayland for gnome) — fix:"* &&
-    "$vs_output" == *"--pam-only --de gnome"* &&
+    "$vs_output" == *"--pam-only --de gnome (or:"* &&
+    "$vs_output" != *"--no-keyring"* &&
     "$vs_output" == *"Keyring: ok (gnome collection 'login' is unlocked)"* && ! -s "$STUB_LOG" ]]; then
     pass "--verify-session flags x11-vs-wayland mismatch for GNOME with its PAM fix"
   else
     fail "--verify-session gnome x11 mismatch (status=$vs_status, out=$vs_output)"
   fi
+
+  printf 'de=gnome\nno_packages=0\nno_keyring=1\n' >"$vs_gnome_home/state/lightxdm/install-choices"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
+    LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"TTY: ok (tty1, class=user)"* &&
+    "$vs_output" == *"Session type: fail (got x11, expected wayland for gnome) — fix:"* &&
+    "$vs_output" == *"--pam-only --de gnome --no-keyring (or:"* &&
+    "$vs_output" == *"Keyring: skip (keyring unlock is off for this install (--no-keyring))"* && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session includes --no-keyring in GNOME session-type PAM fix when no_keyring=1"
+  else
+    fail "--verify-session gnome no_keyring=1 x11 mismatch (status=$vs_status, out=$vs_output)"
+  fi
+  printf 'de=gnome\nno_packages=0\n' >"$vs_gnome_home/state/lightxdm/install-choices"
 
   vs_xfce_home="$vs_dir/home-xfce"
   mkdir -p "$vs_xfce_home/state/lightxdm"
@@ -19576,14 +19600,24 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PA
   doctor_report+=" pacnew-replaced-no-keyring rc=$doc_rc out=[$doc_out];"
 fi
 
-# Missing GNOME session-type conf file while block present
+# Missing GNOME session-type conf file while block present (keyring install: hint omits --no-keyring; no_keyring=1 install: hint carries --no-keyring)
 reset_doctor_gnome_fixture
 rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
   doctor_ok=0
   doctor_report+=" missing-gnome-conf rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome --no-keyring)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-no-keyring rc=$doc_rc out=[$doc_out];"
 fi
 
 # GNOME session-type PAM block gated on another user warns with that user's name and the --pam-only fix

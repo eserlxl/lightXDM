@@ -246,7 +246,7 @@ run_verify_session() {
         type_status="fail"
         type_detail="got ${session_type:-none}, expected ${expected_type}${de_note}"
         if [[ "$de" == "gnome" && "$expected_type" == "wayland" ]]; then
-          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd --pam-only --de gnome (or: $install_cmd --fix), then log in on TTY1 again"
+          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd $(gnome_pam_restore_cmd) (or: $install_cmd --fix), then log in on TTY1 again"
         elif [[ "$expected_type" == "wayland" ]]; then
           type_fix="check ~/.wayland-session and TTY1 launcher with: $install_cmd --doctor (or restore with: $install_cmd --recover)"
         else
@@ -2336,6 +2336,17 @@ pam_restore_hint() {
   printf '%s\n' "$hint"
 }
 
+# Format `--pam-only --de gnome [--no-keyring]` for GNOME session-type repair hints.
+gnome_pam_restore_cmd() {
+  local hint="--pam-only --de gnome"
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  read_install_choices || true
+  if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed; then
+    hint+=" --no-keyring"
+  fi
+  printf '%s\n' "$hint"
+}
+
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 # A PAM write failed part-way: $LOGIN_FILE may be half-written, and its pre-lightXDM backup exists.
 pam_write_failed() {
@@ -3446,7 +3457,7 @@ inspect_gnome_pam_status() {
       if [[ -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
         if [[ ( -z "$target_de" || "$target_de" == gnome ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
-          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) --pam-only --de gnome"
+          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd)"
         else
           GNOME_PAM_STATUS_ID="configured"
           GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
@@ -6282,30 +6293,30 @@ run_doctor() {
         warnings=$((warnings + 1))
         ;;
       block-present-missing-file)
-        printf -v diag_msg 'missing %s referenced by %s — restore with: %s --pam-only --de gnome' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd"
+        printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
         ;;
       edited-block)
-        printf -v diag_msg 'incomplete GNOME session-type block in %s — restore with: %s --pam-only --de gnome' "$LOGIN_FILE" "$install_cmd"
+        printf -v diag_msg 'incomplete GNOME session-type block in %s — restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
         ;;
       file-without-block)
         if [[ "$de" == gnome ]]; then
-          printf -v diag_msg '%s — restore PAM block with: %s --pam-only --de gnome' "$GNOME_PAM_STATUS_MSG" "$install_cmd"
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         else
-          printf -v diag_msg '%s — restore PAM block with: %s --pam-only --de gnome' "$GNOME_PAM_STATUS_MSG" "$install_cmd"
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
         ;;
       unknown-needs-root)
         if [[ "$de" == gnome ]]; then
-          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — fix with: %s --pam-only --de gnome' \
-            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd"
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — fix with: %s %s' \
+            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         else
@@ -6316,7 +6327,7 @@ run_doctor() {
         ;;
       not-configured)
         if [[ "$de" == gnome ]]; then
-          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s --pam-only --de gnome' "$LOGIN_FILE" "$install_cmd"
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         fi
