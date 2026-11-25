@@ -20633,6 +20633,16 @@ if [[ $ss_rc -eq 0 || "$ss_out" != *"incomplete lightXDM hook markers"* ]]; then
   ss_report+=" malformed-markers rc=$ss_rc out=[$ss_out];"
 fi
 
+# A duplicate marker on the file's last line must still print the marker message.
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\n# <<< lightXDM TTY1 auto-start <<<\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"incomplete lightXDM hook markers"* ]]; then
+  ss_ok=0
+  ss_report+=" duplicate-last-marker rc=$ss_rc out=[$ss_out];"
+fi
+
 for bad_ss in \
   "--setup-shell" \
   "--setup-shell bash" \

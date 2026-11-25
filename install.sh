@@ -7261,10 +7261,10 @@ _check_fenced_block_markers() {
     nr=$((nr + 1))
     if [[ "$line" == "$begin_marker" ]]; then
       bc=$((bc + 1))
-      [[ $bl -eq 0 ]] && bl=$nr
+      [[ $bl -ne 0 ]] || bl=$nr
     elif [[ "$line" == "$end_marker" ]]; then
       ec=$((ec + 1))
-      [[ $el -eq 0 ]] && el=$nr
+      [[ $el -ne 0 ]] || el=$nr
     fi
   done < "$target" || return 1
   if [[ $bc -eq 0 && $ec -eq 0 ]]; then
