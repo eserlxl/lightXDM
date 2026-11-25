@@ -6,8 +6,76 @@
 # packages listed in /out/pkgs.txt and root's SSH key from /out/id_vm.pub.
 # Writes /out/BUILD_DONE on success or /out/BUILD_FAILED on error.
 set -euo pipefail
+
+LIGHTXDM_CONTAINER_TOKEN="1"
+
+check_confinement() {
+  if [[ $# -ne 4 ]]; then
+    echo "Error: check_confinement requires 4 arguments: <token> <marker1> <marker2> <mountinfo>" >&2
+    return 1
+  fi
+  local token=$1 marker1=$2 marker2=$3 mountinfo=$4
+  if [[ "$token" != "$LIGHTXDM_CONTAINER_TOKEN" ]]; then
+    echo "Error: refusing build-image.sh execution outside the wrapper-launched container (missing or invalid LIGHTXDM_IN_CONTAINER token). Run 'bash tests/qemu-arch.sh' instead." >&2
+    return 1
+  fi
+  if [[ ( -z "$marker1" || ! -e "$marker1" || -d "$marker1" ) && ( -z "$marker2" || ! -e "$marker2" || -d "$marker2" ) ]]; then
+    echo "Error: refusing build-image.sh execution without a container runtime marker ($marker1 or $marker2). Run 'bash tests/qemu-arch.sh' instead." >&2
+    return 1
+  fi
+  if [[ -z "$mountinfo" || ! -r "$mountinfo" || -d "$mountinfo" ]]; then
+    echo "Error: refusing build-image.sh execution without a readable mountinfo file ($mountinfo). Run 'bash tests/qemu-arch.sh' instead." >&2
+    return 1
+  fi
+  local IFS=$' \t\n'
+  local f1 _f2 _f3 _f4 mountpoint _rest has_out_mount=0
+  while read -r f1 _f2 _f3 _f4 mountpoint _rest || [[ -n "${f1:-}" ]]; do
+    if [[ -n "${f1:-}" && "$f1" != \#* && "${mountpoint:-}" == "/out" ]]; then
+      has_out_mount=1
+      break
+    fi
+  done <"$mountinfo"
+  if [[ $has_out_mount -ne 1 ]]; then
+    echo "Error: refusing build-image.sh execution without /out mounted in $mountinfo. Run 'bash tests/qemu-arch.sh' instead." >&2
+    return 1
+  fi
+  return 0
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
+if [[ "${1:-}" == "--check-confinement" ]]; then
+  if [[ $# -ne 5 ]]; then
+    echo "Error: --check-confinement requires 4 arguments: <token> <marker1> <marker2> <mountinfo>" >&2
+    exit 1
+  fi
+  if check_confinement "$2" "$3" "$4" "$5"; then
+    exit 0
+  fi
+  exit 1
+fi
+
+for arg in "$@"; do
+  if [[ "$arg" == "--check-confinement" ]]; then
+    echo "Error: --check-confinement cannot be combined with other arguments" >&2
+    exit 1
+  fi
+done
+
+uid="${1:-}"
+gid="${2:-}"
+if [[ $# -ne 2 || ! "$uid" =~ ^[0-9]+$ || ! "$gid" =~ ^[0-9]+$ ]]; then
+  echo "Error: refusing build-image.sh execution with missing or invalid numeric uid/gid arguments (expected: <uid> <gid> matching ^[0-9]+$)." >&2
+  exit 1
+fi
+
+if ! check_confinement "${LIGHTXDM_IN_CONTAINER:-}" /.dockerenv /run/.containerenv /proc/self/mountinfo; then
+  exit 1
+fi
+
 trap 'echo "rc=$?" > /out/BUILD_FAILED' ERR
-uid=$1 gid=$2
 pacman -Sy --noconfirm --needed arch-install-scripts e2fsprogs >/dev/null
 root=/build/root
 mkdir -p "$root"

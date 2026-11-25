@@ -150,7 +150,7 @@ if [[ "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)" != "$stamp" || ! -f "$V
   printf '%s\n' "$pkgs" >"$VM_DIR/pkgs.txt"
   cp "$REPO_ROOT/tests/qemu/build-image.sh" "$VM_DIR/build-image.sh"
   rm -f "$VM_DIR/BUILD_DONE" "$VM_DIR/BUILD_FAILED" "$VM_DIR/image.stamp"
-  if ! docker run --rm --privileged -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
+  if ! docker run --rm --privileged -e LIGHTXDM_IN_CONTAINER=1 -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
     archlinux:latest bash /out/build-image.sh "$(id -u)" "$(id -g)" >"$VM_DIR/build.log" 2>&1 ||
     [[ ! -f "$VM_DIR/BUILD_DONE" ]]; then
     echo "FAIL: VM image build failed (see $VM_DIR/build.log)"
