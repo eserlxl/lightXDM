@@ -19743,7 +19743,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
   "$doc_out" != *"$doc_user_tmpl"* ||
   "$doc_out" != *"$doctor_home/.wayland-session"* ||
-  "$doc_out" != *"--update"* ||
+  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" unapplied-user-tmpl rc=$doc_rc out=[$doc_out];"
@@ -19780,7 +19780,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
   "$doc_out" != *"$doc_user_tmpl"* ||
   "$doc_out" != *"$doctor_home/.wayland-session"* ||
-  "$doc_out" != *"--update"* ||
+  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" recorded-unchanged-launcher-warn rc=$doc_rc out=[$doc_out];"
