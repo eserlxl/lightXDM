@@ -239,6 +239,10 @@ run_verify_session() {
   # A --no-keyring install (autologin) leaves the keyring locked on purpose.
   if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]]; then
     keyring_rc=3
+  elif [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
+    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE" &&
+    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]; then
+    keyring_rc=4
   else
     keyring_out="$(check_keyring_unlocked "$keyring_backend" 2>&1)" || keyring_rc=$?
   fi
@@ -247,6 +251,11 @@ run_verify_session() {
       keyring_state="skipped"
       keyring_status="skip"
       keyring_detail="keyring unlock is off for this install (--no-keyring)"
+      ;;
+    4)
+      keyring_state="skipped"
+      keyring_status="skip"
+      keyring_detail="keyring unlock is not configured in $LOGIN_FILE"
       ;;
     0)
       keyring_state="unlocked"

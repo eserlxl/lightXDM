@@ -8433,6 +8433,100 @@ else
     fail "--verify-session --no-keyring install (status=$vs_status, out=$vs_output, busctl=$(cat "$ck_dir/busctl.log"))"
   fi
 
+  # After uninstall.sh --keyring-only removes PAM keyring lines and pam-keyring state (leaving no_keyring=0),
+  # --verify-session skips the keyring check; if either PAM keyring line or pam-keyring state remains, it still fails.
+  vs_konly_home="$vs_dir/home-keyring-only"
+  mkdir -p "$vs_konly_home/state/lightxdm" "$vs_konly_home/etc"
+  printf 'de=plasma\nno_packages=0\nno_keyring=0\n' >"$vs_konly_home/state/lightxdm/install-choices"
+  vs_konly_login="$vs_konly_home/etc/pam-login"
+  vs_konly_state="$vs_konly_home/etc/pam-keyring"
+  printf 'auth required pam_unix.so\nsession required pam_unix.so\n' >"$vs_konly_login"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Keyring: skip (keyring unlock is not configured in $vs_konly_login)"* &&
+    ! -s "$ck_dir/busctl.log" ]]; then
+    pass "--verify-session skips the keyring check when LOGIN_FILE has no PAM keyring lines and PAM_KEYRING_STATE is absent"
+  else
+    fail "--verify-session keyring-only skip (status=$vs_status, out=$vs_output, busctl=$(cat "$ck_dir/busctl.log"))"
+  fi
+
+  printf 'auth required pam_unix.so\n-auth optional pam_kwallet5.so\nsession required pam_unix.so\n' >"$vs_konly_login"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"Keyring: fail ("* ]]; then
+    pass "--verify-session still fails a locked keyring when LOGIN_FILE configures pam_kwallet5.so"
+  else
+    fail "--verify-session remaining PAM keyring line (status=$vs_status, out=$vs_output)"
+  fi
+
+  printf 'auth required pam_unix.so\nsession required pam_unix.so\n' >"$vs_konly_login"
+  printf 'kwallet\n' >"$vs_konly_state"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"Keyring: fail ("* ]]; then
+    pass "--verify-session still fails a locked keyring when PAM_KEYRING_STATE is present"
+  else
+    fail "--verify-session remaining PAM_KEYRING_STATE (status=$vs_status, out=$vs_output)"
+  fi
+
+  rm -f "$vs_konly_state"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" && ! -s "$ck_dir/busctl.log" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" "$vs_konly_login" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert d["keyring"]["state"] == "skipped" and d["keyring"]["unlocked"] is None and d["keyring"]["locked"] is None, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["keyring"] == {
+    "name": "keyring",
+    "status": "skip",
+    "detail": f"keyring unlock is not configured in {sys.argv[2]}",
+    "fix": None,
+}, checks
+PY
+  then
+    pass "--verify-session --json reports skipped keyring when PAM keyring unlock is not configured"
+  else
+    fail "--verify-session --json keyring-only skip (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
   for vs_order in forward reversed; do
     if [[ "$vs_order" == forward ]]; then
       vs_json_argv=(--verify-session --json)
