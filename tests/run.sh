@@ -8355,6 +8355,376 @@ else
   fi
 fi
 
+# --verify-session checks live TTY1, session type against saved template, and keyring unlock.
+vs_dir="$TMP_DIR/verify-session"
+mkdir -p "$vs_dir/bin"
+cat >"$vs_dir/bin/loginctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LOGINCTL_LOG"
+if [[ -n "${LOGINCTL_EXIT:-}" && "$LOGINCTL_EXIT" != 0 ]]; then
+  printf '%s\n' "${LOGINCTL_ERR:-Session error}" >&2
+  exit "$LOGINCTL_EXIT"
+fi
+printf '%s\n' "${LOGINCTL_OUTPUT:-}"
+EOF
+chmod +x "$vs_dir/bin/loginctl"
+
+if [[ $EUID -eq 0 ]]; then
+  skip "--verify-session live session checks (requires a non-root user)"
+else
+  # 1) Matching Wayland TTY1 session (saved plasma -> wayland + kwallet/kdewallet) in prose and JSON.
+  vs_plasma_home="$vs_dir/home-plasma"
+  mkdir -p "$vs_plasma_home/state/lightxdm"
+  printf 'de=plasma\nno_packages=0\n' >"$vs_plasma_home/state/lightxdm/install-choices"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  vs_largs="$(cat "$vs_dir/loginctl.log")"
+  vs_bargs="$(cat "$ck_dir/busctl.log")"
+  if [[ $vs_status -eq 0 && "$vs_output" == *"TTY: ok (tty1, class=user)"* &&
+    "$vs_output" == *"Session type: ok (wayland for plasma)"* &&
+    "$vs_output" == *"Keyring: ok (kwallet collection 'kdewallet' is unlocked)"* &&
+    "$vs_largs" == "show-session 2 -p TTY -p Type -p Class" &&
+    "$vs_bargs" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" &&
+    ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session passes for a matching wayland tty1 session with unlocked kwallet"
+  else
+    fail "--verify-session matching wayland tty1 (status=$vs_status, out=$vs_output, loginctl=$vs_largs, busctl=$vs_bargs, stub=$(cat "$STUB_LOG"))"
+  fi
+
+  # A --no-keyring (autologin) install skips the keyring check instead of failing it.
+  vs_nokey_home="$vs_dir/home-nokey"
+  mkdir -p "$vs_nokey_home/state/lightxdm"
+  printf 'de=plasma\nno_packages=0\nno_keyring=1\n' >"$vs_nokey_home/state/lightxdm/install-choices"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_nokey_home" XDG_STATE_HOME="$vs_nokey_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_nokey_home/no-pam-login" PAM_KEYRING_STATE="$vs_nokey_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && "$vs_output" == *"Keyring: skip (keyring unlock is off for this install (--no-keyring))"* &&
+    ! -s "$ck_dir/busctl.log" ]]; then
+    pass "--verify-session skips the keyring check for a --no-keyring install"
+  else
+    fail "--verify-session --no-keyring install (status=$vs_status, out=$vs_output, busctl=$(cat "$ck_dir/busctl.log"))"
+  fi
+
+  for vs_order in forward reversed; do
+    if [[ "$vs_order" == forward ]]; then
+      vs_json_argv=(--verify-session --json)
+    else
+      vs_json_argv=(--json --verify-session)
+    fi
+    : >"$vs_dir/loginctl.log"
+    : >"$ck_dir/busctl.log"
+    : >"$STUB_LOG"
+    set +e
+    vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+      bash "$REPO_ROOT/install.sh" "${vs_json_argv[@]}" 2>"$vs_dir/json.err")"
+    vs_status=$?
+    set -e
+    if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" && ! -s "$STUB_LOG" ]] &&
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["mode"] == "verify-session", d
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert d["de"] == "plasma" and d["session_id"] == "2", d
+assert d["session"] == {
+    "tty": "tty1",
+    "expected_tty": "tty1",
+    "type": "wayland",
+    "expected_type": "wayland",
+    "class": "user",
+}, d
+assert d["keyring"] == {
+    "backend": "kwallet",
+    "collection": "kdewallet",
+    "state": "unlocked",
+    "unlocked": True,
+    "locked": False,
+}, d
+assert [(c["name"], c["status"], c["fix"]) for c in d["checks"]] == [
+    ("tty", "ok", None),
+    ("type", "ok", None),
+    ("keyring", "ok", None),
+], d
+PY
+    then
+      pass "--verify-session --json ($vs_order) emits valid JSON with clean stderr for a matching session"
+    else
+      fail "--verify-session --json ($vs_order) (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+    fi
+  done
+
+  # 2) TTY2 session fails the TTY check with a fix in both prose and JSON.
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty2\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"TTY: fail (got tty2, expected tty1, class=user) — fix:"* &&
+    "$vs_output" == *"TTY1"* && "$vs_output" == *"Session type: ok (wayland for plasma)"* &&
+    "$vs_output" == *"Keyring: ok (kwallet collection 'kdewallet' is unlocked)"* && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session fails on tty2 and names the TTY1 fix"
+  else
+    fail "--verify-session tty2 prose (status=$vs_status, out=$vs_output)"
+  fi
+
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty2\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
+assert d["session"]["tty"] == "tty2" and d["session"]["expected_tty"] == "tty1", d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["tty"]["status"] == "fail" and checks["tty"]["fix"], checks
+assert checks["type"]["status"] == "ok" and checks["keyring"]["status"] == "ok", checks
+PY
+  then
+    pass "--verify-session --json reports tty2 failure with a fix"
+  else
+    fail "--verify-session --json tty2 (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 3) x11-vs-wayland mismatch: saved GNOME (wayland) running as x11, and saved XFCE (x11) running as wayland with locked keyring.
+  vs_gnome_home="$vs_dir/home-gnome"
+  mkdir -p "$vs_gnome_home/state/lightxdm"
+  printf 'de=gnome\nno_packages=0\n' >"$vs_gnome_home/state/lightxdm/install-choices"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
+    LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"TTY: ok (tty1, class=user)"* &&
+    "$vs_output" == *"Session type: fail (got x11, expected wayland for gnome) — fix:"* &&
+    "$vs_output" == *"--pam-only --de gnome"* &&
+    "$vs_output" == *"Keyring: ok (gnome collection 'login' is unlocked)"* && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session flags x11-vs-wayland mismatch for GNOME with its PAM fix"
+  else
+    fail "--verify-session gnome x11 mismatch (status=$vs_status, out=$vs_output)"
+  fi
+
+  vs_xfce_home="$vs_dir/home-xfce"
+  mkdir -p "$vs_xfce_home/state/lightxdm"
+  printf 'de=xfce\nno_packages=0\n' >"$vs_xfce_home/state/lightxdm/install-choices"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+    LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=locked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 2, d
+assert d["session"]["type"] == "wayland" and d["session"]["expected_type"] == "x11", d
+assert d["keyring"]["state"] == "locked" and d["keyring"]["locked"] is True and d["keyring"]["unlocked"] is False, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["tty"]["status"] == "ok", checks
+assert checks["type"]["status"] == "fail" and ".xinitrc" in checks["type"]["fix"], checks
+assert checks["keyring"]["status"] == "fail" and "--pam-only --de xfce" in checks["keyring"]["fix"], checks
+PY
+  then
+    pass "--verify-session --json flags wayland-vs-x11 mismatch and locked keyring together"
+  else
+    fail "--verify-session --json xfce mismatch + locked (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 4) Unset XDG_SESSION_ID skips loginctl checks with a note and still checks keyring.
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/loginctl.log" && ! -s "$STUB_LOG" &&
+    "$vs_output" == *"TTY: skip (XDG_SESSION_ID is unset"* &&
+    "$vs_output" == *"Session type: skip (XDG_SESSION_ID is unset"* &&
+    "$vs_output" == *"Keyring: ok (kwallet collection 'kdewallet' is unlocked)"* ]]; then
+    pass "--verify-session skips loginctl with a note when XDG_SESSION_ID is unset"
+  else
+    fail "--verify-session unset XDG_SESSION_ID (status=$vs_status, out=$vs_output, loginctl=$(cat "$vs_dir/loginctl.log"))"
+  fi
+
+  : >"$vs_dir/loginctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unavailable \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/loginctl.log" && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["failures"] == 1 and d["session_id"] is None, d
+assert d["keyring"]["state"] == "unavailable" and d["keyring"]["unlocked"] is None, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["tty"]["status"] == "skip" and checks["type"]["status"] == "skip", checks
+assert checks["keyring"]["status"] == "fail" and "Unknown object" in checks["keyring"]["detail"] and checks["keyring"]["fix"], checks
+PY
+  then
+    pass "--verify-session --json skips logind checks when XDG_SESSION_ID is unset and fails on unavailable keyring"
+  else
+    fail "--verify-session --json unset + unavailable (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 5) Custom .wayland-session template implies wayland and uses saved keyring=kwallet.
+  vs_custom_home="$vs_dir/home-sway"
+  mkdir -p "$vs_custom_home/state/lightxdm" "$vs_custom_home/.config/lightxdm"
+  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$vs_custom_home/state/lightxdm/install-choices"
+  printf '#!/usr/bin/env bash\nexec sway\n' >"$vs_custom_home/.config/lightxdm/.wayland-session-sway"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
+    LOGIN_FILE="$vs_custom_home/no-pam-login" PAM_KEYRING_STATE="$vs_custom_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["de"] == "sway", d
+assert d["session"]["expected_type"] == "wayland", d
+assert d["keyring"]["backend"] == "kwallet" and d["keyring"]["collection"] == "kdewallet", d
+PY
+  then
+    pass "--verify-session infers wayland from a custom .wayland-session template and resolves saved keyring"
+  else
+    fail "--verify-session custom wayland template (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+fi
+
+# 6) Mutual exclusion, --help precedence, and root refusal before calling loginctl, busctl, or sudo.
+for vs_reject in combined combined-reversed combined-json combined-json-reversed duplicate duplicate-json \
+  --dry-run --check-keyring --status --doctor; do
+  vs_reject_args=(--verify-session)
+  vs_message='--verify-session cannot be combined with any other option.'
+  case "$vs_reject" in
+    combined) vs_reject_args+=(--de xfce) ;;
+    combined-reversed) vs_reject_args=(--de xfce --verify-session) ;;
+    combined-json) vs_reject_args+=(--json --de xfce) ;;
+    combined-json-reversed) vs_reject_args=(--de xfce --json --verify-session) ;;
+    duplicate) vs_reject_args+=(--verify-session) ;;
+    duplicate-json) vs_reject_args+=(--json --json) ;;
+    --check-keyring) vs_reject_args+=(--check-keyring gnome); vs_message='--check-keyring cannot be combined with any other option.' ;;
+    --status) vs_reject_args+=(--status); vs_message='--status cannot be combined with any other option.' ;;
+    --doctor) vs_reject_args+=(--doctor); vs_message='--doctor cannot be combined with any other option (except --json).' ;;
+    *) vs_reject_args+=("$vs_reject") ;;
+  esac
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" "${vs_reject_args[@]}" 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *"$vs_message"* &&
+    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session rejects $vs_reject before loginctl, busctl, or sudo"
+  else
+    fail "--verify-session rejection $vs_reject (status=$vs_status, output=$vs_output)"
+  fi
+done
+
+for vs_help_order in "--verify-session --help" "--help --verify-session"; do
+  read -r -a vs_help_args <<<"$vs_help_order"
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" "${vs_help_args[@]}" 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && "$vs_output" == *"--verify-session [--json]"* &&
+    "$vs_output" == *"--verify-session  verify"* &&
+    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" ]]; then
+    pass "--help with --verify-session ($vs_help_order) prints usage without running the checks"
+  else
+    fail "--help with --verify-session ($vs_help_order) (status=$vs_status, output=$vs_output)"
+  fi
+done
+
+if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
+  skip "--verify-session refuses root (unshare -r unavailable)"
+else
+  : >"$vs_dir/loginctl.log"
+  : >"$ck_dir/busctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    "${ck_root_runner[@]}" bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && "$vs_output" == *'Do not run --verify-session as root'* &&
+    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session refuses root before loginctl, busctl, or sudo"
+  else
+    fail "--verify-session root refusal (status=$vs_status, output=$vs_output)"
+  fi
+fi
+
 for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwallet-x11 custom-kwallet-wayland; do
   dr_case="$dr_dir/$dr_de"
   dr_preview_home="$dr_case/preview-home"
@@ -15245,7 +15615,7 @@ EOF
   ls_json_ok=1
   ls_json_report=""
 
-  if [[ "$help_ls_out" != *"--list-sessions [--json]"* || "$help_ls_out" != *"--list-sessions, or --check-keyring"* ]]; then
+  if [[ "$help_ls_out" != *"--list-sessions [--json]"* || "$help_ls_out" != *"--list-sessions, --check-keyring, or --verify-session"* ]]; then
     ls_json_ok=0
     ls_json_report+=" [help missing --list-sessions --json]"
   fi
@@ -15972,7 +16342,7 @@ check_js_shell "unknown" $? "$js_sh_out" "$js_dir/sh_unk.err" \
 set -e
 
 # 5) Invalid --json combinations exit 1 before side effects
-for bad_js_args in "--json" "--json --de i3" "--recover --json" "--status --json --de i3" "--status --json --list-sessions" "--list-sessions --json --de i3" "--check-keyring gnome --json --de i3"; do
+for bad_js_args in "--json" "--json --de i3" "--recover --json" "--status --json --de i3" "--status --json --list-sessions" "--list-sessions --json --de i3" "--check-keyring gnome --json --de i3" "--verify-session --json --de i3"; do
   read -r -a bad_js_argv <<<"$bad_js_args"
   : >"$STUB_LOG"
   set +e
@@ -15980,7 +16350,7 @@ for bad_js_args in "--json" "--json --de i3" "--recover --json" "--status --json
   bad_js_rc=$?
   set -e
   if [[ $bad_js_rc -ne 1 || -s "$STUB_LOG" ]] ||
-    [[ "$bad_js_out" != *"--json requires --status, --preflight, --doctor, --list-sessions, or --check-keyring."* && "$bad_js_out" != *"--status cannot be combined with any other option."* && "$bad_js_out" != *"--list-sessions cannot be combined with any other option (except --json)."* && "$bad_js_out" != *"--check-keyring cannot be combined with any other option."* ]]; then
+    [[ "$bad_js_out" != *"--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."* && "$bad_js_out" != *"--status cannot be combined with any other option."* && "$bad_js_out" != *"--list-sessions cannot be combined with any other option (except --json)."* && "$bad_js_out" != *"--check-keyring cannot be combined with any other option."* && "$bad_js_out" != *"--verify-session cannot be combined with any other option."* ]]; then
     js_report+=" [bad combo '$bad_js_args': rc=$bad_js_rc out=$bad_js_out]"
   fi
 done
