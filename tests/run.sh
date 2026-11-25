@@ -19471,13 +19471,36 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM keyring module: FAIL"* ]]; then
   doctor_report+=" missing-so rc=$doc_rc out=[$doc_out];"
 fi
 
-# zsh and fish login shell checks (missing vs snippet-present)
+# zsh and fish login shell checks (missing vs unsafe fallback vs snippet-present)
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"--shell-snippet zsh >> ~/.zprofile"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--setup-shell zsh (or:"*"--fix)"* || "$doc_out" == *"--shell-snippet"* ]]; then
   doctor_ok=0
   doctor_report+=" missing-zsh rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--setup-shell fish (or:"*"--fix)"* || "$doc_out" == *"--shell-snippet"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-fish rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+# shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  HOME="$doctor_home" USER="testuser" FAKE_SHELL=/usr/bin/zsh \
+  XDG_STATE_HOME="$doctor_state" SESSION_ROOT="$doctor_root" \
+  LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+  AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+  LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent \
+  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
+  bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_doctor 0' _ "$REPO_ROOT" 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--shell-snippet zsh >> ~/.zprofile"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-zsh-fallback rc=$doc_rc out=[$doc_out];"
 fi
 bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$doctor_home/.zprofile"
 doc_rc=0
@@ -20957,9 +20980,30 @@ fi
 reset_doctor_gnome_fixture
 rec_rc=0
 rec_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --recover 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 0 || "$rec_out" != *"--shell-snippet zsh >> ~/.zprofile"* || -e "$doctor_home/.zprofile" ]]; then
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; run:"*"--setup-shell zsh"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.zprofile" ]]; then
   recover_ok=0
   recover_report+=" zsh-note rc=$rec_rc out=[$rec_out];"
+fi
+rec_rc=0
+rec_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.config/fish/config.fish; run:"*"--setup-shell fish"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.config/fish" ]]; then
+  recover_ok=0
+  recover_report+=" fish-note rc=$rec_rc out=[$rec_out];"
+fi
+rec_rc=0
+# shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+rec_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  HOME="$doctor_home" USER="testuser" FAKE_SHELL=/usr/bin/zsh \
+  XDG_STATE_HOME="$doctor_state" SESSION_ROOT="$doctor_root" \
+  LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+  AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+  PATH="$doctor_bin:/usr/bin:/bin" \
+  bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_recover "" 0 ""' _ "$REPO_ROOT" 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" != *"--shell-snippet zsh >> ~/.zprofile"* || "$rec_out" == *"--setup-shell zsh"* || -e "$doctor_home/.zprofile" ]]; then
+  recover_ok=0
+  recover_report+=" zsh-note-fallback rc=$rec_rc out=[$rec_out];"
 fi
 
 # Disallowed flag combinations exit 1 without side effects
