@@ -10112,7 +10112,7 @@ done
 printf '%s\n' '[Desktop Entry]' 'Exec=startfluxbox' >"$init_session_entry"
 session_reject_home="$TMP_DIR/session_reject_home"
 mkdir -p "$session_reject_home"
-for session_reject_case in no-init no-id empty-id missing-path empty-path option-path \
+for session_reject_case in no-init empty-id missing-path empty-path option-path \
   plasma gnome budgie xfce lxqt lxde mate cinnamon i3 \
   --list-packages --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule --autologin; do
   session_reject_args=(--init-template --de rejected --from-session "$init_session_entry")
@@ -10120,10 +10120,6 @@ for session_reject_case in no-init no-id empty-id missing-path empty-path option
   case "$session_reject_case" in
     no-init)
       session_reject_args=(--de rejected --from-session "$init_session_entry")
-      session_reject_message='--from-session requires --init-template --de'
-      ;;
-    no-id)
-      session_reject_args=(--init-template --from-session "$init_session_entry")
       session_reject_message='--from-session requires --init-template --de'
       ;;
     empty-id)
@@ -23241,6 +23237,17 @@ if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-x" || 
   is_report+=" name-from-session-wl rc=$is_rc out=[$is_out];"
 fi
 is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session sway 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-sway" || -e "$isess_home/.config/lightxdm/.xinitrc-sway" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway --unsupported-gpu' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export DESKTOP_SESSION=sway' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-sway"; then
+  is_ok=0
+  is_report+=" name-from-session-wl-derived-de rc=$is_rc out=[$is_out];"
+fi
+rm -f "$isess_home/.config/lightxdm/.wayland-session-sway"
+is_rc=0
 is_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --de x --dry-run 2>&1)" || is_rc=$?
 if [[ $is_rc -ne 0 || -s "$isess_sudo_log" ||
   "$is_out" != *"template=reuse $isess_home/.config/lightxdm/.wayland-session-x"* ]]; then
@@ -23255,6 +23262,16 @@ if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-ob" || -e "$is
   ! grep -Fxq 'export XDG_SESSION_TYPE=x11' "$isess_home/.config/lightxdm/.xinitrc-ob"; then
   is_ok=0
   is_report+=" name-from-session-x11 rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session openbox 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-openbox" || -e "$isess_home/.config/lightxdm/.wayland-session-openbox" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec openbox --sm-disable' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export DESKTOP_SESSION=openbox' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=x11' "$isess_home/.config/lightxdm/.xinitrc-openbox"; then
+  is_ok=0
+  is_report+=" name-from-session-x11-derived-de rc=$is_rc out=[$is_out];"
 fi
 is_rc=0
 is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de wb --from-session "$isess_custom/waybox.desktop" 2>&1)" || is_rc=$?
@@ -23385,23 +23402,29 @@ if [[ $uw_mut_init_neg -ne 0 || $uw_mut_install_neg -ne 0 || $uw_mut_init_rc -ne
   uw_report+=" mutation-stub-in-isolated-path init_neg=$uw_mut_init_neg(rc=$uw_mut_init_rc) install_neg=$uw_mut_install_neg(rc=$uw_mut_install_rc);"
 fi
 
-# --init-template --wayland --from-session --uwsm wraps the imported command and keeps the rest of the template.
-reset_isess_fixture
-uw_rc=0
-uw_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_rc=$?
-uw_syntax_rc=0
-bash -n "$uw_tmpl" 2>/dev/null || uw_syntax_rc=$?
-if [[ $uw_rc -ne 0 || $uw_syntax_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" == *"Warning: uwsm"* ||
-  "$(stat -c '%a' "$uw_tmpl" 2>/dev/null)" != 755 ]] ||
-  ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
-  [[ "$(grep -c '^exec ' "$uw_tmpl")" != 1 ]] ||
-  ! grep -Fxq 'export DESKTOP_SESSION=sway' "$uw_tmpl" ||
-  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$uw_tmpl" ||
-  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$uw_tmpl" ||
-  grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl"; then
-  uw_ok=0
-  uw_report+=" init rc=$uw_rc syntax=$uw_syntax_rc out=[$uw_out];"
-fi
+# --init-template [--wayland] [--de <id>] --from-session --uwsm wraps the imported command and keeps the rest of the template.
+for uw_init_args in \
+  "--init-template --wayland --de sway --from-session sway --uwsm" \
+  "--init-template --de sway --from-session sway --uwsm" \
+  "--init-template --from-session sway --uwsm"; do
+  reset_isess_fixture
+  uw_rc=0
+  read -r -a uw_init_argv <<<"$uw_init_args"
+  uw_out="$(cd "$isess_dir" && run_isess_cmd "${uw_init_argv[@]}" 2>&1)" || uw_rc=$?
+  uw_syntax_rc=0
+  bash -n "$uw_tmpl" 2>/dev/null || uw_syntax_rc=$?
+  if [[ $uw_rc -ne 0 || $uw_syntax_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" == *"Warning: uwsm"* ||
+    "$(stat -c '%a' "$uw_tmpl" 2>/dev/null)" != 755 ]] ||
+    ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
+    [[ "$(grep -c '^exec ' "$uw_tmpl")" != 1 ]] ||
+    ! grep -Fxq 'export DESKTOP_SESSION=sway' "$uw_tmpl" ||
+    ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$uw_tmpl" ||
+    ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$uw_tmpl" ||
+    grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl"; then
+    uw_ok=0
+    uw_report+=" init($uw_init_args) rc=$uw_rc syntax=$uw_syntax_rc out=[$uw_out];"
+  fi
+done
 # The install preflight checks uwsm and the wrapped command of such a template.
 uw_rc=0
 uw_out="$(HOME="$isess_home" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$uw_tmpl" 2>&1)" || uw_rc=$?
@@ -23467,9 +23490,11 @@ EOF
 for uw_bad in \
   "--install-session hyprland-uwsm --uwsm|already starts uwsm" \
   "--init-template --wayland --de hyprland --from-session hyprland-uwsm --uwsm|already starts uwsm" \
+  "--init-template --from-session hyprland-uwsm --uwsm|already starts uwsm" \
   "--uwsm --no-packages --de sway|--uwsm requires --init-template --wayland" \
-  "--init-template --de sway --uwsm|--uwsm with --init-template requires --wayland" \
-  "--init-template --de sway --from-session openbox --uwsm|--uwsm with --init-template requires --wayland" \
+  "--init-template --de sway --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
+  "--init-template --de sway --from-session openbox --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
+  "--init-template --from-session openbox --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
   "--init-template --wayland --de i3 --uwsm|only for custom ids" \
   "--init-template --wayland --de plasma --uwsm|only for custom ids" \
   "--install-session openbox --uwsm|--uwsm is only for Wayland sessions" \

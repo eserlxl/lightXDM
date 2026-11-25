@@ -9127,7 +9127,7 @@ main() {
   local pam_only=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland [--uwsm]] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -9152,15 +9152,16 @@ Options:
   --non-interactive require --de and fail instead of prompting for sudo credentials
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
                     (any lowercase id: a custom one starts from the i3 template unless --wayland is used)
-  --from-session <path> with --init-template --de <custom-id>, use a session entry's Exec and first DesktopNames entry
-                    (literal arguments or plain double-quoted words only; no field codes or backslash escapes)
+  --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and first DesktopNames entry
+                    (infers Wayland for wayland-sessions; derives the id from the entry filename unless --de is given;
+                    literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
                     optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --setup-shell, --setup-gpg, --gpg-ssh)
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused
   --wayland         with --init-template --de <custom-id>, create a minimal Wayland template (default command: exec <id>); also accepted with --install-session <path>
-  --uwsm            with --init-template --wayland --de <custom-id> or --install-session <path> for a Wayland entry, start the
+  --uwsm            with --init-template (--wayland or a wayland-sessions entry) or --install-session <path> for a Wayland entry, start the
                     compositor through uwsm (exec uwsm start -- <command>) so graphical-session.target user services follow it
   --no-packages     skip package installation
   --keyring <gnome|kwallet> choose the PAM keyring backend for a custom id (requires --no-packages;
@@ -9733,7 +9734,7 @@ EOF
   fi
 
   if [[ -n "$from_session" ]]; then
-    if [[ $init_template -eq 0 || $de_specified -eq 0 || -z "$de" ]]; then
+    if [[ $init_template -eq 0 || ( $de_specified -eq 1 && -z "$de" ) ]]; then
       log "--from-session requires --init-template --de <custom-id>."
       echo "$usage" >&2
       exit 1
@@ -9755,11 +9756,6 @@ EOF
   if [[ $uwsm -eq 1 ]]; then
     if [[ $init_template -eq 0 && -z "$install_session" ]]; then
       log "--uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>."
-      echo "$usage" >&2
-      exit 1
-    fi
-    if [[ $init_template -eq 1 && $wayland -eq 0 ]]; then
-      log "--uwsm with --init-template requires --wayland: uwsm starts Wayland compositors, not X11 sessions."
       echo "$usage" >&2
       exit 1
     fi
@@ -9795,7 +9791,7 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
-    if [[ $de_specified -eq 0 ]]; then
+    if [[ $de_specified -eq 0 && -z "$from_session" ]]; then
       log "--init-template requires --de <id>"
       echo "$usage" >&2
       exit 1
@@ -9809,9 +9805,17 @@ EOF
       local RESOLVED_SESSION_ENTRY=""
       resolve_session_name_arg "$from_session" --from-session || exit 1
       from_session="$RESOLVED_SESSION_ENTRY"
+      if [[ $de_specified -eq 0 ]]; then
+        de="$(suggest_custom_session_id "$from_session")"
+      fi
       if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
         wayland=1
       fi
+    fi
+    if [[ $uwsm -eq 1 && $wayland -eq 0 ]]; then
+      log "--uwsm with --init-template requires --wayland or a wayland-sessions entry: uwsm starts Wayland compositors, not X11 sessions."
+      echo "$usage" >&2
+      exit 1
     fi
     init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"
     exit $?
