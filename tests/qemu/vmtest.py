@@ -163,7 +163,9 @@ def pin_host_key():
 
 def ssh(cmd, timeout=600, stdin=None):
     p = subprocess.run(
-        ["ssh", "-i", os.path.join(VM_DIR, "id_vm"), "-p", str(PORT), "-o", "StrictHostKeyChecking=yes",
+        # -F /dev/null and IdentitiesOnly keep the host's ~/.ssh/config and agent keys out of VM logins.
+        ["ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes",
+         "-i", os.path.join(VM_DIR, "id_vm"), "-p", str(PORT), "-o", "StrictHostKeyChecking=yes",
          "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", "HostKeyAlgorithms=ssh-ed25519",
          "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "root@127.0.0.1", cmd],
         input=stdin, capture_output=True, timeout=timeout)

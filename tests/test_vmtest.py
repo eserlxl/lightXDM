@@ -339,6 +339,8 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         self.assertEqual(err, "warn-\ufffd")
         cmd = run_mock.call_args[0][0]
         self.assertEqual(cmd[0], "ssh")
+        self.assertEqual(cmd[1:3], ["-F", "/dev/null"])
+        self.assertIn("IdentitiesOnly=yes", cmd)
         self.assertIn(os.path.join(self.vm_dir, "id_vm"), cmd)
         self.assertIn("2231", cmd)
         self.assertIn(f"UserKnownHostsFile={vmtest.KNOWN_HOSTS}", cmd)
