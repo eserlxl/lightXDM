@@ -20630,6 +20630,269 @@ else
   fail "install.sh --setup-shell / uninstall hook cleanup:$ss_report"
 fi
 
+# --- install.sh --setup-shell remove: standalone removal, --dry-run, record cleanup, safety, and unmanaged preservation ---
+ss_rm_ok=1
+ss_rm_report=""
+
+# 1. No-op when no managed shell hooks exist (dry-run and live, no sudo)
+reset_setup_shell_fixture
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zprofile" || -e "$setup_shell_home/.config" ||
+  "$ss_rm_out" != *"no managed lightXDM blocks found"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" noop-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zprofile" || -e "$setup_shell_home/.config" ||
+  "$ss_rm_out" != *"No managed lightXDM shell hooks found"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" noop-live rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 2. Remove managed zsh, fish, and recorded custom ZDOTDIR/XDG_CONFIG_HOME blocks; --dry-run makes no changes; rest of file stays byte-identical
+reset_setup_shell_fixture
+printf '# keep before  \n\nexport SPECIAL=%s\n' "'a\\nb%s'" >"$setup_shell_home/.zprofile"
+chmod 600 "$setup_shell_home/.zprofile"
+run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+printf 'export AFTER=1' >>"$setup_shell_home/.zprofile"
+zprof_expected_file="$setup_shell_dir/zprof_expected"
+printf '# keep before  \n\nexport SPECIAL=%s\nexport AFTER=1' "'a\\nb%s'" >"$zprof_expected_file"
+zprof_expected_sha="$(sha256sum <"$zprof_expected_file")"
+
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+
+mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.xdg-cfg/fish"
+printf '# keep custom zsh\n' >"$setup_shell_home/.config/zsh/.zprofile"
+chmod 640 "$setup_shell_home/.config/zsh/.zprofile"
+ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+XDG_CONFIG_HOME="$setup_shell_home/.xdg-cfg" run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+ss_rm_hooks_rec="$setup_shell_state/lightxdm/installed-shell-hooks"
+
+zprof_pre_dry_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+fish_pre_dry_sha="$(sha256sum <"$setup_shell_home/.config/fish/config.fish")"
+czsh_pre_dry_sha="$(sha256sum <"$setup_shell_home/.config/zsh/.zprofile")"
+cfish_pre_dry_sha="$(sha256sum <"$setup_shell_home/.xdg-cfg/fish/config.fish")"
+rec_pre_dry_sha="$(sha256sum <"$ss_rm_hooks_rec")"
+
+: >"$setup_shell_sudo_log"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.zprofile"* ||
+  "$ss_rm_out" != *"would remove $setup_shell_home/.config/fish/config.fish (only managed lightXDM block present)"* ||
+  "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.config/zsh/.zprofile"* ||
+  "$ss_rm_out" != *"would remove $setup_shell_home/.xdg-cfg/fish/config.fish (only managed lightXDM block present)"* ||
+  "$ss_rm_out" != *"would drop removed entries from $ss_rm_hooks_rec"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$fish_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.config/zsh/.zprofile")" != "$czsh_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.xdg-cfg/fish/config.fish")" != "$cfish_pre_dry_sha" ||
+  "$(sha256sum <"$ss_rm_hooks_rec")" != "$rec_pre_dry_sha" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" dry-all rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+zprof_rm_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+czsh_rm_mode="$(stat -c '%a' "$setup_shell_home/.config/zsh/.zprofile" 2>/dev/null || true)"
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  ! -f "$setup_shell_home/.zprofile" || "$zprof_rm_mode" != "600" ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_expected_sha" ||
+  -e "$setup_shell_home/.config/fish/config.fish" ||
+  ! -f "$setup_shell_home/.config/zsh/.zprofile" || "$czsh_rm_mode" != "640" ||
+  "$(cat "$setup_shell_home/.config/zsh/.zprofile")" != "# keep custom zsh" ||
+  -e "$setup_shell_home/.xdg-cfg/fish/config.fish" ||
+  -e "$ss_rm_hooks_rec" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" live-all rc=$ss_rm_rc zmode=$zprof_rm_mode czmode=$czsh_rm_mode out=[$ss_rm_out];"
+fi
+
+# 3. Fish file with surrounding user lines stays byte-identical, while unmanaged zsh trigger is left untouched
+reset_setup_shell_fixture
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# manual user TTY1 trigger
+if [[ -z "${DISPLAY:-}" && $(tty) == /dev/tty1 ]]; then
+  exec startx
+fi
+EOF
+chmod 600 "$setup_shell_home/.zprofile"
+zprof_unm_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+
+mkdir -p "$setup_shell_home/.config/fish"
+printf '# fish user config\nset -gx EDITOR nvim\n' >"$setup_shell_home/.config/fish/config.fish"
+chmod 640 "$setup_shell_home/.config/fish/config.fish"
+fish_orig_sha="$(sha256sum <"$setup_shell_home/.config/fish/config.fish")"
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.config/fish/config.fish"* ||
+  "$ss_rm_out" == *".zprofile"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+  ss_rm_ok=0
+  ss_rm_report+=" fish-dry-unm rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+fish_rm_mode="$(stat -c '%a' "$setup_shell_home/.config/fish/config.fish" 2>/dev/null || true)"
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  ! -f "$setup_shell_home/.config/fish/config.fish" || "$fish_rm_mode" != "640" ||
+  "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$fish_orig_sha" ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_unm_sha" ||
+  "$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)" != "600" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" fish-live-unm rc=$ss_rm_rc fmode=$fish_rm_mode out=[$ss_rm_out];"
+fi
+
+# Rerunning when only unmanaged trigger remains is a clean no-op
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"No managed lightXDM shell hooks found"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_unm_sha" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" unm-only rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 4. Partial record cleanup drops only removed paths and ignores unsafe record entries
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.config/other"
+ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+printf 'exec startx\n' >"$setup_shell_home/.config/other/unmanaged.zsh"
+printf 'sentinel\n' >"$setup_shell_dir/escape_rm"
+printf '.config/other/unmanaged.zsh\n../escape_rm\n' >>"$ss_rm_hooks_rec"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/zsh/.zprofile" ||
+  "$(cat "$setup_shell_home/.config/other/unmanaged.zsh")" != "exec startx" ||
+  "$(cat "$setup_shell_dir/escape_rm")" != "sentinel" ||
+  ! -f "$ss_rm_hooks_rec" ]] ||
+  grep -Fxq ".config/zsh/.zprofile" "$ss_rm_hooks_rec" ||
+  ! grep -Fxq ".config/other/unmanaged.zsh" "$ss_rm_hooks_rec"; then
+  ss_rm_ok=0
+  ss_rm_report+=" partial-record rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 5. Safety: symlinked file/parent/record, malformed markers abort before writes, bad combos, root check, --help
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_rm_target"
+ln -s "$setup_shell_dir/sym_rm_target" "$setup_shell_home/.zprofile"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_dir/sym_rm_target"; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-file rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_dir/sym_cfg/fish"
+printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_cfg/fish/config.fish"
+ln -s "$setup_shell_dir/sym_cfg" "$setup_shell_home/.config"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_dir/sym_cfg/fish/config.fish"; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-dir rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_state/lightxdm"
+printf '.config/zsh/.zprofile\n' >"$setup_shell_dir/sym_hooks_rec"
+ln -s "$setup_shell_dir/sym_hooks_rec" "$ss_rm_hooks_rec"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-rec rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$setup_shell_home/.zprofile"
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"incomplete lightXDM hook markers"* ||
+  ! -f "$setup_shell_home/.config/fish/config.fish" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" malformed-abort rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  chmod 555 "$setup_shell_home/.config/fish"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove"*".config/fish/config.fish"* ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" ro-dir-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+  chmod 755 "$setup_shell_home/.config/fish"
+  if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Cannot write directory for shell hook"* ||
+    ! -f "$setup_shell_home/.config/fish/config.fish" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" ro-dir-live rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+fi
+
+for bad_ss_rm in \
+  "--de i3 --setup-shell remove" \
+  "--de i3 --no-packages --setup-shell remove --dry-run" \
+  "--recover --setup-shell remove" \
+  "--setup-shell remove --no-packages" \
+  "--setup-shell remove --setup-gpg remove" \
+  "--status --setup-shell remove" \
+  "--doctor --setup-shell remove" \
+  "--update --setup-shell remove" \
+  "--fix --setup-shell remove"; do
+  ss_rm_rc=0
+  read -r -a ss_rm_bad_args <<<"$bad_ss_rm"
+  run_setup_shell_cmd "${ss_rm_bad_args[@]}" >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 1 ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" bad-combo($bad_ss_rm) rc=$ss_rm_rc;"
+  fi
+done
+
+reset_setup_shell_fixture
+run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+if [[ $can_unshare -eq 1 ]]; then
+  ss_rm_rc=0
+  HOME="$setup_shell_home" XDG_STATE_HOME="$setup_shell_state" PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/install.sh" --setup-shell remove >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 1 || ! -f "$setup_shell_home/.zprofile" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" root-remove rc=$ss_rm_rc;"
+  fi
+  ss_rm_rc=0
+  HOME="$setup_shell_home" XDG_STATE_HOME="$setup_shell_state" PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/install.sh" --setup-shell remove --dry-run >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || ! -f "$setup_shell_home/.zprofile" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" root-remove-dry rc=$ss_rm_rc;"
+  fi
+fi
+
+ss_rm_help="$(run_setup_shell_cmd --help 2>&1 || true)"
+if [[ "$ss_rm_help" != *"--setup-shell <zsh|fish|auto|remove>"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" missing-help;"
+fi
+
+if [[ $ss_rm_ok -eq 1 ]]; then
+  pass "install.sh --setup-shell remove strips managed zsh/fish and recorded hooks safely with --dry-run"
+else
+  fail "install.sh --setup-shell remove:$ss_rm_report"
+fi
+
 # Unsearchable (000) and read-only (555) parent directories are caught before sudo or file edits
 if [[ $EUID -ne 0 ]]; then
   ss_perm_home="$TMP_DIR/ss_perm_home"

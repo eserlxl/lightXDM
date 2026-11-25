@@ -4334,6 +4334,59 @@ record_shell_hook() {
   fi
 }
 
+unrecord_shell_hooks() {
+  local file dir line drop_rel match=0 changed=0 tmp="" parent_rc=0 LC_ALL=C
+  local -a kept=()
+  [[ $# -gt 0 ]] || return 0
+  file="$(shell_hook_record_file)"
+  [[ -e "$file" || -L "$file" ]] || return 0
+  dir="${file%/*}"
+  state_path_is_safe "$file" || parent_rc=$?
+  if [[ $parent_rc -eq 1 || -L "$file" ]]; then
+    log "Refusing symlinked shell hook record: $file"
+    return 1
+  elif [[ $parent_rc -eq 2 ]]; then
+    log "Refusing non-directory state path for shell hook record: $dir"
+    return 1
+  elif [[ ! -f "$file" ]]; then
+    log "Refusing non-regular shell hook record: $file"
+    return 1
+  elif [[ ! -r "$file" ]]; then
+    log "Cannot read shell hook record: $file"
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    match=0
+    for drop_rel in "$@"; do
+      if [[ "$line" == "$drop_rel" ]]; then
+        match=1
+        changed=1
+        break
+      fi
+    done
+    [[ $match -eq 0 ]] && kept+=("$line")
+  done <"$file"
+  [[ $changed -eq 1 ]] || return 0
+  if [[ ${#kept[@]} -eq 0 ]]; then
+    if ! rm -f -- "$file" 2>/dev/null; then
+      log "Could not remove empty shell hook record $file."
+      return 1
+    fi
+    return 0
+  fi
+  if ! { state_path_is_safe "$file" &&
+    tmp="$(mktemp "$dir/.installed-shell-hooks.XXXXXX")" &&
+    printf '%s\n' "${kept[@]}" >"$tmp" &&
+    chmod --reference="$file" -- "$tmp" &&
+    mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
+    log "Could not update shell hook record $file."
+    return 1
+  fi
+  return 0
+}
+
 # Return 0 when login shell ($1: bash|zsh|fish) already has a readable TTY1 auto-start hook.
 shell_has_tty1_hook() {
   local shell_kind="$1" rel="" home="" target=""
@@ -6429,6 +6482,10 @@ run_recover() {
   validate_repair_target_de "--recover" "$target_de" || return 1
   target_de="$REPAIR_TARGET_DE"
   if [[ -n "$setup_shell" ]]; then
+    if [[ "$setup_shell" == "remove" ]]; then
+      log "--setup-shell remove must be run standalone (not combined with --recover)."
+      return 1
+    fi
     validate_setup_shell "$setup_shell" || return 1
     resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
   fi
@@ -7066,7 +7123,7 @@ SHELL_HOOK_END="# <<< lightXDM TTY1 auto-start <<<"
 resolve_setup_shell() {
   local spec="$1" real_user login_shell=""
   case "$spec" in
-    zsh | fish)
+    zsh | fish | remove)
       printf '%s\n' "$spec"
       return 0
       ;;
@@ -7096,7 +7153,7 @@ resolve_setup_shell() {
       esac
       ;;
     *)
-      log "Invalid shell for --setup-shell: $spec (valid shells: zsh fish auto)"
+      log "Invalid option for --setup-shell: $spec (valid options: zsh fish auto remove)"
       return 1
       ;;
   esac
@@ -7200,10 +7257,140 @@ check_shell_hook_markers() {
     "Found incomplete lightXDM hook markers in $target; remove them before rerunning --setup-shell."
 }
 
+_is_safe_shell_hook_relpath() {
+  local rel="$1" seg=""
+  local -a segs=()
+  [[ -n "$rel" && "$rel" != /* && "$rel" != */ && "$rel" != *//* ]] || return 1
+  IFS=/ read -r -a segs <<<"$rel"
+  for seg in "${segs[@]}"; do
+    [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || return 1
+  done
+  return 0
+}
+
+# Collect candidate HOME-relative shell hook paths for --setup-shell remove into caller-scoped
+# _SHELL_HOOK_REMOVE_RELS, _SHELL_HOOK_REMOVE_RECORD_FILE, and _SHELL_HOOK_REMOVE_RECORD_PRESENT.
+_collect_shell_hook_remove_candidates() {
+  local home="${HOME%/}" env_rel="" rec_file="" rec_dir="" rec_parent_rc=0 rec_line=""
+  _SHELL_HOOK_REMOVE_RELS=()
+  _SHELL_HOOK_REMOVE_RECORD_FILE=""
+  _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+
+  if [[ -z "${HOME:-}" ]]; then
+    log "HOME is unset; cannot locate shell configuration file."
+    return 1
+  fi
+  [[ -n "$home" ]] || home="/"
+  if [[ -L "$home" || ! -d "$home" ]]; then
+    log "Refusing unsafe home directory for shell hook: $HOME"
+    return 1
+  fi
+  if [[ ! -x "$home" ]]; then
+    log "Cannot search home directory for shell hook: $home"
+    return 1
+  fi
+
+  _add_remove_hook_candidate() {
+    local cand="$1" existing=""
+    _is_safe_shell_hook_relpath "$cand" || return 0
+    for existing in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+      [[ "$existing" == "$cand" ]] && return 0
+    done
+    _SHELL_HOOK_REMOVE_RELS+=("$cand")
+  }
+
+  _add_remove_hook_candidate ".zprofile"
+  _add_remove_hook_candidate ".config/fish/config.fish"
+
+  if env_rel="$(shell_hook_relpath zsh 0 2>/dev/null)"; then
+    _add_remove_hook_candidate "$env_rel"
+  elif [[ -n "${ZDOTDIR:-}" ]]; then
+    log "WARNING: Ignoring unsafe or out-of-HOME ZDOTDIR ($ZDOTDIR) during --setup-shell remove."
+  fi
+  if env_rel="$(shell_hook_relpath fish 0 2>/dev/null)"; then
+    _add_remove_hook_candidate "$env_rel"
+  elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    log "WARNING: Ignoring unsafe or out-of-HOME XDG_CONFIG_HOME ($XDG_CONFIG_HOME) during --setup-shell remove."
+  fi
+
+  rec_file="$(shell_hook_record_file)"
+  _SHELL_HOOK_REMOVE_RECORD_FILE="$rec_file"
+  rec_dir="${rec_file%/*}"
+  state_path_is_safe "$rec_file" || rec_parent_rc=$?
+  if [[ $rec_parent_rc -eq 1 ]]; then
+    log "Refusing symlinked state directory for shell hook record: $rec_file"
+    return 1
+  elif [[ $rec_parent_rc -eq 2 ]]; then
+    log "Refusing non-directory state path for shell hook record: $rec_file"
+    return 1
+  fi
+  if [[ -d "$rec_dir" && ! -x "$rec_dir" ]]; then
+    log "Cannot search directory for shell hook record: $rec_dir"
+    return 1
+  fi
+  if [[ -e "$rec_file" || -L "$rec_file" ]]; then
+    if [[ -L "$rec_file" ]]; then
+      log "Refusing symlinked shell hook record: $rec_file"
+      return 1
+    elif [[ ! -f "$rec_file" ]]; then
+      log "Refusing non-regular shell hook record: $rec_file"
+      return 1
+    elif [[ ! -r "$rec_file" ]]; then
+      log "Cannot read shell hook record: $rec_file"
+      return 1
+    fi
+    _SHELL_HOOK_REMOVE_RECORD_PRESENT=1
+    while IFS= read -r rec_line || [[ -n "$rec_line" ]]; do
+      [[ -n "$rec_line" ]] || continue
+      if ! _is_safe_shell_hook_relpath "$rec_line"; then
+        log "WARNING: Ignoring unsafe shell hook record entry in ${rec_file}: $rec_line"
+        continue
+      fi
+      _add_remove_hook_candidate "$rec_line"
+    done <"$rec_file"
+  fi
+  return 0
+}
+
+_validate_shell_hook_remove_candidates() {
+  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0
+  [[ -n "$home" ]] || home="/"
+  for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+    check_shell_hook_path_safe "$rel" 1 || return 1
+    [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+    if [[ -f "$target" ]]; then
+      marker_rc=0
+      check_shell_hook_markers "$target" || marker_rc=$?
+      if [[ $marker_rc -eq 1 ]]; then
+        return 1
+      fi
+      if [[ $marker_rc -eq 2 && $preview -eq 0 ]]; then
+        check_shell_hook_path_safe "$rel" 0 || return 1
+        if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]] &&
+          grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
+          rec_needs_write=1
+        fi
+      fi
+    fi
+  done
+  if [[ $preview -eq 0 && $rec_needs_write -eq 1 && ! -w "${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}" ]]; then
+    log "Cannot write directory for shell hook record: ${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}"
+    return 1
+  fi
+  return 0
+}
+
 validate_setup_shell() {
   local spec="$1" preview="${2:-0}" resolved rel target home="${HOME%/}"
   resolved="$(resolve_setup_shell "$spec")" || return 1
   if [[ "$resolved" == "bash" ]]; then
+    return 0
+  fi
+  if [[ "$resolved" == "remove" ]]; then
+    local -a _SHELL_HOOK_REMOVE_RELS=()
+    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    _collect_shell_hook_remove_candidates || return 1
+    _validate_shell_hook_remove_candidates "$preview" || return 1
     return 0
   fi
   [[ -n "$home" ]] || home="/"
@@ -7220,26 +7407,20 @@ validate_setup_shell() {
   return 0
 }
 
-_is_safe_shell_hook_relpath() {
-  local rel="$1" seg=""
-  local -a segs=()
-  [[ -n "$rel" && "$rel" != /* && "$rel" != */ && "$rel" != *//* ]] || return 1
-  IFS=/ read -r -a segs <<<"$rel"
-  for seg in "${segs[@]}"; do
-    [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || return 1
-  done
-  return 0
-}
-
 # Replace (or remove when block file is empty) a fenced block inside $1, writing result to $5.
 _write_managed_fenced_block() {
-  local target="$1" begin_marker="$2" end_marker="$3" block_file="$4" out_file="$5" line="" b_line="" skip=0
+  local target="$1" begin_marker="$2" end_marker="$3" block_file="$4" out_file="$5" line="" b_line="" skip=0 read_rc=0
   : >"$out_file" || return 1
-  while IFS= read -r line || [[ -n "$line" ]]; do
+  while :; do
+    read_rc=0
+    IFS= read -r line || read_rc=$?
+    if [[ $read_rc -ne 0 && -z "$line" ]]; then
+      break
+    fi
     if [[ "$line" == "$begin_marker" ]]; then
       if [[ -n "$block_file" && -s "$block_file" ]]; then
         while IFS= read -r b_line || [[ -n "$b_line" ]]; do
-          printf '%s\n' "$b_line"
+          printf '%s\n' "$b_line" || return 1
         done <"$block_file" || return 1
       fi
       skip=1
@@ -7248,7 +7429,13 @@ _write_managed_fenced_block() {
       skip=0
       continue
     fi
-    [[ $skip -eq 0 ]] && printf '%s\n' "$line"
+    if [[ $skip -eq 0 ]]; then
+      if [[ $read_rc -eq 0 ]]; then
+        printf '%s\n' "$line" || return 1
+      else
+        printf '%s' "$line" || return 1
+      fi
+    fi
   done <"$target" >"$out_file" || return 1
 }
 
@@ -7522,6 +7709,92 @@ apply_shell_hook() {
       printf 'Shell hook (auto): login shell is bash; ~/.bash_profile handles TTY1 auto-start (no extra hook needed)\n'
     else
       log "Login shell is bash; ~/.bash_profile already handles TTY1 auto-start (no extra shell hook needed)."
+    fi
+    return 0
+  fi
+
+  if [[ "$resolved" == "remove" ]]; then
+    local -a _SHELL_HOOK_REMOVE_RELS=() removed_rels=()
+    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    _collect_shell_hook_remove_candidates || return 1
+    _validate_shell_hook_remove_candidates "$preview" || return 1
+    [[ -n "$home" ]] || home="/"
+    local found_any=0 marker_rc=0 rm_tmp="" dest_tmp="" rec_would_drop=0
+    for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+      [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+      [[ -f "$target" ]] || continue
+      marker_rc=0
+      check_shell_hook_markers "$target" || marker_rc=$?
+      if [[ $marker_rc -eq 0 ]]; then
+        continue
+      fi
+      [[ $marker_rc -eq 2 ]] || return 1
+      found_any=1
+      rm_tmp="$(mktemp)" || return 1
+      if ! _write_managed_shell_hook_block "$target" "" "$rm_tmp"; then
+        rm -f -- "$rm_tmp"
+        log "Failed removing lightXDM shell hook block from $target."
+        return 1
+      fi
+      if [[ ! -s "$rm_tmp" ]]; then
+        rm -f -- "$rm_tmp"
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: would remove %s (only managed lightXDM block present)\n' "$target"
+          removed_rels+=("$rel")
+          continue
+        fi
+        if ! rm -f -- "$target"; then
+          log "Failed removing lightXDM shell hook file $target."
+          return 1
+        fi
+        removed_rels+=("$rel")
+        log "Removed lightXDM shell hook ($target removed cleanly)."
+        continue
+      fi
+      if [[ $preview -eq 1 ]]; then
+        rm -f -- "$rm_tmp"
+        printf 'Shell hook: would remove managed lightXDM block from %s\n' "$target"
+        removed_rels+=("$rel")
+        continue
+      fi
+      parent_dir="${target%/*}"
+      dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+        rm -f -- "$rm_tmp"
+        return 1
+      }
+      if ! { cat "$rm_tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+        rm -f -- "$rm_tmp" "$dest_tmp"
+        log "Failed removing lightXDM shell hook block from $target."
+        return 1
+      fi
+      rm -f -- "$rm_tmp"
+      removed_rels+=("$rel")
+      log "Removed managed lightXDM shell hook block from $target."
+    done
+    if [[ $found_any -eq 0 ]]; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'Shell hook: no managed lightXDM blocks found (nothing to remove)\n'
+      else
+        log "No managed lightXDM shell hooks found; nothing to remove."
+      fi
+      return 0
+    fi
+    if [[ $preview -eq 1 ]]; then
+      if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]]; then
+        for rel in "${removed_rels[@]}"; do
+          if grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
+            rec_would_drop=1
+            break
+          fi
+        done
+        if [[ $rec_would_drop -eq 1 ]]; then
+          printf 'Shell hook record: would drop removed entries from %s\n' "$_SHELL_HOOK_REMOVE_RECORD_FILE"
+        fi
+      fi
+      return 0
+    fi
+    if [[ ${#removed_rels[@]} -gt 0 ]]; then
+      unrecord_shell_hooks "${removed_rels[@]}" || return 1
     fi
     return 0
   fi
@@ -8696,7 +8969,7 @@ main() {
   local pam_only=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland [--uwsm]] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland [--uwsm]] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -8757,9 +9030,9 @@ Options:
                     check executables, and suggest --init-template --from-session commands without sudo or changes (use alone, or with --json)
   --shell-snippet <zsh|fish> print the non-bash TTY1 auto-start block for ~/.zprofile ($ZDOTDIR/.zprofile) or
                     ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish) without sudo or changes (use alone)
-  --setup-shell <zsh|fish|auto> install or update the managed TTY1 auto-start hook in ~/.zprofile ($ZDOTDIR/.zprofile) or
-                    ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish), when inside $HOME
-                    (standalone with optional --dry-run, or combined with install / --recover)
+  --setup-shell <zsh|fish|auto|remove> install, update, or remove the managed TTY1 auto-start hook in ~/.zprofile ($ZDOTDIR/.zprofile)
+                    or ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish), when inside $HOME
+                    (standalone with optional --dry-run; zsh/fish/auto may also combine with install or --recover)
   --setup-gpg <gnome|kwallet|auto|remove> configure (or remove) a fenced keyring-backed pinentry-program block in
                     ~/.gnupg/gpg-agent.conf ($GNUPGHOME/gpg-agent.conf when inside $HOME) and reload gpg-agent
                     (standalone with optional --gpg-ssh and --dry-run, or combined with install)
@@ -8830,14 +9103,14 @@ EOF
         ;;
       --setup-shell)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --setup-shell (valid shells: zsh fish auto)"
+          log "Missing argument for --setup-shell (valid options: zsh fish auto remove)"
           echo "$usage" >&2
           exit 1
         fi
         case "$2" in
-          zsh | fish | auto) setup_shell="$2" ;;
+          zsh | fish | auto | remove) setup_shell="$2" ;;
           *)
-            log "Invalid shell for --setup-shell: $2 (valid shells: zsh fish auto)"
+            log "Invalid option for --setup-shell: $2 (valid options: zsh fish auto remove)"
             exit 1
             ;;
         esac
@@ -9129,6 +9402,11 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
+    if [[ "$setup_shell" == "remove" ]]; then
+      log "--setup-shell remove must be run standalone (not combined with --recover)."
+      echo "$usage" >&2
+      exit 1
+    fi
     if [[ $de_specified -eq 1 && -z "$de" ]]; then
       log "--de requires a desktop id."
       echo "$usage" >&2
@@ -9383,6 +9661,11 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
+    if [[ "$setup_shell" == "remove" ]]; then
+      log "--setup-shell remove must be run standalone (not combined with install)."
+      echo "$usage" >&2
+      exit 1
+    fi
     if [[ -n "$keyring" && $no_keyring -eq 1 ]]; then
       log "--keyring cannot be combined with --no-keyring."
       exit 1
@@ -9429,7 +9712,7 @@ EOF
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
     if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$setup_gpg" || $gpg_ssh -eq 1 ]]; then
-      log "Standalone --setup-shell takes only optional --dry-run (or combine with --recover or --de <id>)."
+      log "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
       echo "$usage" >&2
       exit 1
     fi
@@ -9440,6 +9723,12 @@ EOF
     local setup_shell_status=0
     apply_shell_hook "$setup_shell" "$dry_run" || setup_shell_status=$?
     return "$setup_shell_status"
+  fi
+
+  if [[ "$setup_shell" == "remove" ]]; then
+    log "--setup-shell remove must be run standalone (not combined with install)."
+    echo "$usage" >&2
+    exit 1
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
