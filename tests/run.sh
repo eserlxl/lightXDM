@@ -22292,7 +22292,7 @@ run_isess_cmd() {
     DISPLAY_MANAGER_LINK="$isess_etc/systemd/system/display-manager.service" \
     AUTOLOGIN_DROPIN_DIR="$isess_etc/getty@tty1.service.d" \
     ISESS_SUDO_LOG="$isess_sudo_log" \
-    PATH="$isess_bin:/usr/bin:/bin" \
+    PATH="${ISESS_PATH:-$isess_bin:/usr/bin:/bin}" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
 
@@ -22591,30 +22591,59 @@ uw_ok=1
 uw_report=""
 uw_tmpl="$isess_home/.config/lightxdm/.wayland-session-sway"
 uw_exec_line='exec uwsm start -- sway --unsupported-gpu'
-rm -f "$isess_bin/uwsm"
-# Without uwsm on PATH: --init-template warns but writes; --install-session refuses before any change.
-if [[ -e /usr/bin/uwsm || -e /bin/uwsm ]]; then
-  skip "install.sh --uwsm without uwsm on PATH (uwsm is installed on this host)"
-else
-  reset_isess_fixture
-  uw_rc=0
-  uw_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_rc=$?
-  if [[ $uw_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" != *"Warning: uwsm is not on PATH"* ]] ||
-    ! grep -Fxq "$uw_exec_line" "$uw_tmpl"; then
-    uw_ok=0
-    uw_report+=" init-no-uwsm rc=$uw_rc out=[$uw_out];"
-  fi
-  reset_isess_fixture
-  uw_rc=0
-  uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_rc=$?
-  if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" || "$uw_out" != *"Missing command: uwsm"* ]]; then
-    uw_ok=0
-    uw_report+=" install-no-uwsm rc=$uw_rc out=[$uw_out];"
-  fi
-fi
-
 printf '#!/usr/bin/env bash\nexit 0\n' >"$isess_bin/uwsm"
 chmod +x "$isess_bin/uwsm"
+
+# Without uwsm on hermetic PATH (even when uwsm exists in shadowed $isess_bin, /usr/bin, or /bin):
+# --init-template warns but writes; --install-session refuses before any change.
+isess_nouwsm_bin="$isess_dir/nouwsm_bin"
+mkdir -p "$isess_nouwsm_bin"
+cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx} "$isess_nouwsm_bin/"
+for is_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
+  if is_tool_path="$(PATH="/usr/bin:/bin" command -v "$is_tool" 2>/dev/null)"; then
+    ln -sf "$is_tool_path" "$isess_nouwsm_bin/$is_tool"
+  fi
+done
+rm -f "$isess_nouwsm_bin/uwsm"
+
+reset_isess_fixture
+uw_rc=0
+uw_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" != *"Warning: uwsm is not on PATH"* ]] ||
+  ! grep -Fxq "$uw_exec_line" "$uw_tmpl"; then
+  uw_ok=0
+  uw_report+=" init-no-uwsm rc=$uw_rc out=[$uw_out];"
+fi
+reset_isess_fixture
+uw_rc=0
+uw_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" || "$uw_out" != *"Missing command: uwsm"* ]]; then
+  uw_ok=0
+  uw_report+=" install-no-uwsm rc=$uw_rc out=[$uw_out];"
+fi
+
+# Mutation check: if a uwsm stub is present in the isolated PATH, the negative checks above must fail.
+cp "$isess_bin/uwsm" "$isess_nouwsm_bin/uwsm"
+reset_isess_fixture
+uw_mut_init_neg=0
+uw_mut_init_rc=0
+uw_mut_init_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_mut_init_rc=$?
+if [[ $uw_mut_init_rc -eq 0 && ! -s "$isess_sudo_log" && "$uw_mut_init_out" == *"Warning: uwsm is not on PATH"* ]] &&
+  grep -Fxq "$uw_exec_line" "$uw_tmpl"; then
+  uw_mut_init_neg=1
+fi
+reset_isess_fixture
+uw_mut_install_neg=0
+uw_mut_install_rc=0
+uw_mut_install_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_mut_install_rc=$?
+if [[ $uw_mut_install_rc -eq 1 && ! -s "$isess_sudo_log" && ! -e "$isess_home/.config" && "$uw_mut_install_out" == *"Missing command: uwsm"* ]]; then
+  uw_mut_install_neg=1
+fi
+rm -f "$isess_nouwsm_bin/uwsm"
+if [[ $uw_mut_init_neg -ne 0 || $uw_mut_install_neg -ne 0 || $uw_mut_init_rc -ne 0 || $uw_mut_install_rc -ne 0 ]]; then
+  uw_ok=0
+  uw_report+=" mutation-stub-in-isolated-path init_neg=$uw_mut_init_neg(rc=$uw_mut_init_rc) install_neg=$uw_mut_install_neg(rc=$uw_mut_install_rc);"
+fi
 
 # --init-template --wayland --from-session --uwsm wraps the imported command and keeps the rest of the template.
 reset_isess_fixture
