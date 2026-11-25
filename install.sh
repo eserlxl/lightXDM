@@ -4185,6 +4185,7 @@ collect_ready_custom_sessions() {
 check_console_keymap() {
   local vconsole_file="${VCONSOLE_CONF:-/etc/vconsole.conf}"
   local x11_file="${X11_KEYBOARD_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}"
+  local kxkb_file="${KXKB_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/kxkbrc}"
   local console_keymap="" x11_layout="" kb_line
   if [[ -f "$vconsole_file" && -r "$vconsole_file" ]]; then
     while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
@@ -4195,6 +4196,35 @@ check_console_keymap() {
     while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
       [[ "$kb_line" =~ ^[[:space:]]*Option[[:space:]]+\"XkbLayout\"[[:space:]]+\"([^\",]+) ]] && x11_layout="${BASH_REMATCH[1]}"
     done <"$x11_file"
+  fi
+  if [[ -z "$x11_layout" && -f "$kxkb_file" && -r "$kxkb_file" ]]; then
+    local in_layout=0 kxkb_layout="" kxkb_use=""
+    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+      kb_line="${kb_line%$'\r'}"
+      case "$kb_line" in
+        "[Layout]"* | "[layout]"*) in_layout=1 ;;
+        "["*"]"*) in_layout=0 ;;
+        "LayoutList="* | "LayoutList ="* | "layoutlist="* | "layoutlist ="*)
+          if [[ $in_layout -eq 1 ]]; then
+            kxkb_layout="${kb_line#*=}"
+            kxkb_layout="${kxkb_layout%%,*}"
+            kxkb_layout="${kxkb_layout#"${kxkb_layout%%[![:space:]]*}"}"
+            kxkb_layout="${kxkb_layout%"${kxkb_layout##*[![:space:]]}"}"
+          fi
+          ;;
+        "Use="* | "Use ="* | "use="* | "use ="*)
+          if [[ $in_layout -eq 1 ]]; then
+            kxkb_use="${kb_line#*=}"
+            kxkb_use="${kxkb_use#"${kxkb_use%%[![:space:]]*}"}"
+            kxkb_use="${kxkb_use%"${kxkb_use##*[![:space:]]}"}"
+          fi
+          ;;
+      esac
+    done <"$kxkb_file"
+    case "$kxkb_use" in
+      false | False | FALSE) ;;
+      *) x11_layout="$kxkb_layout" ;;
+    esac
   fi
 
   [[ -n "$x11_layout" ]] || return 0
