@@ -5305,6 +5305,36 @@ run_guided_wizard() {
     break
   done
 
+  local chosen_uwsm=0
+  if [[ "$chosen_kind" == custom && "$chosen_type" == wayland ]] && session_command_exists uwsm; then
+    local custom_id="" custom_tmpl=""
+    local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
+    local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
+    local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
+    custom_id="$(suggest_custom_session_id "$chosen_entry")"
+    custom_tmpl="$HOME/.config/lightxdm/.wayland-session-$custom_id"
+    if [[ ! -e "$custom_tmpl" && ! -L "$custom_tmpl" ]] &&
+      parse_desktop_session_entry "$chosen_entry" &&
+      [[ "$SESSION_ENTRY_EXEC_CMD" != "uwsm" && "$SESSION_ENTRY_EXEC_CMD" != */uwsm ]]; then
+      while true; do
+        printf 'Start the compositor through uwsm (--uwsm)? [y/N]: '
+        if ! IFS= read -r reply; then
+          log "Input closed (EOF) during guided setup; no changes were made."
+          return 1
+        fi
+        case "$reply" in
+          y | Y | yes | YES) chosen_uwsm=1; break ;;
+          "" | n | N | no | NO) chosen_uwsm=0; break ;;
+          q | Q | quit | QUIT)
+            log "Cancelled by user; no changes were made."
+            return 0
+            ;;
+          *) printf 'Please enter y or n.\n' ;;
+        esac
+      done
+    fi
+  fi
+
   local chosen_keyring="" chosen_no_keyring=0 chosen_autologin=0
   if [[ "$chosen_kind" == custom ]]; then
     while true; do
@@ -5408,6 +5438,7 @@ run_guided_wizard() {
   if [[ "$chosen_kind" == custom ]]; then
     guided_args+=(--install-session "$chosen_entry")
     [[ "$chosen_type" == wayland ]] && guided_args+=(--wayland)
+    [[ $chosen_uwsm -eq 1 ]] && guided_args+=(--uwsm)
     [[ -n "$chosen_keyring" ]] && guided_args+=(--keyring "$chosen_keyring")
   else
     guided_args+=(--de "$chosen_de")

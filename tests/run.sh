@@ -24758,6 +24758,12 @@ case "${1:-}" in
 esac
 EOF
 chmod +x "$guided_case/bin"/{id,getent,sudo,pacman,systemctl}
+for guided_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
+  if guided_tool_path="$(PATH="/usr/bin:/bin" command -v "$guided_tool" 2>/dev/null)"; then
+    ln -sf "$guided_tool_path" "$guided_case/bin/$guided_tool"
+  fi
+done
+rm -f "$guided_case/bin/uwsm"
 printf '#!/bin/bash\nexit 0\n' >"$guided_case/sess/usr/bin/fake-hyprland"
 chmod +x "$guided_case/sess/usr/bin/fake-hyprland"
 cat >"$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop" <<'EOF'
@@ -24799,19 +24805,46 @@ if [[ $guided_blk_rc -ne 1 || "$guided_blk_out" != *"getty@tty1.service: FAIL (m
   guided_report+=" [blocker rc=$guided_blk_rc out=$guided_blk_out]"
 fi
 
-guided_custom_out="$(printf '1\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_custom_out="$(printf '1\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
 guided_custom_rc=$?
 if [[ $guided_custom_rc -ne 0 ||
+  "$guided_custom_out" == *"Start the compositor through uwsm"* ||
+  "$guided_custom_out" == *"--uwsm"* ||
   "$guided_custom_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --setup-shell zsh"* ||
   "$guided_custom_out" != *"Session entry: $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop (de=hyprland, mode=wayland"* ||
   "$guided_custom_out" != *"Shell hook (zsh): would create $guided_case/home/.zprofile"* ||
   "$guided_custom_out" != *"Guided dry run complete; no changes were made."* ||
   -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
   guided_ok=0
-  guided_report+=" [custom wayland+kwallet+zsh rc=$guided_custom_rc out=$guided_custom_out]"
+  guided_report+=" [custom wayland+kwallet+zsh (no uwsm) rc=$guided_custom_rc out=$guided_custom_out]"
+fi
+
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
+chmod +x "$guided_case/bin/uwsm"
+guided_uwsm_yes_out="$(printf '1\ny\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_yes_rc=$?
+guided_uwsm_no_out="$(printf '1\nn\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_no_rc=$?
+rm -f "$guided_case/bin/uwsm"
+if [[ $guided_uwsm_yes_rc -ne 0 ||
+  "$guided_uwsm_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_yes_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --uwsm --keyring kwallet --setup-shell zsh"* ||
+  $guided_uwsm_no_rc -ne 0 ||
+  "$guided_uwsm_no_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_no_out" == *"--uwsm --keyring"* ||
+  "$guided_uwsm_no_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --setup-shell zsh"* ||
+  -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
+  guided_ok=0
+  guided_report+=" [custom wayland uwsm dry yes=$guided_uwsm_yes_rc:$guided_uwsm_yes_out no=$guided_uwsm_no_rc:$guided_uwsm_no_out]"
 fi
 
 guided_gnome_out="$(printf '1\nn\n2\n4\n3\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
@@ -24913,6 +24946,63 @@ if [[ $guided_pkg_fail_rc -eq 0 ||
   "${guided_pkg_fail_steps##*sudo:testuser}" != $'\npacman:-S' ]]; then
   guided_ok=0
   guided_report+=" [live pacman fail rc=$guided_pkg_fail_rc steps=$guided_pkg_fail_steps out=$guided_pkg_fail_out]"
+fi
+
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
+chmod +x "$guided_case/bin/uwsm"
+mkdir -p "$guided_case/uwsm_yes_home" "$guided_case/uwsm_no_home" "$guided_case/uwsm_entry_sess/usr/share/wayland-sessions"
+guided_uwsm_live_yes_log="$guided_case/uwsm_live_yes.log"
+: >"$guided_uwsm_live_yes_log"
+guided_uwsm_live_no_log="$guided_case/uwsm_live_no.log"
+: >"$guided_uwsm_live_no_log"
+set +e
+guided_uwsm_live_yes_out="$(printf '1\ny\n1\ny\n' | env HOME="$guided_case/uwsm_yes_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_uwsm_live_yes_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_uwsm_live_yes_rc=$?
+guided_uwsm_existing_out="$(printf '1\n1\n' | env HOME="$guided_case/uwsm_yes_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_existing_rc=$?
+guided_uwsm_live_no_out="$(printf '1\nn\n1\ny\n' | env HOME="$guided_case/uwsm_no_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_uwsm_live_no_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_uwsm_live_no_rc=$?
+cat >"$guided_case/uwsm_entry_sess/usr/share/wayland-sessions/hyprland-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (uwsm)
+Exec=uwsm start -- /usr/bin/fake-hyprland
+DesktopNames=Hyprland
+EOF
+guided_uwsm_already_out="$(printf '1\n1\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/uwsm_entry_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_already_rc=$?
+set -e
+rm -f "$guided_case/bin/uwsm"
+if [[ $guided_uwsm_live_yes_rc -ne 0 ||
+  "$guided_uwsm_live_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_live_yes_out" != *"Running:"*"--install-session "*"hyprland.desktop --wayland --uwsm"* ]] ||
+  ! grep -Fxq 'exec uwsm start -- /usr/bin/fake-hyprland' "$guided_case/uwsm_yes_home/.config/lightxdm/.wayland-session-hyprland" ||
+  [[ $guided_uwsm_existing_rc -ne 0 ||
+  "$guided_uwsm_existing_out" == *"Start the compositor through uwsm"* ||
+  "$guided_uwsm_existing_out" == *"--uwsm"* ||
+  "$guided_uwsm_existing_out" != *"template=reuse $guided_case/uwsm_yes_home/.config/lightxdm/.wayland-session-hyprland"* ||
+  $guided_uwsm_live_no_rc -ne 0 ||
+  "$guided_uwsm_live_no_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_live_no_out" == *"--wayland --uwsm"* ]] ||
+  ! grep -Fxq 'exec /usr/bin/fake-hyprland' "$guided_case/uwsm_no_home/.config/lightxdm/.wayland-session-hyprland" ||
+  [[ $guided_uwsm_already_rc -ne 0 ||
+  "$guided_uwsm_already_out" == *"Start the compositor through uwsm"* ||
+  "$guided_uwsm_already_out" == *"--uwsm"* ]]; then
+  guided_ok=0
+  guided_report+=" [live uwsm yes=$guided_uwsm_live_yes_rc existing=$guided_uwsm_existing_rc no=$guided_uwsm_live_no_rc already=$guided_uwsm_already_rc]"
 fi
 
 mkdir -p "$guided_case/edge_ovf" "$guided_case/edge_sym" "$guided_case/edge_inc" "$guided_case/edge_ro"
