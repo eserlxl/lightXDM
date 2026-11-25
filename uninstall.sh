@@ -1229,7 +1229,8 @@ main() {
   # --keyring-only touches only PAM, so it needs no target home.
   if [[ $keyring_only -eq 0 ]]; then
     local passwd_entry target_uid
-    if [[ -z "${TARGET_HOME:-}" && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
+    # Only a root run acts for SUDO_USER; under `sudo -u <user>` SUDO_USER names the invoking user, not the target.
+    if [[ -z "${TARGET_HOME:-}" && $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
       if passwd_entry="$(getent passwd "$SUDO_USER")"; then
         IFS=: read -r _ _ target_uid _ _ TARGET_HOME _ <<<"$passwd_entry"
         if [[ "$target_uid" == "0" ]]; then

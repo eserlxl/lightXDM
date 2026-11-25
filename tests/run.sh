@@ -15568,6 +15568,20 @@ set -e
 if [[ $sym_un_rc -ne 1 || "$sym_un_out" != *"Refusing symlinked target home directory"* ]]; then
   dry_un_report+=" [symlink home: rc=$sym_un_rc, out=$sym_un_out]"
 fi
+# A non-root dry run under `sudo -u` (SUDO_USER names the invoking user, here root) previews its own HOME.
+if [[ $EUID -ne 0 ]]; then
+  set +e
+  sudo_u_un_out="$(env -u TARGET_HOME SUDO_USER=root HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/disabled-display-managers" \
+    OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+  sudo_u_un_rc=$?
+  set -e
+  if [[ $sudo_u_un_rc -ne 0 || "$sudo_u_un_out" == *"Refusing to uninstall for root"* ||
+    "$sudo_u_un_out" != *"$dry_un_dir/home/.bash_profile"* ]]; then
+    dry_un_report+=" [sudo -u dry run: rc=$sudo_u_un_rc, out=$sudo_u_un_out]"
+  fi
+fi
 help_un_out="$(bash "$REPO_ROOT/uninstall.sh" --help 2>&1)"
 if [[ "$help_un_out" != *"--dry-run"* ]]; then
   dry_un_report+=" [help missing --dry-run]"
