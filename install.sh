@@ -6240,7 +6240,7 @@ run_doctor() {
     elif [[ "$expected_backend" == kwallet ]]; then
       local kwallet_rc="${XDG_CONFIG_HOME:-$HOME/.config}/kwalletrc"
       if [[ -f "$kwallet_rc" && -r "$kwallet_rc" ]]; then
-        local in_wallet=0 kwallet_def="" has_kwallet_def=0 kline=""
+        local in_wallet=0 kwallet_def="" has_kwallet_def=0 kwallet_enabled="" kline=""
         while IFS= read -r kline || [[ -n "$kline" ]]; do
           kline="${kline%$'\r'}"
           case "$kline" in
@@ -6254,8 +6254,23 @@ run_doctor() {
                 kwallet_def="${kwallet_def%"${kwallet_def##*[![:space:]]}"}"
               fi
               ;;
+            "Enabled="* | "Enabled ="* | "enabled="* | "enabled ="*)
+              if [[ $in_wallet -eq 1 ]]; then
+                kwallet_enabled="${kline#*=}"
+                kwallet_enabled="${kwallet_enabled#"${kwallet_enabled%%[![:space:]]*}"}"
+                kwallet_enabled="${kwallet_enabled%"${kwallet_enabled##*[![:space:]]}"}"
+              fi
+              ;;
           esac
         done <"$kwallet_rc"
+        case "$kwallet_enabled" in
+          [fF][aA][lL][sS][eE] | 0)
+            printf -v diag_msg 'KDE Wallet is disabled (PAM unlocks kdewallet) — enable KDE Wallet (kwalletmanager / System Settings, or set Enabled=true in %s)' \
+              "$kwallet_rc"
+            diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
+            warnings=$((warnings + 1))
+            ;;
+        esac
         if [[ $has_kwallet_def -eq 1 && "$kwallet_def" != "kdewallet" ]]; then
           printf -v diag_msg 'default wallet is "%s" (PAM unlocks kdewallet) — make kdewallet the default (kwalletmanager, or set Default Wallet=kdewallet in %s)' \
             "${kwallet_def:-empty}" "$kwallet_rc"

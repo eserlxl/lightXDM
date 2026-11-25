@@ -21466,7 +21466,7 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN
   doctor_default_report+=" kwallet-no-key rc=$doc_rc out=[$doc_out];"
 fi
 
-# 8) KWallet backend: matching 'Default Wallet=kdewallet' stays quiet
+# 8) KWallet backend: matching 'Default Wallet=kdewallet' (with Enabled=true or absent) stays quiet
 cat >"$doctor_home/.config/kwalletrc" <<'EOF'
 [Wallet]
 Default Wallet=kdewallet
@@ -21478,6 +21478,42 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN
   doctor_default_ok=0
   doctor_default_report+=" kwallet-match rc=$doc_rc out=[$doc_out];"
 fi
+
+cat >"$doctor_home/.config/kwalletrc" <<'EOF'
+[Wallet]
+Enabled=true
+Default Wallet=kdewallet
+First Use=false
+[Auto Allow]
+Enabled=false
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-enabled-true rc=$doc_rc out=[$doc_out];"
+fi
+
+# 8b) KWallet backend: 'Enabled=false' (any case) or 'Enabled=0' in [Wallet] emits WARN with fix instructions
+for kw_disabled_val in "false" "FALSE" "0"; do
+  cat >"$doctor_home/.config/kwalletrc" <<EOF
+[Wallet]
+Enabled=$kw_disabled_val
+First Use=false
+EOF
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+    "$doc_out" != *"KDE Wallet is disabled"* ||
+    "$doc_out" != *"kwalletmanager"* ||
+    "$doc_out" != *"System Settings"* ||
+    "$doc_out" != *"Enabled=true"* ||
+    "$doc_out" != *"$doctor_home/.config/kwalletrc"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_default_ok=0
+    doctor_default_report+=" kwallet-disabled-$kw_disabled_val rc=$doc_rc out=[$doc_out];"
+  fi
+done
 
 # 9) KWallet backend: mismatched 'Default Wallet=mywallet' emits WARN with fix instructions
 cat >"$doctor_home/.config/kwalletrc" <<'EOF'
