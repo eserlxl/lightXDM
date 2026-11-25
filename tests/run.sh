@@ -19620,6 +19620,101 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
   doctor_report+=" missing-gnome-conf-no-keyring rc=$doc_rc out=[$doc_out];"
 fi
 
+: >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-unknown-de rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# Edited GNOME session-type PAM block requires manual removal or backup restore before running the restore/fix command
+reset_doctor_gnome_fixture
+sed -i '/gnome-session-type\.conf/d' "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome --no-keyring)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# GNOME session-type conf file without PAM block fails on gnome, warns with gnome restore on unknown de, and warns with --fix on non-GNOME de
+reset_doctor_gnome_fixture
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-unknown-de rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
 # GNOME session-type PAM block gated on another user warns with that user's name and the --pam-only fix
 reset_doctor_gnome_fixture
 sed -i 's/user != testuser/user != otheruser/' "$doctor_etc/pam.d/login"

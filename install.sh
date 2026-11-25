@@ -6308,12 +6308,22 @@ run_doctor() {
         warnings=$((warnings + 1))
         ;;
       block-present-missing-file)
-        printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        if [[ -z "$de" || "$de" == gnome ]]; then
+          printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        else
+          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd"
+        fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
         ;;
       edited-block)
-        printf -v diag_msg 'incomplete GNOME session-type block in %s — restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        if [[ -z "$de" || "$de" == gnome ]]; then
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then restore with: %s %s" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        else
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd"
+        fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
         ;;
@@ -6322,8 +6332,12 @@ run_doctor() {
           printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
-        else
+        elif [[ -z "$de" ]]; then
           printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        else
+          printf -v diag_msg '%s — fix with: %s --fix' "$GNOME_PAM_STATUS_MSG" "$install_cmd"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
