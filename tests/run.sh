@@ -205,8 +205,10 @@ export STUB_LOG="$TMP_DIR/stub.log"
 export LOGIN_FILE="$TMP_DIR/login"
 export GNOME_SESSION_TYPE_DEST="$TMP_DIR/gnome-session-type.conf"
 export AUTOLOGIN_DROPIN_DIR="$TMP_DIR/getty@tty1.service.d"
+export OVERRIDE_DIR="$TMP_DIR/getty@tty1.service.d"
 export POLKIT_RULE_SRC="$REPO_ROOT/polkit/49-nopasswd.rules"
 export POLKIT_RULE_DEST="$TMP_DIR/49-nopasswd.rules"
+export POLKIT_RULE="$TMP_DIR/49-nopasswd.rules"
 export DISPLAY_MANAGER_LINK="$TMP_DIR/display-manager.service"
 export DM_STATE_FILE="$TMP_DIR/lightxdm/disabled-display-managers"
 export PAM_KEYRING_STATE="$TMP_DIR/lightxdm/pam-keyring"
@@ -230,6 +232,12 @@ export NVIDIA_DRM_MODESET="$TMP_DIR/nonexistent-nvidia-drm-modeset"
 # --preflight and --doctor check /usr/lib/modules/$(uname -r); keep every run off the host's /usr/lib/modules.
 mkdir -p "$TMP_DIR/kernel_modules/$(uname -r)"
 export KERNEL_MODULES_DIR="$TMP_DIR/kernel_modules"
+# Keep systemd reload and GPG pinentry defaults off host /run/systemd and /usr/bin/pinentry-*.
+export SYSTEMD_RUN_DIR="$TMP_DIR/run/systemd"
+DEFAULT_PINENTRY_GNOME_BIN="$TMP_DIR/nonexistent-pinentry-gnome3"
+DEFAULT_PINENTRY_QT_BIN="$TMP_DIR/nonexistent-pinentry-qt"
+export PINENTRY_GNOME_BIN="$DEFAULT_PINENTRY_GNOME_BIN"
+export PINENTRY_QT_BIN="$DEFAULT_PINENTRY_QT_BIN"
 
 # shellcheck source=install.sh disable=SC1091
 source "$REPO_ROOT/install.sh"
@@ -4479,20 +4487,36 @@ for summary_shell in bash zsh fish; do
   summary_stub_dir="$TMP_DIR/getent_$summary_shell"
   for summary_dm in 0 1; do
     summary_output="$(USER=testuser STUB_DM_DISABLED="$summary_dm" run_main_with_stubs "$summary_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+    summary_output_lower="$(LC_ALL=C; printf '%s' "${summary_output,,}")"
     if [[ $summary_dm -eq 1 ]]; then
-      if [[ "${summary_output,,}" == *"reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"* &&
+      if [[ "$summary_output_lower" == *"reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"* &&
         "$summary_output" != *"log out to test"* ]]; then
         pass "main requires reboot after disabling a display manager ($summary_shell)"
       else
         fail "main reboot guidance after disabling a display manager ($summary_shell): $summary_output"
       fi
-    elif [[ "${summary_output,,}" == *"reboot or log out to test"* ]]; then
+    elif [[ "$summary_output_lower" == *"reboot or log out to test"* ]]; then
       pass "main retains logout guidance without a disabled display manager ($summary_shell)"
     else
       fail "main logout guidance without a disabled display manager ($summary_shell): $summary_output"
     fi
   done
 done
+
+if locale -a 2>/dev/null | grep -qi '^tr_TR\.utf-\?8$'; then
+  tr_case_input="REBOOT TO TEST (THE DISABLED DISPLAY MANAGER KEEPS RUNNING UNTIL THEN, SO LOGGING OUT RETURNS TO IT) / I3"
+  tr_case_expected="reboot to test (the disabled display manager keeps running until then, so logging out returns to it) / i3"
+  tr_case_scoped="$(export LC_ALL=tr_TR.UTF-8; (LC_ALL=C; printf '%s' "${tr_case_input,,}"))"
+  tr_case_helper="$(export LC_ALL=tr_TR.UTF-8; lowercase_ascii "$tr_case_input")"
+  if [[ "$tr_case_scoped" == "$tr_case_expected" &&
+    "$tr_case_helper" == "$tr_case_expected" ]]; then
+    pass "LC_ALL=C guards lowercase parameter expansion against Turkish-locale I folding"
+  else
+    fail "Turkish-locale case folding guard (scoped=$tr_case_scoped, helper=$tr_case_helper)"
+  fi
+else
+  skip "Turkish-locale case folding guard (tr_TR.UTF-8 locale not installed)"
+fi
 
 paused_home="$TMP_DIR/paused_home"
 mkdir -p "$paused_home/.config/lightxdm"
@@ -15167,6 +15191,11 @@ session    optional   pam_kwallet5.so auto_start
 EOF
 printf 'kwallet\n' >"$status_cmd_dir/state/pam-keyring-kwallet"
 
+mkdir -p "$status_cmd_dir/pinentry_bin"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$status_cmd_dir/pinentry_bin/pinentry-gnome3"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$status_cmd_dir/pinentry_bin/pinentry-qt"
+chmod +x "$status_cmd_dir/pinentry_bin/pinentry-gnome3" "$status_cmd_dir/pinentry_bin/pinentry-qt"
+
 mkdir -p "$status_cmd_dir/managed_home/.local/state/lightxdm" "$status_cmd_dir/managed_home/.gnupg"
 printf '%s\n' 'de=gnome' 'no_packages=1' >"$status_cmd_dir/managed_home/.local/state/lightxdm/install-choices"
 cat >"$status_cmd_dir/managed_home/.zprofile" <<'EOF'
@@ -15174,9 +15203,9 @@ cat >"$status_cmd_dir/managed_home/.zprofile" <<'EOF'
 [[ -z "${DISPLAY:-}" && "${XDG_VTNR:-}" -eq 1 ]] && exec startx
 # <<< lightXDM TTY1 auto-start <<<
 EOF
-cat >"$status_cmd_dir/managed_home/.gnupg/gpg-agent.conf" <<'EOF'
+cat >"$status_cmd_dir/managed_home/.gnupg/gpg-agent.conf" <<EOF
 # >>> lightXDM GPG setup >>>
-pinentry-program /usr/bin/pinentry-gnome3
+pinentry-program $status_cmd_dir/pinentry_bin/pinentry-gnome3
 # <<< lightXDM GPG setup <<<
 EOF
 
@@ -15187,9 +15216,9 @@ cat >"$status_cmd_dir/managed_ssh_home/.zprofile" <<'EOF'
 [[ -z "${DISPLAY:-}" && "${XDG_VTNR:-}" -eq 1 ]] && exec startx
 # <<< lightXDM TTY1 auto-start <<<
 EOF
-cat >"$status_cmd_dir/managed_ssh_home/.gnupg/gpg-agent.conf" <<'EOF'
+cat >"$status_cmd_dir/managed_ssh_home/.gnupg/gpg-agent.conf" <<EOF
 # >>> lightXDM GPG setup >>>
-pinentry-program /usr/bin/pinentry-qt
+pinentry-program $status_cmd_dir/pinentry_bin/pinentry-qt
 enable-ssh-support
 # <<< lightXDM GPG setup <<<
 EOF
@@ -15204,9 +15233,9 @@ if status is-login; and test (tty) = /dev/tty1; and test -z "$DISPLAY"
 end
 # <<< lightXDM TTY1 auto-start <<<
 EOF
-cat >"$status_cmd_dir/managed_fish_home/.gnupg/gpg-agent.conf" <<'EOF'
+cat >"$status_cmd_dir/managed_fish_home/.gnupg/gpg-agent.conf" <<EOF
 # >>> lightXDM GPG setup >>>
-pinentry-program /usr/bin/pinentry-gnome3
+pinentry-program $status_cmd_dir/pinentry_bin/pinentry-gnome3
 # <<< lightXDM GPG setup <<<
 EOF
 
@@ -15234,6 +15263,8 @@ for status_m_case in \
         PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
         DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
         AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+        PINENTRY_GNOME_BIN="$status_cmd_dir/pinentry_bin/pinentry-gnome3" \
+        PINENTRY_QT_BIN="$status_cmd_dir/pinentry_bin/pinentry-qt" \
         bash "$REPO_ROOT/install.sh" "${status_m_argv[@]}" 2>/dev/null
     )"
     status_m_rc=$?
@@ -25592,6 +25623,14 @@ printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
 : >"$sg_case/gpgconf.log"
 
 run_sg_cmd() {
+  local sg_pinentry_gnome="$sg_case/bin/pinentry-gnome3"
+  local sg_pinentry_qt="$sg_case/bin/pinentry-qt"
+  if [[ -n "${PINENTRY_GNOME_BIN:-}" && "$PINENTRY_GNOME_BIN" != "$DEFAULT_PINENTRY_GNOME_BIN" ]]; then
+    sg_pinentry_gnome="$PINENTRY_GNOME_BIN"
+  fi
+  if [[ -n "${PINENTRY_QT_BIN:-}" && "$PINENTRY_QT_BIN" != "$DEFAULT_PINENTRY_QT_BIN" ]]; then
+    sg_pinentry_qt="$PINENTRY_QT_BIN"
+  fi
   env -u SUDO_USER -u GNUPGHOME \
     PATH="$sg_case/bin:$PATH" \
     HOME="$sg_case/home" \
@@ -25605,8 +25644,8 @@ run_sg_cmd() {
     DISPLAY_MANAGER_LINK="$sg_case/etc/systemd/system/display-manager.service" \
     AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
     SYSTEMD_RUN_DIR="$sg_case/run/systemd" \
-    PINENTRY_GNOME_BIN="${PINENTRY_GNOME_BIN:-$sg_case/bin/pinentry-gnome3}" \
-    PINENTRY_QT_BIN="${PINENTRY_QT_BIN:-$sg_case/bin/pinentry-qt}" \
+    PINENTRY_GNOME_BIN="$sg_pinentry_gnome" \
+    PINENTRY_QT_BIN="$sg_pinentry_qt" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
 
