@@ -1025,10 +1025,13 @@ preview_uninstall() {
       dm_status="unlink-symlink"
       dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
     elif [[ -f "$DM_STATE_FILE" ]]; then
-      local dm_unit dm_state dm_recorded=0
+      local dm_unit dm_state dm_idx dm_units=()
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
-        dm_recorded=1
+        dm_units+=("$dm_unit")
+      done < "$DM_STATE_FILE"
+      for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
+        dm_unit="${dm_units[$dm_idx]}"
         dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
         case "$dm_state" in
           not-found)
@@ -1044,8 +1047,8 @@ preview_uninstall() {
             dm_reenable+=("$dm_unit")
             ;;
         esac
-      done < "$DM_STATE_FILE"
-      if [[ $dm_recorded -eq 0 ]]; then
+      done
+      if [[ ${#dm_units[@]} -eq 0 ]]; then
         dm_status="empty"
         dry_action "No disabled display managers listed in $DM_STATE_FILE."
       elif [[ ${#dm_reenable[@]} -gt 0 ]]; then
@@ -1392,9 +1395,13 @@ main() {
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
-    local failed=() dm_unit
+    local failed=() dm_units=() dm_unit dm_idx
     while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
       [[ -n "$dm_unit" ]] || continue
+      dm_units+=("$dm_unit")
+    done < "$DM_STATE_FILE"
+    for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
+      dm_unit="${dm_units[$dm_idx]}"
       if systemctl enable "$dm_unit"; then
         re_enabled+=("$dm_unit")
       else
@@ -1402,10 +1409,16 @@ main() {
         case "$(systemctl is-enabled "$dm_unit" 2>/dev/null)" in
           not-found) echo "Warning: $dm_unit is not installed any more; skipping it." >&2 ;;
           masked | masked-runtime) echo "Warning: $dm_unit is masked; unmask it to use it again." >&2 ;;
-          *) failed+=("$dm_unit") ;;
+          *)
+            if [[ ${#re_enabled[@]} -gt 0 ]]; then
+              echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept ${re_enabled[0]}." >&2
+            else
+              failed+=("$dm_unit")
+            fi
+            ;;
         esac
       fi
-    done < "$DM_STATE_FILE"
+    done
     if [[ ${#failed[@]} -eq 0 ]]; then
       rm -f -- "$DM_STATE_FILE"
     else

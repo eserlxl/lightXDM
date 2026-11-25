@@ -3106,7 +3106,7 @@ else
   # Case 41c: a first unit that fails to enable does not prevent restoring the remaining units
   # (systemctl is-enabled reports an installed, unmasked unit that failed to enable as disabled)
   dm_partial_state="$TMP_DIR/dm_partial_state"
-  printf '%s\n' sddm.service greetd.service >"$dm_partial_state"
+  printf '%s\n' greetd.service sddm.service >"$dm_partial_state"
   : >"$STUB_LOG"
   set +e
   output="$(env DM_STATE_FILE="$dm_partial_state" STUB_SYSTEMCTL_FAIL_UNIT=sddm.service STUB_SYSTEMCTL_STATE=disabled TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login" OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
@@ -3120,6 +3120,43 @@ else
     pass "uninstall.sh restores later display managers and keeps only failed units"
   else
     fail "uninstall.sh partial display manager restore (status=$status, log=$log_content, output=$output)"
+  fi
+
+  # When two display managers were recorded at different times, the most recently disabled one
+  # is re-enabled first; an older one failing because display-manager.service is taken warns and is skipped.
+  dm_conflict_state="$TMP_DIR/dm_conflict_state"
+  printf 'sddm.service\ngdm.service\n' >"$dm_conflict_state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env DM_STATE_FILE="$dm_conflict_state" STUB_SYSTEMCTL_FAIL_UNIT=sddm.service STUB_SYSTEMCTL_STATE=disabled TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login" OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 0 && ! -e "$dm_conflict_state" ]] &&
+    [[ "$log_content" == $'systemctl enable gdm.service\nsystemctl enable sddm.service\nsystemctl is-enabled sddm.service' ]] &&
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
+    [[ "$output" == *"Uninstall complete. Reboot to return to gdm.service: they are enabled for the next boot, not started now."* ]]; then
+    pass "uninstall.sh re-enables newest display manager first and skips older conflicting unit"
+  else
+    fail "uninstall.sh newest display manager conflict (status=$status, log=$log_content, output=$output)"
+  fi
+
+  # A single recorded unit whose enable fails (is-enabled reports disabled) still exits 1 and keeps the record.
+  dm_single_fail_state="$TMP_DIR/dm_single_fail_state"
+  printf 'sddm.service\n' >"$dm_single_fail_state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env DM_STATE_FILE="$dm_single_fail_state" STUB_SYSTEMCTL_FAIL_UNIT=sddm.service STUB_SYSTEMCTL_STATE=disabled TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login" OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 1 && -f "$dm_single_fail_state" ]] &&
+    [[ "$(cat "$dm_single_fail_state")" == 'sddm.service' ]] &&
+    [[ "$log_content" == $'systemctl enable sddm.service\nsystemctl is-enabled sddm.service' ]] &&
+    [[ "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]]; then
+    pass "uninstall.sh exits 1 and keeps record when a single recorded display manager fails to enable"
+  else
+    fail "uninstall.sh single display manager enable failure (status=$status, log=$log_content, output=$output)"
   fi
 
   # A recorded unit that was removed or masked since install is skipped, not kept forever.
