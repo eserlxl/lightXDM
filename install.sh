@@ -2521,7 +2521,14 @@ configure_pam() {
   local drop_in
   for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
     if dropin_enables_autologin "$drop_in"; then
-      log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with 'sudo $(script_cmd enable-autologin.sh) --disable', or keep autologin and remove the keyring lines with 'sudo $(script_cmd uninstall.sh) --keyring-only'."
+      # enable-autologin.sh --disable removes only its own drop-ins; a foreign one is removed by hand.
+      local disable_cmd
+      disable_cmd="sudo $(script_cmd enable-autologin.sh) --disable"
+      case "${drop_in##*/}" in
+        lightxdm-autologin.conf | override.conf) ;;
+        *) disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
+      esac
+      log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with '$disable_cmd', or keep autologin and remove the keyring lines with 'sudo $(script_cmd uninstall.sh) --keyring-only'."
       break
     fi
   done
@@ -2558,7 +2565,7 @@ check_active_autologin_dropin() {
       notes+=("enabled for $auto_user ($auto_file); autologin logs in without a password and cannot unlock the keyring — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
     elif [[ "$auto_line" =~ ^Warning:\ (.*)\ still\ enables\ autologin\.$ ]]; then
       foreign_file="${BASH_REMATCH[1]}"
-      notes+=("enabled by $foreign_file; autologin logs in without a password and cannot unlock the keyring — disable with: sudo rm $foreign_file && sudo systemctl daemon-reload")
+      notes+=("enabled by $foreign_file; autologin logs in without a password and cannot unlock the keyring — disable with: sudo rm $(printf '%q' "$foreign_file") && sudo systemctl daemon-reload")
     fi
   done <<<"$autologin_out"
   [[ ${#notes[@]} -gt 0 ]] || return 1
@@ -4947,7 +4954,7 @@ run_preflight() {
     fi
 
     if check_active_autologin_dropin diag_msg; then
-      if [[ $existing_no_keyring -eq 1 ]]; then
+      if [[ $existing_no_keyring -eq 1 ]] || { [[ -n "$existing_de" ]] && keyring_unlock_removed; }; then
         diag_record_check "$json_mode" "TTY1 autologin" "info" "$diag_msg" "$diag_msg"
       else
         diag_record_check "$json_mode" "TTY1 autologin" "warn" "$diag_msg"

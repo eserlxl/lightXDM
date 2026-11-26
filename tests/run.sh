@@ -7098,8 +7098,12 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
   status=$?
   set -e
   if [[ $status -eq 0 ]] && {
-    [[ ( "$autologin_pam_case" == with || "$autologin_pam_case" == with-* ) &&
+    [[ "$autologin_pam_case" == with &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" == *"sudo $CMD_AUTOLOGIN --disable"* &&
+      "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
+    [[ "$autologin_pam_case" == with-* &&
+      "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
+      "$output" == *"sudo rm $autologin_pam_dir/getty.d/00-${autologin_pam_case#with-}.conf && sudo systemctl daemon-reload"* &&
       "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
     [[ ( "$autologin_pam_case" == without || "$autologin_pam_case" == bare || "$autologin_pam_case" == reset-foreign ) &&
       "$output" != *"TTY1 autologin is enabled"* ]];
@@ -19565,6 +19569,16 @@ pf_auto_reset_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$pref
   "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_reset" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_auto_reset_rc=$?
+# A legacy install-choices (no no_keyring= line) whose keyring unlock was removed by hand reports info.
+mkdir -p "$pf_auto_dir/home_removed/.local/state/lightxdm"
+printf 'de=xfce\nno_packages=0\n' >"$pf_auto_dir/home_removed/.local/state/lightxdm/install-choices"
+printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$pf_auto_dir/login_removed"
+pf_auto_removed_out="$(env -i HOME="$pf_auto_dir/home_removed" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  LOGIN_FILE="$pf_auto_dir/login_removed" PAM_KEYRING_STATE="$pf_auto_dir/missing-pam-keyring" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_removed_rc=$?
 set -e
 
 if [[ $pf_auto_lxdm_rc -ne 0 ||
@@ -19581,6 +19595,9 @@ if [[ $pf_auto_lxdm_rc -ne 0 ||
   "$pf_auto_info_foreign_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
   $pf_auto_reset_rc -ne 0 ||
   "$pf_auto_reset_out" == *"TTY1 autologin"* ||
+  $pf_auto_removed_rc -ne 0 ||
+  "$pf_auto_removed_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_removed_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"* ||
   $pf_auto_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_lxdm.err" ||
   $pf_auto_foreign_js_rc -ne 0 || -s "$pf_auto_dir/js_foreign.err" ||
   $pf_auto_info_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_info_lxdm.err" ||
@@ -19618,7 +19635,7 @@ assert info_for_chk["status"] == "info" and foreign_file in info_for_chk["detail
 PY
 then
   pf_auto_ok=0
-  pf_auto_report+=" [lxdm=$pf_auto_lxdm_rc:$pf_auto_lxdm_out | foreign=$pf_auto_foreign_rc:$pf_auto_foreign_out | info_lxdm=$pf_auto_info_lxdm_rc:$pf_auto_info_lxdm_out | info_foreign=$pf_auto_info_foreign_rc:$pf_auto_info_foreign_out | reset=$pf_auto_reset_rc:$pf_auto_reset_out]"
+  pf_auto_report+=" [lxdm=$pf_auto_lxdm_rc:$pf_auto_lxdm_out | foreign=$pf_auto_foreign_rc:$pf_auto_foreign_out | info_lxdm=$pf_auto_info_lxdm_rc:$pf_auto_info_lxdm_out | info_foreign=$pf_auto_info_foreign_rc:$pf_auto_info_foreign_out | reset=$pf_auto_reset_rc:$pf_auto_reset_out | removed=$pf_auto_removed_rc:$pf_auto_removed_out]"
 fi
 
 if [[ $pf_auto_ok -eq 1 ]]; then
