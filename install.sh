@@ -2440,10 +2440,10 @@ configure_pam() {
         printf '  record: %s (the version the .pacnew merge brought)\n' "$PAM_LOGIN_BASE_STATE"
       fi
     fi
-    if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/$module" ]]; then
+    if [[ "${PREVIEW_INSTALLS_PACKAGES:-0}" != 1 && ! -e "${SESSION_ROOT:-}/usr/lib/security/$module" ]]; then
       local module_package=gnome-keyring
       [[ "$module" == pam_kwallet5.so ]] && module_package=kwallet-pam
-      printf '  note: %s is not installed yet (/usr/lib/security/%s); a run without packages needs %s installed first\n' "$module" "$module" "$module_package"
+      printf '  note: %s is not installed (/usr/lib/security/%s); install %s or the keyring will not unlock at login\n' "$module" "$module" "$module_package"
     fi
     local autologin_note=""
     if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
@@ -2978,6 +2978,9 @@ preview_pam_only() {
 # Resolve the install using the configuration helpers' read-only preview paths.
 preview_install() {
   local de="$1" no_packages="$2" no_keyring="$3" autologin="$4" keyring="${5:-}" template real_user
+  # configure_pam's preview skips its missing-module note when this run installs the desktop packages.
+  local PREVIEW_INSTALLS_PACKAGES=0
+  [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
   template="$(xinitrc_template "$de")" || return 1
   check_template_syntax "$template" || return 1
   check_tty1_getty || return 1

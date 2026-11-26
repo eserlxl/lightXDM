@@ -441,6 +441,13 @@ for keyring_de in plasma xfce custom-kwallet; do
   rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
   write_stock_login
   mv "$SESSION_ROOT/usr/lib/security/$keyring_module" "$SESSION_ROOT/usr/lib/security/$keyring_module.off"
+  # The preview notes the missing module unless the same run installs the desktop packages.
+  preview_missing_log="$(configure_pam "$keyring_de" 1 "$keyring_backend" 2>&1)"
+  preview_pkgs_log="$(PREVIEW_INSTALLS_PACKAGES=1 configure_pam "$keyring_de" 1 "$keyring_backend" 2>&1)"
+  if [[ "$preview_missing_log" != *"note: $keyring_module is not installed (/usr/lib/security/$keyring_module); install $keyring_package or the keyring will not unlock at login"* ||
+    "$preview_pkgs_log" == *"is not installed"* ]]; then
+    missing_module_ok=0
+  fi
   missing_log="$(configure_pam "$keyring_de" 0 "$keyring_backend" 2>&1)"
   if [[ "$missing_log" != *"WARNING: $keyring_module is not installed (/usr/lib/security/$keyring_module); install $keyring_package or the keyring will not unlock at login."* ]] ||
     ! grep -Fxq -- "$keyring_auth" "$LOGIN_FILE" ||
