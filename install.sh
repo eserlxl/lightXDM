@@ -2440,6 +2440,11 @@ configure_pam() {
         printf '  record: %s (the version the .pacnew merge brought)\n' "$PAM_LOGIN_BASE_STATE"
       fi
     fi
+    if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/$module" ]]; then
+      local module_package=gnome-keyring
+      [[ "$module" == pam_kwallet5.so ]] && module_package=kwallet-pam
+      printf '  note: %s is not installed yet (/usr/lib/security/%s); a run without packages needs %s installed first\n' "$module" "$module" "$module_package"
+    fi
     local autologin_note=""
     if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
       printf '  note: TTY1 autologin is %s\n' "$autologin_note"
@@ -4904,7 +4909,8 @@ check_xauthority() {
   # -O, -r and -w test the effective user; as root they say nothing about the desktop user's file.
   [[ $EUID -ne 0 ]] || return 0
   local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
-  local xauth_user="${SUDO_USER:-${USER:-}}"
+  # Not root here, so the file belongs to the effective user; SUDO_USER is whoever ran sudo -u.
+  local xauth_user="${USER:-}"
   if [[ -z "$xauth_user" ]]; then
     xauth_user="$(id -un 2>/dev/null || true)"
   fi
@@ -9234,8 +9240,16 @@ run_dotfile_updates() {
       return 1
     fi
     case "$target" in
-      "$home/.xinitrc" | "$home/.wayland-session" | "$home/.gpg-agent-gnome" | "$home/.gpg-agent-kwallet" | "$home/.bash_profile")
+      "$home/.xinitrc" | "$home/.wayland-session" | "$home/.gpg-agent-gnome" | "$home/.gpg-agent-kwallet")
         check_template_syntax "$new_file" || return 1
+        ;;
+      "$home/.bash_profile")
+        # A sourced profile has no shebang, so check_template_syntax would skip it.
+        local profile_error=""
+        if ! profile_error="$(LC_ALL=C bash -O extglob -n -- "$new_file" 2>&1)"; then
+          log "Invalid Bash syntax in $new_file: ${profile_error//$'\n'/ }"
+          return 1
+        fi
         ;;
     esac
     if [[ $is_preview -eq 1 ]]; then

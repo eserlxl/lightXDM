@@ -27339,6 +27339,21 @@ if [[ $du_bad_syn_rc -eq 0 ||
   du_report+=" [bad-syntax rc=$du_bad_syn_rc out=$du_bad_syn_out]"
 fi
 
+# A sourced ~/.bash_profile has no shebang; bad syntax in its .lightxdm-new still aborts the adoption
+du_profile_before="$(cat "$du_case/home/.bash_profile" 2>/dev/null || true)"
+printf '# shellcheck shell=bash\nif true; then\n' >"$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_bad_prof_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_bad_prof_rc=$?
+set -e
+if [[ $du_bad_prof_rc -eq 0 ||
+  "$du_bad_prof_out" != *"Invalid Bash syntax in $du_case/home/.bash_profile.lightxdm-new"* ||
+  "$(cat "$du_case/home/.bash_profile" 2>/dev/null || true)" != "$du_profile_before" ]]; then
+  du_ok=0
+  du_report+=" [bad-profile-syntax rc=$du_bad_prof_rc out=$du_bad_prof_out]"
+fi
+rm -f "$du_case/home/.bash_profile.lightxdm-new"
+
 # Live accept preserves .lightxdm-edited, sets exact modes (755/744/644), updates installed-dotfiles, and removes .lightxdm-new
 printf '#!/bin/bash\n# new xinitrc template\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
 set +e
