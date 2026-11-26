@@ -19381,6 +19381,20 @@ pf_xauth_nonreg="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_
   XAUTHORITY_FILE="$preflight_xauth_dir/nonregular_xauth" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_xauth_nonreg_rc=$?
+ln -sfn "$preflight_xauth_dir/missing-target" "$preflight_xauth_dir/broken_xauth"
+pf_xauth_broken="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/broken_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_broken_rc=$?
+ln -sfn "$preflight_xauth_dir/valid_xauth" "$preflight_xauth_dir/linked_xauth"
+pf_xauth_linked="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/linked_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_linked_rc=$?
 pf_xauth_valid="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
@@ -19407,7 +19421,9 @@ if [[ $pf_xauth_lock_rc -ne 0 || "$pf_xauth_lock" != *"Xauthority: WARN"* ||
   $pf_xauth_lock_l_rc -ne 0 || "$pf_xauth_lock_l" != *"Xauthority: WARN"* ||
   "$pf_xauth_lock_l" != *"rm -f $preflight_xauth_dir/locked_l_xauth-l"* ||
   $pf_xauth_nonreg_rc -ne 0 || "$pf_xauth_nonreg" != *"Xauthority: WARN"* ||
-  "$pf_xauth_nonreg" != *"sudo chown testuser: $preflight_xauth_dir/nonregular_xauth"* ||
+  "$pf_xauth_nonreg" != *"is a directory, not a file — remove it with: sudo rm -r $preflight_xauth_dir/nonregular_xauth"* ||
+  $pf_xauth_broken_rc -ne 0 || "$pf_xauth_broken" != *"$preflight_xauth_dir/broken_xauth is a broken symlink — remove it with: rm -f $preflight_xauth_dir/broken_xauth"* ||
+  $pf_xauth_linked_rc -ne 0 || "$pf_xauth_linked" == *"Xauthority"* ||
   $pf_xauth_valid_rc -ne 0 || "$pf_xauth_valid" == *"Xauthority"* ||
   $pf_xauth_absent_rc -ne 0 || "$pf_xauth_absent" == *"Xauthority"* ||
   $pf_xauth_wayland_rc -ne 0 || "$pf_xauth_wayland" == *"Xauthority"* ]] ||
@@ -21507,7 +21523,7 @@ fi
 doc_rc=0
 doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/nonregular_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
-  "$doc_out" != *"sudo chown testuser: $doctor_xauth_dir/nonregular_xauth"* ||
+  "$doc_out" != *"is a directory, not a file — remove it with: sudo rm -r $doctor_xauth_dir/nonregular_xauth"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-xauth-nonreg rc=$doc_rc out=[$doc_out];"
@@ -26605,6 +26621,21 @@ if [[ $lm_dry_auto_rc -ne 0 || -s "$lm_sudo_log" ||
   -e "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
   lm_ok=0
   lm_report+=" [dry-autologin rc=$lm_dry_auto_rc out=$lm_dry_auto_out]"
+fi
+
+# A legacy lightXDM override.conf is previewed as removed, not as a later ExecStart= override.
+mkdir -p "$lm_case/getty.d"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/override.conf"
+set +e
+lm_dry_legacy_out="$(run_lm_cmd --login-mode autologin --dry-run 2>&1)"
+lm_dry_legacy_rc=$?
+set -e
+rm -f "$lm_case/getty.d/override.conf"
+if [[ $lm_dry_legacy_rc -ne 0 ||
+  "$lm_dry_legacy_out" != *"Would remove legacy autologin override: $lm_case/getty.d/override.conf"* ||
+  "$lm_dry_legacy_out" == *"override.conf overrides autologin with a later ExecStart= setting"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-autologin-legacy rc=$lm_dry_legacy_rc out=$lm_dry_legacy_out]"
 fi
 
 printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"

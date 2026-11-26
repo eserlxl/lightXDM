@@ -4901,6 +4901,8 @@ nvidia_drm_modeset_is_off() {
 # Check whether ~/.Xauthority is usable by the target user and has no stale xauth lock files.
 # Sets $1 (or prints) the warning message and returns 1 when unusable or locked; returns 0 otherwise.
 check_xauthority() {
+  # -O, -r and -w test the effective user; as root they say nothing about the desktop user's file.
+  [[ $EUID -ne 0 ]] || return 0
   local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
   local xauth_user="${SUDO_USER:-${USER:-}}"
   if [[ -z "$xauth_user" ]]; then
@@ -4910,10 +4912,16 @@ check_xauthority() {
   [[ -n "$xauth_user" ]] || xauth_user='$USER'
 
   local xauth_problems=() msg_part=""
-  # A symlink to a regular file is fine; -f, -O, -r and -w follow it.
-  if [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
-    printf -v msg_part '%s is not a regular file — fix with: sudo chown %s: %s (or remove it: sudo rm -r %s)' \
-      "$xauth_file" "$xauth_user" "$xauth_file" "$xauth_file"
+  # A symlink to a regular file is fine; -f, -O, -r and -w follow it. Anything else is removed, not chowned.
+  if [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+    printf -v msg_part '%s is a broken symlink — remove it with: rm -f %s' "$xauth_file" "$xauth_file"
+    xauth_problems+=("$msg_part")
+  elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
+    if [[ -d "$xauth_file" && ! -L "$xauth_file" ]]; then
+      printf -v msg_part '%s is a directory, not a file — remove it with: sudo rm -r %s' "$xauth_file" "$xauth_file"
+    else
+      printf -v msg_part '%s is not a regular file — remove it with: rm -f %s' "$xauth_file" "$xauth_file"
+    fi
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" ]]; then
     if [[ ! -O "$xauth_file" ]]; then
@@ -8952,20 +8960,21 @@ run_login_mode() {
       if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
         printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
       else
-        local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in=""
+        local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in="" remove_legacy=0
         if [[ -f "$legacy_override" && ! -L "$legacy_override" ]]; then
           if [[ ! -r "$legacy_override" ]]; then
             printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$legacy_override"
-          else
-            if is_legacy_autologin_override "$legacy_override"; then
-              printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
-            fi
+          elif is_legacy_autologin_override "$legacy_override"; then
+            printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
+            remove_legacy=1
           fi
         fi
         for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
+          # enable-autologin.sh removes the legacy file before it scans for later ExecStart= drop-ins.
+          [[ $remove_legacy -eq 1 && "$drop_in" == "$legacy_override" ]] && continue
           if [[ -f "$drop_in" ]]; then
             if [[ ! -r "$drop_in" ]]; then
-              if [[ "$drop_in" != "$legacy_override" && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
+              if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
                 printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$drop_in"
               fi
             elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
