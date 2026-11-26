@@ -7063,7 +7063,7 @@ fi
 autologin_pam_dir="$TMP_DIR/autologin_pam"
 mkdir -p "$autologin_pam_dir/getty.d"
 printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$autologin_pam_dir/login"
-for autologin_pam_case in without bare reset-foreign with with-equals with-short; do
+for autologin_pam_case in without bare reset-foreign with with-equals with-short legacy-override edited-override; do
   rm -f "$autologin_pam_dir/getty.d"/*.conf
   case "$autologin_pam_case" in
     bare)
@@ -7082,6 +7082,14 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
     with-short)
       printf '[Service]\nExecStart=/usr/bin/agetty -a someone tty1\n' >"$autologin_pam_dir/getty.d/00-short.conf"
       ;;
+    legacy-override)
+      # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I $TERM\n' >"$autologin_pam_dir/getty.d/override.conf"
+      ;;
+    edited-override)
+      # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+      printf '### Editing /etc/systemd/system/getty@tty1.service.d/override.conf\n[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I $TERM\n' >"$autologin_pam_dir/getty.d/override.conf"
+      ;;
   esac
   set +e
   # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
@@ -7098,13 +7106,16 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
   status=$?
   set -e
   if [[ $status -eq 0 ]] && {
-    [[ "$autologin_pam_case" == with &&
+    [[ ( "$autologin_pam_case" == with || "$autologin_pam_case" == legacy-override ) &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" == *"sudo $CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
     [[ "$autologin_pam_case" == with-* &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo rm $autologin_pam_dir/getty.d/00-${autologin_pam_case#with-}.conf && sudo systemctl daemon-reload"* &&
       "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
+    [[ "$autologin_pam_case" == edited-override &&
+      "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
+      "$output" == *"sudo rm $autologin_pam_dir/getty.d/override.conf && sudo systemctl daemon-reload"* ]] ||
     [[ ( "$autologin_pam_case" == without || "$autologin_pam_case" == bare || "$autologin_pam_case" == reset-foreign ) &&
       "$output" != *"TTY1 autologin is enabled"* ]];
   }; then
@@ -17791,6 +17802,7 @@ preflight_env=(
   DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service"
   AUTOLOGIN_DROPIN_DIR="$preflight_dm_dir/getty@tty1.service.d"
   LOGIN_FILE="$preflight_dir/login"
+  PAM_KEYRING_STATE="$preflight_dir/missing-pam-keyring"
   PACMAN_DB_DIR="$preflight_pacman_db"
   KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR"
   LOCALE_CONF="$LOCALE_CONF"

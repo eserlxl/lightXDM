@@ -2525,13 +2525,22 @@ configure_pam() {
       local disable_cmd
       disable_cmd="sudo $(script_cmd enable-autologin.sh) --disable"
       case "${drop_in##*/}" in
-        lightxdm-autologin.conf | override.conf) ;;
+        lightxdm-autologin.conf) ;;
+        override.conf) is_legacy_autologin_override "$drop_in" || disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
         *) disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
       esac
       log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with '$disable_cmd', or keep autologin and remove the keyring lines with 'sudo $(script_cmd uninstall.sh) --keyring-only'."
       break
     fi
   done
+}
+
+# True when $1 is the exact three-line override.conf older lightXDM versions wrote (as enable-autologin.sh checks).
+is_legacy_autologin_override() {
+  local file="$1" lines=() exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I [$]TERM$'
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  mapfile -t lines <"$file"
+  [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }
 
 # True when systemd drop-in $1 leaves an autologin ExecStart= active at end of file.
@@ -8825,9 +8834,7 @@ run_login_mode() {
           if [[ ! -r "$legacy_override" ]]; then
             printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$legacy_override"
           else
-            local legacy_lines=() legacy_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I [$]TERM$'
-            mapfile -t legacy_lines <"$legacy_override"
-            if [[ ${#legacy_lines[@]} -eq 3 && "${legacy_lines[0]}" == "[Service]" && "${legacy_lines[1]}" == "ExecStart=" && "${legacy_lines[2]}" =~ $legacy_re ]]; then
+            if is_legacy_autologin_override "$legacy_override"; then
               printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
             fi
           fi
