@@ -4812,6 +4812,47 @@ resolve_wayland_target() {
   return 1
 }
 
+# Return 0 when $1 is an X11 target: built-in xfce/lxqt/lxde/mate/cinnamon/i3 or a custom id with an .xinitrc template.
+is_x11_target() {
+  local target="${1:-}"
+  [[ -n "$target" ]] || return 1
+  case "$target" in
+    plasma | gnome | budgie) return 1 ;;
+  esac
+  is_builtin_de_id "$target" && return 0
+  local tmpl=""
+  if tmpl="$(xinitrc_template "$target" 2>/dev/null)"; then
+    if [[ "${tmpl##*/}" == .xinitrc-* ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Resolve whether an X11 target is active:
+# 1) $1 (existing_de) when non-empty
+# 2) any candidate in "$@" (e.g. detected_des)
+# 3) an existing ~/.config/lightxdm/.xinitrc-* template when no candidates are provided
+resolve_x11_target() {
+  local existing="$1"
+  shift || true
+  if [[ -n "$existing" ]]; then
+    is_x11_target "$existing" && return 0
+    return 1
+  fi
+  local cand
+  for cand in "$@"; do
+    is_x11_target "$cand" && return 0
+  done
+  if [[ $# -eq 0 ]]; then
+    local tmpl_file
+    for tmpl_file in "$HOME/.config/lightxdm"/.xinitrc-*; do
+      [[ -f "$tmpl_file" ]] && return 0
+    done
+  fi
+  return 1
+}
+
 # Check whether the running kernel's module directory exists in /usr/lib/modules.
 # Sets $1 (or prints) the warning message and returns 1 when missing; returns 0 when present.
 check_kernel_modules() {
@@ -4854,6 +4895,59 @@ nvidia_drm_modeset_is_off() {
   case "$val" in
     N | n | 0) return 0 ;;
   esac
+  return 1
+}
+
+# Check whether ~/.Xauthority is usable by the target user and has no stale xauth lock files.
+# Sets $1 (or prints) the warning message and returns 1 when unusable or locked; returns 0 otherwise.
+check_xauthority() {
+  local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
+  local xauth_user="${SUDO_USER:-${USER:-}}"
+  if [[ -z "$xauth_user" ]]; then
+    xauth_user="$(id -un 2>/dev/null || true)"
+  fi
+  # shellcheck disable=SC2016 # literal $USER fallback when username cannot be resolved
+  [[ -n "$xauth_user" ]] || xauth_user='$USER'
+
+  local xauth_problems=() msg_part=""
+  # A symlink to a regular file is fine; -f, -O, -r and -w follow it.
+  if [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
+    printf -v msg_part '%s is not a regular file — fix with: sudo chown %s: %s (or remove it: sudo rm -r %s)' \
+      "$xauth_file" "$xauth_user" "$xauth_file" "$xauth_file"
+    xauth_problems+=("$msg_part")
+  elif [[ -e "$xauth_file" ]]; then
+    if [[ ! -O "$xauth_file" ]]; then
+      printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %s' \
+        "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
+      xauth_problems+=("$msg_part")
+    elif [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
+      printf -v msg_part '%s is not readable and writable — fix with: sudo chown %s: %s && chmod 600 %s' \
+        "$xauth_file" "$xauth_user" "$xauth_file" "$xauth_file"
+      xauth_problems+=("$msg_part")
+    fi
+  fi
+
+  local lock_file="" locks=()
+  for lock_file in "${xauth_file}-c" "${xauth_file}-l"; do
+    if [[ -e "$lock_file" || -L "$lock_file" ]]; then
+      locks+=("$lock_file")
+    fi
+  done
+  if [[ ${#locks[@]} -gt 0 ]]; then
+    printf -v msg_part 'stale xauth lock %s — remove with: rm -f %s' "${locks[*]}" "${locks[*]}"
+    xauth_problems+=("$msg_part")
+  fi
+
+  [[ ${#xauth_problems[@]} -eq 0 ]] && return 0
+
+  local xauth_msg=""
+  printf -v xauth_msg '%s; ' "${xauth_problems[@]}"
+  xauth_msg="${xauth_msg%; }"
+  if [[ -n "${1:-}" ]]; then
+    printf -v "$1" '%s' "$xauth_msg"
+  else
+    printf '%s\n' "$xauth_msg"
+  fi
   return 1
 }
 
@@ -5155,6 +5249,15 @@ run_preflight() {
       diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
+    local pf_x11_target=0
+    resolve_x11_target "$existing_de" "${detected_des[@]}" && pf_x11_target=1
+    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == x11 ]]; then
+      pf_x11_target=1
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
     if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
       printf 'Next step: %s\n' "$next_step"
     fi
@@ -5169,6 +5272,15 @@ run_preflight() {
     if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
       printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
       diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    local pf_x11_target=0
+    resolve_x11_target "$existing_de" && pf_x11_target=1
+    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && "$first_custom_type" == x11 ]]; then
+      pf_x11_target=1
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
   fi
@@ -6695,6 +6807,17 @@ run_doctor() {
   if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
     printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
     diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local doctor_x11_target=0
+  if [[ -n "$de" ]]; then
+    is_x11_target "$de" && doctor_x11_target=1
+  elif [[ "$expected_mode" == x11 || "$active_launcher" == "$xi" ]]; then
+    doctor_x11_target=1
+  fi
+  if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+    diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
 

@@ -19347,6 +19347,107 @@ if [[ $pf_nv_x11_rc -ne 0 || "$pf_nv_x11" == *"NVIDIA DRM modeset"* ||
   preflight_report+=" [x11 nvidia modeset=N preflight rc=$pf_nv_x11_rc out=$pf_nv_x11]"
 fi
 
+preflight_xauth_dir="$preflight_dir/xauth_fixtures"
+mkdir -p "$preflight_xauth_dir" "$preflight_xauth_dir/nonregular_xauth"
+: >"$preflight_xauth_dir/valid_xauth"
+chmod 600 "$preflight_xauth_dir/valid_xauth"
+: >"$preflight_xauth_dir/locked_xauth"
+chmod 600 "$preflight_xauth_dir/locked_xauth"
+: >"$preflight_xauth_dir/locked_xauth-c"
+: >"$preflight_xauth_dir/locked_l_xauth-l"
+
+set +e
+pf_xauth_lock="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/locked_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_lock_rc=$?
+pf_xauth_lock_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/locked_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_xauth_lock.err")"
+pf_xauth_lock_js_rc=$?
+pf_xauth_lock_l="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/locked_l_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_lock_l_rc=$?
+pf_xauth_nonreg="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/nonregular_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_nonreg_rc=$?
+pf_xauth_valid="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/valid_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_valid_rc=$?
+pf_xauth_absent="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/absent_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_absent_rc=$?
+pf_xauth_wayland="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=plasma-desktop PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$preflight_xauth_dir/locked_xauth" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_wayland_rc=$?
+set -e
+if [[ $pf_xauth_lock_rc -ne 0 || "$pf_xauth_lock" != *"Xauthority: WARN"* ||
+  "$pf_xauth_lock" != *"rm -f $preflight_xauth_dir/locked_xauth-c"* ||
+  "$pf_xauth_lock" != *"Preflight: PASS"* ||
+  $pf_xauth_lock_js_rc -ne 0 || -s "$preflight_dir/js_xauth_lock.err" ||
+  $pf_xauth_lock_l_rc -ne 0 || "$pf_xauth_lock_l" != *"Xauthority: WARN"* ||
+  "$pf_xauth_lock_l" != *"rm -f $preflight_xauth_dir/locked_l_xauth-l"* ||
+  $pf_xauth_nonreg_rc -ne 0 || "$pf_xauth_nonreg" != *"Xauthority: WARN"* ||
+  "$pf_xauth_nonreg" != *"sudo chown testuser: $preflight_xauth_dir/nonregular_xauth"* ||
+  $pf_xauth_valid_rc -ne 0 || "$pf_xauth_valid" == *"Xauthority"* ||
+  $pf_xauth_absent_rc -ne 0 || "$pf_xauth_absent" == *"Xauthority"* ||
+  $pf_xauth_wayland_rc -ne 0 || "$pf_xauth_wayland" == *"Xauthority"* ]] ||
+  ! JSON_OUT="$pf_xauth_lock_js" EXP_LOCK="$preflight_xauth_dir/locked_xauth-c" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "preflight"
+assert d["ready"] is True
+assert d["status"] == "warn"
+assert d["blockers"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Xauthority"]["status"] == "warn"
+assert f"rm -f {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
+PY
+then
+  preflight_ok=0
+  preflight_report+=" [x11 xauthority preflight lock=$pf_xauth_lock_rc/$pf_xauth_lock_js_rc/$pf_xauth_lock_l_rc nonreg=$pf_xauth_nonreg_rc valid=$pf_xauth_valid_rc absent=$pf_xauth_absent_rc wayland=$pf_xauth_wayland_rc]"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  : >"$preflight_xauth_dir/unreadable_xauth"
+  chmod 000 "$preflight_xauth_dir/unreadable_xauth"
+  set +e
+  pf_xauth_unr="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+    "${preflight_env[@]}" \
+    XAUTHORITY_FILE="$preflight_xauth_dir/unreadable_xauth" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+  pf_xauth_unr_rc=$?
+  set -e
+  chmod 600 "$preflight_xauth_dir/unreadable_xauth"
+  if [[ $pf_xauth_unr_rc -ne 0 || "$pf_xauth_unr" != *"Xauthority: WARN"* ||
+    "$pf_xauth_unr" != *"sudo chown testuser: $preflight_xauth_dir/unreadable_xauth"* ||
+    "$pf_xauth_unr" != *"Preflight: PASS"* ]]; then
+    preflight_ok=0
+    preflight_report+=" [x11 unreadable xauthority preflight rc=$pf_xauth_unr_rc out=$pf_xauth_unr]"
+  fi
+fi
+
 preflight_kmod_dir="$preflight_dir/kmod_fixtures"
 preflight_kmod_bin="$preflight_kmod_dir/bin"
 mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1" "$preflight_kmod_dir/empty"
@@ -19744,6 +19845,7 @@ run_doctor_cmd() {
     DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
     LOCALE_CONF="${DOCTOR_LOCALE_CONF:-$LOCALE_CONF}" \
     NVIDIA_DRM_MODESET="${DOCTOR_NVIDIA_DRM_MODESET:-$NVIDIA_DRM_MODESET}" \
+    XAUTHORITY_FILE="${DOCTOR_XAUTHORITY_FILE:-${XAUTHORITY_FILE:-}}" \
     KERNEL_MODULES_DIR="${DOCTOR_KERNEL_MODULES_DIR:-$KERNEL_MODULES_DIR}" \
     KBD_MODEL_MAP="${DOCTOR_KBD_MODEL_MAP:-$KBD_MODEL_MAP}" \
     VCONSOLE_CONF="${DOCTOR_VCONSOLE_CONF:-${VCONSOLE_CONF:-/nonexistent}}" \
@@ -21320,6 +21422,110 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"NVIDIA DRM modeset: WARN"* ||
   doctor_report+=" doc-nvidia-custom-wayland rc=$doc_rc out=[$doc_out];"
 fi
 rm -f "$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
+
+doctor_xauth_dir="$doctor_dir/xauth_fixtures"
+mkdir -p "$doctor_xauth_dir" "$doctor_xauth_dir/nonregular_xauth"
+: >"$doctor_xauth_dir/valid_xauth"
+chmod 600 "$doctor_xauth_dir/valid_xauth"
+: >"$doctor_xauth_dir/locked_xauth"
+chmod 600 "$doctor_xauth_dir/locked_xauth"
+: >"$doctor_xauth_dir/locked_xauth-c"
+: >"$doctor_xauth_dir/locked_l_xauth-l"
+
+# Wayland desktop (gnome) with locked or unusable Xauthority is silent
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-wayland rc=$doc_rc out=[$doc_out];"
+fi
+
+# X11 desktop (xfce) with valid or absent Xauthority is silent, and warns on stale lock or unusable file
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/valid_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-valid rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/absent_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"rm -f $doctor_xauth_dir/locked_xauth-c"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-c rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_l_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"rm -f $doctor_xauth_dir/locked_l_xauth-l"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-l rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_xauth_js="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_xauth_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_xauth_js.err" ]] ||
+  ! JSON_OUT="$doc_xauth_js" EXP_LOCK="$doctor_xauth_dir/locked_xauth-c" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Xauthority"]["status"] == "warn"
+assert f"rm -f {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-js rc=$doc_rc err=$(cat "$doctor_dir/doc_xauth_js.err") out=[$doc_xauth_js];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/nonregular_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"sudo chown testuser: $doctor_xauth_dir/nonregular_xauth"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-nonreg rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  : >"$doctor_xauth_dir/unreadable_xauth"
+  chmod 000 "$doctor_xauth_dir/unreadable_xauth"
+  doc_rc=0
+  doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/unreadable_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 600 "$doctor_xauth_dir/unreadable_xauth"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+    "$doc_out" != *"sudo chown testuser: $doctor_xauth_dir/unreadable_xauth"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-xauth-unreadable rc=$doc_rc out=[$doc_out];"
+  fi
+fi
 
 reset_doctor_gnome_fixture
 
