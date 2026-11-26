@@ -2373,6 +2373,10 @@ configure_pam() {
         ;;
       needs-root)
         printf '  unknown (needs root)\n'
+        local autologin_note=""
+        if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
+          printf '  note: TTY1 autologin is %s\n' "$autologin_note"
+        fi
         return 0
         ;;
     esac
@@ -2435,6 +2439,10 @@ configure_pam() {
       if [[ -n "${UPDATE_LOGIN_SUM:-}" ]]; then
         printf '  record: %s (the version the .pacnew merge brought)\n' "$PAM_LOGIN_BASE_STATE"
       fi
+    fi
+    local autologin_note=""
+    if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
+      printf '  note: TTY1 autologin is %s\n' "$autologin_note"
     fi
     return 0
   fi
@@ -2532,6 +2540,38 @@ dropin_enables_autologin() {
     fi
   done < "$file"
   [[ $enabled -eq 1 ]]
+}
+
+# Inspect active TTY1 autologin drop-ins through enable-autologin.sh --status and format a
+# remediation note for --preflight and --dry-run keyring previews. Returns 0 when an active
+# autologin drop-in is found (writing the note to $1 or stdout), 1 otherwise.
+check_active_autologin_dropin() {
+  local out_var="${1:-}" autologin_out="" auto_line="" auto_user="" auto_file="" foreign_file=""
+  local -a notes=()
+  # Run with this bash and no PATH lookup: --preflight may run with a minimal PATH (env -i).
+  autologin_out="$(export OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE; "${BASH:-/bin/bash}" "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+    [[ -n "$auto_line" ]] || continue
+    if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ ]]; then
+      auto_user="${BASH_REMATCH[1]}"
+      auto_file="${BASH_REMATCH[2]}"
+      notes+=("enabled for $auto_user ($auto_file); autologin logs in without a password and cannot unlock the keyring — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
+    elif [[ "$auto_line" =~ ^Warning:\ (.*)\ still\ enables\ autologin\.$ ]]; then
+      foreign_file="${BASH_REMATCH[1]}"
+      notes+=("enabled by $foreign_file; autologin logs in without a password and cannot unlock the keyring — disable with: sudo rm $foreign_file && sudo systemctl daemon-reload")
+    fi
+  done <<<"$autologin_out"
+  [[ ${#notes[@]} -gt 0 ]] || return 1
+
+  local joined=""
+  printf -v joined '%s; ' "${notes[@]}"
+  joined="${joined%; }"
+  if [[ -n "$out_var" ]]; then
+    printf -v "$out_var" '%s' "$joined"
+  else
+    printf '%s\n' "$joined"
+  fi
+  return 0
 }
 
 # Print the block shared by the GNOME configuration and its preview.
@@ -4873,6 +4913,19 @@ run_preflight() {
     fi
   fi
 
+  local choices_file="" choices_line="" existing_de="" existing_no_keyring=0 choices_readable=0
+  choices_file="$(install_choices_file)"
+  if install_choices_readable "$choices_file"; then
+    choices_readable=1
+    while IFS= read -r choices_line || [[ -n "$choices_line" ]]; do
+      case "$choices_line" in
+        de=*) existing_de="${choices_line#de=}" ;;
+        no_keyring=1) existing_no_keyring=1 ;;
+        no_keyring=*) existing_no_keyring=0 ;;
+      esac
+    done <"$choices_file"
+  fi
+
   local enabled_dms=()
   if [[ $have_systemctl -eq 1 ]]; then
     local getty_state=""
@@ -4891,6 +4944,15 @@ run_preflight() {
       printf -v diag_msg "account '%s' is managed by systemd-homed; its home may not unlock with passwordless autologin" "$current_user"
       diag_record_check "$json_mode" "systemd-homed" "warn" "$diag_msg"
       warnings=$((warnings + 1))
+    fi
+
+    if check_active_autologin_dropin diag_msg; then
+      if [[ $existing_no_keyring -eq 1 ]]; then
+        diag_record_check "$json_mode" "TTY1 autologin" "info" "$diag_msg" "$diag_msg"
+      else
+        diag_record_check "$json_mode" "TTY1 autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
     fi
 
     mapfile -t enabled_dms < <(detect_enabled_dms)
@@ -4997,14 +5059,7 @@ run_preflight() {
       ;;
   esac
 
-  local choices_file="" choices_line="" existing_de=""
-  choices_file="$(install_choices_file)"
-  if install_choices_readable "$choices_file"; then
-    while IFS= read -r choices_line || [[ -n "$choices_line" ]]; do
-      case "$choices_line" in
-        de=*) existing_de="${choices_line#de=}" ;;
-      esac
-    done <"$choices_file"
+  if [[ $choices_readable -eq 1 ]]; then
     if [[ -n "$existing_de" ]]; then
       printf -v diag_msg 'recorded for %s — run: %s --update --dry-run (or %s --status / --doctor)' \
         "$existing_de" "$install_cmd" "$install_cmd"
@@ -8889,6 +8944,7 @@ run_login_mode() {
     for warn_item in "${auto_warnings[@]}"; do
       printf '%s\n' "$warn_item"
     done
+    local LOGIN_MODE_PASSWORD_PREVIEW=1
     configure_pam "$target_de" 1 "$resolved_keyring" || return 1
     if [[ "$target_de" == "gnome" ]]; then
       configure_gnome_session_type "$target_de" "$real_user" 1 0 || return 1

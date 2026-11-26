@@ -9456,6 +9456,63 @@ for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwa
   fi
 done
 
+# --dry-run of a keyring install warns when an active TTY1 autologin drop-in is present (lightXDM or foreign)
+dr_auto_case="$dr_dir/autologin_dropin_warn"
+dr_auto_home="$dr_auto_case/home"
+dr_auto_sys="$dr_auto_case/system"
+dr_auto_dropin_dir="$dr_auto_sys/getty.d"
+mkdir -p "$dr_auto_home/.config/lightxdm" "$dr_auto_dropin_dir"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$dr_auto_home/.config/lightxdm/.xinitrc-xfce"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$dr_auto_sys/login"
+printf 'previous.service\n' >"$dr_auto_sys/dm-state"
+
+run_dr_auto_preview() {
+  env -u SHELLOPTS -u SUDO_USER HOME="$dr_auto_home" USER=testuser \
+    PATH="$dr_bin:$PATH" LOGIN_FILE="$dr_auto_sys/login" \
+    PAM_KEYRING_STATE="$dr_auto_sys/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$dr_auto_sys/pam-login-base" \
+    DM_STATE_FILE="$dr_auto_sys/dm-state" \
+    GNOME_SESSION_TYPE_DEST="$dr_auto_sys/gnome-session-type.conf" \
+    DISPLAY_MANAGER_LINK="$dr_auto_sys/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$dr_auto_dropin_dir" OVERRIDE_DIR="$dr_auto_dropin_dir" \
+    bash "$REPO_ROOT/install.sh" --dry-run "$@" 2>&1
+}
+
+set +e
+dr_auto_none_out="$(run_dr_auto_preview --de xfce)"
+dr_auto_none_rc=$?
+
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$dr_auto_dropin_dir/lightxdm-autologin.conf"
+dr_auto_lxdm_out="$(run_dr_auto_preview --de xfce)"
+dr_auto_lxdm_rc=$?
+dr_auto_nokeyring_out="$(run_dr_auto_preview --de xfce --no-keyring)"
+dr_auto_nokeyring_rc=$?
+
+rm -f "$dr_auto_dropin_dir/lightxdm-autologin.conf"
+printf "[Service]\nExecStart=\nExecStart=-/sbin/agetty --noclear --autologin testuser %%I \$TERM\n" >"$dr_auto_dropin_dir/autologin.conf"
+dr_auto_foreign_out="$(run_dr_auto_preview --de xfce)"
+dr_auto_foreign_rc=$?
+dr_auto_pam_only_out="$(run_dr_auto_preview --pam-only --de xfce)"
+dr_auto_pam_only_rc=$?
+set -e
+
+if [[ $dr_auto_none_rc -eq 0 && "$dr_auto_none_out" != *"autologin logs in without a password"* &&
+  $dr_auto_lxdm_rc -eq 0 &&
+  "$dr_auto_lxdm_out" == *"$dr_auto_dropin_dir/lightxdm-autologin.conf"* &&
+  "$dr_auto_lxdm_out" == *"sudo $CMD_AUTOLOGIN --disable"* &&
+  $dr_auto_nokeyring_rc -eq 0 &&
+  "$dr_auto_nokeyring_out" != *"autologin logs in without a password"* &&
+  $dr_auto_foreign_rc -eq 0 &&
+  "$dr_auto_foreign_out" == *"$dr_auto_dropin_dir/autologin.conf"* &&
+  "$dr_auto_foreign_out" == *"sudo rm $dr_auto_dropin_dir/autologin.conf && sudo systemctl daemon-reload"* &&
+  $dr_auto_pam_only_rc -eq 0 &&
+  "$dr_auto_pam_only_out" == *"$dr_auto_dropin_dir/autologin.conf"* &&
+  "$dr_auto_pam_only_out" == *"sudo rm $dr_auto_dropin_dir/autologin.conf && sudo systemctl daemon-reload"* ]]; then
+  pass "--dry-run keyring preview names active lightXDM or foreign autologin drop-in and how to disable it"
+else
+  fail "--dry-run autologin drop-in warning (none=$dr_auto_none_rc:$dr_auto_none_out | lxdm=$dr_auto_lxdm_rc:$dr_auto_lxdm_out | nokeyring=$dr_auto_nokeyring_rc:$dr_auto_nokeyring_out | foreign=$dr_auto_foreign_rc:$dr_auto_foreign_out | pam_only=$dr_auto_pam_only_rc:$dr_auto_pam_only_out)"
+fi
+
 
 # Preview the exact GNOME rules a KWallet install removes, including the legacy auth rule.
 for dr_remove_de in plasma custom-kwallet; do
@@ -17728,6 +17785,8 @@ preflight_bash="$(command -v bash)"
 preflight_env=(
   SESSION_ROOT="$preflight_session_root"
   DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service"
+  AUTOLOGIN_DROPIN_DIR="$preflight_dm_dir/getty@tty1.service.d"
+  LOGIN_FILE="$preflight_dir/login"
   PACMAN_DB_DIR="$preflight_pacman_db"
   KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR"
   LOCALE_CONF="$LOCALE_CONF"
@@ -19436,6 +19495,136 @@ if [[ $preflight_ok -eq 1 ]]; then
   pass "install.sh --preflight validates host readiness, shell hints, and next steps cleanly without sudo or side effects"
 else
   fail "install.sh --preflight:$preflight_report"
+fi
+
+# --preflight warns (or reports info when install-choices records no_keyring=1) when a TTY1 autologin drop-in is active
+pf_auto_dir="$preflight_dir/autologin_fixtures"
+pf_auto_home_plain="$pf_auto_dir/home_plain"
+pf_auto_home_keyring="$pf_auto_dir/home_keyring"
+pf_auto_home_nokeyring="$pf_auto_dir/home_nokeyring"
+pf_auto_dropin_lxdm="$pf_auto_dir/getty_lxdm.d"
+pf_auto_dropin_foreign="$pf_auto_dir/getty_foreign.d"
+pf_auto_dropin_reset="$pf_auto_dir/getty_reset.d"
+mkdir -p "$pf_auto_home_plain" "$pf_auto_home_keyring/.local/state/lightxdm" "$pf_auto_home_nokeyring/.local/state/lightxdm" \
+  "$pf_auto_dropin_lxdm" "$pf_auto_dropin_foreign" "$pf_auto_dropin_reset"
+printf 'de=xfce\nno_packages=0\nkeyring=gnome\nno_keyring=0\n' >"$pf_auto_home_keyring/.local/state/lightxdm/install-choices"
+printf 'de=xfce\nno_packages=0\nno_keyring=1\n' >"$pf_auto_home_nokeyring/.local/state/lightxdm/install-choices"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$pf_auto_dropin_foreign/autologin.conf"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\nExecStart=-/usr/bin/agetty --noclear %%I \$TERM\n" >"$pf_auto_dropin_reset/autologin.conf"
+
+pf_auto_ok=1
+pf_auto_report=""
+set +e
+pf_auto_lxdm_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_lxdm_rc=$?
+pf_auto_lxdm_js="$(env -i HOME="$pf_auto_home_keyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_lxdm.err")"
+pf_auto_lxdm_js_rc=$?
+
+pf_auto_foreign_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_foreign_rc=$?
+pf_auto_foreign_js="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_foreign.err")"
+pf_auto_foreign_js_rc=$?
+
+pf_auto_info_lxdm_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_info_lxdm_rc=$?
+pf_auto_info_lxdm_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_lxdm.err")"
+pf_auto_info_lxdm_js_rc=$?
+
+pf_auto_info_foreign_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_info_foreign_rc=$?
+pf_auto_info_foreign_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_foreign.err")"
+pf_auto_info_foreign_js_rc=$?
+
+pf_auto_reset_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_reset" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_reset_rc=$?
+set -e
+
+if [[ $pf_auto_lxdm_rc -ne 0 ||
+  "$pf_auto_lxdm_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  "$pf_auto_lxdm_out" != *"Preflight: PASS"* ||
+  $pf_auto_foreign_rc -ne 0 ||
+  "$pf_auto_foreign_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
+  "$pf_auto_foreign_out" != *"Preflight: PASS"* ||
+  $pf_auto_info_lxdm_rc -ne 0 ||
+  "$pf_auto_info_lxdm_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_info_lxdm_out" != *"TTY1 autologin: "*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  $pf_auto_info_foreign_rc -ne 0 ||
+  "$pf_auto_info_foreign_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_info_foreign_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
+  $pf_auto_reset_rc -ne 0 ||
+  "$pf_auto_reset_out" == *"TTY1 autologin"* ||
+  $pf_auto_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_lxdm.err" ||
+  $pf_auto_foreign_js_rc -ne 0 || -s "$pf_auto_dir/js_foreign.err" ||
+  $pf_auto_info_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_info_lxdm.err" ||
+  $pf_auto_info_foreign_js_rc -ne 0 || -s "$pf_auto_dir/js_info_foreign.err" ]] ||
+  ! LXDM_JSON="$pf_auto_lxdm_js" FOREIGN_JSON="$pf_auto_foreign_js" \
+    INFO_LXDM_JSON="$pf_auto_info_lxdm_js" INFO_FOREIGN_JSON="$pf_auto_info_foreign_js" \
+    LXDM_FILE="$pf_auto_dropin_lxdm/lightxdm-autologin.conf" \
+    FOREIGN_FILE="$pf_auto_dropin_foreign/autologin.conf" \
+    EXP_CMD="$CMD_AUTOLOGIN" \
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+lxdm = json.loads(os.environ["LXDM_JSON"])
+foreign = json.loads(os.environ["FOREIGN_JSON"])
+info_lxdm = json.loads(os.environ["INFO_LXDM_JSON"])
+info_foreign = json.loads(os.environ["INFO_FOREIGN_JSON"])
+lxdm_file = os.environ["LXDM_FILE"]
+foreign_file = os.environ["FOREIGN_FILE"]
+exp_cmd = os.environ["EXP_CMD"]
+
+assert lxdm["ready"] is True and lxdm["status"] == "warn" and lxdm["warnings"] == 1, lxdm
+lxdm_chk = {c["name"]: c for c in lxdm["checks"]}["TTY1 autologin"]
+assert lxdm_chk["status"] == "warn" and lxdm_file in lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in lxdm_chk["detail"], lxdm_chk
+
+assert foreign["ready"] is True and foreign["status"] == "warn" and foreign["warnings"] == 1, foreign
+for_chk = {c["name"]: c for c in foreign["checks"]}["TTY1 autologin"]
+assert for_chk["status"] == "warn" and foreign_file in for_chk["detail"] and f"sudo rm {foreign_file} && sudo systemctl daemon-reload" in for_chk["detail"], for_chk
+
+assert info_lxdm["ready"] is True and info_lxdm["status"] == "pass" and info_lxdm["warnings"] == 0, info_lxdm
+info_lxdm_chk = {c["name"]: c for c in info_lxdm["checks"]}["TTY1 autologin"]
+assert info_lxdm_chk["status"] == "info" and lxdm_file in info_lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in info_lxdm_chk["detail"], info_lxdm_chk
+
+assert info_foreign["ready"] is True and info_foreign["status"] == "pass" and info_foreign["warnings"] == 0, info_foreign
+info_for_chk = {c["name"]: c for c in info_foreign["checks"]}["TTY1 autologin"]
+assert info_for_chk["status"] == "info" and foreign_file in info_for_chk["detail"] and f"sudo rm {foreign_file} && sudo systemctl daemon-reload" in info_for_chk["detail"], info_for_chk
+PY
+then
+  pf_auto_ok=0
+  pf_auto_report+=" [lxdm=$pf_auto_lxdm_rc:$pf_auto_lxdm_out | foreign=$pf_auto_foreign_rc:$pf_auto_foreign_out | info_lxdm=$pf_auto_info_lxdm_rc:$pf_auto_info_lxdm_out | info_foreign=$pf_auto_info_foreign_rc:$pf_auto_info_foreign_out | reset=$pf_auto_reset_rc:$pf_auto_reset_out]"
+fi
+
+if [[ $pf_auto_ok -eq 1 ]]; then
+  pass "install.sh --preflight warns (or reports info with no_keyring=1) when a lightXDM or foreign TTY1 autologin drop-in is active"
+else
+  fail "install.sh --preflight autologin drop-in check:$pf_auto_report"
 fi
 
 doctor_dir="$TMP_DIR/doctor_test"
@@ -25449,13 +25638,13 @@ onb_report=""
 set +e
 onb_custom_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_custom_rc=$?
 onb_custom_json_err="$onb_case/custom_json.err"
 onb_custom_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_custom_json_err")"
 onb_custom_json_rc=$?
 set -e
@@ -25475,7 +25664,7 @@ fi
 set +e
 onb_way_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/fish ONB_PKGS="" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_way_rc=$?
 set -e
@@ -25514,12 +25703,12 @@ printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/instal
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_gnome_rc=$?
 onb_gnome_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
 onb_gnome_json_rc=$?
 set -e
@@ -25583,28 +25772,28 @@ chmod 444 "$onb_case/ro_home/.zprofile"
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_sym_rc=$?
 onb_sym_json_err="$onb_case/sym_json.err"
 onb_sym_json="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_sym_json_err")"
 onb_sym_json_rc=$?
 onb_inc_out="$(env -i HOME="$onb_case/inc_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_inc_rc=$?
 onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
 onb_ro_out="$(env -i HOME="$onb_case/ro_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_ro_rc=$?
 set -e
