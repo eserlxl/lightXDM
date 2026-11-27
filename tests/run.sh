@@ -27244,7 +27244,9 @@ lm_dry_pw_nk_root_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run
 lm_dry_pw_nk_root_rc=$?
 set -e
 chmod 644 "$lm_case/etc/pam.d/login"
-if [[ $EUID -ne 0 && ( $lm_dry_pw_nk_root_rc -ne 0 || "$lm_dry_pw_nk_root_out" == *"is missing"* ) ]]; then
+if [[ $EUID -ne 0 && ( $lm_dry_pw_nk_root_rc -ne 0 || "$lm_dry_pw_nk_root_out" == *"is missing"* ||
+  "$lm_dry_pw_nk_root_out" == *"rerun with sudo --dry-run"* ||
+  "$lm_dry_pw_nk_root_out" != *"unknown (needs root — inspect with: sudo bash "*"/uninstall.sh --keyring-only --dry-run)."* ) ]]; then
   lm_ok=0
   lm_report+=" [dry-password-no-keyring-root-only-login rc=$lm_dry_pw_nk_root_rc out=$lm_dry_pw_nk_root_out]"
 fi

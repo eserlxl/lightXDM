@@ -8976,6 +8976,24 @@ _login_mode_has_custom_env() {
     -n "${SYSTEMD_RUN_DIR:-}" ]]
 }
 
+# Show uninstall.sh --keyring-only --dry-run output inside a --login-mode preview: drop its own dry-run
+# headers and autologin hint, and point its needs-root note at a command that inspects as root.
+_login_mode_print_keyring_only_preview() {
+  local ko_line=""
+  while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
+    case "$ko_line" in
+      "" | "Dry run: no files or systemd units will be modified." | \
+        "Dry run complete: no files or systemd units were modified." | \
+        "Dry run (--keyring-only):"* | \
+        "To log in on TTY1 without a password, run:"*) ;;
+      "PAM ($LOGIN_FILE): unknown (needs root"*)
+        printf 'PAM (%s): unknown (needs root — inspect with: sudo %s --keyring-only --dry-run).\n' "$LOGIN_FILE" "$(script_cmd uninstall.sh)"
+        ;;
+      *) printf '%s\n' "$ko_line" ;;
+    esac
+  done <<<"$1"
+}
+
 _login_mode_sudo_script() {
   if _login_mode_has_custom_env; then
     local -a env_vars=(
@@ -9146,7 +9164,7 @@ run_login_mode() {
     fi
     if [[ $preview -eq 1 ]]; then
       printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
-      local ko_preview_out="" ko_line=""
+      local ko_preview_out=""
       ko_preview_out="$(env \
         LOGIN_FILE="$LOGIN_FILE" \
         PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
@@ -9156,15 +9174,7 @@ run_login_mode() {
         DM_STATE_FILE="$DM_STATE_FILE" \
         POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
         bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
-      while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
-        case "$ko_line" in
-          "" | "Dry run: no files or systemd units will be modified." | \
-            "Dry run complete: no files or systemd units were modified." | \
-            "Dry run (--keyring-only):"* | \
-            "To log in on TTY1 without a password, run:"*) ;;
-          *) printf '%s\n' "$ko_line" ;;
-        esac
-      done <<<"$ko_preview_out"
+      _login_mode_print_keyring_only_preview "$ko_preview_out"
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
@@ -9315,7 +9325,7 @@ run_login_mode() {
         log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
         return 1
       fi
-      local ko_preview_out="" ko_line=""
+      local ko_preview_out=""
       ko_preview_out="$(env \
         LOGIN_FILE="$LOGIN_FILE" \
         PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
@@ -9325,15 +9335,7 @@ run_login_mode() {
         DM_STATE_FILE="$DM_STATE_FILE" \
         POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
         bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
-      while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
-        case "$ko_line" in
-          "" | "Dry run: no files or systemd units will be modified." | \
-            "Dry run complete: no files or systemd units were modified." | \
-            "Dry run (--keyring-only):"* | \
-            "To log in on TTY1 without a password, run:"*) ;;
-          *) printf '%s\n' "$ko_line" ;;
-        esac
-      done <<<"$ko_preview_out"
+      _login_mode_print_keyring_only_preview "$ko_preview_out"
     else
       local LOGIN_MODE_PASSWORD_PREVIEW=1
       configure_pam "$target_de" 1 "$resolved_keyring" || return 1
