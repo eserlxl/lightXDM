@@ -111,6 +111,15 @@ check_keyring_unlocked() {
   return "$result"
 }
 
+# The desktop user: SUDO_USER when running as root under sudo, else the effective user (sudo -u keeps the invoker in SUDO_USER).
+desktop_user() {
+  if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    printf '%s\n' "$SUDO_USER"
+  else
+    printf '%s\n' "${USER:-}"
+  fi
+}
+
 # Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
 keyring_unlock_removed() {
   [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
@@ -3572,7 +3581,7 @@ shell_file_has_trigger() {
 
 # Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
 inspect_shell_hook_status() {
-  local shell_user="${1:-${SUDO_USER:-${USER:-}}}" passwd_line="" login_shell=""
+  local shell_user="${1:-$(desktop_user)}" passwd_line="" login_shell=""
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
   [[ -n "$shell_user" ]] || shell_user="$(id -un 2>/dev/null || true)"
   if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
@@ -4976,7 +4985,8 @@ run_preflight() {
 
   local blockers=0 warnings=0 diag_msg="" install_cmd=""
   install_cmd="$(script_cmd install.sh)"
-  local current_user="${SUDO_USER:-${USER:-}}"
+  local current_user
+  current_user="$(desktop_user)"
   if [[ -z "$current_user" ]]; then
     current_user="$(id -un 2>/dev/null || true)"
   fi
@@ -5644,7 +5654,7 @@ run_guided_wizard() {
   fi
 
   local chosen_setup_shell="" current_user="" login_shell="" hook_kind="" hook_display="" hook_action="Configure"
-  current_user="${SUDO_USER:-${USER:-}}"
+  current_user="$(desktop_user)"
   [[ -n "$current_user" ]] || current_user="$(id -un 2>/dev/null || true)"
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
@@ -5755,7 +5765,8 @@ run_doctor() {
   fi
   recover_cmd="$install_cmd --recover"
 
-  local real_user="${SUDO_USER:-${USER:-}}"
+  local real_user
+  real_user="$(desktop_user)"
   if [[ -z "$real_user" ]]; then
     real_user="$(id -un 2>/dev/null || true)"
   fi
@@ -7171,7 +7182,8 @@ run_fix() {
     expected_mode="wayland"
   fi
 
-  local real_user="${SUDO_USER:-${USER:-}}"
+  local real_user
+  real_user="$(desktop_user)"
   [[ -n "$real_user" ]] || real_user="$(id -un 2>/dev/null || true)"
 
   local need_home_recover=0 need_shell_hook=""
@@ -7578,7 +7590,7 @@ resolve_setup_shell() {
       return 0
       ;;
     auto)
-      real_user="${SUDO_USER:-${USER:-}}"
+      real_user="$(desktop_user)"
       [[ -n "$real_user" ]] || real_user="$(id -un 2>/dev/null || true)"
       if [[ -n "$real_user" ]] && command -v getent >/dev/null 2>&1; then
         login_shell="$(getent passwd "$real_user" | cut -d: -f7 || true)"
@@ -7956,7 +7968,8 @@ refresh_managed_shell_hooks_on_update() {
     explicit_flags+=("$explicit")
   }
 
-  local login_user="${SUDO_USER:-${USER:-}}" login_shell="" active_kind="" active_rel=""
+  local login_user="" login_shell="" active_kind="" active_rel=""
+  login_user="$(desktop_user)"
   [[ -n "$login_user" ]] || login_user="$(id -un 2>/dev/null || true)"
   if [[ -n "$login_user" ]] && command -v getent >/dev/null 2>&1; then
     login_shell="$(getent passwd "$login_user" 2>/dev/null | cut -d: -f7 || true)"

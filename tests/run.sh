@@ -4526,6 +4526,22 @@ else
   skip "Turkish-locale case folding guard (tr_TR.UTF-8 locale not installed)"
 fi
 
+# sudo -u alice leaves the invoker in SUDO_USER; only a root run under sudo acts on SUDO_USER.
+# shellcheck disable=SC2016  # the bash -c bodies expand in the child shell
+if [[ $EUID -eq 0 ]]; then
+  skip "desktop_user ignores SUDO_USER when not root (suite runs as root)"
+elif [[ "$(SUDO_USER=bob USER=alice desktop_user)" == alice && "$(env -u SUDO_USER USER=alice bash -c 'source "$1/install.sh"; desktop_user' _ "$REPO_ROOT")" == alice ]]; then
+  pass "desktop_user ignores SUDO_USER when not root"
+  if [[ "$(SUDO_USER=bob USER=alice bash -c 'source "$1/uninstall.sh"; autologin_hint_user' _ "$REPO_ROOT")" == alice &&
+    "$(USER=root bash -c 'source "$1/uninstall.sh"; autologin_hint_user' _ "$REPO_ROOT")" == "<user>" ]]; then
+    pass "uninstall.sh autologin hint names the effective user, never root"
+  else
+    fail "uninstall.sh autologin hint user as a non-root caller"
+  fi
+else
+  fail "desktop_user with SUDO_USER as a non-root caller: $(SUDO_USER=bob USER=alice desktop_user)"
+fi
+
 paused_home="$TMP_DIR/paused_home"
 mkdir -p "$paused_home/.config/lightxdm"
 : >"$paused_home/.config/lightxdm/no-autostart"
