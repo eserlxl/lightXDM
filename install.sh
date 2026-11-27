@@ -863,6 +863,10 @@ xinitrc_template() {
           return 1
         fi
         name=".wayland-session-$1"
+      elif [[ ! -f "$HOME/.config/lightxdm/$name" &&
+        -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" &&
+        ! -e "$HOME/.xinitrc" && ! -L "$HOME/.xinitrc" ]]; then
+        name=".wayland-session-$1"
       fi
       ;;
   esac
@@ -5932,13 +5936,15 @@ run_doctor() {
   local template="" expected_mode="" active_launcher=""
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
+      local init_wayland_flag=""
       if [[ "${template##*/}" == .wayland-session-* ]]; then
         expected_mode="wayland"
+        init_wayland_flag=" --wayland"
       else
         expected_mode="x11"
       fi
       if [[ ! -f "$template" ]]; then
-        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template --de %s' "$template" "$de" "$install_cmd" "$de"
+        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template%s --de %s' "$template" "$de" "$install_cmd" "$init_wayland_flag" "$de"
         diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
         issues=$((issues + 1))
       fi
@@ -7008,8 +7014,10 @@ validate_repair_target_de() {
 
   template="$(xinitrc_template "$target_de")" || return 1
   if [[ ! -f "$template" ]]; then
+    local init_wayland_flag=""
+    [[ "${template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
     log "Missing session template for $target_de: $template"
-    log "Create a custom template first with: $(script_cmd install.sh) --init-template --de $target_de"
+    log "Create a custom template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
     return 1
   fi
   if ! check_template_syntax "$template" ||
@@ -9247,8 +9255,10 @@ run_login_mode() {
         local custom_template=""
         custom_template="$(xinitrc_template "$target_de")" || return 1
         if [[ ! -f "$custom_template" ]]; then
+          local init_wayland_flag=""
+          [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
           log "No custom session template found for $target_de: $custom_template"
-          log "Create its template first with: $(script_cmd install.sh) --init-template --de $target_de"
+          log "Create its template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
           return 1
         fi
         ;;
@@ -10576,7 +10586,9 @@ EOF
           log "Unsupported desktop environment: $de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
           if [[ -n "$de" && "$de" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
             if [[ ! -f "$custom_template" ]]; then
-              log "For a custom session, create its template first: $(script_cmd install.sh) --init-template --de $de"
+              local init_wayland_flag=""
+              [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
+              log "For a custom session, create its template first: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $de"
             else
               log "Custom sessions need --no-packages (install their packages yourself): $(script_cmd install.sh) --no-packages --de $de"
             fi

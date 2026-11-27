@@ -23050,6 +23050,67 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
   doc_user_tmpl_report+=" self-linked-user-tmpl rc=$doc_rc out=[$doc_out];"
 fi
 
+# 7) Custom Wayland install without its user template resolves as Wayland (no shadow FAIL, no chmod -x advice, hint has --wayland)
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/gnome-session-type.conf" "$doctor_home/.config/lightxdm/.wayland-session-sway" "$doctor_home/.config/lightxdm/.xinitrc-sway" "$doctor_home/.xinitrc"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+printf 'de=sway\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_resolved_sway="$(HOME="$doctor_home" xinitrc_template sway)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_sway" != "$REPO_ROOT/dotfiles/.wayland-session-sway" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --wayland --de sway"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland for de=sway)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* ||
+  "$doc_out" == *"chmod -x ~/.wayland-session"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-wayland-no-user-tmpl resolved=$doc_resolved_sway rc=$doc_rc out=[$doc_out];"
+fi
+
+# 8) Custom X11 install without its user template stays X11 (hint omits --wayland, shadow FAIL preserved when ~/.wayland-session is executable)
+rm -f "$doctor_home/.wayland-session" "$doctor_home/.config/lightxdm/.wayland-session-dwm" "$doctor_home/.config/lightxdm/.xinitrc-dwm"
+printf 'de=dwm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_resolved_dwm="$(HOME="$doctor_home" xinitrc_template dwm)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --de dwm"* ||
+  "$doc_out" == *"--wayland"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx for de=dwm)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-x11-no-user-tmpl resolved=$doc_resolved_dwm rc=$doc_rc out=[$doc_out];"
+fi
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_resolved_dwm_shadow="$(HOME="$doctor_home" xinitrc_template dwm)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_dwm_shadow" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --de dwm"* ||
+  "$doc_out" == *"--init-template --wayland"* ||
+  "$doc_out" != *"Wayland launcher shadow: FAIL"* ||
+  "$doc_out" != *"chmod -x ~/.wayland-session"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-x11-shadow-no-user-tmpl resolved=$doc_resolved_dwm_shadow rc=$doc_rc out=[$doc_out];"
+fi
+
 if [[ $doc_user_tmpl_ok -eq 1 ]]; then
   pass "install.sh --doctor validates ~/.config/lightxdm user template and warns when edits are not applied"
 else
