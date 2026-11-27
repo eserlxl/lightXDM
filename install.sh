@@ -1150,6 +1150,109 @@ resolve_session_name_arg() {
   RESOLVED_SESSION_ENTRY="${first_x11:-$first_wayland}"
 }
 
+# Unwrap "uwsm start [opts] [--] <target>" from an Exec command line ($1, without leading "exec ").
+# Returns 1 when $1 is not a "uwsm start ..." invocation; otherwise returns 0 and populates
+# _UWSM_WRAPPED_{ENTRY,TRY_EXEC,CMD,EXEC_LINE,MISSING_CMD,MISSING_REASON}.
+unwrap_uwsm_start_exec() {
+  local exec_str="$1"
+  _UWSM_WRAPPED_ENTRY=""
+  _UWSM_WRAPPED_TRY_EXEC=""
+  _UWSM_WRAPPED_CMD=""
+  _UWSM_WRAPPED_EXEC_LINE=""
+  _UWSM_WRAPPED_MISSING_CMD=""
+  _UWSM_WRAPPED_MISSING_REASON=""
+
+  local tokens=()
+  # shellcheck disable=SC2162
+  read -a tokens <<< "$exec_str"
+  [[ ${#tokens[@]} -ge 2 ]] || return 1
+  [[ "${tokens[0]}" == "uwsm" || "${tokens[0]}" == */uwsm ]] || return 1
+  [[ "${tokens[1]}" == "start" ]] || return 1
+
+  local idx=2 tok="" target=""
+  while [[ $idx -lt ${#tokens[@]} ]]; do
+    tok="${tokens[$idx]}"
+    if [[ "$tok" == "--" ]]; then
+      idx=$((idx + 1))
+      if [[ $idx -lt ${#tokens[@]} ]]; then
+        target="${tokens[$idx]}"
+      fi
+      break
+    elif [[ "$tok" == -* ]]; then
+      case "$tok" in
+        -D | --desktop | --desktop-names | -N | --name | -C | --comment)
+          if [[ $((idx + 1)) -lt ${#tokens[@]} && "${tokens[$((idx + 1))]}" != "--" ]]; then
+            idx=$((idx + 1))
+          fi
+          ;;
+      esac
+      idx=$((idx + 1))
+    else
+      target="$tok"
+      break
+    fi
+  done
+  [[ -n "$target" ]] || return 1
+
+  if [[ "$target" == *.desktop || "$target" == *.desktop:* ]]; then
+    local desktop_id="$target" resolved=""
+    if [[ "$target" == *.desktop:* ]]; then
+      desktop_id="${target%:"${target##*.desktop:}"}"
+    fi
+    if [[ "$desktop_id" == /* ]]; then
+      local abs_cand="${SESSION_ROOT:-}$desktop_id"
+      [[ -f "$abs_cand" ]] && resolved="$abs_cand"
+    elif [[ "$desktop_id" != */* && "$desktop_id" != ".desktop" ]]; then
+      local _SESSION_XSESSIONS_DIR="" _SESSION_WAYLAND_DIR="" _SESSION_USER_XSESSIONS_DIR="" _SESSION_USER_WAYLAND_DIR=""
+      local _SESSION_SCAN_TYPES=() _SESSION_SCAN_SCOPES=() _SESSION_SCAN_DIRS=()
+      resolve_session_scan_dirs
+      local s_idx s_dir s_cand wl_user="" wl_sys="" x11_user="" x11_sys=""
+      for ((s_idx = 0; s_idx < ${#_SESSION_SCAN_DIRS[@]}; s_idx++)); do
+        s_dir="${_SESSION_SCAN_DIRS[$s_idx]}"
+        s_cand="${s_dir%/}/$desktop_id"
+        [[ -f "$s_cand" ]] || continue
+        if [[ "${_SESSION_SCAN_TYPES[$s_idx]}" == wayland ]]; then
+          if [[ "${_SESSION_SCAN_SCOPES[$s_idx]}" == user ]]; then
+            [[ -n "$wl_user" ]] || wl_user="$s_cand"
+          else
+            [[ -n "$wl_sys" ]] || wl_sys="$s_cand"
+          fi
+        else
+          if [[ "${_SESSION_SCAN_SCOPES[$s_idx]}" == user ]]; then
+            [[ -n "$x11_user" ]] || x11_user="$s_cand"
+          else
+            [[ -n "$x11_sys" ]] || x11_sys="$s_cand"
+          fi
+        fi
+      done
+      resolved="${wl_user:-${wl_sys:-${x11_user:-$x11_sys}}}"
+    fi
+    if [[ -z "$resolved" ]]; then
+      _UWSM_WRAPPED_MISSING_CMD="$desktop_id"
+      _UWSM_WRAPPED_MISSING_REASON="missing session entry: $desktop_id"
+      return 0
+    fi
+    _UWSM_WRAPPED_ENTRY="$resolved"
+    local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
+    local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
+    local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
+    if ! parse_desktop_session_entry "$resolved"; then
+      _UWSM_WRAPPED_MISSING_CMD="$desktop_id"
+      _UWSM_WRAPPED_MISSING_REASON="invalid session entry: $desktop_id"
+      return 0
+    fi
+    _UWSM_WRAPPED_TRY_EXEC="$SESSION_ENTRY_TRY_EXEC"
+    _UWSM_WRAPPED_CMD="$SESSION_ENTRY_EXEC_CMD"
+    _UWSM_WRAPPED_EXEC_LINE="${SESSION_ENTRY_EXEC_LINE#exec }"
+    return 0
+  fi
+
+  _UWSM_WRAPPED_CMD="$target"
+  printf -v _UWSM_WRAPPED_EXEC_LINE '%q ' "${tokens[@]:idx}"
+  _UWSM_WRAPPED_EXEC_LINE="${_UWSM_WRAPPED_EXEC_LINE% }"
+  return 0
+}
+
 # Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON}.
 desktop_session_missing_reason() {
   _SESSION_MISSING_CMD=""
@@ -1163,6 +1266,25 @@ desktop_session_missing_reason() {
     _SESSION_MISSING_CMD="$SESSION_ENTRY_EXEC_CMD"
     _SESSION_MISSING_REASON="missing command: $SESSION_ENTRY_EXEC_CMD"
     return 1
+  fi
+  local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
+  local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+  if unwrap_uwsm_start_exec "${SESSION_ENTRY_EXEC_LINE#exec }"; then
+    if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
+      _SESSION_MISSING_CMD="$_UWSM_WRAPPED_MISSING_CMD"
+      _SESSION_MISSING_REASON="$_UWSM_WRAPPED_MISSING_REASON"
+      return 1
+    fi
+    if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
+      _SESSION_MISSING_CMD="$_UWSM_WRAPPED_TRY_EXEC"
+      _SESSION_MISSING_REASON="missing TryExec: $_UWSM_WRAPPED_TRY_EXEC"
+      return 1
+    fi
+    if ! session_command_exists "$_UWSM_WRAPPED_CMD"; then
+      _SESSION_MISSING_CMD="$_UWSM_WRAPPED_CMD"
+      _SESSION_MISSING_REASON="missing command: $_UWSM_WRAPPED_CMD"
+      return 1
+    fi
   fi
   return 0
 }
@@ -1523,13 +1645,18 @@ init_xinitrc_template() {
       ;;
     *)
       if [[ $wayland -eq 1 ]]; then
-        local quoted_desktop
+        local quoted_desktop entry_uses_uwsm=0
         printf -v quoted_desktop '%q' "$current_desktop"
-        if [[ $uwsm -eq 1 ]]; then
+        if [[ "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ]]; then
+          entry_uses_uwsm=1
+        fi
+        if [[ $uwsm -eq 1 || $entry_uses_uwsm -eq 1 ]]; then
           # uwsm runs the compositor as a systemd user unit, so graphical-session.target services follow it.
-          exec_line="exec uwsm start -- ${exec_line#exec }"
-          if ! session_command_exists uwsm; then
-            log "Warning: uwsm is not on PATH; install it (package uwsm) before logging in to $id."
+          if [[ $uwsm -eq 1 ]]; then
+            exec_line="exec uwsm start -- ${exec_line#exec }"
+            if ! session_command_exists uwsm; then
+              log "Warning: uwsm is not on PATH; install it (package uwsm) before logging in to $id."
+            fi
           fi
           cat >"$dest" <<EOF || { rm -f -- "$dest"; return 1; }
 #!/bin/bash
@@ -1668,6 +1795,23 @@ prepare_install_session() {
     return 1
   fi
 
+  local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
+  local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+  if unwrap_uwsm_start_exec "${SESSION_ENTRY_EXEC_LINE#exec }"; then
+    if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
+      log "Session entry wrapped target unavailable ($_UWSM_WRAPPED_MISSING_REASON): $entry"
+      return 1
+    fi
+    if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
+      log "Session entry TryExec executable not found: $_UWSM_WRAPPED_TRY_EXEC ($_UWSM_WRAPPED_ENTRY)"
+      return 1
+    fi
+    if ! session_command_exists "$_UWSM_WRAPPED_CMD"; then
+      log "Session entry command not found: $_UWSM_WRAPPED_CMD (${_UWSM_WRAPPED_ENTRY:-$entry})"
+      return 1
+    fi
+  fi
+
   check_user_template_dirs || return 1
   if [[ -e "$sibling" || -L "$sibling" ]]; then
     log "$sibling already exists for $target_de; a custom id uses one session template: edit it, or remove it to switch."
@@ -1692,10 +1836,10 @@ prepare_install_session() {
     resolved_entry_check=1
   else
     if [[ $is_wl -eq 1 ]]; then
-      local wl_tokens=() wl_token wl_check_path
+      local wl_tokens=() wl_token wl_check_path wl_exec_line="${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
       # Keep fresh-template Exec validation aligned with check_session_commands before sudo/home writes.
       # shellcheck disable=SC2162
-      read -a wl_tokens <<< "${SESSION_ENTRY_EXEC_LINE#exec }"
+      read -a wl_tokens <<< "$wl_exec_line"
       for wl_token in "${wl_tokens[@]}"; do
         [[ "$wl_token" == -* ]] && break
         [[ "$wl_token" == /* ]] || continue

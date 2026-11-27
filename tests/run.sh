@@ -24914,6 +24914,232 @@ else
   fail "install.sh --uwsm:$uw_report"
 fi
 
+# --- Native uwsm start entries: unwrap wrapped target in readiness checks and omit env generator ---
+uw_wrap_ok=1
+uw_wrap_report=""
+uw_wrap_dir="$TMP_DIR/uwsm_unwrap"
+uw_wrap_home="$uw_wrap_dir/home"
+uw_wrap_root="$uw_wrap_dir/root"
+uw_wrap_wl="$uw_wrap_root/usr/share/wayland-sessions"
+uw_wrap_x11="$uw_wrap_root/usr/share/xsessions"
+uw_wrap_bin="$uw_wrap_dir/bin"
+uw_wrap_etc="$uw_wrap_dir/etc"
+uw_wrap_state="$uw_wrap_dir/state"
+mkdir -p "$uw_wrap_home" "$uw_wrap_wl" "$uw_wrap_x11" "$uw_wrap_root/usr/bin" "$uw_wrap_bin" \
+  "$uw_wrap_etc/pam.d" "$uw_wrap_etc/lightxdm" "$uw_wrap_etc/systemd/system" "$uw_wrap_etc/getty@tty1.service.d" "$uw_wrap_state"
+printf '#%%PAM-1.0\nauth include system-local-login\n' >"$uw_wrap_etc/pam.d/login"
+cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx} "$uw_wrap_bin/"
+for uw_tool in bash dirname basename env tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk install sed head tail tee stat touch wc sort find uname locale; do
+  if uw_tool_path="$(PATH="/usr/bin:/bin" command -v "$uw_tool" 2>/dev/null)"; then
+    ln -sf "$uw_tool_path" "$uw_wrap_bin/$uw_tool"
+  fi
+done
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/uwsm"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_root/usr/bin/uwsm"
+chmod +x "$uw_wrap_bin/uwsm" "$uw_wrap_root/usr/bin/uwsm"
+
+run_uw_wrap_cmd() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$uw_wrap_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$uw_wrap_state" \
+    SESSION_ROOT="$uw_wrap_root" \
+    XSESSIONS_DIR="" \
+    WAYLAND_SESSIONS_DIR="" \
+    LOGIN_FILE="$uw_wrap_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$uw_wrap_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$uw_wrap_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$uw_wrap_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$uw_wrap_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$uw_wrap_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$uw_wrap_etc/getty@tty1.service.d" \
+    ISESS_SUDO_LOG="$uw_wrap_dir/sudo.log" \
+    PATH="$uw_wrap_bin" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+: >"$uw_wrap_dir/sudo.log"
+
+cat >"$uw_wrap_wl/hyprland-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (uwsm)
+Exec=uwsm start -- hyprland.desktop
+DesktopNames=Hyprland
+Type=Application
+EOF
+cat >"$uw_wrap_wl/hyprland-action-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland Action (uwsm)
+Exec=uwsm start -D Hyprland -- hyprland.desktop:safe
+DesktopNames=Hyprland
+Type=Application
+EOF
+cat >"$uw_wrap_wl/direct-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Direct (uwsm)
+Exec=uwsm start -D Direct -- /usr/bin/fake-direct-wm
+DesktopNames=Direct
+Type=Application
+EOF
+cat >"$uw_wrap_wl/direct-flag-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Direct Flag (uwsm)
+Exec=uwsm start -F missing-direct-flag-wm
+DesktopNames=DirectFlag
+Type=Application
+EOF
+
+# 1. Missing wrapped .desktop entry and missing direct executables report unavailable across list/preflight/guided/install-session
+uw_rc=0
+uw_ls_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_pf_miss="$(run_uw_wrap_cmd --preflight --json 2>&1)" || uw_rc=$?
+uw_gd_miss_rc=0
+uw_gd_miss="$(printf 'q\n' | run_uw_wrap_cmd --guided --dry-run 2>&1)" || uw_gd_miss_rc=$?
+uw_is_miss_rc=0
+uw_is_miss="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_miss_rc=$?
+uw_is_dir_rc=0
+uw_is_dir="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_is_dir_rc=$?
+uw_is_flg_rc=0
+uw_is_flg="$(run_uw_wrap_cmd --install-session direct-flag-uwsm --dry-run 2>&1)" || uw_is_flg_rc=$?
+if [[ $uw_rc -ne 0 || $uw_gd_miss_rc -ne 0 ||
+  "$uw_ls_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing session entry: hyprland.desktop)"* ||
+  "$uw_ls_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable (missing session entry: hyprland.desktop)"* ||
+  "$uw_ls_miss" != *"[wayland] Direct (uwsm) ($uw_wrap_wl/direct-uwsm.desktop) — unavailable (missing command: /usr/bin/fake-direct-wm)"* ||
+  "$uw_ls_miss" != *"[wayland] Direct Flag (uwsm) ($uw_wrap_wl/direct-flag-uwsm.desktop) — unavailable (missing command: missing-direct-flag-wm)"* ||
+  "$uw_pf_miss" == *"hyprland-uwsm.desktop"* ||
+  "$uw_pf_miss" == *"direct-uwsm.desktop"* ||
+  "$uw_gd_miss" == *"hyprland-uwsm.desktop"* ||
+  "$uw_gd_miss" == *"direct-uwsm.desktop"* ||
+  $uw_is_miss_rc -ne 1 || "$uw_is_miss" != *"missing session entry: hyprland.desktop"* ||
+  $uw_is_dir_rc -ne 1 || "$uw_is_dir" != *"not found: /usr/bin/fake-direct-wm"* ||
+  $uw_is_flg_rc -ne 1 || "$uw_is_flg" != *"not found: missing-direct-flag-wm"* ||
+  -s "$uw_wrap_dir/sudo.log" || -e "$uw_wrap_home/.config" ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-entry(rc=$uw_rc gd=$uw_gd_miss_rc is=$uw_is_miss_rc dir=$uw_is_dir_rc flg=$uw_is_flg_rc ls=$uw_ls_miss);"
+fi
+
+# 2. Wrapped .desktop entry exists, but its Exec command is missing
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+uw_rc=0
+uw_ls_exec_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_is_exec_rc=0
+uw_is_exec="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_exec_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_exec_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing command: fake-hyprland-unwrap)"* ||
+  "$uw_ls_exec_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable (missing command: fake-hyprland-unwrap)"* ||
+  $uw_is_exec_rc -ne 1 || "$uw_is_exec" != *"not found: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-wrapped-exec(rc=$uw_rc is=$uw_is_exec_rc ls=$uw_ls_exec_miss out=$uw_is_exec);"
+fi
+
+# 3. Wrapped .desktop entry's Exec exists, but its TryExec is missing
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/fake-hyprland-unwrap"
+chmod +x "$uw_wrap_bin/fake-hyprland-unwrap"
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+TryExec=missing-hypr-tryexec
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+uw_rc=0
+uw_ls_try_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_is_try_rc=0
+uw_is_try="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_try_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_try_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing TryExec: missing-hypr-tryexec)"* ||
+  $uw_is_try_rc -ne 1 || "$uw_is_try" != *"TryExec executable not found: missing-hypr-tryexec"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-wrapped-tryexec(rc=$uw_rc is=$uw_is_try_rc ls=$uw_ls_try_miss out=$uw_is_try);"
+fi
+
+# 4. Installed wrapped compositors report ready and generate templates with no generator and one uwsm
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+TryExec=fake-hyprland-unwrap
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_root/usr/bin/fake-direct-wm"
+chmod +x "$uw_wrap_root/usr/bin/fake-direct-wm"
+cat >"$uw_wrap_wl/abs-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (abs uwsm)
+Exec=/usr/bin/uwsm start -- hyprland.desktop
+DesktopNames=Hyprland
+Type=Application
+EOF
+
+uw_rc=0
+uw_ls_ok="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_pf_ok="$(run_uw_wrap_cmd --preflight --json 2>&1)" || uw_rc=$?
+uw_is_ok_rc=0
+uw_is_ok="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_ok_rc=$?
+uw_is_dir_ok_rc=0
+uw_is_dir_ok="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_is_dir_ok_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_ok" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_ls_ok" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_ls_ok" != *"[wayland] Direct (uwsm) ($uw_wrap_wl/direct-uwsm.desktop) — ready; desktop: Direct"* ||
+  "$uw_ls_ok" != *"[wayland] Hyprland (abs uwsm) ($uw_wrap_wl/abs-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_pf_ok" != *"hyprland-uwsm.desktop"* ||
+  "$uw_pf_ok" != *"direct-uwsm.desktop"* ||
+  $uw_is_ok_rc -ne 0 || "$uw_is_ok" != *"de=hyprland-uwsm, mode=wayland, template=create"* ||
+  $uw_is_dir_ok_rc -ne 0 || "$uw_is_dir_ok" != *"de=direct-uwsm, mode=wayland, template=create"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" ready-installed(rc=$uw_rc is=$uw_is_ok_rc dir=$uw_is_dir_ok_rc ls=$uw_ls_ok);"
+fi
+
+# 5. Generated templates for native uwsm entries omit 30-systemd-environment-d-generator and run one uwsm
+uw_tmpl_native="$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+uw_tmpl_abs="$uw_wrap_home/.config/lightxdm/.wayland-session-abs-uwsm"
+uw_init_rc=0
+uw_init_out="$(run_uw_wrap_cmd --init-template --from-session hyprland-uwsm 2>&1)" || uw_init_rc=$?
+uw_init_abs_rc=0
+uw_init_abs_out="$(run_uw_wrap_cmd --init-template --from-session abs-uwsm 2>&1)" || uw_init_abs_rc=$?
+uw_syn1=0
+bash -n "$uw_tmpl_native" 2>/dev/null || uw_syn1=$?
+uw_syn2=0
+bash -n "$uw_tmpl_abs" 2>/dev/null || uw_syn2=$?
+if [[ $uw_init_rc -ne 0 || $uw_init_abs_rc -ne 0 || $uw_syn1 -ne 0 || $uw_syn2 -ne 0 ]] ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl_native" ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl_abs" ||
+  ! grep -Fxq 'exec uwsm start -- hyprland.desktop' "$uw_tmpl_native" ||
+  ! grep -Fxq 'exec /usr/bin/uwsm start -- hyprland.desktop' "$uw_tmpl_abs" ||
+  [[ "$(grep -c '^exec ' "$uw_tmpl_native")" -ne 1 || "$(grep -c 'uwsm start' "$uw_tmpl_native")" -ne 1 ||
+     "$(grep -c '^exec ' "$uw_tmpl_abs")" -ne 1 || "$(grep -c 'uwsm start' "$uw_tmpl_abs")" -ne 1 ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" init-template(rc=$uw_init_rc/$uw_init_abs_rc syn=$uw_syn1/$uw_syn2 out1=$uw_init_out out2=$uw_init_abs_out);"
+fi
+
+# Live --install-session on a native uwsm entry also writes no generator and one uwsm
+rm -rf "$uw_wrap_home"
+mkdir -p "$uw_wrap_home"
+: >"$uw_wrap_dir/sudo.log"
+uw_live_rc=0
+uw_live_out="$(run_uw_wrap_cmd --install-session hyprland-uwsm 2>&1)" || uw_live_rc=$?
+if [[ $uw_live_rc -ne 0 || ! -x "$uw_wrap_home/.wayland-session" ]] ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_wrap_home/.wayland-session" ||
+  ! grep -Fxq 'exec uwsm start -- hyprland.desktop' "$uw_wrap_home/.wayland-session" ||
+  [[ "$(grep -c 'uwsm start' "$uw_wrap_home/.wayland-session")" -ne 1 ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" live-install(rc=$uw_live_rc out=$uw_live_out);"
+fi
+
+if [[ $uw_wrap_ok -eq 1 ]]; then
+  pass "native uwsm start entries unwrap wrapped targets in readiness checks and omit the environment.d generator in templates"
+else
+  fail "native uwsm start unwrapping:$uw_wrap_report"
+fi
+
 # Read-only ~/.config/lightxdm makes template creation fail non-zero without logging "Created"
 if [[ $EUID -eq 0 ]]; then
   skip "install.sh --install-session and --init-template fail on unwritable template dir without logging Created (running as root)"
@@ -27009,6 +27235,9 @@ guided_uwsm_live_no_out="$(printf '1\nn\n1\ny\n' | env HOME="$guided_case/uwsm_n
   GUIDED_LOG="$guided_uwsm_live_no_log" \
   bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
 guided_uwsm_live_no_rc=$?
+mkdir -p "$guided_case/uwsm_entry_sess/usr/bin"
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/uwsm_entry_sess/usr/bin/fake-hyprland"
+chmod +x "$guided_case/uwsm_entry_sess/usr/bin/fake-hyprland"
 cat >"$guided_case/uwsm_entry_sess/usr/share/wayland-sessions/hyprland-uwsm.desktop" <<'EOF'
 [Desktop Entry]
 Name=Hyprland (uwsm)
@@ -27035,6 +27264,7 @@ if [[ $guided_uwsm_live_yes_rc -ne 0 ||
   "$guided_uwsm_live_no_out" == *"--wayland --uwsm"* ]] ||
   ! grep -Fxq 'exec /usr/bin/fake-hyprland' "$guided_case/uwsm_no_home/.config/lightxdm/.wayland-session-hyprland" ||
   [[ $guided_uwsm_already_rc -ne 0 ||
+  "$guided_uwsm_already_out" != *"hyprland-uwsm.desktop"* ||
   "$guided_uwsm_already_out" == *"Start the compositor through uwsm"* ||
   "$guided_uwsm_already_out" == *"--uwsm"* ]]; then
   guided_ok=0
