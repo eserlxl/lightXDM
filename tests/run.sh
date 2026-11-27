@@ -25710,7 +25710,7 @@ EOF
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
     -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
-    "$fx_out" != *"is not readable and writable"* ]]; then
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
     fix_ok=0
     fix_report+=" xauth-sym-unreadable-dry rc=$fx_rc out=[$fx_out];"
   fi
@@ -25718,7 +25718,7 @@ EOF
   fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
     -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
-    "$fx_out" != *"is not readable and writable"* ]]; then
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
     fix_ok=0
     fix_report+=" xauth-sym-unreadable-live rc=$fx_rc out=[$fx_out];"
   fi
@@ -25736,7 +25736,7 @@ EOF
   fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" ||
     ! -L "$fix_home/.Xauthority" || ! -e "$fix_xauth_unowned_marker" ||
-    "$fx_out" != *"is not owned by testuser — fix with: sudo chown testuser: $fix_home/.Xauthority"* ]]; then
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
     fix_ok=0
     fix_report+=" xauth-sym-unowned-live rc=$fx_rc out=[$fx_out];"
   fi
@@ -25784,7 +25784,7 @@ EOF
   fx_rc=0
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" || ! -L "$fix_home/.Xauthority-l" ||
-    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"stale xauth lock"* ]]; then
+    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"stale xauth lock directory $fix_home/.Xauthority-c — remove with: rm -r $fix_home/.Xauthority-c"* ]]; then
     fix_ok=0
     fix_report+=" xauth-nonreg-locks-dry rc=$fx_rc out=[$fx_out];"
   fi
@@ -26996,6 +26996,16 @@ if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
   ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
   lm_ok=0
   lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
+fi
+chmod 000 "$lm_case/etc/pam.d/login"
+set +e
+lm_dry_pw_nk_root_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_root_rc=$?
+set -e
+chmod 644 "$lm_case/etc/pam.d/login"
+if [[ $EUID -ne 0 && ( $lm_dry_pw_nk_root_rc -ne 0 || "$lm_dry_pw_nk_root_out" == *"is missing"* ) ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring-root-only-login rc=$lm_dry_pw_nk_root_rc out=$lm_dry_pw_nk_root_out]"
 fi
 mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.moved"
 set +e

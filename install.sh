@@ -4948,7 +4948,12 @@ check_xauthority() {
     fi
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" ]]; then
-    if ! xauthority_file_is_owned "$xauth_file"; then
+    if [[ -L "$xauth_file" ]] && { ! xauthority_file_is_owned "$xauth_file" || [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; }; then
+      # chown and chmod would follow the link and change its target; dropping the link lets startx make a fresh file.
+      printf -v msg_part '%s links to a file %s cannot use — replace the link with: rm -f %s' \
+        "$xauth_file" "$xauth_user" "$xauth_file"
+      xauth_problems+=("$msg_part")
+    elif ! xauthority_file_is_owned "$xauth_file"; then
       printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %s' \
         "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
       xauth_problems+=("$msg_part")
@@ -4959,14 +4964,20 @@ check_xauthority() {
     fi
   fi
 
-  local lock_file="" locks=()
+  local lock_file="" locks=() dir_locks=()
   for lock_file in "${xauth_file}-c" "${xauth_file}-l"; do
-    if [[ -e "$lock_file" || -L "$lock_file" ]]; then
+    if [[ -d "$lock_file" && ! -L "$lock_file" ]]; then
+      dir_locks+=("$lock_file")
+    elif [[ -e "$lock_file" || -L "$lock_file" ]]; then
       locks+=("$lock_file")
     fi
   done
   if [[ ${#locks[@]} -gt 0 ]]; then
     printf -v msg_part 'stale xauth lock %s — remove with: rm -f %s' "${locks[*]}" "${locks[*]}"
+    xauth_problems+=("$msg_part")
+  fi
+  if [[ ${#dir_locks[@]} -gt 0 ]]; then
+    printf -v msg_part 'stale xauth lock directory %s — remove with: rm -r %s' "${dir_locks[*]}" "${dir_locks[*]}"
     xauth_problems+=("$msg_part")
   fi
 
@@ -9217,7 +9228,7 @@ run_login_mode() {
       if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
         log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
         return 1
-      elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
+      elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
         log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
         return 1
       fi
