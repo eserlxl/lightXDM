@@ -24750,6 +24750,7 @@ run_fix_cmd() {
     DM_STATE_FILE="${FIX_DM_STATE_FILE:-$fix_etc/lightxdm/disabled-display-managers}" \
     DISPLAY_MANAGER_LINK="$fix_etc/systemd/system/display-manager.service" \
     AUTOLOGIN_DROPIN_DIR="$fix_etc/getty@tty1.service.d" \
+    XAUTHORITY_FILE="${FIX_XAUTHORITY_FILE:-}" \
     FIX_SUDO_LOG="$fix_sudo_log" \
     FIX_GETTY_FILE="$fix_getty_file" \
     FIX_SDDM_FILE="$fix_sddm_file" \
@@ -25527,6 +25528,292 @@ if [[ $EUID -ne 0 ]]; then
     "$rec_rm_pause_out" == *"Home recovery complete"* ]]; then
     fix_ok=0
     fix_report+=" undeletable-pause-fix-recover fx_rc=$fx_rm_pause_rc rec_rc=$rec_rm_pause_rc fx_out=[$fx_rm_pause_out] rec_out=[$rec_rm_pause_out];"
+  fi
+fi
+
+# 11. Xauthority repairs in --fix on X11 targets (non-root) and untouched/Wayland safety
+if [[ $EUID -ne 0 ]]; then
+  # 11a. Broken symlink + no-autostart: --dry-run changes nothing, live --fix removes both without sudo and passes doctor
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Xauthority: remove broken symlink (rm -f $fix_home/.Xauthority)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-broken-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -L "$fix_home/.Xauthority" || -e "$fix_home/.Xauthority" ||
+    -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-broken-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11b. Stale regular -c and -l lock files: --dry-run leaves them, live --fix removes both without sudo and keeps ~/.Xauthority
+  reset_fix_fixture i3
+  : >"$fix_home/.Xauthority"
+  chmod 600 "$fix_home/.Xauthority"
+  : >"$fix_home/.Xauthority-c"
+  : >"$fix_home/.Xauthority-l"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.Xauthority-c" || ! -f "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_home/.Xauthority-c $fix_home/.Xauthority-l)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-locks-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.Xauthority" ||
+    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-locks-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11c. Owned regular file lacking u+rw (000, 400, 200): --dry-run leaves perms, live --fix chmods 600 without sudo
+  for fx_xauth_mode in 000 400 200; do
+    reset_fix_fixture i3
+    : >"$fix_home/.Xauthority"
+    chmod "$fx_xauth_mode" "$fix_home/.Xauthority"
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+      "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_home/.Xauthority)"* ||
+      ( -r "$fix_home/.Xauthority" && -w "$fix_home/.Xauthority" ) ]]; then
+      fix_ok=0
+      fix_report+=" xauth-chmod-dry-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
+    fi
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -r "$fix_home/.Xauthority" || ! -w "$fix_home/.Xauthority" ||
+      "$(stat -c '%a' "$fix_home/.Xauthority")" != "600" ||
+      "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-chmod-live-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+
+  # 11d. Unowned regular non-symlink file: dry-run previews sudo chown; failed --non-interactive sudo leaves $HOME untouched;
+  # live --fix runs sudo chown (plus chmod 600 if lacking u+rw) and passes check_xauthority
+  reset_fix_fixture i3
+  fix_xauth_bin="$fix_dir/xauth_bin"
+  fix_xauth_chown_log="$fix_dir/xauth_chown.log"
+  fix_xauth_unowned_marker="$fix_dir/xauth_unowned.marker"
+  mkdir -p "$fix_xauth_bin" "$fix_home/.config/lightxdm"
+  cat >"$fix_xauth_bin/chown" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FIX_XAUTH_CHOWN_LOG:?}"
+rm -f -- "${FIX_XAUTH_UNOWNED_MARKER:?}"
+exit 0
+EOF
+  chmod +x "$fix_xauth_bin/chown"
+  : >"$fix_home/.Xauthority"
+  chmod 000 "$fix_home/.Xauthority"
+  : >"$fix_home/.Xauthority-c"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  : >"$fix_sudo_log"
+
+  run_fix_unowned_cmd() {
+    local preview_arg="$1" nonint_arg="$2"
+    # shellcheck disable=SC2016 # $1 and $FIX_XAUTH_UNOWNED_MARKER expand inside the inner bash -c
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+      HOME="$fix_home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$fix_state" \
+      SESSION_ROOT="$fix_root" \
+      LOGIN_FILE="$fix_etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$fix_etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$fix_etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$fix_etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$fix_etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$fix_etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$fix_etc/getty@tty1.service.d" \
+      XAUTHORITY_FILE="" \
+      FIX_SUDO_LOG="$fix_sudo_log" \
+      FIX_GETTY_FILE="$fix_getty_file" \
+      FIX_SDDM_FILE="$fix_sddm_file" \
+      FIX_XAUTH_CHOWN_LOG="$fix_xauth_chown_log" \
+      FIX_XAUTH_UNOWNED_MARKER="$fix_xauth_unowned_marker" \
+      PATH="$fix_xauth_bin:$fix_bin:/usr/bin:/bin" \
+      bash -c 'source "$1/install.sh"; xauthority_file_is_owned() { [[ ! -e "$FIX_XAUTH_UNOWNED_MARKER" ]]; }; run_fix "" "$2" "$3"' \
+      _ "$REPO_ROOT" "$preview_arg" "$nonint_arg"
+  }
+
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 1 0 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" ||
+    ! -e "$fix_xauth_unowned_marker" || ! -f "$fix_home/.Xauthority-c" ||
+    ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Xauthority: fix ownership (sudo chown testuser: $fix_home/.Xauthority)"* ||
+    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_home/.Xauthority-c)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-chown-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  fx_rc=0
+  fx_out="$(FAKE_SUDO_FAIL_N=1 run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -eq 0 || -s "$fix_xauth_chown_log" || ! -e "$fix_xauth_unowned_marker" ||
+    ! -f "$fix_home/.Xauthority-c" || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    -r "$fix_home/.Xauthority" || -w "$fix_home/.Xauthority" ]]; then
+    fix_ok=0
+    fix_report+=" xauth-chown-sudo-fail rc=$fx_rc out=[$fx_out];"
+  fi
+
+  : >"$fix_sudo_log"
+  : >"$fix_xauth_chown_log"
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" || -e "$fix_xauth_unowned_marker" ||
+    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.config/lightxdm/no-autostart" ||
+    ! -r "$fix_home/.Xauthority" || ! -w "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]] ||
+    ! grep -Fq -- "testuser: $fix_home/.Xauthority" "$fix_xauth_chown_log"; then
+    fix_ok=0
+    fix_report+=" xauth-chown-live rc=$fx_rc chown_log=[$(cat "$fix_xauth_chown_log")] out=[$fx_out];"
+  fi
+
+  # 11e. Directories, symlinks to other files, and non-regular/symlink lock files are left alone with check_xauthority's advice
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
+    "$fx_out" == *"Nothing to fix"* ||
+    "$fx_out" != *"is a directory, not a file — remove it with: sudo rm -r $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-dir-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
+    "$fx_out" != *"is a directory, not a file — remove it with: sudo rm -r $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Symlink to an unreadable owned regular file: never followed or chmodded
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth_targets"
+  : >"$fix_dir/xauth_targets/unreadable"
+  chmod 000 "$fix_dir/xauth_targets/unreadable"
+  ln -sfn "$fix_dir/xauth_targets/unreadable" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
+    "$fx_out" != *"is not readable and writable"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unreadable-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
+    "$fx_out" != *"is not readable and writable"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unreadable-live rc=$fx_rc out=[$fx_out];"
+  fi
+  chmod 600 "$fix_dir/xauth_targets/unreadable"
+
+  # Symlink to an unowned regular file: never followed or chowned (no sudo)
+  reset_fix_fixture i3
+  : >"$fix_dir/xauth_targets/unowned"
+  chmod 600 "$fix_dir/xauth_targets/unowned"
+  ln -sfn "$fix_dir/xauth_targets/unowned" "$fix_home/.Xauthority"
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  : >"$fix_sudo_log"
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" ||
+    ! -L "$fix_home/.Xauthority" || ! -e "$fix_xauth_unowned_marker" ||
+    "$fx_out" != *"is not owned by testuser — fix with: sudo chown testuser: $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unowned-live rc=$fx_rc out=[$fx_out];"
+  fi
+  rm -f "$fix_xauth_unowned_marker"
+
+  # Symlink to a directory: never touched or removed
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth_targets/dir_target"
+  ln -sfn "$fix_dir/xauth_targets/dir_target" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -d "$fix_dir/xauth_targets/dir_target" ||
+    "$fx_out" != *"is not a regular file — remove it with: rm -f $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Symlink to a usable regular file: left alone and healthy
+  reset_fix_fixture i3
+  : >"$fix_dir/xauth_targets/valid"
+  chmod 600 "$fix_dir/xauth_targets/valid"
+  ln -sfn "$fix_dir/xauth_targets/valid" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Nothing to fix"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-valid-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-valid-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Non-regular and symlinked lock files are never removed (regular files only)
+  reset_fix_fixture i3
+  : >"$fix_home/.Xauthority"
+  chmod 600 "$fix_home/.Xauthority"
+  mkdir -p "$fix_home/.Xauthority-c"
+  : >"$fix_dir/xauth_targets/lock_target"
+  ln -sfn "$fix_dir/xauth_targets/lock_target" "$fix_home/.Xauthority-l"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" || ! -L "$fix_home/.Xauthority-l" ||
+    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"stale xauth lock"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-nonreg-locks-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" ||
+    ! -L "$fix_home/.Xauthority-l" || ! -f "$fix_dir/xauth_targets/lock_target" ||
+    "$fx_out" != *"stale xauth lock"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-nonreg-locks-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11f. Wayland target (gnome) ignores broken/locked ~/.Xauthority completely
+  reset_fix_fixture gnome
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  : >"$fix_home/.Xauthority-c"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
+    "$fx_out" != *"Nothing to fix"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-wayland-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-wayland-live rc=$fx_rc out=[$fx_out];"
   fi
 fi
 

@@ -4916,6 +4916,11 @@ nvidia_drm_modeset_is_off() {
   return 1
 }
 
+# Return 0 when $1 is owned by the current effective user.
+xauthority_file_is_owned() {
+  [[ -O "$1" ]]
+}
+
 # Check whether ~/.Xauthority is usable by the target user and has no stale xauth lock files.
 # Sets $1 (or prints) the warning message and returns 1 when unusable or locked; returns 0 otherwise.
 check_xauthority() {
@@ -4943,7 +4948,7 @@ check_xauthority() {
     fi
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" ]]; then
-    if [[ ! -O "$xauth_file" ]]; then
+    if ! xauthority_file_is_owned "$xauth_file"; then
       printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %s' \
         "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
       xauth_problems+=("$msg_part")
@@ -7353,19 +7358,78 @@ run_fix() {
     fi
   fi
 
+  local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
+  local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0
+  local xauth_rm_locks=()
+  if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
+    if [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+      xauth_rm_broken=1
+    elif [[ -L "$xauth_file" ]]; then
+      # Existing symlink target: never follow, modify, or remove it; only flag advice if unusable.
+      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" ||
+        [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
+        xauth_has_unrepairable=1
+      fi
+    elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
+      # Directory, FIFO, socket, or device: never touch it; print check_xauthority's advice.
+      xauth_has_unrepairable=1
+    elif [[ -f "$xauth_file" ]]; then
+      if xauthority_file_is_owned "$xauth_file"; then
+        if [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
+          xauth_chmod=1
+        fi
+      elif [[ -n "$real_user" ]]; then
+        xauth_chown=1
+      else
+        xauth_has_unrepairable=1
+      fi
+    fi
+
+    local xauth_lock=""
+    for xauth_lock in "${xauth_file}-c" "${xauth_file}-l"; do
+      if [[ -f "$xauth_lock" && ! -L "$xauth_lock" ]]; then
+        xauth_rm_locks+=("$xauth_lock")
+      elif [[ -e "$xauth_lock" || -L "$xauth_lock" ]]; then
+        xauth_has_unrepairable=1
+      fi
+    done
+
+    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#xauth_rm_locks[@]} -gt 0 ]]; then
+      need_xauth_fix=1
+    fi
+  fi
+
   local need_sudo=0
   if [[ $FIX_NEED_PAM_KEYRING -eq 1 || $FIX_NEED_GNOME_PAM -eq 1 || $FIX_NEED_PAM_PROBE -eq 1 ||
     $need_getty_unmask -eq 1 || $need_getty_enable -eq 1 || $need_disable_dms -eq 1 ||
-    $need_dm_state_probe -eq 1 ]]; then
+    $need_dm_state_probe -eq 1 || $xauth_chown -eq 1 ]]; then
     need_sudo=1
   fi
 
   if [[ $preview -eq 1 ]]; then
-    if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 ]]; then
+    if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
+      $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
       printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
       return 0
     fi
     printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
+    if [[ $xauth_rm_broken -eq 1 ]]; then
+      printf 'Xauthority: remove broken symlink (rm -f %s)\n' "$xauth_file"
+    elif [[ $xauth_chmod -eq 1 ]]; then
+      printf 'Xauthority: fix permissions (chmod 600 %s)\n' "$xauth_file"
+    elif [[ $xauth_chown -eq 1 ]]; then
+      printf 'Xauthority: fix ownership (sudo chown %s: %s)\n' "$real_user" "$xauth_file"
+    fi
+    if [[ ${#xauth_rm_locks[@]} -gt 0 ]]; then
+      printf 'Xauthority: remove stale lock(s) (rm -f %s)\n' "${xauth_rm_locks[*]}"
+    fi
+    if [[ $xauth_has_unrepairable -eq 1 ]]; then
+      local xauth_advice=""
+      check_xauthority xauth_advice || true
+      if [[ -n "$xauth_advice" ]]; then
+        printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"
+      fi
+    fi
     if [[ $need_home_recover -eq 1 ]]; then
       run_recover "$target_de" 1 "$need_shell_hook" || return 1
     elif [[ -n "$need_shell_hook" ]]; then
@@ -7401,7 +7465,12 @@ run_fix() {
     return 0
   fi
 
-  if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 ]]; then
+  if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
+    if [[ $xauth_has_unrepairable -eq 1 ]]; then
+      local xauth_advice=""
+      check_xauthority xauth_advice || true
+      [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
+    fi
     log "Nothing to fix for $target_de; verifying with doctor..."
     local healthy_status=0
     run_doctor || healthy_status=$?
@@ -7431,6 +7500,30 @@ run_fix() {
         fi
       fi
     fi
+  fi
+
+  if [[ $xauth_rm_broken -eq 1 ]]; then
+    log "Removing broken Xauthority symlink $xauth_file..."
+    rm -f -- "$xauth_file" || return 1
+  elif [[ $xauth_chmod -eq 1 ]]; then
+    log "Fixing permissions on $xauth_file..."
+    chmod 600 -- "$xauth_file" || return 1
+  elif [[ $xauth_chown -eq 1 ]]; then
+    log "Fixing ownership of $xauth_file..."
+    sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
+    if [[ -f "$xauth_file" && ! -L "$xauth_file" && ( ! -r "$xauth_file" || ! -w "$xauth_file" ) ]]; then
+      log "Fixing permissions on $xauth_file..."
+      chmod 600 -- "$xauth_file" || return 1
+    fi
+  fi
+  if [[ ${#xauth_rm_locks[@]} -gt 0 ]]; then
+    log "Removing stale Xauthority lock file(s): ${xauth_rm_locks[*]}..."
+    rm -f -- "${xauth_rm_locks[@]}" || return 1
+  fi
+  if [[ $xauth_has_unrepairable -eq 1 ]]; then
+    local xauth_advice=""
+    check_xauthority xauth_advice || true
+    [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
   fi
 
   if [[ $need_home_recover -eq 1 ]]; then
