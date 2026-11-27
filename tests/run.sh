@@ -225,6 +225,8 @@ export KXKB_CONF=/nonexistent
 export GSETTINGS_BIN=/nonexistent
 export XFCE_KEYBOARD_CONF=/nonexistent
 export LXQT_KEYBOARD_CONF=/nonexistent
+export SWAY_CONF=/nonexistent
+export HYPRLAND_CONF=/nonexistent
 # --preflight and --doctor read /etc/locale.conf; keep every run off the host file.
 mkdir -p "$TMP_DIR/etc" && : >"$TMP_DIR/etc/locale.conf"
 export LOCALE_CONF="$TMP_DIR/etc/locale.conf"
@@ -17851,6 +17853,8 @@ preflight_env=(
   GSETTINGS_BIN=/nonexistent
   XFCE_KEYBOARD_CONF=/nonexistent
   LXQT_KEYBOARD_CONF=/nonexistent
+  SWAY_CONF=/nonexistent
+  HYPRLAND_CONF=/nonexistent
 )
 preflight_ok=1
 preflight_report=""
@@ -18905,6 +18909,170 @@ if [[ $pf_km_lxqt_missing_rc -ne 0 || "$pf_km_lxqt_missing" == *"Console keymap"
   preflight_report+=" [lxqt missing preflight rc=$pf_km_lxqt_missing_rc out=$pf_km_lxqt_missing]"
 fi
 
+pf_sway_home="$TMP_DIR/pf_sway_home"
+mkdir -p "$pf_sway_home/.config/sway"
+cat >"$pf_sway_home/.config/sway/config" <<'EOF'
+# input * xkb_layout fr
+input "type:keyboard" xkb_layout de,us # inline comment
+EOF
+
+set +e
+pf_km_sway_inline="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SWAY_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_sway_inline_rc=$?
+set -e
+if [[ $pf_km_sway_inline_rc -ne 0 || "$pf_km_sway_inline" != *"Console keymap: WARN"* ||
+  "$pf_km_sway_inline" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_sway_inline" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [sway inline de preflight rc=$pf_km_sway_inline_rc out=$pf_km_sway_inline]"
+fi
+
+cat >"$pf_sway_home/.config/sway/config" <<'EOF'
+input "type:touchpad" {
+    tap enabled
+}
+input * {
+    # xkb_layout fr
+    xkb_layout "de, us" # block comment
+    xkb_variant nodeadkeys
+}
+EOF
+
+set +e
+pf_km_sway_block="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SWAY_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_sway_block_rc=$?
+set -e
+if [[ $pf_km_sway_block_rc -ne 0 || "$pf_km_sway_block" != *"Console keymap: WARN"* ||
+  "$pf_km_sway_block" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_sway_block" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [sway block de preflight rc=$pf_km_sway_block_rc out=$pf_km_sway_block]"
+fi
+
+cat >"$pf_sway_home/.config/sway/config" <<'EOF'
+input * {
+    xkb_layout us,de
+}
+EOF
+
+set +e
+pf_km_sway_us="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SWAY_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_sway_us_rc=$?
+set -e
+if [[ $pf_km_sway_us_rc -ne 0 || "$pf_km_sway_us" == *"Console keymap"* ||
+  "$pf_km_sway_us" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [sway us preflight rc=$pf_km_sway_us_rc out=$pf_km_sway_us]"
+fi
+
+cat >"$pf_sway_home/.config/sway/config" <<'EOF'
+# input * xkb_layout de
+input * {
+    # xkb_layout de
+    xkb_numlock enabled
+}
+EOF
+
+set +e
+pf_km_sway_comment="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SWAY_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_sway_comment_rc=$?
+set -e
+if [[ $pf_km_sway_comment_rc -ne 0 || "$pf_km_sway_comment" == *"Console keymap"* ||
+  "$pf_km_sway_comment" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [sway commented preflight rc=$pf_km_sway_comment_rc out=$pf_km_sway_comment]"
+fi
+
+pf_hypr_home="$TMP_DIR/pf_hypr_home"
+mkdir -p "$pf_hypr_home/.config/hypr"
+cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
+# kb_layout = fr
+general {
+    kb_layout = fr
+}
+input {
+    kb_model =
+    touchpad {
+        natural_scroll = false
+    }
+    # kb_layout = fr
+    kb_layout = de, us # inline comment
+    kb_variant =
+}
+EOF
+
+set +e
+pf_km_hypr_de="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  HYPRLAND_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_hypr_de_rc=$?
+set -e
+if [[ $pf_km_hypr_de_rc -ne 0 || "$pf_km_hypr_de" != *"Console keymap: WARN"* ||
+  "$pf_km_hypr_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_hypr_de" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [hyprland de preflight rc=$pf_km_hypr_de_rc out=$pf_km_hypr_de]"
+fi
+
+cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    kb_layout = us,de
+}
+EOF
+
+set +e
+pf_km_hypr_us="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  HYPRLAND_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_hypr_us_rc=$?
+set -e
+if [[ $pf_km_hypr_us_rc -ne 0 || "$pf_km_hypr_us" == *"Console keymap"* ||
+  "$pf_km_hypr_us" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [hyprland us preflight rc=$pf_km_hypr_us_rc out=$pf_km_hypr_us]"
+fi
+
+cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    # kb_layout = de
+    kb_layout =
+}
+EOF
+
+set +e
+pf_km_hypr_empty="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  HYPRLAND_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_hypr_empty_rc=$?
+set -e
+if [[ $pf_km_hypr_empty_rc -ne 0 || "$pf_km_hypr_empty" == *"Console keymap"* ||
+  "$pf_km_hypr_empty" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [hyprland empty preflight rc=$pf_km_hypr_empty_rc out=$pf_km_hypr_empty]"
+fi
+
 set +e
 pf_km_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
@@ -19907,6 +20075,8 @@ run_doctor_cmd() {
     GSETTINGS_BIN="${DOCTOR_GSETTINGS_BIN-${GSETTINGS_BIN:-/nonexistent}}" \
     XFCE_KEYBOARD_CONF="${DOCTOR_XFCE_KEYBOARD_CONF-${XFCE_KEYBOARD_CONF:-/nonexistent}}" \
     LXQT_KEYBOARD_CONF="${DOCTOR_LXQT_KEYBOARD_CONF-${LXQT_KEYBOARD_CONF:-/nonexistent}}" \
+    SWAY_CONF="${DOCTOR_SWAY_CONF-${SWAY_CONF:-/nonexistent}}" \
+    HYPRLAND_CONF="${DOCTOR_HYPRLAND_CONF-${HYPRLAND_CONF:-/nonexistent}}" \
     PATH="$doctor_bin:/usr/bin:/bin" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
@@ -20096,7 +20266,7 @@ doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
   AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
   LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
   KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent \
-  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
+  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
   bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_doctor 0' _ "$REPO_ROOT" 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
   "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
@@ -21326,6 +21496,77 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Docto
   doctor_ok=0
   doctor_report+=" doc-keymap-lxqt-missing rc=$doc_rc out=[$doc_out];"
 fi
+
+mkdir -p "$doctor_home/.config/sway"
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+# input * xkb_layout fr
+input * xkb_layout de,us # inline comment
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-inline-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+input * {
+    # xkb_layout fr
+    xkb_layout de, us
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-block-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+input * {
+    xkb_layout us
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-us rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_home/.config/sway"
+
+mkdir -p "$doctor_home/.config/hypr"
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    # kb_layout = fr
+    kb_layout = de,us # inline comment
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    kb_layout = us,de
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-us rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_home/.config/hypr"
 
 # Doctor warns on missing system locale
 doctor_loc_dir="$doctor_dir/loc_fixtures"
@@ -26213,13 +26454,13 @@ onb_report=""
 set +e
 onb_custom_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_custom_rc=$?
 onb_custom_json_err="$onb_case/custom_json.err"
 onb_custom_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_custom_json_err")"
 onb_custom_json_rc=$?
 set -e
@@ -26239,7 +26480,7 @@ fi
 set +e
 onb_way_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/fish ONB_PKGS="" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_way_rc=$?
 set -e
@@ -26278,12 +26519,12 @@ printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/instal
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_gnome_rc=$?
 onb_gnome_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
 onb_gnome_json_rc=$?
 set -e
@@ -26347,28 +26588,28 @@ chmod 444 "$onb_case/ro_home/.zprofile"
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_sym_rc=$?
 onb_sym_json_err="$onb_case/sym_json.err"
 onb_sym_json="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_sym_json_err")"
 onb_sym_json_rc=$?
 onb_inc_out="$(env -i HOME="$onb_case/inc_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_inc_rc=$?
 onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
 onb_ro_out="$(env -i HOME="$onb_case/ro_home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_ro_rc=$?
 set -e

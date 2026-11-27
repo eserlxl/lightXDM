@@ -4723,6 +4723,89 @@ check_console_keymap() {
       [[ -n "$lxqt_layout" ]] && x11_layout="$lxqt_layout"
     fi
   fi
+  if [[ -z "$x11_layout" ]]; then
+    local sway_file="${SWAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/sway/config}"
+    if [[ -f "$sway_file" && -r "$sway_file" ]]; then
+      local in_input=0 sway_layout="" sway_val=""
+      local sway_inline_re="^input[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]\\{]+)([[:space:]]+|[[:space:]]*\\{[[:space:]]*)xkb_layout[[:space:]]+(.+)$"
+      local sway_block_re="^input[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]\\{]+)[[:space:]]*\\{(.*)$"
+      local sway_key_re="^xkb_layout[[:space:]]+(.+)$"
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        kb_line="${kb_line%$'\r'}"
+        kb_line="${kb_line%%#*}"
+        kb_line="${kb_line#"${kb_line%%[![:space:]]*}"}"
+        kb_line="${kb_line%"${kb_line##*[![:space:]]}"}"
+        [[ -n "$kb_line" ]] || continue
+        sway_val=""
+        if [[ "$kb_line" =~ $sway_inline_re ]]; then
+          sway_val="${BASH_REMATCH[3]}"
+        elif [[ $in_input -eq 0 && "$kb_line" =~ $sway_block_re ]]; then
+          in_input=1
+          kb_line="${BASH_REMATCH[2]}"
+          kb_line="${kb_line#"${kb_line%%[![:space:]]*}"}"
+          [[ "$kb_line" =~ $sway_key_re ]] && sway_val="${BASH_REMATCH[1]}"
+        elif [[ $in_input -eq 1 && "$kb_line" =~ $sway_key_re ]]; then
+          sway_val="${BASH_REMATCH[1]}"
+        fi
+        if [[ -n "$sway_val" ]]; then
+          sway_val="${sway_val%%\}*}"
+          sway_val="${sway_val#"${sway_val%%[![:space:]\"\']*}"}"
+          sway_val="${sway_val%%,*}"
+          sway_val="${sway_val%"${sway_val##*[![:space:]\"\']}"}"
+          sway_val="${sway_val%%[[:space:]]*}"
+          if [[ -n "$sway_val" ]]; then
+            sway_layout="$sway_val"
+            break
+          fi
+        fi
+        [[ $in_input -eq 1 && "$kb_line" == *"}"* ]] && in_input=0
+      done <"$sway_file"
+      [[ -n "$sway_layout" ]] && x11_layout="$sway_layout"
+    fi
+  fi
+  if [[ -z "$x11_layout" ]]; then
+    local hypr_file="${HYPRLAND_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.conf}"
+    if [[ -f "$hypr_file" && -r "$hypr_file" ]]; then
+      local in_input=0 hypr_layout="" hypr_val=""
+      local hypr_block_re="^input[[:space:]]*\\{(.*)$"
+      local hypr_key_re="^kb_layout[[:space:]]*=(.*)$"
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        kb_line="${kb_line%$'\r'}"
+        kb_line="${kb_line%%#*}"
+        kb_line="${kb_line#"${kb_line%%[![:space:]]*}"}"
+        kb_line="${kb_line%"${kb_line##*[![:space:]]}"}"
+        [[ -n "$kb_line" ]] || continue
+        if [[ $in_input -eq 0 ]]; then
+          if [[ "$kb_line" =~ $hypr_block_re ]]; then
+            in_input=1
+            kb_line="${BASH_REMATCH[1]}"
+            kb_line="${kb_line#"${kb_line%%[![:space:]]*}"}"
+          else
+            continue
+          fi
+        elif [[ "$kb_line" == *"{"* ]]; then
+          in_input=$((in_input + 1))
+        fi
+        if [[ $in_input -eq 1 && "$kb_line" =~ $hypr_key_re ]]; then
+          hypr_val="${BASH_REMATCH[1]}"
+          hypr_val="${hypr_val%%\}*}"
+          hypr_val="${hypr_val#"${hypr_val%%[![:space:]\"\']*}"}"
+          hypr_val="${hypr_val%%,*}"
+          hypr_val="${hypr_val%"${hypr_val##*[![:space:]\"\']}"}"
+          hypr_val="${hypr_val%%[[:space:]]*}"
+          if [[ -n "$hypr_val" ]]; then
+            hypr_layout="$hypr_val"
+            break
+          fi
+        fi
+        if [[ "$kb_line" == *"}"* ]]; then
+          in_input=$((in_input - 1))
+          ((in_input < 0)) && in_input=0
+        fi
+      done <"$hypr_file"
+      [[ -n "$hypr_layout" ]] && x11_layout="$hypr_layout"
+    fi
+  fi
 
   [[ -n "$x11_layout" ]] || return 0
 
