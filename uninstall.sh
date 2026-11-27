@@ -890,7 +890,11 @@ preview_uninstall() {
         else
           pam_status="remove-lines-keep-backup"
           pam_keep_backup=true
-          dry_action "Would remove $((gnome_hits + keyring_hits)) lightXDM PAM line(s) from $LOGIN_FILE; backup would be kept for review ($backup_file)."
+          if [[ $((gnome_hits + keyring_hits)) -eq 0 ]]; then
+            dry_action "No lightXDM PAM lines in $LOGIN_FILE to remove; backup would be kept for review ($backup_file)."
+          else
+            dry_action "Would remove $((gnome_hits + keyring_hits)) lightXDM PAM line(s) from $LOGIN_FILE; backup would be kept for review ($backup_file)."
+          fi
         fi
         if [[ $keyring_only -eq 1 ]] &&
           (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) |
@@ -1296,6 +1300,7 @@ main() {
   fi
 
   # Remove GNOME session-type lines before comparing the login file with its backup.
+  local pam_lines_removed=0
   if [[ $keyring_only -eq 0 ]]; then
     local gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
     local gnome_tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
@@ -1315,6 +1320,7 @@ main() {
       done < "$LOGIN_FILE"
       if [[ ${#gnome_pam_sed[@]} -gt 0 ]]; then
         sed -i --follow-symlinks "${gnome_pam_sed[@]}" "$LOGIN_FILE"
+        pam_lines_removed=$((pam_lines_removed + ${#gnome_pam_sed[@]} / 2))
       fi
     fi
     rm -f -- "$GNOME_SESSION_TYPE_DEST"
@@ -1335,8 +1341,9 @@ main() {
       local pam_sed=() pam_line pam_re
       for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
         pam_re="^${pam_line//./\\.}\$"
-        if [[ -z "$(sed -n "/${pam_re}/p" "$BACKUP_FILE")" ]]; then
+        if [[ -z "$(sed -n "/${pam_re}/p" "$BACKUP_FILE")" && -n "$(sed -n "/${pam_re}/p" "$LOGIN_FILE")" ]]; then
           pam_sed+=(-e "/${pam_re}/d")
+          pam_lines_removed=$((pam_lines_removed + 1))
         fi
       done
       if [[ ${#pam_sed[@]} -gt 0 ]]; then
@@ -1348,6 +1355,8 @@ main() {
         echo "Restoring $LOGIN_FILE from backup..."
         cp -p -- "$BACKUP_FILE" "$LOGIN_FILE"
         rm -f -- "$BACKUP_FILE"
+      elif [[ $pam_lines_removed -eq 0 ]]; then
+        echo "No lightXDM PAM lines in $LOGIN_FILE to remove; backup kept for review: $BACKUP_FILE"
       else
         echo "Removed lightXDM PAM lines from $LOGIN_FILE; backup kept for review: $BACKUP_FILE"
       fi

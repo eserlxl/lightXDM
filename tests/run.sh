@@ -1713,6 +1713,32 @@ auth required pam_u2f.so'
   rm -f "${LOGIN_FILE}.lightxdm.bak"
 fi
 
+# Case 18d: no lightXDM lines left (removed by hand) but the file differs from the backup: say so, keep the backup
+if [[ $can_unshare -eq 0 ]]; then
+  skip "uninstall.sh reports no lightXDM PAM lines to remove (unshare -r unavailable)"
+else
+  write_stock_login
+  cp "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
+  printf 'auth required pam_u2f.so\n' >>"$LOGIN_FILE"
+  edited_hash="$(sha256sum < "$LOGIN_FILE")"
+  set +e
+  dry_output="$(TARGET_HOME="$uninstall_home" OVERRIDE_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+  output="$(TARGET_HOME="$uninstall_home" OVERRIDE_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -eq 0 && "$(sha256sum < "$LOGIN_FILE")" == "$edited_hash" && -f "${LOGIN_FILE}.lightxdm.bak" &&
+    "$dry_output" == *"No lightXDM PAM lines in $LOGIN_FILE to remove; backup would be kept for review"* &&
+    "$dry_output" != *"Would remove 0"* &&
+    "$output" == *"No lightXDM PAM lines in $LOGIN_FILE to remove; backup kept for review"* &&
+    "$output" != *"Removed lightXDM PAM lines"* ]]; then
+    pass "uninstall.sh reports no lightXDM PAM lines to remove and keeps the backup"
+  else
+    fail "uninstall.sh zero-line PAM report (status=$status, dry=$dry_output, output=$output)"
+  fi
+  cp "${LOGIN_FILE}.lightxdm.bak" "$LOGIN_FILE"
+  rm -f "${LOGIN_FILE}.lightxdm.bak"
+fi
+
 # Case 19: uninstall.sh succeeds cleanly when backup, override, and polkit rule are absent
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh skips missing files cleanly (unshare -r unavailable)"
