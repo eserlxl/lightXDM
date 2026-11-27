@@ -1192,7 +1192,11 @@ unwrap_uwsm_start_exec() {
       break
     fi
   done
-  [[ -n "$target" ]] || return 1
+  if [[ -z "$target" ]]; then
+    _UWSM_WRAPPED_MISSING_CMD="uwsm"
+    _UWSM_WRAPPED_MISSING_REASON="uwsm start has no target"
+    return 0
+  fi
 
   if [[ "$target" == *.desktop || "$target" == *.desktop:* ]]; then
     local desktop_id="$target" resolved=""
@@ -1244,6 +1248,11 @@ unwrap_uwsm_start_exec() {
     _UWSM_WRAPPED_TRY_EXEC="$SESSION_ENTRY_TRY_EXEC"
     _UWSM_WRAPPED_CMD="$SESSION_ENTRY_EXEC_CMD"
     _UWSM_WRAPPED_EXEC_LINE="${SESSION_ENTRY_EXEC_LINE#exec }"
+    # A target that starts uwsm again (itself, or a user entry shadowing the system one) never reaches a compositor.
+    if [[ "$_UWSM_WRAPPED_CMD" == uwsm || "$_UWSM_WRAPPED_CMD" == */uwsm ]]; then
+      _UWSM_WRAPPED_MISSING_CMD="$desktop_id"
+      _UWSM_WRAPPED_MISSING_REASON="uwsm start target $desktop_id starts uwsm again: $resolved"
+    fi
     return 0
   fi
 
@@ -9150,6 +9159,15 @@ _login_mode_print_keyring_only_preview() {
   done <<<"$1"
 }
 
+# Run uninstall.sh --keyring-only for a --login-mode switch. Its "autologin unchanged" summary and
+# enable-autologin.sh hint describe a standalone run; this run is changing the login mode itself.
+_login_mode_keyring_only() {
+  local ko_out="" ko_rc=0
+  ko_out="$(_login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only 2>&1)" || ko_rc=$?
+  grep -Ev '^(To log in on TTY1 without a password, run:|Done \(--keyring-only\):)' <<<"$ko_out" || true
+  return "$ko_rc"
+}
+
 _login_mode_sudo_script() {
   if _login_mode_has_custom_env; then
     local -a env_vars=(
@@ -9381,7 +9399,7 @@ run_login_mode() {
         esac
       fi
     fi
-    _login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only || return 1
+    _login_mode_keyring_only || return 1
     if _login_mode_has_custom_env; then
       _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$real_user" || return 1
     else
@@ -9555,11 +9573,7 @@ run_login_mode() {
       fi
     fi
     _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
-    # Drop uninstall.sh's "autologin unchanged" summary and enable-autologin.sh hint: this run just chose password login.
-    local ko_out="" ko_rc=0
-    ko_out="$(_login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only 2>&1)" || ko_rc=$?
-    grep -Ev '^(To log in on TTY1 without a password, run:|Done \(--keyring-only\):)' <<<"$ko_out" || true
-    [[ $ko_rc -eq 0 ]] || return 1
+    _login_mode_keyring_only || return 1
     if [[ "$target_de" == "gnome" ]]; then
       configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
     fi

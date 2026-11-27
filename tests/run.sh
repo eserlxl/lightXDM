@@ -25134,6 +25134,29 @@ if [[ $uw_live_rc -ne 0 || ! -x "$uw_wrap_home/.wayland-session" ]] ||
   uw_wrap_report+=" live-install(rc=$uw_live_rc out=$uw_live_out);"
 fi
 
+# A targetless uwsm start and a target that starts uwsm again never reach a compositor.
+cat >"$uw_wrap_wl/targetless-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Targetless (uwsm)
+Exec=uwsm start --
+Type=Application
+EOF
+cat >"$uw_wrap_wl/loop-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Loop (uwsm)
+Exec=uwsm start -- loop-uwsm.desktop
+Type=Application
+EOF
+uw_rc=0
+uw_ls_loop="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/targetless-uwsm.desktop) — unavailable (uwsm start has no target)"* ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/loop-uwsm.desktop) — unavailable (uwsm start target loop-uwsm.desktop starts uwsm again: $uw_wrap_wl/loop-uwsm.desktop)"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" targetless-or-loop(rc=$uw_rc ls=$uw_ls_loop);"
+fi
+rm -f "$uw_wrap_wl/targetless-uwsm.desktop" "$uw_wrap_wl/loop-uwsm.desktop"
+
 if [[ $uw_wrap_ok -eq 1 ]]; then
   pass "native uwsm start entries unwrap wrapped targets in readiness checks and omit the environment.d generator in templates"
 else
@@ -27975,7 +27998,7 @@ EOF
   lm_live_auto_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode autologin --non-interactive 2>&1)"
   lm_live_auto_rc=$?
   set -e
-  if [[ $lm_live_auto_rc -ne 0 ||
+  if [[ $lm_live_auto_rc -ne 0 || "$lm_live_auto_out" == *"Done (--keyring-only)"* || "$lm_live_auto_out" == *"To log in on TTY1 without a password"* ||
     ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
     -e "$lm_case/etc/lightxdm/pam-keyring" ||
     ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
