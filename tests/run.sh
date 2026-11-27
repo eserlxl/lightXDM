@@ -4526,6 +4526,20 @@ else
   skip "Turkish-locale case folding guard (tr_TR.UTF-8 locale not installed)"
 fi
 
+# gnome-keyring serves many desktops: an unknown desktop gets --de gnome only when GNOME's session-type conf exists.
+prh_dir="$TMP_DIR/pam_restore_hint"
+mkdir -p "$prh_dir"
+: >"$prh_dir/gnome-session-type.conf"
+# shellcheck disable=SC2016  # the bash -c bodies expand in the child shell
+prh_none="$(env GNOME_SESSION_TYPE_DEST="$prh_dir/missing.conf" bash -c 'source "$1/install.sh"; pam_restore_hint "" gnome' _ "$REPO_ROOT")"
+# shellcheck disable=SC2016
+prh_gnome="$(env GNOME_SESSION_TYPE_DEST="$prh_dir/gnome-session-type.conf" bash -c 'source "$1/install.sh"; pam_restore_hint "" gnome' _ "$REPO_ROOT")"
+if [[ "$prh_none" == "--pam-only --de <id>" && "$prh_gnome" == "--pam-only --de gnome" ]]; then
+  pass "pam_restore_hint picks --de gnome for an unknown desktop only with GNOME's session-type conf"
+else
+  fail "pam_restore_hint unknown desktop (none=$prh_none, gnome=$prh_gnome)"
+fi
+
 # sudo -u alice leaves the invoker in SUDO_USER; only a root run under sudo acts on SUDO_USER.
 # shellcheck disable=SC2016  # the bash -c bodies expand in the child shell
 if [[ $EUID -eq 0 ]]; then
@@ -26696,6 +26710,17 @@ if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
   lm_ok=0
   lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
 fi
+mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.moved"
+set +e
+lm_dry_pw_nk_missing_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_missing_rc=$?
+set -e
+mv "$lm_case/etc/pam.d/login.moved" "$lm_case/etc/pam.d/login"
+if [[ $lm_dry_pw_nk_missing_rc -ne 1 || "$lm_dry_pw_nk_missing_out" != *"ERROR: $lm_case/etc/pam.d/login is missing; lightXDM will not create it."* ||
+  "$lm_dry_pw_nk_missing_out" == *"Would restore"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring-missing-login rc=$lm_dry_pw_nk_missing_rc out=$lm_dry_pw_nk_missing_out]"
+fi
 rm -f "$lm_case/getty.d/00-foreign.conf"
 
 # Masked or disabled getty@tty1.service aborts before touching PAM or autologin
@@ -27120,7 +27145,7 @@ EOF
   lm_live_pwnk_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
   lm_live_pwnk_rc=$?
   set -e
-  if [[ $lm_live_pwnk_rc -ne 0 || "$lm_live_pwnk_out" == *"To log in on TTY1 without a password"* ||
+  if [[ $lm_live_pwnk_rc -ne 0 || "$lm_live_pwnk_out" == *"To log in on TTY1 without a password"* || "$lm_live_pwnk_out" == *"Done (--keyring-only)"* ||
     -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
     -e "$lm_case/etc/lightxdm/pam-keyring" ||
     ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||

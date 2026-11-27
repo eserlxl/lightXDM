@@ -2331,7 +2331,8 @@ pam_restore_hint() {
     target_de="$de"
   elif [[ "$backend" == kwallet ]]; then
     target_de="plasma"
-  elif [[ "$backend" == gnome ]]; then
+  elif [[ "$backend" == gnome && -e "$GNOME_SESSION_TYPE_DEST" ]]; then
+    # Many desktops use gnome-keyring; only GNOME's session-type conf proves the desktop is GNOME.
     target_de="gnome"
   else
     target_de="<id>"
@@ -9123,6 +9124,9 @@ run_login_mode() {
       if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
         log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
         return 1
+      elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
+        log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
+        return 1
       fi
       local ko_preview_out="" ko_line=""
       ko_preview_out="$(env \
@@ -9204,10 +9208,10 @@ run_login_mode() {
       fi
     fi
     _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
-    # Drop uninstall.sh's enable-autologin.sh hint: this run just chose password login.
+    # Drop uninstall.sh's "autologin unchanged" summary and enable-autologin.sh hint: this run just chose password login.
     local ko_out="" ko_rc=0
     ko_out="$(_login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only 2>&1)" || ko_rc=$?
-    grep -v '^To log in on TTY1 without a password, run:' <<<"$ko_out" || true
+    grep -Ev '^(To log in on TTY1 without a password, run:|Done \(--keyring-only\):)' <<<"$ko_out" || true
     [[ $ko_rc -eq 0 ]] || return 1
     if [[ "$target_de" == "gnome" ]]; then
       configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
