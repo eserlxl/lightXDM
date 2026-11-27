@@ -26583,7 +26583,8 @@ for bad_lm in \
   "--login-mode --dry-run" \
   "--login-mode autologin --de xfce" \
   "--login-mode autologin --keyring gnome" \
-  "--login-mode password --no-keyring" \
+  "--login-mode autologin --no-keyring" \
+  "--login-mode password --keyring gnome --no-keyring" \
   "--login-mode password --autologin" \
   "--login-mode password --pam-only --de xfce" \
   "--login-mode password --update" \
@@ -26677,6 +26678,23 @@ if [[ $lm_dry_pw_rc -ne 0 || -s "$lm_sudo_log" ||
   ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
   lm_ok=0
   lm_report+=" [dry-password rc=$lm_dry_pw_rc out=$lm_dry_pw_out]"
+fi
+: >"$lm_sudo_log"
+set +e
+lm_dry_pw_nk_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_rc=$?
+set -e
+if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$(sha256sum <"$lm_case/etc/pam.d/login")" != "$lm_login_before" ||
+  "$lm_dry_pw_nk_out" != *"Login mode: password (de=gnome, keyring=none (--no-keyring); dry run"* ||
+  "$lm_dry_pw_nk_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_dry_pw_nk_out" != *"PAM keyring: skipped (--no-keyring)"* ||
+  "$lm_dry_pw_nk_out" != *"Would restore $lm_case/etc/pam.d/login from backup"* ||
+  "$lm_dry_pw_nk_out" != *"Would remove $lm_case/etc/lightxdm/pam-keyring"* ||
+  "$lm_dry_pw_nk_out" != *"GNOME session type: $lm_case/etc/pam.d/login"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
 fi
 rm -f "$lm_case/getty.d/00-foreign.conf"
 
@@ -27007,6 +27025,42 @@ if [[ $lm_sim_sway_nk_auto_rc -ne 0 || $lm_sim_sway_nk_pw_rc -ne 0 ||
   lm_ok=0
   lm_report+=" [sim-custom-nokeyring-foreign-kwallet-autologin auto_rc=$lm_sim_sway_nk_auto_rc pw_rc=$lm_sim_sway_nk_pw_rc auto_choices=$lm_sim_sway_nk_auto_choices choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_sway_nk_auto_out/$lm_sim_sway_nk_pw_out]"
 fi
+# 5) --login-mode password --no-keyring removes existing lightXDM keyring lines and pam-keyring state, disables autologin, and records no_keyring=1.
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_sim_pwnk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_pwnk_rc=$?
+set -e
+if [[ $lm_sim_pwnk_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  -e "$lm_case/etc/lightxdm/pam-keyring" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=1' ]] ||
+  grep -Eq 'pam_kwallet5\.so|pam_gnome_keyring\.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-password-no-keyring rc=$lm_sim_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_pwnk_out]"
+fi
+cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
+# 6) --no-keyring --autologin setup switching to --login-mode password --no-keyring (no backup file) disables autologin and leaves no keyring PAM lines.
+printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/lightxdm/pam-keyring"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_sim_autonk_pwnk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_autonk_pwnk_rc=$?
+set -e
+if [[ $lm_sim_autonk_pwnk_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  -e "$lm_case/etc/lightxdm/pam-keyring" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=xfce\nno_packages=1\nno_keyring=1' ]] ||
+  grep -Eq 'pam_kwallet5\.so|pam_gnome_keyring\.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-autologin-nokeyring-to-password-nokeyring rc=$lm_sim_autonk_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_autonk_pwnk_out]"
+fi
+cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
 
 # Live round-trip with real uninstall.sh --keyring-only and enable-autologin.sh via unshare -r (if available)
 if unshare -r true >/dev/null 2>&1; then
@@ -27058,6 +27112,23 @@ EOF
     ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
     lm_ok=0
     lm_report+=" [live-to-password-gnome rc=$lm_live_pw_rc out=$lm_live_pw_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+
+  # Switch password+keyring -> password --no-keyring under unshare -r (keeps GNOME block, drops keyring lines, records no_keyring=1)
+  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+  set +e
+  lm_live_pwnk_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+  lm_live_pwnk_rc=$?
+  set -e
+  if [[ $lm_live_pwnk_rc -ne 0 || "$lm_live_pwnk_out" == *"To log in on TTY1 without a password"* ||
+    -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    -e "$lm_case/etc/lightxdm/pam-keyring" ||
+    ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+    "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != *$'\nno_keyring=1' ]] ||
+    grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-to-password-no-keyring-gnome rc=$lm_live_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_live_pwnk_out pam=$(cat "$lm_case/etc/pam.d/login")]"
   fi
 
   # Custom session round-trip with --keyring kwallet -> autologin -> password (auto-resolving kwallet from install-choices)

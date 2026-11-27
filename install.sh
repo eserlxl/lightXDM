@@ -8911,7 +8911,7 @@ _resolve_password_keyring_backend() {
 # Switch an existing lightXDM setup between password+PAM keyring unlock and passwordless TTY1 autologin
 # without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
-  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}"
+  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}"
   local real_user=""
   if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
     real_user="$SUDO_USER"
@@ -9067,8 +9067,8 @@ run_login_mode() {
   fi
 
   check_tty1_getty || return 1
-  if [[ ! -f "$SCRIPT_DIR/enable-autologin.sh" ]]; then
-    log "ERROR: Missing enable-autologin.sh under $SCRIPT_DIR."
+  if [[ ! -f "$SCRIPT_DIR/enable-autologin.sh" || ( $no_keyring -eq 1 && ! -f "$SCRIPT_DIR/uninstall.sh" ) ]]; then
+    log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
     return 1
   fi
   _login_mode_check_dropin_paths 0 0 || return 1
@@ -9079,8 +9079,12 @@ run_login_mode() {
 
   local resolved_keyring=""
   if [[ $preview -eq 1 ]]; then
-    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 1)"
-    printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' "$target_de" "$resolved_keyring"
+    if [[ $no_keyring -eq 1 ]]; then
+      printf 'Login mode: password (de=%s, keyring=none (--no-keyring); dry run; no files or systemd units changed)\n' "$target_de"
+    else
+      resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 1)"
+      printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' "$target_de" "$resolved_keyring"
+    fi
     local auto_status_out="" auto_line="" auto_file="" auto_needs_root=0
     local -a auto_warnings=() auto_notes=()
     auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
@@ -9112,17 +9116,48 @@ run_login_mode() {
     for warn_item in "${auto_warnings[@]}"; do
       printf '%s\n' "$warn_item"
     done
-    local LOGIN_MODE_PASSWORD_PREVIEW=1
-    configure_pam "$target_de" 1 "$resolved_keyring" || return 1
+    if [[ $no_keyring -eq 1 ]]; then
+      printf 'PAM keyring: skipped (--no-keyring)\n'
+      local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+      inspect_login_pam_path 1
+      if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
+        log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
+        return 1
+      fi
+      local ko_preview_out="" ko_line=""
+      ko_preview_out="$(env \
+        LOGIN_FILE="$LOGIN_FILE" \
+        PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
+        PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
+        GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
+        OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
+        DM_STATE_FILE="$DM_STATE_FILE" \
+        POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
+        bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
+      while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
+        case "$ko_line" in
+          "" | "Dry run: no files or systemd units will be modified." | \
+            "Dry run complete: no files or systemd units were modified." | \
+            "Dry run (--keyring-only):"* | \
+            "To log in on TTY1 without a password, run:"*) ;;
+          *) printf '%s\n' "$ko_line" ;;
+        esac
+      done <<<"$ko_preview_out"
+    else
+      local LOGIN_MODE_PASSWORD_PREVIEW=1
+      configure_pam "$target_de" 1 "$resolved_keyring" || return 1
+    fi
     if [[ "$target_de" == "gnome" ]]; then
-      configure_gnome_session_type "$target_de" "$real_user" 1 0 || return 1
+      configure_gnome_session_type "$target_de" "$real_user" 1 "$no_keyring" || return 1
     fi
     return 0
   fi
 
   check_root || return $?
   authenticate_sudo "$non_interactive" "$real_user"
-  resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 0)"
+  if [[ $no_keyring -eq 0 ]]; then
+    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 0)"
+  fi
 
   local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 0
@@ -9133,7 +9168,9 @@ run_login_mode() {
     log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
     return 1
   fi
-  ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1
+  if [[ $no_keyring -eq 0 ]]; then
+    ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1
+  fi
   if [[ "$target_de" == "gnome" ]]; then
     ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" 0 || return 1
     local login_check_txt=""
@@ -9152,6 +9189,32 @@ run_login_mode() {
   _login_mode_check_state_target "$PAM_KEYRING_STATE" 1 || return 1
   if [[ "$target_de" == "gnome" ]]; then
     _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" 1 || return 1
+  fi
+
+  if [[ $no_keyring -eq 1 ]]; then
+    local prior_keyring=""
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      if ! prior_keyring="$(builtin_de_keyring_backend "$SAVED_CHOICES_DE" 2>/dev/null)"; then
+        prior_keyring="$(read_pam_state_file "$PAM_KEYRING_STATE" 0 2>/dev/null || true)"
+        case "$prior_keyring" in
+          gnome | kwallet) ;;
+          *) prior_keyring="" ;;
+        esac
+      fi
+    fi
+    _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
+    # Drop uninstall.sh's enable-autologin.sh hint: this run just chose password login.
+    local ko_out="" ko_rc=0
+    ko_out="$(_login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only 2>&1)" || ko_rc=$?
+    grep -v '^To log in on TTY1 without a password, run:' <<<"$ko_out" || true
+    [[ $ko_rc -eq 0 ]] || return 1
+    if [[ "$target_de" == "gnome" ]]; then
+      configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
+    fi
+    update_install_choices_keyring "$prior_keyring" 1 "$target_de"
+    log "Login mode switched to password login without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+    return 0
   fi
 
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
@@ -9461,7 +9524,7 @@ main() {
   local pam_only=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -9554,8 +9617,9 @@ Options:
                     state needs repair or inspection, and re-runs --doctor
                     (optional --dry-run, --non-interactive, and --de <id>)
   --login-mode <password|autologin> switch an existing setup between password login with PAM keyring unlock
-                    and passwordless TTY1 autologin without touching dotfiles, packages, shell hooks, or display
-                    managers (optional --dry-run, --non-interactive, and for password: --de <id>, --keyring <gnome|kwallet>)
+                    (or without keyring unlock with --no-keyring) and passwordless TTY1 autologin without touching
+                    dotfiles, packages, shell hooks, or display managers (optional --dry-run, --non-interactive,
+                    and for password: --de <id>, --keyring <gnome|kwallet>, --no-keyring)
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run)
@@ -10033,15 +10097,20 @@ EOF
   if [[ -n "$login_mode" ]]; then
     if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$dotfile_updates" ||
-      $no_packages -eq 1 || $no_keyring -eq 1 || -n "$check_keyring" || $verify_session -eq 1 ||
+      $no_packages -eq 1 || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
-      log "--login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet>."
+      log "--login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
       echo "$usage" >&2
       exit 1
     fi
-    if [[ "$login_mode" == "autologin" && ( $de_specified -eq 1 || -n "$keyring" ) ]]; then
-      log "--login-mode autologin does not take --de or --keyring."
+    if [[ "$login_mode" == "autologin" && ( $de_specified -eq 1 || -n "$keyring" || $no_keyring -eq 1 ) ]]; then
+      log "--login-mode autologin does not take --de, --keyring, or --no-keyring."
+      echo "$usage" >&2
+      exit 1
+    fi
+    if [[ -n "$keyring" && $no_keyring -eq 1 ]]; then
+      log "--keyring cannot be combined with --no-keyring."
       echo "$usage" >&2
       exit 1
     fi
@@ -10051,7 +10120,7 @@ EOF
       exit 1
     fi
     local login_mode_status=0
-    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" || login_mode_status=$?
+    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" || login_mode_status=$?
     return "$login_mode_status"
   fi
 
