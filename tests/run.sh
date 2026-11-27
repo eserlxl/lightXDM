@@ -23149,6 +23149,201 @@ else
   fail "install.sh --doctor user template checks:$doc_user_tmpl_report"
 fi
 
+# ---------------------------------------------------------------------------
+# install.sh --doctor warns on outdated unchanged bundled dotfiles and stays silent on up-to-date or user-edited files
+# ---------------------------------------------------------------------------
+doc_outdated_ok=1
+doc_outdated_report=""
+
+# 1) Up-to-date bundled dotfiles (~/.bash_profile, active launcher, GPG helper, autostart entry) give no Outdated dotfiles warning
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/autostart"
+cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$doctor_home/.gpg-agent-gnome"
+chmod 744 "$doctor_home/.gpg-agent-gnome"
+cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"Outdated dotfiles"* || "$doc_out" == *"WARN"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" up-to-date-silent rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) User-edited (modified) dotfiles stay silent in both prose and --json
+printf '\n# user custom bash_profile line\n' >>"$doctor_home/.bash_profile"
+printf '\n# user custom wayland launcher line\n' >>"$doctor_home/.wayland-session"
+printf '\n# user custom gpg helper line\n' >>"$doctor_home/.gpg-agent-gnome"
+printf '\n# user custom desktop entry comment\n' >>"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_mod="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_mod_dots.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_mod_dots.err" ||
+  "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"Outdated dotfiles"* || "$doc_out" == *"WARN"* ]] ||
+  ! JSON_OUT="$doc_js_mod" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "pass", d
+assert d["issues"] == 0 and d["warnings"] == 0, d
+assert all(c["name"] != "Outdated dotfiles" for c in d["checks"]), d["checks"]
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" modified-silent rc=$doc_rc out=[$doc_out] js=[$doc_js_mod];"
+fi
+
+# 3) Unchanged older bundled ~/.bash_profile (matches-recorded) emits one Outdated dotfiles warning with update_cmd
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\n# older recorded bundled bash_profile version\n'
+} >"$doctor_home/.bash_profile"
+old_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+printf '%s  .bash_profile\n' "${old_bp_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_bp="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_bp_outdated.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_bp_outdated.err" ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
+  ( "$doc_out" != *"--update)"* && "$doc_out" != *"lightxdm-update)"* ) ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+  ! JSON_OUT="$doc_js_bp" BP_PATH="$doctor_home/.bash_profile" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+outdated = [c for c in d["checks"] if c["name"] == "Outdated dotfiles"]
+assert len(outdated) == 1, outdated
+assert outdated[0]["status"] == "warn", outdated[0]
+assert os.environ["BP_PATH"] in outdated[0]["detail"], outdated[0]
+assert ("--update" in outdated[0]["detail"] or "lightxdm-update" in outdated[0]["detail"]), outdated[0]
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" recorded-old-bp rc=$doc_rc out=[$doc_out] js=[$doc_js_bp];"
+fi
+
+# 4) Multiple outdated bundled dotfiles (launcher, active GPG helper for plasma, autostart entry) emit one combined warning;
+# lightxdm-update on PATH is named as update_cmd
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_KWALLET_AUTH
+session    include      system-local-login
+$PAM_KWALLET_SESSION
+EOF
+mkdir -p "$doctor_root/usr/lib" "$doctor_home/.config/autostart"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+{
+  cat "$REPO_ROOT/dotfiles/.wayland-session-plasma"
+  printf '\n# older recorded bundled plasma launcher\n'
+} >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+{
+  cat "$REPO_ROOT/dotfiles/.gpg-agent-gnome"
+  printf '\n# older recorded bundled kwallet gpg helper\n'
+} >"$doctor_home/.gpg-agent-kwallet"
+chmod 744 "$doctor_home/.gpg-agent-kwallet"
+{
+  cat "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop"
+  printf '\n# older recorded bundled autostart entry\n'
+} >"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+old_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+old_gpg_sum="$(sha256sum <"$doctor_home/.gpg-agent-kwallet")"
+old_autostart_sum="$(sha256sum <"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop")"
+cat >"$doctor_state/lightxdm/installed-dotfiles" <<EOF
+${old_wl_sum%% *}  .wayland-session
+${old_gpg_sum%% *}  .gpg-agent-kwallet
+${old_autostart_sum%% *}  .config/autostart/lightxdm-gpg-agent-tty.desktop
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_bin/lightxdm-update"
+chmod +x "$doctor_bin/lightxdm-update"
+doc_rc=0
+doc_js_multi="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_multi_outdated.err")" || doc_rc=$?
+rm -f "$doctor_bin/lightxdm-update"
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_multi_outdated.err" ]] ||
+  ! JSON_OUT="$doc_js_multi" DOC_HOME="$doctor_home" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+h = os.environ["DOC_HOME"]
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+outdated = [c for c in d["checks"] if c["name"] == "Outdated dotfiles"]
+assert len(outdated) == 1, outdated
+detail = outdated[0]["detail"]
+expected_paths = f"{h}/.wayland-session {h}/.gpg-agent-kwallet {h}/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+assert expected_paths in detail, detail
+assert "lightxdm-update" in detail, detail
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" recorded-multi-plasma rc=$doc_rc js=[$doc_js_multi];"
+fi
+
+# 5) Unchanged older bundled ~/.bash_profile matching template-history.sha256 (matches-past-template, no installed-dotfiles) warns
+doc_past_repo="$doctor_dir/past_repo"
+rm -rf "$doc_past_repo"
+mkdir -p "$doc_past_repo"
+cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/enable-autologin.sh" "$doc_past_repo/"
+cp -r -- "$REPO_ROOT/dotfiles" "$doc_past_repo/"
+reset_doctor_gnome_fixture
+{
+  cat "$doc_past_repo/dotfiles/.bash_profile"
+  printf '\n# historical lightXDM template version\n'
+} >"$doctor_home/.bash_profile"
+past_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+printf '%s  dotfiles/.bash_profile\n' "${past_bp_sum%% *}" >>"$doc_past_repo/dotfiles/template-history.sha256"
+rm -f "$doctor_state/lightxdm/installed-dotfiles"
+doc_rc=0
+doc_out="$(
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$doctor_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$doctor_state" \
+    SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" \
+    DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+    LOCALE_CONF="$LOCALE_CONF" \
+    NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" \
+    KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+    KBD_MODEL_MAP="$KBD_MODEL_MAP" \
+    VCONSOLE_CONF=/nonexistent \
+    X11_KEYBOARD_CONF=/nonexistent \
+    KXKB_CONF=/nonexistent \
+    GSETTINGS_BIN=/nonexistent \
+    XFCE_KEYBOARD_CONF=/nonexistent \
+    LXQT_KEYBOARD_CONF=/nonexistent \
+    SWAY_CONF=/nonexistent \
+    HYPRLAND_CONF=/nonexistent \
+    PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$doc_past_repo/install.sh" --doctor 2>&1
+)" || doc_rc=$?
+rm -rf "$doc_past_repo"
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
+  "$doc_out" != *"install.sh --update)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" past-template-bp rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $doc_outdated_ok -eq 1 ]]; then
+  pass "install.sh --doctor warns when unchanged bundled dotfiles are outdated and stays silent when up-to-date or user-edited"
+else
+  fail "install.sh --doctor outdated bundled dotfiles:$doc_outdated_report"
+fi
+
 # --- install.sh --setup-shell and uninstall.sh hook cleanup ---
 setup_shell_dir="$TMP_DIR/setup_shell_test"
 setup_shell_home="$setup_shell_dir/home"

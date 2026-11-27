@@ -6483,6 +6483,35 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
+  local outdated_files=() doc_gpg_helper="$HOME/.gpg-agent-gnome"
+  local doc_dot_targets=("$HOME/.bash_profile")
+  local doc_dot_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
+  if [[ -n "$active_launcher" && -n "$template" && -f "$template" && "$template" != "$HOME/.config/lightxdm/"* ]]; then
+    doc_dot_targets+=("$active_launcher")
+    doc_dot_sources+=("$template")
+  fi
+  if [[ "$de" == plasma ]] || { [[ -z "$de" ]] && [[ -e "$HOME/.gpg-agent-kwallet" || -L "$HOME/.gpg-agent-kwallet" ]] &&
+    ! [[ -e "$HOME/.gpg-agent-gnome" || -L "$HOME/.gpg-agent-gnome" ]]; }; then
+    doc_gpg_helper="$HOME/.gpg-agent-kwallet"
+  fi
+  doc_dot_targets+=("$doc_gpg_helper" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop")
+  doc_dot_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
+  local doc_dot_idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
+  local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+  for ((doc_dot_idx = 0; doc_dot_idx < ${#doc_dot_targets[@]}; doc_dot_idx++)); do
+    inspect_dotfile_status "${doc_dot_targets[$doc_dot_idx]}" "${doc_dot_sources[$doc_dot_idx]}"
+    case "$DOTFILE_STATUS_STATE" in
+      matches-recorded | matches-past-template)
+        outdated_files+=("${doc_dot_targets[$doc_dot_idx]}")
+        ;;
+    esac
+  done
+  if [[ ${#outdated_files[@]} -gt 0 ]]; then
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$update_cmd"
+    diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
   local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0
   if [[ $installed_any -eq 1 ]]; then
     if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
