@@ -6507,7 +6507,10 @@ run_doctor() {
     esac
   done
   if [[ ${#outdated_files[@]} -gt 0 ]]; then
-    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$update_cmd"
+    # --update needs a saved desktop; without one, a plain install records it and refreshes the same files.
+    local outdated_cmd="$update_cmd"
+    [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>"
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$outdated_cmd"
     diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi

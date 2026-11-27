@@ -23221,6 +23221,17 @@ then
   doc_outdated_report+=" recorded-old-bp rc=$doc_rc out=[$doc_out] js=[$doc_js_bp];"
 fi
 
+# 3b) Without a saved desktop --update cannot run, so the hint names a plain install instead
+mv "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices.moved"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+mv "$doctor_state/lightxdm/install-choices.moved" "$doctor_state/lightxdm/install-choices"
+if [[ "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: "*"install.sh --no-packages --de <id>)"* ||
+  "$doc_out" == *"Outdated dotfiles: WARN"*"--update)"* || "$doc_out" == *"Outdated dotfiles: WARN"*"lightxdm-update)"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" no-saved-de-hint rc=$doc_rc out=[$doc_out];"
+fi
+
 # 4) Multiple outdated bundled dotfiles (launcher, active GPG helper for plasma, autostart entry) emit one combined warning;
 # lightxdm-update on PATH is named as update_cmd
 reset_doctor_gnome_fixture
