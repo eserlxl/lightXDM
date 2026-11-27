@@ -23064,7 +23064,13 @@ sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/p
 printf 'de=sway\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
 chmod 755 "$doctor_home/.wayland-session"
-doc_resolved_sway="$(HOME="$doctor_home" xinitrc_template sway)"
+doc_resolved_sway="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template sway)"
+# Another custom id (an X11 window manager the user may try next) must not inherit sway's ~/.wayland-session.
+doc_resolved_dwm="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template dwm)"
+if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" other-custom-id-under-wayland resolved=$doc_resolved_dwm;"
+fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ "$doc_resolved_sway" != "$REPO_ROOT/dotfiles/.wayland-session-sway" ||

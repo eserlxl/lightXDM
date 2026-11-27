@@ -866,7 +866,11 @@ xinitrc_template() {
       elif [[ ! -f "$HOME/.config/lightxdm/$name" &&
         -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" &&
         ! -e "$HOME/.xinitrc" && ! -L "$HOME/.xinitrc" ]]; then
-        name=".wayland-session-$1"
+        # Only the installed desktop owns ~/.wayland-session; another custom id may be an X11 window manager.
+        local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+        if read_install_choices && [[ "$SAVED_CHOICES_DE" == "$1" ]]; then
+          name=".wayland-session-$1"
+        fi
       fi
       ;;
   esac
@@ -5939,7 +5943,7 @@ run_doctor() {
       local init_wayland_flag=""
       if [[ "${template##*/}" == .wayland-session-* ]]; then
         expected_mode="wayland"
-        init_wayland_flag=" --wayland"
+        is_builtin_de_id "$de" || init_wayland_flag=" --wayland"
       else
         expected_mode="x11"
       fi
@@ -7015,7 +7019,7 @@ validate_repair_target_de() {
   template="$(xinitrc_template "$target_de")" || return 1
   if [[ ! -f "$template" ]]; then
     local init_wayland_flag=""
-    [[ "${template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
+    [[ "${template##*/}" == .wayland-session-* ]] && ! is_builtin_de_id "$target_de" && init_wayland_flag=" --wayland"
     log "Missing session template for $target_de: $template"
     log "Create a custom template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
     return 1
