@@ -20606,6 +20606,64 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PA
   doctor_report+=" pacnew-replaced-no-keyring rc=$doc_rc out=[$doc_out];"
 fi
 
+# PAM login.pacnew package replacement without saved desktop drops --update from hint
+reset_doctor_gnome_fixture
+: >"$doctor_state/lightxdm/install-choices"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* ||
+  "$doc_out" != *"restore with: "*"install.sh --pam-only --de gnome)"* ||
+  "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced-no-saved-de rc=$doc_rc out=[$doc_out];"
+fi
+
+# Waiting login.pacnew on a no-keyring xfce install stays silent (even with a review backup and stock login), while a keyring install still warns
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"PAM .pacnew"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-waiting-no-keyring-xfce rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-waiting-keyring-xfce rc=$doc_rc out=[$doc_out];"
+fi
+
 # Missing GNOME session-type conf file while block present (keyring install: hint omits --no-keyring; no_keyring=1 install: hint carries --no-keyring)
 reset_doctor_gnome_fixture
 rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"

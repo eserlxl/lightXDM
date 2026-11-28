@@ -6673,16 +6673,28 @@ run_doctor() {
   local login_content="" LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 1
   if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
-    local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0
+    local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0 has_gnome_session_line=0
     missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
     grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$login_content" && has_gnome_line=1
     grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$login_content" && has_kwallet_line=1
+    if grep -Fxq -- '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' <<<"$login_content" ||
+      grep -Fxq -- 'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' <<<"$login_content" ||
+      grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST" <<<"$login_content"; then
+      has_gnome_session_line=1
+    fi
 
-    if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
+    if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]] &&
+      { [[ -n "$pam_expected" || $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 || $has_gnome_session_line -eq 1 ||
+        -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
       if login_file_replaced_by_package 1; then
-        printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s or %s %s' \
-          "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+        if [[ -n "$de" ]]; then
+          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s or %s %s' \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+        else
+          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s %s' \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+        fi
         diag_record_check "$json_mode" "PAM .pacnew" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
