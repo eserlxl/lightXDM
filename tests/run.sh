@@ -4562,10 +4562,13 @@ mkdir -p "$prh_dir"
 prh_none="$(env GNOME_SESSION_TYPE_DEST="$prh_dir/missing.conf" bash -c 'source "$1/install.sh"; pam_restore_hint "" gnome' _ "$REPO_ROOT")"
 # shellcheck disable=SC2016
 prh_gnome="$(env GNOME_SESSION_TYPE_DEST="$prh_dir/gnome-session-type.conf" bash -c 'source "$1/install.sh"; pam_restore_hint "" gnome' _ "$REPO_ROOT")"
-if [[ "$prh_none" == "--pam-only --de <id>" && "$prh_gnome" == "--pam-only --de gnome" ]]; then
+# shellcheck disable=SC2016
+prh_gnome_nk="$(env GNOME_SESSION_TYPE_DEST="$prh_dir/gnome-session-type.conf" bash -c 'source "$1/install.sh"; pam_restore_hint "" ""' _ "$REPO_ROOT")"
+if [[ "$prh_none" == "--pam-only --de <id>" && "$prh_gnome" == "--pam-only --de gnome" &&
+  "$prh_gnome_nk" == "--pam-only --de gnome --no-keyring" ]]; then
   pass "pam_restore_hint picks --de gnome for an unknown desktop only with GNOME's session-type conf"
 else
-  fail "pam_restore_hint unknown desktop (none=$prh_none, gnome=$prh_gnome)"
+  fail "pam_restore_hint unknown desktop (none=$prh_none, gnome=$prh_gnome, gnome-no-keyring=$prh_gnome_nk)"
 fi
 
 # sudo -u alice leaves the invoker in SUDO_USER; only a root run under sudo acts on SUDO_USER.
@@ -25709,6 +25712,7 @@ mkdir -p "$uw_wrap_dir/tmpl"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start default' >"$uw_wrap_dir/tmpl/.wayland-session-uwdefault"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -G Compositor -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwgeneric"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-quoted.desktop"' >"$uw_wrap_dir/tmpl/.wayland-session-uwquoted"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-compositor"' >"$uw_wrap_dir/tmpl/.wayland-session-uwqcmd"
 uw_csc() {
   # shellcheck disable=SC2016  # expands in the child shell
   HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
@@ -25717,9 +25721,11 @@ uw_csc() {
 uw_def_rc=0; uw_def_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwdefault")" || uw_def_rc=$?
 uw_gen_rc=0; uw_gen_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwgeneric")" || uw_gen_rc=$?
 uw_quo_rc=0; uw_quo_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwquoted")" || uw_quo_rc=$?
-if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" != *"missing session entry: missing-quoted.desktop"* ]]; then
+uw_qcmd_rc=0; uw_qcmd_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqcmd")" || uw_qcmd_rc=$?
+if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" != *"missing session entry: missing-quoted.desktop"* ||
+  $uw_qcmd_rc -ne 1 || "$uw_qcmd_out" != *"Missing command: missing-compositor."* ]]; then
   uw_wrap_ok=0
-  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out);"
+  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out qcmd=$uw_qcmd_rc:$uw_qcmd_out);"
 fi
 
 # A targetless uwsm start and a target that starts uwsm again never reach a compositor.
@@ -28171,6 +28177,21 @@ if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
   ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
   lm_ok=0
   lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
+fi
+# A later plain ExecStart= drop-in masks lightXDM's: the preview still plans the removal and stays quiet about the mask.
+# shellcheck disable=SC2016  # the drop-in holds a literal $TERM
+printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --noclear %%I $TERM\n' >"$lm_case/getty.d/zz-custom.conf"
+set +e
+lm_dry_pw_mask_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_dry_pw_mask_rc=$?
+set -e
+rm -f "$lm_case/getty.d/zz-custom.conf"
+if [[ $lm_dry_pw_mask_rc -ne 0 ||
+  "$lm_dry_pw_mask_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_dry_pw_mask_out" == *"overrides autologin with a later ExecStart="* ||
+  "$lm_dry_pw_mask_out" == *"lightxdm-autologin.conf still enables autologin"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-masked-dropin rc=$lm_dry_pw_mask_rc out=$lm_dry_pw_mask_out]"
 fi
 chmod 000 "$lm_case/etc/pam.d/login"
 set +e

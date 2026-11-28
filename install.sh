@@ -1267,7 +1267,7 @@ unwrap_uwsm_start_exec() {
   fi
 
   _UWSM_WRAPPED_CMD="$target"
-  printf -v _UWSM_WRAPPED_EXEC_LINE '%q ' "${tokens[@]:idx}"
+  printf -v _UWSM_WRAPPED_EXEC_LINE '%q ' "$target" "${tokens[@]:idx+1}"
   _UWSM_WRAPPED_EXEC_LINE="${_UWSM_WRAPPED_EXEC_LINE% }"
   return 0
 }
@@ -2512,7 +2512,7 @@ pam_restore_hint() {
     target_de="$de"
   elif [[ "$backend" == kwallet ]]; then
     target_de="plasma"
-  elif [[ "$backend" == gnome && -e "$GNOME_SESSION_TYPE_DEST" ]]; then
+  elif [[ ( -z "$backend" || "$backend" == gnome ) && -e "$GNOME_SESSION_TYPE_DEST" ]]; then
     # Many desktops use gnome-keyring; only GNOME's session-type conf proves the desktop is GNOME.
     target_de="gnome"
   else
@@ -2521,7 +2521,7 @@ pam_restore_hint() {
   hint="--pam-only --de $target_de"
   if [[ -n "$de" && -n "$backend" ]] && ! builtin_de_keyring_backend "$de" >/dev/null 2>&1; then
     hint+=" --keyring $backend"
-  elif [[ -n "$de" && -z "$backend" ]]; then
+  elif [[ ( -n "$de" || "$target_de" == gnome ) && -z "$backend" ]]; then
     hint+=" --no-keyring"
   fi
   printf '%s\n' "$hint"
@@ -9531,7 +9531,15 @@ run_login_mode() {
       if [[ "$auto_line" =~ ^enabled\ for\ [^[:space:]]+\ \((.*)\)$ ]]; then
         auto_file="${BASH_REMATCH[1]}"
       elif [[ "$auto_line" == Warning:\ * ]]; then
-        [[ "$auto_line" == *"PAM keyring unlock is configured"* ]] || auto_warnings+=("$auto_line")
+        # --disable removes these drop-ins, and a later ExecStart= only matters while autologin stays on.
+        [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
+          "$auto_line" == *"overrides autologin with a later ExecStart="* ||
+          "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf still enables autologin." ]] && continue
+        if [[ "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/override.conf still enables autologin." ]] &&
+          is_legacy_autologin_override "$AUTOLOGIN_DROPIN_DIR/override.conf"; then
+          continue
+        fi
+        auto_warnings+=("$auto_line")
       elif [[ "$auto_line" == Note:\ * ]] && autologin_note_needs_root "$auto_line"; then
         [[ "$auto_line" == *"cannot read $LOGIN_FILE;"* ]] || auto_notes+=("$auto_line")
         auto_needs_root=1
