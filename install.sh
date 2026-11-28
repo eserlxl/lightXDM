@@ -1101,13 +1101,13 @@ resolve_session_scan_dirs() {
   fi
 }
 
-# Resolve a --install-session/--from-session argument ($1, option name in $2) into RESOLVED_SESSION_ENTRY.
+# Resolve a --install-session/--from-session argument ($1, option name in $2, prefer Wayland in $3) into RESOLVED_SESSION_ENTRY.
 # A bare session name (no slash, with or without .desktop) is searched in the resolve_session_scan_dirs
 # directories in their order; the first match per session type wins, and a name found as both an X11
-# and a Wayland session is refused. Arguments with a slash, and a slash-less *.desktop file that exists
+# and a Wayland session is refused unless $3 requests Wayland. Arguments with a slash, and a slash-less *.desktop file that exists
 # in the current directory, stay literal paths as before.
 resolve_session_name_arg() {
-  local arg="$1" option="${2:-session}" stem idx dir candidate first_x11="" first_wayland="" searched=""
+  local arg="$1" option="${2:-session}" prefer_wayland="${3:-0}" stem idx dir candidate first_x11="" first_wayland="" searched=""
   local matches=()
   RESOLVED_SESSION_ENTRY="$arg"
   [[ "$arg" == */* ]] && return 0
@@ -1137,6 +1137,10 @@ resolve_session_name_arg() {
   done
 
   if [[ -n "$first_x11" && -n "$first_wayland" ]]; then
+    if [[ "$prefer_wayland" -eq 1 ]]; then
+      RESOLVED_SESSION_ENTRY="$first_wayland"
+      return 0
+    fi
     log "Session name $arg for $option matches both an X11 and a Wayland session; pass one of these paths instead:"
     for candidate in "${matches[@]}"; do
       log "  $candidate"
@@ -10634,7 +10638,7 @@ EOF
     fi
     if [[ -n "$from_session" ]]; then
       local RESOLVED_SESSION_ENTRY=""
-      resolve_session_name_arg "$from_session" --from-session || exit 1
+      resolve_session_name_arg "$from_session" --from-session "$((wayland || uwsm))" || exit 1
       from_session="$RESOLVED_SESSION_ENTRY"
       if [[ $de_specified -eq 0 ]]; then
         de="$(suggest_custom_session_id "$from_session")"
@@ -10668,7 +10672,7 @@ EOF
       exit 1
     fi
     local RESOLVED_SESSION_ENTRY=""
-    resolve_session_name_arg "$install_session" --install-session || exit 1
+    resolve_session_name_arg "$install_session" --install-session "$((wayland || uwsm))" || exit 1
     install_session="$RESOLVED_SESSION_ENTRY"
     local INSTALL_SESSION_DE="" INSTALL_SESSION_WAYLAND=0 INSTALL_SESSION_DEST="" INSTALL_SESSION_TEMPLATE_EXISTS=0
     prepare_install_session "$install_session" "$de" "$de_specified" "$wayland" "$uwsm" || exit 1

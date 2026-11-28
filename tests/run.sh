@@ -25132,7 +25132,8 @@ reset_isess_fixture
 for is_name_args in \
   "--install-session dual" \
   "--install-session dual.desktop --dry-run" \
-  "--init-template --de dualx --from-session dual"; do
+  "--init-template --de dualx --from-session dual" \
+  "--init-template --from-session dual"; do
   is_rc=0
   read -r -a is_name_argv <<<"$is_name_args"
   is_out="$(cd "$isess_dir" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
@@ -25159,7 +25160,41 @@ if [[ -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
   is_ok=0
   is_report+=" name-refusal-touched-sudo-or-home;"
 fi
-rm -f "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
+# When --wayland or --uwsm is passed, a dual (X11 + Wayland) session name resolves to the Wayland entry.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$isess_bin/uwsm"
+chmod +x "$isess_bin/uwsm"
+for is_name_args in \
+  "--install-session dual --wayland --dry-run" \
+  "--install-session dual.desktop --wayland --dry-run" \
+  "--install-session dual --uwsm --dry-run"; do
+  is_rc=0
+  read -r -a is_name_argv <<<"$is_name_args"
+  is_out="$(cd "$isess_dir" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+    "$is_out" != *"Session entry: $isess_wl/dual.desktop (de=dual, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-dual)"* ]]; then
+    is_ok=0
+    is_report+=" name-dual-wl-install($is_name_args) rc=$is_rc out=[$is_out];"
+  fi
+done
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de dualw --from-session dual 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dualw" || -e "$isess_home/.config/lightxdm/.xinitrc-dualw" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway' "$isess_home/.config/lightxdm/.wayland-session-dualw" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-dualw"; then
+  is_ok=0
+  is_report+=" name-dual-wl-init rc=$is_rc out=[$is_out];"
+fi
+reset_isess_fixture
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --uwsm 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dual" || -e "$isess_home/.config/lightxdm/.xinitrc-dual" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec uwsm start -- sway' "$isess_home/.config/lightxdm/.wayland-session-dual" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-dual"; then
+  is_ok=0
+  is_report+=" name-dual-uwsm-init rc=$is_rc out=[$is_out];"
+fi
+rm -f "$isess_bin/uwsm" "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
+reset_isess_fixture
 
 if [[ $is_ok -eq 1 ]]; then
   pass "install.sh --install-session provisions custom X11/Wayland sessions idempotently with pre-sudo validation"
