@@ -25018,7 +25018,7 @@ for uw_init_args in \
     uw_report+=" init($uw_init_args) rc=$uw_rc syntax=$uw_syntax_rc out=[$uw_out];"
   fi
 done
-# The install preflight checks uwsm and the wrapped command of such a template.
+# The install preflight checks uwsm and the wrapped command or .desktop entry of such a template.
 uw_rc=0
 uw_out="$(HOME="$isess_home" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$uw_tmpl" 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 0 ]]; then
@@ -25036,10 +25036,17 @@ fi
 mkdir -p "$isess_home/.config/lightxdm"
 printf '%s\n' 'exec uwsm start -- hyprland.desktop' >"$isess_home/.config/lightxdm/.wayland-session-uwhd"
 uw_rc=0
-uw_out="$(HOME="$isess_home" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwhd" 2>&1)" || uw_rc=$?
+uw_out="$(HOME="$isess_home" WAYLAND_SESSIONS_DIR="$isess_wl" XSESSIONS_DIR="$isess_xsess" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwhd" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"missing session entry: hyprland.desktop"* ]]; then
+  uw_ok=0
+  uw_report+=" preflight-missing-desktop-id rc=$uw_rc out=[$uw_out];"
+fi
+printf '%s\n' 'exec uwsm start -- sway.desktop' >"$isess_home/.config/lightxdm/.wayland-session-uwsway"
+uw_rc=0
+uw_out="$(HOME="$isess_home" WAYLAND_SESSIONS_DIR="$isess_wl" XSESSIONS_DIR="$isess_xsess" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwsway" 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 0 ]]; then
   uw_ok=0
-  uw_report+=" preflight-desktop-id rc=$uw_rc out=[$uw_out];"
+  uw_report+=" preflight-working-desktop-id rc=$uw_rc out=[$uw_out];"
 fi
 
 # --install-session --uwsm previews, then installs, the wrapped session command.
@@ -25327,6 +25334,8 @@ if [[ $uw_init_rc -ne 0 || $uw_init_abs_rc -ne 0 || $uw_syn1 -ne 0 || $uw_syn2 -
 fi
 
 # Live --install-session on a native uwsm entry also writes no generator and one uwsm
+mkdir -p "$uw_wrap_root/usr/lib/security"
+: >"$uw_wrap_root/usr/lib/security/pam_gnome_keyring.so"
 rm -rf "$uw_wrap_home"
 mkdir -p "$uw_wrap_home"
 : >"$uw_wrap_dir/sudo.log"
@@ -25338,6 +25347,95 @@ if [[ $uw_live_rc -ne 0 || ! -x "$uw_wrap_home/.wayland-session" ]] ||
   [[ "$(grep -c 'uwsm start' "$uw_wrap_home/.wayland-session")" -ne 1 ]]; then
   uw_wrap_ok=0
   uw_wrap_report+=" live-install(rc=$uw_live_rc out=$uw_live_out);"
+fi
+
+# 6. --doctor, --recover, --fix, --no-packages --de <id> and reused --install-session validate existing uwsm templates
+uw_doc_ok_rc=0
+uw_doc_ok="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_ok_rc=$?
+if [[ $uw_doc_ok_rc -ne 0 || "$uw_doc_ok" != *"Session checks: ok"* || "$uw_doc_ok" != *"Doctor: PASS"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-working(rc=$uw_doc_ok_rc out=$uw_doc_ok);"
+fi
+
+# Wrapped .desktop entry's TryExec/Exec binary removed: --doctor and repair flows fail
+rm -f "$uw_wrap_bin/fake-hyprland-unwrap"
+uw_doc_try_rc=0
+uw_doc_try="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_try_rc=$?
+if [[ $uw_doc_try_rc -ne 1 ||
+  "$uw_doc_try" != *"Session command: FAIL"*"missing TryExec: fake-hyprland-unwrap"* ||
+  "$uw_doc_try" != *"Session template: FAIL"*"missing TryExec: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-tryexec(rc=$uw_doc_try_rc out=$uw_doc_try);"
+fi
+
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+uw_doc_cmd_rc=0
+uw_doc_cmd="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_cmd_rc=$?
+uw_np_cmd_rc=0
+uw_np_cmd="$(run_uw_wrap_cmd --no-packages --de hyprland-uwsm 2>&1)" || uw_np_cmd_rc=$?
+uw_rec_cmd_rc=0
+uw_rec_cmd="$(run_uw_wrap_cmd --recover 2>&1)" || uw_rec_cmd_rc=$?
+uw_fix_cmd_rc=0
+uw_fix_cmd="$(run_uw_wrap_cmd --fix --dry-run 2>&1)" || uw_fix_cmd_rc=$?
+if [[ $uw_doc_cmd_rc -ne 1 ||
+  "$uw_doc_cmd" != *"Session command: FAIL"*"Missing command: fake-hyprland-unwrap"* ||
+  "$uw_doc_cmd" != *"Session template: FAIL"*"Missing command: fake-hyprland-unwrap"* ||
+  $uw_np_cmd_rc -ne 1 || "$uw_np_cmd" != *"Missing command: fake-hyprland-unwrap"* ||
+  $uw_rec_cmd_rc -ne 1 || "$uw_rec_cmd" != *"Missing command: fake-hyprland-unwrap"* ||
+  $uw_fix_cmd_rc -ne 1 || "$uw_fix_cmd" != *"Missing command: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-wrapped-cmd(doc=$uw_doc_cmd_rc np=$uw_np_cmd_rc rec=$uw_rec_cmd_rc fix=$uw_fix_cmd_rc out=$uw_doc_cmd);"
+fi
+
+# Wrapped .desktop entry itself removed: --doctor, repair flows, and reused --install-session template fail
+rm -f "$uw_wrap_wl/hyprland.desktop"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.config/lightxdm/.wayland-session-direct-uwsm"
+uw_doc_ent_rc=0
+uw_doc_ent="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_ent_rc=$?
+uw_np_ent_rc=0
+uw_np_ent="$(run_uw_wrap_cmd --no-packages --de hyprland-uwsm 2>&1)" || uw_np_ent_rc=$?
+uw_rec_ent_rc=0
+uw_rec_ent="$(run_uw_wrap_cmd --recover 2>&1)" || uw_rec_ent_rc=$?
+uw_fix_ent_rc=0
+uw_fix_ent="$(run_uw_wrap_cmd --fix --dry-run 2>&1)" || uw_fix_ent_rc=$?
+uw_reuse_ent_rc=0
+uw_reuse_ent="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_reuse_ent_rc=$?
+rm -f "$uw_wrap_home/.config/lightxdm/.wayland-session-direct-uwsm"
+if [[ $uw_doc_ent_rc -ne 1 ||
+  "$uw_doc_ent" != *"Session command: FAIL"*"missing session entry: hyprland.desktop"* ||
+  "$uw_doc_ent" != *"Session template: FAIL"*"missing session entry: hyprland.desktop"* ||
+  $uw_np_ent_rc -ne 1 || "$uw_np_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_rec_ent_rc -ne 1 || "$uw_rec_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_fix_ent_rc -ne 1 || "$uw_fix_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_reuse_ent_rc -ne 1 || "$uw_reuse_ent" != *"missing session entry: hyprland.desktop"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-entry(doc=$uw_doc_ent_rc np=$uw_np_ent_rc rec=$uw_rec_ent_rc fix=$uw_fix_ent_rc reuse=$uw_reuse_ent_rc out=$uw_doc_ent);"
+fi
+
+# Direct uwsm start template: working direct command passes --doctor; missing direct command fails --doctor
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -D Direct -- /usr/bin/fake-direct-wm' >"$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+chmod +x "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+uw_doc_dirok_rc=0
+uw_doc_dirok="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_dirok_rc=$?
+rm -f "$uw_wrap_root/usr/bin/fake-direct-wm"
+uw_doc_dirmiss_rc=0
+uw_doc_dirmiss="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_dirmiss_rc=$?
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -F missing-direct-flag-wm' >"$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+uw_doc_flgmiss_rc=0
+uw_doc_flgmiss="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_flgmiss_rc=$?
+if [[ $uw_doc_dirok_rc -ne 0 || "$uw_doc_dirok" != *"Session checks: ok"* || "$uw_doc_dirok" != *"Doctor: PASS"* ||
+  $uw_doc_dirmiss_rc -ne 1 || "$uw_doc_dirmiss" != *"Session command: FAIL"*"Missing command: /usr/bin/fake-direct-wm"* ||
+  $uw_doc_flgmiss_rc -ne 1 || "$uw_doc_flgmiss" != *"Session command: FAIL"*"Missing command: missing-direct-flag-wm"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-direct(ok=$uw_doc_dirok_rc miss=$uw_doc_dirmiss_rc flg=$uw_doc_flgmiss_rc out=$uw_doc_dirmiss);"
 fi
 
 # A targetless uwsm start and a target that starts uwsm again never reach a compositor.

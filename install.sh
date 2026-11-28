@@ -1908,7 +1908,7 @@ check_template_not_self() {
 
 # Check startup commands before changing the user's session configuration
 check_session_commands() {
-  local template="$1" base="${1##*/}" line session_line="" session_command package is_uwsm=0
+  local template="$1" base="${1##*/}" line session_line="" session_command package
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
     return 1
@@ -1919,14 +1919,27 @@ check_session_commands() {
         "exec "*) session_line="${line#exec }" ;;
       esac
     done < "$template"
-    # A template from --uwsm wraps the session command: check uwsm, then the wrapped command.
-    if [[ "$session_line" == "uwsm start -- "* ]]; then
-      if ! PATH="$HOME/.local/bin:$PATH" command -v uwsm >/dev/null 2>&1; then
-        log "Missing command: uwsm. Install uwsm (or remove the uwsm start wrapper from $template), then re-run."
+    # A template from --uwsm or a uwsm session entry wraps the session target: check uwsm, then unwrap the target.
+    local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
+    local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+    if unwrap_uwsm_start_exec "$session_line"; then
+      local uwsm_tokens=() uwsm_cmd="uwsm"
+      # shellcheck disable=SC2162
+      read -a uwsm_tokens <<< "$session_line"
+      [[ -n "${uwsm_tokens[0]:-}" ]] && uwsm_cmd="${uwsm_tokens[0]}"
+      if ! session_command_exists "$uwsm_cmd"; then
+        log "Missing command: $uwsm_cmd. Install uwsm (or remove the uwsm start wrapper from $template), then re-run."
         return 1
       fi
-      session_line="${session_line#uwsm start -- }"
-      is_uwsm=1
+      if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
+        log "uwsm start target unavailable in $template ($_UWSM_WRAPPED_MISSING_REASON). Install your session or fix $template, then re-run."
+        return 1
+      fi
+      if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
+        log "Missing command: $_UWSM_WRAPPED_TRY_EXEC (missing TryExec: $_UWSM_WRAPPED_TRY_EXEC in $_UWSM_WRAPPED_ENTRY). Install your session and ensure $_UWSM_WRAPPED_TRY_EXEC is available, then re-run."
+        return 1
+      fi
+      session_line="$_UWSM_WRAPPED_EXEC_LINE"
     fi
     local tokens=() token check_path
     # Escapes written by printf %q for imported paths must join words as the shell does when running the template.
@@ -1956,10 +1969,7 @@ check_session_commands() {
     done
     read -r session_command _ <<< "$session_line"
     # As with X11 templates, inspect only a literal command name.
-    # uwsm also takes a desktop-entry ID (*.desktop or *.desktop:*), which is not a PATH command.
-    if [[ $is_uwsm -eq 1 && ( "$session_command" == *.desktop || "$session_command" == *.desktop:* ) ]]; then
-      :
-    elif [[ "$session_command" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]] &&
+    if [[ "$session_command" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]] &&
       ! PATH="$HOME/.local/bin:$PATH" command -v "$session_command" >/dev/null 2>&1; then
       log "Missing command: $session_command. Install your session and ensure its command is on PATH, then re-run."
       return 1
