@@ -1151,7 +1151,7 @@ resolve_session_name_arg() {
 }
 
 # Unwrap "uwsm start [opts] [--] <target>" from an Exec command line ($1, without leading "exec ").
-# Returns 1 when $1 is not a "uwsm start ..." invocation; otherwise returns 0 and populates
+# Returns 1 when $1 is not a "uwsm start ..." invocation (or uwsm picks the target: default/select); otherwise returns 0 and populates
 # _UWSM_WRAPPED_{ENTRY,TRY_EXEC,CMD,EXEC_LINE,MISSING_CMD,MISSING_REASON}.
 unwrap_uwsm_start_exec() {
   local exec_str="$1"
@@ -1180,7 +1180,7 @@ unwrap_uwsm_start_exec() {
       break
     elif [[ "$tok" == -* ]]; then
       case "$tok" in
-        -D | --desktop | --desktop-names | -N | --name | -C | --comment)
+        -D | --desktop | --desktop-names | -N | --name | -C | --comment | -G | --generic-name)
           if [[ $((idx + 1)) -lt ${#tokens[@]} && "${tokens[$((idx + 1))]}" != "--" ]]; then
             idx=$((idx + 1))
           fi
@@ -1197,6 +1197,12 @@ unwrap_uwsm_start_exec() {
     _UWSM_WRAPPED_MISSING_REASON="uwsm start has no target"
     return 0
   fi
+  # A quoted target in a hand-edited template is the same word to the shell that runs it.
+  if [[ ${#target} -ge 2 && ( ( "$target" == \"*\" ) || ( "$target" == \'*\' ) ) ]]; then
+    target="${target:1:${#target}-2}"
+  fi
+  # "uwsm start default" and "uwsm start select" let uwsm pick the session (uwsm select); only uwsm itself is checked.
+  [[ "$target" != default && "$target" != select ]] || return 1
 
   if [[ "$target" == *.desktop || "$target" == *.desktop:* ]]; then
     local desktop_id="$target" resolved=""

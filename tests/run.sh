@@ -25611,6 +25611,24 @@ if [[ $uw_doc_dirok_rc -ne 0 || "$uw_doc_dirok" != *"Session checks: ok"* || "$u
   uw_wrap_report+=" doctor-direct(ok=$uw_doc_dirok_rc miss=$uw_doc_dirmiss_rc flg=$uw_doc_flgmiss_rc out=$uw_doc_dirmiss);"
 fi
 
+# uwsm picks the session itself for "default"/"select"; -G takes a value; a quoted target is the same word.
+mkdir -p "$uw_wrap_dir/tmpl"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start default' >"$uw_wrap_dir/tmpl/.wayland-session-uwdefault"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -G Compositor -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwgeneric"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-quoted.desktop"' >"$uw_wrap_dir/tmpl/.wayland-session-uwquoted"
+uw_csc() {
+  # shellcheck disable=SC2016  # expands in the child shell
+  HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
+    bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$1" 2>&1
+}
+uw_def_rc=0; uw_def_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwdefault")" || uw_def_rc=$?
+uw_gen_rc=0; uw_gen_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwgeneric")" || uw_gen_rc=$?
+uw_quo_rc=0; uw_quo_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwquoted")" || uw_quo_rc=$?
+if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" != *"missing session entry: missing-quoted.desktop"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out);"
+fi
+
 # A targetless uwsm start and a target that starts uwsm again never reach a compositor.
 cat >"$uw_wrap_wl/targetless-uwsm.desktop" <<'EOF'
 [Desktop Entry]
