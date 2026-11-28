@@ -19,6 +19,7 @@ DM_STATE_FILE="${DM_STATE_FILE:-/etc/lightxdm/disabled-display-managers}"
 PAM_KEYRING_STATE="${PAM_KEYRING_STATE:-/etc/lightxdm/pam-keyring}"
 PAM_LOGIN_BASE_STATE="${PAM_LOGIN_BASE_STATE:-/etc/lightxdm/pam-login-base}"
 POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
+OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 
 # Hashes of the Polkit rules older lightXDM versions installed at this path (git history of
 # polkit/49-nopasswd.rules), pinned so an edit to that file cannot hide a copy users still have.
@@ -926,7 +927,7 @@ preview_uninstall() {
   if [[ $keyring_only -eq 1 ]]; then
     dry_note "Dry run (--keyring-only): dotfiles, autologin, the Polkit rule and display managers would stay unchanged."
     local autologin_status_text
-    autologin_status_text="$(bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null || true)"
+    autologin_status_text="$(OVERRIDE_DIR="$override_dir" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null || true)"
     if [[ "$autologin_status_text" != "enabled for"* && "$autologin_status_text" != *"still enables autologin."* ]]; then
       autologin_recommended_cmd="sudo $(printf 'bash %q' "$SCRIPT_DIR/enable-autologin.sh") $(autologin_hint_user)"
       dry_note "To log in on TTY1 without a password, run: $autologin_recommended_cmd"
@@ -965,10 +966,21 @@ preview_uninstall() {
         dry_action "Would keep $legacy_override (not written by lightXDM)."
         autologin_keep_files+=("$legacy_override")
       fi
-      local autologin_probe status_line
-      autologin_probe="$(LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+      local autologin_probe status_line remove_file skip_warn
+      autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
       while IFS= read -r status_line || [[ -n "$status_line" ]]; do
         if [[ "$status_line" == Warning:* ]]; then
+          if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ]]; then
+            continue
+          fi
+          skip_warn=0
+          for remove_file in "${autologin_remove_files[@]}"; do
+            if [[ "$status_line" == "Warning: $remove_file still enables autologin." ]]; then
+              skip_warn=1
+              break
+            fi
+          done
+          [[ $skip_warn -eq 1 ]] && continue
           dry_warn_out "$status_line"
         elif [[ "$status_line" == Note:* ]]; then
           dry_note "$status_line"
@@ -1373,7 +1385,7 @@ main() {
     fi
     echo "Done (--keyring-only): dotfiles, autologin, the Polkit rule and display managers are unchanged."
     local autologin_status
-    autologin_status="$(bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"
+    autologin_status="$(OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"
     if [[ "$autologin_status" != "enabled for"* && "$autologin_status" != *"still enables autologin."* ]]; then
       echo "To log in on TTY1 without a password, run: sudo $(printf 'bash %q' "$SCRIPT_DIR/enable-autologin.sh") $(autologin_hint_user)"
     fi
@@ -1382,7 +1394,7 @@ main() {
 
   # Remove the autologin drop-in and any legacy lightXDM-written override.conf (OVERRIDE_DIR
   # selects the getty@tty1 drop-in directory); a failed daemon-reload stops the uninstall.
-  bash "$SCRIPT_DIR/enable-autologin.sh" --disable
+  OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --disable
 
   # Restore the original Polkit rule or remove the installed rule
   if [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then

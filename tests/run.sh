@@ -16713,6 +16713,179 @@ else
   fail "uninstall.sh --dry-run --json:$un_js_report"
 fi
 
+# uninstall.sh --dry-run suppresses autologin warnings resolved by removal and forwards non-exported OVERRIDE_DIR when sourced
+un_aw_dir="$TMP_DIR/uninstall_autologin_warnings"
+rm -rf "$un_aw_dir"
+mkdir -p "$un_aw_dir/home" "$un_aw_dir/flags_getty.d" "$un_aw_dir/legacy_getty.d" \
+  "$un_aw_dir/foreign_getty.d" "$un_aw_dir/empty_getty.d" "$un_aw_dir/live_getty.d"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$un_aw_dir/login.lightxdm.bak"
+cp "$un_aw_dir/login.lightxdm.bak" "$un_aw_dir/login"
+un_aw_report=""
+
+# 1) lightxdm-autologin.conf plus a later non-autologin agetty-flags override.conf prints neither warning
+printf '%s\n' '[Service]' 'ExecStart=' "ExecStart=-/usr/bin/agetty --autologin dryuser --noclear %I \$TERM" >"$un_aw_dir/flags_getty.d/lightxdm-autologin.conf"
+printf '%s\n' '[Service]' 'ExecStart=' "ExecStart=-/usr/bin/agetty --noclear %I \$TERM" >"$un_aw_dir/flags_getty.d/override.conf"
+set +e
+un_aw_flags_txt="$(
+  env -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" \
+    OVERRIDE_DIR="$un_aw_dir/flags_getty.d" POLKIT_RULE="$un_aw_dir/missing" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+)"
+un_aw_flags_rc=$?
+un_aw_flags_js="$(
+  env -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" \
+    OVERRIDE_DIR="$un_aw_dir/flags_getty.d" POLKIT_RULE="$un_aw_dir/missing" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_aw_dir/flags.err"
+)"
+un_aw_flags_js_rc=$?
+set -e
+if [[ $un_aw_flags_rc -ne 0 || $un_aw_flags_js_rc -ne 0 || -s "$un_aw_dir/flags.err" ||
+  "$un_aw_flags_txt" != *"Would disable TTY1 autologin (remove $un_aw_dir/flags_getty.d/lightxdm-autologin.conf)."* ||
+  "$un_aw_flags_txt" != *"Would keep $un_aw_dir/flags_getty.d/override.conf (not written by lightXDM)."* ||
+  "$un_aw_flags_txt" == *"overrides autologin with a later ExecStart="* ||
+  "$un_aw_flags_txt" == *"still enables autologin"* ]] ||
+  ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+g = sys.argv[2]
+assert d["autologin"]["remove_files"] == [f"{g}/lightxdm-autologin.conf"], d["autologin"]
+assert d["autologin"]["keep_files"] == [f"{g}/override.conf"], d["autologin"]
+assert d["warnings"] == [], d["warnings"]
+' "$un_aw_flags_js" "$un_aw_dir/flags_getty.d"; then
+  un_aw_report+=" [flags-override: rc=$un_aw_flags_rc/$un_aw_flags_js_rc err=$(cat "$un_aw_dir/flags.err") txt=$un_aw_flags_txt js=$un_aw_flags_js]"
+fi
+
+# 2) lightxdm-autologin.conf plus a legacy lightXDM override.conf prints neither warning
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/legacy_getty.d/lightxdm-autologin.conf"
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/legacy_getty.d/override.conf"
+set +e
+un_aw_leg_txt="$(
+  env -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" \
+    OVERRIDE_DIR="$un_aw_dir/legacy_getty.d" POLKIT_RULE="$un_aw_dir/missing" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+)"
+un_aw_leg_rc=$?
+un_aw_leg_js="$(
+  env -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" \
+    OVERRIDE_DIR="$un_aw_dir/legacy_getty.d" POLKIT_RULE="$un_aw_dir/missing" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_aw_dir/legacy.err"
+)"
+un_aw_leg_js_rc=$?
+set -e
+if [[ $un_aw_leg_rc -ne 0 || $un_aw_leg_js_rc -ne 0 || -s "$un_aw_dir/legacy.err" ||
+  "$un_aw_leg_txt" != *"Would disable TTY1 autologin (remove $un_aw_dir/legacy_getty.d/lightxdm-autologin.conf)."* ||
+  "$un_aw_leg_txt" != *"Would remove legacy autologin override: $un_aw_dir/legacy_getty.d/override.conf."* ||
+  "$un_aw_leg_txt" == *"overrides autologin with a later ExecStart="* ||
+  "$un_aw_leg_txt" == *"still enables autologin"* ]] ||
+  ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+g = sys.argv[2]
+assert d["autologin"]["remove_files"] == [f"{g}/lightxdm-autologin.conf", f"{g}/override.conf"], d["autologin"]
+assert d["autologin"]["keep_files"] == [], d["autologin"]
+assert d["warnings"] == [], d["warnings"]
+' "$un_aw_leg_js" "$un_aw_dir/legacy_getty.d"; then
+  un_aw_report+=" [legacy-override: rc=$un_aw_leg_rc/$un_aw_leg_js_rc err=$(cat "$un_aw_dir/legacy.err") txt=$un_aw_leg_txt js=$un_aw_leg_js]"
+fi
+
+# 3) A foreign autologin drop-in not in the removal list still warns, while sourced uninstall.sh forwards non-exported OVERRIDE_DIR
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/foreign_getty.d/lightxdm-autologin.conf"
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/foreign_getty.d/override.conf"
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/foreign_getty.d/00-foreign.conf"
+cp "$un_aw_dir/flags_getty.d/override.conf" "$un_aw_dir/foreign_getty.d/zz-later.conf"
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell
+un_aw_src_full="$(
+  env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 0 "$3"' _ "$REPO_ROOT" "$un_aw_dir/foreign_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+)"
+un_aw_src_full_rc=$?
+# shellcheck disable=SC2016  # expand inside the child shell
+un_aw_src_ko_en="$(
+  env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 1 "$3"' _ "$REPO_ROOT" "$un_aw_dir/flags_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+)"
+un_aw_src_ko_en_rc=$?
+# shellcheck disable=SC2016  # expand inside the child shell
+un_aw_src_ko_dis="$(
+  env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+    PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 1 "$3"' _ "$REPO_ROOT" "$un_aw_dir/empty_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+)"
+un_aw_src_ko_dis_rc=$?
+set -e
+if [[ $un_aw_src_full_rc -ne 0 ||
+  "$un_aw_src_full" != *"Warning: $un_aw_dir/foreign_getty.d/00-foreign.conf still enables autologin."* ||
+  "$un_aw_src_full" == *"lightxdm-autologin.conf still enables autologin."* ||
+  "$un_aw_src_full" == *"override.conf still enables autologin."* ||
+  "$un_aw_src_full" == *"overrides autologin with a later ExecStart="* ||
+  $un_aw_src_ko_en_rc -ne 0 ||
+  "$un_aw_src_ko_en" == *"To log in on TTY1 without a password, run:"* ||
+  $un_aw_src_ko_dis_rc -ne 0 ||
+  "$un_aw_src_ko_dis" != *"To log in on TTY1 without a password, run:"* ]]; then
+  un_aw_report+=" [sourced-preview: full_rc=$un_aw_src_full_rc full=$un_aw_src_full ko_en=$un_aw_src_ko_en ko_dis=$un_aw_src_ko_dis]"
+fi
+
+if [[ $can_unshare -eq 1 ]]; then
+  cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_aw_dir/live_getty.d/lightxdm-autologin.conf"
+  cp "$un_aw_dir/login.lightxdm.bak" "$un_aw_dir/live_login.lightxdm.bak"
+  cp "$un_aw_dir/login" "$un_aw_dir/live_login"
+  set +e
+  # shellcheck disable=SC2016  # expand inside the child shell
+  un_aw_live_ko_en="$(
+    env -u OVERRIDE_DIR -u SUDO_USER USER=testuser HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/live_login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+      PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+      unshare -r bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main --keyring-only' _ "$REPO_ROOT" "$un_aw_dir/live_getty.d" 2>&1
+  )"
+  un_aw_live_ko_en_rc=$?
+  cp "$un_aw_dir/login.lightxdm.bak" "$un_aw_dir/live_login.lightxdm.bak"
+  cp "$un_aw_dir/login" "$un_aw_dir/live_login"
+  # shellcheck disable=SC2016  # expand inside the child shell
+  un_aw_live_full="$(
+    env -u OVERRIDE_DIR -u SUDO_USER USER=testuser HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/live_login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+      PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+      unshare -r bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main' _ "$REPO_ROOT" "$un_aw_dir/live_getty.d" 2>&1
+  )"
+  un_aw_live_full_rc=$?
+  cp "$un_aw_dir/login.lightxdm.bak" "$un_aw_dir/live_login.lightxdm.bak"
+  cp "$un_aw_dir/login" "$un_aw_dir/live_login"
+  # shellcheck disable=SC2016  # expand inside the child shell
+  un_aw_live_ko_dis="$(
+    env -u OVERRIDE_DIR -u SUDO_USER USER=testuser HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/live_login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+      PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
+      unshare -r bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main --keyring-only' _ "$REPO_ROOT" "$un_aw_dir/live_getty.d" 2>&1
+  )"
+  un_aw_live_ko_dis_rc=$?
+  set -e
+  if [[ $un_aw_live_ko_en_rc -ne 0 || "$un_aw_live_ko_en" == *"To log in on TTY1 without a password, run:"* ||
+    $un_aw_live_full_rc -ne 0 || -e "$un_aw_dir/live_getty.d/lightxdm-autologin.conf" ||
+    $un_aw_live_ko_dis_rc -ne 0 || "$un_aw_live_ko_dis" != *"To log in on TTY1 without a password, run:"* ]]; then
+    un_aw_report+=" [sourced-live: ko_en_rc=$un_aw_live_ko_en_rc ko_en=$un_aw_live_ko_en full_rc=$un_aw_live_full_rc full=$un_aw_live_full ko_dis_rc=$un_aw_live_ko_dis_rc ko_dis=$un_aw_live_ko_dis]"
+  fi
+fi
+
+if [[ -z "$un_aw_report" ]]; then
+  pass "uninstall.sh --dry-run suppresses resolved autologin warnings and forwards OVERRIDE_DIR when sourced"
+else
+  fail "uninstall.sh autologin warnings and OVERRIDE_DIR:$un_aw_report"
+fi
+
 # install.sh --list-sessions discovers X11 and Wayland freedesktop entries without root or side effects
 ls_dir="$TMP_DIR/list_sessions"
 rm -rf "$ls_dir"
