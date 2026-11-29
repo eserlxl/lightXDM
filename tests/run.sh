@@ -25268,6 +25268,27 @@ if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dual" 
   is_ok=0
   is_report+=" name-dual-uwsm-init rc=$is_rc out=[$is_out];"
 fi
+# A custom id uses one template: with ~/.config/lightxdm/.xinitrc-dual in place, --list-sessions names it on the
+# Wayland dual entry and prints neither command, and the X11 entry keeps only install:, which reuses the template.
+reset_isess_fixture
+mkdir -p "$isess_home/.config/lightxdm"
+printf '#!/bin/bash\nexec openbox\n' >"$isess_home/.config/lightxdm/.xinitrc-dual"
+is_rc=0
+is_out="$(run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
+is_js_rc=0
+is_js="$(run_isess_cmd --list-sessions --json 2>&1)" || is_js_rc=$?
+is_dual_wl="$(grep -A1 -F -- "[wayland] Dual Wayland ($isess_wl/dual.desktop)" <<<"$is_out" || true)"
+is_dual_x11="$(grep -A1 -F -- "[x11] Dual X11 ($isess_xsess/dual.desktop)" <<<"$is_out" || true)"
+is_dual_wl_js="$(grep -F -- "\"file\": \"$isess_wl/dual.desktop\"" <<<"$is_js" || true)"
+if [[ $is_rc -ne 0 || $is_js_rc -ne 0 ||
+  "$is_dual_wl" != *"— ready; other template exists: $isess_home/.config/lightxdm/.xinitrc-dual"* ||
+  "$is_dual_wl" == *"  init: "* || "$is_dual_wl" == *"  install: "* ||
+  "$is_dual_x11" != *"— ready; template exists: $isess_home/.config/lightxdm/.xinitrc-dual"$'\n'"  install: "*"--install-session $isess_xsess/dual.desktop" ||
+  "$is_dual_wl_js" != *"\"other_template_path\": \"$isess_home/.config/lightxdm/.xinitrc-dual\""* ||
+  "$is_dual_wl_js" != *'"suggested_init_command": null, "suggested_install_command": null'* ]]; then
+  is_ok=0
+  is_report+=" list-other-template rc=$is_rc/$is_js_rc out=[$is_out] json=[$is_js];"
+fi
 rm -f "$isess_bin/uwsm" "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
 reset_isess_fixture
 

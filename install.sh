@@ -1348,7 +1348,7 @@ list_desktop_sessions() {
     checked_dirs=("${_SESSION_SCAN_DIRS[@]}")
   fi
 
-  local idx session_type scope dir entry label raw_stem suggested_id status_note init_cmd install_session_cmd existing_tmpl
+  local idx session_type scope dir entry label raw_stem suggested_id status_note init_cmd install_session_cmd existing_tmpl other_tmpl
   local found=0 ready_count=0
   local dir_exists_json dir_readable_json dir_json entry_json
   local entry_valid entry_ready entry_status entry_error exec_value missing_cmd builtin_id tmpl_exists_json
@@ -1404,6 +1404,7 @@ list_desktop_sessions() {
       init_cmd=""
       install_session_cmd=""
       existing_tmpl=""
+      other_tmpl=""
       tmpl_exists_json="false"
 
       if parse_desktop_session_entry "$entry"; then
@@ -1427,6 +1428,7 @@ list_desktop_sessions() {
         fi
         if [[ "$session_type" == wayland ]]; then
           existing_tmpl="$HOME/.config/lightxdm/.wayland-session-$suggested_id"
+          other_tmpl="$HOME/.config/lightxdm/.xinitrc-$suggested_id"
           if [[ "$entry_ready" == true ]]; then
             printf -v init_cmd '%s --init-template --wayland --de %q --from-session %q' \
               "$install_cmd" "$suggested_id" "$entry"
@@ -1435,6 +1437,7 @@ list_desktop_sessions() {
           fi
         else
           existing_tmpl="$HOME/.config/lightxdm/.xinitrc-$suggested_id"
+          other_tmpl="$HOME/.config/lightxdm/.wayland-session-$suggested_id"
           if [[ "$entry_ready" == true ]]; then
             printf -v init_cmd '%s --init-template --de %q --from-session %q' \
               "$install_cmd" "$suggested_id" "$entry"
@@ -1456,14 +1459,27 @@ list_desktop_sessions() {
           tmpl_exists_json="true"
           status_note+="; template exists: $existing_tmpl"
         fi
+        if [[ -e "$other_tmpl" || -L "$other_tmpl" ]]; then
+          # A custom id uses one session template, so --init-template and --install-session refuse this entry.
+          status_note+="; other template exists: $other_tmpl"
+          init_cmd=""
+          install_session_cmd=""
+        else
+          other_tmpl=""
+        fi
         if [[ $json_mode -eq 0 ]]; then
           printf '[%s] %s (%s) — %s\n' "$session_type" "$label" "$entry" "$status_note"
           if [[ "$entry_ready" == true ]]; then
-            printf '  init: %s\n' "$init_cmd"
-            if [[ -n "$builtin_id" ]]; then
+            # --init-template refuses an existing template; --install-session reuses it.
+            if [[ -n "$init_cmd" && "$tmpl_exists_json" == false ]]; then
+              printf '  init: %s\n' "$init_cmd"
+            fi
+            if [[ -n "$builtin_id" && -n "$install_session_cmd" ]]; then
               printf '  install: %s --de %s   (or custom: %s --de %s)\n' \
                 "$install_cmd" "$builtin_id" "$install_session_cmd" "$suggested_id"
-            else
+            elif [[ -n "$builtin_id" ]]; then
+              printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
+            elif [[ -n "$install_session_cmd" ]]; then
               printf '  install: %s\n' "$install_session_cmd"
             fi
           elif [[ -n "$builtin_id" && "$missing_cmd" == startx ]]; then
@@ -1491,7 +1507,7 @@ list_desktop_sessions() {
       fi
 
       if [[ $json_mode -eq 1 ]]; then
-        printf -v entry_json '{"session_type": %s, "scope": %s, "file": %s, "name": %s, "stem": %s, "valid": %s, "ready": %s, "status": %s, "error": %s, "exec": %s, "try_exec": %s, "desktop_names": %s, "missing_command": %s, "builtin_id": %s, "suggested_id": %s, "template_path": %s, "template_exists": %s, "suggested_init_command": %s, "suggested_install_command": %s}' \
+        printf -v entry_json '{"session_type": %s, "scope": %s, "file": %s, "name": %s, "stem": %s, "valid": %s, "ready": %s, "status": %s, "error": %s, "exec": %s, "try_exec": %s, "desktop_names": %s, "missing_command": %s, "builtin_id": %s, "suggested_id": %s, "template_path": %s, "template_exists": %s, "other_template_path": %s, "suggested_init_command": %s, "suggested_install_command": %s}' \
           "$(json_str "$session_type")" \
           "$(json_str "$scope")" \
           "$(json_str "$entry")" \
@@ -1509,6 +1525,7 @@ list_desktop_sessions() {
           "$(json_str_or_null "$suggested_id")" \
           "$(json_str_or_null "$existing_tmpl")" \
           "$tmpl_exists_json" \
+          "$(json_str_or_null "$other_tmpl")" \
           "$(json_str_or_null "$init_cmd")" \
           "$(json_str_or_null "$install_session_cmd")"
         session_entries_json+=("$entry_json")
