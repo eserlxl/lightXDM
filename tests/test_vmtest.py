@@ -7,9 +7,11 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from types import SimpleNamespace
@@ -407,6 +409,77 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
             lines = f.read().splitlines()
         self.assertEqual(lines[0], "FAIL: xfce: driver ran without errors (OSError('qmp connect failed'))")
         self.assertEqual(lines[-1], "DONE pass=0 fail=1")
+
+    def test_main_turns_sigterm_into_a_failure_that_still_stops_qemu(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        # Under nohup SIGHUP starts ignored and must stay ignored; no real signal reaches this process.
+        for hup in (signal.SIG_DFL, signal.SIG_IGN):
+            with self.subTest(sighup=hup):
+                installed = {signal.SIGTERM: [], signal.SIGHUP: []}
+                fake_proc = mock.MagicMock(pid=9997)
+
+                def sigterm_while_waiting(*_args, **_kwargs):
+                    installed[signal.SIGTERM][-1](int(signal.SIGTERM), None)
+
+                with mock.patch("vmtest.boot", return_value=fake_proc), \
+                        mock.patch("vmtest.Qmp"), \
+                        mock.patch("vmtest.wait_ssh", side_effect=sigterm_while_waiting), \
+                        mock.patch("vmtest.ssh") as ssh_mock, \
+                        mock.patch("vmtest.signal.getsignal",
+                                   side_effect=lambda sig: hup if sig == signal.SIGHUP else signal.SIG_DFL), \
+                        mock.patch("vmtest.signal.signal", side_effect=lambda sig, handler: installed[sig].append(handler)):
+                    rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, "2231"])
+
+                self.assertEqual(rc, 0)
+                ssh_mock.assert_called_once_with("systemctl poweroff", timeout=20)
+                fake_proc.wait.assert_called_once_with(timeout=60)
+                with open(vmtest.RESULT, encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), [
+                        "FAIL: xfce: driver ran without errors (RuntimeError('stopped by signal 15'))",
+                        "DONE pass=0 fail=1",
+                    ])
+                # Installed after boot, ignored during the shutdown, then given back.
+                self.assertEqual(installed[signal.SIGTERM], [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL])
+                self.assertEqual(installed[signal.SIGHUP], [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL]
+                                 if hup is signal.SIG_DFL else [signal.SIG_IGN, signal.SIG_IGN])
+
+    @unittest.skipUnless(os.access("/dev/kvm", os.R_OK | os.W_OK), "qemu-arch.sh needs /dev/kvm")
+    def test_qemu_arch_forwards_sigterm_to_its_vm_jobs_and_waits_for_them(self):
+        bin_dir = os.path.join(self.tmpdir.name, "bin")
+        os.makedirs(bin_dir)
+        stubs = {
+            "docker": '[[ "$1" != run ]] || touch "$LIGHTXDM_VM_DIR/BUILD_DONE"',
+            "qemu-system-x86_64": "exit 0",
+            "ssh": "exit 0",
+            "ssh-keygen": 'while [[ $# -gt 0 ]]; do [[ "$1" != -f ]] || touch "$2" "$2.pub"; shift; done',
+            # The VM job (python3 -B vmtest.py <spec> <repo> <vm-dir> <port>) records the forwarded SIGTERM.
+            "python3": 'trap \'echo stopped > "$5/job-stopped"; exit 0\' TERM; : > "$5/job-started"\n'
+                       "while :; do sleep 0.1; done",
+        }
+        for name, body in stubs.items():
+            with open(os.path.join(bin_dir, name), "w", encoding="utf-8") as f:
+                f.write(f"#!/usr/bin/env bash\n{body}\n")
+            os.chmod(os.path.join(bin_dir, name), 0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "LIGHTXDM_VM_DIR": self.vm_dir,
+               "HOME": self.tmpdir.name}
+        harness = subprocess.Popen(["bash", os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+        try:
+            deadline = time.monotonic() + 60
+            while not os.path.exists(os.path.join(self.vm_dir, "job-started")) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            harness.send_signal(signal.SIGTERM)
+            rc = harness.wait(timeout=60)
+        finally:
+            try:  # the job outlives a harness without the trap
+                os.killpg(harness.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            harness.wait()
+        self.assertEqual(rc, 130)
+        self.assertTrue(os.path.exists(os.path.join(self.vm_dir, "job-stopped")))
 
     def test_main_success_and_keep_mode_writes_done_line(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:

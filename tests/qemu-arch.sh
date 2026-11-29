@@ -178,6 +178,9 @@ if [[ $package_lane -eq 1 ]]; then
   rm -rf -- "$pkg_clone"
 fi
 
+# Background jobs start with SIGINT ignored, so forward an interrupt to the VM jobs and wait for
+# them to stop QEMU. errexit applies inside the trap: without '|| true' a failed kill skips the wait.
+trap 'kill $(jobs -p) 2>/dev/null || true; wait; exit 130' INT TERM HUP
 port=2230
 running=0
 for de in "${desktops[@]}"; do

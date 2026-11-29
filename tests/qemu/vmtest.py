@@ -18,6 +18,7 @@ so such a run records a failing 'scenario finished' check.
 """
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -525,6 +526,11 @@ def session_checks(tag, qmp):
     qmp.cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
 
+def stop(signum, _frame):
+    # QEMU runs in its own session, so only main's finally can stop it: turn the signal into an error.
+    raise RuntimeError(f"stopped by signal {signum}")
+
+
 def main(argv=None):
     try:
         args = parse_args(argv)
@@ -538,6 +544,12 @@ def main(argv=None):
     pin_host_key()
     proc = boot()
     kept = False
+    # shortcut: a signal during boot()'s socket poll (up to 10 s) still leaves QEMU running; install
+    # these before boot() and guard proc for None in finally if that window matters.
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    for sig, old in saved.items():
+        if old is not signal.SIG_IGN:  # a run under nohup keeps ignoring SIGHUP
+            signal.signal(sig, stop)
     try:
         qmp = Qmp(QMP_SOCK)
         booted = wait_ssh()
@@ -778,6 +790,8 @@ def main(argv=None):
     except Exception as exc:  # report and shut down, never hang the harness
         check("driver ran without errors", False, repr(exc))
     finally:
+        for sig in saved:  # a second signal must not cut the shutdown short
+            signal.signal(sig, signal.SIG_IGN)
         if not kept:
             try:
                 ssh("systemctl poweroff", timeout=20)
@@ -791,6 +805,8 @@ def main(argv=None):
         failed = sum(r.startswith("FAIL") for r in results)
         with open(RESULT, "a") as f:
             f.write(f"DONE pass={passed} fail={failed}" + (" kept" if kept else "") + "\n")
+        for sig, old in saved.items():
+            signal.signal(sig, old)
     return 0
 
 
