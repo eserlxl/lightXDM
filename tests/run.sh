@@ -3289,11 +3289,12 @@ else
   fi
 
   # A single recorded unit whose enable fails (is-enabled reports disabled) still exits 1 and keeps the record.
+  # No display-manager.service link, so the alias lookup adds no systemctl call to the exact log.
   dm_single_fail_state="$TMP_DIR/dm_single_fail_state"
   printf 'sddm.service\n' >"$dm_single_fail_state"
   : >"$STUB_LOG"
   set +e
-  output="$(env DM_STATE_FILE="$dm_single_fail_state" STUB_SYSTEMCTL_FAIL_UNIT=sddm.service STUB_SYSTEMCTL_STATE=disabled TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login" OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  output="$(env DM_STATE_FILE="$dm_single_fail_state" DISPLAY_MANAGER_LINK="$TMP_DIR/no-dm-link" STUB_SYSTEMCTL_FAIL_UNIT=sddm.service STUB_SYSTEMCTL_STATE=disabled TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login" OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
@@ -3304,6 +3305,108 @@ else
     pass "uninstall.sh exits 1 and keeps record when a single recorded display manager fails to enable"
   else
     fail "uninstall.sh single display manager enable failure (status=$status, log=$log_content, output=$output)"
+  fi
+
+  # display-manager.service already pointing at an enabled unit that is not recorded (one the user enabled
+  # since install) counts as the display manager kept: a recorded unit that cannot be enabled next to it is a
+  # warning, the record goes and the uninstall finishes; the preview predicts it and lists no unit to re-enable.
+  dm_alias_dir="$TMP_DIR/dm_alias"
+  mkdir -p "$dm_alias_dir/bin"
+  : >"$dm_alias_dir/gdm.service"
+  ln -s "$dm_alias_dir/gdm.service" "$dm_alias_dir/display-manager.service"
+  cat >"$dm_alias_dir/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$STUB_LOG"
+case "$1" in
+  enable) [[ "${2:-}" != sddm.service ]] ;;
+  is-enabled)
+    dm_state=disabled
+    [[ "${2:-}" != gdm.service ]] || dm_state="${STUB_GDM_STATE:-enabled}"
+    echo "$dm_state"
+    [[ "$dm_state" == enabled ]]
+    ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$dm_alias_dir/bin/systemctl"
+  dm_alias_env=(PATH="$dm_alias_dir/bin:$PATH" DISPLAY_MANAGER_LINK="$dm_alias_dir/display-manager.service"
+    DM_STATE_FILE="$dm_alias_dir/state" TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login"
+    OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit")
+  printf 'sddm.service\n' >"$dm_alias_dir/state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env "${dm_alias_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+    [[ "$log_content" == $'systemctl enable sddm.service\nsystemctl is-enabled sddm.service\nsystemctl is-enabled gdm.service' ]] &&
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
+    [[ "$output" != *"Failed to re-enable"* ]]; then
+    pass "uninstall.sh finishes with a warning when display-manager.service already points at another enabled unit"
+  else
+    fail "uninstall.sh display-manager.service held by another unit (status=$status, log=$log_content, output=$output)"
+  fi
+
+  printf 'sddm.service\n' >"$dm_alias_dir/state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env -u SUDO_USER "${dm_alias_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 0 && "$(cat "$dm_alias_dir/state")" == sddm.service ]] &&
+    [[ "$log_content" == $'systemctl is-enabled sddm.service\nsystemctl is-enabled gdm.service' ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="skip-only" and m["reenable"]==[] and m["skip"]==["sddm.service"] and "Warning: sddm.service would not be re-enabled if it cannot be enabled next to gdm.service: only one display manager can be enabled." in d["warnings"] else 1)' <<<"$output"; then
+    pass "uninstall.sh --dry-run --json skips a recorded unit when display-manager.service points at another enabled unit"
+  else
+    fail "uninstall.sh --dry-run --json display-manager.service held by another unit (status=$status, log=$log_content, output=$output)"
+  fi
+
+  # A template instance such as ly@tty1 never takes display-manager.service, so gdm.service there does not stop
+  # its re-enable (the live run enables it), alone or after a newer recorded unit skipped for gdm.service.
+  for dm_alias_case in 'ly@tty1.service|[]' $'ly@tty1.service\nsddm.service|["sddm.service"]'; do
+    printf '%s\n' "${dm_alias_case%|*}" >"$dm_alias_dir/state"
+    set +e
+    output="$(env -u SUDO_USER "${dm_alias_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] &&
+      python3 -c 'import json,sys; m=json.load(sys.stdin)["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["ly@tty1.service"] and m["skip"]==json.loads(sys.argv[1]) else 1)' "${dm_alias_case#*|}" <<<"$output"; then
+      pass "uninstall.sh --dry-run --json still re-enables ly@tty1.service when display-manager.service points at another enabled unit (skip ${dm_alias_case#*|})"
+    else
+      fail "uninstall.sh --dry-run --json template instance next to display-manager.service held by another unit (state=${dm_alias_case%|*}, status=$status, output=$output)"
+    fi
+  done
+
+  # The alias pointing at a recorded enabled unit is no other display manager: the preview still re-enables it.
+  printf 'sddm.service\ngdm.service\n' >"$dm_alias_dir/state"
+  set +e
+  output="$(env -u SUDO_USER "${dm_alias_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -eq 0 && "$output" == *"Would re-enable display manager: gdm.service (current state: enabled)."* &&
+    "$output" == *"Warning: sddm.service would not be re-enabled if it cannot be enabled next to gdm.service: only one display manager can be enabled."* &&
+    "$output" != *"Warning: gdm.service would not be re-enabled"* ]]; then
+    pass "uninstall.sh --dry-run still re-enables a recorded unit that display-manager.service points at"
+  else
+    fail "uninstall.sh --dry-run display-manager.service at a recorded unit (status=$status, output=$output)"
+  fi
+
+  # An alias target that is not enabled (here masked) keeps nothing: the failure still exits 1 and keeps the record.
+  printf 'sddm.service\n' >"$dm_alias_dir/state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env "${dm_alias_env[@]}" STUB_GDM_STATE=masked unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 1 && "$(cat "$dm_alias_dir/state" 2>/dev/null)" == sddm.service ]] &&
+    [[ "$log_content" == $'systemctl enable sddm.service\nsystemctl is-enabled sddm.service\nsystemctl is-enabled gdm.service' ]] &&
+    [[ "$output" == *"Failed to re-enable display manager(s): sddm.service"* && "$output" != *"kept gdm.service"* ]]; then
+    pass "uninstall.sh exits 1 and keeps the record when display-manager.service points at a unit that is not enabled"
+  else
+    fail "uninstall.sh display-manager.service at a masked unit (status=$status, log=$log_content, output=$output)"
   fi
 
   # A recorded unit that was removed or masked since install is skipped, not kept forever.

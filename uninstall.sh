@@ -16,6 +16,7 @@ readonly LIGHTXDM_KEYRING_LINES=(
 )
 readonly GNOME_SESSION_TYPE_DEST="${GNOME_SESSION_TYPE_DEST:-/etc/lightxdm/gnome-session-type.conf}"
 DM_STATE_FILE="${DM_STATE_FILE:-/etc/lightxdm/disabled-display-managers}"
+DISPLAY_MANAGER_LINK="${DISPLAY_MANAGER_LINK:-/etc/systemd/system/display-manager.service}"
 PAM_KEYRING_STATE="${PAM_KEYRING_STATE:-/etc/lightxdm/pam-keyring}"
 PAM_LOGIN_BASE_STATE="${PAM_LOGIN_BASE_STATE:-/etc/lightxdm/pam-login-base}"
 POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
@@ -792,6 +793,19 @@ pam_matches_backup_stream() {
   return 1
 }
 
+# Print the enabled unit display-manager.service points at (resolved as install.sh does) unless it is
+# one of the recorded units given as arguments: a display manager enabled since install holds the alias,
+# so no recorded one can be enabled next to it.
+other_enabled_display_manager() {
+  local dm_unit
+  [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 1
+  dm_unit="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)" || return 1
+  dm_unit="${dm_unit##*/}"
+  [[ -n "$dm_unit" && " $* " != *" $dm_unit "* ]] || return 1
+  [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == enabled ]] || return 1
+  printf '%s\n' "$dm_unit"
+}
+
 # Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
 preview_uninstall() {
   local keyring_only="$1" backup_file="$2"
@@ -1061,7 +1075,7 @@ preview_uninstall() {
       dm_status="unlink-symlink"
       dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
     elif [[ -f "$DM_STATE_FILE" ]]; then
-      local dm_unit dm_state dm_idx dm_units=()
+      local dm_unit dm_state dm_idx dm_kept dm_units=()
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
         dm_units+=("$dm_unit")
@@ -1079,9 +1093,15 @@ preview_uninstall() {
             dm_skip+=("$dm_unit")
             ;;
           *)
-            # The live run keeps the newest unit it re-enables; an older one that cannot be enabled next to it is a warning.
-            if [[ ${#dm_reenable[@]} -gt 0 ]]; then
-              dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to ${dm_reenable[0]}: only one display manager can be enabled."
+            # The live run keeps the newest unit it re-enables, or else the enabled unit display-manager.service
+            # already points at; a unit that cannot be enabled next to the kept one is a warning. A template
+            # instance such as ly@tty1 never takes display-manager.service, so the unit there does not block it.
+            dm_kept="${dm_reenable[0]:-}"
+            if [[ -z "$dm_kept" && "$dm_unit" != *@* ]]; then
+              dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
+            fi
+            if [[ -n "$dm_kept" ]]; then
+              dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to $dm_kept: only one display manager can be enabled."
               dm_skip+=("$dm_unit")
             else
               dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
@@ -1443,7 +1463,7 @@ main() {
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
-    local failed=() dm_units=() dm_unit dm_idx
+    local failed=() dm_units=() dm_unit dm_idx dm_kept
     while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
       [[ -n "$dm_unit" ]] || continue
       dm_units+=("$dm_unit")
@@ -1461,10 +1481,15 @@ main() {
         esac
       fi
     done
-    # Only one display manager can own display-manager.service: once one is back, the rest are warnings.
-    if [[ ${#re_enabled[@]} -gt 0 && ${#failed[@]} -gt 0 ]]; then
+    # Only one display manager can own display-manager.service: once one is back, or when it already points
+    # at another enabled unit (one enabled since install), the rest are warnings.
+    dm_kept="${re_enabled[0]:-}"
+    if [[ -z "$dm_kept" && ${#failed[@]} -gt 0 ]]; then
+      dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
+    fi
+    if [[ -n "$dm_kept" && ${#failed[@]} -gt 0 ]]; then
       for dm_unit in "${failed[@]}"; do
-        echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept ${re_enabled[0]}." >&2
+        echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept $dm_kept." >&2
       done
       failed=()
     fi
