@@ -10156,7 +10156,7 @@ Options:
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
                     optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --setup-shell, --setup-gpg, --gpg-ssh)
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
-                    looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused
+                    looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
   --wayland         with --init-template --de <custom-id>, create a minimal Wayland template (default command: exec <id>); also accepted with --install-session <path>
   --uwsm            with --init-template (--wayland or a wayland-sessions entry) or --install-session <path> for a Wayland entry, start the
                     compositor through uwsm (exec uwsm start -- <command>) so graphical-session.target user services follow it
