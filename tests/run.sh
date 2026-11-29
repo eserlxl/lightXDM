@@ -28924,6 +28924,48 @@ if [[ $lm_sim_old_kw_auto_rc -ne 0 || $lm_sim_old_kw_pw_rc -ne 0 ||
   lm_ok=0
   lm_report+=" [sim-old-choices-kwallet-record-roundtrip auto_rc=$lm_sim_old_kw_auto_rc pw_rc=$lm_sim_old_kw_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_old_kw_auto_out out=$lm_sim_old_kw_pw_out]"
 fi
+# An install from before the pam-keyring record (no record, no keyring=) whose login file holds only
+# lightXDM's kwallet lines keeps KWallet across autologin then password: the lines name the backend.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/etc/pam.d/login"
+set +e
+lm_sim_v1_kw_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_v1_kw_auto_rc=$?
+lm_sim_v1_kw_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_v1_kw_pw_rc=$?
+set -e
+if [[ $lm_sim_v1_kw_auto_rc -ne 0 || $lm_sim_v1_kw_pw_rc -ne 0 ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-pre-record-kwallet-lines-roundtrip auto_rc=$lm_sim_v1_kw_auto_rc pw_rc=$lm_sim_v1_kw_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_v1_kw_auto_out out=$lm_sim_v1_kw_pw_out]"
+fi
+# The same install switched by --login-mode password --no-keyring records keyring=kwallet from the
+# lines before it removes them, so a later --login-mode password brings the KWallet lines back.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/etc/pam.d/login"
+set +e
+lm_sim_v1_kw_nk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_v1_kw_nk_rc=$?
+lm_sim_v1_kw_nk_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1)"
+lm_sim_v1_kw_nk_pam="$(cat "$lm_case/etc/pam.d/login" 2>&1)"
+lm_sim_v1_kw_nk_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_v1_kw_nk_pw_rc=$?
+set -e
+if [[ $lm_sim_v1_kw_nk_rc -ne 0 || $lm_sim_v1_kw_nk_pw_rc -ne 0 ||
+  "$lm_sim_v1_kw_nk_choices" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=1' ||
+  "$lm_sim_v1_kw_nk_pam" == *pam_kwallet5.so* ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-pre-record-kwallet-lines-no-keyring-roundtrip nk_rc=$lm_sim_v1_kw_nk_rc pw_rc=$lm_sim_v1_kw_nk_pw_rc nk_choices=$lm_sim_v1_kw_nk_choices nk_pam=$lm_sim_v1_kw_nk_pam pam=$(cat "$lm_case/etc/pam.d/login") nk_out=$lm_sim_v1_kw_nk_out out=$lm_sim_v1_kw_nk_pw_out]"
+fi
 # Old install-choices without keyring= / no_keyring= still falls back to gnome when PAM has no kwallet record or lines.
 printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"

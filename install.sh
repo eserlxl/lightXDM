@@ -9589,13 +9589,8 @@ run_login_mode() {
     local prior_keyring=""
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
     if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
-      if ! prior_keyring="$(builtin_de_keyring_backend "$SAVED_CHOICES_DE" 2>/dev/null)"; then
-        prior_keyring="$(read_pam_state_file "$PAM_KEYRING_STATE" 0 2>/dev/null || true)"
-        case "$prior_keyring" in
-          gnome | kwallet) ;;
-          *) prior_keyring="" ;;
-        esac
-      fi
+      # Read while the record and the keyring lines are still there (installs before the record have only the lines).
+      prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
     fi
     _login_mode_keyring_only || return 1
     if _login_mode_has_custom_env; then
@@ -9770,13 +9765,8 @@ run_login_mode() {
     local prior_keyring=""
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
     if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
-      if ! prior_keyring="$(builtin_de_keyring_backend "$SAVED_CHOICES_DE" 2>/dev/null)"; then
-        prior_keyring="$(read_pam_state_file "$PAM_KEYRING_STATE" 0 2>/dev/null || true)"
-        case "$prior_keyring" in
-          gnome | kwallet) ;;
-          *) prior_keyring="" ;;
-        esac
-      fi
+      # Read while the record and the keyring lines are still there (installs before the record have only the lines).
+      prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
     fi
     _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
     _login_mode_keyring_only || return 1
