@@ -1354,10 +1354,12 @@ unwrap_uwsm_start_exec() {
   return 0
 }
 
-# Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON}.
-# Session type $1 (x11 or wayland) adds the --install-session gate's startx check for X11, and its checks
-# of the entry's existing template $2 of that type (check_reused_session_template), which it reuses; with
-# no template, a Wayland entry needs its absolute Exec words. Returns 2 when only that template fails.
+# Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON};
+# an unsafe $HOME (check_home_dir_safe) also returns 1.
+# Session type $1 (x11 or wayland) adds the --install-session gate's startx check for X11 (with no template
+# $2 of that type, a Wayland entry needs its absolute Exec words), then the gate's template directory check
+# (check_user_template_dirs) and its checks of the existing template, which it reuses
+# (check_reused_session_template). Returns 2 when only that directory or template fails.
 desktop_session_missing_reason() {
   local session_type="${1:-}" template="${2:-}"
   _SESSION_MISSING_CMD=""
@@ -1391,20 +1393,19 @@ desktop_session_missing_reason() {
       return 1
     fi
   fi
+  # Every install path refuses an unsafe $HOME, the built-in --de install included (1); before startx, whose
+  # miss alone keeps a built-in entry's --de hint.
+  local dirs_reason
+  if ! dirs_reason="$(check_home_dir_safe 2>&1)"; then
+    _SESSION_MISSING_REASON="${dirs_reason#=> }"
+    return 1
+  fi
   if [[ "$session_type" == x11 ]] && ! command -v startx >/dev/null 2>&1; then
     _SESSION_MISSING_CMD="startx"
     _SESSION_MISSING_REASON="missing command: startx (xorg-xinit)"
     return 1
   fi
-  if [[ -L "$template" ]] || [[ -e "$template" && ! -f "$template" ]]; then
-    _SESSION_MISSING_REASON="non-regular or symlinked session template: $template"
-    return 2
-  elif [[ -f "$template" ]]; then
-    if ! check_reused_session_template "$template" >/dev/null 2>&1; then
-      _SESSION_MISSING_REASON="session template fails the --install-session checks: $template"
-      return 2
-    fi
-  elif [[ "$session_type" == wayland ]]; then
+  if [[ "$session_type" == wayland && ! -e "$template" && ! -L "$template" ]]; then
     local wl_tokens=() wl_token
     # shellcheck disable=SC2162
     read -a wl_tokens <<< "${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
@@ -1417,6 +1418,21 @@ desktop_session_missing_reason() {
         return 1
       fi
     done
+  fi
+  # After the checks above, so an unsafe directory never makes an unavailable built-in entry ready (2);
+  # before the template checks, as the gate refuses the directory first.
+  if ! dirs_reason="$(check_user_template_dirs 2>&1)"; then
+    _SESSION_MISSING_REASON="${dirs_reason#=> }"
+    return 2
+  fi
+  if [[ -L "$template" ]] || [[ -e "$template" && ! -f "$template" ]]; then
+    _SESSION_MISSING_REASON="non-regular or symlinked session template: $template"
+    return 2
+  elif [[ -f "$template" ]]; then
+    if ! check_reused_session_template "$template" >/dev/null 2>&1; then
+      _SESSION_MISSING_REASON="session template fails the --install-session checks: $template"
+      return 2
+    fi
   fi
   return 0
 }
@@ -1515,7 +1531,8 @@ list_desktop_sessions() {
         fi
         miss_rc=0
         desktop_session_missing_reason "$session_type" "$existing_tmpl" || miss_rc=$?
-        # The built-in --de install ignores the custom template, so a failing one (2) drops only the custom command.
+        # The built-in --de install ignores the custom template and the gate's ~/.config checks, so a failing
+        # template or template directory (2) drops only the custom commands.
         if [[ $miss_rc -eq 0 ]] || { [[ $miss_rc -eq 2 ]] && is_builtin_de_id "$raw_stem"; }; then
           entry_ready="true"
           entry_status="ready"
@@ -1543,7 +1560,10 @@ list_desktop_sessions() {
               "$install_cmd" "$entry"
           fi
         fi
-        [[ $miss_rc -ne 2 ]] || install_session_cmd=""
+        if [[ $miss_rc -eq 2 ]]; then
+          init_cmd=""
+          install_session_cmd=""
+        fi
         if is_builtin_de_id "$raw_stem"; then
           builtin_id="$raw_stem"
           status_note+="; built-in: --de $raw_stem"

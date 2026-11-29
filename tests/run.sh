@@ -18156,8 +18156,71 @@ for ls_bad_js in "$bt_sway_js" "$bt_hypr_js" "$bt_ob_js" "$st_sway_js" "$st_ob_j
     ls_report+=" [failing reused template json: $ls_bad_js]"
   fi
 done
-if [[ "$bt_i3_js" != *'"ready": true'* || "$bt_i3_js" != *'"suggested_install_command": null'* ]]; then
+if [[ "$bt_i3_js" != *'"ready": true'* || "$bt_i3_js" != *'"suggested_install_command": null'* ||
+  "$bt_i3_js" != *'"suggested_init_command": null'* ]]; then
   ls_report+=" [built-in i3 with a failing custom template json: $bt_i3_js]"
+fi
+# The gate refuses a symlinked ~/.config/lightxdm (a stow layout) before it reuses a template, so Sway Helper is
+# unavailable with the gate's reason although its template there passes, and the built-in i3 keeps only its --de
+# hint (startx on PATH, so only the directory decides). Readiness checks the directory only after the checks that
+# make an entry unavailable, so Missing Try and Missing Cmd keep their own reasons.
+ls_link_home="$ls_dir/link_tmpl_home"
+mkdir -p "$ls_link_home/.config" "$ls_dir/stow_lightxdm"
+printf '#!/bin/bash\nexec sway\n' >"$ls_dir/stow_lightxdm/.wayland-session-sway-helper"
+ln -s "$ls_dir/stow_lightxdm" "$ls_link_home/.config/lightxdm"
+set +e
+lk_ls_out="$(HOME="$ls_link_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+lk_ls_rc=$?
+lk_ls_json="$(HOME="$ls_link_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions --json 2>&1)"
+lk_ls_json_rc=$?
+lk_is_out="$(HOME="$ls_link_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --install-session sway-helper --dry-run 2>&1)"
+lk_is_rc=$?
+set -e
+lk_sway_lines="$(grep -A1 -F -- "[wayland] Sway Helper (" <<<"$lk_ls_out" || true)"
+lk_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$lk_ls_out" || true)"
+lk_sway_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$lk_ls_json" || true)"
+lk_i3_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/I3.desktop\"" <<<"$lk_ls_json" || true)"
+if [[ $lk_ls_rc -ne 0 || $lk_ls_json_rc -ne 0 ||
+  "$lk_ls_out" != *"— unavailable (missing TryExec: missing-tryexec-bin)"* ||
+  "$lk_ls_out" != *"— unavailable (missing command: missing-wayland-wm-bin)"* ||
+  "$lk_sway_lines" != *"— unavailable (Refusing unsafe directory path: $ls_link_home/.config/lightxdm); template exists: "* ||
+  "$lk_sway_lines" == *"  install: "* || "$lk_sway_lines" == *"  init: "* ||
+  "$lk_i3_lines" != *"— ready; built-in: --de i3"$'\n'"  install: "*"install.sh --de i3" ||
+  "$lk_sway_js" != *'"ready": false'* || "$lk_sway_js" != *'"suggested_init_command": null'* ||
+  "$lk_sway_js" != *'"suggested_install_command": null'* ||
+  "$lk_i3_js" != *'"ready": true'* || "$lk_i3_js" != *'"suggested_init_command": null'* ||
+  "$lk_i3_js" != *'"suggested_install_command": null'* ||
+  $lk_is_rc -ne 1 || "$lk_is_out" != *"Refusing unsafe directory path: $ls_link_home/.config/lightxdm"* ]]; then
+  ls_report+=" [symlinked template directory: rc=$lk_ls_rc/$lk_ls_json_rc/$lk_is_rc, out=$lk_ls_out, json=$lk_ls_json, gate=$lk_is_out]"
+fi
+# With ~/.config/lightxdm linked to an empty directory and no startx, Sway Helper (no template) stays unavailable
+# for its missing absolute Exec word and the built-in i3 for startx: an unsafe directory makes neither ready.
+ls_elink_home="$ls_dir/empty_link_home"
+mkdir -p "$ls_elink_home/.config" "$ls_dir/stow_empty"
+ln -s "$ls_dir/stow_empty" "$ls_elink_home/.config/lightxdm"
+set +e
+el_ls_out="$(HOME="$ls_elink_home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+el_ls_rc=$?
+set -e
+el_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$el_ls_out" || true)"
+if [[ $el_ls_rc -ne 0 ||
+  "$el_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — unavailable (missing command: /usr/bin/missing-helper)"* ||
+  "$el_i3_lines" != *"— unavailable (missing command: startx (xorg-xinit)); built-in: --de i3"$'\n'"  install: "*"install.sh --de i3" ]]; then
+  ls_report+=" [unavailable entry under a symlinked template directory: rc=$el_ls_rc, out=$el_ls_out]"
+fi
+# Every install path refuses a symlinked HOME, the built-in --de install included, so the built-in i3 is
+# unavailable with the gate's reason and no install: line, even with no startx, whose miss alone keeps that hint
+ln -s "$ls_dir/home" "$ls_dir/symlinked_home"
+# check_home_dir_safe names a symlinked home's target.
+ln -sf "$(command -v readlink)" "$ls_nostartx_bin/readlink"
+set +e
+sh_ls_out="$(HOME="$ls_dir/symlinked_home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+sh_ls_rc=$?
+set -e
+sh_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$sh_ls_out" || true)"
+if [[ $sh_ls_rc -ne 0 || "$sh_i3_lines" == *"  install: "* ||
+  "$sh_i3_lines" != *"— unavailable (Refusing unsafe home directory: $ls_dir/symlinked_home is a symlink to "*"); built-in: --de i3"* ]]; then
+  ls_report+=" [symlinked HOME: rc=$sh_ls_rc, out=$sh_ls_out]"
 fi
 
 # 3) Round-trip suggested init commands for Openbox X11 and spaced Wayland entry, then verify template exists note
@@ -27771,9 +27834,9 @@ if [[ $uw_rc -ne 0 || $uw_gd_miss_rc -ne 0 ||
 fi
 
 # --preflight and --guided leave out a custom entry that --install-session refuses: one whose other-type template
-# exists (a custom id uses one session template), for a Wayland (sway) and an X11 (ox) entry, and one whose own
-# template fails the gate's checks. No other custom entry is ready here, so the Next step names neither
-# --install-session nor any of these entries.
+# exists (a custom id uses one session template), as a dangling link for a Wayland entry (sway) and as a regular
+# file for an X11 one (ox), and one whose own template fails the gate's checks (ob). No other custom entry is
+# ready here, so the Next step names neither --install-session nor any of these entries.
 printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/fake-wm"
 chmod +x "$uw_wrap_bin/fake-wm"
 printf '[Desktop Entry]\nName=Sway\nExec=fake-wm\nType=Application\n' >"$uw_wrap_wl/sway.desktop"
@@ -27782,7 +27845,7 @@ printf '[Desktop Entry]\nName=Ox\nExec=fake-wm\nType=Application\n' >"$uw_wrap_x
 pf_skip_rc=0
 pf_skip_ready="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
 mkdir -p "$uw_wrap_home/.config/lightxdm"
-printf '#!/bin/bash\nexec fake-wm\n' >"$uw_wrap_home/.config/lightxdm/.xinitrc-sway"
+ln -s "$uw_wrap_dir/nowhere" "$uw_wrap_home/.config/lightxdm/.xinitrc-sway"
 printf '#!/bin/bash\nexec fake-wm\n' >"$uw_wrap_home/.config/lightxdm/.wayland-session-ox"
 printf '#!/bin/bash\nexec missing-x11-wm\n' >"$uw_wrap_home/.config/lightxdm/.xinitrc-ob"
 pf_skip_js="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
@@ -27794,19 +27857,27 @@ pf_skip_ox="$(run_uw_wrap_cmd --install-session ox --dry-run 2>&1)" || pf_skip_o
 pf_skip_ob_rc=0
 pf_skip_ob="$(run_uw_wrap_cmd --install-session ob --dry-run 2>&1)" || pf_skip_ob_rc=$?
 rm -rf "$uw_wrap_home/.config"
+# The gate refuses a symlinked ~/.config/lightxdm (a stow layout) before it looks for a template, so all three
+# are left out with no template at all.
+mkdir -p "$uw_wrap_home/.config" "$uw_wrap_dir/stow-lightxdm"
+ln -s "$uw_wrap_dir/stow-lightxdm" "$uw_wrap_home/.config/lightxdm"
+pf_link_js="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+rm -rf "$uw_wrap_home/.config" "$uw_wrap_dir/stow-lightxdm"
 rm -f "$uw_wrap_bin/fake-wm" "$uw_wrap_wl/sway.desktop" "$uw_wrap_x11/ob.desktop" "$uw_wrap_x11/ox.desktop"
 if [[ $pf_skip_rc -ne 0 || -s "$uw_wrap_dir/sudo.log" ||
   "$pf_skip_ready" != *"\"detected_custom_sessions\": [\"$uw_wrap_x11/ob.desktop\", \"$uw_wrap_x11/ox.desktop\", \"$uw_wrap_wl/sway.desktop\"]"* ||
   "$pf_skip_js" != *'"detected_custom_sessions": []'* || "$pf_skip_js" != *'"next_step": "'* ||
+  "$pf_link_js" != *'"detected_custom_sessions": []'* || "$pf_link_js" != *'"next_step": "'* ||
+  "$pf_link_js" == *"--install-session"* ||
   "$pf_skip_gd" != *"Next step: "* || "$pf_skip_gd" != *"Cancelled by user; no changes were made."* ||
   "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_wl/sway.desktop"* || "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ob.desktop"* ||
   "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ox.desktop"* || "$pf_skip_js$pf_skip_gd" == *"--install-session"* ||
   $pf_skip_sway_rc -ne 1 || "$pf_skip_sway" != *"a custom id uses one session template"* ||
   $pf_skip_ox_rc -ne 1 || "$pf_skip_ox" != *"a custom id uses one session template"* ||
   $pf_skip_ob_rc -ne 1 || "$pf_skip_ob" != *"Missing command: missing-x11-wm"* ]]; then
-  fail "install.sh --preflight/--guided offer a custom session --install-session refuses: rc=$pf_skip_rc/$pf_skip_sway_rc/$pf_skip_ox_rc/$pf_skip_ob_rc ready=[$pf_skip_ready] json=[$pf_skip_js] guided=[$pf_skip_gd] sway=[$pf_skip_sway] ox=[$pf_skip_ox] ob=[$pf_skip_ob]"
+  fail "install.sh --preflight/--guided offer a custom session --install-session refuses: rc=$pf_skip_rc/$pf_skip_sway_rc/$pf_skip_ox_rc/$pf_skip_ob_rc ready=[$pf_skip_ready] json=[$pf_skip_js] guided=[$pf_skip_gd] sway=[$pf_skip_sway] ox=[$pf_skip_ox] ob=[$pf_skip_ob] link=[$pf_link_js]"
 else
-  pass "install.sh --preflight and --guided leave out custom sessions whose other-type template exists or whose template fails the --install-session checks"
+  pass "install.sh --preflight and --guided leave out custom sessions whose other-type template exists, whose template fails the --install-session checks, or whose template directory the gate refuses"
 fi
 
 # 2. Wrapped .desktop entry exists, but its Exec command is missing
