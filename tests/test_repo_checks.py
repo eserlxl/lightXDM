@@ -371,6 +371,7 @@ class RepoIntegrityTests(unittest.TestCase):
             "python3 -Ximporttime tests/helper.py",
             "python3 -WBytecode tests/helper.py",
             "python3 -Wdefault:compile tests/helper.py",
+            '[[ $# -gt 0 ]] && out="$(python3 tests/helper.py)"',
         ]
         for line in bad_lines:
             with self.subTest(bad_line=line):
@@ -399,6 +400,7 @@ class RepoIntegrityTests(unittest.TestCase):
             "env -u SUDO_USER PYTHONDONTWRITEBYTECODE=1 python3 tests/helper.py",
             "command -p -v python3",
             "command -pv python3",
+            'echo ok # out="$(python3 tests/helper.py)"',
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

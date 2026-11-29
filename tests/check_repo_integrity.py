@@ -456,7 +456,8 @@ def _extract_subshells(text: str) -> list[str]:
                 in_quote = ch
                 i += 1
                 continue
-            if ch == "#":
+            # A comment starts only at a word start, so $#, ${#a[@]} and ${x#y} keep scanning.
+            if ch == "#" and (i == 0 or text[i - 1] in " \t;&|()<>"):
                 break
         if ch == "$" and i + 1 < n and text[i + 1] == "(":
             depth = 1
