@@ -7050,8 +7050,11 @@ fail_cp_bin="$TMP_DIR/bin_fail_cp"
 mkdir -p "$fail_cp_home" "$fail_cp_bin"
 printf '# user custom bash_profile\nexport EDITOR=vim\n' >"$fail_cp_home/.bash_profile"
 fail_cp_hash="$(sha256sum < "$fail_cp_home/.bash_profile")"
+# A copy that dies part-way (disk full, quota): the first half of the source reaches the destination.
 cat >"$fail_cp_bin/cp" <<'EOF'
 #!/usr/bin/env bash
+src="${*: -2:1}" dst="${*: -1}"
+head -c "$(($(wc -c <"$src") / 2))" -- "$src" >"$dst"
 exit 1
 EOF
 chmod +x "$fail_cp_bin/cp"
@@ -7083,6 +7086,29 @@ if [[ $status -ne 0 && "$output" == *"$recovery_hint"* && "$output" != *"lightXD
   pass "copy_dotfiles aborts on failed backup without overwriting ~/.bash_profile"
 else
   fail "copy_dotfiles on failed backup (status=$status, output=$output)"
+fi
+
+# The rerun with a working cp backs up the intact original, not a leftover of the failed copy.
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
+output="$(
+  env -u SHELLOPTS -u SUDO_USER \
+    HOME="$fail_cp_home" \
+    PATH="$STUB_BIN:$PATH" \
+    USER="testuser" \
+    bash -c '
+      source "$1/install.sh"
+      copy_dotfiles "i3"
+    ' bash "$REPO_ROOT" 2>&1
+)"
+status=$?
+set -e
+if [[ $status -eq 0 && -f "$fail_cp_home/.bash_profile.lightxdm.bak" && ! -L "$fail_cp_home/.bash_profile.lightxdm.bak" ]] &&
+  [[ "$(sha256sum < "$fail_cp_home/.bash_profile.lightxdm.bak")" == "$fail_cp_hash" ]] &&
+  [[ ! -e "$fail_cp_home/.bash_profile.lightxdm-edited" && ! -L "$fail_cp_home/.bash_profile.lightxdm-edited" ]]; then
+  pass "copy_dotfiles rerun after a failed backup backs up the intact ~/.bash_profile byte for byte"
+else
+  fail "copy_dotfiles rerun after failed backup (status=$status, output=$output)"
 fi
 
 fail_cp_edit_home="$TMP_DIR/home_fail_cp_edited"
@@ -7303,7 +7329,10 @@ fi
 
 # Case 67: a failing backup copy stops configure_pam before modifying LOGIN_FILE
 fail_sys_cp_dir="$TMP_DIR/sys_fail_cp"
-mkdir -p "$fail_sys_cp_dir"
+mkdir -p "$fail_sys_cp_dir/bin"
+# A cp that fails before writing anything: backup_login_pam_file does not remove a partial copy.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$fail_sys_cp_dir/bin/cp"
+chmod +x "$fail_sys_cp_dir/bin/cp"
 fail_pam_login="$fail_sys_cp_dir/login"
 printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$fail_pam_login"
 fail_pam_hash="$(sha256sum < "$fail_pam_login")"
@@ -7312,7 +7341,7 @@ set +e
 output="$(
   env -u SHELLOPTS -u SUDO_USER \
     LOGIN_FILE="$fail_pam_login" \
-    PATH="$fail_cp_bin:$STUB_BIN:$PATH" \
+    PATH="$fail_sys_cp_dir/bin:$STUB_BIN:$PATH" \
     bash -c '
       source "$1/install.sh"
       configure_pam "i3"
