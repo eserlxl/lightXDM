@@ -940,7 +940,19 @@ preview_uninstall() {
     local override_file="$override_dir/lightxdm-autologin.conf"
     local legacy_override="$override_dir/override.conf"
     local autologin_seen=0
-    if path_needs_sudo "$override_file" || path_needs_sudo "$legacy_override"; then
+    # enable-autologin.sh --disable refuses these paths (validate_override_paths 0), and the live run's
+    # set -e stops there, after the PAM restore. A trailing slash would hide a symlink from -L.
+    local clean_override_dir="$override_dir"
+    while [[ "$clean_override_dir" != "/" && "$clean_override_dir" == */ ]]; do
+      clean_override_dir="${clean_override_dir%/}"
+    done
+    if [[ -L "$clean_override_dir" || ( -e "$clean_override_dir" && ! -d "$clean_override_dir" ) ]]; then
+      autologin_status="refused-unsafe-path"
+      dry_warn_err "Warning: $clean_override_dir must be a directory (refusing symlink or non-directory path); uninstall would stop at the autologin step, after the PAM restore."
+    elif [[ -d "$clean_override_dir" && -d "$override_file" && ! -L "$override_file" ]]; then
+      autologin_status="refused-unsafe-path"
+      dry_warn_err "Warning: $override_file is a directory; expected a systemd drop-in file; uninstall would stop at the autologin step, after the PAM restore."
+    elif path_needs_sudo "$override_file" || path_needs_sudo "$legacy_override"; then
       autologin_status="unknown-needs-root"
       DRY_NEEDS_ROOT=true
       dry_action "TTY1 autologin ($override_dir): unknown (needs root)."

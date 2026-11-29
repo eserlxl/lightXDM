@@ -17166,6 +17166,42 @@ else
   fail "uninstall.sh --dry-run expanded-\$TERM override.conf:$un_aw_exp_report"
 fi
 
+# uninstall.sh --dry-run --json reports the autologin path refusal (symlinked getty dir, with or without a trailing
+# slash, or a directory drop-in) that stops the live run after the PAM restore, instead of predicting the removal
+un_unsafe_dir="$TMP_DIR/uninstall_unsafe_override"
+mkdir -p "$un_unsafe_dir/home" "$un_unsafe_dir/target.d" "$un_unsafe_dir/real.d/lightxdm-autologin.conf"
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_unsafe_dir/target.d/lightxdm-autologin.conf"
+ln -s "$un_unsafe_dir/target.d" "$un_unsafe_dir/link.d"
+un_unsafe_report=""
+for un_unsafe_case in "link.d:link.d" "link.d/:link.d" "real.d:real.d/lightxdm-autologin.conf"; do
+  set +e
+  un_unsafe_js="$(
+    env -u SUDO_USER HOME="$un_unsafe_dir/home" TARGET_HOME="$un_unsafe_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_unsafe_dir/missing" PAM_KEYRING_STATE="$un_unsafe_dir/missing" \
+      PAM_LOGIN_BASE_STATE="$un_unsafe_dir/missing" DM_STATE_FILE="$un_unsafe_dir/missing" \
+      OVERRIDE_DIR="$un_unsafe_dir/${un_unsafe_case%%:*}" POLKIT_RULE="$un_unsafe_dir/missing" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_unsafe_dir/err"
+  )"
+  un_unsafe_rc=$?
+  set -e
+  if [[ $un_unsafe_rc -ne 0 || -s "$un_unsafe_dir/err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+a = d["autologin"]
+assert a["status"] == "refused-unsafe-path", a
+assert a["remove_files"] == [] and a["keep_files"] == [], a
+assert any(w.startswith(f"Warning: {sys.argv[2]} ") and "uninstall would stop at the autologin step" in w for w in d["warnings"]), d["warnings"]
+' "$un_unsafe_js" "$un_unsafe_dir/${un_unsafe_case#*:}"; then
+    un_unsafe_report+=" [${un_unsafe_case%%:*}: rc=$un_unsafe_rc err=$(cat "$un_unsafe_dir/err") js=$un_unsafe_js]"
+  fi
+done
+if [[ -z "$un_unsafe_report" ]]; then
+  pass "uninstall.sh --dry-run --json reports the autologin path refusal instead of predicting the removal"
+else
+  fail "uninstall.sh --dry-run autologin path refusal:$un_unsafe_report"
+fi
+
 # install.sh --list-sessions discovers X11 and Wayland freedesktop entries without root or side effects
 ls_dir="$TMP_DIR/list_sessions"
 rm -rf "$ls_dir"
