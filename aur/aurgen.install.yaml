@@ -51,6 +51,13 @@ pam:
   permissions: read-only
   exclude: []
 
+# The modules install.sh sources from lib/ beside itself
+lib:
+  source: lib
+  destination: usr/share/$pkgname/lib
+  permissions: read-only
+  exclude: []
+
 # The pacman hook that reminds users to run lightxdm-update when /etc/pam.d/login.pacnew waits
 alpm:
   source: alpm

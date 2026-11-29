@@ -26,6 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
+├── lib/                     # modules install.sh sources (common.sh: log, script_cmd, check_root)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -75,6 +76,20 @@ lightXDM/
 └── LICENSE
 ```
 
+## install.sh modules
+
+`install.sh` is moving into modules under `lib/`, one per feature area: common, json, checks,
+desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
+preflight, status, repair and doctor. A module holds functions only, moved from `install.sh`
+unchanged; `install.sh` keeps its settings, constants and `main` with its argument parser, and
+loads each module with `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` where its functions
+stood, so the modules load from beside `install.sh` in a checkout, a copied tree or
+`/usr/share/lightxdm`, and a missing module stops `install.sh` with "No such file or directory".
+`lint.sh` lists every module and also checks it through `install.sh` with `shellcheck -x -a`, which
+follows those source lines; the package installs `lib/` to `/usr/share/lightxdm/lib`; a test that
+runs a copy of `install.sh` copies `lib/` beside it, and a test that reads a moved function's text
+reads its module. `uninstall.sh` stays one file for now.
+
 ## QEMU login test
 
 `bash tests/qemu-arch.sh [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|lightdm|relogin|recovery|package) ...]` (default: `plasma xfce`) proves the whole path on a real system: it builds an Arch Linux VM image in Docker with the requested desktops' packages (rebuilt only when the package set, `tests/qemu/build-image.sh` or the harness SSH key `id_vm.pub` changes), boots one VM per desktop with KVM, runs `install.sh --de <desktop>` as a test user, reboots, types the password at the TTY1 login, and checks twice that the desktop session starts (Xorg or Wayland as expected) and that PAM unlocked the keyring without a prompt. The second login proves an existing keyring unlocks too. An argument `<from>:<to>` (optionally `+<mode>`, such as `xfce:plasma+package`) installs `<from>`, then `<to>` in the same VM and checks `<to>` (for example, `xfce:plasma` verifies that switching desktops swaps the keyring PAM lines cleanly). An argument `<desktop>+autologin` installs with `--no-keyring --autologin`, checks `enable-autologin.sh --status`, and boots twice without typing a password. An argument `<desktop>+lightdm` (for example, `xfce+lightdm`) adds `lightdm` and `lightdm-gtk-greeter` to the image, enables LightDM before installation, checks that `install.sh` disables and records it, runs both password logins and keyring checks, then runs `uninstall.sh` and checks that LightDM is enabled again, the `display-manager.service` link points to `lightdm.service`, and the state file is removed. An argument `<desktop>+relogin` (or `<from>:<to>+relogin`) logs out through the desktop's session manager (Plasma, XFCE, GNOME; other desktops are logged out by force with `loginctl terminate-user`), waits until the login prompt is back while the user's other processes (for example the keyring daemon) may still run, logs in again in the same boot and repeats the session and keyring checks. An argument `<desktop>+recovery` installs with `--no-keyring --autologin`, makes the session crash immediately, and proves that auto-start pauses with `getty@tty1` still active, the paused TTY1 shell executes a command typed through QMP, and repairing the launcher and ending that shell starts the desktop. An argument `<desktop>+package` tests the AUR package instead of the copied tree: it builds `lightxdm` from the tracked files (staged or not) with `aurgen --build-only local` in a temporary clone, so `aur/` stays untouched (it needs `aurgen` and `makepkg`), installs it with `pacman -U`, checks the post-install and post-upgrade notes, sets up with `lightxdm-install --de <desktop>`, runs both logins, then `lightxdm-update` and a third login, and ends with `sudo lightxdm-uninstall` and `pacman -R lightxdm`. VM disks are opened with `-snapshot`, so every run starts from the same clean image.
@@ -98,7 +113,7 @@ aurgen aur-init     # first release only: sets up the local clone of the AUR rep
 aurgen aur-deploy   # pushes PKGBUILD, .SRCINFO and lightxdm.install to the AUR
 ```
 
-`aur/aurgen.install.yaml` decides the package layout (`bin/` to `/usr/bin`, the scripts, `dotfiles/` and
+`aur/aurgen.install.yaml` decides the package layout (`bin/` to `/usr/bin`, the scripts, `lib/`, `dotfiles/` and
 `pam/` to `/usr/share/lightxdm`, the README to `/usr/share/doc/lightxdm` and the guides to `/usr/share/doc/lightxdm/docs`), the signing key and the notes
 pacman prints after install and upgrade and before removal. aurgen generates every other file in `aur/`,
 and `aur/.gitignore` keeps them out of git.

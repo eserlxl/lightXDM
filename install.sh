@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lightXDM install script for Arch Linux
 # Installs a desktop and its TTY1 session, with PAM keyring unlock and optional autologin
+# shellcheck source-path=SCRIPTDIR
 set -e
 
 # --- Configuration ---
@@ -31,27 +32,7 @@ readonly LIGHTXDM_KEYRING_LINES=(
 
 # --- Functions ---
 
-# Log a message to the console
-log() {
-  echo "=> $1" >&2
-}
-# Print how to run bundled script $1 from any directory: bash and its shell-escaped path
-script_cmd() {
-  printf 'bash %q' "$SCRIPT_DIR/$1"
-}
-
-# Check for root privileges
-check_root() {
-  if [[ $EUID -eq 0 ]]; then
-    log "Do not run this script as root. Please run as a regular user."
-    exit 1
-  fi
-  if ! command -v sudo >/dev/null; then
-    log "sudo is required but not installed. Please install sudo and re-run."
-    log "Install it as root, then re-run: su -c 'pacman -S sudo'"
-    exit 1
-  fi
-}
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # Read the existing collection without activating the secret service or prompting.
 check_keyring_unlocked() {

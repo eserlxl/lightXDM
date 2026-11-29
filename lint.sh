@@ -8,6 +8,7 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 scripts=(
   install.sh
+  lib/common.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install
@@ -41,6 +42,8 @@ for script in "${scripts[@]}"; do
     # The sourced gpg-agent dotfiles export a command substitution in one step (SC2155).
     case "$script" in
       dotfiles/.gpg-agent-*) opts=(-e SC2155) ;;
+      # Follow the lib/ modules install.sh sources and report their warnings in this joint run.
+      install.sh) opts=(-x -a) ;;
       # Full dataflow analysis of the 21,000+ line test suite needs about 13 GB of memory.
       tests/run.sh) opts=(--extended-analysis=false) ;;
     esac

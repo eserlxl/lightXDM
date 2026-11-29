@@ -10516,7 +10516,7 @@ spaced_root="$TMP_DIR/dir with space/lightxdm"
 spaced_home="$TMP_DIR/spaced_home"
 mkdir -p "$spaced_root" "$spaced_home"
 cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$spaced_root/"
-cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/pam" "$spaced_root/"
+cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/pam" "$REPO_ROOT/lib" "$spaced_root/"
 set +e
 spaced_out="$(cd / && HOME="$spaced_home" PATH="$sudo_pw_dir:$PATH" bash "$spaced_root/install.sh" --init-template --de plasma 2>&1)"
 spaced_cmd="${spaced_out##*then run: }"
@@ -25654,7 +25654,7 @@ doc_past_repo="$doctor_dir/past_repo"
 rm -rf "$doc_past_repo"
 mkdir -p "$doc_past_repo"
 cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/enable-autologin.sh" "$doc_past_repo/"
-cp -r -- "$REPO_ROOT/dotfiles" "$doc_past_repo/"
+cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/lib" "$doc_past_repo/"
 reset_doctor_gnome_fixture
 {
   cat "$doc_past_repo/dotfiles/.bash_profile"
@@ -30816,6 +30816,7 @@ fi
 # Non-root live round-trip simulation using copied scripts (covers real configure_pam, configure_gnome_session_type, uninstall --keyring-only, enable-autologin)
 mkdir -p "$lm_case/sim/pam" "$lm_case/sim/dotfiles"
 cp "$REPO_ROOT/install.sh" "$lm_case/sim/install.sh"
+cp -r "$REPO_ROOT/lib" "$lm_case/sim/"
 cp "$REPO_ROOT/pam/gnome-session-type.conf" "$lm_case/sim/pam/gnome-session-type.conf"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/uninstall.sh" >"$lm_case/sim/uninstall.sh"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$lm_case/sim/enable-autologin.sh"
