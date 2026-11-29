@@ -10083,6 +10083,7 @@ main() {
   local install_session_dest=""
   local install_session_template_exists=0
   local pam_only=0
+  local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
   local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
@@ -10747,9 +10748,14 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
+    # The saved desktop skips the session-template check below: lightXDM installed it, and ~/.xinitrc
+    # keeps working after its template is gone.
     if [[ $de_specified -eq 0 ]]; then
       de="$(saved_install_de)" || exit 1
       de_specified=1
+      pam_only_saved=1
+    elif [[ -n "$de" && "$de" == "$(saved_install_de 2>/dev/null)" ]]; then
+      pam_only_saved=1
     fi
     # A PAM-only run installs no packages (custom ids need --no-packages anyway).
     no_packages=1
@@ -10934,7 +10940,7 @@ EOF
     esac
   fi
 
-  if [[ $de_specified -eq 1 && -z "$install_session" ]]; then
+  if [[ $de_specified -eq 1 && -z "$install_session" && $pam_only_saved -eq 0 ]]; then
     case "$de" in
       plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
       *)

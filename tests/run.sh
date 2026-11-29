@@ -13438,6 +13438,22 @@ if ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$po_saved_dir/login" ||
     "$(cat "$po_saved_choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ]]; then
   po_saved_report+=" [saved no_keyring=1 foreign kwallet: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
 fi
+# 6) The saved custom desktop's template is gone (~/.xinitrc keeps working): --pam-only without --de, and
+# with --de naming it as lightXDM's own hints do, still adds the keyring lines.
+rm -f -- "$po_saved_home/.config/lightxdm/.wayland-session-sway"
+for po_saved_de_args in "" "--de sway"; do
+  cp -- "$po_saved_stock" "$po_saved_dir/login"
+  rm -f -- "$po_saved_dir/pam-keyring"
+  printf 'de=sway\nno_packages=1\n' >"$po_saved_choices"
+  read -r -a po_saved_argv <<<"$po_saved_de_args"
+  po_saved_out="$(po_saved_run --pam-only "${po_saved_argv[@]}")" ||
+    po_saved_report+=" [no template ${po_saved_de_args:-without --de} failed: $po_saved_out]"
+  if ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$po_saved_dir/login" ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$po_saved_dir/login" ||
+    [[ "$po_saved_out" == *"Unsupported desktop environment"* ]]; then
+    po_saved_report+=" [no template ${po_saved_de_args:-without --de}: login=$(cat "$po_saved_dir/login") out=$po_saved_out]"
+  fi
+done
 if [[ -z "$po_saved_report" ]]; then
   pass "install.sh --pam-only defaults to saved desktop/keyring, keeps custom kwallet, and preserves install-choices for other desktops"
 else
