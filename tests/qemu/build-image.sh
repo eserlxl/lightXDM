@@ -130,4 +130,8 @@ cp "$root/boot/initramfs-vm.img" /out/initramfs.img
 rm -f /out/root.img
 mkfs.ext4 -q -L root -d "$root" /out/root.img 16G
 chown "$uid:$gid" /out/root.img /out/vmlinuz /out/initramfs.img /out/host_key.pub
+# The container's sandboxed download (DownloadUser = alpm) leaves 0700 download-* dirs owned by its
+# alpm uid in the shared cache: drop them and give the cache back to the user as well.
+rm -rf /var/cache/pacman/pkg/download-*
+chown -R "$uid:$gid" /var/cache/pacman/pkg
 echo rc=0 > /out/BUILD_DONE
