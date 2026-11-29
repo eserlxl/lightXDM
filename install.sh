@@ -835,6 +835,11 @@ preserve_dotfile() {
     fi
     return 0
   fi
+  # cp would block reading a FIFO and refuses a directory.
+  if [[ ! -L "$target" && ! -f "$target" ]]; then
+    log "ERROR: $target is not a regular file; move it aside, then re-run."
+    return 1
+  fi
 
   local tmpl target_sum="" recorded_sum=""
   if [[ -f "$target" && ! -L "$target" ]]; then
@@ -2369,9 +2374,9 @@ copy_dotfiles() {
         fi
         if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
           # Only an explicit install moves the user's file away; --update says what it changes.
-          if [[ -x "$wl_session" && $preview -eq 1 ]]; then
+          if [[ -f "$wl_session" && -x "$wl_session" && $preview -eq 1 ]]; then
             printf 'Dotfile: %s (stays: it starts instead of startx; --update)\n' "$wl_session"
-          elif [[ -x "$wl_session" ]]; then
+          elif [[ -f "$wl_session" && -x "$wl_session" ]]; then
             log "$wl_session is executable, so TTY1 starts it instead of startx; --update leaves it alone. Remove it, or make it non-executable, to start $de on TTY1."
           fi
         elif [[ $preview -eq 1 ]]; then
@@ -6355,9 +6360,13 @@ run_doctor() {
       active_launcher="$wl"
     fi
   elif [[ "$expected_mode" == x11 ]]; then
-    if [[ ( -e "$wl" || -L "$wl" ) && -x "$wl" ]]; then
+    if [[ -f "$wl" && -x "$wl" ]]; then
       printf -v diag_msg '%s is executable and shadows X11 %s for de=%s — remove %s or run: chmod -x ~/.wayland-session' "$wl" "$xi" "$de" "$wl"
       diag_record_check "$json_mode" "Wayland launcher shadow" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -e "$wl" && ! -L "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is not a regular file, so --recover and installs stop on it — move it aside' "$wl"
+      diag_record_check "$json_mode" "Wayland launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     fi
     if [[ -L "$xi" ]]; then
@@ -6403,7 +6412,7 @@ run_doctor() {
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$wl" && ! -f "$wl" ]]; then
-      printf -v diag_msg '%s is not a regular file — remove or run: %s --de <id>' "$wl" "$install_cmd"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>' "$wl" "$install_cmd"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$wl" && -x "$wl" ]]; then
@@ -6429,7 +6438,7 @@ run_doctor() {
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$xi" && ! -f "$xi" ]]; then
-      printf -v diag_msg '%s is not a regular file — restore with: %s --de <id>' "$xi" "$install_cmd"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>' "$xi" "$install_cmd"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$xi" ]]; then
@@ -7739,7 +7748,7 @@ run_fix() {
       need_home_recover=1
     fi
   else
-    if [[ ( -e "$wl" || -L "$wl" ) && -x "$wl" ]]; then
+    if [[ -f "$wl" && -x "$wl" ]]; then
       need_home_recover=1
     elif [[ ( -L "$xi" && ( ! -e "$xi" || ! -f "$xi" ) ) || ! -f "$xi" || ! -r "$xi" ]] ||
       ! check_template_syntax "$xi" >/dev/null 2>&1 ||

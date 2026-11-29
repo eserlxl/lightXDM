@@ -13376,6 +13376,13 @@ mv -- "$upd_record.tmp" "$upd_record"
 upd_log="$(upd_dotfiles update)" || upd_report+=" [update for a new dotfile failed: $upd_log]"
 cmp -s "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" ||
   upd_report+=" [new dotfile not installed]"
+# An executable directory ~/.wayland-session starts nothing (the login hooks need a regular file).
+rm -f -- "$upd_home/.wayland-session"
+mkdir -m 755 -- "$upd_home/.wayland-session"
+upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a directory .wayland-session failed: $upd_preview]"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a directory .wayland-session failed: $upd_log]"
+[[ "$upd_preview $upd_log" != *"instead of startx"* ]] || upd_report+=" [directory .wayland-session called a launcher: $upd_preview $upd_log]"
+rmdir -- "$upd_home/.wayland-session"
 if [[ -z "$upd_report" ]]; then
   pass "install.sh --update refreshes only unchanged lightXDM dotfiles and leaves edited, symlinked and removed ones as they are"
 else
@@ -21306,7 +21313,8 @@ EOF
 chmod +x "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
 
 run_doctor_cmd() {
-  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  # DOCTOR_TIMEOUT bounds a run that could block on a FIFO launcher.
+  ${DOCTOR_TIMEOUT:+timeout "$DOCTOR_TIMEOUT"} env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
     HOME="$doctor_home" \
     USER="testuser" \
     XDG_STATE_HOME="$doctor_state" \
@@ -21446,6 +21454,25 @@ then
   doctor_ok=0
   doctor_report+=" x11-shadowed-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_shadow.err") out=[$doc_js_shadow];"
 fi
+
+# A FIFO or an executable directory ~/.wayland-session shadows nothing (the login hooks need a regular file),
+# but --recover and installs stop on it
+for doc_wl_kind in fifo dir; do
+  rm -f "$doctor_home/.wayland-session"
+  if [[ "$doc_wl_kind" == fifo ]]; then
+    mkfifo "$doctor_home/.wayland-session"
+  else
+    mkdir -m 755 "$doctor_home/.wayland-session"
+  fi
+  doc_rc=0
+  doc_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  rm -rf "$doctor_home/.wayland-session"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Wayland launcher: FAIL ($doctor_home/.wayland-session is not a regular file, so --recover and installs stop on it — move it aside)"* ||
+    "$doc_out" == *"shadows X11"* || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *"Doctor: FAIL"* ]]; then
+    doctor_ok=0
+    doctor_report+=" x11-$doc_wl_kind-wl rc=$doc_rc out=[$doc_out];"
+  fi
+done
 
 # Non-executable ~/.wayland-session for Wayland
 reset_doctor_gnome_fixture
@@ -23384,6 +23411,18 @@ if [[ $rec_rc -ne 0 ]] || ! cmp -s "$doctor_home/.xinitrc" "$REPO_ROOT/dotfiles/
   recover_report+=" explicit-de rc=$rec_rc out=[$rec_out];"
 fi
 
+# A FIFO ~/.xinitrc stops --recover with move-aside advice instead of blocking in its backup copy
+reset_doctor_gnome_fixture
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+mkfifo "$doctor_home/.xinitrc"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+rm -f "$doctor_home/.xinitrc"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.xinitrc is not a regular file; move it aside, then re-run."* ]]; then
+  recover_ok=0
+  recover_report+=" fifo-xinitrc rc=$rec_rc out=[$rec_out];"
+fi
+
 # Bad custom template aborts before clearing no-autostart or modifying dotfiles and prints fix-it note
 reset_doctor_gnome_fixture
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state/lightxdm"
@@ -24138,10 +24177,24 @@ mkdir -p "$doctor_home/.xinitrc"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 rmdir "$doctor_home/.xinitrc"
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL"* || "$doc_out" != *"is not a regular file"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>)"* ||
+  "$doc_out" == *"restore with:"* || "$doc_out" == *"Doctor: PASS"* ]]; then
   doc_node_ok=0
   doc_node_report+=" dir-xi-node rc=$doc_rc out=[$doc_out];"
 fi
+
+# 2b) The same advice for a FIFO ~/.xinitrc and a FIFO ~/.wayland-session, which an install would block on
+for doc_node_fifo in .xinitrc .wayland-session; do
+  mkfifo "$doctor_home/$doc_node_fifo"
+  doc_rc=0
+  doc_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  rm -f "$doctor_home/$doc_node_fifo"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/$doc_node_fifo is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>)"* ||
+    "$doc_out" == *"Doctor: PASS"* ]]; then
+    doc_node_ok=0
+    doc_node_report+=" fifo-$doc_node_fifo-node rc=$doc_rc out=[$doc_out];"
+  fi
+done
 
 # 3) install-choices without de= and no launchers reports missing launcher FAIL
 printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
@@ -27616,6 +27669,20 @@ if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* ]]; th
   fix_ok=0
   fix_report+=" healthy-live rc=$fx_rc out=[$fx_out];"
 fi
+
+# 1b. A symlink to an executable directory at ~/.wayland-session shadows nothing (the login hooks need a
+# regular file), so --fix starts no home recovery and leaves it in place
+mkdir -m 755 "$fix_dir/wl-dir"
+ln -s "$fix_dir/wl-dir" "$fix_home/.wayland-session"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.wayland-session" ||
+  "$fx_out" == *"Recovering lightXDM home session"* || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" exec-dir-symlink-wl rc=$fx_rc out=[$fx_out];"
+fi
+rm -f "$fix_home/.wayland-session"
+rmdir "$fix_dir/wl-dir"
 
 # 2. Home-only broken/paused + zsh hook fixes without invoking sudo
 reset_fix_fixture i3
