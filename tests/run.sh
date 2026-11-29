@@ -24930,7 +24930,10 @@ fi
 
 is_rc=0
 is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet 2>&1)" || is_rc=$?
-if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-sway" || ! -x "$isess_home/.wayland-session" ]] ||
+# The run installs right away, so it names the new template but no "then run:" command.
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-sway" || ! -x "$isess_home/.wayland-session" ||
+  "$is_out" == *"then run:"* ||
+  "$is_out" != *"Created session template $isess_home/.config/lightxdm/.wayland-session-sway from $isess_wl/sway.desktop."* ]] ||
   ! grep -Fq 'exec sway --unsupported-gpu' "$isess_home/.wayland-session" ||
   ! grep -Fq 'pam_kwallet5.so' "$isess_etc/pam.d/login" ||
   ! grep -Fxq 'de=sway' "$isess_state/lightxdm/install-choices" ||

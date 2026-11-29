@@ -10969,7 +10969,9 @@ EOF
   if [[ -n "$install_session" ]]; then
     check_tty1_getty || exit 1
     if [[ $install_session_template_exists -eq 0 ]]; then
-      init_xinitrc_template "$de" "$install_session_wayland" "$install_session" "" 0 "$uwsm" || exit 1
+      # quiet: its "then run: --no-packages --de" hint names the install this run is already doing.
+      init_xinitrc_template "$de" "$install_session_wayland" "$install_session" "" 1 "$uwsm" || exit 1
+      log "Created session template $install_session_dest from $install_session."
     else
       log "Using existing session template $install_session_dest (preserving customizations)."
     fi
