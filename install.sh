@@ -7096,11 +7096,11 @@ run_doctor() {
       issues=$((issues + 1))
     fi
   elif [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
-    printf -v diag_msg '%s — restore pambase or re-run %s %s' "$LOGIN_PATH_REASON" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+    printf -v diag_msg '%s — remove or fix it so %s is a regular file again (reinstall util-linux with sudo pacman -S util-linux, or restore %s.lightxdm.bak), then re-run %s %s' "$LOGIN_PATH_REASON" "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
     diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
-    printf -v diag_msg '%s is missing — restore pambase or re-run %s %s' "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+    printf -v diag_msg '%s is missing — reinstall util-linux (sudo pacman -S util-linux) or restore %s.lightxdm.bak, then re-run %s %s' "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
     diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
     issues=$((issues + 1))
   else
@@ -7620,7 +7620,7 @@ inspect_fix_pam_state() {
     log "ERROR: $LOGIN_PATH_REASON; lightXDM requires a valid regular file."
     return 1
   elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
-    log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it. Reinstall pambase or restore ${LOGIN_FILE}.lightxdm.bak."
+    log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it. Reinstall util-linux (sudo pacman -S util-linux) or restore ${LOGIN_FILE}.lightxdm.bak."
     return 1
   fi
   return 0

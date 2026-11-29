@@ -21371,9 +21371,23 @@ rm -f "$doctor_etc/pam.d/login"
 ln -s "$doctor_etc/missing_login_target" "$doctor_etc/pam.d/login"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"broken symlink"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"broken symlink"* ||
+  "$doc_out" != *"remove or fix it so $doctor_etc/pam.d/login is a regular file again (reinstall util-linux"* ||
+  "$doc_out" == *"pambase"* ]]; then
   doctor_ok=0
   doctor_report+=" sym-login-broken rc=$doc_rc out=[$doc_out];"
+fi
+
+# A missing login file points at its owner, util-linux (pambase ships only the system-* files).
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"PAM login: FAIL ($doctor_etc/pam.d/login is missing — reinstall util-linux (sudo pacman -S util-linux) or restore $doctor_etc/pam.d/login.lightxdm.bak, then re-run "* ||
+  "$doc_out" == *"pambase"* ]]; then
+  doctor_ok=0
+  doctor_report+=" login-missing rc=$doc_rc out=[$doc_out];"
 fi
 
 reset_doctor_gnome_fixture
@@ -26799,6 +26813,18 @@ fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
 if [[ $fx_rc -eq 0 || "$fx_out" != *"not a regular file"* ]]; then
   fix_ok=0
   fix_report+=" sym-dir-target-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# A missing login file points at its owner, util-linux (pambase ships only the system-* files).
+reset_fix_fixture i3
+rm -f "$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || -e "$fix_etc/pam.d/login" ||
+  "$fx_out" != *"ERROR: $fix_etc/pam.d/login is missing; lightXDM will not create it. Reinstall util-linux (sudo pacman -S util-linux) or restore $fix_etc/pam.d/login.lightxdm.bak."* ||
+  "$fx_out" == *"pambase"* ]]; then
+  fix_ok=0
+  fix_report+=" login-missing-dry rc=$fx_rc out=[$fx_out];"
 fi
 
 # 8. Outdated managed zsh hook refreshes cleanly via --fix without sudo; malformed/symlinked/outside-home hooks fail before sudo
