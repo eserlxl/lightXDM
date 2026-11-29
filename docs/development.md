@@ -15,7 +15,9 @@ Both `tests/docker-arch.sh` and `tests/qemu-arch.sh` accept `--strict` (or
 `install.sh` and `uninstall.sh` recognize a home file that an older lightXDM version installed by
 its sha256 in `dotfiles/template-history.sha256`, which lists every version of every bundled
 template, so the check also works in a copy without `.git`. After editing a template in
-`dotfiles/`, regenerate the list with `bash tests/template-history.sh > dotfiles/template-history.sha256`;
+`dotfiles/`, regenerate the list through a temporary file, so a run that fails or refuses (as in a
+shallow clone) leaves the list as it was:
+`bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256`;
 `bash tests/template-history.sh --check` (run by `lint.sh` and `tests/run.sh`) fails until the list
 matches the git history.
 

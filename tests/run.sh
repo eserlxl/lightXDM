@@ -5393,7 +5393,7 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     [[ -n "$template_history" && "$template_history" == "$(<"$REPO_ROOT/dotfiles/template-history.sha256")" ]]; then
     pass "dotfiles/template-history.sha256 lists every version of the bundled home templates"
   else
-    fail "dotfiles/template-history.sha256 is stale; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256"
+    fail "dotfiles/template-history.sha256 is stale; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256"
   fi
 else
   skip "dotfiles/template-history.sha256 matches the git history (not a git checkout)"
@@ -5413,7 +5413,8 @@ else
   env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" add -- tests/template-history.sh dotfiles/.bash_profile
   env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m first
   printf '#!/usr/bin/env bash\necho v2\n' >"$th_full_dir/dotfiles/.bash_profile"
-  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" add -- dotfiles/.bash_profile
+  printf 'committed list\n' >"$th_full_dir/dotfiles/template-history.sha256"
+  env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" add -- dotfiles/.bash_profile dotfiles/template-history.sha256
   env -u GIT_DIR -u GIT_WORK_TREE git -C "$th_full_dir" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m second
   env -u GIT_DIR -u GIT_WORK_TREE git clone -q --depth 1 "file://$th_full_dir" "$th_shallow_dir"
 
@@ -5442,6 +5443,21 @@ else
     pass "tests/template-history.sh skips --check and refuses generate in a shallow clone"
   else
     fail "tests/template-history.sh shallow-clone behavior (chk_rc=$th_sh_chk_rc chk_out=$th_sh_chk_out gen_rc=$th_sh_gen_rc gen_out=$th_sh_gen_out gen_err=$th_sh_gen_err)"
+  fi
+
+  # The regenerate command docs/development.md prints keeps the committed list when generation is refused.
+  # shellcheck disable=SC2016 # the backticks are Markdown code-span delimiters
+  th_doc_cmd="$(sed -n 's/.*`\(bash tests\/template-history\.sh > [^`]*\)`.*/\1/p' "$REPO_ROOT/docs/development.md")"
+  set +e
+  (
+    cd "$th_shallow_dir" || exit 1
+    env -u GIT_DIR -u GIT_WORK_TREE bash -c "$th_doc_cmd"
+  ) >/dev/null 2>&1
+  set -e
+  if [[ -n "$th_doc_cmd" ]] && cmp -s "$th_full_dir/dotfiles/template-history.sha256" "$th_shallow_dir/dotfiles/template-history.sha256"; then
+    pass "docs/development.md's regenerate command leaves template-history.sha256 intact when a shallow clone refuses"
+  else
+    fail "docs/development.md's regenerate command changed template-history.sha256 in a shallow clone (cmd=$th_doc_cmd, list=$(cat "$th_shallow_dir/dotfiles/template-history.sha256" 2>&1))"
   fi
 fi
 

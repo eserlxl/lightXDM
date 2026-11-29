@@ -4,7 +4,7 @@
 # Print one "<sha256>  <pathspec>" line for every version of each bundled home-dotfile template:
 # every blob in the git history of the pathspecs is_past_lightxdm_template knows, plus the tracked
 # working-tree files. After editing a template, regenerate the list the scripts read:
-#   bash tests/template-history.sh > dotfiles/template-history.sha256
+#   bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
@@ -86,7 +86,7 @@ if [[ "$mode" == "check" ]]; then
     exit 0
   fi
   if [[ ! -f dotfiles/template-history.sha256 ]]; then
-    echo "Error: dotfiles/template-history.sha256 is missing; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256" >&2
+    echo "Error: dotfiles/template-history.sha256 is missing; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256" >&2
     exit 1
   fi
   generated="$(generate_history)"
@@ -96,7 +96,7 @@ if [[ "$mode" == "check" ]]; then
     echo "dotfiles/template-history.sha256 is up to date."
     exit 0
   fi
-  echo "Error: dotfiles/template-history.sha256 is stale; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256" >&2
+  echo "Error: dotfiles/template-history.sha256 is stale; regenerate it: bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256" >&2
   if command -v diff >/dev/null 2>&1; then
     diff -u dotfiles/template-history.sha256 <(printf '%s\n' "$generated") >&2 || true
   fi
