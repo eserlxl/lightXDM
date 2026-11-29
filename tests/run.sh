@@ -16907,7 +16907,8 @@ cat >"$ls_dir/bin/gnome-session" <<'EOF'
 exit 0
 EOF
 cp "$ls_dir/bin/openbox" "$ls_dir/root/usr/bin/i3"
-chmod +x "$ls_dir/bin/openbox" "$ls_dir/bin/hyprland" "$ls_dir/bin/gnome-session" "$ls_dir/root/usr/bin/i3"
+cp "$ls_dir/bin/openbox" "$ls_dir/bin/sway"
+chmod +x "$ls_dir/bin/openbox" "$ls_dir/bin/hyprland" "$ls_dir/bin/gnome-session" "$ls_dir/bin/sway" "$ls_dir/root/usr/bin/i3"
 
 ls_report=""
 
@@ -16978,6 +16979,11 @@ cat >"$ls_dir/root/usr/share/wayland-sessions/missingcmd.desktop" <<'EOF'
 Name=Missing Cmd
 Exec=missing-wayland-wm-bin
 EOF
+cat >"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway Helper
+Exec=sway /usr/bin/missing-helper --flag
+EOF
 
 : >"$STUB_LOG"
 set +e
@@ -17004,6 +17010,45 @@ fi
 # Verify no init line is emitted for unavailable/unsupported entries
 if grep -A1 -E 'Missing Try|Bad Field|Missing Cmd' <<<"$full_ls_out" | grep -q '^[[:space:]]*init:'; then
   ls_report+=" [unexpected init line on non-ready entry]"
+fi
+
+# 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one
+# keeps its --de hint) and a missing absolute Exec word makes a Wayland entry unavailable
+ls_nostartx_bin="$ls_dir/nostartx_bin"
+mkdir -p "$ls_nostartx_bin"
+cp "$ls_dir/bin/"{openbox,hyprland,gnome-session,sway} "$ls_nostartx_bin/"
+ln -sf "$(command -v dirname)" "$ls_nostartx_bin/dirname"
+ls_bash="$(command -v bash)"
+set +e
+nx_ls_out="$(HOME="$ls_dir/home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+nx_ls_rc=$?
+nx_ls_json="$(HOME="$ls_dir/home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions --json 2>&1)"
+nx_ls_json_rc=$?
+set -e
+nx_ob_lines="$(grep -A1 -F -- "[x11] Openbox (" <<<"$nx_ls_out" || true)"
+nx_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$nx_ls_out" || true)"
+nx_ob_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.desktop\"" <<<"$nx_ls_json" || true)"
+nx_sway_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$nx_ls_json" || true)"
+if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
+  "$nx_ob_lines" != *"— unavailable (missing command: startx (xorg-xinit)); desktop: OPENBOX"* ||
+  "$nx_ob_lines" == *"  init: "* || "$nx_ob_lines" == *"  install: "* ||
+  "$nx_i3_lines" != *"— unavailable (missing command: startx (xorg-xinit)); built-in: --de i3"$'\n'"  install: "*"install.sh --de i3" ||
+  "$nx_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — unavailable (missing command: /usr/bin/missing-helper)"* ||
+  "$nx_ob_json" != *'"ready": false'* || "$nx_ob_json" != *'"missing_command": "startx"'* ||
+  "$nx_sway_json" != *'"ready": false'* || "$nx_sway_json" != *'"missing_command": "/usr/bin/missing-helper"'* ]]; then
+  ls_report+=" [no startx or missing absolute Exec word: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
+fi
+# The gate reuses an existing Wayland template and checks only that, so Sway Helper is ready with one
+# (a separate HOME: 2b asserts that no ~/.config exists)
+ls_tmpl_home="$ls_dir/tmpl_home"
+mkdir -p "$ls_tmpl_home/.config/lightxdm"
+printf '#!/bin/bash\nexec sway\n' >"$ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"
+set +e
+tm_ls_out="$(HOME="$ls_tmpl_home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+tm_ls_rc=$?
+set -e
+if [[ $tm_ls_rc -ne 0 || "$tm_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — ready; template exists: $ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"* ]]; then
+  ls_report+=" [existing Wayland template: rc=$tm_ls_rc, out=$tm_ls_out]"
 fi
 
 # 3) Round-trip suggested init commands for Openbox X11 and spaced Wayland entry, then verify template exists note
@@ -19976,6 +20021,28 @@ Name=Decoy User WM
 Exec=id
 Type=Application
 EOF
+# A Wayland entry missing an absolute Exec word is ready only when its template exists (the gate reuses it).
+cat >"$preflight_decoy_root/usr/share/wayland-sessions/decoy-wl.desktop" <<'EOF'
+[Desktop Entry]
+Name=Decoy Wayland
+Exec=/usr/bin/decoy-wm /usr/bin/decoy-missing-helper
+Type=Application
+EOF
+preflight_decoy_tmpl_home="$preflight_dir/decoy_tmpl_home"
+mkdir -p "$preflight_decoy_tmpl_home/.config/lightxdm"
+printf '#!/bin/bash\nexec /usr/bin/decoy-wm\n' >"$preflight_decoy_tmpl_home/.config/lightxdm/.wayland-session-decoy-wl"
+# Without startx on PATH the X11 Decoy WM is not ready, as --install-session would refuse it.
+set +e
+pf_decoy_nostartx_js="$(env -i HOME="$preflight_decoy_tmpl_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SESSION_ROOT="$preflight_decoy_root" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_decoy_nostartx.err")"
+pf_decoy_nostartx_js_rc=$?
+set -e
+# X11 entries count as ready only with startx on PATH.
+printf '#!/bin/sh\nexit 0\n' >"$preflight_bin/startx"
+chmod +x "$preflight_bin/startx"
 
 set +e
 pf_decoy_ignored="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$preflight_bin" \
@@ -20001,6 +20068,7 @@ pf_decoy_active_js="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$p
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_decoy_active.err")"
 pf_decoy_active_js_rc=$?
 set -e
+rm -f "$preflight_bin/startx"
 if [[ $pf_decoy_ignored_rc -ne 0 || "$pf_decoy_ignored" != *"Detected desktop(s): none installed"* ||
   "$pf_decoy_ignored" == *"Detected custom session(s)"* ||
   "$pf_decoy_ignored" == *"Decoy WM"* || "$pf_decoy_ignored" == *"Decoy User WM"* ||
@@ -20010,14 +20078,18 @@ if [[ $pf_decoy_ignored_rc -ne 0 || "$pf_decoy_ignored" != *"Detected desktop(s)
   "$pf_decoy_active" != *"Detected custom session(s): Decoy WM ($preflight_decoy_root/usr/share/xsessions/decoy-wm.desktop)"* ||
   "$pf_decoy_active" == *"Decoy User WM"* ||
   "$pf_decoy_active" != *"--install-session "*"decoy-wm.desktop --dry-run"* ||
-  $pf_decoy_active_js_rc -ne 0 || -s "$preflight_dir/js_decoy_active.err" ]] ||
-  ! IGNORED_JSON="$pf_decoy_ignored_js" ACTIVE_JSON="$pf_decoy_active_js" \
+  $pf_decoy_active_js_rc -ne 0 || -s "$preflight_dir/js_decoy_active.err" ||
+  $pf_decoy_nostartx_js_rc -ne 0 || -s "$preflight_dir/js_decoy_nostartx.err" ]] ||
+  ! IGNORED_JSON="$pf_decoy_ignored_js" ACTIVE_JSON="$pf_decoy_active_js" NOSTARTX_JSON="$pf_decoy_nostartx_js" \
     DECOY_ENTRY="$preflight_decoy_root/usr/share/xsessions/decoy-wm.desktop" \
+    DECOY_WL_ENTRY="$preflight_decoy_root/usr/share/wayland-sessions/decoy-wl.desktop" \
     PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 ignored = json.loads(os.environ["IGNORED_JSON"])
 active = json.loads(os.environ["ACTIVE_JSON"])
+nostartx = json.loads(os.environ["NOSTARTX_JSON"])
 decoy_entry = os.environ["DECOY_ENTRY"]
+assert nostartx["detected_custom_sessions"] == [os.environ["DECOY_WL_ENTRY"]], nostartx
 assert ignored["ready"] is True and ignored["detected_custom_sessions"] == [], ignored
 ignored_checks = {c["name"]: c for c in ignored["checks"]}
 assert "Detected custom session(s)" not in ignored_checks, ignored_checks
@@ -20028,7 +20100,7 @@ assert f"Decoy WM ({decoy_entry})" in active_checks["Detected custom session(s)"
 PY
 then
   preflight_ok=0
-  preflight_report+=" [session_root decoy isolation rc=$pf_decoy_ignored_rc/$pf_decoy_ignored_js_rc/$pf_decoy_active_rc/$pf_decoy_active_js_rc ignored=$pf_decoy_ignored active=$pf_decoy_active]"
+  preflight_report+=" [session_root decoy isolation rc=$pf_decoy_ignored_rc/$pf_decoy_ignored_js_rc/$pf_decoy_active_rc/$pf_decoy_active_js_rc/$pf_decoy_nostartx_js_rc ignored=$pf_decoy_ignored active=$pf_decoy_active nostartx=$pf_decoy_nostartx_js]"
 fi
 
 if [[ $preflight_ok -eq 1 ]]; then
@@ -27347,7 +27419,9 @@ case "${1:-}" in
   list-unit-files) ;;
 esac
 EOF
-chmod +x "$onb_case/bin"/{id,getent,sudo,pacman,systemctl}
+# X11 entries count as ready only with startx on PATH.
+printf '#!/bin/bash\nexit 0\n' >"$onb_case/bin/startx"
+chmod +x "$onb_case/bin"/{id,getent,sudo,pacman,systemctl,startx}
 printf '#!/bin/bash\nexit 0\n' >"$onb_case/sess/usr/bin/fake-hyprland"
 printf '#!/bin/bash\nexit 0\n' >"$onb_case/sess/usr/bin/fake-openbox"
 printf '#!/bin/bash\nexit 0\n' >"$onb_case/sess/usr/bin/fake-xfce"

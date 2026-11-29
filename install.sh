@@ -1273,7 +1273,10 @@ unwrap_uwsm_start_exec() {
 }
 
 # Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON}.
+# Session type $1 (x11 or wayland) adds the --install-session gate's startx or absolute Exec word check;
+# like the gate, the word check is skipped when the Wayland template $2 is a regular file (it is reused).
 desktop_session_missing_reason() {
+  local session_type="${1:-}"
   _SESSION_MISSING_CMD=""
   _SESSION_MISSING_REASON=""
   if [[ -n "$SESSION_ENTRY_TRY_EXEC" ]] && ! session_command_exists "$SESSION_ENTRY_TRY_EXEC"; then
@@ -1304,6 +1307,24 @@ desktop_session_missing_reason() {
       _SESSION_MISSING_REASON="missing command: $_UWSM_WRAPPED_CMD"
       return 1
     fi
+  fi
+  if [[ "$session_type" == wayland && ( ! -f "${2:-}" || -L "${2:-}" ) ]]; then
+    local wl_tokens=() wl_token
+    # shellcheck disable=SC2162
+    read -a wl_tokens <<< "${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
+    for wl_token in "${wl_tokens[@]}"; do
+      [[ "$wl_token" == -* ]] && break
+      [[ "$wl_token" == /* ]] || continue
+      if [[ ! -f "${SESSION_ROOT:-}$wl_token" || ! -x "${SESSION_ROOT:-}$wl_token" ]]; then
+        _SESSION_MISSING_CMD="$wl_token"
+        _SESSION_MISSING_REASON="missing command: $wl_token"
+        return 1
+      fi
+    done
+  elif [[ "$session_type" == x11 ]] && ! command -v startx >/dev/null 2>&1; then
+    _SESSION_MISSING_CMD="startx"
+    _SESSION_MISSING_REASON="missing command: startx (xorg-xinit)"
+    return 1
   fi
   return 0
 }
@@ -1392,7 +1413,7 @@ list_desktop_sessions() {
         exec_value="${SESSION_ENTRY_EXEC_LINE#exec }"
         label="${SESSION_ENTRY_NAME:-${entry##*/}}"
         suggested_id="$(suggest_custom_session_id "$entry")"
-        if desktop_session_missing_reason; then
+        if desktop_session_missing_reason "$session_type" "$HOME/.config/lightxdm/.wayland-session-$suggested_id"; then
           entry_ready="true"
           entry_status="ready"
           ready_count=$((ready_count + 1))
@@ -1445,6 +1466,9 @@ list_desktop_sessions() {
             else
               printf '  install: %s\n' "$install_session_cmd"
             fi
+          elif [[ -n "$builtin_id" && "$missing_cmd" == startx ]]; then
+            # The built-in install adds xorg-xinit before it checks startx.
+            printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
           fi
         fi
       else
@@ -4792,7 +4816,7 @@ collect_ready_custom_sessions() {
       if parse_desktop_session_entry "$s_entry"; then
         [[ $SESSION_ENTRY_HIDDEN -eq 0 && $SESSION_ENTRY_NO_DISPLAY -eq 0 ]] || continue
         is_builtin_de_id "$s_stem" && continue
-        desktop_session_missing_reason || continue
+        desktop_session_missing_reason "$s_type" "$HOME/.config/lightxdm/.wayland-session-$(suggest_custom_session_id "$s_entry")" || continue
         s_label="${SESSION_ENTRY_NAME:-${s_entry##*/}}"
         _CUSTOM_SESSION_ENTRIES+=("$s_entry")
         _CUSTOM_SESSION_TYPES+=("$s_type")
