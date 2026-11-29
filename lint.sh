@@ -68,7 +68,7 @@ if command -v git >/dev/null 2>&1 && [[ -e "$SCRIPT_DIR/.git" ]] && git -C "$SCR
     if [[ "$listed" -eq 0 ]]; then
       missing_scripts+=("$tracked_file")
     fi
-  done < <(git -C "$SCRIPT_DIR" ls-files -z -- '*.sh' 'dotfiles/.*')
+  done < <(git -C "$SCRIPT_DIR" ls-files -z -- '*.sh' 'dotfiles/.*' 'bin/*')
   if [[ ${#missing_scripts[@]} -gt 0 ]]; then
     echo "Error: lint.sh scripts=() misses tracked shell/dotfile files: ${missing_scripts[*]}" >&2
     exit 1

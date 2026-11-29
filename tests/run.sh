@@ -5452,7 +5452,7 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   while IFS= read -r lint_file; do
     [[ -z "$lint_file" || "$lint_file" == *.desktop ]] && continue
     grep -Fxq -- "$lint_file" <<<"$lint_listed" || lint_missing+=("$lint_file")
-  done < <(git -C "$REPO_ROOT" ls-files -- '*.sh' 'dotfiles/.*')
+  done < <(git -C "$REPO_ROOT" ls-files -- '*.sh' 'dotfiles/.*' 'bin/*')
   if [[ ${#lint_missing[@]} -eq 0 ]]; then
     pass "lint.sh lists every tracked shell script and session template"
   else
@@ -5553,6 +5553,27 @@ else
     pass "lint.sh rejects synthetic Python syntax error with zero __pycache__ or *.pyc"
   else
     fail "lint.sh Python syntax-error rejection (rc=$lint_py_rc, cache=$lint_py_cache, output=$lint_py_out)"
+  fi
+
+  # A tracked bin/ launcher missing from scripts=() fails the completeness check (a git copy of the fixture).
+  if ! command -v git >/dev/null 2>&1; then
+    skip "lint.sh flags an unlisted tracked bin/ launcher (git unavailable)"
+  else
+    lint_bin_dir="$TMP_DIR/lint_bin_fixture"
+    rm -rf -- "$lint_bin_dir"
+    cp -a -- "$lint_py_dir" "$lint_bin_dir"
+    printf '#!/bin/sh\ntrue\n' >"$lint_bin_dir/bin/lightxdm-extra"
+    env -u GIT_DIR -u GIT_WORK_TREE git -C "$lint_bin_dir" init -q
+    env -u GIT_DIR -u GIT_WORK_TREE git -C "$lint_bin_dir" add -A
+    set +e
+    lint_bin_out="$(env -u GIT_DIR -u GIT_WORK_TREE PATH="$lint_path" bash "$lint_bin_dir/lint.sh" 2>&1)"
+    lint_bin_rc=$?
+    set -e
+    if [[ $lint_bin_rc -eq 1 && "$lint_bin_out" == *"misses tracked shell/dotfile files: bin/lightxdm-extra"* ]]; then
+      pass "lint.sh flags a tracked bin/ launcher missing from scripts=()"
+    else
+      fail "lint.sh unlisted bin/ launcher (rc=$lint_bin_rc, output=$lint_bin_out)"
+    fi
   fi
 fi
 
