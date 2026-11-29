@@ -863,9 +863,19 @@ pam_matches_backup_stream() {
   return 1
 }
 
+# Print the first unit given that is not a template instance such as ly@tty1.service: a template instance
+# never takes display-manager.service, so it is never the display manager kept.
+first_non_template_unit() {
+  local unit
+  for unit in "$@"; do
+    [[ "$unit" == *@* ]] || { printf '%s\n' "$unit"; return 0; }
+  done
+  return 1
+}
+
 # Print the enabled unit display-manager.service points at (resolved as install.sh does) unless it is
-# one of the recorded units given as arguments: a display manager enabled since install holds the alias,
-# so no recorded one can be enabled next to it.
+# one of the units given as arguments: the unit there holds the alias, so no other display manager can be
+# enabled next to it.
 other_enabled_display_manager() {
   local dm_unit
   [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 1
@@ -1165,10 +1175,13 @@ preview_uninstall() {
           *)
             # The live run keeps the newest unit it re-enables, or else the enabled unit display-manager.service
             # already points at; a unit that cannot be enabled next to the kept one is a warning. A template
-            # instance such as ly@tty1 never takes display-manager.service, so the unit there does not block it.
-            dm_kept="${dm_reenable[0]:-}"
-            if [[ -z "$dm_kept" && "$dm_unit" != *@* ]]; then
-              dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
+            # instance such as ly@tty1 never takes display-manager.service: it is never kept and never skipped.
+            # The alias lookup leaves out only the unit judged, so a recorded unit enabled there is kept for
+            # the others and is itself re-enabled.
+            dm_kept=""
+            if [[ "$dm_unit" != *@* ]]; then
+              dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
+                dm_kept="$(other_enabled_display_manager "$dm_unit")" || true
             fi
             if [[ -n "$dm_kept" ]]; then
               dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to $dm_kept: only one display manager can be enabled."
@@ -1562,7 +1575,7 @@ main() {
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
-    local failed=() dm_units=() dm_unit dm_idx dm_kept
+    local failed=() dm_units=() dm_left=() dm_unit dm_idx dm_kept
     while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
       [[ -n "$dm_unit" ]] || continue
       dm_units+=("$dm_unit")
@@ -1581,16 +1594,21 @@ main() {
       fi
     done
     # Only one display manager can own display-manager.service: once one is back, or when it already points
-    # at another enabled unit (one enabled since install), the rest are warnings.
-    dm_kept="${re_enabled[0]:-}"
-    if [[ -z "$dm_kept" && ${#failed[@]} -gt 0 ]]; then
+    # at another enabled unit (one enabled since install), the rest are warnings. A template instance such as
+    # ly@tty1 never takes display-manager.service: it is never kept and never skipped, so its failure stays an error.
+    dm_kept="$(first_non_template_unit "${re_enabled[@]}")" || true
+    if [[ -z "$dm_kept" ]] && first_non_template_unit "${failed[@]}" >/dev/null; then
       dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
     fi
-    if [[ -n "$dm_kept" && ${#failed[@]} -gt 0 ]]; then
+    if [[ -n "$dm_kept" ]]; then
       for dm_unit in "${failed[@]}"; do
-        echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept $dm_kept." >&2
+        if [[ "$dm_unit" == *@* ]]; then
+          dm_left+=("$dm_unit")
+        else
+          echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept $dm_kept." >&2
+        fi
       done
-      failed=()
+      failed=("${dm_left[@]}")
     fi
     if [[ ${#failed[@]} -eq 0 ]]; then
       rm -f -- "$DM_STATE_FILE"

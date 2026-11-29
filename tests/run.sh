@@ -3319,7 +3319,7 @@ else
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_LOG"
 case "$1" in
-  enable) [[ "${2:-}" != sddm.service ]] ;;
+  enable) [[ "${2:-}" != sddm.service && "${2:-}" != "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]] ;;
   is-enabled)
     dm_state=disabled
     [[ "${2:-}" != gdm.service ]] || dm_state="${STUB_GDM_STATE:-enabled}"
@@ -3409,6 +3409,86 @@ EOF
   else
     fail "uninstall.sh display-manager.service at a masked unit (status=$status, log=$log_content, output=$output)"
   fi
+
+  # A template instance is never the display manager kept and never skipped: with no link, the preview
+  # re-enables every unit the live run enables, in its order, and predicts the record removal.
+  for dm_alias_case in $'gdm.service\nly@tty1.service' $'ly@tty1.service\ngdm.service'; do
+    printf '%s\n' "$dm_alias_case" >"$dm_alias_dir/state"
+    set +e
+    dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/no-link" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+    dm_alias_preview_status=$?
+    : >"$STUB_LOG"
+    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/no-link" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    status=$?
+    set -e
+    dm_alias_enabled="$(sed -n 's/^systemctl enable //p' "$STUB_LOG")"
+    if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+      [[ "$output" == *"Reboot to return to ${dm_alias_enabled//$'\n'/ }:"* ]] &&
+      python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==sys.argv[1].split() and m["skip"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' "$dm_alias_enabled" <<<"$dm_alias_preview"; then
+      pass "uninstall.sh --dry-run --json re-enables every unit the live run enables next to a template instance (${dm_alias_case//$'\n'/,})"
+    else
+      fail "uninstall.sh --dry-run --json template instance with no display-manager.service link (state=${dm_alias_case//$'\n'/,}, preview_status=$dm_alias_preview_status, status=$status, enabled=$dm_alias_enabled, preview=$dm_alias_preview, output=$output)"
+    fi
+  done
+
+  # ly@tty1 coming back keeps no display manager: sddm.service failing next to a masked alias target still exits 1
+  # and stays recorded.
+  printf 'sddm.service\nly@tty1.service\n' >"$dm_alias_dir/state"
+  : >"$STUB_LOG"
+  set +e
+  output="$(env "${dm_alias_env[@]}" STUB_GDM_STATE=masked unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 1 && "$(cat "$dm_alias_dir/state" 2>/dev/null)" == sddm.service ]] &&
+    [[ "$log_content" == $'systemctl enable ly@tty1.service\nsystemctl enable sddm.service\nsystemctl is-enabled sddm.service\nsystemctl is-enabled gdm.service' ]] &&
+    [[ "$output" == *"Failed to re-enable display manager(s): sddm.service"* && "$output" != *"kept ly@tty1.service"* ]]; then
+    pass "uninstall.sh exits 1 and keeps sddm.service recorded when only ly@tty1.service came back and display-manager.service points at a masked unit"
+  else
+    fail "uninstall.sh template instance kept as the display manager (status=$status, state=$(cat "$dm_alias_dir/state" 2>/dev/null || true), log=$log_content, output=$output)"
+  fi
+
+  # The alias at an enabled recorded unit listed before another: the live run keeps gdm.service and skips
+  # sddm.service, and the preview predicts both.
+  printf 'gdm.service\nsddm.service\n' >"$dm_alias_dir/state"
+  set +e
+  dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  dm_alias_preview_status=$?
+  output="$(env "${dm_alias_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
+    [[ "$output" == *"Reboot to return to gdm.service:"* ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["gdm.service"] and m["skip"]==["sddm.service"] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
+    pass "uninstall.sh --dry-run --json predicts the live run when display-manager.service points at a recorded unit listed first"
+  else
+    fail "uninstall.sh --dry-run --json display-manager.service at the first recorded unit (preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
+  fi
+
+  # A template instance's own failed enable is never a warning: the run exits 1 and keeps it recorded, after
+  # gdm.service came back (no link) and when the alias points at an enabled unit (no alias lookup then).
+  for dm_alias_link in no-link display-manager.service; do
+    if [[ "$dm_alias_link" == no-link ]]; then
+      printf 'ly@tty1.service\ngdm.service\n' >"$dm_alias_dir/state"
+      dm_alias_log=$'systemctl enable gdm.service\nsystemctl enable ly@tty1.service\nsystemctl is-enabled ly@tty1.service'
+    else
+      printf 'ly@tty1.service\n' >"$dm_alias_dir/state"
+      dm_alias_log=$'systemctl enable ly@tty1.service\nsystemctl is-enabled ly@tty1.service'
+    fi
+    : >"$STUB_LOG"
+    set +e
+    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/$dm_alias_link" STUB_SYSTEMCTL_FAIL_UNIT=ly@tty1.service unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    status=$?
+    set -e
+    log_content="$(cat "$STUB_LOG")"
+    if [[ $status -eq 1 && "$(cat "$dm_alias_dir/state" 2>/dev/null)" == ly@tty1.service && "$log_content" == "$dm_alias_log" ]] &&
+      [[ "$output" == *"Failed to re-enable display manager(s): ly@tty1.service"* && "$output" != *"Warning: ly@tty1.service not re-enabled"* ]]; then
+      pass "uninstall.sh exits 1 and keeps ly@tty1.service recorded when its own enable fails ($dm_alias_link)"
+    else
+      fail "uninstall.sh failed template instance enable (link=$dm_alias_link, status=$status, state=$(cat "$dm_alias_dir/state" 2>/dev/null || true), log=$log_content, output=$output)"
+    fi
+  done
 
   # A recorded unit that was removed or masked since install is skipped, not kept forever.
   for dm_gone_state in not-found masked masked-runtime; do
