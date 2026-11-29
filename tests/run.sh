@@ -25079,6 +25079,19 @@ if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]] ||
   ss_rm_report+=" sym-file rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
+# A symlinked candidate without lightXDM markers is skipped instead of aborting the removal of other hooks
+reset_setup_shell_fixture
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+printf 'export A=1\n' >"$setup_shell_dir/zprof_target"
+ln -s "$setup_shell_dir/zprof_target" "$setup_shell_home/.zprofile"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" || ! -L "$setup_shell_home/.zprofile" ||
+  "$(cat "$setup_shell_dir/zprof_target")" != "export A=1" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-markerless-skip rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
 reset_setup_shell_fixture
 mkdir -p "$setup_shell_dir/sym_cfg/fish"
 printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_cfg/fish/config.fish"

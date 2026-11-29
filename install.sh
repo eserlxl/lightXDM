@@ -8401,8 +8401,14 @@ _validate_shell_hook_remove_candidates() {
   local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0
   [[ -n "$home" ]] || home="/"
   for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
-    check_shell_hook_path_safe "$rel" 1 || return 1
     [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+    # The remove loop writes only files that carry lightXDM markers, so a marker-free file's path safety is irrelevant.
+    if [[ -f "$target" && -r "$target" ]]; then
+      marker_rc=0
+      check_shell_hook_markers "$target" 1 || marker_rc=$?
+      [[ $marker_rc -ne 0 ]] || continue
+    fi
+    check_shell_hook_path_safe "$rel" 1 || return 1
     if [[ -f "$target" ]]; then
       marker_rc=0
       check_shell_hook_markers "$target" || marker_rc=$?
