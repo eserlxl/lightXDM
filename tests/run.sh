@@ -5947,6 +5947,11 @@ chmod +x "$wl_tmpl_stub"
 wl_tmpl_copy="$wl_tmpl_test_dir/.wayland-session-plasma"
 sed "s|^exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland\$|exec $wl_tmpl_stub /usr/bin/startplasma-wayland|" "$wl_tmpl" >"$wl_tmpl_copy"
 chmod 755 "$wl_tmpl_copy"
+# A missed swap would exec the real absolute session path, so the runs below stop before the copy.
+wl_tmpl_swapped=0
+if grep -Fqx "exec $wl_tmpl_stub /usr/bin/startplasma-wayland" "$wl_tmpl_copy"; then
+  wl_tmpl_swapped=1
+fi
 
 : >"$xinit_log"
 : >"$xinit_err"
@@ -5955,6 +5960,7 @@ set +e
 (
   exec 2>"$xinit_err"
   echo "$BASHPID" >"$xinit_pid_file"
+  [[ $wl_tmpl_swapped -eq 1 ]] || exit 1
   export HOME="$xinit_home"
   export XINITRC_LOG="$xinit_log"
   unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
@@ -5971,6 +5977,7 @@ wl_with_kw_err="$(cat "$xinit_err")"
 (
   exec 2>"$xinit_err"
   echo "$BASHPID" >"$xinit_pid_file"
+  [[ $wl_tmpl_swapped -eq 1 ]] || exit 1
   export HOME="$xinit_empty_home"
   export XINITRC_LOG="$xinit_log"
   unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
@@ -5993,6 +6000,8 @@ if [[ -x "$wl_tmpl" && "$(git -C "$REPO_ROOT" ls-files -s dotfiles/.wayland-sess
   [[ $wl_empty_status -eq 0 && -z "$wl_empty_err" ]] &&
   [[ "$wl_empty_log" == "dbus-run:/usr/bin/startplasma-wayland|pid=${wl_empty_pid}|DESKTOP_SESSION=plasma|XDG_CURRENT_DESKTOP=KDE|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=<unset>" ]]; then
   pass ".wayland-session-plasma sets Wayland env, sources ~/.gpg-agent-kwallet when present, and execs startplasma-wayland via plasma-dbus-run-session-if-needed"
+elif [[ $wl_tmpl_swapped -eq 0 ]]; then
+  fail ".wayland-session-plasma: the test's sed did not swap the exec line; not running the copy (last=$wl_last_line)"
 else
   fail ".wayland-session-plasma behavior (kw=$wl_with_kw_status:$wl_with_kw_err:$wl_with_kw_log | empty=$wl_empty_status:$wl_empty_err:$wl_empty_log | last=$wl_last_line)"
 fi
@@ -6027,6 +6036,11 @@ EOF
     pass ".wayland-session-$wl_de has the required header, exec path and recorded mode 100755"
   else
     fail ".wayland-session-$wl_de content or Git mode"
+  fi
+  # A missed swap would exec the real absolute session path: record a fail and run nothing.
+  if ! grep -Fqx "exec $wl_tmpl_stub" "$wl_tmpl_copy"; then
+    fail ".wayland-session-$wl_de: the test's sed did not swap the exec line; not running the copy"
+    continue
   fi
 
   for wl_helper in present absent; do
