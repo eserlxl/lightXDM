@@ -11174,9 +11174,11 @@ for wl_foreign_kind in regular symlink; do
     printf '#!/bin/bash\nexec sway\n' >"$wl_sw_foreign/.wayland-session"
     chmod 755 "$wl_sw_foreign/.wayland-session"
   else
-    ln -s "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_sw_foreign/.wayland-session"
+    # Link to a temp copy, so a write through the link cannot reach the checkout and 77e's cmp sees it.
+    cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_switch_dir/plasma-target"
+    ln -s "$wl_switch_dir/plasma-target" "$wl_sw_foreign/.wayland-session"
   fi
-  cp -P "$wl_sw_foreign/.wayland-session" "$wl_sw_foreign/wayland.expected"
+  cp -L "$wl_sw_foreign/.wayland-session" "$wl_sw_foreign/wayland.expected"
   wl_sw_foreign_out="$(
     export HOME="$wl_sw_foreign"
     export USER="testuser"
@@ -11188,7 +11190,7 @@ for wl_foreign_kind in regular symlink; do
     cmp -s "$wl_sw_foreign/wayland.expected" "$wl_sw_foreign/.wayland-session.lightxdm.bak"; then
     wl_foreign_intact=1
   elif [[ "$wl_foreign_kind" == symlink && -L "$wl_sw_foreign/.wayland-session.lightxdm.bak" &&
-    "$(readlink "$wl_sw_foreign/.wayland-session.lightxdm.bak")" == "$(readlink "$wl_sw_foreign/wayland.expected")" ]]; then
+    "$(readlink "$wl_sw_foreign/.wayland-session.lightxdm.bak")" == "$wl_switch_dir/plasma-target" ]]; then
     wl_foreign_intact=1
   fi
   if [[ $wl_foreign_intact -eq 1 && -x "$wl_sw_foreign/.xinitrc" &&
@@ -11241,7 +11243,7 @@ else
     wl_restored_type=0
     if [[ "$wl_roundtrip_kind" == foreign_symlink ]]; then
       if [[ -L "$wl_roundtrip_home/.wayland-session" &&
-        "$(readlink "$wl_roundtrip_home/.wayland-session")" == "$(readlink "$wl_roundtrip_home/wayland.expected")" ]]; then
+        "$(readlink "$wl_roundtrip_home/.wayland-session")" == "$wl_switch_dir/plasma-target" ]]; then
         wl_restored_type=1
       fi
     elif [[ -f "$wl_roundtrip_home/.wayland-session" && ! -L "$wl_roundtrip_home/.wayland-session" ]]; then
