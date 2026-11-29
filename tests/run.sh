@@ -13169,6 +13169,14 @@ if [[ "$nk_reinst_upd_out" != *"Updating with the saved choices: --de xfce --no-
   grep -Fq -- 'pam_gnome_keyring.so' "$nk_upd_login"; then
   pkg_report+=" [nk autologin update with old record: out=$nk_reinst_upd_out log=$(cat "$nk_upd_log") choices=$(cat "$nk_upd_choices" 2>&1) login=$(cat "$nk_upd_login")]"
 fi
+# --pam-only and --login-mode rewrite install-choices through update_install_choices_keyring, which keeps
+# packages=: without it --update would treat a packaged install as one from before the list.
+printf 'de=xfce\nno_packages=0\npackages=xfce4 gnome-keyring\n' >"$pkg_choices"
+# shellcheck disable=SC2016
+pkg_kr_log="$(env HOME="$pkg_home" bash -c 'source "$1/install.sh" && update_install_choices_keyring gnome 1 ""' _ "$REPO_ROOT" 2>&1)" ||
+  pkg_report+=" [keyring rewrite failed: $pkg_kr_log]"
+[[ "$(cat "$pkg_choices")" == $'de=xfce\nno_packages=0\npackages=xfce4 gnome-keyring\nkeyring=gnome\nno_keyring=1' ]] ||
+  pkg_report+=" [keyring rewrite lost packages=: $(cat "$pkg_choices")]"
 # saved_install_args reads an unterminated final line and honors a later no_packages=0 override.
 printf 'de=i3\nno_packages=1' >"$pkg_choices"
 # shellcheck disable=SC2016
