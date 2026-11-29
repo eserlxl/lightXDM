@@ -1681,21 +1681,125 @@ list_desktop_sessions() {
   fi
 }
 
-# Refuse an unset, symlinked or non-directory $HOME before lightXDM writes anything under it:
-# uninstall.sh refuses a symlinked home, so what an install wrote through one could not be undone.
+# Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
+# by uid WANT_UID: the directory above the resolved one and each directory holding a symlink met on the
+# way, with every directory above them, must be owned by root and not writable by group or others.
+# Sets HOME_LINK_REAL to the resolved path and, on a refusal, HOME_LINK_ISSUE to the reason. The test
+# seam LIGHTXDM_TRUSTED_ROOT names a directory that stands in for /, and its owner for root.
+# uninstall.sh keeps an identical copy.
+home_link_is_trusted() {
+  local rest="$1" want_uid="$2" top=/ root_uid=0 real="" comp target owner dir hops=0
+  local -a dirs=()
+  HOME_LINK_REAL="" HOME_LINK_ISSUE=""
+  if [[ -n "${LIGHTXDM_TRUSTED_ROOT:-}" ]]; then
+    if ! top="$(readlink -f -- "$LIGHTXDM_TRUSTED_ROOT" 2>/dev/null)" || ! root_uid="$(stat -c %u -- "$top" 2>/dev/null)"; then
+      HOME_LINK_ISSUE="$LIGHTXDM_TRUSTED_ROOT cannot be read"
+      return 1
+    fi
+  fi
+  [[ "$rest" == /* ]] || rest="$PWD/$rest"
+  # Resolve one component at a time, as the kernel does, to meet every symlink on the way.
+  while [[ -n "$rest" ]]; do
+    comp="${rest%%/*}"
+    rest="${rest#"$comp"}"
+    rest="${rest#/}"
+    if [[ -z "$comp" || "$comp" == . ]]; then
+      continue
+    elif [[ "$comp" == .. ]]; then
+      real="${real%/*}"
+    elif [[ -L "$real/$comp" ]]; then
+      if ((++hops > 40)) || ! target="$(readlink -- "$real/$comp" 2>/dev/null)"; then
+        HOME_LINK_ISSUE="it does not resolve to a directory"
+        return 1
+      fi
+      dirs+=("${real:-/}")
+      [[ "$target" != /* ]] || real=""
+      rest="$target/$rest"
+    elif [[ -d "$real/$comp" || -z "$rest" ]]; then
+      real+="/$comp"
+    else
+      HOME_LINK_ISSUE="it does not resolve to a directory"
+      return 1
+    fi
+  done
+  HOME_LINK_REAL="${real:-/}"
+  if [[ ! -d "$HOME_LINK_REAL" ]]; then
+    HOME_LINK_ISSUE="it does not resolve to a directory"
+    return 1
+  fi
+  dir="${HOME_LINK_REAL%/*}"
+  for dir in "${dir:-/}" "${dirs[@]}"; do
+    # Up to / (or the seam), checking / once and nothing above the seam.
+    until [[ "$dir" != "$top" && "$top" == "${dir%/}/"* ]]; do
+      if ! owner="$(stat -c '%u %a' -- "$dir" 2>/dev/null)"; then
+        HOME_LINK_ISSUE="$dir cannot be read"
+      elif [[ "${owner% *}" != "$root_uid" ]]; then
+        HOME_LINK_ISSUE="$dir is owned by uid ${owner% *}, not by root"
+      elif ((8#${owner#* } & 8#022)); then
+        HOME_LINK_ISSUE="$dir is writable by group or others"
+      fi
+      [[ -z "$HOME_LINK_ISSUE" ]] || return 1
+      if [[ "$dir" == / ]]; then dir=""; else dir="${dir%/*}"; dir="${dir:-/}"; fi
+    done
+  done
+  if ! owner="$(stat -c %u -- "$HOME_LINK_REAL" 2>/dev/null)"; then
+    HOME_LINK_ISSUE="$HOME_LINK_REAL cannot be read"
+    return 1
+  elif [[ "$owner" != "$want_uid" ]]; then
+    HOME_LINK_ISSUE="$HOME_LINK_REAL is owned by uid $owner, not uid $want_uid"
+    return 1
+  fi
+}
+
+# Follow a symlinked $HOME that root alone controls (home_link_is_trusted): HOME, and the ZDOTDIR,
+# XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and GNUPGHOME values that name the link or lie under
+# it, move to the real directory, so every path lightXDM uses, prints or records is the real one, as in
+# uninstall.sh. Returns 0 when HOME is no symlink, and 1, changing nothing, when the link is not trusted.
+follow_home_link() {
+  local home="${HOME:-}" name value
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
+  [[ -n "$home" && -L "$home" ]] || return 0
+  home_link_is_trusted "$home" "$EUID" || return 1
+  HOME_LINK_SESSION_HOME="$HOME" HOME_LINK_SESSION_GNUPGHOME="${GNUPGHOME-}"
+  for name in ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME GNUPGHOME; do
+    value="${!name-}"
+    if [[ "$value" == "$home" || "$value" == "$home/"* ]]; then
+      printf -v "$name" '%s' "$HOME_LINK_REAL${value#"$home"}"
+    fi
+  done
+  HOME="$HOME_LINK_REAL"
+}
+
+# Say why follow_home_link refused $HOME and, when the link leads to a directory, how to fix it.
+home_link_refusal() {
+  local user
+  if [[ ! -d "$HOME_LINK_REAL" ]]; then
+    printf '%s\n' "$HOME"
+    return 0
+  fi
+  user="$(desktop_user)"
+  [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
+  # usermod refuses to change the home of a user who still runs processes.
+  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. Fix that, or point HOME at the real directory: with %s logged out, run as root: %s\n' \
+    "$HOME" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE" "$user" "$(printf 'usermod -d %q %q' "$HOME_LINK_REAL" "$user")"
+}
+
+# Refuse an unset or non-directory $HOME, and a symlinked one that root alone does not control, before
+# lightXDM writes anything under it; a trusted home symlink is followed (follow_home_link), so lightXDM
+# writes through no link that a non-root user could move, and uninstall.sh finds what it wrote.
 check_home_dir_safe() {
-  local home="${HOME:-}" real user
+  local home
+  follow_home_link || {
+    log "Refusing unsafe home directory: $(home_link_refusal)"
+    return 1
+  }
+  home="${HOME:-}"
   while [[ "$home" == */ ]]; do
     home="${home%/}"
   done
   [[ -n "$home" ]] || home="/"
-  if [[ -n "${HOME:-}" && -L "$home" && -d "$home" ]] && real="$(readlink -f -- "$home")"; then
-    user="$(desktop_user)"
-    [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
-    # usermod refuses to change the home of a user who still runs processes.
-    log "Refusing unsafe home directory: $HOME is a symlink to $real (uninstall.sh refuses a symlinked home, so lightXDM writes nothing through one). Point HOME at the real directory, then log in again: with $user logged out, run as root: $(printf 'usermod -d %q %q' "$real" "$user")"
-    return 1
-  fi
   if [[ -z "${HOME:-}" || -L "$home" || ! -d "$home" ]]; then
     log "Refusing unsafe home directory: ${HOME:-<unset>}"
     return 1
@@ -5478,6 +5582,10 @@ run_preflight() {
     printf -v diag_msg '%s, sudo available%s' "${current_user:-regular user}" "$group_note"
     diag_record_check "$json_mode" "User/sudo" "ok" "$diag_msg"
   fi
+  if ! follow_home_link; then
+    diag_record_check "$json_mode" "Home directory" "fail" "$(home_link_refusal)"
+    blockers=$((blockers + 1))
+  fi
 
   local have_pacman=0 have_systemctl=0 missing_tools=()
   if command -v pacman >/dev/null 2>&1; then
@@ -6234,6 +6342,10 @@ run_doctor() {
   if [[ -z "$real_user" ]]; then
     real_user="$(id -un 2>/dev/null || true)"
   fi
+  if ! follow_home_link; then
+    diag_record_check "$json_mode" "Home directory" "fail" "$(home_link_refusal)"
+    issues=$((issues + 1))
+  fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -6535,18 +6647,15 @@ run_doctor() {
   local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   if [[ $installed_any -eq 1 ]]; then
     local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
-    local doc_home="${HOME%/}" doc_real_home=""
-    # Every lightXDM writer refuses a symlinked $HOME, so --recover or --setup-shell cannot fix this one.
-    if [[ "$SHELL_HOOK_STATUS_STATE" == refused-symlink-dir && -L "${doc_home:-/}" ]] &&
-      doc_real_home="$(readlink -f -- "$doc_home")"; then
+    local doc_home="${HOME%/}"
+    # The home symlink is still here only when follow_home_link refused it: the Home directory check
+    # says why, and --recover or --setup-shell refuse it too.
+    if [[ "$SHELL_HOOK_STATUS_STATE" == refused-symlink-dir && -L "${doc_home:-/}" ]]; then
       doc_hook_kind="symlinked-home"
     fi
     case "$doc_hook_kind" in
       symlinked-home)
-        printf -v diag_msg '%s is a symlink; lightXDM refuses a symlinked home directory — point HOME at the real directory (with %s logged out, run as root: %s), then re-run the install' \
-          "$doc_home" "$real_user" "$(printf 'usermod -d %q %q' "$doc_real_home" "$real_user")"
-        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-        issues=$((issues + 1))
+        diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
         ;;
       bash)
         case "$SHELL_HOOK_STATUS_STATE" in
@@ -9150,6 +9259,9 @@ resolve_setup_gpg() {
 }
 
 _reload_gpg_agent() {
+  # gpg finds the session's agent socket from the HOME and GNUPGHOME strings, so ask with the session's,
+  # not with the ones follow_home_link moved to the real directory (a local of an exported name stays exported).
+  local HOME="${HOME_LINK_SESSION_HOME:-$HOME}" GNUPGHOME="${HOME_LINK_SESSION_GNUPGHOME-${GNUPGHOME-}}"
   if command -v gpgconf >/dev/null 2>&1; then
     if gpgconf --kill gpg-agent >/dev/null 2>&1; then
       log "Reloaded gpg-agent."
@@ -10532,6 +10644,10 @@ EOF
     exit 1
   fi
 
+  # Every mode works on the real directory behind a trusted home symlink; the writers refuse an untrusted
+  # one (check_home_dir_safe), and --preflight and --doctor report it.
+  follow_home_link || true
+
   if [[ $status_only -eq 1 ]]; then
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
@@ -10800,6 +10916,7 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local dotfile_updates_status=0
     run_dotfile_updates "$dotfile_updates" "$dry_run" || dotfile_updates_status=$?
     return "$dotfile_updates_status"
@@ -10963,6 +11080,7 @@ EOF
       log "Do not run --setup-shell standalone as root or with sudo; run it as the user who logs in."
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local setup_shell_status=0
     apply_shell_hook "$setup_shell" "$dry_run" || setup_shell_status=$?
     return "$setup_shell_status"
@@ -10984,6 +11102,7 @@ EOF
       log "Do not run --setup-gpg standalone as root or with sudo; run it as the user who logs in."
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local setup_gpg_status=0
     apply_gpg_setup "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" || setup_gpg_status=$?
     return "$setup_gpg_status"

@@ -200,6 +200,76 @@ path_needs_sudo() {
   return 1
 }
 
+# Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
+# by uid WANT_UID: the directory above the resolved one and each directory holding a symlink met on the
+# way, with every directory above them, must be owned by root and not writable by group or others.
+# Sets HOME_LINK_REAL to the resolved path and, on a refusal, HOME_LINK_ISSUE to the reason. The test
+# seam LIGHTXDM_TRUSTED_ROOT names a directory that stands in for /, and its owner for root.
+# install.sh keeps an identical copy.
+home_link_is_trusted() {
+  local rest="$1" want_uid="$2" top=/ root_uid=0 real="" comp target owner dir hops=0
+  local -a dirs=()
+  HOME_LINK_REAL="" HOME_LINK_ISSUE=""
+  if [[ -n "${LIGHTXDM_TRUSTED_ROOT:-}" ]]; then
+    if ! top="$(readlink -f -- "$LIGHTXDM_TRUSTED_ROOT" 2>/dev/null)" || ! root_uid="$(stat -c %u -- "$top" 2>/dev/null)"; then
+      HOME_LINK_ISSUE="$LIGHTXDM_TRUSTED_ROOT cannot be read"
+      return 1
+    fi
+  fi
+  [[ "$rest" == /* ]] || rest="$PWD/$rest"
+  # Resolve one component at a time, as the kernel does, to meet every symlink on the way.
+  while [[ -n "$rest" ]]; do
+    comp="${rest%%/*}"
+    rest="${rest#"$comp"}"
+    rest="${rest#/}"
+    if [[ -z "$comp" || "$comp" == . ]]; then
+      continue
+    elif [[ "$comp" == .. ]]; then
+      real="${real%/*}"
+    elif [[ -L "$real/$comp" ]]; then
+      if ((++hops > 40)) || ! target="$(readlink -- "$real/$comp" 2>/dev/null)"; then
+        HOME_LINK_ISSUE="it does not resolve to a directory"
+        return 1
+      fi
+      dirs+=("${real:-/}")
+      [[ "$target" != /* ]] || real=""
+      rest="$target/$rest"
+    elif [[ -d "$real/$comp" || -z "$rest" ]]; then
+      real+="/$comp"
+    else
+      HOME_LINK_ISSUE="it does not resolve to a directory"
+      return 1
+    fi
+  done
+  HOME_LINK_REAL="${real:-/}"
+  if [[ ! -d "$HOME_LINK_REAL" ]]; then
+    HOME_LINK_ISSUE="it does not resolve to a directory"
+    return 1
+  fi
+  dir="${HOME_LINK_REAL%/*}"
+  for dir in "${dir:-/}" "${dirs[@]}"; do
+    # Up to / (or the seam), checking / once and nothing above the seam.
+    until [[ "$dir" != "$top" && "$top" == "${dir%/}/"* ]]; do
+      if ! owner="$(stat -c '%u %a' -- "$dir" 2>/dev/null)"; then
+        HOME_LINK_ISSUE="$dir cannot be read"
+      elif [[ "${owner% *}" != "$root_uid" ]]; then
+        HOME_LINK_ISSUE="$dir is owned by uid ${owner% *}, not by root"
+      elif ((8#${owner#* } & 8#022)); then
+        HOME_LINK_ISSUE="$dir is writable by group or others"
+      fi
+      [[ -z "$HOME_LINK_ISSUE" ]] || return 1
+      if [[ "$dir" == / ]]; then dir=""; else dir="${dir%/*}"; dir="${dir:-/}"; fi
+    done
+  done
+  if ! owner="$(stat -c %u -- "$HOME_LINK_REAL" 2>/dev/null)"; then
+    HOME_LINK_ISSUE="$HOME_LINK_REAL cannot be read"
+    return 1
+  elif [[ "$owner" != "$want_uid" ]]; then
+    HOME_LINK_ISSUE="$HOME_LINK_REAL is owned by uid $owner, not uid $want_uid"
+    return 1
+  fi
+}
+
 normalize_home_path() {
   local path="$1"
   while [[ "$path" == */ && "$path" != "/" ]]; do
@@ -1290,7 +1360,7 @@ main() {
 
   # --keyring-only touches only PAM, so it needs no target home.
   if [[ $keyring_only -eq 0 ]]; then
-    local passwd_entry target_uid
+    local passwd_entry target_uid="" home_user="" home_fix env_name env_value
     # Only a root run acts for SUDO_USER; under `sudo -u <user>` SUDO_USER names the invoking user, not the target.
     if [[ -z "${TARGET_HOME:-}" && $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
       if passwd_entry="$(getent passwd "$SUDO_USER")"; then
@@ -1304,6 +1374,7 @@ main() {
 
     if [[ -z "${TARGET_HOME:-}" && $dry_run -eq 1 && $EUID -ne 0 ]]; then
       TARGET_HOME="${HOME:-}"
+      target_uid="$EUID"
     fi
 
     if [[ -z "${TARGET_HOME:-}" ]]; then
@@ -1312,9 +1383,37 @@ main() {
     fi
 
     TARGET_HOME="$(normalize_home_path "$TARGET_HOME")"
+    # Follow a home symlink only root can change, as install.sh does, so the paths match what it wrote.
     if [[ -L "$TARGET_HOME" ]]; then
-      echo "Error: Refusing symlinked target home directory: $TARGET_HOME" >&2
-      exit 1
+      if [[ -n "$target_uid" ]]; then
+        home_user="$(autologin_hint_user)"
+      else
+        # A TARGET_HOME set by root names no user: the link must lead to a directory its owner holds.
+        target_uid="$(stat -L -c %u -- "$TARGET_HOME" 2>/dev/null)" || true
+      fi
+      if ! home_link_is_trusted "$TARGET_HOME" "$target_uid"; then
+        if [[ ! -d "$HOME_LINK_REAL" ]]; then
+          echo "Error: Refusing symlinked target home directory: $TARGET_HOME" >&2
+          exit 1
+        fi
+        if [[ -n "$home_user" ]]; then
+          # usermod refuses to change the home of a user who still runs processes.
+          printf -v home_fix 'point the home at the real directory: with %s logged out, run as root: usermod -d %q %q' \
+            "$home_user" "$HOME_LINK_REAL" "$home_user"
+        else
+          printf -v home_fix 'set TARGET_HOME=%q' "$HOME_LINK_REAL"
+        fi
+        echo "Error: Refusing symlinked target home directory: $TARGET_HOME is a symlink to $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. Fix that, or $home_fix." >&2
+        exit 1
+      fi
+      # The shell hook cleanup reads ZDOTDIR and XDG_CONFIG_HOME under the target home.
+      for env_name in ZDOTDIR XDG_CONFIG_HOME; do
+        env_value="${!env_name-}"
+        if [[ "$env_value" == "$TARGET_HOME" || "$env_value" == "$TARGET_HOME/"* ]]; then
+          printf -v "$env_name" '%s' "$HOME_LINK_REAL${env_value#"$TARGET_HOME"}"
+        fi
+      done
+      TARGET_HOME="$HOME_LINK_REAL"
     fi
     if [[ ! -d "$TARGET_HOME" ]]; then
       echo "Error: Target home directory does not exist: $TARGET_HOME" >&2

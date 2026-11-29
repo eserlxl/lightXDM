@@ -91,7 +91,8 @@ printf -v CMD_AUTOLOGIN 'bash %q' "$REPO_ROOT/enable-autologin.sh"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-unset SUDO_USER LIGHTXDM_STRICT_TESTS XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
+# LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
+unset SUDO_USER LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
 # Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
@@ -5571,6 +5572,14 @@ if [[ -n "$past_helper_install" && "$past_helper_install" == "$past_helper_unins
   pass "install.sh and uninstall.sh share one is_past_lightxdm_template body"
 else
   fail "is_past_lightxdm_template differs between install.sh and uninstall.sh"
+fi
+# Both scripts must trust the same home symlinks.
+link_helper_install="$(sed -n '/^home_link_is_trusted()/,/^}/p' "$REPO_ROOT/install.sh")"
+link_helper_uninstall="$(sed -n '/^home_link_is_trusted()/,/^}/p' "$REPO_ROOT/uninstall.sh")"
+if [[ -n "$link_helper_install" && "$link_helper_install" == "$link_helper_uninstall" ]]; then
+  pass "install.sh and uninstall.sh share one home_link_is_trusted body"
+else
+  fail "home_link_is_trusted differs between install.sh and uninstall.sh"
 fi
 # The pinned list must name every version of every bundled home template, the current ones included.
 if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -15372,7 +15381,7 @@ else
 fi
 
 if [[ $can_unshare -eq 0 ]]; then
-  skip "uninstall.sh refuses symlinked TARGET_HOME and intermediate home dirs end-to-end (unshare -r unavailable)"
+  skip "uninstall.sh follows a TARGET_HOME symlink only root controls and refuses others and symlinked intermediate home dirs end-to-end (unshare -r unavailable)"
 else
   uninst_e2e_report=""
   uninst_root="$uninst_sym/e2e_root"
@@ -15382,9 +15391,13 @@ else
   printf '%s\n' '#%PAM-1.0' >"$uninst_root/pam.d/login"
   printf 'custom\n' >"$uninst_root/pam.d/login.lightxdm.bak"
   printf 'hello\n' >"$uninst_root/home/keep"
+  # The seam makes $uninst_root stand in for /; a group-writable one is not root's alone.
+  chmod 755 "$uninst_root"
+  chmod g+w "$uninst_root"
   set +e
   e2e_out="$(
     env PATH="$STUB_BIN:$PATH" \
+      LIGHTXDM_TRUSTED_ROOT="$uninst_root" \
       TARGET_HOME="$uninst_root/home_link/" \
       LOGIN_FILE="$uninst_root/pam.d/login" \
       GNOME_SESSION_TYPE_DEST="$uninst_root/state/gnome-session-type.conf" \
@@ -15397,8 +15410,11 @@ else
   )"
   e2e_rc=$?
   set -e
-  if [[ $e2e_rc -ne 1 || "$e2e_out" != *"Error: Refusing symlinked target home directory: $uninst_root/home_link"* ||
-    ! -f "$uninst_root/pam.d/login.lightxdm.bak" ]]; then
+  chmod g-w "$uninst_root"
+  uninst_root_real="$(readlink -f "$uninst_root")"
+  if [[ $e2e_rc -ne 1 || ! -f "$uninst_root/pam.d/login.lightxdm.bak" ||
+    "$e2e_out" != *"Error: Refusing symlinked target home directory: $uninst_root/home_link is a symlink to $uninst_root_real/home, and $uninst_root_real is writable by group or others;"* ||
+    "$e2e_out" != *"set TARGET_HOME=$uninst_root_real/home."* ]]; then
     uninst_e2e_report+=" [symlink TARGET_HOME: rc=$e2e_rc, out=$e2e_out]"
   fi
 
@@ -15430,8 +15446,68 @@ else
     uninst_e2e_report+=" [symlink intermediate dirs: rc=$e2e_rc2, out=$e2e_out2]"
   fi
 
+  # A home symlink only root controls is followed: the files go from the real directory, the link stays.
+  uninst_link="$uninst_sym/e2e_link"
+  mkdir -p "$uninst_link/home" "$uninst_link/data/u" "$uninst_link/bin"
+  chmod 755 "$uninst_link" "$uninst_link/home" "$uninst_link/data"
+  ln -s "$uninst_link/data/u" "$uninst_link/home/u"
+  uninst_link_real="$(readlink -f "$uninst_link/data/u")"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$uninst_link/data/u/.bash_profile"
+  : >"$uninst_link/data/u/.bash_profile.lightxdm.absent"
+  set +e
+  e2e_out3="$(
+    env PATH="$STUB_BIN:$PATH" \
+      LIGHTXDM_TRUSTED_ROOT="$uninst_link" \
+      TARGET_HOME="$uninst_link/home/u" \
+      LOGIN_FILE="$uninst_root/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$uninst_root/state/gnome-session-type.conf" \
+      DM_STATE_FILE="$uninst_root/state/disabled-display-managers" \
+      PAM_KEYRING_STATE="$uninst_root/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$uninst_root/state/pam-login-base" \
+      POLKIT_RULE="$uninst_root/polkit/49-nopasswd.rules" \
+      OVERRIDE_DIR="$uninst_root/getty.d" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )"
+  e2e_rc3=$?
+  set -e
+  if [[ $e2e_rc3 -ne 0 || -e "$uninst_link/data/u/.bash_profile" || ! -L "$uninst_link/home/u" ||
+    "$(readlink -f "$uninst_link/home/u")" != "$uninst_link_real" ]]; then
+    uninst_e2e_report+=" [trusted home symlink: rc=$e2e_rc3, out=$e2e_out3]"
+  fi
+
+  # Through sudo, the link must lead to a directory the user owns (here uid 4242; root owns it).
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$uninst_link/data/u/.bash_profile"
+  : >"$uninst_link/data/u/.bash_profile.lightxdm.absent"
+  cat >"$uninst_link/bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == passwd && "\${2:-}" == testuser ]] || exit 2
+printf 'testuser:x:4242:4242::%s:/bin/bash\n' "$uninst_link/home/u"
+EOF
+  chmod +x "$uninst_link/bin/getent"
+  set +e
+  e2e_out4="$(
+    env -u TARGET_HOME PATH="$uninst_link/bin:$STUB_BIN:$PATH" \
+      SUDO_USER=testuser \
+      LIGHTXDM_TRUSTED_ROOT="$uninst_link" \
+      LOGIN_FILE="$uninst_root/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$uninst_root/state/gnome-session-type.conf" \
+      DM_STATE_FILE="$uninst_root/state/disabled-display-managers" \
+      PAM_KEYRING_STATE="$uninst_root/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$uninst_root/state/pam-login-base" \
+      POLKIT_RULE="$uninst_root/polkit/49-nopasswd.rules" \
+      OVERRIDE_DIR="$uninst_root/getty.d" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )"
+  e2e_rc4=$?
+  set -e
+  if [[ $e2e_rc4 -ne 1 || ! -f "$uninst_link/data/u/.bash_profile" || ! -f "$uninst_link/data/u/.bash_profile.lightxdm.absent" ||
+    "$e2e_out4" != *", and $uninst_link_real is owned by uid 0, not uid 4242;"* ||
+    "$e2e_out4" != *"with testuser logged out, run as root: usermod -d $uninst_link_real testuser."* ]]; then
+    uninst_e2e_report+=" [sudo user does not own the real home: rc=$e2e_rc4, out=$e2e_out4]"
+  fi
+
   if [[ -z "$uninst_e2e_report" ]]; then
-    pass "uninstall.sh refuses symlinked TARGET_HOME and intermediate home dirs end-to-end"
+    pass "uninstall.sh follows a TARGET_HOME symlink only root controls and refuses others and symlinked intermediate home dirs end-to-end"
   else
     fail "uninstall.sh symlink traversal end-to-end:$uninst_e2e_report"
   fi
@@ -17050,12 +17126,64 @@ for bad_un_args in "--dry-run --dry-run" "--keyring-only --keyring-only" "--help
   fi
 done
 ln -s "$dry_un_dir/home" "$dry_un_dir/sym_home"
+# The seam makes $dry_un_dir stand in for /: group-writable, the link is refused; mode 755, it is followed.
+chmod 755 "$dry_un_dir"
+dry_un_top="$(readlink -f "$dry_un_dir")"
+chmod g+w "$dry_un_dir"
 set +e
-sym_un_out="$(TARGET_HOME="$dry_un_dir/sym_home" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+sym_un_out="$(LIGHTXDM_TRUSTED_ROOT="$dry_un_dir" TARGET_HOME="$dry_un_dir/sym_home" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
 sym_un_rc=$?
 set -e
-if [[ $sym_un_rc -ne 1 || "$sym_un_out" != *"Refusing symlinked target home directory"* ]]; then
+chmod g-w "$dry_un_dir"
+if [[ $sym_un_rc -ne 1 ||
+  "$sym_un_out" != *"Refusing symlinked target home directory: $dry_un_dir/sym_home is a symlink to $dry_un_top/home, and $dry_un_top is writable by group or others;"* ]]; then
   dry_un_report+=" [symlink home: rc=$sym_un_rc, out=$sym_un_out]"
+fi
+# A link that leads to no directory gets the plain refusal.
+ln -s "$dry_un_dir/nowhere" "$dry_un_dir/dangling_home"
+set +e
+sym_un_out="$(LIGHTXDM_TRUSTED_ROOT="$dry_un_dir" TARGET_HOME="$dry_un_dir/dangling_home" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+sym_un_rc=$?
+set -e
+rm -f "$dry_un_dir/dangling_home"
+if [[ $sym_un_rc -ne 1 || "$sym_un_out" != "Error: Refusing symlinked target home directory: $dry_un_dir/dangling_home" ]]; then
+  dry_un_report+=" [dangling symlink home: rc=$sym_un_rc, out=$sym_un_out]"
+fi
+dry_un_link_cmd() {
+  env -u SUDO_USER LIGHTXDM_TRUSTED_ROOT="$dry_un_dir" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" GNOME_SESSION_TYPE_DEST="$dry_un_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$dry_un_dir/state/pam-keyring" PAM_LOGIN_BASE_STATE="$dry_un_dir/state/pam-login-base" \
+    DM_STATE_FILE="$dry_un_dir/state/disabled-display-managers" OVERRIDE_DIR="$dry_un_dir/getty.d" \
+    POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" bash "$REPO_ROOT/uninstall.sh" "$@" 2>&1
+}
+for sym_un_args in "--dry-run" "--dry-run --json"; do
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_un_out="$(TARGET_HOME="$dry_un_dir/sym_home" dry_un_link_cmd $sym_un_args)" || true
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_un_want="$(TARGET_HOME="$dry_un_top/home" dry_un_link_cmd $sym_un_args)" || true
+  if [[ -z "$sym_un_want" || "$sym_un_out" != "$sym_un_want" ]]; then
+    dry_un_report+=" [trusted symlink home $sym_un_args: out=$sym_un_out, want=$sym_un_want]"
+  fi
+done
+# Its own HOME through that link: ZDOTDIR and XDG_CONFIG_HOME under the link follow it, so each hook is found
+# without a hook record. Both use a non-default directory, which the default lookup would not find.
+if [[ $EUID -ne 0 ]]; then
+  mkdir -p "$dry_un_dir/home/.zdot"
+  printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'true' '# <<< lightXDM TTY1 auto-start <<<' >"$dry_un_dir/home/.zdot/.zprofile"
+  sym_un_out="$(HOME="$dry_un_dir/sym_home" ZDOTDIR="$dry_un_dir/sym_home/.zdot" dry_un_link_cmd --dry-run)" || true
+  rm -f "$dry_un_dir/home/.zdot/.zprofile"
+  rmdir "$dry_un_dir/home/.zdot"
+  if [[ "$sym_un_out" != *"Would remove managed lightXDM TTY1 auto-start hook from $dry_un_top/home/.zdot/.zprofile"* ]]; then
+    dry_un_report+=" [trusted symlink HOME with ZDOTDIR under it: out=$sym_un_out]"
+  fi
+  mkdir -p "$dry_un_dir/home/.cfg/fish"
+  printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'true' '# <<< lightXDM TTY1 auto-start <<<' >"$dry_un_dir/home/.cfg/fish/config.fish"
+  sym_un_out="$(HOME="$dry_un_dir/sym_home" XDG_CONFIG_HOME="$dry_un_dir/sym_home/.cfg" dry_un_link_cmd --dry-run)" || true
+  rm -f "$dry_un_dir/home/.cfg/fish/config.fish"
+  rmdir "$dry_un_dir/home/.cfg/fish" "$dry_un_dir/home/.cfg"
+  if [[ "$sym_un_out" != *"Would remove managed lightXDM TTY1 auto-start hook from $dry_un_top/home/.cfg/fish/config.fish"* ]]; then
+    dry_un_report+=" [trusted symlink HOME with XDG_CONFIG_HOME under it: out=$sym_un_out]"
+  fi
 fi
 # A non-root dry run under `sudo -u` (SUDO_USER names the invoking user, here root) previews its own HOME.
 if [[ $EUID -ne 0 ]]; then
@@ -21097,6 +21225,67 @@ else
   fail "install.sh --preflight:$preflight_report"
 fi
 
+# --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
+# reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.
+pf_link_report=""
+ln -s "$preflight_home" "$preflight_dir/home_link"
+chmod 755 "$preflight_dir"
+pf_link_real="$(readlink -f "$preflight_home")"
+pf_link_top="$(readlink -f "$preflight_dir")"
+run_pf_link() {
+  env -i HOME="$1" USER=testuser PATH="$preflight_bin" LIGHTXDM_TRUSTED_ROOT="$preflight_dir" \
+    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" "${@:2}" 2>&1
+}
+chmod g+w "$preflight_dir"
+pf_link_rc=0
+pf_link_out="$(run_pf_link "$preflight_dir/home_link" --preflight)" || pf_link_rc=$?
+pf_link_js_rc=0
+pf_link_js="$(run_pf_link "$preflight_dir/home_link" --preflight --json)" || pf_link_js_rc=$?
+chmod g-w "$preflight_dir"
+if [[ $pf_link_rc -ne 1 || $pf_link_js_rc -ne 1 || "$pf_link_out" != *"Preflight: FAIL (1 blocker(s)"* ||
+  "$pf_link_out" != *"Home directory: FAIL ($preflight_dir/home_link is a symlink to $pf_link_real, and $pf_link_top is writable by group or others;"* ]] ||
+  ! JSON_OUT="$pf_link_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False, d
+assert [c["status"] for c in d["checks"] if c["name"] == "Home directory"] == ["fail"], d["checks"]
+PY
+then
+  pf_link_report+=" [untrusted rc=$pf_link_rc/$pf_link_js_rc out=$pf_link_out json=$pf_link_js]"
+fi
+for pf_link_args in "--preflight" "--preflight --json"; do
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  pf_link_out="$(run_pf_link "$preflight_dir/home_link" $pf_link_args)" || true
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  pf_link_want="$(run_pf_link "$pf_link_real" $pf_link_args)" || true
+  if [[ -z "$pf_link_want" || "$pf_link_out" != "$pf_link_want" ]]; then
+    pf_link_report+=" [trusted $pf_link_args: out=$pf_link_out want=$pf_link_want]"
+  fi
+done
+rm -f "$preflight_dir/home_link"
+if [[ -z "$pf_link_report" ]]; then
+  pass "install.sh --preflight blocks on a home symlink root alone does not control and follows one it does"
+else
+  fail "install.sh --preflight home symlink:$pf_link_report"
+fi
+# With no seam, a system link such as /bin -> usr/bin leads to a directory root owns, not the user; uninstall.sh's
+# non-root dry run of its own HOME holds the link to the same user.
+if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && "$(stat -c %u /usr/bin)" == 0 ]]; then
+  pf_link_out="$(timeout 60 env -i HOME=/bin USER=testuser PATH="$preflight_bin" "${preflight_env[@]}" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || true
+  pf_link_un="$(timeout 60 env -u TARGET_HOME -u SUDO_USER HOME=/bin USER=testuser bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || true
+  if [[ "$pf_link_out" == *"Home directory: FAIL (/bin is a symlink to /usr/bin, and /usr/bin is owned by uid 0, not uid $EUID;"* &&
+    "$pf_link_un" == *"/bin is a symlink to /usr/bin, and /usr/bin is owned by uid 0, not uid $EUID;"* &&
+    "$pf_link_un" == *"with testuser logged out, run as root: usermod -d /usr/bin testuser."* ]]; then
+    pass "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own"
+  else
+    fail "HOME=/bin: preflight=$pf_link_out uninstall=$pf_link_un"
+  fi
+else
+  skip "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own (needs a non-root run and /bin -> usr/bin owned by root)"
+fi
+
 # --preflight warns (or reports info when install-choices records no_keyring=1) when a TTY1 autologin drop-in is active
 pf_auto_dir="$preflight_dir/autologin_fixtures"
 pf_auto_home_plain="$pf_auto_dir/home_plain"
@@ -23988,54 +24177,248 @@ else
   fail "dotfile_unchanged with a failing sha256sum (rc=$sum_fail_rc, want 1)"
 fi
 
-# A symlinked $HOME: the install (live or dry run), --recover, --fix and --update refuse it before sudo or
-# any write, as uninstall.sh does, and name a remedy that changes it.
+# A symlinked $HOME: every writer follows one that root alone controls, and refuses any other before sudo or any
+# write, naming the directory at fault and the usermod remedy. LIGHTXDM_TRUSTED_ROOT makes the case directory
+# stand in for / and its owner for root.
 sym_home_dir="$TMP_DIR/symlinked_home"
-mkdir -p "$sym_home_dir/real" "$sym_home_dir/bin"
-ln -s "$sym_home_dir/real" "$sym_home_dir/link"
-sym_home_real="$(readlink -f "$sym_home_dir/real")"
+mkdir -p "$sym_home_dir/home" "$sym_home_dir/data/u" "$sym_home_dir/bin"
+chmod 755 "$sym_home_dir" "$sym_home_dir/home" "$sym_home_dir/data"
+ln -s "$sym_home_dir/data/u" "$sym_home_dir/home/u"
+sym_home_link="$sym_home_dir/home/u"
+sym_home_top="$(readlink -f "$sym_home_dir")"
+sym_home_real="$(readlink -f "$sym_home_dir/data/u")"
 cat >"$sym_home_dir/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >>"${SYM_HOME_SUDO_LOG:?}"
 exit 1
 EOF
-chmod +x "$sym_home_dir/bin/sudo"
+# Records the HOME and GNUPGHOME the gpg-agent reload asks with.
+cat >"$sym_home_dir/bin/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$*" "$HOME" "${GNUPGHOME-unset}" >>"${SYM_HOME_GPGCONF_LOG:?}"
+EOF
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sym_home_dir/bin/pinentry-gnome3"
+chmod +x "$sym_home_dir/bin/sudo" "$sym_home_dir/bin/gpgconf" "$sym_home_dir/bin/pinentry-gnome3"
+# install.sh as testuser through the link; SYM_HOME_HOME and SYM_HOME_SEAM (empty: none) replace HOME and the seam.
+run_sym_home() {
+  env -u SUDO_USER HOME="${SYM_HOME_HOME:-$sym_home_link}" USER=testuser LIGHTXDM_TRUSTED_ROOT="${SYM_HOME_SEAM-$sym_home_dir}" \
+    SYM_HOME_SUDO_LOG="$sym_home_dir/sudo.log" SYM_HOME_GPGCONF_LOG="$sym_home_dir/gpgconf.log" \
+    PATH="$sym_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
 sym_home_report=""
-for sym_home_args in "--no-packages --de i3" "--dry-run --no-packages --de i3" "--recover --de i3" "--fix" "--update"; do
+for sym_home_bad in "data g" "home o"; do
+  read -r sym_home_bad_dir sym_home_bad_who <<<"$sym_home_bad"
+  chmod "$sym_home_bad_who+w" "$sym_home_dir/$sym_home_bad_dir"
+  for sym_home_args in "--no-packages --de i3" "--dry-run --no-packages --de i3" "--recover --de i3" "--fix" "--update" \
+    "--setup-shell zsh" "--setup-shell remove" "--setup-gpg gnome" "--dotfile-updates accept" "--init-template --de dwm"; do
+    sym_home_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_home_out="$(run_sym_home $sym_home_args)" || sym_home_rc=$?
+    if [[ $sym_home_rc -ne 1 || -e "$sym_home_dir/sudo.log" || -n "$(ls -A "$sym_home_real")" ||
+      "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_link is a symlink to $sym_home_real, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ||
+      "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ]]; then
+      sym_home_report+=" [$sym_home_bad_who+w $sym_home_bad_dir, $sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+    fi
+  done
+  chmod "$sym_home_bad_who-w" "$sym_home_dir/$sym_home_bad_dir"
+done
+# Every directory on the way counts: one holding a second link (chain -> w/l -> data/u), and one above the directory
+# above the real home (deep -> a/data/u).
+mkdir -p "$sym_home_dir/w" "$sym_home_dir/a/data/u"
+chmod 755 "$sym_home_dir/w" "$sym_home_dir/a" "$sym_home_dir/a/data"
+ln -s "$sym_home_dir/data/u" "$sym_home_dir/w/l"
+ln -s "$sym_home_dir/w/l" "$sym_home_dir/home/chain"
+ln -s "$sym_home_dir/a/data/u" "$sym_home_dir/home/deep"
+for sym_home_case in "chain w data/u" "deep a a/data/u"; do
+  read -r sym_home_name sym_home_bad_dir sym_home_to <<<"$sym_home_case"
+  chmod g+w "$sym_home_dir/$sym_home_bad_dir"
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  chmod g-w "$sym_home_dir/$sym_home_bad_dir"
+  if [[ $sym_home_rc -ne 1 ||
+    "$sym_home_out" != *" is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ]]; then
+    sym_home_report+=" [$sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+# A dangling or looping link leads to no directory: the plain refusal, with no usermod remedy.
+ln -s "$sym_home_dir/nowhere" "$sym_home_dir/home/dangling"
+ln -s "$sym_home_dir/home/loop2" "$sym_home_dir/home/loop1"
+ln -s "$sym_home_dir/home/loop1" "$sym_home_dir/home/loop2"
+for sym_home_name in dangling loop1; do
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_dir/home/$sym_home_name"* ||
+    "$sym_home_out" == *"usermod"* || "$sym_home_out" == *" is a symlink to "* ]]; then
+    sym_home_report+=" [$sym_home_name: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+rm -f "$sym_home_dir/home/dangling" "$sym_home_dir/home/loop1" "$sym_home_dir/home/loop2"
+if [[ $EUID -ne 0 ]]; then
+  # With no seam, the case directory belongs to this user, not root; with it, / belongs to root, not this user.
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_SEAM="" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *", and $sym_home_top/data is owned by uid $EUID, not by root;"* ]]; then
+    sym_home_report+=" [no seam: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+  ln -s / "$sym_home_dir/home/root"
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/root" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  rm -f "$sym_home_dir/home/root"
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to /, and / is owned by uid 0, not uid $EUID;"* ]]; then
+    sym_home_report+=" [link to /: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+fi
+if [[ -z "$sym_home_report" ]]; then
+  pass "every writer refuses a symlinked \$HOME a non-root user could change before sudo or any write, naming the directory at fault and the usermod remedy"
+else
+  fail "untrusted symlinked \$HOME refusal:$sym_home_report"
+fi
+
+# The same link with nothing a non-root user could change: every mode works on the real directory.
+sym_home_report=""
+sym_home_rc=0
+sym_home_out="$(run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/.bash_profile"* || -n "$(ls -A "$sym_home_real")" ]]; then
+  sym_home_report+=" [--dry-run: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_out="$(run_sym_home --no-packages --de i3)" || true
+if [[ ! -s "$sym_home_dir/sudo.log" || "$sym_home_out" == *"Refusing unsafe home directory"* ]]; then
+  sym_home_report+=" [live install does not reach sudo: out=$sym_home_out]"
+fi
+rm -f "$sym_home_dir/sudo.log"
+# A direct check_home_dir_safe call, before main's own follow, follows the link too.
+# shellcheck disable=SC2016 # expand inside the child shell
+sym_home_out="$(HOME="$sym_home_link" LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" bash -c 'source "$1/install.sh" && check_home_dir_safe &&
+  printf "HOME=%s\n" "$HOME"' _ "$REPO_ROOT" 2>&1)" || true
+if [[ "$sym_home_out" != "HOME=$sym_home_real" ]]; then
+  sym_home_report+=" [check_home_dir_safe: out=$sym_home_out]"
+fi
+mkdir -p "$sym_home_real/.local/state/lightxdm"
+printf 'de=i3\nno_packages=1\n' >"$sym_home_real/.local/state/lightxdm/install-choices"
+for sym_home_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
   sym_home_rc=0
   # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
-  sym_home_out="$(env -u SUDO_USER HOME="$sym_home_dir/link" USER=testuser SYM_HOME_SUDO_LOG="$sym_home_dir/sudo.log" \
-    PATH="$sym_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" $sym_home_args 2>&1)" || sym_home_rc=$?
-  if [[ $sym_home_rc -ne 1 || -e "$sym_home_dir/sudo.log" || -n "$(ls -A "$sym_home_dir/real")" ||
-    "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_dir/link is a symlink to $sym_home_real"* ||
-    "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ]]; then
+  sym_home_out="$(run_sym_home $sym_home_args)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/"* ||
+    ("$sym_home_args" == --update* && "$sym_home_out" != *"Updating with the saved choices"*) ]]; then
     sym_home_report+=" [$sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
   fi
 done
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-shell zsh)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 ]] || ! grep -Fqx '# >>> lightXDM TTY1 auto-start >>>' "$sym_home_real/.zprofile"; then
+  sym_home_report+=" [--setup-shell zsh: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-shell remove)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || -e "$sym_home_real/.zprofile" ]]; then
+  sym_home_report+=" [--setup-shell remove: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-gpg gnome --dry-run)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"would create $sym_home_real/.gnupg/gpg-agent.conf"* ]]; then
+  sym_home_report+=" [--setup-gpg --dry-run: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+# Values under the link follow HOME to the real directory.
+for sym_home_case in \
+  "ZDOTDIR|.zdot|--setup-shell zsh --dry-run|would create $sym_home_real/.zdot/.zprofile" \
+  "XDG_CONFIG_HOME|.config|--setup-shell fish --dry-run|would create $sym_home_real/.config/fish/config.fish" \
+  "GNUPGHOME|.gnupg|--setup-gpg gnome --dry-run|would create $sym_home_real/.gnupg/gpg-agent.conf"; do
+  IFS='|' read -r sym_home_var sym_home_sub sym_home_args sym_home_want <<<"$sym_home_case"
+  sym_home_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_home_out="$(export "$sym_home_var=$sym_home_link/$sym_home_sub" && run_sym_home $sym_home_args)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"$sym_home_want"* ]]; then
+    sym_home_report+=" [$sym_home_var $sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+sym_home_out="$(export XDG_STATE_HOME="$sym_home_link/.local/state" && run_sym_home --status)" || true
+sym_home_want="$(export XDG_STATE_HOME="$sym_home_real/.local/state" && SYM_HOME_HOME="$sym_home_real" run_sym_home --status)" || true
+if [[ -z "$sym_home_want" || "$sym_home_out" != "$sym_home_want" ]]; then
+  sym_home_report+=" [XDG_STATE_HOME --status: out=$sym_home_out, want=$sym_home_want]"
+fi
+mkdir -p "$sym_home_real/.local/share/wayland-sessions"
+printf '%s\n' '[Desktop Entry]' 'Name=LinkWM' 'Exec=i3' 'Type=Application' >"$sym_home_real/.local/share/wayland-sessions/linkwm.desktop"
+# The user session directories come from XDG_DATA_HOME only when SESSION_ROOT is empty.
+sym_home_out="$(export XDG_DATA_HOME="$sym_home_link/.local/share" && SESSION_ROOT="" run_sym_home --list-sessions)" || true
+if [[ "$sym_home_out" != *"[wayland] LinkWM ($sym_home_real/.local/share/wayland-sessions/linkwm.desktop) — ready; scope: user"* ]]; then
+  sym_home_report+=" [XDG_DATA_HOME --list-sessions: out=$sym_home_out]"
+fi
+printf '# user edit\n' >"$sym_home_real/.bash_profile"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$sym_home_real/.bash_profile.lightxdm-new"
+sym_home_rc=0
+sym_home_out="$(run_sym_home --dotfile-updates diff)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"$sym_home_real/.bash_profile.lightxdm-new"* ]]; then
+  sym_home_report+=" [--dotfile-updates diff: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --init-template --de dwm)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Created $sym_home_real/.config/lightxdm/.xinitrc-dwm"* ]]; then
+  sym_home_report+=" [--init-template: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_out="$(run_sym_home --status)" || true
+if [[ "$sym_home_out" != *"$sym_home_real/.bash_profile"* || "$sym_home_out" == *"symlinked directory"* ]]; then
+  sym_home_report+=" [--status: out=$sym_home_out]"
+fi
+# gpg finds the session's agent from the HOME and GNUPGHOME strings: the reload asks with the session's.
+sym_home_rc=0
+sym_home_out="$(export GNUPGHOME="$sym_home_link/.gnupg" PINENTRY_GNOME_BIN="$sym_home_dir/bin/pinentry-gnome3" && run_sym_home --setup-gpg gnome)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || ! -f "$sym_home_real/.gnupg/gpg-agent.conf" ]] ||
+  ! grep -Fqx -- "--kill gpg-agent|$sym_home_link|$sym_home_link/.gnupg" "$sym_home_dir/gpgconf.log"; then
+  sym_home_report+=" [--setup-gpg reload: rc=$sym_home_rc, out=$sym_home_out, gpgconf=$(cat "$sym_home_dir/gpgconf.log" 2>/dev/null || true)]"
+fi
 if [[ -z "$sym_home_report" ]]; then
-  pass "install, --recover, --fix and --update refuse a symlinked \$HOME before sudo or any write and name the usermod remedy"
+  pass "every mode follows a symlinked \$HOME root alone controls to the real directory, with the variables under it"
 else
-  fail "symlinked \$HOME refusal:$sym_home_report"
+  fail "trusted symlinked \$HOME:$sym_home_report"
 fi
 
-# --doctor names that remedy for a symlinked $HOME instead of --recover or --setup-shell, which refuse it;
-# a symlinked ~/.bash_profile or ~/.config keeps its own text.
+# --doctor reports a home symlink root alone does not control as a Home directory failure for every login shell, and
+# through one it does prints what it prints for the real directory; a symlinked ~/.bash_profile or ~/.config keeps its
+# own text. The seam makes $doctor_dir stand in for / and its owner for root.
 sym_doc_report=""
-for sym_doc_shell in bash zsh; do
+chmod 755 "$doctor_dir"
+sym_doc_top="$(readlink -f "$doctor_dir")"
+for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
   reset_doctor_gnome_fixture
   mv "$doctor_home" "$doctor_dir/home_real"
   ln -s "$doctor_dir/home_real" "$doctor_home"
   sym_doc_real="$(readlink -f "$doctor_dir/home_real")"
+  chmod g+w "$doctor_dir"
   sym_doc_rc=0
-  sym_doc_out="$(FAKE_SHELL="/usr/bin/$sym_doc_shell" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+  sym_doc_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+  chmod g-w "$doctor_dir"
+  if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
+    "$sym_doc_out" != *"Home directory: FAIL ($doctor_home is a symlink to $sym_doc_real, and $sym_doc_top is writable by group or others;"* ||
+    "$sym_doc_out" != *"run as root: usermod -d $sym_doc_real testuser)"* ||
+    ("$sym_doc_shell" != */tcsh && "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"*) ]]; then
+    sym_doc_report+=" [$sym_doc_shell untrusted: rc=$sym_doc_rc, out=$sym_doc_out]"
+  fi
+  for sym_doc_args in "--doctor" "--doctor --json"; do
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_doc_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd $sym_doc_args 2>&1)" || true
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_doc_want="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" doctor_home="$sym_doc_real" run_doctor_cmd $sym_doc_args 2>&1)" || true
+    if [[ -z "$sym_doc_want" || "$sym_doc_out" != "$sym_doc_want" ]]; then
+      sym_doc_report+=" [$sym_doc_shell trusted $sym_doc_args: out=$sym_doc_out, want=$sym_doc_want]"
+    fi
+  done
   rm -f "$doctor_home"
   mv "$doctor_dir/home_real" "$doctor_home"
-  if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
-    "$sym_doc_out" != *"Login shell auto-start: FAIL ($doctor_home is a symlink; lightXDM refuses a symlinked home directory"* ||
-    "$sym_doc_out" != *"run as root: usermod -d $sym_doc_real testuser), then re-run the install)"* ]]; then
-    sym_doc_report+=" [$sym_doc_shell symlinked HOME: rc=$sym_doc_rc, out=$sym_doc_out]"
-  fi
 done
+# Also when nothing is installed.
+mkdir -p "$doctor_dir/empty_real" "$doctor_dir/empty_state" "$doctor_dir/empty_etc"
+ln -s "$doctor_dir/empty_real" "$doctor_dir/empty_link"
+chmod g+w "$doctor_dir"
+sym_doc_rc=0
+sym_doc_out="$(LIGHTXDM_TRUSTED_ROOT="$doctor_dir" doctor_home="$doctor_dir/empty_link" doctor_state="$doctor_dir/empty_state" \
+  doctor_etc="$doctor_dir/empty_etc" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+chmod g-w "$doctor_dir"
+rm -rf -- "$doctor_dir/empty_link" "$doctor_dir/empty_real" "$doctor_dir/empty_state" "$doctor_dir/empty_etc"
+if [[ $sym_doc_rc -ne 1 ||
+  "$sym_doc_out" != *"Home directory: FAIL ($doctor_dir/empty_link is a symlink to $sym_doc_top/empty_real, and $sym_doc_top is writable by group or others;"* ]]; then
+  sym_doc_report+=" [empty home: rc=$sym_doc_rc, out=$sym_doc_out]"
+fi
 reset_doctor_gnome_fixture
 mv "$doctor_home/.bash_profile" "$doctor_dir/bash_profile_target"
 ln -s "$doctor_dir/bash_profile_target" "$doctor_home/.bash_profile"
@@ -24051,9 +24434,9 @@ sym_doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || true
 reset_doctor_gnome_fixture
 rm -rf -- "$doctor_dir/bash_profile_target" "$doctor_dir/config_target"
 if [[ -z "$sym_doc_report" ]]; then
-  pass "--doctor names the usermod remedy, not --recover or --setup-shell, when \$HOME itself is a symlink"
+  pass "--doctor fails the Home directory check for a home symlink root alone does not control and follows one it does"
 else
-  fail "--doctor symlinked-home remedy:$sym_doc_report"
+  fail "--doctor symlinked home:$sym_doc_report"
 fi
 
 # ---------------------------------------------------------------------------
@@ -26474,6 +26857,19 @@ if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
   "$is_out" != *"Packages: skipped (--no-packages)"* ]]; then
   is_ok=0
   is_report+=" wl-dry rc=$is_rc out=[$is_out];"
+fi
+# Through a home symlink root alone controls (the seam makes $isess_dir stand in for /), it names the real home.
+chmod 755 "$isess_dir"
+ln -s "$isess_home" "$isess_dir/home_link"
+isess_real="$(readlink -f "$isess_home")"
+is_rc=0
+is_out="$(LIGHTXDM_TRUSTED_ROOT="$isess_dir" isess_home="$isess_dir/home_link" \
+  run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet --dry-run 2>&1)" || is_rc=$?
+rm -f "$isess_dir/home_link"
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_wl/sway.desktop (de=sway, mode=wayland, template=create $isess_real/.config/lightxdm/.wayland-session-sway)"* ]]; then
+  is_ok=0
+  is_report+=" wl-dry-home-link rc=$is_rc out=[$is_out];"
 fi
 
 is_rc=0
