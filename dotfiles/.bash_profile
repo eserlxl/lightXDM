@@ -28,14 +28,14 @@ if [[ $- == *i* && -z $DISPLAY && -z $WAYLAND_DISPLAY && $(tty) == /dev/tty1 && 
         done
         if (( ${#_lightxdm_recent[@]} >= 3 )); then
             if mkdir -p "$HOME/.config/lightxdm" 2>/dev/null &&
-                : 2>/dev/null > "$HOME/.config/lightxdm/no-autostart"; then
-                : 2>/dev/null > "$_lightxdm_attempts" || :
+                : 2>/dev/null >| "$HOME/.config/lightxdm/no-autostart"; then
+                : 2>/dev/null >| "$_lightxdm_attempts" || :
             fi
             printf '%s\n' "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."
             unset _lightxdm_launcher _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
         else
             if mkdir -p "${_lightxdm_attempts%/*}" 2>/dev/null; then
-                printf '%s\n' "${_lightxdm_recent[@]}" "$_lightxdm_now" 2>/dev/null > "$_lightxdm_attempts" || :
+                printf '%s\n' "${_lightxdm_recent[@]}" "$_lightxdm_now" 2>/dev/null >| "$_lightxdm_attempts" || :
             fi
             unset _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
             if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then

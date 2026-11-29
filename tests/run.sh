@@ -6088,7 +6088,7 @@ done
 mv "$profile_bin/startx.off" "$profile_bin/startx"
 
 run_tty1_profile() {
-  local state_home="${1:-}"
+  local state_home="${1:-}" shell_opt="${2:-}"
   local env_args=(
     HOME="$profile_home"
     PATH="$profile_bin:/usr/bin:/bin"
@@ -6105,9 +6105,10 @@ run_tty1_profile() {
     PATH=$2
     # Discard the automatic interactive .bashrc read before this command.
     : >"$HOME/profile.log"
+    [[ -z $3 ]] || set -o "$3"
     source "$1"
     printf "after|%s\n" "${!_lightxdm_*}"
-  ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin:/usr/bin:/bin" 2>/dev/null)" && status=0 || status=$?
+  ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin:/usr/bin:/bin" "$shell_opt" 2>/dev/null)" && status=0 || status=$?
   actual_log="$(cat "$profile_home/profile.log")"
 }
 
@@ -6206,6 +6207,29 @@ if [[ $rapid_launches_ok -eq 1 && $status -eq 0 && "$actual_log" == "$profile_ex
   pass ".bash_profile launches startx three times then pauses on the fourth login"
 else
   fail ".bash_profile four rapid logins (launches_ok=$rapid_launches_ok, status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+# noclobber set before ~/.bash_profile (Arch's /etc/profile sources /etc/bash.bashrc) must not
+# freeze the attempt list: the launch rewrites it and the pause clears it.
+rm -f "$profile_home/.config/lightxdm/no-autostart"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 2))" "$((profile_now - 1))" >"$profile_attempts"
+run_tty1_profile "" noclobber
+recorded_lines=()
+if [[ -f "$profile_attempts" ]]; then
+  mapfile -t recorded_lines <"$profile_attempts"
+fi
+noclobber_launch_ok=0
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" && ! -s "$profile_home/profile.err" &&
+  ${#recorded_lines[@]} -eq 3 ]]; then
+  noclobber_launch_ok=1
+fi
+run_tty1_profile "" noclobber
+if [[ $noclobber_launch_ok -eq 1 && $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && ! -s "$profile_home/profile.err" ]] &&
+  [[ -f "$profile_home/.config/lightxdm/no-autostart" && ! -s "$profile_attempts" ]]; then
+  pass ".bash_profile rewrites and clears startx-attempts under noclobber"
+else
+  fail ".bash_profile startx-attempts under noclobber (launch_ok=$noclobber_launch_ok, count=${#recorded_lines[@]}, status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
 custom_state_home="$TMP_DIR/bash_profile/xdg_state"
