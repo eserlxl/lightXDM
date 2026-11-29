@@ -30415,6 +30415,27 @@ then
   sg_report+=" [status-doc-errors]"
 fi
 
+# gpg-agent applies the last pinentry-program line, so --status must report that one
+mkdir -p "$sg_case/home/.gnupg"
+printf 'pinentry-program %s/bin/pinentry-curses\npinentry-program %s/bin/pinentry-qt\n' "$sg_case" "$sg_case" >"$sg_conf"
+set +e
+sg_st_last="$(run_sg_cmd --status --json 2>"$sg_case/st_last.err")"
+sg_st_last_rc=$?
+set -e
+rm -rf "$sg_case/home/.gnupg"
+if [[ $sg_st_last_rc -ne 0 || -s "$sg_case/st_last.err" ]] ||
+  ! ST="$sg_st_last" BIN="$sg_case/bin/pinentry-qt" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "unmanaged", g
+assert g["pinentry_program"] == os.environ["BIN"], g
+assert g["pinentry_executable"] is True, g
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-unmanaged-last-pinentry rc=$sg_st_last_rc err=$(cat "$sg_case/st_last.err") out=$sg_st_last]"
+fi
+
 if [[ $sg_ok -eq 1 ]]; then
   pass "install.sh --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] resolution, permissions, reload, and symlink safety"
 else

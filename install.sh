@@ -4145,7 +4145,8 @@ inspect_gpg_setup_status() {
       if [[ $inside -eq 1 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
         GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
       fi
-    elif [[ -z "$GPG_SETUP_STATUS_PINENTRY" && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
+    elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
+      # gpg-agent applies options in order, so the last pinentry-program line wins.
       GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
     fi
   done <"$target"
