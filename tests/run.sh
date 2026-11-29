@@ -24336,6 +24336,28 @@ if [[ $ss_rc -ne 0 ]] || ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setu
   ss_report+=" zsh-commented-startx rc=$ss_rc out=[$ss_out];"
 fi
 
+# An alias or abbr naming startx only defines a shortcut, so it is no trigger either
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+alias sx=startx
+EOF
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 ]] || ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile"; then
+  ss_ok=0
+  ss_report+=" zsh-alias-startx rc=$ss_rc out=[$ss_out];"
+fi
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_home/.config/fish"
+printf 'abbr -a sx startx\n' >"$setup_shell_home/.config/fish/config.fish"
+ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
+ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_status" != *"Login shell: /usr/bin/fish — missing TTY1 trigger (~/.config/fish/config.fish)"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+  ss_ok=0
+  ss_report+=" fish-abbr-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
+fi
+
 # 2. Fish hook create + auto resolution (zsh, fish, bash no-op, unknown fail)
 reset_setup_shell_fixture
 ss_rc=0

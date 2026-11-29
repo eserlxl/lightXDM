@@ -3877,10 +3877,11 @@ autologin_note_needs_root() {
   return 1
 }
 
-# Return 0 when shell profile file $1 has an uncommented .wayland-session or startx trigger line.
+# Return 0 when shell profile file $1 has a .wayland-session or startx trigger line; comment,
+# alias and abbr lines are ignored, since defining a shortcut starts nothing.
 shell_file_has_trigger() {
   local file="$1"
-  grep -Ev '^[[:space:]]*#' "$file" 2>/dev/null | grep -Eq '\.wayland-session|startx'
+  grep -Ev '^[[:space:]]*(#|alias[[:space:]]|abbr[[:space:]])' "$file" 2>/dev/null | grep -Eq '\.wayland-session|startx'
 }
 
 # Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
