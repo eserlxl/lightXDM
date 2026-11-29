@@ -32647,6 +32647,7 @@ if [[ -s "$sg_case/doc_badpin.err" || -s "$sg_case/st_mal.err" || -s "$sg_case/d
 import json, os
 bp = {c["name"]: c for c in json.loads(os.environ["BP"])["checks"]}
 assert bp["GPG agent setup"]["status"] == "fail" and "missing or not executable" in bp["GPG agent setup"]["detail"], bp
+assert "--setup-gpg auto" in bp["GPG agent setup"]["detail"], bp
 sm = json.loads(os.environ["SM"])["gpg_setup"]
 assert sm["state"] == "malformed", sm
 dm = {c["name"]: c for c in json.loads(os.environ["DM"])["checks"]}
@@ -32680,6 +32681,56 @@ PY
 then
   sg_ok=0
   sg_report+=" [status-unmanaged-last-pinentry rc=$sg_st_last_rc err=$(cat "$sg_case/st_last.err") out=$sg_st_last]"
+fi
+
+# A pinentry-program line after the managed block is the one gpg-agent runs, so --status and --doctor report and
+# check it and the Reproduce line keeps the block's backend; while any pinentry-program line lies outside the block,
+# --setup-gpg leaves the file untouched, so --doctor advises fixing that line instead of a rerun, or dropping the
+# block when the block's own line runs
+mkdir -p "$sg_case/home/.gnupg"
+printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' "$sg_case" >"$sg_conf"
+set +e
+sg_st_ovr="$(run_sg_cmd --status --json 2>"$sg_case/st_ovr.err")"
+sg_st_ovr_rc=$?
+sg_st_ovr_txt="$(run_sg_cmd --status 2>&1)"
+sg_doc_ovr="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_ovr.err")"
+printf 'de=plasma\n' >"$sg_case/home/.local/state/lightxdm/install-choices"
+sg_st_ovr_repro="$(run_sg_cmd --status 2>&1)"
+rm -f "$sg_case/home/.local/state/lightxdm/install-choices"
+printf 'pinentry-program %s/bin/pinentry-gnome3\n# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' "$sg_case" >"$sg_conf"
+sg_st_pre="$(run_sg_cmd --status --json 2>"$sg_case/st_pre.err")"
+sg_st_pre_txt="$(run_sg_cmd --status 2>&1)"
+sg_doc_pre="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_pre.err")"
+set -e
+rm -rf "$sg_case/home/.gnupg"
+sg_ovr_repro_line=""
+while IFS= read -r sg_ovr_line; do
+  [[ "$sg_ovr_line" != "Reproduce with: "* ]] || sg_ovr_repro_line="$sg_ovr_line"
+done <<<"$sg_st_ovr_repro"
+if [[ $sg_st_ovr_rc -ne 0 || -s "$sg_case/st_ovr.err" || -s "$sg_case/doc_ovr.err" || -s "$sg_case/st_pre.err" || -s "$sg_case/doc_pre.err" ||
+  "$sg_st_ovr_txt" != *"GPG agent setup: managed, overridden by a pinentry-program line outside the block (/nonexistent/pinentry-curses; ssh-support=true)"* ||
+  "$sg_st_pre_txt" != *"GPG agent setup: managed (/nonexistent/pinentry; ssh-support=false)"* ||
+  "$sg_ovr_repro_line" != *" --setup-gpg kwallet --gpg-ssh"* ]] ||
+  ! ST="$sg_st_ovr" DOC="$sg_doc_ovr" SP="$sg_st_pre" DP="$sg_doc_pre" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "managed", g
+assert g["pinentry_program"] == "/nonexistent/pinentry-curses", g
+assert g["pinentry_executable"] is False, g
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "(/nonexistent/pinentry-curses)" in d["detail"], d
+assert "install pinentry" in d["detail"] and "--setup-gpg auto" not in d["detail"], d
+assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
+p = json.loads(os.environ["SP"])["gpg_setup"]
+assert p["state"] == "managed" and p["pinentry_program"] == "/nonexistent/pinentry", p
+dp = {c["name"]: c for c in json.loads(os.environ["DP"])["checks"]}["GPG agent setup"]
+assert dp["status"] == "fail" and "(/nonexistent/pinentry)" in dp["detail"], dp
+assert "--setup-gpg auto" not in dp["detail"], dp
+assert "--setup-gpg remove) so the pinentry-program line outside it applies" in dp["detail"], dp
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-overridden-pinentry rc=$sg_st_ovr_rc txt=$sg_st_ovr_txt repro=$sg_ovr_repro_line doc=$sg_doc_ovr pre=$sg_st_pre pre_txt=$sg_st_pre_txt doc_pre=$sg_doc_pre]"
 fi
 
 if [[ $sg_ok -eq 1 ]]; then

@@ -4250,7 +4250,7 @@ managed_shell_hook_is_current() {
 # Inspect the regular user's GPG agent pinentry/SSH configuration into GPG_SETUP_STATUS_* without writing or using sudo.
 inspect_gpg_setup_status() {
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
-  local line="" inside=0 gnome_pin="" qt_pin=""
+  local line="" inside=0 gnome_pin="" qt_pin="" managed_pin=""
   GPG_SETUP_STATUS_PATH=""
   # shellcheck disable=SC2088 # literal home-relative display path for user instructions
   GPG_SETUP_STATUS_DISPLAY="~/.gnupg/gpg-agent.conf"
@@ -4259,6 +4259,8 @@ inspect_gpg_setup_status() {
   GPG_SETUP_STATUS_PINENTRY_OK="null"
   GPG_SETUP_STATUS_SSH="null"
   GPG_SETUP_STATUS_BACKEND=""
+  GPG_SETUP_STATUS_PIN_OUTSIDE=0
+  GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
 
   if ! rel="$(_gpg_conf_relpath 0)"; then
@@ -4345,13 +4347,15 @@ inspect_gpg_setup_status() {
     if [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
       GPG_SETUP_STATUS_SSH="true"
     fi
-    if [[ $marker_rc -eq 2 ]]; then
-      if [[ $inside -eq 1 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
-        GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
-      fi
-    elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
-      # gpg-agent applies options in order, so the last pinentry-program line wins.
+    # apply_gpg_setup's condition for leaving the file untouched.
+    if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
+      GPG_SETUP_STATUS_PIN_OUTSIDE=1
+    fi
+    if [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
+      # gpg-agent applies options in order, so the last pinentry-program line wins, block or not.
       GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
+      GPG_SETUP_STATUS_PIN_OVERRIDDEN=$((1 - inside))
+      [[ $inside -eq 0 ]] || managed_pin="$GPG_SETUP_STATUS_PINENTRY"
     fi
   done <"$target"
 
@@ -4363,9 +4367,10 @@ inspect_gpg_setup_status() {
     fi
     gnome_pin="${PINENTRY_GNOME_BIN:-/usr/bin/pinentry-gnome3}"
     qt_pin="${PINENTRY_QT_BIN:-/usr/bin/pinentry-qt}"
-    if [[ "$GPG_SETUP_STATUS_PINENTRY" == "$qt_pin" || "$GPG_SETUP_STATUS_PINENTRY" == *pinentry-qt* || "$GPG_SETUP_STATUS_PINENTRY" == *kwallet* ]]; then
+    # The backend is the one --setup-gpg wrote (the Reproduce line), so it comes from the block's own line.
+    if [[ "$managed_pin" == "$qt_pin" || "$managed_pin" == *pinentry-qt* || "$managed_pin" == *kwallet* ]]; then
       GPG_SETUP_STATUS_BACKEND="kwallet"
-    elif [[ "$GPG_SETUP_STATUS_PINENTRY" == "$gnome_pin" || "$GPG_SETUP_STATUS_PINENTRY" == *pinentry-gnome* ]]; then
+    elif [[ "$managed_pin" == "$gnome_pin" || "$managed_pin" == *pinentry-gnome* ]]; then
       GPG_SETUP_STATUS_BACKEND="gnome"
     fi
   fi
@@ -4375,7 +4380,9 @@ inspect_gpg_setup_status() {
     GPG_SETUP_STATUS_TEXT="malformed markers ($GPG_SETUP_STATUS_DISPLAY)"
   elif [[ $marker_rc -eq 2 ]]; then
     GPG_SETUP_STATUS_STATE="managed"
-    GPG_SETUP_STATUS_TEXT="managed (${GPG_SETUP_STATUS_PINENTRY:-missing pinentry-program}; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
+    GPG_SETUP_STATUS_TEXT="managed"
+    [[ $GPG_SETUP_STATUS_PIN_OVERRIDDEN -eq 0 ]] || GPG_SETUP_STATUS_TEXT+=", overridden by a pinentry-program line outside the block"
+    GPG_SETUP_STATUS_TEXT+=" (${GPG_SETUP_STATUS_PINENTRY:-missing pinentry-program}; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
     if [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
       GPG_SETUP_STATUS_TEXT+=" [pinentry missing or not executable]"
     fi
@@ -4400,7 +4407,7 @@ show_install_status() {
 
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
-  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND=""
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   inspect_gpg_setup_status
 
   local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
@@ -7038,15 +7045,23 @@ run_doctor() {
 
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
-  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND=""
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   inspect_gpg_setup_status
   case "$GPG_SETUP_STATUS_STATE" in
     managed)
       if [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
         diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
       else
-        printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or rerun: %s --setup-gpg auto' \
-          "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$install_cmd"
+        local gpg_fix="rerun: $install_cmd --setup-gpg auto"
+        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the
+        # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone.
+        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 1 ]]; then
+          gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
+        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
+          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove) so the pinentry-program line outside it applies"
+        fi
+        printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
+          "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
         diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
         issues=$((issues + 1))
       fi
