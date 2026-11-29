@@ -25512,6 +25512,90 @@ if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" || ! -L
   ss_rm_report+=" sym-markerless-skip rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
+# A candidate that holds no file behind a symlinked or non-directory ~/.config is skipped, as the remove loop skips it
+mkdir -p "$setup_shell_dir/empty_cfg"
+for ss_rm_cfg in symlink file; do
+  reset_setup_shell_fixture
+  printf 'export A=1\n' >"$setup_shell_home/.zprofile"
+  run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+  if [[ "$ss_rm_cfg" == "symlink" ]]; then
+    ln -s "$setup_shell_dir/empty_cfg" "$setup_shell_home/.config"
+  else
+    printf 'not a directory\n' >"$setup_shell_home/.config"
+    chmod 644 "$setup_shell_home/.config"
+  fi
+  ss_rm_pre_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.zprofile"* ||
+    "$(sha256sum <"$setup_shell_home/.zprofile")" != "$ss_rm_pre_sha" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" absent-cfg-$ss_rm_cfg-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$(cat "$setup_shell_home/.zprofile")" != "export A=1" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" absent-cfg-$ss_rm_cfg-live rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+done
+
+# A dangling symlink or a directory at a candidate path holds no file either, so it is skipped and left as it is
+for ss_rm_zp in dangling dir; do
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  if [[ "$ss_rm_zp" == "dangling" ]]; then
+    ln -s "$setup_shell_dir/no_such_zprofile" "$setup_shell_home/.zprofile"
+  else
+    mkdir "$setup_shell_home/.zprofile"
+  fi
+  ss_rm_zp_type="$(stat -c %F "$setup_shell_home/.zprofile")"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  ss_rm_live_rc=0
+  ss_rm_live_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_live_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove $setup_shell_home/.config/fish/config.fish"* ||
+    $ss_rm_live_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" ||
+    "$(stat -c %F "$setup_shell_home/.zprofile" 2>/dev/null)" != "$ss_rm_zp_type" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" $ss_rm_zp-zprofile rc=$ss_rm_rc/$ss_rm_live_rc out=[$ss_rm_out | $ss_rm_live_out];"
+  fi
+done
+
+# An unsearchable directory, also above a symlink's target, can hide a marked file, so the removal still refuses
+if [[ $EUID -ne 0 ]]; then
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  chmod 000 "$setup_shell_home/.config/fish"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  ss_rm_live_rc=0
+  ss_rm_live_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_live_rc=$?
+  chmod 755 "$setup_shell_home/.config/fish"
+  if [[ $ss_rm_rc -ne 1 || "$ss_rm_out" != *"Cannot search directory"* ||
+    $ss_rm_live_rc -ne 1 || "$ss_rm_live_out" != *"Cannot search directory"* ]] ||
+    ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+    ss_rm_ok=0
+    ss_rm_report+=" unsearchable-fish rc=$ss_rm_rc/$ss_rm_live_rc out=[$ss_rm_out | $ss_rm_live_out];"
+  fi
+
+  mkdir -p "$setup_shell_dir/locked_rm"
+  chmod 000 "$setup_shell_dir/locked_rm"
+  for ss_rm_lock in ".zprofile fish" ".config zsh"; do
+    read -r ss_rm_lock_link ss_rm_lock_kind <<<"$ss_rm_lock"
+    reset_setup_shell_fixture
+    run_setup_shell_cmd --setup-shell "$ss_rm_lock_kind" >/dev/null 2>&1 || ss_rm_ok=0
+    ln -s "$setup_shell_dir/locked_rm/x" "$setup_shell_home/$ss_rm_lock_link"
+    ss_rm_rc=0
+    ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+    if [[ $ss_rm_rc -ne 1 || "$ss_rm_out" != *"Refusing symlinked"* ]]; then
+      ss_rm_ok=0
+      ss_rm_report+=" locked-link($ss_rm_lock_link) rc=$ss_rm_rc out=[$ss_rm_out];"
+    fi
+  done
+  chmod 755 "$setup_shell_dir/locked_rm"
+fi
+
 reset_setup_shell_fixture
 mkdir -p "$setup_shell_dir/sym_cfg/fish"
 printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_cfg/fish/config.fish"

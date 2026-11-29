@@ -8411,7 +8411,7 @@ _collect_shell_hook_remove_candidates() {
 }
 
 _validate_shell_hook_remove_candidates() {
-  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0
+  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0 probe=""
   [[ -n "$home" ]] || home="/"
   for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
     [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
@@ -8420,6 +8420,10 @@ _validate_shell_hook_remove_candidates() {
       marker_rc=0
       check_shell_hook_markers "$target" 1 || marker_rc=$?
       [[ $marker_rc -ne 0 ]] || continue
+    elif [[ ! -f "$target" ]]; then
+      # The remove loop skips non-files too; only an unsearchable directory above the resolved path can hide a marked file.
+      probe="$(pam_resolve_probe_dir "$target")"
+      [[ -d "$probe" && ! -x "$probe" ]] || continue
     fi
     check_shell_hook_path_safe "$rel" 1 || return 1
     if [[ -f "$target" ]]; then
