@@ -798,8 +798,9 @@ _home_relpath() {
 }
 
 # Refuse home dotfile $1 when preserve_dotfile could not back it up: cp would block reading a FIFO and
-# refuses a directory, and an unreadable file cannot be compared or copied. The dry-run previews call it
-# too, so they stop where the live run does.
+# refuses a directory, an unreadable file cannot be compared or copied, and in a directory lightXDM
+# cannot search or write it can neither back the file up, note its absence nor install it
+# (check_dotfile_dir_writable). The dry-run previews call it too, so they stop where the live run does.
 check_dotfile_copyable() {
   local target="$1"
   if [[ -e "$target" && ! -L "$target" && ! -f "$target" ]]; then
@@ -808,6 +809,23 @@ check_dotfile_copyable() {
   fi
   if [[ -f "$target" && ! -L "$target" && ! -r "$target" ]]; then
     log "Cannot read $target to preserve it; fix permissions on $target and re-run."
+    return 1
+  fi
+  check_dotfile_dir_writable "$target"
+}
+
+# Refuse home dotfile $1 when the nearest existing directory at or above its parent is not searchable or
+# not writable, so a run stops with this message instead of a raw shell error from the write. With $2 =
+# search only searchability counts, for a caller that writes nothing but must see whether $1 is there.
+check_dotfile_dir_writable() {
+  local dir="${1%/*}"
+  [[ "$1" == */* ]] || dir="."
+  while [[ "$dir" == */* && ! -e "$dir" && ! -L "$dir" ]]; do
+    dir="${dir%/*}"
+  done
+  [[ -n "$dir" ]] || dir="/"
+  if [[ ! -x "$dir" || ( "${2:-}" != search && ! -w "$dir" ) ]]; then
+    log "Cannot search or write $dir for $1; fix permissions on $dir (chmod u+rwx) and re-run."
     return 1
   fi
 }
@@ -820,6 +838,7 @@ preserve_dotfile() {
     log "Refusing unsafe parent directory for $target (lightXDM skips symlinks there)."
     return 1
   fi
+  check_dotfile_copyable "$target" || return 1
   local backup="${target}.lightxdm.bak"
   local absent="${target}.lightxdm.absent"
   if [[ ! -e "$target" && ! -L "$target" ]]; then
@@ -831,7 +850,6 @@ preserve_dotfile() {
     fi
     return 0
   fi
-  check_dotfile_copyable "$target" || return 1
 
   local tmpl target_sum="" recorded_sum=""
   if [[ -f "$target" && ! -L "$target" ]]; then
@@ -2374,6 +2392,9 @@ update_dotfile() {
     return 0
   fi
   if [[ ! -e "$target" && ! -L "$target" ]] && dotfile_installed_before "$target"; then
+    # A directory lightXDM cannot search hides the file without proving it gone; a read-only one is
+    # fine, as nothing is written here.
+    check_dotfile_dir_writable "$target" search || return
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s (stays removed: --update)\n' "$target"
     else
@@ -2382,6 +2403,7 @@ update_dotfile() {
     return 0
   fi
   if [[ ! -e "$target" && ! -L "$target" ]] || dotfile_unchanged "$target" "$source"; then
+    check_dotfile_copyable "$target" || return
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s\n' "$target"
       return 0
@@ -2403,6 +2425,8 @@ update_dotfile() {
     fi
     return 0
   fi
+  # An unreadable file counts as edited and stays, so only its directory must take the new copy.
+  check_dotfile_dir_writable "$target" || return
   if [[ "$preview" == 1 ]]; then
     printf 'Dotfile: %s (stays: your own edits; current template to %s)\n' "$target" "$new"
     return 0
@@ -10146,6 +10170,7 @@ run_dotfile_updates() {
         fi
         ;;
     esac
+    check_dotfile_copyable "$target" || return 1
     if [[ $is_preview -eq 1 ]]; then
       if [[ -f "$target" ]] && [[ "$(sha256sum <"$target")" != "$(sha256sum <"$new_file")" ]]; then
         printf 'Would adopt %s -> %s (mode %s; preserving existing file before replacing)\n' "$new_file" "$target" "$mode"

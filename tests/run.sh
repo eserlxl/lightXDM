@@ -24447,6 +24447,75 @@ if [[ $EUID -ne 0 ]]; then
     dot_guard_report+=" unreadable-target-dry-run rc=$rec_rc out=[$rec_out];"
   fi
 
+  # 1c) A dotfile directory lightXDM cannot search (600) or write (500), or with no ~/.config/autostart
+  # such a ~/.config, stops the dry runs and the live --recover with one message naming it, before the
+  # live run writes there (no raw shell error). The fixture makes no ~/.config/autostart, and the mode
+  # goes back before each reset (rm -rf).
+  dot_dir="$doctor_home/.config/autostart"
+  dot_dir_msg="Cannot search or write $dot_dir for $dot_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $dot_dir (chmod u+rwx) and re-run."
+  for dot_dir_at in "$dot_dir" "$doctor_home/.config"; do
+    for dot_dir_mode in 600 500; do
+      reset_doctor_gnome_fixture
+      mkdir -p "$dot_dir_at"
+      chmod "$dot_dir_mode" "$dot_dir_at"
+      for dot_dir_args in "--recover --dry-run" "--dry-run --de xfce --no-packages" "--recover"; do
+        rec_rc=0
+        # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+        rec_out="$(run_doctor_cmd $dot_dir_args 2>&1)" || rec_rc=$?
+        if [[ $rec_rc -ne 1 || "$rec_out" == *"Permission denied"* || "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* ||
+          "$rec_out" != *"Cannot search or write $dot_dir_at for $dot_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $dot_dir_at (chmod u+rwx) and re-run."* ]]; then
+          dot_guard_ok=0
+          dot_guard_report+=" unusable-dir-$dot_dir_mode [$dot_dir_at] [$dot_dir_args] rc=$rec_rc out=[$rec_out];"
+        fi
+      done
+      chmod 755 "$dot_dir_at"
+    done
+  done
+  # --update's previews of an unchanged copy (refreshed) and an edited one (template beside it), and
+  # --dotfile-updates accept, stop the same way in a read-only directory, as their live runs do; so does
+  # --update when an unsearchable directory hides an installed (recorded) entry, which is not gone.
+  reset_doctor_gnome_fixture
+  mkdir -p "$dot_dir"
+  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/"
+  for dot_dir_case in update-dry-run update-live edited-update-dry-run accept-dry-run accept-live hidden-update-dry-run hidden-update-live; do
+    case "$dot_dir_case" in
+      edited-update-dry-run) printf '# edited\n' >>"$dot_dir/lightxdm-gpg-agent-tty.desktop" ;;
+      accept-dry-run) cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ;;
+      hidden-update-dry-run) sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" |
+        awk '{print $1 "  .config/autostart/lightxdm-gpg-agent-tty.desktop"}' >"$doctor_state/lightxdm/installed-dotfiles" ;;
+    esac
+    chmod 500 "$dot_dir"
+    [[ "$dot_dir_case" != hidden-* ]] || chmod 600 "$dot_dir"
+    rec_rc=0
+    case "$dot_dir_case" in
+      *update-dry-run) rec_out="$(run_doctor_cmd --update --dry-run 2>&1)" || rec_rc=$? ;;
+      *update-live)
+        # run_doctor_cmd's sudo fails before a live --update reaches the dotfiles: run that step directly.
+        # shellcheck disable=SC2016 # expand inside the child shell
+        rec_out="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" UPDATE_RUN=1 bash -c 'source "$1/install.sh" &&
+          copy_dotfile 0 644 "$1/dotfiles/lightxdm-gpg-agent-tty.desktop" "$2"' _ "$REPO_ROOT" "$dot_dir/lightxdm-gpg-agent-tty.desktop" 2>&1)" || rec_rc=$?
+        ;;
+      accept-dry-run) rec_out="$(run_doctor_cmd --dotfile-updates accept --dry-run 2>&1)" || rec_rc=$? ;;
+      accept-live) rec_out="$(run_doctor_cmd --dotfile-updates accept 2>&1)" || rec_rc=$? ;;
+    esac
+    chmod 755 "$dot_dir"
+    if [[ $rec_rc -ne 1 || "$rec_out" != *"$dot_dir_msg"* || "$rec_out" == *"Permission denied"* ||
+      "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* || "$rec_out" == *"Would adopt"* ]]; then
+      dot_guard_ok=0
+      dot_guard_report+=" dir-$dot_dir_case rc=$rec_rc out=[$rec_out];"
+    fi
+  done
+  # ...but with that record, an entry gone from a read-only directory stays removed, as nothing is written.
+  rm -f "$dot_dir"/lightxdm-gpg-agent-tty.desktop*
+  chmod 500 "$dot_dir"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --update --dry-run 2>&1)" || rec_rc=$?
+  chmod 755 "$dot_dir"
+  if [[ $rec_rc -ne 0 || "$rec_out" != *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop (stays removed: --update)"* ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" dir-removed-update-dry-run rc=$rec_rc out=[$rec_out];"
+  fi
+
   # 2) Unreadable .lightxdm.bak does not crash preserve_dotfile; user edit is saved to .lightxdm-edited
   reset_doctor_gnome_fixture
   printf '# original backup\n' >"$doctor_home/.wayland-session.lightxdm.bak"
