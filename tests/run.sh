@@ -23297,7 +23297,7 @@ doc_out="$(
     AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" PATH="$doctor_bin:/usr/bin:/bin" \
     bash "$REPO_ROOT/install.sh" --doctor 2>&1
 )" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL"* || "$doc_out" != *"Dotfile record: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories"* || "$doc_out" != *"Dotfile record: FAIL"* ]]; then
   dot_guard_ok=0
   dot_guard_report+=" doctor-xdg-symlink rc=$doc_rc out=[$doc_out];"
 fi
@@ -23389,6 +23389,98 @@ if [[ -z "$sym_doc_report" ]]; then
   pass "--doctor names the usermod remedy, not --recover or --setup-shell, when \$HOME itself is a symlink"
 else
   fail "--doctor symlinked-home remedy:$sym_doc_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor says what to fix by hand when a re-run cannot save install-choices
+# ---------------------------------------------------------------------------
+doc_cpath_ok=1
+doc_cpath_report=""
+home_state="$doctor_home/.local/state"
+
+# 1) ~/.local/state/lightxdm symlinked elsewhere: save_install_choices refuses it, so name it and ask for a real dir
+reset_doctor_gnome_fixture
+mkdir -p "$home_state" "$doctor_dir/state_elsewhere"
+cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/state_elsewhere/install-choices"
+ln -s "$doctor_dir/state_elsewhere" "$home_state/lightxdm"
+doc_rc=0
+doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-state-dir rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_dir/state_elsewhere"
+
+# 2) ~/.local/state is a regular file: name it, not the missing lightxdm dir below it
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.local"
+: >"$home_state"
+doc_rc=0
+doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-state-root rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) A symlinked install-choices file under real directories: the re-run's mv -T replaces it
+reset_doctor_gnome_fixture
+mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-choices-file rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_dir/choices-target"
+
+# 4) install-choices is a directory: mv -T cannot replace it, so it must go first
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" dir-choices-file rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5)-7) XDG_STATE_HOME outside HOME: name the lightxdm dir or XDG_STATE_HOME itself
+reset_doctor_gnome_fixture
+rm -rf "$doctor_state/lightxdm"
+: >"$doctor_state/lightxdm"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-xdg-lightxdm-dir rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+mv "$doctor_state/lightxdm" "$doctor_dir/lightxdm_elsewhere"
+ln -s "$doctor_dir/lightxdm_elsewhere" "$doctor_state/lightxdm"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-xdg-lightxdm-dir rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_dir/lightxdm_elsewhere"
+
+reset_doctor_gnome_fixture
+: >"$doctor_dir/state_file"
+doc_rc=0
+doc_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_file is not a directory; make it a real directory"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-xdg-state-home rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_dir/state_file"
+
+if [[ $doc_cpath_ok -eq 1 ]]; then
+  pass "install.sh --doctor names a symlinked or non-directory state path and a directory install-choices instead of only suggesting a re-run"
+else
+  fail "install.sh --doctor install-choices path hints:$doc_cpath_report"
 fi
 
 # ---------------------------------------------------------------------------

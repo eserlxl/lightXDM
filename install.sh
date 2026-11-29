@@ -708,9 +708,11 @@ is_past_lightxdm_template() {
 
 # Check parent directories of $1 top-down without following symlinks.
 # When $2 == "state", also checks dir and state_root (${dir%/*}, e.g. $XDG_STATE_HOME).
-# Returns 0 if safe, 1 if any checked parent is a symlink, 2 if any exists as a non-directory.
+# Returns 0 if safe, 1 if any checked parent is a symlink, 2 if any exists as a non-directory;
+# on 1 or 2, PATH_ISSUE_AT names that parent.
 _path_parent_issue() {
   local target="$1" kind="${2:-home}" home="${HOME%/}" dir="" parent="" rel_dir="" check="" seg=""
+  PATH_ISSUE_AT=""
   [[ -n "$home" ]] || home="/"
   if [[ "$target" == */* ]]; then
     dir="${target%/*}"
@@ -741,8 +743,10 @@ _path_parent_issue() {
       [[ -n "$seg" ]] || continue
       [[ "$check" == "/" ]] && check="/$seg" || check="$check/$seg"
       if [[ -L "$check" ]]; then
+        PATH_ISSUE_AT="$check"
         return 1
       elif [[ -e "$check" && ! -d "$check" ]]; then
+        PATH_ISSUE_AT="$check"
         return 2
       fi
     done
@@ -758,13 +762,17 @@ _path_parent_issue() {
       parent="."
     fi
     if [[ -L "$parent" ]]; then
+      PATH_ISSUE_AT="$parent"
       return 1
     elif [[ -e "$parent" && ! -d "$parent" ]]; then
+      PATH_ISSUE_AT="$parent"
       return 2
     fi
     if [[ -L "$dir" ]]; then
+      PATH_ISSUE_AT="$dir"
       return 1
     elif [[ -e "$dir" && ! -d "$dir" ]]; then
+      PATH_ISSUE_AT="$dir"
       return 2
     fi
   fi
@@ -6199,17 +6207,24 @@ run_doctor() {
     done <"$choices_file"
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
-    printf -v diag_msg '%s or its directory is a symlink; re-run %s --de <id>' "$choices_file" "$install_cmd"
+    # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a
+    # symlinked or non-directory parent, so those need fixing by hand first.
+    if [[ $choices_parent_rc -eq 1 ]]; then
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>' "$PATH_ISSUE_AT" "$install_cmd"
+    else
+      printf -v diag_msg '%s is a symlink; re-run %s --de <id>' "$choices_file" "$install_cmd"
+    fi
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $choices_parent_rc -eq 2 ]]; then
     choices_kind="not-dir"
-    printf -v diag_msg '%s is not a directory; re-run %s --de <id>' "${choices_file%/*}" "$install_cmd"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>' "$PATH_ISSUE_AT" "$install_cmd"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
     choices_kind="not-regular"
-    printf -v diag_msg '%s is not a regular file; re-run %s --de <id>' "$choices_file" "$install_cmd"
+    # The re-run's mv -T cannot replace a directory here.
+    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>' "$choices_file" "$install_cmd"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" ]]; then
