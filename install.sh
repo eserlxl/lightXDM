@@ -3111,11 +3111,11 @@ configure_gnome_session_type() (
       block_line=0
     fi
     if [[ "$de" == gnome && $inserted -eq 0 && "$line" =~ ^[[:space:]]*-?session[[:space:]] ]]; then
-      printf '%s\n' "${block[@]}"
+      printf '%s\n' "${block[@]}" || return 1
       inserted=1
     fi
-    printf '%s%s' "$line" "$newline"
-  done < "$login_src" > "$tmp"
+    printf '%s%s' "$line" "$newline" || return 1
+  done < "$login_src" > "$tmp" || return 1
 
   if [[ "$de" == gnome && $inserted -eq 0 ]]; then
     log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."

@@ -11824,6 +11824,69 @@ else
   fail "GNOME write failures (install status=$gnome_install_status, tee status=$gnome_tee_status, stock login unchanged=$gnome_login_unchanged, config absent=$gnome_config_absent, tee output=$gnome_tee_out)"
 fi
 
+# A staging write into $TMPDIR that fails (a full TMPDIR) stops the rewrite before sudo tee, with
+# errexit off as in the --fix and --login-mode callers; the sudo stub lifts the file-size limit, so
+# only the unprivileged staging writes fail.
+gnome_fsize_bin="$TMP_DIR/gnome-fsize-bin"
+mkdir -p "$gnome_fsize_bin"
+cat >"$gnome_fsize_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+ulimit -S -f "$(ulimit -H -f)"
+exec "$@"
+EOF
+chmod +x "$gnome_fsize_bin/sudo"
+for gnome_fsize_de in gnome xfce; do
+  rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
+  write_stock_login
+  if [[ "$gnome_fsize_de" == xfce ]]; then
+    configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
+  fi
+  cp "$LOGIN_FILE" "$TMP_DIR/gnome-fsize-login"
+  set +e
+  output="$(export PATH="$gnome_fsize_bin:$PATH"; ulimit -S -f 0; trap '' XFSZ; configure_gnome_session_type "$gnome_fsize_de" "$gnome_user" 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -eq 1 && "$output" != *"Configured GNOME session type"* ]] &&
+    cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-fsize-login"; then
+    pass "GNOME session-type rewrite for $gnome_fsize_de stops before sudo tee and keeps the login file when a staging write fails"
+  else
+    fail "GNOME session-type rewrite for $gnome_fsize_de after a failed staging write (status=$status, login=$(wc -c <"$LOGIN_FILE") of $(wc -c <"$TMP_DIR/gnome-fsize-login") bytes, output=$output)"
+  fi
+done
+
+# Opening the staging file can fail too (here mktemp hands back a file its owner cannot write): the
+# loop's redirection fails before any staging write, and the rewrite must still stop before sudo tee
+# instead of writing the empty staging file over the login file, without blaming the login file.
+if [[ $EUID -eq 0 ]]; then
+  skip "GNOME session-type rewrite with a staging file that cannot be opened (running as root)"
+else
+  gnome_open_bin="$TMP_DIR/gnome-open-bin"
+  mkdir -p "$gnome_open_bin"
+  cat >"$gnome_open_bin/mktemp" <<'EOF'
+#!/usr/bin/env bash
+tmp="$(command -p mktemp "$@")" && chmod 0400 -- "$tmp" && printf '%s\n' "$tmp"
+EOF
+  chmod +x "$gnome_open_bin/mktemp"
+  for gnome_open_de in gnome xfce; do
+    rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
+    write_stock_login
+    if [[ "$gnome_open_de" == xfce ]]; then
+      configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
+    fi
+    cp "$LOGIN_FILE" "$TMP_DIR/gnome-open-login"
+    set +e
+    output="$(export PATH="$gnome_open_bin:$PATH"; configure_gnome_session_type "$gnome_open_de" "$gnome_user" 2>&1)"
+    status=$?
+    set -e
+    if [[ $status -eq 1 && "$output" != *"Configured GNOME session type"* && "$output" != *"No session line"* ]] &&
+      cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-open-login"; then
+      pass "GNOME session-type rewrite for $gnome_open_de stops before sudo tee and keeps the login file when the staging file cannot be opened"
+    else
+      fail "GNOME session-type rewrite for $gnome_open_de with a staging file that cannot be opened (status=$status, login=$(wc -c <"$LOGIN_FILE") of $(wc -c <"$TMP_DIR/gnome-open-login") bytes, output=$output)"
+    fi
+  done
+fi
+
 # Exercise the real step through main with --no-keyring; all privileged calls use stubs.
 rm -f "${LOGIN_FILE}.lightxdm.bak"
 write_stock_login
