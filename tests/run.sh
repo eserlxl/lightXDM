@@ -18457,6 +18457,16 @@ snippet_home="$snippet_test_dir/home"
 snippet_bin="$snippet_test_dir/bin"
 mkdir -p "$snippet_home" "$snippet_bin"
 snippet_err="$snippet_test_dir/err"
+# A parser regression that falls through to the install flow meets the STUB_BIN stubs, never the
+# host's sudo, pacman or systemctl; this sudo and those stubs log to snippet_log.
+snippet_log="$snippet_test_dir/stub.log"
+cat >"$snippet_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_LOG"
+exit 1
+EOF
+chmod +x "$snippet_bin/sudo"
+: >"$snippet_log"
 
 snippet_mismatch=0
 for sh_name in zsh fish; do
@@ -18464,7 +18474,7 @@ for sh_name in zsh fish; do
     "$REPO_ROOT/docs/startx-autologin.md" >"$snippet_test_dir/doc_$sh_name"
   sh_out="$snippet_test_dir/cli_$sh_name"
   sh_rc=0
-  HOME="$snippet_home" PATH="$snippet_bin:/usr/bin:/bin" bash "$REPO_ROOT/install.sh" --shell-snippet "$sh_name" >"$sh_out" 2>"$snippet_err" || sh_rc=$?
+  HOME="$snippet_home" STUB_LOG="$snippet_log" PATH="$snippet_bin:$STUB_BIN:/usr/bin:/bin" bash "$REPO_ROOT/install.sh" --shell-snippet "$sh_name" >"$sh_out" 2>"$snippet_err" || sh_rc=$?
   if [[ $sh_rc -ne 0 ]] || [[ -s "$snippet_err" ]] || ! cmp -s "$sh_out" "$snippet_test_dir/doc_$sh_name"; then
     snippet_mismatch=1
     fail "install.sh --shell-snippet $sh_name mismatch (rc=$sh_rc, err=$(<"$snippet_err"))"
@@ -18472,11 +18482,14 @@ for sh_name in zsh fish; do
 done
 if [[ -n "$(ls -A "$snippet_home")" ]]; then
   fail "install.sh --shell-snippet wrote files to HOME"
+elif [[ -s "$snippet_log" ]]; then
+  fail "install.sh --shell-snippet zsh/fish ran stubs: $(<"$snippet_log")"
 elif [[ $snippet_mismatch -eq 0 ]]; then
   pass "install.sh --shell-snippet zsh/fish matches docs/startx-autologin.md cleanly without sudo or side effects"
 fi
 
 snippet_bad_ok=1
+: >"$snippet_log"
 for bad_args in \
   "--shell-snippet" \
   "--shell-snippet bash" \
@@ -18485,8 +18498,13 @@ for bad_args in \
   "--status --shell-snippet zsh" \
   "--list-sessions --shell-snippet fish"; do
   # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
-  if HOME="$snippet_home" PATH="$snippet_bin:/usr/bin:/bin" bash "$REPO_ROOT/install.sh" $bad_args >/dev/null 2>&1; then
+  if HOME="$snippet_home" STUB_LOG="$snippet_log" PATH="$snippet_bin:$STUB_BIN:/usr/bin:/bin" bash "$REPO_ROOT/install.sh" $bad_args >/dev/null 2>&1; then
     fail "install.sh $bad_args unexpectedly succeeded"
+    snippet_bad_ok=0
+  fi
+  if [[ -s "$snippet_log" ]]; then
+    fail "install.sh $bad_args ran stubs: $(<"$snippet_log")"
+    : >"$snippet_log"
     snippet_bad_ok=0
   fi
 done
