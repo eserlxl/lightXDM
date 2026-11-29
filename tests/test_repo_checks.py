@@ -236,6 +236,34 @@ class RepoIntegrityTests(unittest.TestCase):
             all_mapped = _run_integrity(root)
             self.assertEqual(all_mapped.returncode, 0, all_mapped.stderr)
 
+    def test_mandatory_copy_sections_must_keep_their_destinations(self):
+        # pacman never runs a hook outside usr/share/libalpm/hooks; install.sh reads $SCRIPT_DIR/dotfiles.
+        cases = {
+            "alpm": ("usr/share/libalpm/hooks", "usr/share/$pkgname/hooks"),
+            "dotfiles": ("usr/share/$pkgname/dotfiles", "usr/share/$pkgname/templates"),
+            "bin": ("usr/bin", "usr/local/bin"),
+            "pam": ("usr/share/$pkgname/pam", "usr/lib/$pkgname/pam"),
+            "docs": ("usr/share/doc/$pkgname/docs", "usr/share/doc/$pkgname"),
+        }
+        for src, (old, new) in cases.items():
+            with self.subTest(source=src):
+                section = f"  source: {src}\n  destination: {old}\n"
+                self.assertEqual(BASE_YAML.count(section), 1)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _create_valid_fixture(root)
+                    (root / "aur" / "aurgen.install.yaml").write_text(
+                        BASE_YAML.replace(f"destination: {old}", f"destination: {new}"), encoding="utf-8"
+                    )
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(f"maps '{src}' to '{new}', expected '{old}'", proc.stderr)
+
+                    (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML.replace(section, ""), encoding="utf-8")
+                    dropped = _run_integrity(root)
+                    self.assertNotEqual(dropped.returncode, 0)
+                    self.assertIn(f"missing mandatory copy section for source: {src}", dropped.stderr)
+
     def test_installed_markdown_links_resolve_in_the_package_layout(self):
         docs_dest = "  destination: usr/share/doc/$pkgname/docs\n"
         self.assertIn(docs_dest, BASE_YAML)

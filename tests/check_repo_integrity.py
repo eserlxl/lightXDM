@@ -19,7 +19,13 @@ FROZEN_POLKIT_SHA256 = "5f0b2207f050dd9f56f748c54cb2956abbc894f5bb85aecc47cdbee2
 FROZEN_LICENSE_PATH = "LICENSE"
 FROZEN_LICENSE_SHA256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 
-MANDATORY_COPY_SOURCES = ("bin", "dotfiles", "pam", "alpm", "docs")
+MANDATORY_COPY_SOURCES = {
+    "bin": "usr/bin",
+    "dotfiles": "usr/share/$pkgname/dotfiles",
+    "pam": "usr/share/$pkgname/pam",
+    "alpm": "usr/share/libalpm/hooks",
+    "docs": "usr/share/doc/$pkgname/docs",
+}
 MANDATORY_POST_PACKAGE_FILES = ("install.sh", "uninstall.sh", "enable-autologin.sh", "README.md")
 # aurgen's source filter drops hidden files and docs; package.keep must re-admit these paths.
 # A trailing slash makes aurgen keep a directory prefix, so "docs" alone would keep nothing.
@@ -220,9 +226,12 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
             errors.append(f"aur/aurgen.install.yaml has duplicate copy source: {src_rel}")
         source_to_dest[src_rel] = dest_rel
 
-    for req_src in MANDATORY_COPY_SOURCES:
-        if req_src not in source_to_dest:
+    for req_src, expected_dest in MANDATORY_COPY_SOURCES.items():
+        actual_dest = source_to_dest.get(req_src)
+        if actual_dest is None:
             errors.append(f"aur/aurgen.install.yaml missing mandatory copy section for source: {req_src}")
+        elif actual_dest != expected_dest:
+            errors.append(f"aur/aurgen.install.yaml maps '{req_src}' to '{actual_dest}', expected '{expected_dest}'")
 
     for opt_src, expected_dest in CONDITIONAL_MAPPINGS.items():
         if (root / opt_src).is_dir():
