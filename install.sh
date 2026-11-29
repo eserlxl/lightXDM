@@ -9208,7 +9208,7 @@ apply_gpg_setup() {
     log "WARNING: Pinentry executable not found: $pinentry_bin (install 'pinentry' before applying)."
   fi
 
-  local unmanaged_pinentry=0 unmanaged_ssh=0 line="" inside=0
+  local unmanaged_pinentry=0 unmanaged_ssh=0 managed_ssh=0 line="" inside=0
   if [[ -f "$target" ]]; then
     _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
       "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
@@ -9228,13 +9228,17 @@ apply_gpg_setup() {
         if [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
           unmanaged_ssh=1
         fi
+      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
+        managed_ssh=1
       fi
     done <"$target"
     if [[ $unmanaged_pinentry -eq 1 ]]; then
+      local ssh_skip=""
+      [[ $gpg_ssh -eq 1 && $unmanaged_ssh -eq 0 && $managed_ssh -eq 0 ]] && ssh_skip="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
       if [[ $preview -eq 1 ]]; then
-        printf 'GPG configuration (%s): existing unmanaged pinentry-program found in %s (leaving untouched)\n' "$resolved" "$target"
+        printf 'GPG configuration (%s): existing unmanaged pinentry-program found in %s (leaving untouched)%s\n' "$resolved" "$target" "$ssh_skip"
       else
-        log "Existing unmanaged pinentry-program already configured in $target; leaving untouched."
+        log "Existing unmanaged pinentry-program already configured in $target; leaving untouched${ssh_skip}."
       fi
       return 0
     fi

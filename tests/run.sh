@@ -30490,6 +30490,48 @@ if [[ $sg_unm_rc -ne 0 || "$sg_unm_out" != *"Existing unmanaged pinentry-program
   sg_report+=" [unmanaged rc=$sg_unm_rc out=$sg_unm_out]"
 fi
 
+# --gpg-ssh says it was not applied when that unmanaged pinentry-program leaves the file untouched
+sg_unm_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_unm_gssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_gssh_rc=$?
+sg_unm_gssh_dry_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh --dry-run 2>&1)"
+sg_unm_gssh_dry_rc=$?
+set -e
+if [[ $sg_unm_gssh_rc -ne 0 || "$sg_unm_gssh_out" != *"leaving untouched; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
+  $sg_unm_gssh_dry_rc -ne 0 || "$sg_unm_gssh_dry_out" != *"(leaving untouched); --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
+  "$(cat "$sg_conf")" != "pinentry-program /usr/bin/pinentry-curses" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-gpg-ssh rc=$sg_unm_gssh_rc out=$sg_unm_gssh_out dry_rc=$sg_unm_gssh_dry_rc dry=$sg_unm_gssh_dry_out]"
+fi
+
+# No such note when the managed block already enables SSH support next to an unmanaged pinentry-program
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_mssh_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_mssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_mssh_rc=$?
+set -e
+if [[ $sg_unm_mssh_rc -ne 0 || "$sg_unm_mssh_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  "$sg_unm_mssh_out" == *"not applied"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_mssh_sha" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-managed-ssh rc=$sg_unm_mssh_rc out=$sg_unm_mssh_out]"
+fi
+
+# Nor when an unmanaged enable-ssh-support line sits next to that unmanaged pinentry-program
+printf 'pinentry-program /usr/bin/pinentry-curses\nenable-ssh-support\n' >"$sg_conf"
+sg_unm_ossh_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_ossh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_ossh_rc=$?
+set -e
+if [[ $sg_unm_ossh_rc -ne 0 || "$sg_unm_ossh_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  "$sg_unm_ossh_out" == *"not applied"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_ossh_sha" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-outside-ssh rc=$sg_unm_ossh_rc out=$sg_unm_ossh_out]"
+fi
+
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n' >"$sg_conf"
 set +e
 sg_mal_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
