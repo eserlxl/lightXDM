@@ -5329,35 +5329,36 @@ check_xauthority() {
   [[ -n "$xauth_user" ]] || xauth_user='$USER'
 
   local xauth_problems=() msg_part=""
+  # Commands get %q paths so a pasted path with spaces stays one word; the text keeps the plain path.
   # A symlink to a regular file is fine; -f, -O, -r and -w follow it. Anything else is removed, not chowned.
   if [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
-    printf -v msg_part '%s is a broken symlink — remove it with: rm -f %s' "$xauth_file" "$xauth_file"
+    printf -v msg_part '%s is a broken symlink — remove it with: rm -f %q' "$xauth_file" "$xauth_file"
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
     if [[ -d "$xauth_file" && ! -L "$xauth_file" ]]; then
-      printf -v msg_part '%s is a directory, not a file — remove it with: sudo rm -r %s' "$xauth_file" "$xauth_file"
+      printf -v msg_part '%s is a directory, not a file — remove it with: sudo rm -r %q' "$xauth_file" "$xauth_file"
     else
-      printf -v msg_part '%s is not a regular file — remove it with: rm -f %s' "$xauth_file" "$xauth_file"
+      printf -v msg_part '%s is not a regular file — remove it with: rm -f %q' "$xauth_file" "$xauth_file"
     fi
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" ]]; then
     if [[ -L "$xauth_file" ]] && { ! xauthority_file_is_owned "$xauth_file" || [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; }; then
       # chown and chmod would follow the link and change its target; dropping the link lets startx make a fresh file.
-      printf -v msg_part '%s links to a file %s cannot use — replace the link with: rm -f %s' \
+      printf -v msg_part '%s links to a file %s cannot use — replace the link with: rm -f %q' \
         "$xauth_file" "$xauth_user" "$xauth_file"
       xauth_problems+=("$msg_part")
     elif ! xauthority_file_is_owned "$xauth_file"; then
-      printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %s' \
+      printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %q' \
         "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
       xauth_problems+=("$msg_part")
     elif [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
-      printf -v msg_part '%s is not readable and writable — fix with: sudo chown %s: %s && chmod 600 %s' \
+      printf -v msg_part '%s is not readable and writable — fix with: sudo chown %s: %q && chmod 600 %q' \
         "$xauth_file" "$xauth_user" "$xauth_file" "$xauth_file"
       xauth_problems+=("$msg_part")
     fi
   fi
 
-  local lock_file="" locks=() dir_locks=()
+  local lock_file="" locks=() dir_locks=() q_locks=""
   for lock_file in "${xauth_file}-c" "${xauth_file}-l"; do
     if [[ -d "$lock_file" && ! -L "$lock_file" ]]; then
       dir_locks+=("$lock_file")
@@ -5366,11 +5367,13 @@ check_xauthority() {
     fi
   done
   if [[ ${#locks[@]} -gt 0 ]]; then
-    printf -v msg_part 'stale xauth lock %s — remove with: rm -f %s' "${locks[*]}" "${locks[*]}"
+    printf -v q_locks ' %q' "${locks[@]}"
+    printf -v msg_part 'stale xauth lock %s — remove with: rm -f%s' "${locks[*]}" "$q_locks"
     xauth_problems+=("$msg_part")
   fi
   if [[ ${#dir_locks[@]} -gt 0 ]]; then
-    printf -v msg_part 'stale xauth lock directory %s — remove with: rm -r %s' "${dir_locks[*]}" "${dir_locks[*]}"
+    printf -v q_locks ' %q' "${dir_locks[@]}"
+    printf -v msg_part 'stale xauth lock directory %s — remove with: rm -r%s' "${dir_locks[*]}" "$q_locks"
     xauth_problems+=("$msg_part")
   fi
 
@@ -7878,14 +7881,16 @@ run_fix() {
     fi
     printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
     if [[ $xauth_rm_broken -eq 1 ]]; then
-      printf 'Xauthority: remove broken symlink (rm -f %s)\n' "$xauth_file"
+      printf 'Xauthority: remove broken symlink (rm -f %q)\n' "$xauth_file"
     elif [[ $xauth_chmod -eq 1 ]]; then
-      printf 'Xauthority: fix permissions (chmod 600 %s)\n' "$xauth_file"
+      printf 'Xauthority: fix permissions (chmod 600 %q)\n' "$xauth_file"
     elif [[ $xauth_chown -eq 1 ]]; then
-      printf 'Xauthority: fix ownership (sudo chown %s: %s)\n' "$real_user" "$xauth_file"
+      printf 'Xauthority: fix ownership (sudo chown %s: %q)\n' "$real_user" "$xauth_file"
     fi
     if [[ ${#xauth_rm_locks[@]} -gt 0 ]]; then
-      printf 'Xauthority: remove stale lock(s) (rm -f %s)\n' "${xauth_rm_locks[*]}"
+      local q_locks=""
+      printf -v q_locks ' %q' "${xauth_rm_locks[@]}"
+      printf 'Xauthority: remove stale lock(s) (rm -f%s)\n' "$q_locks"
     fi
     if [[ $xauth_has_unrepairable -eq 1 ]]; then
       local xauth_advice=""

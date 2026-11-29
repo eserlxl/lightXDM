@@ -20282,6 +20282,53 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
+# A HOME with a space: each printed command keeps the path as one shell word
+pf_xauth_sp_home="$preflight_xauth_dir/home sp"
+mkdir -p "$pf_xauth_sp_home/.Xauthority"
+: >"$pf_xauth_sp_home/.Xauthority-c"
+printf -v pf_xauth_sp_q '%q' "$pf_xauth_sp_home/.Xauthority"
+set +e
+pf_xauth_sp="$(env -i HOME="$pf_xauth_sp_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_sp_rc=$?
+set -e
+if [[ $pf_xauth_sp_rc -ne 0 || "$pf_xauth_sp" != *"Xauthority: WARN"* ||
+  "$pf_xauth_sp" != *"$pf_xauth_sp_home/.Xauthority is a directory, not a file — remove it with: sudo rm -r $pf_xauth_sp_q;"* ||
+  "$pf_xauth_sp" != *"remove with: rm -f $pf_xauth_sp_q-c"* ||
+  "$pf_xauth_sp" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [x11 xauthority path with space preflight rc=$pf_xauth_sp_rc out=$pf_xauth_sp]"
+fi
+
+# The same for a broken symlink with a lock directory, and for a FIFO
+ln -sfn "$preflight_xauth_dir/missing-target" "$pf_xauth_sp_home/broken"
+mkdir -p "$pf_xauth_sp_home/broken-c"
+mkfifo "$pf_xauth_sp_home/fifo"
+printf -v pf_xauth_sp_dq '%q' "$pf_xauth_sp_home"
+set +e
+pf_xauth_sp_broken="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$pf_xauth_sp_home/broken" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_sp_broken_rc=$?
+pf_xauth_sp_fifo="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  XAUTHORITY_FILE="$pf_xauth_sp_home/fifo" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_xauth_sp_fifo_rc=$?
+set -e
+if [[ $pf_xauth_sp_broken_rc -ne 0 || $pf_xauth_sp_fifo_rc -ne 0 ||
+  "$pf_xauth_sp_broken" != *"$pf_xauth_sp_home/broken is a broken symlink — remove it with: rm -f $pf_xauth_sp_dq/broken;"* ||
+  "$pf_xauth_sp_broken" != *"remove with: rm -r $pf_xauth_sp_dq/broken-c)"* ||
+  "$pf_xauth_sp_fifo" != *"$pf_xauth_sp_home/fifo is not a regular file — remove it with: rm -f $pf_xauth_sp_dq/fifo)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [x11 xauthority broken/fifo path with space preflight rc=$pf_xauth_sp_broken_rc/$pf_xauth_sp_fifo_rc out=$pf_xauth_sp_broken$pf_xauth_sp_fifo]"
+fi
+
 preflight_kmod_dir="$preflight_dir/kmod_fixtures"
 preflight_kmod_bin="$preflight_kmod_dir/bin"
 mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1" "$preflight_kmod_dir/empty"
@@ -27452,7 +27499,7 @@ EOF
       DM_STATE_FILE="$fix_etc/lightxdm/disabled-display-managers" \
       DISPLAY_MANAGER_LINK="$fix_etc/systemd/system/display-manager.service" \
       AUTOLOGIN_DROPIN_DIR="$fix_etc/getty@tty1.service.d" \
-      XAUTHORITY_FILE="" \
+      XAUTHORITY_FILE="${FIX_XAUTHORITY_FILE:-}" \
       FIX_SUDO_LOG="$fix_sudo_log" \
       FIX_GETTY_FILE="$fix_getty_file" \
       FIX_SDDM_FILE="$fix_sddm_file" \
@@ -27513,6 +27560,46 @@ EOF
     "$fx_out" != *"is a directory, not a file — remove it with: sudo rm -r $fix_home/.Xauthority"* ]]; then
     fix_ok=0
     fix_report+=" xauth-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # A path with a space stays one shell word in the --dry-run plan commands
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth sp"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_dir/xauth sp/.Xauthority"
+  : >"$fix_dir/xauth sp/.Xauthority-c"
+  printf -v fix_xauth_sp_q '%q' "$fix_dir/xauth sp/.Xauthority"
+  fx_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/.Xauthority" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  rm -rf "$fix_dir/xauth sp"
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+    "$fx_out" != *"Xauthority: remove broken symlink (rm -f $fix_xauth_sp_q)"* ||
+    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_xauth_sp_q-c)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-space-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # The same for the chmod and chown plan lines and check_xauthority's advice, which a lock directory makes the
+  # dry run print: an owned mode-000 file, a link to it, and an unowned file
+  mkdir -p "$fix_dir/xauth sp/unr-c" "$fix_dir/xauth sp/unowned-c"
+  : >"$fix_dir/xauth sp/unr"
+  chmod 000 "$fix_dir/xauth sp/unr"
+  ln -sfn "$fix_dir/xauth sp/unr" "$fix_dir/xauth sp/link"
+  : >"$fix_dir/xauth sp/unowned"
+  printf -v fix_xauth_sp_dq '%q' "$fix_dir/xauth sp"
+  fx_rc=0 fx_link_rc=0 fx_own_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/unr" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  fx_link_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/link" run_fix_cmd --fix --dry-run 2>&1)" || fx_link_rc=$?
+  : >"$fix_xauth_unowned_marker"
+  fx_own_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/unowned" run_fix_unowned_cmd 1 0 2>&1)" || fx_own_rc=$?
+  rm -rf "$fix_dir/xauth sp" "$fix_xauth_unowned_marker"
+  if [[ $fx_rc -ne 0 || $fx_link_rc -ne 0 || $fx_own_rc -ne 0 || -s "$fix_sudo_log" ||
+    "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_xauth_sp_dq/unr)"* ||
+    "$fx_out" != *"fix with: sudo chown testuser: $fix_xauth_sp_dq/unr && chmod 600 $fix_xauth_sp_dq/unr;"* ||
+    "$fx_link_out" != *"replace the link with: rm -f $fix_xauth_sp_dq/link"* ||
+    "$fx_own_out" != *"Xauthority: fix ownership (sudo chown testuser: $fix_xauth_sp_dq/unowned)"* ||
+    "$fx_own_out" != *"fix with: sudo chown testuser: $fix_xauth_sp_dq/unowned;"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-space-advice-dry rc=$fx_rc/$fx_link_rc/$fx_own_rc out=[$fx_out][$fx_link_out][$fx_own_out];"
   fi
 
   # Symlink to an unreadable owned regular file: never followed or chmodded
