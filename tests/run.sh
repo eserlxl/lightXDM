@@ -11130,6 +11130,62 @@ else
   fail "copy_dotfiles session template logging (custom_out=$user_tmpl_custom_out, fresh_out=$user_tmpl_fresh_out)"
 fi
 
+# Case 77h: an explicit install drops the pending *.lightxdm-new of each dotfile it rewrites or removes,
+# so a later --dotfile-updates accept cannot bring the old desktop's ~/.xinitrc or ~/.wayland-session back.
+wl_sw_pending="$wl_switch_dir/home_pending"
+mkdir -p "$wl_sw_pending"
+HOME="$wl_sw_pending" copy_dotfiles xfce 2>/dev/null
+HOME="$wl_sw_pending" copy_dotfiles plasma 2>/dev/null
+printf '# my xinitrc edit\n' >>"$wl_sw_pending/.xinitrc"
+printf '# my launcher edit\n' >>"$wl_sw_pending/.wayland-session"
+cp "$wl_sw_pending/.xinitrc" "$wl_sw_pending/xinitrc.expected"
+cp "$wl_sw_pending/.wayland-session" "$wl_sw_pending/wayland.expected"
+install -m755 "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$wl_sw_pending/.xinitrc.lightxdm-new"
+install -m755 "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_sw_pending/.wayland-session.lightxdm-new"
+set +e
+wl_sw_pending_out="$(
+  export HOME="$wl_sw_pending" USER=testuser PATH="$bash_stub_dir:$sudo_pw_dir:$PATH"
+  # shellcheck disable=SC2317,SC2329  # overrides are called indirectly through main
+  configure_gnome_session_type() { :; }
+  # shellcheck disable=SC2317,SC2329
+  disable_display_managers() { :; }
+  main --de i3 --no-packages --no-keyring 2>&1
+)"
+wl_sw_pending_rc=$?
+set -e
+if [[ $wl_sw_pending_rc -eq 0 && ! -e "$wl_sw_pending/.xinitrc.lightxdm-new" &&
+  ! -e "$wl_sw_pending/.wayland-session.lightxdm-new" && ! -e "$wl_sw_pending/.wayland-session" ]] &&
+  cmp -s "$wl_sw_pending/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3" &&
+  cmp -s "$wl_sw_pending/xinitrc.expected" "$wl_sw_pending/.xinitrc.lightxdm-edited" &&
+  cmp -s "$wl_sw_pending/wayland.expected" "$wl_sw_pending/.wayland-session.lightxdm-edited"; then
+  pass "main --de i3 removes the stale .lightxdm-new of the ~/.xinitrc it rewrites and the ~/.wayland-session it removes"
+else
+  fail "main --de i3 over pending dotfile updates (rc=$wl_sw_pending_rc, files=$(ls -A "$wl_sw_pending"), output=$wl_sw_pending_out)"
+fi
+
+# 77h: the pending launcher goes too when the user already deleted ~/.wayland-session, and no marker appears.
+wl_sw_pending_only="$wl_switch_dir/home_pending_only"
+mkdir -p "$wl_sw_pending_only"
+install -m755 "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_sw_pending_only/.wayland-session.lightxdm-new"
+set +e
+wl_sw_pending_only_out="$(
+  export HOME="$wl_sw_pending_only" USER=testuser PATH="$bash_stub_dir:$sudo_pw_dir:$PATH"
+  # shellcheck disable=SC2317,SC2329  # overrides are called indirectly through main
+  configure_gnome_session_type() { :; }
+  # shellcheck disable=SC2317,SC2329
+  disable_display_managers() { :; }
+  main --de i3 --no-packages --no-keyring 2>&1
+)"
+wl_sw_pending_only_rc=$?
+set -e
+if [[ $wl_sw_pending_only_rc -eq 0 && -x "$wl_sw_pending_only/.xinitrc" &&
+  ! -e "$wl_sw_pending_only/.wayland-session.lightxdm-new" && ! -e "$wl_sw_pending_only/.wayland-session" &&
+  ! -e "$wl_sw_pending_only/.wayland-session.lightxdm.absent" ]]; then
+  pass "main --de i3 removes a pending ~/.wayland-session.lightxdm-new whose launcher is already gone, without a marker"
+else
+  fail "main --de i3 over a lone pending launcher (rc=$wl_sw_pending_only_rc, files=$(ls -A "$wl_sw_pending_only"), output=$wl_sw_pending_only_out)"
+fi
+
 # Case 78: main refuses when Wayland template is ~/.wayland-session itself, and backs up a symlink ~/.wayland-session pointing to the template
 wl_self_dir="$TMP_DIR/wayland_self_guard"
 wl_self_home="$wl_self_dir/home_self"

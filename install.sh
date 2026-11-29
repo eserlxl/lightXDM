@@ -2229,6 +2229,8 @@ copy_dotfile() {
     rm -f -- "$target" || return
   fi
   install -TDm"$mode" "$source" "$target" || return
+  # A pending --update copy of the old template would undo this install if accepted later.
+  rm -f -- "${target}.lightxdm-new" || log "WARNING: could not remove ${target}.lightxdm-new; remove it by hand."
   record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file); --update will treat it as edited."
 }
 
@@ -2297,6 +2299,11 @@ copy_dotfiles() {
           rm -f -- "$wl_session" || return 1
           log "Removed $wl_session so $de can start on TTY1 (originals: ${wl_session}.lightxdm.bak; saved edits: ${wl_session}.lightxdm-edited*)."
         fi
+      fi
+      # An explicit install drops the launcher's pending update even when ~/.wayland-session is gone:
+      # accepting it later would install an executable ~/.wayland-session that starts instead of startx.
+      if [[ "${UPDATE_RUN:-0}" != 1 && $preview -eq 0 ]]; then
+        rm -f -- "${wl_session}.lightxdm-new" || log "WARNING: could not remove ${wl_session}.lightxdm-new; remove it by hand."
       fi
     fi
   else
