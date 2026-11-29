@@ -2170,7 +2170,7 @@ dotfile_installed_before() {
 dotfile_unchanged() {
   local target="$1" source="$2" sum
   home_target_parent_is_safe "$target" && [[ -f "$target" && ! -L "$target" && -r "$target" && -f "$source" && -r "$source" ]] || return 1
-  sum="$(sha256sum <"$target")"
+  sum="$(sha256sum <"$target")" || return 1
   [[ "${sum%% *}" == "$(recorded_dotfile_sum "$target")" || "$sum" == "$(sha256sum <"$source")" ]] ||
     is_past_lightxdm_template "$target" "$(_home_relpath "$target")"
 }

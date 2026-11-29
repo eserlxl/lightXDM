@@ -22920,6 +22920,20 @@ else
   fail "dotfile readability and recover symlink guards:$dot_guard_report"
 fi
 
+# dotfile_unchanged treats a dotfile it cannot hash as edited: an empty sum must not match a missing record.
+sum_fail_home="$TMP_DIR/sha256sum_fail_home"
+mkdir -p "$sum_fail_home"
+printf '# user edit\n' >"$sum_fail_home/.bash_profile"
+sum_fail_rc=0
+# shellcheck disable=SC2016  # expand inside the child shell; set +e so a failing sha256sum cannot exit it
+env -u XDG_STATE_HOME HOME="$sum_fail_home" bash -c 'source "$1/install.sh"; set +e; sha256sum() { return 1; }
+  dotfile_unchanged "$HOME/.bash_profile" "$1/dotfiles/.bash_profile"' _ "$REPO_ROOT" >/dev/null 2>&1 || sum_fail_rc=$?
+if [[ $sum_fail_rc -eq 1 ]]; then
+  pass "dotfile_unchanged returns 1 when sha256sum fails on a dotfile with no record"
+else
+  fail "dotfile_unchanged with a failing sha256sum (rc=$sum_fail_rc, want 1)"
+fi
+
 # A symlinked $HOME: the install (live or dry run), --recover, --fix and --update refuse it before sudo or
 # any write, as uninstall.sh does, and name a remedy that changes it.
 sym_home_dir="$TMP_DIR/symlinked_home"
