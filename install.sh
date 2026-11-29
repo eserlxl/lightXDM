@@ -816,6 +816,21 @@ _home_relpath() {
   printf '%s\n' "$target"
 }
 
+# Refuse home dotfile $1 when preserve_dotfile could not back it up: cp would block reading a FIFO and
+# refuses a directory, and an unreadable file cannot be compared or copied. The dry-run previews call it
+# too, so they stop where the live run does.
+check_dotfile_copyable() {
+  local target="$1"
+  if [[ -e "$target" && ! -L "$target" && ! -f "$target" ]]; then
+    log "ERROR: $target is not a regular file; move it aside, then re-run."
+    return 1
+  fi
+  if [[ -f "$target" && ! -L "$target" && ! -r "$target" ]]; then
+    log "Cannot read $target to preserve it; fix permissions on $target and re-run."
+    return 1
+  fi
+}
+
 # Back up a pre-existing dotfile once, or save post-install user edits before overwriting
 preserve_dotfile() {
   local target="$1"
@@ -835,18 +850,10 @@ preserve_dotfile() {
     fi
     return 0
   fi
-  # cp would block reading a FIFO and refuses a directory.
-  if [[ ! -L "$target" && ! -f "$target" ]]; then
-    log "ERROR: $target is not a regular file; move it aside, then re-run."
-    return 1
-  fi
+  check_dotfile_copyable "$target" || return 1
 
   local tmpl target_sum="" recorded_sum=""
   if [[ -f "$target" && ! -L "$target" ]]; then
-    if [[ ! -r "$target" ]]; then
-      log "Cannot read $target to preserve it; fix permissions on $target and re-run."
-      return 1
-    fi
     target_sum="$(sha256sum < "$target")" || return 1
     for tmpl in "$@"; do
       [[ "$tmpl" -ef "$target" ]] && continue
@@ -2349,7 +2356,8 @@ dotfile_unchanged() {
 }
 
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
-# symlink) stays, with the current template beside it as *.lightxdm-new; a dotfile the user removed
+# symlink) stays, with the current template beside it as *.lightxdm-new; a path that is not a regular
+# file (a FIFO, a directory) stays with none, since accept cannot replace it; a dotfile the user removed
 # stays removed; one this lightXDM version adds for the first time is installed.
 update_dotfile() {
   local preview="$1" mode="$2" source="$3" target="$4"
@@ -2383,6 +2391,15 @@ update_dotfile() {
     rm -f -- "$new"
     return 0
   fi
+  # Not the user's edits: a diff of it would block on a FIFO, and accept refuses to replace it.
+  if [[ -e "$target" && ! -L "$target" && ! -f "$target" ]]; then
+    if [[ "$preview" == 1 ]]; then
+      printf 'Dotfile: %s (stays: not a regular file; --update)\n' "$target"
+    else
+      log "$target is not a regular file, so --update leaves it alone; move it aside, then run: $(script_cmd install.sh) --recover"
+    fi
+    return 0
+  fi
   if [[ "$preview" == 1 ]]; then
     printf 'Dotfile: %s (stays: your own edits; current template to %s)\n' "$target" "$new"
     return 0
@@ -2408,6 +2425,7 @@ copy_dotfile() {
     return 0
   fi
   if [[ "$preview" == 1 ]]; then
+    check_dotfile_copyable "$target" || return
     printf 'Dotfile: %s\n' "$target"
     return 0
   fi
@@ -2484,6 +2502,7 @@ copy_dotfiles() {
             log "$wl_session is executable, so TTY1 starts it instead of startx; --update leaves it alone. Remove it, or make it non-executable, to start $de on TTY1."
           fi
         elif [[ $preview -eq 1 ]]; then
+          check_dotfile_copyable "$wl_session" || return
           printf 'Remove dotfile (preserving existing content): %s\n' "$wl_session"
         else
           preserve_dotfile "$wl_session" "${wl_templates[@]}" || return
@@ -6670,6 +6689,12 @@ run_doctor() {
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
             issues=$((issues + 1))
             ;;
+          not-regular)
+            # --recover refuses it until it is moved aside.
+            printf -v diag_msg '%s (%s) — move ~/.bash_profile aside, then run: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
           *)
             printf -v diag_msg '%s (%s) — inspect ~/.bash_profile or restore with: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
@@ -6863,7 +6888,7 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0
+  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=()
   if [[ $installed_any -eq 1 ]]; then
     if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
       helper_bad_dir=1
@@ -6895,14 +6920,17 @@ run_doctor() {
       fi
     elif [[ -e "$helper_dot" && ! -f "$helper_dot" ]]; then
       helper_issues+=("$helper_dot is not a regular file")
+      helper_move+=("$helper_dot")
     elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
       helper_issues+=("$helper_dot is unreadable")
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
-    local helper_joined=""
+    local helper_joined="" helper_advice="inspect or restore with"
     printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
-    printf -v diag_msg '%s — inspect or restore with: %s' "${helper_joined%; }" "$recover_cmd"
+    # --recover refuses a helper that is not a regular file until it is moved aside.
+    [[ ${#helper_move[@]} -eq 0 ]] || helper_advice="move ${helper_move[*]} aside, then run"
+    printf -v diag_msg '%s — %s: %s' "${helper_joined%; }" "$helper_advice" "$recover_cmd"
     diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ ${#helper_warns[@]} -gt 0 ]]; then

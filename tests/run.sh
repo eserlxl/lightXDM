@@ -13427,6 +13427,35 @@ upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a directory
 upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a directory .wayland-session failed: $upd_log]"
 [[ "$upd_preview $upd_log" != *"instead of startx"* ]] || upd_report+=" [directory .wayland-session called a launcher: $upd_preview $upd_log]"
 rmdir -- "$upd_home/.wayland-session"
+# A FIFO ~/.xinitrc is not the user's edits: no .lightxdm-new, which accept would refuse, and no diff
+# command, which would block on it.
+rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
+mkfifo -- "$upd_home/.xinitrc"
+upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a FIFO .xinitrc failed: $upd_preview]"
+rm -f -- "$upd_home/.xinitrc"
+mkfifo -- "$upd_home/.xinitrc"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a FIFO .xinitrc failed: $upd_log]"
+rm -f -- "$upd_home/.xinitrc"
+grep -Fqx -- "Dotfile: $upd_home/.xinitrc (stays: not a regular file; --update)" <<<"$upd_preview" ||
+  upd_report+=" [preview lacks the FIFO .xinitrc line: $upd_preview]"
+[[ "$upd_log" == *"$upd_home/.xinitrc is not a regular file, so --update leaves it alone; move it aside, then run: $CMD_INSTALL --recover"* ]] ||
+  upd_report+=" [no FIFO .xinitrc note: $upd_log]"
+if [[ "$upd_preview $upd_log" == *"your own edits"* || "$upd_preview $upd_log" == *"diff -u"* || -e "$upd_home/.xinitrc.lightxdm-new" ]]; then
+  upd_report+=" [FIFO .xinitrc called edited or given a .lightxdm-new: $upd_preview $upd_log]"
+fi
+# A symlink stays the user's own even when it points at a directory: the template goes beside it.
+rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
+mkdir -- "$TMP_DIR/update_dotfiles_dir"
+ln -s -- "$TMP_DIR/update_dotfiles_dir" "$upd_home/.xinitrc"
+upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a symlinked directory .xinitrc failed: $upd_preview]"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a symlinked directory .xinitrc failed: $upd_log]"
+grep -Fqx -- "Dotfile: $upd_home/.xinitrc (stays: your own edits; current template to $upd_home/.xinitrc.lightxdm-new)" <<<"$upd_preview" ||
+  upd_report+=" [preview lacks the symlinked directory .xinitrc line: $upd_preview]"
+if [[ "$(readlink "$upd_home/.xinitrc")" != "$TMP_DIR/update_dotfiles_dir" ]] ||
+  ! cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+  upd_report+=" [symlinked directory .xinitrc replaced or given no .lightxdm-new: $upd_log]"
+fi
+rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
 if [[ -z "$upd_report" ]]; then
   pass "install.sh --update refreshes only unchanged lightXDM dotfiles and leaves edited, symlinked and removed ones as they are"
 else
@@ -23646,6 +23675,27 @@ if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.xinitrc is not a reg
   recover_ok=0
   recover_report+=" fifo-xinitrc rc=$rec_rc out=[$rec_out];"
 fi
+# The dry runs stop at the same refusal: --recover --dry-run on that FIFO, and an install --dry-run on a
+# directory ~/.wayland-session, which an X11 install moves aside
+mkfifo "$doctor_home/.xinitrc"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
+rm -f "$doctor_home/.xinitrc"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.xinitrc is not a regular file; move it aside, then re-run."* ||
+  "$rec_out" == *"Remove dotfile"* ]]; then
+  recover_ok=0
+  recover_report+=" fifo-xinitrc-dry-run rc=$rec_rc out=[$rec_out];"
+fi
+rm -f "$doctor_home/.wayland-session"
+mkdir -m 755 "$doctor_home/.wayland-session"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --dry-run --de xfce --no-packages 2>&1)" || rec_rc=$?
+rmdir "$doctor_home/.wayland-session"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.wayland-session is not a regular file; move it aside, then re-run."* ||
+  "$rec_out" == *"Remove dotfile"* ]]; then
+  recover_ok=0
+  recover_report+=" dir-wayland-session-install-dry-run rc=$rec_rc out=[$rec_out];"
+fi
 
 # Bad custom template aborts before clearing no-autostart or modifying dotfiles and prints fix-it note
 reset_doctor_gnome_fixture
@@ -24095,6 +24145,19 @@ if [[ $EUID -ne 0 ]]; then
     dot_guard_report+=" unreadable-target rc=$rec_rc out=[$rec_out];"
   fi
 
+  # 1b) --recover --dry-run stops on an unreadable dotfile with the same message instead of previewing it
+  reset_doctor_gnome_fixture
+  printf '# private helper\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
+  chmod 644 "$doctor_home/.gpg-agent-gnome"
+  if [[ $rec_rc -ne 1 || "$rec_out" == *"Dotfile: $doctor_home/.gpg-agent-gnome"* ||
+    "$rec_out" != *"Cannot read $doctor_home/.gpg-agent-gnome to preserve it; fix permissions on $doctor_home/.gpg-agent-gnome and re-run."* ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" unreadable-target-dry-run rc=$rec_rc out=[$rec_out];"
+  fi
+
   # 2) Unreadable .lightxdm.bak does not crash preserve_dotfile; user edit is saved to .lightxdm-edited
   reset_doctor_gnome_fixture
   printf '# original backup\n' >"$doctor_home/.wayland-session.lightxdm.bak"
@@ -24474,6 +24537,23 @@ else
   fail "--doctor symlinked home:$sym_doc_report"
 fi
 
+# --recover refuses a ~/.bash_profile or GPG helper that is not a regular file, so --doctor says to move it
+# aside first; the symlinked ~/.bash_profile above keeps its restore advice.
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.bash_profile"
+mkdir "$doctor_home/.bash_profile" "$doctor_home/.gpg-agent-gnome"
+nonreg_doc_rc=0
+nonreg_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || nonreg_doc_rc=$?
+reset_doctor_gnome_fixture
+if [[ $nonreg_doc_rc -eq 1 &&
+  "$nonreg_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — not a regular file ($doctor_home/.bash_profile) (not-regular) — move ~/.bash_profile aside, then run: $CMD_INSTALL --recover)"* &&
+  "$nonreg_doc_out" == *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file — move $doctor_home/.gpg-agent-gnome aside, then run: $CMD_INSTALL --recover)"* &&
+  "$nonreg_doc_out" != *"restore with:"* ]]; then
+  pass "--doctor tells to move a non-regular ~/.bash_profile or GPG helper aside before the --recover that refuses it"
+else
+  fail "--doctor non-regular ~/.bash_profile or GPG helper advice (rc=$nonreg_doc_rc, out=$nonreg_doc_out)"
+fi
+
 # ---------------------------------------------------------------------------
 # install.sh --doctor says what to fix by hand when a re-run cannot save install-choices
 # ---------------------------------------------------------------------------
@@ -24644,14 +24724,16 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinit
   doc_node_report+=" nonexec-wl-valid-xi-node rc=$doc_rc out=[$doc_out];"
 fi
 
-# 5) Directory symlink at ~/.gpg-agent-gnome fails --doctor cleanly
+# 5) Directory symlink at ~/.gpg-agent-gnome fails --doctor cleanly and keeps the restore advice (--recover
+# replaces a symlink)
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.gpg-agent-gnome"
 mkdir -p "$doctor_home/dir-gpg-helper"
 ln -s "$doctor_home/dir-gpg-helper" "$doctor_home/.gpg-agent-gnome"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL"* || "$doc_out" != *"symlink to a non-regular file"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL"* ||
+  "$doc_out" != *"symlink to a non-regular file — inspect or restore with: $CMD_INSTALL --recover)"* || "$doc_out" == *"Doctor: PASS"* ]]; then
   doc_node_ok=0
   doc_node_report+=" dir-helper-symlink rc=$doc_rc out=[$doc_out];"
 fi
