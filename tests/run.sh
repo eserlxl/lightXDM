@@ -15790,15 +15790,46 @@ fi
 mkdir -p "$status_cmd_dir/update_bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$status_cmd_dir/update_bin/lightxdm-update"
 chmod +x "$status_cmd_dir/update_bin/lightxdm-update"
-status_no_update_path=""
-IFS=':' read -r -a status_path_dirs <<<"$status_cmd_dir/bin:$STUB_BIN:$PATH"
-for status_path_dir in "${status_path_dirs[@]}"; do
-  [[ -n "$status_path_dir" && ! -e "$status_path_dir/lightxdm-update" ]] || continue
-  status_no_update_path+="${status_no_update_path:+:}$status_path_dir"
-done
+# Set status_no_update_path to the PATH $1 without lightxdm-update, shadowing directories in $2.
+status_set_no_update_path() {
+  local status_nolxu_dir="$2" status_path_dir status_path_entry status_path_name
+  local -a status_path_dirs status_nolxu_links
+  status_no_update_path=""
+  mkdir -p "$status_nolxu_dir"
+  IFS=':' read -r -a status_path_dirs <<<"$1"
+  for status_path_dir in "${status_path_dirs[@]}"; do
+    [[ -n "$status_path_dir" ]] || continue
+    if [[ -e "$status_path_dir/lightxdm-update" ]]; then
+      # The AUR package installs lightxdm-update in /usr/bin (= /bin), next to bash and coreutils:
+      # shadow the directory without it instead of dropping it. -L skips a dangling link seen twice.
+      status_nolxu_links=()
+      for status_path_entry in "$status_path_dir"/*; do
+        status_path_name="${status_path_entry##*/}"
+        [[ $status_path_name == lightxdm-update || -e "$status_nolxu_dir/$status_path_name" || -L "$status_nolxu_dir/$status_path_name" ]] || status_nolxu_links+=("$status_path_entry")
+      done
+      [[ ${#status_nolxu_links[@]} -eq 0 ]] || ln -s -t "$status_nolxu_dir" -- "${status_nolxu_links[@]}"
+      status_path_dir="$status_nolxu_dir"
+    fi
+    status_no_update_path+="${status_no_update_path:+:}$status_path_dir"
+  done
+}
+# A packaged host: one directory, on PATH twice like /usr/bin and /bin, holds lightxdm-update, a
+# dangling link and the only bash and coreutils. rm -f keeps cp from writing through a host link.
+status_pkg_bin="$status_cmd_dir/pkg_bin"
+mkdir -p "$status_pkg_bin"
+ln -s -t "$status_pkg_bin" -- "$(dirname "$(type -P bash)")"/*
+rm -f "$status_pkg_bin/lightxdm-update"
+cp "$status_cmd_dir/update_bin/lightxdm-update" "$status_pkg_bin/"
+ln -s "$status_cmd_dir/missing-tool" "$status_pkg_bin/lightxdm-dangling"
+ln -s "$status_pkg_bin" "$status_cmd_dir/pkg_bin_alias"
+status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$status_pkg_bin:$status_cmd_dir/pkg_bin_alias" "$status_cmd_dir/pkg_nolxu_bin"
+status_pkg_no_update_path="$status_no_update_path"
+status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$PATH" "$status_cmd_dir/nolxu_bin"
 printf -v status_install_cmd 'bash %q --update' "$REPO_ROOT/install.sh"
 for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_update_path|lightxdm-update" \
-  "without-update|$status_no_update_path|$status_install_cmd"; do
+  "without-update|$status_no_update_path|$status_install_cmd" \
+  "packaged-with-update|$status_cmd_dir/update_bin:$status_pkg_no_update_path|lightxdm-update" \
+  "packaged-without-update|$status_pkg_no_update_path|$status_install_cmd"; do
   IFS='|' read -r status_update_name status_update_path status_update_expect <<<"$status_update_case"
   set +e
   status_update_out="$(
@@ -15821,8 +15852,8 @@ for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_upd
     "$status_update_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"(run $status_update_expect"* ]]; then
     status_cmd_report+=" [pacnew $status_update_name: rc=$status_update_rc, out=$status_update_out]"
   fi
-  if [[ "$status_update_name" == without-update && "$status_update_out" == *"run lightxdm-update"* ]]; then
-    status_cmd_report+=" [pacnew without-update still names lightxdm-update: out=$status_update_out]"
+  if [[ "$status_update_name" == *without-update && "$status_update_out" == *"run lightxdm-update"* ]]; then
+    status_cmd_report+=" [pacnew $status_update_name still names lightxdm-update: out=$status_update_out]"
   fi
 done
 
