@@ -23421,6 +23421,16 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinit
   doc_node_report+=" valid-xi-node rc=$doc_rc out=[$doc_out];"
 fi
 
+# 4b) A non-executable ~/.wayland-session beside a valid ~/.xinitrc: the login hook runs startx, so no chmod +x advice
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
+chmod 644 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx)"* || "$doc_out" == *"chmod +x"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" nonexec-wl-valid-xi-node rc=$doc_rc out=[$doc_out];"
+fi
+
 # 5) Directory symlink at ~/.gpg-agent-gnome fails --doctor cleanly
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.gpg-agent-gnome"

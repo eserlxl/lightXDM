@@ -6356,7 +6356,7 @@ run_doctor() {
         diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
       fi
       active_launcher="$wl"
-    elif [[ -f "$wl" ]]; then
+    elif [[ -f "$wl" && ! -f "$xi" ]]; then
       printf -v diag_msg '%s exists but is not executable — fix with: chmod +x ~/.wayland-session' "$wl"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
