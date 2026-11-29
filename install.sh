@@ -6176,7 +6176,6 @@ run_doctor() {
   else
     update_cmd="$install_cmd --update"
   fi
-  recover_cmd="$install_cmd --recover"
 
   local real_user
   real_user="$(desktop_user)"
@@ -6219,6 +6218,9 @@ run_doctor() {
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   fi
+  # --recover needs a saved desktop; without one it exits "No saved install choices", so name --de.
+  recover_cmd="$install_cmd --recover"
+  [[ -n "$de" ]] || recover_cmd+=" --de <id>"
 
   local installed_any=0
   if [[ "$choices_kind" != "not-recorded" || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
@@ -6517,8 +6519,13 @@ run_doctor() {
               printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
               diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             else
-              printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix (or: %s --setup-shell %s)' \
-                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$install_cmd" "$doc_hook_kind"
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix (or: %s --setup-shell %s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$install_cmd" "$doc_hook_kind"
+              else
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
               diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
               warnings=$((warnings + 1))
             fi

@@ -21843,6 +21843,7 @@ checks = {c["name"]: c for c in d["checks"]}
 assert d["warnings"] == 1 and d["issues"] == 0, d
 assert checks["Login shell auto-start"]["status"] == "warn", checks
 assert "outdated" in checks["Login shell auto-start"]["detail"], checks
+assert "--fix (or: " in checks["Login shell auto-start"]["detail"], checks
 PY
 then
   doctor_ok=0
@@ -22966,6 +22967,10 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_o
   doctor_hints_ok=0
   doctor_hints_report+=" stripped-bash-profile rc=$doc_rc out=[$doc_out];"
 fi
+if [[ "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: FAIL ("*"install.sh --recover)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" saved-de-plain-recover out=[$doc_out];"
+fi
 
 rm -f "$doctor_home/.bash_profile"
 doc_rc=0
@@ -22973,6 +22978,25 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
   doctor_hints_ok=0
   doctor_hints_report+=" missing-bash-profile rc=$doc_rc out=[$doc_out];"
+fi
+
+# No saved desktop: plain --recover would exit "No saved install choices", so the hints name --de
+# (bash) or drop --fix for --setup-shell (outdated zsh block)
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.wayland-session"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+printf '# empty\n' >"$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: FAIL ("*"install.sh --recover --de <id>)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" no-saved-de-recover rc=$doc_rc out=[$doc_out];"
+fi
+printf '# >>> lightXDM TTY1 auto-start >>>\nexec startx\n# <<< lightXDM TTY1 auto-start <<<\n' >"$doctor_home/.zprofile"
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || true
+if [[ "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: WARN ("*"is outdated — refresh with: "*"install.sh --setup-shell zsh)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" no-saved-de-outdated-zsh out=[$doc_out];"
 fi
 
 if [[ $doctor_hints_ok -eq 1 ]]; then
