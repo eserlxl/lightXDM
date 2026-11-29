@@ -1622,15 +1622,33 @@ list_desktop_sessions() {
   fi
 }
 
-# Refuse a missing or symlinked $HOME and a symlinked or non-directory ~/.config or
-# ~/.config/lightxdm, so a user session template is never written outside $HOME.
-check_user_template_dirs() {
-  local home="${HOME%/}"
+# Refuse an unset, symlinked or non-directory $HOME before lightXDM writes anything under it:
+# uninstall.sh refuses a symlinked home, so what an install wrote through one could not be undone.
+check_home_dir_safe() {
+  local home="${HOME:-}" real user
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
   [[ -n "$home" ]] || home="/"
+  if [[ -n "${HOME:-}" && -L "$home" && -d "$home" ]] && real="$(readlink -f -- "$home")"; then
+    user="$(desktop_user)"
+    [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
+    # usermod refuses to change the home of a user who still runs processes.
+    log "Refusing unsafe home directory: $HOME is a symlink to $real (uninstall.sh refuses a symlinked home, so lightXDM writes nothing through one). Point HOME at the real directory, then log in again: with $user logged out, run as root: $(printf 'usermod -d %q %q' "$real" "$user")"
+    return 1
+  fi
   if [[ -z "${HOME:-}" || -L "$home" || ! -d "$home" ]]; then
     log "Refusing unsafe home directory: ${HOME:-<unset>}"
     return 1
   fi
+}
+
+# Refuse an unsafe $HOME (check_home_dir_safe) and a symlinked or non-directory ~/.config or
+# ~/.config/lightxdm, so a user session template is never written outside $HOME.
+check_user_template_dirs() {
+  local home="${HOME%/}"
+  [[ -n "$home" ]] || home="/"
+  check_home_dir_safe || return 1
   if [[ -L "$home/.config" ]] || [[ -e "$home/.config" && ! -d "$home/.config" ]]; then
     log "Refusing unsafe directory path: $home/.config"
     return 1
@@ -10496,6 +10514,7 @@ EOF
       log "Do not run --recover as root or with sudo; run it as the user who logs in."
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local recover_status=0
     run_recover "$de" "$dry_run" "$setup_shell" || recover_status=$?
     return "$recover_status"
@@ -10520,6 +10539,7 @@ EOF
       log "Do not run --fix as root or with sudo; run it as the user who logs in."
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local fix_status=0
     run_fix "$de" "$dry_run" "$non_interactive" || fix_status=$?
     return "$fix_status"
@@ -10537,6 +10557,7 @@ EOF
     if [[ $dry_run -eq 0 ]]; then
       check_root || exit $?
     fi
+    check_home_dir_safe || exit 1
     saved_install_de >/dev/null || exit 1
     if [[ $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||
@@ -10914,6 +10935,10 @@ EOF
     esac
   fi
 
+  # The install writes dotfiles under $HOME: refuse an unsafe one before the preview and before sudo.
+  if [[ $pam_only -eq 0 ]]; then
+    check_home_dir_safe || exit 1
+  fi
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"

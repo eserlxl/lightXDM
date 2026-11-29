@@ -12328,6 +12328,8 @@ else
 fi
 
 # The package launchers run the right script with the right option; LIGHTXDM_DIR points them here.
+# An existing but empty HOME: the installer refuses a missing one before it looks for saved choices.
+mkdir -p "$TMP_DIR/launcher_home"
 launcher_report=""
 for launcher_case in "lightxdm-install|--help|0|Usage: bash $REPO_ROOT/install.sh " \
   "lightxdm-update|--dry-run|1|No saved install choices in $TMP_DIR/launcher_home/" \
@@ -12490,6 +12492,7 @@ if [[ "$output" != *"Updating with the saved choices: --de custom --no-packages 
   update_ok=0
   update_report+=" [custom id with kwallet: output=$output]"
 fi
+mkdir -p "$TMP_DIR/update_empty_home"
 set +e
 output="$(update_run "$TMP_DIR/update_empty_home" --update --dry-run)"
 status=$?
@@ -22915,6 +22918,36 @@ if [[ $dot_guard_ok -eq 1 ]]; then
   pass "preserve_dotfile, dotfile_unchanged, and --recover guard unreadable files and symlinked parent directories cleanly"
 else
   fail "dotfile readability and recover symlink guards:$dot_guard_report"
+fi
+
+# A symlinked $HOME: the install (live or dry run), --recover, --fix and --update refuse it before sudo or
+# any write, as uninstall.sh does, and name a remedy that changes it.
+sym_home_dir="$TMP_DIR/symlinked_home"
+mkdir -p "$sym_home_dir/real" "$sym_home_dir/bin"
+ln -s "$sym_home_dir/real" "$sym_home_dir/link"
+sym_home_real="$(readlink -f "$sym_home_dir/real")"
+cat >"$sym_home_dir/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${SYM_HOME_SUDO_LOG:?}"
+exit 1
+EOF
+chmod +x "$sym_home_dir/bin/sudo"
+sym_home_report=""
+for sym_home_args in "--no-packages --de i3" "--dry-run --no-packages --de i3" "--recover --de i3" "--fix" "--update"; do
+  sym_home_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_home_out="$(env -u SUDO_USER HOME="$sym_home_dir/link" USER=testuser SYM_HOME_SUDO_LOG="$sym_home_dir/sudo.log" \
+    PATH="$sym_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" $sym_home_args 2>&1)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 1 || -e "$sym_home_dir/sudo.log" || -n "$(ls -A "$sym_home_dir/real")" ||
+    "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_dir/link is a symlink to $sym_home_real"* ||
+    "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ]]; then
+    sym_home_report+=" [$sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+if [[ -z "$sym_home_report" ]]; then
+  pass "install, --recover, --fix and --update refuse a symlinked \$HOME before sudo or any write and name the usermod remedy"
+else
+  fail "symlinked \$HOME refusal:$sym_home_report"
 fi
 
 # ---------------------------------------------------------------------------
