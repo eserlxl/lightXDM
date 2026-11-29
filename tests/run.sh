@@ -24892,6 +24892,41 @@ if [[ $un_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" || ! -f "$
   ss_report+=" uninstall-live rc=$un_rc mode=$zprof_mode_after out=[$un_out];"
 fi
 
+# Unmatched hook markers leave the shell config byte-identical: stripping a lone
+# BEGIN would drop every line after it, and an emptied file would be deleted.
+for un_bad_shape in begin-only end-first double-begin; do
+  case "$un_bad_shape" in
+    begin-only) printf '%s\n' '# keep' '# >>> lightXDM TTY1 auto-start >>>' 'export KEEP=1' ;;
+    end-first) printf '%s\n' '# keep' '# <<< lightXDM TTY1 auto-start <<<' 'x' '# >>> lightXDM TTY1 auto-start >>>' 'y' ;;
+    double-begin) printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'user' '# >>> lightXDM TTY1 auto-start >>>' 'hook' '# <<< lightXDM TTY1 auto-start <<<' ;;
+  esac >"$setup_shell_home/.zprofile"
+  cp "$setup_shell_home/.zprofile" "$setup_shell_dir/zprofile.orig"
+  un_bad_rc=0
+  if [[ $can_unshare -eq 1 ]]; then
+    un_bad_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+      TARGET_HOME="$setup_shell_home" \
+      LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+      OVERRIDE_DIR="$setup_shell_etc/getty@tty1.service.d" \
+      POLKIT_RULE="$setup_shell_etc/49-nopasswd.rules" \
+      PATH="$setup_shell_bin:/usr/bin:/bin" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || un_bad_rc=$?
+  else
+    # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+    un_bad_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+      TARGET_HOME="$setup_shell_home" \
+      bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" 2>&1)" || un_bad_rc=$?
+  fi
+  if ! cmp -s "$setup_shell_dir/zprofile.orig" "$setup_shell_home/.zprofile" ||
+    [[ "$un_bad_out" != *"Malformed lightXDM hook markers in $setup_shell_home/.zprofile"* ]]; then
+    ss_ok=0
+    ss_report+=" uninstall-malformed-$un_bad_shape rc=$un_bad_rc out=[$un_bad_out];"
+  fi
+done
+
 # Unmanaged manual trigger and symlinked rc targets stay untouched on uninstall.sh
 printf 'exec startx\n' >"$setup_shell_home/.zprofile"
 ln -sf "$setup_shell_dir/outside_fish" "$setup_shell_home/.config/fish/config.fish"
