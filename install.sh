@@ -7322,7 +7322,7 @@ run_doctor() {
   local doctor_wayland_target=0
   if [[ -n "$de" ]]; then
     is_wayland_target "$de" && doctor_wayland_target=1
-  elif [[ "$expected_mode" == wayland ]]; then
+  elif [[ "$active_launcher" == "$wl" ]]; then
     doctor_wayland_target=1
   fi
   if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then

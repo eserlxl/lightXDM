@@ -22501,6 +22501,22 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"NVIDIA DRM modeset: WARN"* ||
 fi
 rm -f "$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
 
+# No desktop recorded, but an executable ~/.wayland-session is the launcher: modeset=N still warns
+rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.xinitrc"
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -f "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland)"* ||
+  "$doc_out" != *"NVIDIA DRM modeset: WARN"* || "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-no-de-wayland rc=$doc_rc out=[$doc_out];"
+fi
+
 doctor_xauth_dir="$doctor_dir/xauth_fixtures"
 mkdir -p "$doctor_xauth_dir" "$doctor_xauth_dir/nonregular_xauth"
 : >"$doctor_xauth_dir/valid_xauth"
