@@ -24510,24 +24510,46 @@ for sym_home_bad in "data g" "home o"; do
   done
   chmod "$sym_home_bad_who-w" "$sym_home_dir/$sym_home_bad_dir"
 done
-# Every directory on the way counts: one holding a second link (chain -> w/l -> data/u), and one above the directory
-# above the real home (deep -> a/data/u).
-mkdir -p "$sym_home_dir/w" "$sym_home_dir/a/data/u"
-chmod 755 "$sym_home_dir/w" "$sym_home_dir/a" "$sym_home_dir/a/data"
+# Every directory on the way counts: one holding a second link (chain -> w/l -> data/u), one above the directory
+# above the real home (deep -> a/data/u), and one a '..' returns to, where the name it leaves was looked up
+# (dotdot -> a/b/../../data/u and reldotdot -> ../a/b/../../data/u); install.sh and uninstall.sh refuse each.
+mkdir -p "$sym_home_dir/w" "$sym_home_dir/a/data/u" "$sym_home_dir/a/b"
+chmod 755 "$sym_home_dir/w" "$sym_home_dir/a" "$sym_home_dir/a/data" "$sym_home_dir/a/b"
 ln -s "$sym_home_dir/data/u" "$sym_home_dir/w/l"
 ln -s "$sym_home_dir/w/l" "$sym_home_dir/home/chain"
 ln -s "$sym_home_dir/a/data/u" "$sym_home_dir/home/deep"
-for sym_home_case in "chain w data/u" "deep a a/data/u"; do
+ln -s "$sym_home_dir/a/b/../../data/u" "$sym_home_dir/home/dotdot"
+ln -s ../a/b/../../data/u "$sym_home_dir/home/reldotdot"
+for sym_home_case in "chain w data/u" "deep a a/data/u" "dotdot a data/u" "reldotdot a data/u"; do
   read -r sym_home_name sym_home_bad_dir sym_home_to <<<"$sym_home_case"
   chmod g+w "$sym_home_dir/$sym_home_bad_dir"
   sym_home_rc=0
   sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  sym_home_un_rc=0
+  sym_home_un_out="$(LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" TARGET_HOME="$sym_home_dir/home/$sym_home_name" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_un_rc=$?
   chmod g-w "$sym_home_dir/$sym_home_bad_dir"
   if [[ $sym_home_rc -ne 1 ||
     "$sym_home_out" != *" is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ]]; then
     sym_home_report+=" [$sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_rc, out=$sym_home_out]"
   fi
+  if [[ $sym_home_un_rc -ne 1 ||
+    "$sym_home_un_out" != *"Refusing symlinked target home directory: $sym_home_dir/home/$sym_home_name is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ]]; then
+    sym_home_report+=" [uninstall.sh $sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_un_rc, out=$sym_home_un_out]"
+  fi
 done
+# A '..' that leaves a writable b inside a safe a is no risk, since only a writer of a could redirect b: that link
+# stays trusted, and so does a plain relative one (rel -> ../data/u).
+chmod 777 "$sym_home_dir/a/b"
+ln -s ../data/u "$sym_home_dir/home/rel"
+for sym_home_name in dotdot rel; do
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/.bash_profile"* ]]; then
+    sym_home_report+=" [trusted $sym_home_name with mode 777 a/b: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+chmod 755 "$sym_home_dir/a/b"
 # A dangling or looping link leads to no directory: the plain refusal, with no usermod remedy.
 ln -s "$sym_home_dir/nowhere" "$sym_home_dir/home/dangling"
 ln -s "$sym_home_dir/home/loop2" "$sym_home_dir/home/loop1"

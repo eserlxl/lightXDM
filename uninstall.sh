@@ -201,8 +201,9 @@ path_needs_sudo() {
 }
 
 # Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
-# by uid WANT_UID: the directory above the resolved one and each directory holding a symlink met on the
-# way, with every directory above them, must be owned by root and not writable by group or others.
+# by uid WANT_UID: the directory above the resolved one, each directory holding a symlink met on the way,
+# and each directory a '..' on the way returns to (the name it leaves was looked up there), with every
+# directory above them, must be owned by root and not writable by group or others.
 # Sets HOME_LINK_REAL to the resolved path and, on a refusal, HOME_LINK_ISSUE to the reason. The test
 # seam LIGHTXDM_TRUSTED_ROOT names a directory that stands in for /, and its owner for root.
 # install.sh keeps an identical copy.
@@ -226,6 +227,7 @@ home_link_is_trusted() {
       continue
     elif [[ "$comp" == .. ]]; then
       real="${real%/*}"
+      dirs+=("${real:-/}")
     elif [[ -L "$real/$comp" ]]; then
       if ((++hops > 40)) || ! target="$(readlink -- "$real/$comp" 2>/dev/null)"; then
         HOME_LINK_ISSUE="it does not resolve to a directory"
