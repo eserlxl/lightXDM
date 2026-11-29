@@ -25434,9 +25434,18 @@ uw_before="$({ sha256sum <"$uw_tmpl"; } 2>/dev/null || true)"
 uw_rc=0
 uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ||
-  "$uw_out" != *"--uwsm only shapes a new template"* ]]; then
+  "$uw_out" != *"--uwsm only shapes a new template"* || "$uw_out" != *"rerun without --uwsm"* ]]; then
   uw_ok=0
   uw_report+=" install-existing rc=$uw_rc out=[$uw_out];"
+fi
+# The rerun the refusal names keeps the template and its uwsm exec line.
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ]] ||
+  ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
+  ! grep -Fxq "$uw_exec_line" "$isess_home/.wayland-session"; then
+  uw_ok=0
+  uw_report+=" install-existing-rerun rc=$uw_rc out=[$uw_out];"
 fi
 
 # X11 sessions, built-in ids and other modes refuse --uwsm before any change.

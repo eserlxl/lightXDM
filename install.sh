@@ -1909,7 +1909,7 @@ prepare_install_session() {
   fi
   if [[ -f "$dest" ]]; then
     if [[ $uwsm -eq 1 ]]; then
-      log "--uwsm only shapes a new template, and $dest already exists; edit its exec line to exec uwsm start -- <command>, or remove it to start over."
+      log "--uwsm only shapes a new template, and $dest already exists; rerun without --uwsm to use it as it is (its exec line decides whether uwsm runs: exec uwsm start -- <command>), or remove it to start over."
       return 1
     fi
     if [[ ! -r "$dest" ]]; then
