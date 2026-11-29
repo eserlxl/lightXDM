@@ -1616,6 +1616,25 @@ else
   fail "configure_pam backup-once (backup=$backup_content)"
 fi
 
+# Case 16b: configure_pam refuses an empty LOGIN_FILE (a failed rewrite leaves one), since the optional
+# keyring lines alone deny every TTY login, and points at the backup
+cp -p "$LOGIN_FILE" "$TMP_DIR/case16b_login"
+: >"$LOGIN_FILE"
+set +e
+output="$(configure_pam "xfce" 2>&1)"
+status=$?
+preview_output="$(configure_pam "xfce" 1 2>&1)"
+preview_status=$?
+set -e
+if [[ $status -eq 1 && ! -s "$LOGIN_FILE" && "$output" == *"ERROR: $LOGIN_FILE is empty; lightXDM will not add lines to it."* &&
+  "$output" == *"Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"* &&
+  $preview_status -eq 0 && "$preview_output" == *"  empty (installation would stop)"* ]]; then
+  pass "configure_pam refuses an empty login file and points at its backup"
+else
+  fail "configure_pam empty login file (status=$status, output=$output, preview=$preview_status:$preview_output, login=$(cat "$LOGIN_FILE"))"
+fi
+cp -p "$TMP_DIR/case16b_login" "$LOGIN_FILE"
+
 # Case 17: uninstall.sh exits 1 with a message when run without root
 uninstall_dir="$TMP_DIR/uninstall"
 rm -rf "$uninstall_dir"
@@ -1669,7 +1688,8 @@ fi
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh restores PAM bytes with unusual endings (unshare -r unavailable)"
 else
-  for pam_original in '' "$stock_login" "$stock_login"$'\n\n'; do
+  # An empty original is refused (Case 16b), so it never gets a backup to restore.
+  for pam_original in "$stock_login" "$stock_login"$'\n\n'; do
     printf '%s' "$pam_original" >"$LOGIN_FILE"
     original_hash="$(sha256sum < "$LOGIN_FILE")"
     configure_pam "gnome" 2>/dev/null
@@ -11635,14 +11655,16 @@ rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
 write_stock_login
 cp "$LOGIN_FILE" "$TMP_DIR/gnome-failure-stock"
 set +e
-( export PATH="$gnome_fail_bin:$PATH" GNOME_FAIL_CMD=tee; configure_gnome_session_type gnome "$gnome_user" ) 2>/dev/null
+# A failed rewrite (tee truncates first) names the backup to restore.
+gnome_tee_out="$(export PATH="$gnome_fail_bin:$PATH" GNOME_FAIL_CMD=tee; configure_gnome_session_type gnome "$gnome_user" 2>&1)"
 gnome_tee_status=$?
 set -e
 if [[ $gnome_install_status -ne 0 && $gnome_tee_status -ne 0 &&
-  $gnome_login_unchanged -eq 1 && $gnome_config_absent -eq 1 ]]; then
+  $gnome_login_unchanged -eq 1 && $gnome_config_absent -eq 1 &&
+  "$gnome_tee_out" == *"restore the original with: sudo cp -p ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"* ]]; then
   pass "GNOME session-type configuration stops when install or login write fails"
 else
-  fail "GNOME write failures (install status=$gnome_install_status, tee status=$gnome_tee_status, stock login unchanged=$gnome_login_unchanged, config absent=$gnome_config_absent)"
+  fail "GNOME write failures (install status=$gnome_install_status, tee status=$gnome_tee_status, stock login unchanged=$gnome_login_unchanged, config absent=$gnome_config_absent, tee output=$gnome_tee_out)"
 fi
 
 # Exercise the real step through main with --no-keyring; all privileged calls use stubs.

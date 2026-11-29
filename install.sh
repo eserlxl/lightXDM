@@ -2653,12 +2653,12 @@ gnome_pam_restore_cmd() {
   printf '%s\n' "$hint"
 }
 
-# Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 # A PAM write failed part-way: $LOGIN_FILE may be half-written, and its pre-lightXDM backup exists.
 pam_write_failed() {
   log "ERROR: could not finish writing $LOGIN_FILE. Check it before logging out; if it is broken, restore the original with: sudo cp -p ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
 }
 
+# Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 configure_pam() {
   local de preview="${2:-0}" keyring="${3:-gnome}"
   de=$1
@@ -2704,6 +2704,15 @@ configure_pam() {
       fi
       return 1
     fi
+  elif [[ ! -s "$LOGIN_FILE" ]]; then
+    # An empty file (a failed rewrite leaves one) plus the optional keyring lines is the same unsafe stack.
+    if [[ $preview -eq 1 ]]; then
+      printf '  empty (installation would stop)\n'
+      return 0
+    fi
+    log "ERROR: $LOGIN_FILE is empty; lightXDM will not add lines to it."
+    [[ ! -e "${LOGIN_FILE}.lightxdm.bak" ]] || log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+    return 1
   fi
   local module auth_line session_line backend builtin_keyring=""
   if builtin_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null)"; then
@@ -3127,7 +3136,7 @@ configure_gnome_session_type() (
   fi
   if [[ $changed -eq 1 ]]; then
     # shellcheck disable=SC2024  # the temporary input file belongs to the calling user
-    sudo tee "$LOGIN_FILE" < "$tmp" > /dev/null || return 1
+    sudo tee "$LOGIN_FILE" < "$tmp" > /dev/null || { pam_write_failed; return 1; }
     log "Configured GNOME session type in $LOGIN_FILE for $de."
     if [[ "$de" == gnome ]]; then
       record_login_base || return 1
