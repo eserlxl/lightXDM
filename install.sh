@@ -592,32 +592,48 @@ install_packages() {
   fi
 
   log "Installing required packages for $de..."
-  sudo pacman -S --needed --noconfirm "${pkgs[@]}" || {
-    local pacman_status=$?
-    if pacman_sync_db_stale; then
-      log "sync database is older than 7 days — run sudo pacman -Syu, then re-run"
-    fi
-    return "$pacman_status"
-  }
+  # --needed skips only same-name packages; one an installed provider satisfies (budgie-desktop-git
+  # for budgie-desktop) would make the --noconfirm transaction fail on the conflict. A failed
+  # deptest falls back to the full list.
+  local todo=() deptest_out deptest_status=0
+  deptest_out="$(pacman -T -- "${pkgs[@]}" 2>/dev/null)" || deptest_status=$?
+  case $deptest_status in
+    0) ;;
+    127) mapfile -t todo <<<"$deptest_out" ;;
+    *) todo=("${pkgs[@]}") ;;
+  esac
+  if [[ ${#todo[@]} -gt 0 ]]; then
+    sudo pacman -S --needed --noconfirm "${todo[@]}" || {
+      local pacman_status=$?
+      if pacman_sync_db_stale; then
+        log "sync database is older than 7 days — run sudo pacman -Syu, then re-run"
+      fi
+      return "$pacman_status"
+    }
+  fi
   RECORDED_PACKAGES=("${pkgs[@]}")
 }
 
 # Print what --update does with each package of the desktop's list ($@): "install <pkg>" for one this
-# lightXDM version added since the run that saved the list, "missing <pkg>" for a listed one that is
-# not installed (the user removed it, or it never was); it stays out. Without a saved list (installs
+# lightXDM version added since the run that saved the list and no installed package (a provider such
+# as budgie-desktop-git included) satisfies yet, "missing <pkg>" for a listed one that is not
+# installed (the user removed it, or it never was); it stays out. Without a saved list (installs
 # from before it), nothing is installed.
 update_package_plan() {
-  local choices_file recorded_line="" pkg
+  local choices_file recorded_line="" pkg deptest_out deptest_status=0
   local -a recorded=() unsatisfied=()
   choices_file="$(install_choices_file)"
   if install_choices_readable "$choices_file"; then
     recorded_line="$(sed -n 's/^packages=//p' "$choices_file" 2>/dev/null | tail -n 1)"
   fi
   read -r -a recorded <<<"$recorded_line"
-  mapfile -t unsatisfied < <(pacman -T -- "$@" 2>/dev/null)
+  deptest_out="$(pacman -T -- "$@" 2>/dev/null)" || deptest_status=$?
+  mapfile -t unsatisfied <<<"$deptest_out"
   for pkg in "$@"; do
     if [[ -n "$recorded_line" && " ${recorded[*]} " != *" $pkg "* ]]; then
-      printf 'install %s\n' "$pkg"
+      if [[ $deptest_status -ne 0 && ( $deptest_status -ne 127 || " ${unsatisfied[*]} " == *" $pkg "* ) ]]; then
+        printf 'install %s\n' "$pkg"
+      fi
     elif [[ " ${unsatisfied[*]} " == *" $pkg "* ]] && ! pacman -Qg -- "$pkg" >/dev/null 2>&1; then
       printf 'missing %s\n' "$pkg"
     fi

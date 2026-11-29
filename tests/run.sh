@@ -263,12 +263,15 @@ fi
 
 # Case 2: install_packages installs base and DE packages via stubbed sudo/pacman
 : >"$STUB_LOG"
+i3_pkgs="$(list_packages i3 | tr '\n' ' ')"
+i3_pkgs="${i3_pkgs% }"
 set +e
-output="$(install_packages "i3" 2>&1)"
+output="$(STUB_PACMAN_MISSING="$i3_pkgs" install_packages "i3" 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 0 && "$log_content" == *"pacman -S --needed --noconfirm"* && "$log_content" == *"i3 xterm dex gnome-keyring polkit-gnome"* ]]; then
+if [[ $status -eq 0 && "$i3_pkgs" == *" i3 xterm dex gnome-keyring polkit-gnome" ]] &&
+  grep -Fxq -- "pacman -S --needed --noconfirm $i3_pkgs" "$STUB_LOG"; then
   pass "install_packages invokes pacman for i3"
 else
   fail "install_packages invokes pacman for i3 (status=$status, log=$log_content)"
@@ -6423,12 +6426,12 @@ for spec in "${de_pkg_specs[@]}"; do
 
   : >"$STUB_LOG"
   set +e
-  output="$(install_packages "$de" 2>&1)"
+  output="$(STUB_PACMAN_MISSING="$de_base_pkgs $de_pkgs" install_packages "$de" 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
   expected_pacman_log="pacman -S --needed --noconfirm $de_base_pkgs $de_pkgs"
-  if [[ $status -eq 0 && "$log_content" == "$expected_pacman_log" ]]; then
+  if [[ $status -eq 0 ]] && grep -Fxq -- "$expected_pacman_log" "$STUB_LOG"; then
     pass "install_packages installs base and $de packages"
   else
     fail "install_packages $de (status=$status, log=$log_content, expected=$expected_pacman_log, output=$output)"
@@ -6475,11 +6478,11 @@ for spec in "${de_pkg_specs[@]}"; do
 
   : >"$STUB_LOG"
   set +e
-  output="$(install_packages "$de" --no-keyring 2>&1)"
+  output="$(STUB_PACMAN_MISSING="$de_base_pkgs ${expected_no_kr_pkgs[*]}" install_packages "$de" --no-keyring 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  if [[ $status -eq 0 && "$log_content" == "$expected_no_kr_log" ]] &&
+  if [[ $status -eq 0 ]] && grep -Fxq -- "$expected_no_kr_log" "$STUB_LOG" &&
     [[ "$log_content" != *"gnome-keyring"* && "$log_content" != *"kwallet-pam"* ]]; then
     pass "install_packages $de --no-keyring omits keyring packages"
   else
@@ -6505,6 +6508,7 @@ for spec in "${no_kr_specs[@]}"; do
   output="$(
     export HOME="$no_kr_home"
     export PATH="$sudo_pw_dir:$STUB_BIN:$PATH"
+    export STUB_PACMAN_MISSING="$expected_base_pkgs $exp_de_pkgs"
     export USER="testuser"
     unset SUDO_USER
     # shellcheck disable=SC2317,SC2329
@@ -6624,7 +6628,7 @@ for fail_pkg_flag in "" "--no-keyring"; do
     env -u SHELLOPTS -u SUDO_USER \
       HOME="$fail_pkg_home" \
       PATH="$sudo_pw_dir:$STUB_BIN:$PATH" \
-      STUB_PACMAN_EXIT=1 \
+      STUB_PACMAN_EXIT=1 STUB_PACMAN_MISSING=i3 \
       USER="testuser" \
       bash -c '
         source "$1/install.sh"
@@ -8053,11 +8057,11 @@ for spec in "${de_pkg_specs[@]}"; do
 
   : >"$STUB_LOG"
   set +e
-  install_packages "$lp_de" 2>/dev/null
+  STUB_PACMAN_MISSING="${lp_expected_arr[*]}" install_packages "$lp_de" 2>/dev/null
   lp_inst_status=$?
   set -e
   lp_inst_log="$(cat "$STUB_LOG")"
-  if [[ $lp_inst_status -eq 0 && "$lp_inst_log" == "pacman -S --needed --noconfirm ${lp_expected_arr[*]}" ]]; then
+  if [[ $lp_inst_status -eq 0 ]] && grep -Fxq -- "pacman -S --needed --noconfirm ${lp_expected_arr[*]}" "$STUB_LOG"; then
     pass "install_packages $lp_de passes the exact listed packages to pacman"
   else
     fail "install_packages $lp_de vs list_packages (status=$lp_inst_status, log=$lp_inst_log)"
@@ -12933,7 +12937,8 @@ else
 fi
 # --update installs only the packages this lightXDM version adds to the saved list and leaves a listed
 # package the user removed uninstalled; a group counts as installed while any member is. Without a
-# saved list it installs nothing. A normal install saves the list it asked for.
+# saved list it installs nothing. A normal install asks pacman only for the packages nothing installed
+# satisfies and saves the whole list.
 pkg_home="$TMP_DIR/update_packages_home"
 pkg_choices="$pkg_home/.local/state/lightxdm/install-choices"
 pkg_stub_log="$TMP_DIR/update_packages_stub.log"
@@ -12941,7 +12946,7 @@ mkdir -p "${pkg_choices%/*}"
 pkg_run() {
   : >"$pkg_stub_log"
   # shellcheck disable=SC2016  # expand inside the child shell
-  env HOME="$pkg_home" STUB_LOG="$pkg_stub_log" STUB_PACMAN_MISSING="gvfs-afc xfce4" STUB_PACMAN_GROUPS="xfce4" \
+  env HOME="$pkg_home" STUB_LOG="$pkg_stub_log" STUB_PACMAN_MISSING="${2-gvfs-afc xfce4 gnome-keyring}" STUB_PACMAN_GROUPS="xfce4" \
     bash -c 'source "$1/install.sh" || exit 1; [[ "$2" == install ]] || UPDATE_RUN=1
       install_packages xfce && save_install_choices xfce 0 "" "" "${RECORDED_PACKAGES[@]}"' _ "$REPO_ROOT" "$1" 2>&1
 }
@@ -12949,7 +12954,8 @@ pkg_report=""
 pkg_all="$(list_packages xfce | tr '\n' ' ')"
 pkg_all="${pkg_all% }"
 pkg_log="$(pkg_run install)" || pkg_report+=" [install: $pkg_log]"
-grep -Fqx -- "pacman -S --needed --noconfirm $pkg_all" "$pkg_stub_log" || pkg_report+=" [install did not ask for the list]"
+grep -Fqx -- "pacman -S --needed --noconfirm gvfs-afc xfce4 gnome-keyring" "$pkg_stub_log" ||
+  pkg_report+=" [install did not ask for the unsatisfied packages: $(cat "$pkg_stub_log")]"
 grep -Fqx -- "packages=$pkg_all" "$pkg_choices" || pkg_report+=" [install did not save the list: $(cat "$pkg_choices")]"
 printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
 pkg_log="$(pkg_run update)" || pkg_report+=" [update: $pkg_log]"
@@ -12960,6 +12966,12 @@ fi
 [[ "$pkg_log" == *"Not installed, so --update leaves them out: gvfs-afc (lightXDM lists them for xfce). Install them again with: sudo pacman -S --needed gvfs-afc"* &&
   "$pkg_log" != *"xfce4 (lightXDM"* ]] || pkg_report+=" [missing-package note: $pkg_log]"
 grep -Fqx -- "packages=$pkg_all" "$pkg_choices" || pkg_report+=" [update did not save the new list: $(cat "$pkg_choices")]"
+# An added package an installed provider already satisfies (pacman -T leaves it out) is not installed.
+printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
+pkg_log="$(pkg_run update "gvfs-afc xfce4")" || pkg_report+=" [update with a provider: $pkg_log]"
+if grep -q -- '-S ' "$pkg_stub_log" || [[ "$pkg_log" != *"No new packages for xfce."* ]]; then
+  pkg_report+=" [update installed an added package a provider satisfies: log=$(cat "$pkg_stub_log"), out=$pkg_log]"
+fi
 printf 'de=xfce\nno_packages=0\n' >"$pkg_choices"
 pkg_log="$(pkg_run update)" || pkg_report+=" [update without a list: $pkg_log]"
 ! grep -q -- '-S ' "$pkg_stub_log" || pkg_report+=" [update without a saved list installed: $(cat "$pkg_stub_log")]"
@@ -12967,15 +12979,23 @@ pkg_log="$(pkg_run update)" || pkg_report+=" [update without a list: $pkg_log]"
 printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
 printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >"$update_login"
 set +e
-pkg_preview="$(env -u SHELLOPTS -u SUDO_USER HOME="$pkg_home" STUB_PACMAN_MISSING="gvfs-afc xfce4" STUB_PACMAN_GROUPS="xfce4" \
+pkg_preview="$(env -u SHELLOPTS -u SUDO_USER HOME="$pkg_home" STUB_PACMAN_MISSING="gvfs-afc xfce4 gnome-keyring" STUB_PACMAN_GROUPS="xfce4" \
   LOGIN_FILE="$update_login" PAM_KEYRING_STATE="$update_record" PAM_LOGIN_BASE_STATE="$update_base" \
   bash "$REPO_ROOT/install.sh" --update --dry-run 2>&1)"
 status=$?
+pkg_provider_preview="$(env -u SHELLOPTS -u SUDO_USER HOME="$pkg_home" STUB_PACMAN_MISSING="gvfs-afc xfce4" STUB_PACMAN_GROUPS="xfce4" \
+  LOGIN_FILE="$update_login" PAM_KEYRING_STATE="$update_record" PAM_LOGIN_BASE_STATE="$update_base" \
+  bash "$REPO_ROOT/install.sh" --update --dry-run 2>&1)"
+pkg_provider_status=$?
 set -e
 if [[ $status -ne 0 || "$pkg_preview" != *$'Packages (--update installs only the ones this lightXDM version adds):\n'* ||
   "$pkg_preview" != *"  install: gnome-keyring"* || "$pkg_preview" != *"  left out, not installed: gvfs-afc"* ||
   "$pkg_preview" == *"  install: xfce4-session"* ]]; then
   pkg_report+=" [preview: status=$status, output=$pkg_preview]"
+fi
+if [[ $pkg_provider_status -ne 0 || "$pkg_provider_preview" != *"  left out, not installed: gvfs-afc"* ||
+  "$pkg_provider_preview" == *"  install: gnome-keyring"* ]]; then
+  pkg_report+=" [preview with a provider: status=$pkg_provider_status, output=$pkg_provider_preview]"
 fi
 # A temporary --no-keyring on --update (for example when PAM has hand edits) keeps a previously saved
 # keyring package in packages= so a later --update after PAM restore does not reinstall a removed one.
@@ -13093,7 +13113,7 @@ touch -d "8 days ago" "$pkg_fail_stale_db/sync/core.db"
 
 set +e
 # shellcheck disable=SC2016
-pkg_fail_stale_out="$(env HOME="$TMP_DIR/home" PATH="$STUB_BIN:$PATH" STUB_PACMAN_EXIT=1 PACMAN_DB_DIR="$pkg_fail_stale_db" \
+pkg_fail_stale_out="$(env HOME="$TMP_DIR/home" PATH="$STUB_BIN:$PATH" STUB_PACMAN_EXIT=1 STUB_PACMAN_MISSING=xfce4 PACMAN_DB_DIR="$pkg_fail_stale_db" \
   bash -c 'source "$1/install.sh" && install_packages xfce' _ "$REPO_ROOT" 2>&1)"
 pkg_fail_stale_status=$?
 set -e
@@ -13105,7 +13125,7 @@ fi
 
 set +e
 # shellcheck disable=SC2016
-pkg_fail_fresh_out="$(env HOME="$TMP_DIR/home" PATH="$STUB_BIN:$PATH" STUB_PACMAN_EXIT=1 PACMAN_DB_DIR="$PACMAN_DB_DIR" \
+pkg_fail_fresh_out="$(env HOME="$TMP_DIR/home" PATH="$STUB_BIN:$PATH" STUB_PACMAN_EXIT=1 STUB_PACMAN_MISSING=xfce4 PACMAN_DB_DIR="$PACMAN_DB_DIR" \
   bash -c 'source "$1/install.sh" && install_packages xfce' _ "$REPO_ROOT" 2>&1)"
 pkg_fail_fresh_status=$?
 set -e
@@ -13113,6 +13133,38 @@ if [[ $pkg_fail_fresh_status -ne 0 && "$pkg_fail_fresh_out" != *"sync database i
   pass "install_packages omits stale sync database hint when pacman fails on fresh database"
 else
   fail "install_packages fresh sync database hint (status=$pkg_fail_fresh_status, output=$pkg_fail_fresh_out)"
+fi
+
+# A listed package an installed provider satisfies (budgie-desktop-git provides and conflicts with
+# budgie-desktop) stays out of pacman -S --noconfirm, which would fail on the conflict; the saved list keeps it.
+prov_dir="$TMP_DIR/install_provider"
+mkdir -p "$prov_dir/home" "$prov_dir/bin"
+cat >"$prov_dir/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" != -n ]] || shift
+[[ "${1:-}" != -v ]] || exit 0
+exec "$@"
+EOF
+chmod +x "$prov_dir/bin/sudo"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$prov_dir/login"
+prov_pkgs="$(list_packages budgie | tr '\n' ' ')"
+prov_pkgs="${prov_pkgs% }"
+: >"$prov_dir/stub.log"
+set +e
+prov_out="$(env -u SHELLOPTS -u SUDO_USER HOME="$prov_dir/home" USER=tester PATH="$prov_dir/bin:$STUB_BIN:$PATH" \
+  STUB_LOG="$prov_dir/stub.log" STUB_PACMAN_MISSING="${prov_pkgs/budgie-desktop /}" LOGIN_FILE="$prov_dir/login" \
+  PAM_KEYRING_STATE="$prov_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$prov_dir/pam-login-base" \
+  GNOME_SESSION_TYPE_DEST="$prov_dir/gnome-session-type.conf" DM_STATE_FILE="$prov_dir/dm-state" \
+  DISPLAY_MANAGER_LINK="$prov_dir/display-manager.service" AUTOLOGIN_DROPIN_DIR="$prov_dir/getty.d" \
+  bash "$REPO_ROOT/install.sh" --de budgie --non-interactive 2>&1)"
+prov_status=$?
+prov_install="$(grep -- '^pacman -S ' "$prov_dir/stub.log")"
+set -e
+if [[ $prov_status -eq 0 && "$prov_install" == "pacman -S --needed --noconfirm ${prov_pkgs/budgie-desktop /}" ]] &&
+  grep -Fxq -- "packages=$prov_pkgs" "$prov_dir/home/.local/state/lightxdm/install-choices"; then
+  pass "install.sh --de budgie --non-interactive leaves a package an installed provider satisfies out of pacman -S and saves the whole list"
+else
+  fail "install.sh --de budgie with a budgie-desktop provider (status=$prov_status, log=$(cat "$prov_dir/stub.log"), output=$prov_out)"
 fi
 
 # --pam-only sets up only lightXDM's lines in the login file (and GNOME's session-type file): no
@@ -13143,7 +13195,8 @@ if ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$po_dir/login" || ! grep -Fxq -- "$
   po_report+=" [login: $(cat "$po_dir/login")]"
 fi
 [[ -z "$(ls -A "$po_home")" ]] || po_report+=" [home changed: $(ls -A "$po_home")]"
-! grep -qE '^pacman -S|systemctl (disable|list-unit-files)' "$po_dir/stub.log" ||
+# -T too: install_packages runs pacman -S only for what pacman -T reports missing, and po_run's stub reports nothing missing.
+! grep -qE '^pacman -[ST]|systemctl (disable|list-unit-files)' "$po_dir/stub.log" ||
   po_report+=" [packages or display managers touched: $(cat "$po_dir/stub.log")]"
 [[ "$po_out" == *"Done (--pam-only)"* ]] || po_report+=" [no done line: $po_out]"
 set +e
@@ -13933,9 +13986,9 @@ set -e
 [[ $choices_dir_rc -eq 1 && "$choices_dir_read" == *"No saved install choices"* ]] ||
   choices_safe_report+=" [symlink state dir was read: rc=$choices_dir_rc out=$choices_dir_read]"
 # shellcheck disable=SC2016
-choices_pkg_plan="$(env HOME="$choices_safe_dir/home1" STUB_PACMAN_MISSING="" \
+choices_pkg_plan="$(env HOME="$choices_safe_dir/home1" STUB_PACMAN_MISSING="newpkg" \
   bash -c 'source "$1/install.sh" && update_package_plan newpkg' _ "$REPO_ROOT" 2>&1)"
-[[ -z "$choices_pkg_plan" ]] || choices_safe_report+=" [update_package_plan read symlink: $choices_pkg_plan]"
+[[ "$choices_pkg_plan" == "missing newpkg" ]] || choices_safe_report+=" [update_package_plan read symlink: $choices_pkg_plan]"
 # shellcheck disable=SC2016
 env HOME="$choices_safe_dir/home1" bash -c 'source "$1/install.sh" && save_install_choices i3 0 "" "" i3 xterm' _ "$REPO_ROOT" >/dev/null 2>&1
 [[ -f "$choices_safe_dir/home1/.local/state/lightxdm/install-choices" &&
