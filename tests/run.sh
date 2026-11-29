@@ -24708,6 +24708,7 @@ cat >"$setup_shell_bin/i3" <<'EOF'
 exit 0
 EOF
 chmod +x "$setup_shell_bin/"{id,getent,sudo,systemctl,pacman,startx,i3}
+cp "$STUB_BIN/homectl" "$setup_shell_bin/"
 
 run_setup_shell_cmd() {
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
@@ -25499,11 +25500,19 @@ xdg_ss_report=""
 mkdir -p "$xdg_ss_home/.config/zsh" "$xdg_ss_home/.xdg-cfg/fish" "$xdg_ss_etc/pam.d" "$xdg_ss_etc/lightxdm" "$xdg_ss_etc/systemd/system" "$xdg_ss_etc/getty@tty1.service.d"
 printf '#%%PAM-1.0\nauth include system-local-login\n' >"$xdg_ss_etc/pam.d/login"
 : >"$setup_shell_sudo_log"
+# Stands in for the host's homectl ahead of /usr/bin: any call means a run got past the $setup_shell_bin stub.
+mkdir -p "$xdg_ss_dir/host-bin"
+cat >"$xdg_ss_dir/host-bin/homectl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$xdg_ss_dir/host-homectl.log"
+EOF
+chmod +x "$xdg_ss_dir/host-bin/homectl"
 
 run_xdg_ss_cmd() {
   env \
     -u XDG_STATE_HOME \
     HOME="$xdg_ss_home" \
+    USER=testuser \
     LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
     GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
     PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
@@ -25512,7 +25521,7 @@ run_xdg_ss_cmd() {
     DISPLAY_MANAGER_LINK="$xdg_ss_etc/systemd/system/display-manager.service" \
     AUTOLOGIN_DROPIN_DIR="$xdg_ss_etc/getty@tty1.service.d" \
     SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" \
-    PATH="$setup_shell_bin:/usr/bin:/bin" \
+    PATH="$setup_shell_bin:$xdg_ss_dir/host-bin:/usr/bin:/bin" \
     "$@"
 }
 
@@ -25656,6 +25665,11 @@ if [[ $un_xdg_rc -ne 0 || -e "$xdg_ss_home/.xdg-cfg/fish/config.fish" || ! -f "$
   ! grep -Fxq "# keep zsh user line" "$xdg_ss_home/.config/zsh/.zprofile"; then
   xdg_ss_ok=0
   xdg_ss_report+=" un-live rc=$un_xdg_rc out=[$un_xdg_out];"
+fi
+
+if [[ -s "$xdg_ss_dir/host-homectl.log" ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" host-homectl=[$(<"$xdg_ss_dir/host-homectl.log")];"
 fi
 
 if [[ $xdg_ss_ok -eq 1 ]]; then
