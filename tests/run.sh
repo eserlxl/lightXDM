@@ -18891,7 +18891,7 @@ pf_km_diff_rc=$?
 set -e
 if [[ $pf_km_diff_rc -ne 0 || "$pf_km_diff" != *"Console keymap: WARN"* ||
   "$pf_km_diff" != *"console keymap 'de'"* || "$pf_km_diff" != *"desktop layout 'tr'"* ||
-  "$pf_km_diff" != *"sudo localectl set-keymap tr"* ||
+  "$pf_km_diff" != *"sudo localectl --no-convert set-keymap tr"* ||
   "$pf_km_diff" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [diff keymap preflight rc=$pf_km_diff_rc out=$pf_km_diff]"
@@ -18908,7 +18908,7 @@ pf_km_absent_v_rc=$?
 set -e
 if [[ $pf_km_absent_v_rc -ne 0 || "$pf_km_absent_v" != *"Console keymap: WARN"* ||
   "$pf_km_absent_v" != *"console keymap 'us'"* || "$pf_km_absent_v" != *"desktop layout 'tr'"* ||
-  "$pf_km_absent_v" != *"sudo localectl set-keymap tr"* ||
+  "$pf_km_absent_v" != *"sudo localectl --no-convert set-keymap tr"* ||
   "$pf_km_absent_v" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [absent vconsole keymap diff preflight rc=$pf_km_absent_v_rc out=$pf_km_absent_v]"
@@ -19051,7 +19051,7 @@ pf_km_kxkb_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_kxkb_de_rc=$?
 set -e
 if [[ $pf_km_kxkb_de_rc -ne 0 || "$pf_km_kxkb_de" != *"Console keymap: WARN"* ||
-  "$pf_km_kxkb_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_kxkb_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_kxkb_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [kxkbrc LayoutList=de preflight rc=$pf_km_kxkb_de_rc out=$pf_km_kxkb_de]"
@@ -19149,7 +19149,7 @@ pf_km_gs_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin"
 pf_km_gs_de_rc=$?
 set -e
 if [[ $pf_km_gs_de_rc -ne 0 || "$pf_km_gs_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_gs_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_gs_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
@@ -19198,7 +19198,7 @@ pf_km_gs_fr="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin"
 pf_km_gs_fr_rc=$?
 set -e
 if [[ $pf_km_gs_fr_rc -ne 0 || "$pf_km_gs_fr" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_fr" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudo localectl set-keymap fr"* ||
+  "$pf_km_gs_fr" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudo localectl --no-convert set-keymap fr"* ||
   "$pf_km_gs_fr" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
@@ -19215,7 +19215,7 @@ pf_km_gs_cinn_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
 pf_km_gs_cinn_de_rc=$?
 set -e
 if [[ $pf_km_gs_cinn_de_rc -ne 0 || "$pf_km_gs_cinn_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_gs_cinn_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
   preflight_ok=0
@@ -19248,7 +19248,7 @@ pf_km_gs_mate_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
 pf_km_gs_mate_de_rc=$?
 set -e
 if [[ $pf_km_gs_mate_de_rc -ne 0 || "$pf_km_gs_mate_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_gs_mate_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
   preflight_ok=0
@@ -19282,7 +19282,7 @@ pf_km_gs_mate_var="$(env -i HOME="$preflight_home" USER=testuser PATH="$prefligh
 pf_km_gs_mate_var_rc=$?
 set -e
 if [[ $pf_km_gs_mate_var_rc -ne 0 ||
-  "$pf_km_gs_mate_var" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ]]; then
+  "$pf_km_gs_mate_var" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate variant preflight rc=$pf_km_gs_mate_var_rc out=$pf_km_gs_mate_var]"
 fi
@@ -19354,7 +19354,7 @@ pf_km_xfce_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_xfce_de_rc=$?
 set -e
 if [[ $pf_km_xfce_de_rc -ne 0 || "$pf_km_xfce_de" != *"Console keymap: WARN"* ||
-  "$pf_km_xfce_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_xfce_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_xfce_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [xfce de preflight rc=$pf_km_xfce_de_rc out=$pf_km_xfce_de]"
@@ -19435,7 +19435,7 @@ pf_km_lxqt_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_lxqt_de_rc=$?
 set -e
 if [[ $pf_km_lxqt_de_rc -ne 0 || "$pf_km_lxqt_de" != *"Console keymap: WARN"* ||
-  "$pf_km_lxqt_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_lxqt_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_lxqt_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [lxqt de preflight rc=$pf_km_lxqt_de_rc out=$pf_km_lxqt_de]"
@@ -19498,7 +19498,7 @@ pf_km_sway_inline="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_
 pf_km_sway_inline_rc=$?
 set -e
 if [[ $pf_km_sway_inline_rc -ne 0 || "$pf_km_sway_inline" != *"Console keymap: WARN"* ||
-  "$pf_km_sway_inline" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_sway_inline" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_sway_inline" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [sway inline de preflight rc=$pf_km_sway_inline_rc out=$pf_km_sway_inline]"
@@ -19524,7 +19524,7 @@ pf_km_sway_block="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_b
 pf_km_sway_block_rc=$?
 set -e
 if [[ $pf_km_sway_block_rc -ne 0 || "$pf_km_sway_block" != *"Console keymap: WARN"* ||
-  "$pf_km_sway_block" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_sway_block" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_sway_block" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [sway block de preflight rc=$pf_km_sway_block_rc out=$pf_km_sway_block]"
@@ -19599,7 +19599,7 @@ pf_km_hypr_de="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin"
 pf_km_hypr_de_rc=$?
 set -e
 if [[ $pf_km_hypr_de_rc -ne 0 || "$pf_km_hypr_de" != *"Console keymap: WARN"* ||
-  "$pf_km_hypr_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$pf_km_hypr_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_hypr_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [hyprland de preflight rc=$pf_km_hypr_de_rc out=$pf_km_hypr_de]"
@@ -19666,7 +19666,7 @@ assert d["blockers"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Console keymap"]["status"] == "warn"
-assert "sudo localectl set-keymap tr" in checks["Console keymap"]["detail"]
+assert "sudo localectl --no-convert set-keymap tr" in checks["Console keymap"]["detail"]
 assert "console keymap 'us'" in checks["Console keymap"]["detail"]
 assert "desktop layout 'tr'" in checks["Console keymap"]["detail"]
 PY
@@ -21909,7 +21909,7 @@ printf 'Section "InputClass"\n  Option "XkbLayout" "gb"\nEndSection\n' >"$doctor
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix with: sudo localectl set-keymap tr"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix with: sudo localectl --no-convert set-keymap tr"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-diff rc=$doc_rc out=[$doc_out];"
@@ -21918,7 +21918,7 @@ fi
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_gb.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix with: sudo localectl set-keymap uk"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix with: sudo localectl --no-convert set-keymap uk"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-diff-map-suggest rc=$doc_rc out=[$doc_out];"
@@ -21937,7 +21937,7 @@ assert d["issues"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Console keymap"]["status"] == "warn"
-assert "console keymap 'us' differs from desktop layout 'tr' — fix with: sudo localectl set-keymap tr" in checks["Console keymap"]["detail"]
+assert "console keymap 'us' differs from desktop layout 'tr' — fix with: sudo localectl --no-convert set-keymap tr" in checks["Console keymap"]["detail"]
 PY
 then
   doctor_ok=0
@@ -21992,7 +21992,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_KXKB_CONF="$doctor_km_dir/kxkb_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-kxkb-de rc=$doc_rc out=[$doc_out];"
@@ -22016,7 +22016,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
@@ -22045,7 +22045,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_ibus_fr" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudo localectl set-keymap fr"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudo localectl --no-convert set-keymap fr"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
@@ -22056,7 +22056,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
   doctor_ok=0
@@ -22076,7 +22076,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
   doctor_ok=0
@@ -22112,7 +22112,7 @@ fi
 doc_rc=0
 doc_out="$(XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_de.xml" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-xfce-de rc=$doc_rc out=[$doc_out];"
@@ -22142,7 +22142,7 @@ fi
 doc_rc=0
 doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-lxqt-de rc=$doc_rc out=[$doc_out];"
@@ -22177,7 +22177,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-sway-inline-de rc=$doc_rc out=[$doc_out];"
@@ -22192,7 +22192,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-sway-block-de rc=$doc_rc out=[$doc_out];"
@@ -22221,7 +22221,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl set-keymap de"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-hypr-de rc=$doc_rc out=[$doc_out];"

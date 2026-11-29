@@ -5127,7 +5127,8 @@ check_console_keymap() {
   [[ $km_match -eq 0 ]] || return 0
 
   local km_msg=""
-  printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl set-keymap %s" \
+  # Without --no-convert, set-keymap also rewrites the X11 keyboard config from kbd-model-map.
+  printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl --no-convert set-keymap %s" \
     "$effective_keymap" "$x11_layout" "$suggest_keymap"
   if [[ -n "${1:-}" ]]; then
     printf -v "$1" '%s' "$km_msg"
