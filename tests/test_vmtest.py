@@ -859,8 +859,11 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertTrue(any("install.sh --de plasma" in c for c in cmds_ok))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install-xfce.log")))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install.log")))
+        # A kept run skips every check after login1, so it must not read as a pass.
+        self.assertIn("FAIL: xfce:plasma: scenario finished (LIGHTXDM_VM_KEEP=1 left the VM running after login1)",
+                      vmtest.results)
         with open(vmtest.RESULT, encoding="utf-8") as f:
-            self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=0 kept")
+            self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
 
     def test_main_lightdm_and_relogin_modes(self):
         fake_proc = mock.MagicMock(pid=5002)

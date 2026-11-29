@@ -13,7 +13,8 @@ with lightxdm-install, and after the two logins runs lightxdm-update, a third lo
 sudo lightxdm-uninstall and pacman -R.
 Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass=N fail=M'.
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
-root@127.0.0.1 with <vm-dir>/id_vm).
+root@127.0.0.1 with <vm-dir>/id_vm). Outside +recovery the checks after that login never run,
+so such a run records a failing 'scenario finished' check.
 """
 import json
 import os
@@ -629,6 +630,7 @@ def main(argv=None):
         if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
             kept = True
             log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid})")
+            check("scenario finished", False, "LIGHTXDM_VM_KEEP=1 left the VM running after login1")
             return 0
         if MODE == "relogin":
             if login1_ok:
