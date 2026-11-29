@@ -7210,7 +7210,12 @@ run_doctor() {
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       local dm_disable_units=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
-      printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s' "${enabled_dms[*]}" "${dm_disable_units% }"
+      # --fix records the unit so uninstall.sh can re-enable it; it needs a saved desktop.
+      if [[ -n "$de" ]]; then
+        printf -v diag_msg '%s enabled — disable with: %s --fix (or: sudo systemctl disable %s)' "${enabled_dms[*]}" "$install_cmd" "${dm_disable_units% }"
+      else
+        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s' "${enabled_dms[*]}" "${dm_disable_units% }"
+      fi
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ $dm_state_unreadable -eq 1 ]]; then

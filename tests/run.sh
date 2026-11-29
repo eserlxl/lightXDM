@@ -21364,7 +21364,7 @@ fi
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(FAKE_GETTY_STATE=masked FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"getty@tty1.service: FAIL (masked"* || "$doc_out" != *"Display managers: FAIL (sddm enabled — disable with: sudo systemctl disable sddm.service)"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"getty@tty1.service: FAIL (masked"* || "$doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service))"* ]]; then
   doctor_ok=0
   doctor_report+=" masked-getty-dm rc=$doc_rc out=[$doc_out];"
 fi
@@ -21373,9 +21373,27 @@ fi
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(FAKE_SDDM_STATE=enabled FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm lightdm enabled — disable with: sudo systemctl disable sddm.service lightdm.service)"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm lightdm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service lightdm.service))"* ]]; then
   doctor_ok=0
   doctor_report+=" two-dms-disable-hint rc=$doc_rc out=[$doc_out];"
+fi
+
+# An enabled lightdm with no state file: --fix records the unit for uninstall.sh, so the hint names it;
+# without a saved desktop --fix cannot run, so only the hand command is offered
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -e "$doctor_etc/lightxdm/disabled-display-managers" ||
+  "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable lightdm.service))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" unrecorded-dm-fix-hint rc=$doc_rc out=[$doc_out];"
+fi
+printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: sudo systemctl disable lightdm.service)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" no-de-dm-hand-hint rc=$doc_rc out=[$doc_out];"
 fi
 
 # Autologin enabled alongside configured PAM keyring emits warning
