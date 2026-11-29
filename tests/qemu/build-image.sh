@@ -83,7 +83,17 @@ mkdir -p "$root"
 # that pacstrap would apply to the VM too; use a copy without them.
 grep -v '^NoExtract' /etc/pacman.conf > /build/pacman.conf
 mapfile -t pkgs < <(tr -s ' ' '\n' < /out/pkgs.txt | grep -v '^$')
+# pacstrap mounts the kernel's only devtmpfs (the host's /dev) at $root/dev, so systemd's tmpfiles
+# hook would re-group host device nodes with the image's gids; the VM's boot runs tmpfiles itself.
+# HookDir is not prefixed with the -r root, so this container-side mask overrides the image's hook.
+install -d /etc/pacman.d/hooks
+ln -sf /dev/null /etc/pacman.d/hooks/21-systemd-tmpfiles.hook
 pacstrap -C /build/pacman.conf -c -K "$root" base linux mkinitcpio openssh sudo "${pkgs[@]}"
+# The hook was renamed before (30- became 21- in systemd 259-2), and a stale mask fails silently.
+if grep -q "running '.*systemd-tmpfiles\.hook'" "$root/var/log/pacman.log"; then
+  echo "Error: systemd's tmpfiles hook ran in the image root; update its mask in build-image.sh" >&2
+  false
+fi
 cp /etc/pacman.d/mirrorlist "$root/etc/pacman.d/mirrorlist"
 test -f "$root/etc/pacman.conf"
 
