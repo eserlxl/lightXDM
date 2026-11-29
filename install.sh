@@ -3193,18 +3193,18 @@ enable_autologin() {
 check_tty1_getty() {
   local state
   state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
+  # --update hands nothing over (it disables no display manager and never enables autologin), so a
+  # getty@tty1 masked or disabled for another tty1 login such as ly@tty1 is left as it is.
+  if [[ ( "$state" == masked || "$state" == disabled ) && "${UPDATE_RUN:-0}" == 1 ]]; then
+    log "Note: getty@tty1.service is $state; --update leaves it as it is."
+    return 0
+  fi
   if [[ "$state" == masked ]]; then
     log "getty@tty1.service is masked; the next boot would have no TTY1 login."
     log "Run sudo systemctl unmask getty@tty1.service and re-run the installer."
     return 1
   fi
   if [[ "$state" == disabled ]]; then
-    # --update hands nothing over (it disables no display manager), so a getty@tty1 disabled for
-    # another tty1 login such as ly@tty1 is left as it is.
-    if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
-      log "Note: getty@tty1.service is disabled; --update leaves it as it is."
-      return 0
-    fi
     log "getty@tty1.service is disabled; the next boot would have no TTY1 login."
     log "Run sudo systemctl enable getty@tty1.service and re-run the installer."
     return 1

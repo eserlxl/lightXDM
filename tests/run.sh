@@ -12836,7 +12836,7 @@ mkdir -p "$ly_upd_home" "$ly_upd_bin"
 cat >"$ly_upd_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  'is-enabled getty@tty1.service') echo disabled; exit 1 ;;
+  'is-enabled getty@tty1.service') echo "${LY_GETTY_STATE:-disabled}"; exit 1 ;;
   'is-enabled ly@tty1.service') echo enabled; exit 0 ;;
 esac
 echo "systemctl $*" >>"${STUB_LOG:-/dev/null}"
@@ -12874,6 +12874,21 @@ for ly_upd_mode in update dry-run; do
     ly_upd_report+=" [dry-run lacks the ly@tty1 line: output=$ly_upd_out]"
   fi
 done
+# A getty@tty1 masked for that login is left as it is too, with no unmask advice.
+for ly_upd_mode in update dry-run; do
+  ly_upd_args=(--update)
+  [[ "$ly_upd_mode" == update ]] || ly_upd_args+=(--dry-run)
+  : >"$STUB_LOG"
+  set +e
+  ly_upd_out="$(LY_GETTY_STATE=masked PATH="$ly_upd_bin:$sudo_pw_dir:$PATH" update_run "$ly_upd_home" "${ly_upd_args[@]}")"
+  ly_upd_rc=$?
+  set -e
+  if [[ $ly_upd_rc -ne 0 || "$ly_upd_out" != *"Note: getty@tty1.service is masked; --update leaves it as it is."* ||
+    "$ly_upd_out" == *"next boot would have no TTY1 login"* || "$ly_upd_out" == *"systemctl unmask"* ]] ||
+    grep -Eq '^systemctl (disable|enable|mask|unmask) ' "$STUB_LOG"; then
+    ly_upd_report+=" [masked $ly_upd_mode: status=$ly_upd_rc, log=$(cat "$STUB_LOG"), output=$ly_upd_out]"
+  fi
+done
 set +e
 ly_upd_out="$(PATH="$ly_upd_bin:$sudo_pw_dir:$PATH" update_run "$ly_upd_home" --dry-run --no-packages --no-keyring --de i3)"
 ly_upd_rc=$?
@@ -12883,9 +12898,9 @@ if [[ $ly_upd_rc -ne 1 || "$ly_upd_out" != *"getty@tty1.service is disabled; the
   ly_upd_report+=" [explicit install: status=$ly_upd_rc, output=$ly_upd_out]"
 fi
 if [[ -z "$ly_upd_report" ]]; then
-  pass "install.sh --update and --update --dry-run run with getty@tty1 disabled and ly@tty1 enabled; an explicit install still refuses"
+  pass "install.sh --update and --update --dry-run run with getty@tty1 disabled or masked and ly@tty1 enabled; an explicit install still refuses"
 else
-  fail "install.sh --update with a disabled getty@tty1:$ly_upd_report"
+  fail "install.sh --update with a disabled or masked getty@tty1:$ly_upd_report"
 fi
 # The real run decides before configure_pam changes the file: once the keyring lines are back, pacman
 # calls the file modified, yet the GNOME block must follow them; the merged version is then recorded,
