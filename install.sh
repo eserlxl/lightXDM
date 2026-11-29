@@ -4464,14 +4464,19 @@ show_install_status() {
     launcher="startx ($HOME/.xinitrc)"
   fi
 
-  local autostart_paused=0 session_journal=0
-  if home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" &&
-    [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
-    autostart_paused=1
-  fi
-  if home_target_parent_is_safe "$HOME/.config/lightxdm/session-journal" &&
-    [[ -e "$HOME/.config/lightxdm/session-journal" || -L "$HOME/.config/lightxdm/session-journal" ]]; then
-    session_journal=1
+  # Both markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
+  # state is unknown; a non-directory parent (rc 2) means neither marker can exist.
+  local autostart_paused=0 session_journal=0 config_parent_rc=0 config_skipped_at=""
+  home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
+  if [[ $config_parent_rc -eq 1 ]]; then
+    config_skipped_at="$PATH_ISSUE_AT"
+  elif [[ $config_parent_rc -eq 0 ]]; then
+    if [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+      autostart_paused=1
+    fi
+    if [[ -e "$HOME/.config/lightxdm/session-journal" || -L "$HOME/.config/lightxdm/session-journal" ]]; then
+      session_journal=1
+    fi
   fi
 
   local attempts_file="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
@@ -4812,11 +4817,15 @@ show_install_status() {
   printf 'TTY1 launcher: %s\n' "$launcher"
   if [[ $autostart_paused -eq 1 ]]; then
     printf 'TTY1 auto-start: paused (%s exists)\n' "$HOME/.config/lightxdm/no-autostart"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'TTY1 auto-start: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
   else
-    printf 'TTY1 auto-start: active\n'
+    printf 'TTY1 auto-start: not paused\n'
   fi
   if [[ $session_journal -eq 1 ]]; then
     printf 'Session journal: enabled (%s exists)\n' "$HOME/.config/lightxdm/session-journal"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'Session journal: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
   else
     printf 'Session journal: disabled\n'
   fi

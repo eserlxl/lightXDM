@@ -16215,7 +16215,8 @@ set -e
 status_cmd_report=""
 if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" != *"Install choices: not recorded"* ||
-  "$status_fresh_out" != *"TTY1 auto-start: active"* ||
+  "$status_fresh_out" != *"TTY1 auto-start: not paused"* ||
+  "$status_fresh_out" == *"TTY1 auto-start: active"* ||
   "$status_fresh_out" != *"Session journal: disabled"* ||
   "$status_fresh_out" != *"$status_cmd_dir/fresh_home/.bash_profile: missing"* ||
   "$status_fresh_out" != *"PAM keyring record: none"* ||
@@ -16227,6 +16228,36 @@ if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" == *"PAM pacnew:"* ||
   "$status_fresh_out" == *"Reproduce with:"* ]]; then
   status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), out=$status_fresh_out]"
+fi
+
+# 1b) A symlinked ~/.config is never traversed, so the markers inside its target leave pause and journal unknown.
+mkdir -p "$status_cmd_dir/sym_cfg_home" "$status_cmd_dir/sym_cfg_target/lightxdm"
+ln -s "$status_cmd_dir/sym_cfg_target" "$status_cmd_dir/sym_cfg_home/.config"
+: >"$status_cmd_dir/sym_cfg_target/lightxdm/no-autostart"
+: >"$status_cmd_dir/sym_cfg_target/lightxdm/session-journal"
+: >"$status_sudo_log"
+set +e
+status_sym_cfg_out="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/sym_cfg_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/fresh_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/missing-pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+    bash "$REPO_ROOT/install.sh" --status 2>&1
+)"
+status_sym_cfg_rc=$?
+set -e
+if [[ $status_sym_cfg_rc -ne 0 || -s "$status_sudo_log" ||
+  "$status_sym_cfg_out" != *"TTY1 auto-start: unknown ($status_cmd_dir/sym_cfg_home/.config is not a real directory; lightXDM skips symlinks there)"* ||
+  "$status_sym_cfg_out" != *"Session journal: unknown ($status_cmd_dir/sym_cfg_home/.config is not a real directory; lightXDM skips symlinks there)"* ||
+  "$status_sym_cfg_out" == *"not paused"* || "$status_sym_cfg_out" == *"auto-start: paused"* ]]; then
+  status_cmd_report+=" [symlinked ~/.config: rc=$status_sym_cfg_rc, sudo=$(cat "$status_sudo_log"), out=$status_sym_cfg_out]"
 fi
 
 # 2) Active GNOME install with user template, pause/journal/attempts, modified dotfile + .lightxdm-new, pacnew, masked getty, re-enabled DM, autologin.
