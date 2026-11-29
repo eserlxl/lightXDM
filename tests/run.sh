@@ -6028,12 +6028,12 @@ EOF
   sed "s|^exec $wl_command\$|exec $wl_tmpl_stub|" "$wl_tmpl" >"$wl_tmpl_copy"
   chmod 755 "$wl_tmpl_copy"
 
-  # Check Git's recorded executable mode, since checkout permissions depend on umask.
-  if [[ "$(git -C "$REPO_ROOT" ls-files -s "dotfiles/.wayland-session-$wl_de")" == 100755* &&
+  # Git records only the executable bit; outside a git checkout (a release tarball) ls-files prints nothing and -x decides.
+  if [[ -x "$wl_tmpl" && "$(git -C "$REPO_ROOT" ls-files -s "dotfiles/.wayland-session-$wl_de" 2>/dev/null)" != 100644* &&
     ! -e "$REPO_ROOT/dotfiles/.xinitrc-$wl_de" &&
     "$(head -n 1 "$wl_tmpl")" == "#!/bin/bash" && "$(tail -n 1 "$wl_tmpl")" == "exec $wl_command" ]] &&
     grep -Fxq "# Wayland session for lightXDM: start $wl_desktop" "$wl_tmpl"; then
-    pass ".wayland-session-$wl_de has the required header, exec path and recorded mode 100755"
+    pass ".wayland-session-$wl_de has the required header and exec path and is executable (not recorded 100644)"
   else
     fail ".wayland-session-$wl_de content or Git mode"
   fi
@@ -11943,7 +11943,7 @@ else
 fi
 # A +package lane builds the package in a temporary clone that carries the staged and unstaged
 # changes, hands it to the VM directory, and leaves the checkout's aur/ untouched.
-if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+if [[ -r /dev/kvm && -w /dev/kvm && -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   qemu_pkg="$TMP_DIR/qemu_pkg"
   mkdir -p "$qemu_pkg/bin" "$qemu_pkg/vm" "$qemu_pkg/tmp"
   git clone --quiet "$REPO_ROOT" "$qemu_pkg/repo"
@@ -12006,6 +12006,8 @@ EOF
   else
     fail "qemu-arch.sh +package build (status=$status, aurgen=$qemu_pkg_log, output=$output)"
   fi
+elif [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  skip "qemu-arch.sh +package build (not a git checkout)"
 else
   skip "qemu-arch.sh +package build (/dev/kvm is not accessible)"
 fi
