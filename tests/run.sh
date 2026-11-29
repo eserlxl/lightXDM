@@ -22974,6 +22974,29 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"missing"* || "$doc_out" != *"de=xfce"* ||
   doctor_hints_report+=" missing-xi rc=$doc_rc out=[$doc_out];"
 fi
 
+# A directory at ~/.xinitrc is not a regular file, not missing: --recover cannot back it up in place
+mkdir "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rmdir "$doctor_home/.xinitrc"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside"* ||
+  "$doc_out" == *"missing $doctor_home/.xinitrc for de=xfce"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" dir-xi rc=$doc_rc out=[$doc_out];"
+fi
+
+# A directory at ~/.wayland-session (Wayland de=gnome) is not a regular file, not missing
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+mkdir "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.wayland-session is not a regular file — move it aside"* ||
+  "$doc_out" == *"missing $doctor_home/.wayland-session for de=gnome"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" dir-wl rc=$doc_rc out=[$doc_out];"
+fi
+
 # Stripped and missing ~/.bash_profile
 reset_doctor_gnome_fixture
 printf '# empty\n' >"$doctor_home/.bash_profile"

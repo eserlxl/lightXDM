@@ -6302,6 +6302,10 @@ run_doctor() {
         warnings=$((warnings + 1))
         active_launcher="$wl"
       fi
+    elif [[ -e "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s' "$wl" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
     elif [[ ! -f "$wl" ]]; then
       printf -v diag_msg 'missing %s for de=%s — restore with: %s' "$wl" "$de" "$recover_cmd"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
@@ -6336,6 +6340,10 @@ run_doctor() {
         warnings=$((warnings + 1))
         active_launcher="$xi"
       fi
+    elif [[ -e "$xi" && ! -f "$xi" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s' "$xi" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
     elif [[ ! -f "$xi" ]]; then
       printf -v diag_msg 'missing %s for de=%s — restore with: %s' "$xi" "$de" "$recover_cmd"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
