@@ -6657,7 +6657,7 @@ run_doctor() {
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else
-      diag_record_check "$json_mode" "Auto-start status" "ok" "active on TTY1"
+      diag_record_check "$json_mode" "Auto-start status" "ok" "not paused"
     fi
   fi
 

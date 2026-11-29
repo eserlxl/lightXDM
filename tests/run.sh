@@ -20818,7 +20818,7 @@ fi
 # Fresh uninstalled tree must fail cleanly without sudo
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL"* || "$doc_out" != *"Doctor: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL"* || "$doc_out" != *"Doctor: FAIL"* || "$doc_out" == *"active on TTY1"* ]]; then
   doctor_ok=0
   doctor_report+=" fresh-uninstalled rc=$doc_rc out=[$doc_out];"
 fi
@@ -20827,7 +20827,8 @@ fi
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || -e "$doctor_dir/sudo.log" ]]; then
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Auto-start status: ok (not paused)"* ]]; then
   doctor_ok=0
   doctor_report+=" healthy-gnome rc=$doc_rc out=[$doc_out];"
 fi
