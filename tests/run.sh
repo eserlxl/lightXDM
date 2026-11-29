@@ -28628,14 +28628,14 @@ onb_ok=1
 onb_report=""
 set +e
 onb_custom_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_custom_rc=$?
 onb_custom_json_err="$onb_case/custom_json.err"
 onb_custom_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_custom_json_err")"
 onb_custom_json_rc=$?
 set -e
@@ -28654,8 +28654,8 @@ if [[ $onb_custom_rc -ne 0 || "$onb_custom_out" != *"Detected desktop(s): none i
 fi
 set +e
 onb_way_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/fish ONB_PKGS="" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/fish ONB_PKGS="" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" XSESSIONS_DIR="$onb_case/no_xsess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_way_rc=$?
 set -e
@@ -28693,13 +28693,13 @@ fi
 printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/install-choices"
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_gnome_rc=$?
 onb_gnome_json="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
 onb_gnome_json_rc=$?
 set -e
@@ -28762,29 +28762,29 @@ chmod 444 "$onb_case/ro_home/.zprofile"
 
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_sym_rc=$?
 onb_sym_json_err="$onb_case/sym_json.err"
 onb_sym_json="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$onb_sym_json_err")"
 onb_sym_json_rc=$?
 onb_inc_out="$(env -i HOME="$onb_case/inc_home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_inc_rc=$?
 onb_reg_out="$(env -i HOME="$onb_case/reg_home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_reg_rc=$?
 onb_ro_out="$(env -i HOME="$onb_case/ro_home" USER=testuser PATH="$onb_case/bin" \
-  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" SESSION_ROOT="$onb_case/sess" \
-  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent \
+  ONB_SHELL=/usr/bin/zsh ONB_PKGS="xfce4-session" "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \
+  DISPLAY_MANAGER_LINK="$onb_case/dm/display-manager.service" AUTOLOGIN_DROPIN_DIR="$onb_case/getty.d" LOGIN_FILE="$onb_case/login" PACMAN_DB_DIR="$onb_pacman_db" \
   "$onb_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 onb_ro_rc=$?
 set -e
@@ -28823,6 +28823,23 @@ if [[ $onb_ok -eq 1 ]]; then
   pass "--preflight and --list-sessions onboarding awareness (custom sessions, --setup-shell, GNOME note, existing setup, no-tr PATH)"
 else
   fail "onboarding preflight/list-sessions checks:$onb_report"
+fi
+
+# Each onboarding --preflight run above starts from preflight_env, so an override added there reaches it too.
+onb_pf_drift="$(awk '
+  /^onb_bash=/ { on = 1 }
+  /^onb_ro_rc=/ { on = 0 }
+  !on { next }
+  { cmd = cmd $0 }
+  /\\$/ { next }
+  cmd ~ /install\.sh" --preflight/ { runs++; if (!index(cmd, "\"${preflight_env[@]}\"")) printf " line %d", NR }
+  { cmd = "" }
+  END { if (!runs) printf " no --preflight runs found" }
+' "$REPO_ROOT/tests/run.sh")"
+if [[ -z "$onb_pf_drift" ]]; then
+  pass "onboarding --preflight runs start from preflight_env"
+else
+  fail "onboarding --preflight runs without \"\${preflight_env[@]}\":$onb_pf_drift"
 fi
 
 guided_case="$TMP_DIR/guided_onboarding"
