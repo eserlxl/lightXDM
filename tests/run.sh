@@ -19572,6 +19572,25 @@ if [[ $pf_km_sway_comment_rc -ne 0 || "$pf_km_sway_comment" == *"Console keymap"
   preflight_report+=" [sway commented preflight rc=$pf_km_sway_comment_rc out=$pf_km_sway_comment]"
 fi
 
+cat >"$pf_sway_home/.config/sway/config" <<'EOF'
+set $kbl de
+input * xkb_layout $kbl
+EOF
+
+set +e
+pf_km_sway_var="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SWAY_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_sway_var_rc=$?
+set -e
+if [[ $pf_km_sway_var_rc -ne 0 || "$pf_km_sway_var" == *"\$kbl"* ||
+  "$pf_km_sway_var" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [sway variable preflight rc=$pf_km_sway_var_rc out=$pf_km_sway_var]"
+fi
+
 pf_hypr_home="$TMP_DIR/pf_hypr_home"
 mkdir -p "$pf_hypr_home/.config/hypr"
 cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
@@ -19644,6 +19663,27 @@ if [[ $pf_km_hypr_empty_rc -ne 0 || "$pf_km_hypr_empty" == *"Console keymap"* ||
   "$pf_km_hypr_empty" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [hyprland empty preflight rc=$pf_km_hypr_empty_rc out=$pf_km_hypr_empty]"
+fi
+
+cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
+$kbl = de
+input {
+    kb_layout = $kbl
+}
+EOF
+
+set +e
+pf_km_hypr_var="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  HYPRLAND_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_hypr_var_rc=$?
+set -e
+if [[ $pf_km_hypr_var_rc -ne 0 || "$pf_km_hypr_var" == *"\$kbl"* ||
+  "$pf_km_hypr_var" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [hyprland variable preflight rc=$pf_km_hypr_var_rc out=$pf_km_hypr_var]"
 fi
 
 set +e
@@ -22209,6 +22249,17 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Docto
   doctor_ok=0
   doctor_report+=" doc-keymap-sway-us rc=$doc_rc out=[$doc_out];"
 fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+set $kbl de
+input * xkb_layout $kbl
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"\$kbl"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-var rc=$doc_rc out=[$doc_out];"
+fi
 rm -rf "$doctor_home/.config/sway"
 
 mkdir -p "$doctor_home/.config/hypr"
@@ -22237,6 +22288,19 @@ doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-hypr-us rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+$kbl = de
+input {
+    kb_layout = $kbl
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"\$kbl"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-var rc=$doc_rc out=[$doc_out];"
 fi
 rm -rf "$doctor_home/.config/hypr"
 

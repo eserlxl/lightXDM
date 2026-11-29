@@ -5057,6 +5057,8 @@ check_console_keymap() {
           sway_val="${sway_val%%,*}"
           sway_val="${sway_val%"${sway_val##*[![:space:]\"\']}"}"
           sway_val="${sway_val%%[[:space:]]*}"
+          # A $variable layout (set $kbl de) is not resolved: skip it rather than name it.
+          [[ "$sway_val" != \$* ]] || sway_val=""
           if [[ -n "$sway_val" ]]; then
             sway_layout="$sway_val"
             break
@@ -5097,6 +5099,8 @@ check_console_keymap() {
           hypr_val="${hypr_val%%,*}"
           hypr_val="${hypr_val%"${hypr_val##*[![:space:]\"\']}"}"
           hypr_val="${hypr_val%%[[:space:]]*}"
+          # A $variable layout ($kbl = de) is not resolved: skip it rather than name it.
+          [[ "$hypr_val" != \$* ]] || hypr_val=""
           if [[ -n "$hypr_val" ]]; then
             hypr_layout="$hypr_val"
             break
