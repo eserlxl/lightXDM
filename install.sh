@@ -6433,7 +6433,19 @@ run_doctor() {
   local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   if [[ $installed_any -eq 1 ]]; then
     local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
+    local doc_home="${HOME%/}" doc_real_home=""
+    # Every lightXDM writer refuses a symlinked $HOME, so --recover or --setup-shell cannot fix this one.
+    if [[ "$SHELL_HOOK_STATUS_STATE" == refused-symlink-dir && -L "${doc_home:-/}" ]] &&
+      doc_real_home="$(readlink -f -- "$doc_home")"; then
+      doc_hook_kind="symlinked-home"
+    fi
     case "$doc_hook_kind" in
+      symlinked-home)
+        printf -v diag_msg '%s is a symlink; lightXDM refuses a symlinked home directory — point HOME at the real directory (with %s logged out, run as root: %s), then re-run the install' \
+          "$doc_home" "$real_user" "$(printf 'usermod -d %q %q' "$doc_real_home" "$real_user")"
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+        issues=$((issues + 1))
+        ;;
       bash)
         case "$SHELL_HOOK_STATUS_STATE" in
           configured)

@@ -22950,6 +22950,44 @@ else
   fail "symlinked \$HOME refusal:$sym_home_report"
 fi
 
+# --doctor names that remedy for a symlinked $HOME instead of --recover or --setup-shell, which refuse it;
+# a symlinked ~/.bash_profile or ~/.config keeps its own text.
+sym_doc_report=""
+for sym_doc_shell in bash zsh; do
+  reset_doctor_gnome_fixture
+  mv "$doctor_home" "$doctor_dir/home_real"
+  ln -s "$doctor_dir/home_real" "$doctor_home"
+  sym_doc_real="$(readlink -f "$doctor_dir/home_real")"
+  sym_doc_rc=0
+  sym_doc_out="$(FAKE_SHELL="/usr/bin/$sym_doc_shell" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+  rm -f "$doctor_home"
+  mv "$doctor_dir/home_real" "$doctor_home"
+  if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
+    "$sym_doc_out" != *"Login shell auto-start: FAIL ($doctor_home is a symlink; lightXDM refuses a symlinked home directory"* ||
+    "$sym_doc_out" != *"run as root: usermod -d $sym_doc_real testuser), then re-run the install)"* ]]; then
+    sym_doc_report+=" [$sym_doc_shell symlinked HOME: rc=$sym_doc_rc, out=$sym_doc_out]"
+  fi
+done
+reset_doctor_gnome_fixture
+mv "$doctor_home/.bash_profile" "$doctor_dir/bash_profile_target"
+ln -s "$doctor_dir/bash_profile_target" "$doctor_home/.bash_profile"
+sym_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || true
+[[ "$sym_doc_out" == *"Login shell auto-start: FAIL"*"restore with: $CMD_INSTALL --recover"* && "$sym_doc_out" != *"usermod"* ]] ||
+  sym_doc_report+=" [symlinked ~/.bash_profile: out=$sym_doc_out]"
+reset_doctor_gnome_fixture
+mv "$doctor_home/.config" "$doctor_dir/config_target"
+ln -s "$doctor_dir/config_target" "$doctor_home/.config"
+sym_doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || true
+[[ "$sym_doc_out" == *"(refused-symlink-dir) — inspect"*"--setup-shell fish"* && "$sym_doc_out" != *"usermod"* ]] ||
+  sym_doc_report+=" [symlinked ~/.config: out=$sym_doc_out]"
+reset_doctor_gnome_fixture
+rm -rf -- "$doctor_dir/bash_profile_target" "$doctor_dir/config_target"
+if [[ -z "$sym_doc_report" ]]; then
+  pass "--doctor names the usermod remedy, not --recover or --setup-shell, when \$HOME itself is a symlink"
+else
+  fail "--doctor symlinked-home remedy:$sym_doc_report"
+fi
+
 # ---------------------------------------------------------------------------
 # install.sh --doctor reports non-regular and missing launchers when install-choices lacks de
 # ---------------------------------------------------------------------------
