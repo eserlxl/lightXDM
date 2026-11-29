@@ -17680,6 +17680,8 @@ mkdir -p "$ls_nostartx_bin"
 cp "$ls_dir/bin/"{openbox,hyprland,gnome-session,sway} "$ls_nostartx_bin/"
 ln -sf "$(command -v dirname)" "$ls_nostartx_bin/dirname"
 ls_bash="$(command -v bash)"
+# The gate's syntax check of an existing template runs bash from PATH.
+ln -sf "$ls_bash" "$ls_nostartx_bin/bash"
 set +e
 nx_ls_out="$(HOME="$ls_dir/home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
 nx_ls_rc=$?
@@ -17699,8 +17701,8 @@ if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_sway_json" != *'"ready": false'* || "$nx_sway_json" != *'"missing_command": "/usr/bin/missing-helper"'* ]]; then
   ls_report+=" [no startx or missing absolute Exec word: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
 fi
-# The gate reuses an existing Wayland template and checks only that, so Sway Helper is ready with one
-# (a separate HOME: 2b asserts that no ~/.config exists)
+# The gate reuses an existing Wayland template and checks only that (check_reused_session_template), so
+# Sway Helper is ready with one that passes (a separate HOME: 2b asserts that no ~/.config exists)
 ls_tmpl_home="$ls_dir/tmpl_home"
 mkdir -p "$ls_tmpl_home/.config/lightxdm"
 printf '#!/bin/bash\nexec sway\n' >"$ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"
@@ -17710,6 +17712,70 @@ tm_ls_rc=$?
 set -e
 if [[ $tm_ls_rc -ne 0 || "$tm_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — ready; template exists: $ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"* ]]; then
   ls_report+=" [existing Wayland template: rc=$tm_ls_rc, out=$tm_ls_out]"
+fi
+# A template that fails those checks leaves a custom entry unavailable, with no install: line and a null JSON
+# command, as the gate refuses it: a missing command (Sway Helper), a symlink (Hypr Custom, whose Exec words
+# exist), an X11 template naming a missing command with startx on PATH (Openbox), and in a second HOME a Bash
+# syntax error (Sway Helper), a directory (Openbox) and a hard link to ~/.wayland-session, the launcher itself
+# (Hypr Custom). A failing i3-custom template drops only the custom command: the built-in i3 keeps its --de hint.
+ls_bad_home="$ls_dir/bad_tmpl_home"
+ls_bad_tmpl="$ls_bad_home/.config/lightxdm"
+ls_syntax_home="$ls_dir/syntax_tmpl_home"
+mkdir -p "$ls_bad_tmpl" "$ls_syntax_home/.config/lightxdm"
+printf '#!/bin/bash\nexec sway /usr/bin/missing-helper --flag\n' >"$ls_bad_tmpl/.wayland-session-sway-helper"
+printf '#!/bin/bash\nexec hyprland\n' >"$ls_dir/my-hypr-template"
+ln -s "$ls_dir/my-hypr-template" "$ls_bad_tmpl/.wayland-session-my-hypr"
+printf '#!/bin/bash\nexec missing-x11-wm\n' >"$ls_bad_tmpl/.xinitrc-openbox"
+cp "$ls_bad_tmpl/.xinitrc-openbox" "$ls_bad_tmpl/.xinitrc-i3-custom"
+printf '#!/bin/bash\nif true; then\nexec sway\n' >"$ls_syntax_home/.config/lightxdm/.wayland-session-sway-helper"
+mkdir "$ls_syntax_home/.config/lightxdm/.xinitrc-openbox"
+printf '#!/bin/bash\nexec hyprland\n' >"$ls_syntax_home/.wayland-session"
+ln "$ls_syntax_home/.wayland-session" "$ls_syntax_home/.config/lightxdm/.wayland-session-my-hypr"
+set +e
+bt_ls_out="$(HOME="$ls_bad_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+bt_ls_rc=$?
+bt_ls_json="$(HOME="$ls_bad_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions --json 2>&1)"
+bt_ls_json_rc=$?
+st_ls_out="$(HOME="$ls_syntax_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
+st_ls_rc=$?
+st_ls_json="$(HOME="$ls_syntax_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --list-sessions --json 2>&1)"
+st_ls_json_rc=$?
+st_is_out="$(HOME="$ls_syntax_home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" --install-session openbox --dry-run 2>&1)"
+st_is_rc=$?
+set -e
+bt_sway_lines="$(grep -A1 -F -- "[wayland] Sway Helper (" <<<"$bt_ls_out" || true)"
+bt_hypr_lines="$(grep -A1 -F -- "[wayland] Hypr Custom (" <<<"$bt_ls_out" || true)"
+bt_ob_lines="$(grep -A1 -F -- "[x11] Openbox (" <<<"$bt_ls_out" || true)"
+bt_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$bt_ls_out" || true)"
+st_sway_lines="$(grep -A1 -F -- "[wayland] Sway Helper (" <<<"$st_ls_out" || true)"
+st_ob_lines="$(grep -A1 -F -- "[x11] Openbox (" <<<"$st_ls_out" || true)"
+st_hypr_lines="$(grep -A1 -F -- "[wayland] Hypr Custom (" <<<"$st_ls_out" || true)"
+if [[ $bt_ls_rc -ne 0 || $bt_ls_json_rc -ne 0 || $st_ls_rc -ne 0 || $st_ls_json_rc -ne 0 ||
+  "$bt_sway_lines" != *"— unavailable (session template fails the --install-session checks: $ls_bad_tmpl/.wayland-session-sway-helper)"* ||
+  "$bt_hypr_lines" != *"— unavailable (non-regular or symlinked session template: $ls_bad_tmpl/.wayland-session-my-hypr)"* ||
+  "$bt_ob_lines" != *"— unavailable (session template fails the --install-session checks: $ls_bad_tmpl/.xinitrc-openbox)"* ||
+  "$st_sway_lines" != *"— unavailable (session template fails the --install-session checks: $ls_syntax_home/.config/lightxdm/.wayland-session-sway-helper)"* ||
+  "$st_ob_lines" != *"— unavailable (non-regular or symlinked session template: $ls_syntax_home/.config/lightxdm/.xinitrc-openbox)"* ||
+  "$st_hypr_lines" != *"— unavailable (session template fails the --install-session checks: $ls_syntax_home/.config/lightxdm/.wayland-session-my-hypr)"* ||
+  "$bt_sway_lines$bt_hypr_lines$bt_ob_lines$st_sway_lines$st_ob_lines$st_hypr_lines" == *"  install: "* ||
+  $st_is_rc -ne 1 || "$st_is_out" != *"Refusing non-regular or symlinked session template: $ls_syntax_home/.config/lightxdm/.xinitrc-openbox"* ||
+  "$bt_i3_lines" != *"— ready; built-in: --de i3; template exists: $ls_bad_tmpl/.xinitrc-i3-custom"$'\n'"  install: "*"install.sh --de i3" ]]; then
+  ls_report+=" [failing reused templates: rc=$bt_ls_rc/$bt_ls_json_rc/$st_ls_rc/$st_ls_json_rc/$st_is_rc, out=$bt_ls_out, second out=$st_ls_out, gate=$st_is_out]"
+fi
+bt_sway_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$bt_ls_json" || true)"
+bt_hypr_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/-My Hypr.desktop\"" <<<"$bt_ls_json" || true)"
+bt_ob_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.desktop\"" <<<"$bt_ls_json" || true)"
+bt_i3_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/I3.desktop\"" <<<"$bt_ls_json" || true)"
+st_sway_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$st_ls_json" || true)"
+st_ob_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.desktop\"" <<<"$st_ls_json" || true)"
+st_hypr_js="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/-My Hypr.desktop\"" <<<"$st_ls_json" || true)"
+for ls_bad_js in "$bt_sway_js" "$bt_hypr_js" "$bt_ob_js" "$st_sway_js" "$st_ob_js" "$st_hypr_js"; do
+  if [[ "$ls_bad_js" != *'"ready": false'* || "$ls_bad_js" != *'"suggested_install_command": null'* ]]; then
+    ls_report+=" [failing reused template json: $ls_bad_js]"
+  fi
+done
+if [[ "$bt_i3_js" != *'"ready": true'* || "$bt_i3_js" != *'"suggested_install_command": null'* ]]; then
+  ls_report+=" [built-in i3 with a failing custom template json: $bt_i3_js]"
 fi
 
 # 3) Round-trip suggested init commands for Openbox X11 and spaced Wayland entry, then verify template exists note
@@ -18696,7 +18762,8 @@ preflight_session_root="$preflight_dir/session_root"
 mkdir -p "$preflight_home" "$preflight_bin" "$preflight_dm_dir" "$preflight_pacman_db/sync" \
   "$preflight_session_root/usr/share/xsessions" "$preflight_session_root/usr/share/wayland-sessions"
 touch "$preflight_pacman_db/sync/core.db"
-for core_cmd in cut dirname grep readlink stat date find uname; do
+# bash: the gate's syntax check of an existing custom session template runs it from PATH.
+for core_cmd in cut dirname grep readlink stat date find uname bash; do
   ln -sf "$(command -v "$core_cmd")" "$preflight_bin/$core_cmd"
 done
 cat >"$preflight_bin/id" <<'EOF'
@@ -20808,7 +20875,8 @@ Name=Decoy User WM
 Exec=id
 Type=Application
 EOF
-# A Wayland entry missing an absolute Exec word is ready only when its template exists (the gate reuses it).
+# A Wayland entry missing an absolute Exec word is ready only when its template exists and passes the gate's
+# checks of a reused template (check_reused_session_template).
 cat >"$preflight_decoy_root/usr/share/wayland-sessions/decoy-wl.desktop" <<'EOF'
 [Desktop Entry]
 Name=Decoy Wayland
@@ -26926,6 +26994,45 @@ if [[ $uw_rc -ne 0 || $uw_gd_miss_rc -ne 0 ||
   -s "$uw_wrap_dir/sudo.log" || -e "$uw_wrap_home/.config" ]]; then
   uw_wrap_ok=0
   uw_wrap_report+=" missing-entry(rc=$uw_rc gd=$uw_gd_miss_rc is=$uw_is_miss_rc dir=$uw_is_dir_rc flg=$uw_is_flg_rc ls=$uw_ls_miss);"
+fi
+
+# --preflight and --guided leave out a custom entry that --install-session refuses: one whose other-type template
+# exists (a custom id uses one session template), for a Wayland (sway) and an X11 (ox) entry, and one whose own
+# template fails the gate's checks. No other custom entry is ready here, so the Next step names neither
+# --install-session nor any of these entries.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/fake-wm"
+chmod +x "$uw_wrap_bin/fake-wm"
+printf '[Desktop Entry]\nName=Sway\nExec=fake-wm\nType=Application\n' >"$uw_wrap_wl/sway.desktop"
+printf '[Desktop Entry]\nName=Openbox\nExec=fake-wm\nType=Application\n' >"$uw_wrap_x11/ob.desktop"
+printf '[Desktop Entry]\nName=Ox\nExec=fake-wm\nType=Application\n' >"$uw_wrap_x11/ox.desktop"
+pf_skip_rc=0
+pf_skip_ready="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+mkdir -p "$uw_wrap_home/.config/lightxdm"
+printf '#!/bin/bash\nexec fake-wm\n' >"$uw_wrap_home/.config/lightxdm/.xinitrc-sway"
+printf '#!/bin/bash\nexec fake-wm\n' >"$uw_wrap_home/.config/lightxdm/.wayland-session-ox"
+printf '#!/bin/bash\nexec missing-x11-wm\n' >"$uw_wrap_home/.config/lightxdm/.xinitrc-ob"
+pf_skip_js="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+pf_skip_gd="$(printf 'q\n' | run_uw_wrap_cmd --guided --dry-run 2>&1)" || pf_skip_rc=$?
+pf_skip_sway_rc=0
+pf_skip_sway="$(run_uw_wrap_cmd --install-session sway --dry-run 2>&1)" || pf_skip_sway_rc=$?
+pf_skip_ox_rc=0
+pf_skip_ox="$(run_uw_wrap_cmd --install-session ox --dry-run 2>&1)" || pf_skip_ox_rc=$?
+pf_skip_ob_rc=0
+pf_skip_ob="$(run_uw_wrap_cmd --install-session ob --dry-run 2>&1)" || pf_skip_ob_rc=$?
+rm -rf "$uw_wrap_home/.config"
+rm -f "$uw_wrap_bin/fake-wm" "$uw_wrap_wl/sway.desktop" "$uw_wrap_x11/ob.desktop" "$uw_wrap_x11/ox.desktop"
+if [[ $pf_skip_rc -ne 0 || -s "$uw_wrap_dir/sudo.log" ||
+  "$pf_skip_ready" != *"\"detected_custom_sessions\": [\"$uw_wrap_x11/ob.desktop\", \"$uw_wrap_x11/ox.desktop\", \"$uw_wrap_wl/sway.desktop\"]"* ||
+  "$pf_skip_js" != *'"detected_custom_sessions": []'* || "$pf_skip_js" != *'"next_step": "'* ||
+  "$pf_skip_gd" != *"Next step: "* || "$pf_skip_gd" != *"Cancelled by user; no changes were made."* ||
+  "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_wl/sway.desktop"* || "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ob.desktop"* ||
+  "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ox.desktop"* || "$pf_skip_js$pf_skip_gd" == *"--install-session"* ||
+  $pf_skip_sway_rc -ne 1 || "$pf_skip_sway" != *"a custom id uses one session template"* ||
+  $pf_skip_ox_rc -ne 1 || "$pf_skip_ox" != *"a custom id uses one session template"* ||
+  $pf_skip_ob_rc -ne 1 || "$pf_skip_ob" != *"Missing command: missing-x11-wm"* ]]; then
+  fail "install.sh --preflight/--guided offer a custom session --install-session refuses: rc=$pf_skip_rc/$pf_skip_sway_rc/$pf_skip_ox_rc/$pf_skip_ob_rc ready=[$pf_skip_ready] json=[$pf_skip_js] guided=[$pf_skip_gd] sway=[$pf_skip_sway] ox=[$pf_skip_ox] ob=[$pf_skip_ob]"
+else
+  pass "install.sh --preflight and --guided leave out custom sessions whose other-type template exists or whose template fails the --install-session checks"
 fi
 
 # 2. Wrapped .desktop entry exists, but its Exec command is missing
