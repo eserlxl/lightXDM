@@ -4621,7 +4621,28 @@ for summary_shell in bash zsh fish; do
   done
 done
 
-if locale -a 2>/dev/null | grep -qi '^tr_TR\.utf-\?8$'; then
+# Read all of locale -a first: under pipefail, grep -q exiting on an early match would turn
+# locale's SIGPIPE into a false "not installed".
+tr_locale_available() {
+  grep -qi '^tr_TR\.utf-\?8$' <<<"$(locale -a 2>/dev/null)"
+}
+# The stub prints 220 KB after the match, more than two 64 KiB pipe buffers, so a pipe-fed grep -q
+# leaves it names to write even when grep starts reading late.
+tr_locale_bin="$TMP_DIR/tr_locale_bin"
+mkdir -p "$tr_locale_bin"
+cat >"$tr_locale_bin/locale" <<'EOF'
+#!/usr/bin/env bash
+echo tr_TR.utf8
+for ((i = 0; i < 20000; i++)); do echo xx_XX.utf8; done
+EOF
+chmod +x "$tr_locale_bin/locale"
+if PATH="$tr_locale_bin:$PATH" tr_locale_available; then
+  pass "the tr_TR locale guard finds tr_TR.utf8 ahead of 220 KB of other locale -a names"
+else
+  fail "the tr_TR locale guard missed tr_TR.utf8 ahead of 220 KB of other locale -a names"
+fi
+
+if tr_locale_available; then
   tr_case_input="REBOOT TO TEST (THE DISABLED DISPLAY MANAGER KEEPS RUNNING UNTIL THEN, SO LOGGING OUT RETURNS TO IT) / I3"
   tr_case_expected="reboot to test (the disabled display manager keeps running until then, so logging out returns to it) / i3"
   tr_case_scoped="$(export LC_ALL=tr_TR.UTF-8; (LC_ALL=C; printf '%s' "${tr_case_input,,}"))"
@@ -6445,7 +6466,7 @@ for wl_disp_mode in with-wayland-session startx-only; do
 done
 
 # A custom id containing "i" is accepted under the Turkish locale too
-if locale -a 2>/dev/null | grep -qi '^tr_TR\.utf-\?8$'; then
+if tr_locale_available; then
   cp "$custom_template_dir/dotfiles/.xinitrc-i3" "$custom_template_dir/dotfiles/.xinitrc-qtile"
   : >"$STUB_LOG"
   set +e
