@@ -1789,7 +1789,7 @@ init_xinitrc_template() {
       return 1
     fi
     if [[ $uwsm -eq 1 && ( "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ) ]]; then
-      log "Session entry already starts uwsm: $from_session (drop --uwsm)."
+      log "Session entry already starts uwsm: $from_session (rerun with --wayland instead of --uwsm)."
       return 1
     fi
     exec_line="$SESSION_ENTRY_EXEC_LINE"
@@ -1981,7 +1981,7 @@ prepare_install_session() {
     return 1
   fi
   if [[ $uwsm -eq 1 && ( "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ) ]]; then
-    log "Session entry already starts uwsm: $entry (drop --uwsm)."
+    log "Session entry already starts uwsm: $entry (rerun with --wayland instead of --uwsm)."
     return 1
   fi
 
@@ -2008,7 +2008,7 @@ prepare_install_session() {
     return 1
   fi
   if [[ $uwsm -eq 1 && -f "$dest" && ! -L "$dest" ]]; then
-    log "--uwsm only shapes a new template, and $dest already exists; rerun without --uwsm to use it as it is (its exec line decides whether uwsm runs: exec uwsm start -- <command>), or remove it to start over."
+    log "--uwsm only shapes a new template, and $dest already exists; rerun with --wayland instead of --uwsm to use it as it is (its exec line decides whether uwsm runs: exec uwsm start -- <command>), or remove it to start over."
     return 1
   fi
   if [[ -e "$dest" || -L "$dest" ]]; then
@@ -2031,7 +2031,7 @@ prepare_install_session() {
       done
       # The install refuses a template whose uwsm is missing, so refuse before writing anything.
       if [[ $uwsm -eq 1 ]] && ! session_command_exists uwsm; then
-        log "Missing command: uwsm. Install uwsm and re-run, or drop --uwsm."
+        log "Missing command: uwsm. Install uwsm and re-run, or rerun with --wayland instead of --uwsm."
         return 1
       fi
     elif ! command -v startx >/dev/null 2>&1; then

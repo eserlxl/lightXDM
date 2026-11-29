@@ -26880,7 +26880,8 @@ fi
 reset_isess_fixture
 uw_rc=0
 uw_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_rc=$?
-if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" || "$uw_out" != *"Missing command: uwsm"* ]]; then
+if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" || "$uw_out" != *"Missing command: uwsm"* ||
+  "$uw_out" != *"Install uwsm and re-run, or rerun with --wayland instead of --uwsm."* ]]; then
   uw_ok=0
   uw_report+=" install-no-uwsm rc=$uw_rc out=[$uw_out];"
 fi
@@ -26985,13 +26986,13 @@ uw_before="$({ sha256sum <"$uw_tmpl"; } 2>/dev/null || true)"
 uw_rc=0
 uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ||
-  "$uw_out" != *"--uwsm only shapes a new template"* || "$uw_out" != *"rerun without --uwsm"* ]]; then
+  "$uw_out" != *"--uwsm only shapes a new template"* || "$uw_out" != *"rerun with --wayland instead of --uwsm to use it as it is"* ]]; then
   uw_ok=0
   uw_report+=" install-existing rc=$uw_rc out=[$uw_out];"
 fi
 # The rerun the refusal names keeps the template and its uwsm exec line.
 uw_rc=0
-uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway 2>&1)" || uw_rc=$?
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --wayland 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 0 || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ]] ||
   ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
   ! grep -Fxq "$uw_exec_line" "$isess_home/.wayland-session"; then
@@ -27010,9 +27011,9 @@ DesktopNames=Hyprland
 Type=Application
 EOF
 for uw_bad in \
-  "--install-session hyprland-uwsm --uwsm|already starts uwsm" \
-  "--init-template --wayland --de hyprland --from-session hyprland-uwsm --uwsm|already starts uwsm" \
-  "--init-template --from-session hyprland-uwsm --uwsm|already starts uwsm" \
+  "--install-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
+  "--init-template --wayland --de hyprland --from-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
+  "--init-template --from-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
   "--uwsm --no-packages --de sway|--uwsm requires --init-template --wayland" \
   "--init-template --de sway --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
   "--init-template --de sway --from-session openbox --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
@@ -27040,7 +27041,31 @@ if [[ -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
   uw_ok=0
   uw_report+=" bad-touched-sudo-or-home;"
 fi
-rm -f "$isess_bin/uwsm" "$isess_wl/hyprland-uwsm.desktop"
+# A session name in both session dirs picks its Wayland entry only with --wayland or --uwsm, so leaving --uwsm
+# out would be refused as ambiguous; the advised --wayland rerun passes the gate (the wrapped target exists).
+printf '[Desktop Entry]\nName=Dual X11\nExec=openbox\nType=Application\n' >"$isess_xsess/dual.desktop"
+printf '[Desktop Entry]\nName=Dual Wayland\nExec=uwsm start -- sway\nType=Application\n' >"$isess_wl/dual.desktop"
+uw_dual_refusal="already starts uwsm: $isess_wl/dual.desktop (rerun with --wayland instead of --uwsm)"
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session dual --uwsm --dry-run 2>&1)" || uw_rc=$?
+uw_re_rc=0
+uw_re_out="$(cd "$isess_dir" && run_isess_cmd --install-session dual --wayland --dry-run 2>&1)" || uw_re_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"$uw_dual_refusal"* || $uw_re_rc -ne 0 ||
+  "$uw_re_out" != *"Session entry: $isess_wl/dual.desktop (de=dual, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-dual)"* ||
+  -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
+  uw_ok=0
+  uw_report+=" dual-install-rerun rc=$uw_rc/$uw_re_rc out=[$uw_out] rerun=[$uw_re_out];"
+fi
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --uwsm 2>&1)" || uw_rc=$?
+uw_re_rc=0
+uw_re_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --wayland 2>&1)" || uw_re_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"$uw_dual_refusal"* || $uw_re_rc -ne 0 || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec uwsm start -- sway' "$isess_home/.config/lightxdm/.wayland-session-dual"; then
+  uw_ok=0
+  uw_report+=" dual-init-rerun rc=$uw_rc/$uw_re_rc out=[$uw_out] rerun=[$uw_re_out];"
+fi
+rm -f "$isess_bin/uwsm" "$isess_wl/hyprland-uwsm.desktop" "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
 reset_isess_fixture
 
 if [[ $uw_ok -eq 1 ]]; then
