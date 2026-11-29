@@ -125,12 +125,15 @@ elif [[ "${1:-}" == -Qii && -n "${STUB_PACMAN_STOCK:-}" ]]; then
   fi
   exit 0
 elif [[ "${1:-}" == -T ]]; then
-  # Like pacman -T: print the names that are not satisfied (those in STUB_PACMAN_MISSING).
+  # Like pacman -T: print the names that are not satisfied (those in STUB_PACMAN_MISSING, and an
+  # empty name, as pacman never satisfies one).
+  # A query that names STUB_PACMAN_T_FAIL_ON fails, as a broken pacman -T would.
+  [[ -z "${STUB_PACMAN_T_FAIL_ON:-}" || " $* " != *" $STUB_PACMAN_T_FAIL_ON "* ]] || exit 1
   shift
   [[ "${1:-}" != -- ]] || shift
   unsatisfied=0
   for name in "$@"; do
-    if [[ " ${STUB_PACMAN_MISSING:-} " == *" $name "* ]]; then
+    if [[ -z "$name" || " ${STUB_PACMAN_MISSING:-} " == *" $name "* ]]; then
       echo "$name"
       unsatisfied=1
     fi
@@ -142,6 +145,22 @@ elif [[ "${1:-}" == -Qg ]]; then
   shift
   [[ "${1:-}" != -- ]] || shift
   [[ " ${STUB_PACMAN_GROUPS:-} " == *" ${1:-} "* ]] || exit 1
+  exit 0
+elif [[ "${1:-}" == -Sp ]]; then
+  # Like pacman -Sp --print-format %n: print each target, or the members of a group in
+  # STUB_PACMAN_GROUP_MEMBERS ("i3=i3-wm,i3lock ..."; "i3=" when every member is up to date).
+  # STUB_PACMAN_SP_EXIT other than 0 fails the query.
+  [[ "${STUB_PACMAN_SP_EXIT:-0}" == 0 ]] || exit "$STUB_PACMAN_SP_EXIT"
+  while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+  [[ $# -eq 0 ]] || shift
+  for name in "$@"; do
+    targets="$name"
+    for group in ${STUB_PACMAN_GROUP_MEMBERS:-}; do
+      [[ "${group%%=*}" != "$name" ]] || targets="${group#*=}"
+    done
+    IFS=, read -r -a members <<<"$targets"
+    [[ ${#members[@]} -eq 0 ]] || printf '%s\n' "${members[@]}"
+  done
   exit 0
 fi
 exit "${STUB_PACMAN_EXIT:-0}"
@@ -13515,6 +13534,47 @@ if [[ $prov_status -eq 0 && "$prov_install" == "pacman -S --needed --noconfirm $
   pass "install.sh --de budgie --non-interactive leaves a package an installed provider satisfies out of pacman -S and saves the whole list"
 else
   fail "install.sh --de budgie with a budgie-desktop provider (status=$prov_status, log=$(cat "$prov_dir/stub.log"), output=$prov_out)"
+fi
+
+# A group in the list (i3) is resolved to its members before that check, so a member an installed provider
+# satisfies (i3lock-color provides and conflicts with i3lock) stays out of pacman -S too; with every member
+# satisfied or up to date no pacman -S runs, and a failed resolution or a failed deptest of the members keeps
+# the group name. The saved list keeps the group either way.
+grp_home="$TMP_DIR/install_group_home"
+grp_log="$TMP_DIR/install_group_stub.log"
+grp_choices="$grp_home/.local/state/lightxdm/install-choices"
+grp_members="i3=i3-wm,i3blocks,i3lock,i3status"
+grp_pkgs="$(list_packages i3 | tr '\n' ' ')"
+grp_pkgs="${grp_pkgs% }"
+mkdir -p "$grp_home"
+grp_report=""
+# grp_check <label> <names pacman -T leaves unsatisfied> <group map> <-Sp exit> <expected pacman -S line, empty for none>
+#   [name whose pacman -T query fails]
+grp_check() {
+  local out
+  : >"$grp_log"
+  rm -f -- "$grp_choices"
+  # shellcheck disable=SC2016  # expand inside the child shell
+  out="$(env HOME="$grp_home" STUB_LOG="$grp_log" STUB_PACMAN_MISSING="$2" STUB_PACMAN_GROUP_MEMBERS="$3" STUB_PACMAN_SP_EXIT="$4" \
+    STUB_PACMAN_T_FAIL_ON="${6:-}" \
+    bash -c 'source "$1/install.sh" && install_packages i3 && save_install_choices i3 0 "" "" "${RECORDED_PACKAGES[@]}"' _ "$REPO_ROOT" 2>&1)" ||
+    grp_report+=" [$1: run failed: $out]"
+  [[ "$(grep -- '^pacman -S ' "$grp_log")" == "$5" ]] || grp_report+=" [$1: pacman -S: $(cat "$grp_log")]"
+  grep -Fqx -- "packages=$grp_pkgs" "$grp_choices" || grp_report+=" [$1: saved list: $(cat "$grp_choices" 2>&1)]"
+}
+grp_check provider "i3 i3-wm i3blocks i3status" "$grp_members" 0 "pacman -S --needed --noconfirm i3-wm i3blocks i3status"
+grep -Fqx -- "pacman -Sp -dd --needed --noconfirm --print-format %n -- i3" "$grp_log" ||
+  grp_report+=" [resolution query: $(cat "$grp_log")]"
+grp_check satisfied "i3" "$grp_members" 0 ""
+# Nothing left to install must reach the deptest as no names, not one empty name pacman cannot satisfy.
+grp_check up-to-date "i3" "i3=" 0 ""
+grp_check failed-resolution "i3 i3-wm i3blocks i3status" "$grp_members" 1 "pacman -S --needed --noconfirm i3"
+# The list's own deptest never names i3-wm, so only the members' deptest fails here.
+grp_check failed-deptest "i3 i3-wm i3blocks i3status" "$grp_members" 0 "pacman -S --needed --noconfirm i3" i3-wm
+if [[ -z "$grp_report" ]]; then
+  pass "install_packages resolves a group to its members, so a member an installed provider satisfies stays out of pacman -S"
+else
+  fail "install_packages with a group:$grp_report"
 fi
 
 # --pam-only sets up only lightXDM's lines in the login file (and GNOME's session-type file): no

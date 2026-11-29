@@ -595,13 +595,26 @@ install_packages() {
   # --needed skips only same-name packages; one an installed provider satisfies (budgie-desktop-git
   # for budgie-desktop) would make the --noconfirm transaction fail on the conflict. A failed
   # deptest falls back to the full list.
-  local todo=() deptest_out deptest_status=0
+  local todo=() resolved_pkgs=() deptest_out deptest_status=0 resolved_out
   deptest_out="$(pacman -T -- "${pkgs[@]}" 2>/dev/null)" || deptest_status=$?
   case $deptest_status in
     0) ;;
     127) mapfile -t todo <<<"$deptest_out" ;;
     *) todo=("${pkgs[@]}") ;;
   esac
+  # pacman -T never satisfies a group (i3, xfce4), and pacman -S selects its members even when an
+  # installed provider covers one (i3lock-color for i3lock): resolve what is left the way pacman -S
+  # does, a group to its members not installed yet, and deptest that. A failed query keeps todo.
+  if [[ ${#todo[@]} -gt 0 ]] &&
+    resolved_out="$(pacman -Sp -dd --needed --noconfirm --print-format %n -- "${todo[@]}" 2>/dev/null)"; then
+    mapfile -t resolved_pkgs < <(printf '%s' "$resolved_out")
+    deptest_status=0
+    deptest_out="$(pacman -T -- "${resolved_pkgs[@]}" 2>/dev/null)" || deptest_status=$?
+    case $deptest_status in
+      0) todo=() ;;
+      127) mapfile -t todo <<<"$deptest_out" ;;
+    esac
+  fi
   if [[ ${#todo[@]} -gt 0 ]]; then
     sudo pacman -S --needed --noconfirm "${todo[@]}" || {
       local pacman_status=$?
