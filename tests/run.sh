@@ -189,7 +189,25 @@ cat >"$STUB_BIN/homectl" <<'EOF'
 exit 1
 EOF
 
-chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl"
+# The scripts read the desktop user's login shell: report the harness user's as bash, so no verdict
+# depends on the host account's shell. Other users get the host's answer; tests that need another
+# shell put their own getent earlier in PATH. STUB_GETENT_HOST, when set, stands in for the host's
+# getent, so a check can give the stub a host account whose shell is not bash.
+cat >"$STUB_BIN/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ $# -eq 2 && "$1" == passwd && -n "${USER:-}" && "$2" == "$USER" ]]; then
+  if [[ -n "${STUB_GETENT_HOST:-}" ]]; then
+    entry="$("$STUB_GETENT_HOST" "$@")" || exit
+  else
+    entry="$(command -p getent "$@")" || exit
+  fi
+  printf '%s\n' "${entry%:*}:/bin/bash"
+  exit 0
+fi
+command -p getent "$@"
+EOF
+
+chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent"
 for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
@@ -908,6 +926,32 @@ for wayland_de in gnome budgie; do
     fi
   done
 done
+
+# Simulate a host account whose login shell is zsh: the fake getent below is the harness stub's
+# host answer (STUB_GETENT_HOST), and it also sits behind the stub in PATH so that losing the stub
+# fails this check too. The stub must still report bash for the harness user, so main's closing
+# summary keeps Case 10c's verdict.
+zsh_host_bin="$TMP_DIR/zsh_host_bin"
+mkdir -p "$zsh_host_bin"
+cat >"$zsh_host_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && -n "${2:-}" ]]; then
+  printf '%s:x:1000:1000::/home/%s:/usr/bin/zsh\n' "$2" "$2"
+  exit 0
+fi
+command -p getent "$@"
+EOF
+chmod +x "$zsh_host_bin/getent"
+: >"$STUB_LOG"
+set +e
+output="$(STUB_GETENT_HOST="$zsh_host_bin/getent" PATH="$STUB_BIN:$zsh_host_bin:$PATH" run_main_with_stubs "$sudo_pw_dir" --de gnome 2>&1)"
+status=$?
+set -e
+if [[ $status -eq 0 && "$output" == *"- gnome will auto-start on TTY1"* && "$output" != *"startx"* ]]; then
+  pass "main's closing summary does not depend on the host login shell (zsh behind the harness getent)"
+else
+  fail "main gnome with a zsh host login shell (status=$status, output=$output)"
+fi
 
 # Case 10d: all three Wayland and all six X11 desktops run every installation step
 for supported_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3; do
