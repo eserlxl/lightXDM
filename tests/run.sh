@@ -30771,13 +30771,14 @@ fi
 rm -f "$sg_conf"
 
 # GNUPGHOME containment & symlink safety
-for bad_gnupg in "gnupg" "/tmp/outside-gnupg" "$sg_case/home/.gnupg/../other"; do
+# These runs are live: run them from $sg_case so the relative and refused paths stay in the sandbox, and fail on any write there.
+for bad_gnupg in "gnupg" "$sg_case/outside-gnupg" "$sg_case/home/.gnupg/../other"; do
   set +e
-  sg_env_out="$(GNUPGHOME="$bad_gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+  sg_env_out="$(cd "$sg_case" && GNUPGHOME="$bad_gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
     PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
   sg_env_rc=$?
   set -e
-  if [[ $sg_env_rc -eq 0 ]]; then
+  if [[ $sg_env_rc -eq 0 || -e "$sg_case/outside-gnupg" || -e "$sg_case/gnupg" || -e "$sg_case/home/other" ]]; then
     sg_ok=0
     sg_report+=" [bad_gnupg($bad_gnupg) rc=$sg_env_rc out=$sg_env_out]"
   fi
@@ -31015,12 +31016,12 @@ printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n' "$s
 set +e
 sg_st_mal="$(run_sg_cmd --status --json 2>"$sg_case/st_mal.err")"
 sg_doc_mal="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_mal.err")"
-sg_st_out="$(env -u SUDO_USER GNUPGHOME=/tmp/outside-gnupg PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
+sg_st_out="$(env -u SUDO_USER GNUPGHOME="$sg_case/outside-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
   XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
   PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
   AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
   bash "$REPO_ROOT/install.sh" --status --json 2>"$sg_case/st_out.err")"
-sg_doc_out="$(env -u SUDO_USER GNUPGHOME=/tmp/outside-gnupg PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
+sg_doc_out="$(env -u SUDO_USER GNUPGHOME="$sg_case/outside-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
   XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
   PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
   AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
