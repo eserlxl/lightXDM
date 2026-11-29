@@ -17566,7 +17566,14 @@ else
 fi
 
 # 4) bin/lightxdm-install wrapper forwarding and tr_TR locale safety on uppercase I3
-tr_ls_out="$(HOME="$ls_dir/home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LIGHTXDM_DIR="$REPO_ROOT" LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 "$REPO_ROOT/bin/lightxdm-install" --list-sessions 2>&1)"
+# Without tr_TR.UTF-8, bash warns on stderr and runs in C, so the --list-sessions runs below drop the locale.
+tr_locale_env=()
+if grep -qix 'tr_tr\.utf-\?8' <<<"$(locale -a 2>/dev/null)"; then
+  tr_locale_env=(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8)
+else
+  skip "install.sh --list-sessions under tr_TR.UTF-8 (locale not installed)"
+fi
+tr_ls_out="$(HOME="$ls_dir/home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LIGHTXDM_DIR="$REPO_ROOT" env "${tr_locale_env[@]}" "$REPO_ROOT/bin/lightxdm-install" --list-sessions 2>&1)"
 if [[ "$tr_ls_out" != *"--init-template --de i3-custom --from-session "* ||
   "$tr_ls_out" != *"; built-in: --de i3"* ]]; then
   ls_report+=" [wrapper/tr_TR mismatch: $tr_ls_out]"
@@ -17731,9 +17738,9 @@ PY
   # Rich system + user XDG prose & JSON output under tr_TR.UTF-8 + tricky HOME
   : >"$STUB_LOG"
   set +e
-  rich_ls_prose="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/sys_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/sys_w" USER_XSESSIONS_DIR="$ls_json_dir/user_x" USER_WAYLAND_SESSIONS_DIR="$ls_json_dir/user_w" LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 bash "$REPO_ROOT/install.sh" --list-sessions 2>"$ls_json_dir/prose.err")"
+  rich_ls_prose="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/sys_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/sys_w" USER_XSESSIONS_DIR="$ls_json_dir/user_x" USER_WAYLAND_SESSIONS_DIR="$ls_json_dir/user_w" env "${tr_locale_env[@]}" bash "$REPO_ROOT/install.sh" --list-sessions 2>"$ls_json_dir/prose.err")"
   rich_ls_prose_rc=$?
-  rich_ls_js_out="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/sys_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/sys_w" USER_XSESSIONS_DIR="$ls_json_dir/user_x" USER_WAYLAND_SESSIONS_DIR="$ls_json_dir/user_w" LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 bash "$REPO_ROOT/install.sh" --list-sessions --json 2>"$ls_json_dir/rich.err")"
+  rich_ls_js_out="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/sys_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/sys_w" USER_XSESSIONS_DIR="$ls_json_dir/user_x" USER_WAYLAND_SESSIONS_DIR="$ls_json_dir/user_w" env "${tr_locale_env[@]}" bash "$REPO_ROOT/install.sh" --list-sessions --json 2>"$ls_json_dir/rich.err")"
   rich_ls_js_rc=$?
   set -e
   if [[ $rich_ls_prose_rc -ne 0 || -s "$ls_json_dir/prose.err" || "$rich_ls_prose" != *"; built-in: --de i3; desktop: i3; scope: user"* || "$rich_ls_prose" != *"; scope: user; template exists: $ls_json_home/.config/lightxdm/.wayland-session-my-way"* || "$rich_ls_prose" == *"Hidden Entry"* || "$rich_ls_prose" == *"NoDisplay Entry"* ]]; then
