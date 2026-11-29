@@ -11935,6 +11935,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
     touch "$2"
+    printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
   fi
   shift
@@ -11992,6 +11993,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
     touch "$2"
+    printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
   fi
   shift
@@ -12035,7 +12037,7 @@ else
   skip "qemu-arch.sh +package build (/dev/kvm is not accessible)"
 fi
 
-# qemu-arch.sh reuses a matching image and rebuilds when given --rebuild-image.
+# qemu-arch.sh reuses a matching image, and rebuilds it for a new SSH key or when given --rebuild-image.
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
   qemu_rebuild_bin="$TMP_DIR/qemu_rebuild/bin"
   qemu_rebuild_vm="$TMP_DIR/qemu_rebuild/vm"
@@ -12094,6 +12096,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
     touch "$2"
+    printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
   fi
   shift
@@ -12116,6 +12119,19 @@ EOF
     bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
   reused_without_docker=0
   [[ ! -e "$qemu_rebuild_log" ]] && reused_without_docker=1
+  # The image holds the old public key: a lost key pair, or a lost id_vm.pub alone, must rebuild it.
+  rm -f "$qemu_rebuild_vm/id_vm" "$qemu_rebuild_vm/id_vm.pub"
+  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
+    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+  rebuilt_for_lost_key=0
+  [[ -f "$qemu_rebuild_log" ]] && grep -Fxq "run" "$qemu_rebuild_log" && rebuilt_for_lost_key=1
+  rm -f "$qemu_rebuild_log" "$qemu_rebuild_vm/id_vm.pub"
+  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
+    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+  rebuilt_for_lost_pub=0
+  [[ -f "$qemu_rebuild_log" && -s "$qemu_rebuild_vm/id_vm.pub" ]] && grep -Fxq "run" "$qemu_rebuild_log" &&
+    rebuilt_for_lost_pub=1
+  rm -f "$qemu_rebuild_log"
   PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
     bash "$REPO_ROOT/tests/qemu-arch.sh" --rebuild-image xfce >/dev/null 2>&1
   rebuilt_with_docker=0
@@ -12140,6 +12156,11 @@ EOF
     pass "qemu-arch.sh --rebuild-image forces image rebuild while a plain run reuses it"
   else
     fail "qemu-arch.sh --rebuild-image (reused=$reused_without_docker, rebuilt=$rebuilt_with_docker)"
+  fi
+  if [[ $rebuilt_for_lost_key -eq 1 && $rebuilt_for_lost_pub -eq 1 ]]; then
+    pass "qemu-arch.sh rebuilds the image when it regenerates the harness SSH key"
+  else
+    fail "qemu-arch.sh image rebuild for a new SSH key (after losing the pair=$rebuilt_for_lost_key, after losing id_vm.pub=$rebuilt_for_lost_pub)"
   fi
   if [[ $relative_mounts_ok -eq 1 ]]; then
     pass "qemu-arch.sh resolves relative VM directory mounts"

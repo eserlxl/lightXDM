@@ -130,7 +130,7 @@ mkdir -p "$VM_DIR/pkgcache"
 VM_DIR="$(CDPATH='' cd -- "$VM_DIR" && pwd)"
 # pacman inside the container downloads as its own unprivileged user.
 chmod 0777 "$VM_DIR/pkgcache"
-[[ -f "$VM_DIR/id_vm" ]] || ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_vm"
+[[ -f "$VM_DIR/id_vm" && -f "$VM_DIR/id_vm.pub" ]] || { rm -f -- "$VM_DIR/id_vm" "$VM_DIR/id_vm.pub"; ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_vm"; }
 
 # The image holds every requested desktop's packages, as install.sh lists them.
 pkgs="$(
@@ -144,7 +144,8 @@ pkgs="$(
     for part in ${de/:/ }; do list_packages "$part"; done
   done | sort -u | tr '\n' ' '
 )"
-stamp="$(printf '%s\n' "$pkgs" | cat - "$REPO_ROOT/tests/qemu/build-image.sh" | sha256sum | cut -d' ' -f1)"
+# root.img holds id_vm.pub as root's authorized_keys, so a new key needs a new image.
+stamp="$(printf '%s\n' "$pkgs" | cat - "$REPO_ROOT/tests/qemu/build-image.sh" "$VM_DIR/id_vm.pub" | sha256sum | cut -d' ' -f1)"
 if [[ "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)" != "$stamp" || ! -f "$VM_DIR/root.img" || $rebuild_image -eq 1 ]]; then
   echo "Building the VM image for: ${desktops[*]} (a few minutes; packages are cached in $VM_DIR/pkgcache)"
   printf '%s\n' "$pkgs" >"$VM_DIR/pkgs.txt"
