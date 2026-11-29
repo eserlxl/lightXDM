@@ -763,13 +763,20 @@ state_path_is_safe() {
   _path_parent_issue "$1" state
 }
 
-# Strip all trailing slashes from HOME before stripping it from a target path so HOME=/ or HOME=/home/u/ matches cleanly.
+# Print target $1 relative to HOME. Callers join "$HOME/x" with HOME as it is, so HOME=/ or HOME=/home/u/
+# gives //x or /home/u//x: strip HOME's trailing slashes, then the HOME prefix and every slash after it.
 _home_relpath() {
   local target="$1" home="$HOME"
   while [[ "$home" == */ ]]; do
     home="${home%/}"
   done
-  printf '%s\n' "${target#"${home}/"}"
+  if [[ "$target" == "$home/"* ]]; then
+    target="${target#"$home/"}"
+    while [[ "$target" == /* ]]; do
+      target="${target#/}"
+    done
+  fi
+  printf '%s\n' "$target"
 }
 
 # Back up a pre-existing dotfile once, or save post-install user edits before overwriting

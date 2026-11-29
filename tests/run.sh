@@ -13711,6 +13711,33 @@ else
   fail "record_dotfile symlink guard (target=$(cat "$rec_dir/symlink_target"))"
 fi
 
+# A HOME with a trailing slash records the same keys as a plain HOME, so later lookups still match.
+rec_slash_report=""
+for rec_slash_case in "/h/ /h//.xinitrc .xinitrc" "/ //.xinitrc .xinitrc" "/h /h/.xinitrc .xinitrc" "/h/ /other/.xinitrc /other/.xinitrc"; do
+  read -r rec_slash_h rec_slash_t rec_slash_want <<<"$rec_slash_case"
+  rec_slash_got="$(HOME="$rec_slash_h" _home_relpath "$rec_slash_t")"
+  [[ "$rec_slash_got" == "$rec_slash_want" ]] || rec_slash_report+=" [HOME=$rec_slash_h $rec_slash_t -> $rec_slash_got]"
+done
+mkdir -p "$rec_dir/home_slash_plain" "$rec_dir/home_slash"
+for rec_slash_h in "$rec_dir/home_slash_plain" "$rec_dir/home_slash/"; do
+  (
+    export HOME="$rec_slash_h"
+    export USER="testuser"
+    unset XDG_STATE_HOME
+    copy_dotfiles i3 >/dev/null 2>&1 || true
+  )
+done
+rec_slash_file="$rec_dir/home_slash/.local/state/lightxdm/installed-dotfiles"
+rec_slash_sum="$(sha256sum <"$REPO_ROOT/dotfiles/.bash_profile")"
+grep -Fqx -- "${rec_slash_sum%% *}  .bash_profile" "$rec_slash_file" || rec_slash_report+=" [no '<sum>  .bash_profile' line]"
+cmp -s "$rec_dir/home_slash_plain/.local/state/lightxdm/installed-dotfiles" "$rec_slash_file" ||
+  rec_slash_report+=" [keys differ from a plain HOME: $(cat "$rec_slash_file" 2>&1 || true)]"
+if [[ -z "$rec_slash_report" ]]; then
+  pass "_home_relpath and record_dotfile give a trailing-slash HOME the same dotfile keys as a plain HOME"
+else
+  fail "trailing-slash HOME dotfile record keys:$rec_slash_report"
+fi
+
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh honors recorded installed-dotfiles hashes only when markers exist (unshare -r unavailable)"
 else
