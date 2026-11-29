@@ -11,6 +11,7 @@ When you log in, your session script (`~/.xinitrc` on X11 desktops, `~/.wayland-
 3. If `SSH_AUTH_SOCK` is still empty, exports the first agent socket found: OpenSSH's `$XDG_RUNTIME_DIR/ssh-agent.socket` (`ssh-agent.socket`), then the GCR SSH agent's `$XDG_RUNTIME_DIR/gcr/ssh` (`gcr-ssh-agent.socket`).
 4. Refreshes the agent's startup tty with `gpg-connect-agent updatestartuptty /bye`.
 5. On every desktop, `~/.config/autostart/lightxdm-gpg-agent-tty.desktop` re-runs that refresh inside the session, so SSH passphrase prompts reach the desktop on Wayland, where the helper runs before the compositor starts.
+   The entry runs once at login and exits, so Plasma's System Settings Autostart page lists it as "Not running", which is expected. To confirm it ran, `gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye | tr '\0' '\n' | grep DISPLAY` prints data lines such as `D WAYLAND_DISPLAY=wayland-1` and, with Xwayland, `D DISPLAY=:0` on a Wayland session (only `D DISPLAY=:0` on X11); the leading `D` marks a `gpg-connect-agent` data line.
 
 A custom compositor without XDG autostart support needs `gpg-connect-agent updatestartuptty /bye` in its own startup.
 
