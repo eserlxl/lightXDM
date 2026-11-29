@@ -24432,12 +24432,18 @@ reset_doctor_gnome_fixture
 } >"$doctor_home/.bash_profile"
 old_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
 printf '%s  .bash_profile\n' "${old_bp_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+# The hint names lightxdm-update only when this PATH has it; pin that form so the git-clone
+# install.sh --update branch stays tested on a host without the AUR package.
+doc_update_hint="install.sh --update)"
+if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+  doc_update_hint="lightxdm-update)"
+fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 doc_js_bp="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_bp_outdated.err")" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_bp_outdated.err" ||
   "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
-  ( "$doc_out" != *"--update)"* && "$doc_out" != *"lightxdm-update)"* ) ||
+  "$doc_out" != *"$doc_update_hint"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
   ! JSON_OUT="$doc_js_bp" BP_PATH="$doctor_home/.bash_profile" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
@@ -24544,6 +24550,9 @@ reset_doctor_gnome_fixture
 past_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
 printf '%s  dotfiles/.bash_profile\n' "${past_bp_sum%% *}" >>"$doc_past_repo/dotfiles/template-history.sha256"
 rm -f "$doctor_state/lightxdm/installed-dotfiles"
+# lightxdm-update on PATH, as on a host with the AUR package: the hint names it instead of install.sh --update
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_bin/lightxdm-update"
+chmod +x "$doctor_bin/lightxdm-update"
 doc_rc=0
 doc_out="$(
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
@@ -24575,9 +24584,10 @@ doc_out="$(
     bash "$doc_past_repo/install.sh" --doctor 2>&1
 )" || doc_rc=$?
 rm -rf "$doc_past_repo"
+rm -f "$doctor_bin/lightxdm-update"
 if [[ $doc_rc -ne 0 ||
   "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
-  "$doc_out" != *"install.sh --update)"* ||
+  ( "$doc_out" != *"install.sh --update)"* && "$doc_out" != *"lightxdm-update)"* ) ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_outdated_ok=0
   doc_outdated_report+=" past-template-bp rc=$doc_rc out=[$doc_out];"
