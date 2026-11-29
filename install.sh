@@ -2650,6 +2650,7 @@ read_pam_backup_file() {
 
 # Back up $LOGIN_FILE to ${LOGIN_FILE}.lightxdm.bak once before editing it, replacing any
 # symlink backup (even inside a root-only or symlinked PAM directory) without clobbering a real backup.
+# A failed copy leaves no backup: the rerun would keep a partial one as the original.
 backup_login_pam_file() {
   local backup="${LOGIN_FILE}.lightxdm.bak"
   if [[ -L "$backup" ]] || { pam_path_needs_sudo "$backup" 2 && sudo test -L "$backup"; }; then
@@ -2658,7 +2659,7 @@ backup_login_pam_file() {
   if [[ ! -e "$backup" ]] &&
     { ! pam_path_needs_sudo "$backup" 2 || ! sudo test -e "$backup"; }; then
     log "Backing up $LOGIN_FILE to $backup"
-    sudo cp -p -- "$LOGIN_FILE" "$backup" || return 1
+    sudo cp -p -- "$LOGIN_FILE" "$backup" || { sudo rm -f -- "$backup"; return 1; }
   fi
 }
 

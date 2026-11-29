@@ -7460,19 +7460,17 @@ fi
 
 # Case 67: a failing backup copy stops configure_pam before modifying LOGIN_FILE
 fail_sys_cp_dir="$TMP_DIR/sys_fail_cp"
-mkdir -p "$fail_sys_cp_dir/bin"
-# A cp that fails before writing anything: backup_login_pam_file does not remove a partial copy.
-printf '#!/usr/bin/env bash\nexit 1\n' >"$fail_sys_cp_dir/bin/cp"
-chmod +x "$fail_sys_cp_dir/bin/cp"
+mkdir -p "$fail_sys_cp_dir"
 fail_pam_login="$fail_sys_cp_dir/login"
-printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$fail_pam_login"
+# The user's own keyring line sits in the half that Case 65's cp stub never writes.
+printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\nauth       optional   pam_gnome_keyring.so\n' >"$fail_pam_login"
 fail_pam_hash="$(sha256sum < "$fail_pam_login")"
 set +e
 # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
 output="$(
   env -u SHELLOPTS -u SUDO_USER \
     LOGIN_FILE="$fail_pam_login" \
-    PATH="$fail_sys_cp_dir/bin:$STUB_BIN:$PATH" \
+    PATH="$fail_cp_bin:$STUB_BIN:$PATH" \
     bash -c '
       source "$1/install.sh"
       configure_pam "i3"
@@ -7484,9 +7482,46 @@ if [[ $status -ne 0 ]] &&
   [[ -f "$fail_pam_login" && ! -L "$fail_pam_login" ]] &&
   [[ "$(sha256sum < "$fail_pam_login")" == "$fail_pam_hash" ]] &&
   [[ ! -e "${fail_pam_login}.lightxdm.bak" && ! -L "${fail_pam_login}.lightxdm.bak" ]]; then
-  pass "configure_pam aborts on failed backup without modifying LOGIN_FILE"
+  pass "configure_pam aborts on failed backup without modifying LOGIN_FILE or keeping the partial backup"
 else
   fail "configure_pam on failed backup (status=$status, output=$output)"
+fi
+
+# The rerun with a working cp backs up the intact original, not a leftover of the failed copy.
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
+output="$(
+  env -u SHELLOPTS -u SUDO_USER \
+    LOGIN_FILE="$fail_pam_login" \
+    PATH="$STUB_BIN:$PATH" \
+    bash -c '
+      source "$1/install.sh"
+      configure_pam "i3"
+    ' bash "$REPO_ROOT" 2>&1
+)"
+status=$?
+set -e
+if [[ $status -eq 0 && -f "${fail_pam_login}.lightxdm.bak" && ! -L "${fail_pam_login}.lightxdm.bak" ]] &&
+  [[ "$(sha256sum < "${fail_pam_login}.lightxdm.bak")" == "$fail_pam_hash" ]]; then
+  pass "configure_pam rerun after a failed backup backs up the intact LOGIN_FILE byte for byte"
+else
+  fail "configure_pam rerun after failed backup (status=$status, output=$output)"
+fi
+
+# uninstall.sh then treats the user's keyring line as the user's and restores the exact original.
+if [[ $can_unshare -eq 0 ]]; then
+  skip "uninstall.sh --keyring-only after a failed PAM backup (unshare -r unavailable)"
+else
+  set +e
+  output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$fail_pam_login" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -eq 0 && "$output" == *"Restoring $fail_pam_login from backup"* && ! -e "${fail_pam_login}.lightxdm.bak" ]] &&
+    [[ "$(sha256sum < "$fail_pam_login")" == "$fail_pam_hash" ]]; then
+    pass "uninstall.sh --keyring-only after a failed PAM backup and a clean rerun keeps the user's keyring line"
+  else
+    fail "uninstall.sh --keyring-only after failed PAM backup (status=$status, output=$output, login=$(cat "$fail_pam_login"))"
+  fi
 fi
 
 # configure_pam warns when a tty1 autologin drop-in is active, and stays quiet without one
