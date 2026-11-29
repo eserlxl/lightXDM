@@ -48,7 +48,7 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     _lightxdm_lines=()
     _lightxdm_recent=()
     if [[ -f $_lightxdm_attempts && -r $_lightxdm_attempts ]]; then
-      _lightxdm_lines=("${(@f)$(<"$_lightxdm_attempts" 2>/dev/null)}")
+      { _lightxdm_lines=("${(@f)$(<"$_lightxdm_attempts")}"); } 2>/dev/null
     fi
     for _lightxdm_ts in "${_lightxdm_lines[@]}"; do
       if [[ -n $_lightxdm_ts && ${#_lightxdm_ts} -le 18 && $_lightxdm_ts != *[!0123456789]* ]] &&

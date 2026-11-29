@@ -4642,7 +4642,8 @@ EOF
   chmod +x "$zsh_bin/tty" "$zsh_bin/startx" "$zsh_bin/systemd-cat"
 
   run_zsh_tty1() {
-    local custom_state="${1:-}" run_path="${2:-$zsh_bin:/usr/bin:/bin}"
+    # $3: zsh code run before the snippet is sourced, as a user's earlier startup files would.
+    local custom_state="${1:-}" run_path="${2:-$zsh_bin:/usr/bin:/bin}" pre_source="${3:-}"
     local err_file="$zsh_home/zsh.err"
     : >"$zsh_home/zsh.log"
     rm -f "$err_file" "$zsh_home/after-source"
@@ -4651,12 +4652,12 @@ EOF
       # shellcheck disable=SC2016  # expand inside child zsh
       zsh_out="$(timeout 20 env -i HOME="$zsh_home" PATH="$run_path" TERM=dumb XDG_STATE_HOME="$custom_state" \
         "$zsh_path" -f -o interactive -o NO_UNSET -o NO_CLOBBER -o SH_WORD_SPLIT +m \
-        -c 'exec 2>|"$HOME/zsh.err"; source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
+        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
     else
       # shellcheck disable=SC2016  # expand inside child zsh
       zsh_out="$(timeout 20 env -i HOME="$zsh_home" PATH="$run_path" TERM=dumb \
         "$zsh_path" -f -o interactive -o NO_UNSET -o NO_CLOBBER -o SH_WORD_SPLIT +m \
-        -c 'exec 2>|"$HOME/zsh.err"; source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
+        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
     fi
     zsh_log="$(cat "$zsh_home/zsh.log")"
     zsh_err="$(cat "$err_file" 2>/dev/null || true)"
@@ -4675,6 +4676,21 @@ EOF
   else
     fail "zsh TTY1 snippet pause on three recent attempts (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
+
+  # A $(<file) with a second redirection runs through NULLCMD; these settings would empty or break that read.
+  for zsh_nullcmd_setup in 'setopt SH_NULLCMD;' 'NULLCMD=:;' 'setopt CSH_NULLCMD;'; do
+    rm -f "$zsh_home/.config/lightxdm/no-autostart"
+    printf -v zsh_now '%(%s)T' -1
+    printf '%s\n' "$((zsh_now - 25))" "$((zsh_now - 10))" "$((zsh_now - 1))" >"$zsh_attempts"
+    run_zsh_tty1 "" "" "$zsh_nullcmd_setup"
+    if [[ $zsh_status -eq 0 && -z "$zsh_log" && -z "$zsh_err" ]] &&
+      [[ -f "$zsh_home/.config/lightxdm/no-autostart" && ! -s "$zsh_attempts" ]] &&
+      [[ "$zsh_out" == *"TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."* ]]; then
+      pass "zsh TTY1 snippet pauses after three recent attempts with '${zsh_nullcmd_setup%;}' set before it"
+    else
+      fail "zsh TTY1 snippet pause under '${zsh_nullcmd_setup%;}' (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+    fi
+  done
 
   rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts"
   zsh_rapid_ok=1
