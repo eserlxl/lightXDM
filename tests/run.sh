@@ -20516,6 +20516,29 @@ then
   preflight_report+=" [session_root decoy isolation rc=$pf_decoy_ignored_rc/$pf_decoy_ignored_js_rc/$pf_decoy_active_rc/$pf_decoy_active_js_rc/$pf_decoy_nostartx_js_rc ignored=$pf_decoy_ignored active=$pf_decoy_active nostartx=$pf_decoy_nostartx_js]"
 fi
 
+# A readable install-choices behind a symlinked ~/.local/state is ignored, not unreadable
+pf_symstate_home="$preflight_dir/symstate_home"
+mkdir -p "$pf_symstate_home/.local" "$preflight_dir/symstate_target/lightxdm"
+printf 'de=xfce\nno_packages=1\n' >"$preflight_dir/symstate_target/lightxdm/install-choices"
+ln -s "$preflight_dir/symstate_target" "$pf_symstate_home/.local/state"
+set +e
+pf_symstate_out="$(env -i HOME="$pf_symstate_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_symstate_rc=$?
+pf_symstate_js="$(env -i HOME="$pf_symstate_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
+pf_symstate_js_rc=$?
+set -e
+if [[ $pf_symstate_rc -ne 0 || $pf_symstate_js_rc -ne 0 ||
+  "$pf_symstate_out" != *"Existing setup: symlink ignored at $pf_symstate_home/.local/state/lightxdm/install-choices"* ||
+  "$pf_symstate_js" != *'"name": "Existing setup", "status": "info", "detail": "symlink ignored at '* ||
+  "$pf_symstate_out$pf_symstate_js" == *"unreadable"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [symlinked state root rc=$pf_symstate_rc/$pf_symstate_js_rc out=$pf_symstate_out json=$pf_symstate_js]"
+fi
+
 if [[ $preflight_ok -eq 1 ]]; then
   pass "install.sh --preflight validates host readiness, shell hints, and next steps cleanly without sudo or side effects"
 else

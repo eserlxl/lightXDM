@@ -5471,8 +5471,9 @@ run_preflight() {
     fi
   fi
 
-  local choices_file="" choices_line="" existing_de="" existing_no_keyring=0 choices_readable=0
+  local choices_file="" choices_line="" existing_de="" existing_no_keyring=0 choices_readable=0 choices_parent_rc=0
   choices_file="$(install_choices_file)"
+  state_path_is_safe "$choices_file" || choices_parent_rc=$?
   if install_choices_readable "$choices_file"; then
     choices_readable=1
     while IFS= read -r choices_line || [[ -n "$choices_line" ]]; do
@@ -5625,7 +5626,7 @@ run_preflight() {
       printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     fi
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
-  elif [[ -L "${choices_file%/*}" || -L "$choices_file" ]]; then
+  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     printf -v diag_msg 'symlink ignored at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -e "$choices_file" ]]; then
