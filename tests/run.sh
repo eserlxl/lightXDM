@@ -25806,6 +25806,10 @@ printf '%s\n' '#!/bin/bash' 'exec uwsm start default' >"$uw_wrap_dir/tmpl/.wayla
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -G Compositor -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwgeneric"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-quoted.desktop"' >"$uw_wrap_dir/tmpl/.wayland-session-uwquoted"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-compositor"' >"$uw_wrap_dir/tmpl/.wayland-session-uwqcmd"
+# A quoted option value stays one word, and a quote closed inside a word opens nothing.
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqname"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start --name="My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqlong"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My"Session -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwqjoin"
 uw_csc() {
   # shellcheck disable=SC2016  # expands in the child shell
   HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
@@ -25815,10 +25819,19 @@ uw_def_rc=0; uw_def_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwdefault"
 uw_gen_rc=0; uw_gen_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwgeneric")" || uw_gen_rc=$?
 uw_quo_rc=0; uw_quo_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwquoted")" || uw_quo_rc=$?
 uw_qcmd_rc=0; uw_qcmd_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqcmd")" || uw_qcmd_rc=$?
+uw_qname_rc=0; uw_qname_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqname")" || uw_qname_rc=$?
+uw_qlong_rc=0; uw_qlong_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqlong")" || uw_qlong_rc=$?
+uw_qjoin_rc=0; uw_qjoin_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqjoin")" || uw_qjoin_rc=$?
+cp "$uw_wrap_dir/tmpl/.wayland-session-uwqname" "$uw_wrap_home/.config/lightxdm/.wayland-session-uwqname"
+uw_np_qname_rc=0; uw_np_qname="$(run_uw_wrap_cmd --no-packages --de uwqname 2>&1)" || uw_np_qname_rc=$?
+rm -f "$uw_wrap_home/.config/lightxdm/.wayland-session-uwqname"
 if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" != *"missing session entry: missing-quoted.desktop"* ||
-  $uw_qcmd_rc -ne 1 || "$uw_qcmd_out" != *"Missing command: missing-compositor."* ]]; then
+  $uw_qcmd_rc -ne 1 || "$uw_qcmd_out" != *"Missing command: missing-compositor."* ||
+  $uw_qname_rc -ne 1 || "$uw_qname_out" != *"Missing command: missing-wm."* || $uw_qjoin_rc -ne 0 ||
+  $uw_qlong_rc -ne 1 || "$uw_qlong_out" != *"Missing command: missing-wm."* ||
+  $uw_np_qname_rc -ne 1 || "$uw_np_qname" != *"Missing command: missing-wm."* ]]; then
   uw_wrap_ok=0
-  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out qcmd=$uw_qcmd_rc:$uw_qcmd_out);"
+  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out qcmd=$uw_qcmd_rc:$uw_qcmd_out qname=$uw_qname_rc:$uw_qname_out qlong=$uw_qlong_rc:$uw_qlong_out qjoin=$uw_qjoin_rc:$uw_qjoin_out np-qname=$uw_np_qname_rc:$uw_np_qname);"
 fi
 
 # A targetless uwsm start and a target that starts uwsm again never reach a compositor.

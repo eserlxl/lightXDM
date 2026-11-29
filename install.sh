@@ -1173,6 +1173,32 @@ unwrap_uwsm_start_exec() {
   [[ "${tokens[0]}" == "uwsm" || "${tokens[0]}" == */uwsm ]] || return 1
   [[ "${tokens[1]}" == "start" ]] || return 1
 
+  # read -a ignores quotes, so a hand-edited -N "My Session" or --name="My Session" splits in two: rejoin a
+  # word that holds a quote once, as its first character or right after the first = of a --long= word, with
+  # the first later token that holds that quote, ends with it and holds no other copy.
+  # shortcut: the rejoin uses single spaces, so runs of blanks inside quotes collapse; only a quoted target
+  # path holding such a run would be checked wrong, so parse quotes fully if one turns up.
+  local q_idx=2 q_end q_word q_val q_char q_tokens=("${tokens[@]:0:2}")
+  while [[ $q_idx -lt ${#tokens[@]} ]]; do
+    q_word="${tokens[$q_idx]}"
+    q_val="$q_word"
+    [[ "$q_word" == --*=* ]] && q_val="${q_word#*=}"
+    q_char="${q_val:0:1}"
+    if [[ ( "$q_char" == \" || "$q_char" == \' ) && "${q_word%"$q_val"}${q_val:1}" != *"$q_char"* ]]; then
+      for ((q_end = q_idx + 1; q_end < ${#tokens[@]}; q_end++)); do
+        [[ "${tokens[$q_end]}" == *"$q_char"* ]] || continue
+        if [[ "${tokens[$q_end]}" == *"$q_char" && "${tokens[$q_end]%"$q_char"}" != *"$q_char"* ]]; then
+          q_word="${tokens[*]:q_idx:q_end-q_idx+1}"
+          q_idx=$q_end
+        fi
+        break
+      done
+    fi
+    q_tokens+=("$q_word")
+    q_idx=$((q_idx + 1))
+  done
+  tokens=("${q_tokens[@]}")
+
   local idx=2 tok="" target=""
   while [[ $idx -lt ${#tokens[@]} ]]; do
     tok="${tokens[$idx]}"
