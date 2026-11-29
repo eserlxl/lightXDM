@@ -17540,8 +17540,9 @@ if [[ $tm_ls_rc -ne 0 || "$tm_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/u
 fi
 
 # 3) Round-trip suggested init commands for Openbox X11 and spaced Wayland entry, then verify template exists note
-openbox_init_cmd="$(printf '%s\n' "$full_ls_out" | grep -F -- "--de openbox --from-session" | head -n1 | sed 's/^  init: //')"
-hypr_init_cmd="$(printf '%s\n' "$full_ls_out" | grep -F -- "--de my-hypr --from-session" | head -n1 | sed 's/^  init: //')"
+# A missing line must reach the -z check below, not abort the suite under set -e and pipefail.
+openbox_init_cmd="$(printf '%s\n' "$full_ls_out" | grep -F -- "--de openbox --from-session" | head -n1 | sed 's/^  init: //' || true)"
+hypr_init_cmd="$(printf '%s\n' "$full_ls_out" | grep -F -- "--de my-hypr --from-session" | head -n1 | sed 's/^  init: //' || true)"
 if [[ -z "$openbox_init_cmd" || -z "$hypr_init_cmd" ]]; then
   ls_report+=" [missing suggested init commands]"
 else
