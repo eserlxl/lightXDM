@@ -3493,21 +3493,19 @@ saved_install_de() {
   printf '%s\n' "$SAVED_CHOICES_DE"
 }
 
-# Check wheel membership and request sudo credentials upfront.
+# Request sudo credentials upfront; sudoers may grant sudo without wheel, so sudo -v decides.
 authenticate_sudo() {
   local non_interactive="$1" real_user="${2:-${USER:-$(id -un)}}"
   # Defined after check_root, whose `command -v sudo` must still find the real binary.
   if [[ $non_interactive -eq 1 ]]; then
     sudo() { command sudo -n "$@"; }
   fi
-  if ! grep -qx wheel < <(id -nG "$real_user" | tr ' ' '\n'); then
-    log "ERROR: User '$real_user' is not in the 'wheel' group. Sudo and polkit rules will not work."
-    log "Add the user to the wheel group as root, then log out and back in: su -c 'usermod -aG wheel $real_user'"
-    exit 1
-  fi
   log "Requesting sudo credentials upfront (sudo -v)..."
   if ! sudo -v; then
     log "ERROR: Failed to authenticate with sudo. Exiting."
+    if ! grep -qx wheel < <(id -nG "$real_user" | tr ' ' '\n'); then
+      log "User '$real_user' is not in the 'wheel' group. Add the user to the wheel group as root, then log out and back in: su -c 'usermod -aG wheel $real_user'"
+    fi
     log "On Arch the wheel rule in /etc/sudoers ships commented out: run visudo as root (for example su -c 'EDITOR=nano visudo') and uncomment %wheel ALL=(ALL:ALL) ALL"
     exit 1
   fi
@@ -5406,7 +5404,7 @@ run_preflight() {
     local groups_out="" group_note=""
     groups_out="$(id -nG 2>/dev/null || true)"
     if [[ -n "$groups_out" && " $groups_out " != *" wheel "* ]]; then
-      group_note="; not in wheel group (ensure sudo privileges)"
+      group_note="; not in wheel; sudo must be granted another way"
     fi
     printf -v diag_msg '%s, sudo available%s' "${current_user:-regular user}" "$group_note"
     diag_record_check "$json_mode" "User/sudo" "ok" "$diag_msg"

@@ -38,7 +38,7 @@ Reboot (log out only works when no display manager was running), log in on TTY1,
 
 ## Install
 
-You need Arch Linux (or a derivative) with systemd, and a user in the `wheel` group with working `sudo`. Without options, the installer detects your desktop (or asks which one to install); for an interactive first-run walkthrough that checks readiness before asking for `sudo`, run `bash install.sh --guided` (or `lightxdm-install --guided`). The common options:
+You need Arch Linux (or a derivative) with systemd, and a user with working `sudo` (on Arch usually through the `wheel` group). Without options, the installer detects your desktop (or asks which one to install); for an interactive first-run walkthrough that checks readiness before asking for `sudo`, run `bash install.sh --guided` (or `lightxdm-install --guided`). The common options:
 
 - `--guided` (optional `--dry-run`): run `--preflight` before `sudo`, interactively choose from detected desktops, discovered custom X11/Wayland `.desktop` sessions, or all 9 built-in desktops, choose keyring vs passwordless autologin, `--uwsm` for a custom Wayland session when uwsm is installed, and optional `--setup-shell` integration, preview the equivalent CLI command and `--dry-run` plan, and ask confirmation before applying changes
 - `--de <id>`: configure this desktop (`plasma`, `gnome`, `budgie`, `xfce`, `lxqt`, `lxde`, `mate`, `cinnamon`, `i3`, or a custom id with `--no-packages`)
@@ -94,7 +94,7 @@ Wayland desktops do not install `xorg-server` or `xorg-xinit`. See [GNOME sessio
 
 > **Important:**
 > - **Do NOT run `install.sh` as root or with `sudo`.** Run it as your regular user. The script will use `sudo` internally when needed.
-> - Your user **must be in the `wheel` group** and have working `sudo` privileges. If not, see the error messages for instructions on how to add your user to the `wheel` group and configure `sudo`.
+> - Your user **must have working `sudo`** (on Arch usually through the `wheel` group). If `sudo -v` fails, the error messages explain how to add your user to the `wheel` group and enable its rule in `/etc/sudoers`.
 > - If you run `sudo bash install.sh` or run as root, the script will exit with an error (only `--help`, `--status`, `--list-sessions`, `--list-packages`, `--recover --dry-run`, `--fix --dry-run`, `--login-mode <...> --dry-run`, `--dotfile-updates diff`, `--dotfile-updates <...> --dry-run`, `--setup-shell <...> --dry-run`, `--setup-gpg <...> --dry-run`, `--shell-snippet`, and `--dry-run` work without the root check, while `--preflight` and `--doctor` inspect your regular user's setup and must be run as your regular user; also run `--status`, `--recover`, `--fix`, `--login-mode`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, and `--dry-run` as your regular user for your own home directory).
 
 What the installer changes outside your home, so nothing comes as a surprise:

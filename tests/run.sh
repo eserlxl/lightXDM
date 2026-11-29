@@ -804,7 +804,8 @@ else
   fail "main skipped steps failure report (status=$status, output=$output)"
 fi
 
-# Case 10: main fails with clear error when sudo -v fails
+# Case 10: main fails with clear error when sudo -v fails. The stub id puts the user in wheel, so
+# only the visudo hint applies: the usermod hint is for users outside wheel.
 sudo_fail_dir="$TMP_DIR/sudo_fail"
 mkdir -p "$sudo_fail_dir"
 cat >"$sudo_fail_dir/sudo" <<'EOF'
@@ -824,8 +825,8 @@ set -e
 log_content="$(cat "$STUB_LOG")"
 if [[ $status -eq 1 && "$output" == *"ERROR: Failed to authenticate with sudo. Exiting."* &&
   "$output" == *"uncomment %wheel ALL=(ALL:ALL) ALL"* && -z "$log_content" &&
-  "$output" != *"Install stopped during"* ]]; then
-  pass "main exits 1 when sudo -v fails"
+  "$output" != *"Install stopped during"* && "$output" != *"'wheel' group"* ]]; then
+  pass "main exits 1 when sudo -v fails, with no wheel hint for a wheel member"
 else
   fail "main when sudo -v fails (status=$status, log=$log_content, output=$output)"
 fi
@@ -2215,7 +2216,7 @@ else
   fail "main without sudo installed (status=$status, output=$output, log=$log_content)"
 fi
 
-# Case 27: main rejects root via check_root and checks USER (not SUDO_USER) for wheel group
+# Case 27: main rejects root via check_root and names USER (not SUDO_USER) in the wheel hint after a failed sudo -v
 if [[ $can_unshare -eq 0 ]]; then
   skip "main rejects running as root via check_root (unshare -r unavailable)"
 else
@@ -2253,7 +2254,7 @@ chmod +x "$id_user_check_dir/id"
 set +e
 output="$(
   exec 2>&1
-  export PATH="$id_user_check_dir:$STUB_BIN:$PATH"
+  export PATH="$id_user_check_dir:$sudo_fail_dir:$STUB_BIN:$PATH"
   export USER="plainuser"
   export SUDO_USER="wheeluser"
   main
@@ -2261,12 +2262,26 @@ output="$(
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"ERROR: User 'plainuser' is not in the 'wheel' group."* &&
+if [[ $status -eq 1 && "$output" == *"ERROR: Failed to authenticate with sudo."* &&
+  "$output" == *"User 'plainuser' is not in the 'wheel' group."* && "$output" == *"uncomment %wheel ALL=(ALL:ALL) ALL"* &&
   "$output" == *"su -c 'usermod -aG wheel plainuser'"* && "$output" != *"sudo usermod"* && -z "$log_content" &&
   "$output" != *"Install stopped during"* ]]; then
-  pass "main checks USER rather than SUDO_USER for wheel group"
+  pass "main names USER rather than SUDO_USER in the wheel hint when sudo -v fails"
 else
-  fail "main wheel check with SUDO_USER set (status=$status, output=$output, log=$log_content)"
+  fail "main wheel hint with SUDO_USER set (status=$status, output=$output, log=$log_content)"
+fi
+
+# A user outside wheel installs when sudoers grants sudo another way: sudo -v decides, not the group.
+: >"$STUB_LOG"
+set +e
+output="$(USER=plainuser run_main_with_stubs "$id_user_check_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+status=$?
+set -e
+log_content="$(cat "$STUB_LOG")"
+if [[ $status -eq 0 && "$log_content" == *"sudo -v"* && "$log_content" == *"copy_dotfiles i3"* && "$output" != *"'wheel' group"* ]]; then
+  pass "main installs for a user outside wheel when sudo -v succeeds"
+else
+  fail "main outside wheel with working sudo (status=$status, log=$log_content, output=$output)"
 fi
 
 # Case 28: configure_pam preserves every original line when LOGIN_FILE lacks a trailing newline
@@ -3983,7 +3998,7 @@ SHIM
   rm -rf "$restore_dir"
 fi
 
-# Case 45: main requires exact wheel membership (rejecting wheel-dev) and falls back to id -un when USER is unset
+# Case 45: the wheel hint after a failed sudo -v needs exact wheel membership (wheel-dev is not wheel), and main falls back to id -un when USER is unset
 id_wheel_dev_dir="$TMP_DIR/id_wheel_dev"
 mkdir -p "$id_wheel_dev_dir"
 cat >"$id_wheel_dev_dir/id" <<'EOF'
@@ -4000,14 +4015,14 @@ chmod +x "$id_wheel_dev_dir/id"
 
 : >"$STUB_LOG"
 set +e
-output="$(run_main_with_stubs "$id_wheel_dev_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+output="$(run_main_with_stubs "$id_wheel_dev_dir:$sudo_fail_dir" --no-packages --de i3 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"is not in the 'wheel' group"* && -z "$log_content" ]]; then
-  pass "main rejects non-exact wheel-dev group membership"
+if [[ $status -eq 1 && "$output" == *"ERROR: Failed to authenticate with sudo."* && "$output" == *"is not in the 'wheel' group"* && -z "$log_content" ]]; then
+  pass "main gives the wheel hint for non-exact wheel-dev group membership when sudo -v fails"
 else
-  fail "main wheel-dev group check (status=$status, log=$log_content, output=$output)"
+  fail "main wheel-dev group hint (status=$status, log=$log_content, output=$output)"
 fi
 
 id_unset_user_dir="$TMP_DIR/id_unset_user"
@@ -18239,7 +18254,7 @@ cat >"$preflight_bin/id" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
   -un) echo testuser ;;
-  -nG) echo "testuser wheel" ;;
+  -nG) echo "${PREFLIGHT_GROUPS:-testuser wheel}" ;;
   *) echo 1000 ;;
 esac
 EOF
@@ -18354,6 +18369,19 @@ if [[ $pf_rc -ne 0 || "$pf_unknown" != *"Preflight: PASS"* || "$pf_unknown" != *
   "$pf_unknown" != *"Detected desktop(s): none installed"* || "$pf_unknown" != *"--list-sessions"* ]]; then
   preflight_ok=0
   preflight_report+=" [bash/unknown rc=$pf_rc out=$pf_unknown]"
+fi
+
+# Outside wheel, sudoers may still grant sudo; the installer lets sudo -v decide, so preflight stays ok.
+set +e
+pf_nowheel="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_GROUPS="testuser users" "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+set -e
+if [[ $pf_rc -ne 0 || "$pf_nowheel" != *"User/sudo: ok (testuser, sudo available; not in wheel; sudo must be granted another way)"* ||
+  "$pf_nowheel" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [not in wheel rc=$pf_rc out=$pf_nowheel]"
 fi
 
 set +e
