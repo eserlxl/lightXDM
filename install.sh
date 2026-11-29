@@ -4207,19 +4207,15 @@ show_install_status() {
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND=""
   inspect_gpg_setup_status
 
-  local choices_file line de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
+  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
   local choices_parent_rc=0
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
-  if install_choices_readable "$choices_file"; then
+  if read_install_choices "$choices_file"; then
     choices_kind="readable"
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      case "$line" in
-        de=*) de="${line#de=}" ;;
-        no_packages=1) no_packages=1 ;;
-        no_packages=0) no_packages=0 ;;
-      esac
-    done <"$choices_file"
+    de="$SAVED_CHOICES_DE"
+    no_packages="$SAVED_CHOICES_NO_PACKAGES"
     if [[ -n "$de" ]]; then
       choices_state="de=$de"
       if [[ "$no_packages" == 1 ]]; then
@@ -5471,18 +5467,14 @@ run_preflight() {
     fi
   fi
 
-  local choices_file="" choices_line="" existing_de="" existing_no_keyring=0 choices_readable=0 choices_parent_rc=0
+  local choices_file="" existing_de="" existing_no_keyring=0 choices_readable=0 choices_parent_rc=0
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
-  if install_choices_readable "$choices_file"; then
+  if read_install_choices "$choices_file"; then
     choices_readable=1
-    while IFS= read -r choices_line || [[ -n "$choices_line" ]]; do
-      case "$choices_line" in
-        de=*) existing_de="${choices_line#de=}" ;;
-        no_keyring=1) existing_no_keyring=1 ;;
-        no_keyring=*) existing_no_keyring=0 ;;
-      esac
-    done <"$choices_file"
+    existing_de="$SAVED_CHOICES_DE"
+    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || existing_no_keyring=1
   fi
 
   local enabled_dms=()
@@ -5799,14 +5791,10 @@ run_guided_wizard() {
     return 1
   fi
 
-  local choices_file="" choices_line="" existing_de=""
-  choices_file="$(install_choices_file)"
-  if install_choices_readable "$choices_file"; then
-    while IFS= read -r choices_line || [[ -n "$choices_line" ]]; do
-      case "$choices_line" in
-        de=*) existing_de="${choices_line#de=}" ;;
-      esac
-    done <"$choices_file"
+  local existing_de=""
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  if read_install_choices; then
+    existing_de="$SAVED_CHOICES_DE"
   fi
 
   local detected_raw="" detected_des=() cand=""
@@ -6192,20 +6180,16 @@ run_doctor() {
     real_user="$(id -un 2>/dev/null || true)"
   fi
 
-  local choices_file line de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
+  local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
-  if install_choices_readable "$choices_file"; then
+  if read_install_choices "$choices_file"; then
     choices_kind="readable"
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      case "$line" in
-        de=*) de="${line#de=}" ;;
-        keyring=*) saved_keyring="${line#keyring=}" ;;
-        no_keyring=1) choices_no_keyring=1 ;;
-        no_packages=1) no_packages=1 ;;
-        no_packages=0) no_packages=0 ;;
-      esac
-    done <"$choices_file"
+    de="$SAVED_CHOICES_DE"
+    no_packages="$SAVED_CHOICES_NO_PACKAGES"
+    saved_keyring="$SAVED_CHOICES_KEYRING"
+    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || choices_no_keyring=1
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
     # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a

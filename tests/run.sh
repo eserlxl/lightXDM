@@ -23721,6 +23721,19 @@ then
   doctor_default_report+=" gnome-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_gnome.err" 2>/dev/null) out=[$doc_js];"
 fi
 
+# 6) An unknown saved keyring= is dropped, as --update drops it, so de=gnome still checks the GNOME default
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+printf 'de=gnome\nno_packages=1\nkeyring=bogus\n' >"$doctor_state/lightxdm/install-choices"
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN (default keyring is \"other\" (PAM unlocks login)"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" unknown-saved-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
 # Helper to set up clean KWallet fixture
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
