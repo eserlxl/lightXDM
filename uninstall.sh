@@ -952,7 +952,7 @@ preview_uninstall() {
         autologin_seen=1
       fi
       if [[ -f "$legacy_override" && ! -L "$legacy_override" && -r "$legacy_override" ]]; then
-        local legacy_lines=() exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I [$]TERM$'
+        local legacy_lines=() exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I ([$]TERM|[^-[:space:]$][^[:space:]$]*)?$'
         mapfile -t legacy_lines < "$legacy_override"
         if [[ ${#legacy_lines[@]} -eq 3 && "${legacy_lines[0]}" == "[Service]" && "${legacy_lines[1]}" == "ExecStart=" && "${legacy_lines[2]}" =~ $exec_re ]]; then
           dry_action "Would remove legacy autologin override: $legacy_override."

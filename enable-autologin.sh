@@ -36,7 +36,8 @@ is_legacy_autologin_override() {
     return 1
   fi
   local lines=()
-  local exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I [$]TERM$'
+  # Releases before 1.0 wrote $TERM expanded: one word, or nothing when TERM was unset.
+  local exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I ([$]TERM|[^-[:space:]$][^[:space:]$]*)?$'
   mapfile -t lines < "$file"
   [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }

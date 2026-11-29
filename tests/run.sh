@@ -5155,6 +5155,29 @@ EOF
     fail "enable-autologin.sh --disable legacy override.conf (solo=$st_dis_legacy:$out_dis_legacy [$log_dis_legacy] | both=$st_dis_both_legacy:$out_dis_both_legacy [$log_dis_both_legacy])"
   fi
 
+  # Releases before 1.0 wrote $TERM expanded (one word, or nothing); an agetty flag after %I is a hand edit.
+  dis_expanded_report=""
+  for dis_term in xterm-256color '' -x; do
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin legacyuser --noclear %%I %s\n' "$dis_term" >"$dis_override"
+    set +e
+    out_dis_expanded="$(env OVERRIDE_DIR="$dis_legacy_dir/getty.d" LOGIN_FILE="$dis_legacy_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" --disable 2>&1)"
+    st_dis_expanded=$?
+    set -e
+    if [[ "$dis_term" == -x ]]; then
+      [[ $st_dis_expanded -eq 0 && -f "$dis_override" && "$out_dis_expanded" == *"Keeping $dis_override (not written by lightXDM)."* ]] ||
+        dis_expanded_report+=" [%I $dis_term: $st_dis_expanded:$out_dis_expanded]"
+    else
+      [[ $st_dis_expanded -eq 0 && ! -e "$dis_override" && "$out_dis_expanded" == *"Removing legacy autologin override..."* ]] ||
+        dis_expanded_report+=" [%I $dis_term: $st_dis_expanded:$out_dis_expanded]"
+    fi
+  done
+  rm -f "$dis_override"
+  if [[ -z "$dis_expanded_report" ]]; then
+    pass "enable-autologin.sh --disable removes a pre-1.0 override.conf with \$TERM expanded and keeps an edited one"
+  else
+    fail "enable-autologin.sh --disable expanded-\$TERM override.conf:$dis_expanded_report"
+  fi
+
   cat >"$dis_override" <<'EOF'
 [Service]
 ExecStart=
@@ -7135,7 +7158,7 @@ fi
 autologin_pam_dir="$TMP_DIR/autologin_pam"
 mkdir -p "$autologin_pam_dir/getty.d"
 printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$autologin_pam_dir/login"
-for autologin_pam_case in without bare reset-foreign with with-equals with-short legacy-override edited-override; do
+for autologin_pam_case in without bare reset-foreign with with-equals with-short legacy-override legacy-expanded-term legacy-empty-term edited-override edited-flag-override; do
   rm -f "$autologin_pam_dir/getty.d"/*.conf
   case "$autologin_pam_case" in
     bare)
@@ -7158,9 +7181,19 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
       # shellcheck disable=SC2016  # $TERM is literal systemd syntax
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I $TERM\n' >"$autologin_pam_dir/getty.d/override.conf"
       ;;
+    legacy-expanded-term)
+      # Releases before 1.0 wrote $TERM expanded.
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I xterm-256color\n' >"$autologin_pam_dir/getty.d/override.conf"
+      ;;
+    legacy-empty-term)
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I \n' >"$autologin_pam_dir/getty.d/override.conf"
+      ;;
     edited-override)
       # shellcheck disable=SC2016  # $TERM is literal systemd syntax
       printf '### Editing /etc/systemd/system/getty@tty1.service.d/override.conf\n[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I $TERM\n' >"$autologin_pam_dir/getty.d/override.conf"
+      ;;
+    edited-flag-override)
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I -x\n' >"$autologin_pam_dir/getty.d/override.conf"
       ;;
   esac
   set +e
@@ -7178,14 +7211,14 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
   status=$?
   set -e
   if [[ $status -eq 0 ]] && {
-    [[ ( "$autologin_pam_case" == with || "$autologin_pam_case" == legacy-override ) &&
+    [[ ( "$autologin_pam_case" == with || "$autologin_pam_case" == legacy-* ) &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" == *"sudo $CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
     [[ "$autologin_pam_case" == with-* &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo rm $autologin_pam_dir/getty.d/00-${autologin_pam_case#with-}.conf && sudo systemctl daemon-reload"* &&
       "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
-    [[ "$autologin_pam_case" == edited-override &&
+    [[ "$autologin_pam_case" == edited-* &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo rm $autologin_pam_dir/getty.d/override.conf && sudo systemctl daemon-reload"* ]] ||
     [[ ( "$autologin_pam_case" == without || "$autologin_pam_case" == bare || "$autologin_pam_case" == reset-foreign ) &&
@@ -17026,6 +17059,35 @@ if [[ -z "$un_aw_report" ]]; then
   pass "uninstall.sh --dry-run suppresses resolved autologin warnings and forwards OVERRIDE_DIR when sourced"
 else
   fail "uninstall.sh autologin warnings and OVERRIDE_DIR:$un_aw_report"
+fi
+
+# uninstall.sh --dry-run previews removal of a pre-1.0 override.conf with $TERM expanded, and keeps one with an agetty flag after %I
+mkdir -p "$un_aw_dir/expanded_getty.d"
+un_aw_exp_report=""
+for un_aw_term in xterm-256color '' -x; do
+  printf '%s\n' '[Service]' 'ExecStart=' "ExecStart=-/usr/bin/agetty --autologin dryuser --noclear %I $un_aw_term" >"$un_aw_dir/expanded_getty.d/override.conf"
+  set +e
+  un_aw_exp_txt="$(
+    env -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
+      PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" \
+      OVERRIDE_DIR="$un_aw_dir/expanded_getty.d" POLKIT_RULE="$un_aw_dir/missing" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+  )"
+  un_aw_exp_rc=$?
+  set -e
+  un_aw_exp_want="Would remove legacy autologin override: $un_aw_dir/expanded_getty.d/override.conf."
+  if [[ "$un_aw_term" == -x ]]; then
+    un_aw_exp_want="Would keep $un_aw_dir/expanded_getty.d/override.conf (not written by lightXDM)."
+  fi
+  if [[ $un_aw_exp_rc -ne 0 || "$un_aw_exp_txt" != *"$un_aw_exp_want"* ]]; then
+    un_aw_exp_report+=" [%I $un_aw_term: rc=$un_aw_exp_rc txt=$un_aw_exp_txt]"
+  fi
+done
+if [[ -z "$un_aw_exp_report" ]]; then
+  pass "uninstall.sh --dry-run removes a pre-1.0 override.conf with \$TERM expanded and keeps an edited one"
+else
+  fail "uninstall.sh --dry-run expanded-\$TERM override.conf:$un_aw_exp_report"
 fi
 
 # install.sh --list-sessions discovers X11 and Wayland freedesktop entries without root or side effects
