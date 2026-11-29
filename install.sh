@@ -8930,13 +8930,11 @@ apply_shell_hook() {
       return 1
     }
     if ! {
-      cat "$target" >"$dest_tmp"
-      if [[ -s "$target" && "$(tail -c 1 "$target" | wc -l)" -eq 0 ]]; then
-        printf '\n' >>"$dest_tmp"
-      fi
-      cat "$block_file" >>"$dest_tmp"
-      chmod --reference="$target" -- "$dest_tmp"
-      mv -Tf -- "$dest_tmp" "$target"
+      cat "$target" >"$dest_tmp" &&
+        { [[ ! -s "$target" || "$(tail -c 1 "$target" | wc -l)" -ne 0 ]] || printf '\n' >>"$dest_tmp"; } &&
+        cat "$block_file" >>"$dest_tmp" &&
+        chmod --reference="$target" -- "$dest_tmp" &&
+        mv -Tf -- "$dest_tmp" "$target"
     }; then
       rm -f -- "$block_file" "$dest_tmp"
       log "Failed writing shell hook to $target."
@@ -9310,13 +9308,11 @@ apply_gpg_setup() {
       return 1
     }
     if ! {
-      cat "$target" >"$dest_tmp"
-      if [[ -s "$target" && "$(tail -c 1 "$target" | wc -l)" -eq 0 ]]; then
-        printf '\n' >>"$dest_tmp"
-      fi
-      cat "$block_file" >>"$dest_tmp"
-      chmod 600 -- "$dest_tmp"
-      mv -Tf -- "$dest_tmp" "$target"
+      cat "$target" >"$dest_tmp" &&
+        { [[ ! -s "$target" || "$(tail -c 1 "$target" | wc -l)" -ne 0 ]] || printf '\n' >>"$dest_tmp"; } &&
+        cat "$block_file" >>"$dest_tmp" &&
+        chmod 600 -- "$dest_tmp" &&
+        mv -Tf -- "$dest_tmp" "$target"
     }; then
       rm -f -- "$block_file" "$dest_tmp"
       log "Failed writing GPG configuration to $target."

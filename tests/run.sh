@@ -24688,6 +24688,25 @@ if [[ $ss_rc -ne 0 || "$ss_status" != *"Login shell: /usr/bin/fish — missing T
   ss_ok=0
   ss_report+=" fish-abbr-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
 fi
+# A failed copy of the existing file while appending fails the run and leaves the file byte-identical
+ss_cat_fail_bin="$setup_shell_dir/cat_fail_bin"
+ss_real_cat="$(command -v cat)"
+mkdir -p "$ss_cat_fail_bin"
+cat >"$ss_cat_fail_bin/cat" <<SHIM
+#!/bin/bash
+[[ "\${1:-}" != "$setup_shell_home/.zprofile" ]] || exit 1
+exec "$ss_real_cat" "\$@"
+SHIM
+chmod +x "$ss_cat_fail_bin/cat"
+printf 'export KEEP=1\n' >"$setup_shell_home/.zprofile"
+zprof_keep_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$ss_cat_fail_bin:$setup_shell_bin:/usr/bin:/bin" run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"Failed writing shell hook to $setup_shell_home/.zprofile"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_keep_sha" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-append-copy-fail rc=$ss_rc out=[$ss_out] content=[$(cat "$setup_shell_home/.zprofile")];"
+fi
 
 # 2. Fish hook create + auto resolution (zsh, fish, bash no-op, unknown fail)
 reset_setup_shell_fixture
@@ -30375,6 +30394,30 @@ if [[ $sg_auto_pl_rc -ne 0 || "$sg_auto_pl_out" != *"GPG configuration (kwallet)
   $sg_auto_pac_rc -ne 0 || "$sg_auto_pac_out" != *"GPG configuration (kwallet):"* ]]; then
   sg_ok=0
   sg_report+=" [auto pl=$sg_auto_pl_rc ck=$sg_auto_ck_rc cg=$sg_auto_cg_rc pac=$sg_auto_pac_rc]"
+fi
+
+# A failed copy of the existing file while appending fails the run, keeps it byte-identical, and skips the reload
+sg_cat_fail_bin="$sg_case/cat_fail_bin"
+sg_real_cat="$(command -v cat)"
+mkdir -p "$sg_cat_fail_bin"
+cat >"$sg_cat_fail_bin/cat" <<SHIM
+#!/bin/bash
+[[ "\${1:-}" != "$sg_conf" ]] || exit 1
+exec "$sg_real_cat" "\$@"
+SHIM
+chmod +x "$sg_cat_fail_bin/cat"
+printf 'default-cache-ttl 3600\n' >"$sg_conf"
+sg_keep_sha="$(sha256sum <"$sg_conf")"
+sg_keep_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_cpfail_out="$(PATH="$sg_cat_fail_bin:$PATH" run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_cpfail_rc=$?
+set -e
+if [[ $sg_cpfail_rc -eq 0 || "$sg_cpfail_out" != *"Failed writing GPG configuration to $sg_conf"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_keep_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_keep_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [append-copy-fail rc=$sg_cpfail_rc out=$sg_cpfail_out conf=$(cat "$sg_conf")]"
 fi
 
 # Preserve non-managed lines on update and remove, plus complete unlink when file had only managed block
