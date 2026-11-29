@@ -44,7 +44,7 @@ alpm:
 
 docs:
   source: docs
-  destination: usr/share/doc/$pkgname
+  destination: usr/share/doc/$pkgname/docs
 """
 
 CONDITIONAL_YAML_BLOCKS = {
@@ -235,6 +235,47 @@ class RepoIntegrityTests(unittest.TestCase):
             (root / "aur" / "aurgen.install.yaml").write_text(full_yaml, encoding="utf-8")
             all_mapped = _run_integrity(root)
             self.assertEqual(all_mapped.returncode, 0, all_mapped.stderr)
+
+    def test_installed_markdown_links_resolve_in_the_package_layout(self):
+        docs_dest = "  destination: usr/share/doc/$pkgname/docs\n"
+        self.assertIn(docs_dest, BASE_YAML)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            (root / "README.md").write_text(
+                "# lightXDM\nSee [the guide](docs/guide.md#setup), the [LICENSE](LICENSE) and "
+                "[upstream notes](https://example.org/notes.md).\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "guide.md").write_text(
+                "Read [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
+            )
+            proc_ok = _run_integrity(root)
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+
+            # Guides copied beside README.md break README's docs/ links and the guides' ../README.md links.
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+            yaml_path.write_text(
+                BASE_YAML.replace(docs_dest, "  destination: usr/share/doc/$pkgname\n"), encoding="utf-8"
+            )
+            proc_flat = _run_integrity(root)
+            self.assertNotEqual(proc_flat.returncode, 0)
+            self.assertIn(
+                "README.md links to docs/guide.md#setup, but the package installs no "
+                "/usr/share/doc/lightxdm/docs/guide.md",
+                proc_flat.stderr,
+            )
+            self.assertIn(
+                "docs/guide.md links to ../README.md#uninstall, but the package installs no /usr/share/doc/README.md",
+                proc_flat.stderr,
+            )
+            self.assertNotIn("links to guide.md", proc_flat.stderr)
+
+            yaml_path.write_text(BASE_YAML, encoding="utf-8")
+            (root / "docs" / "guide.md").write_text("See [the missing page](missing.md).\n", encoding="utf-8")
+            proc_missing = _run_integrity(root)
+            self.assertNotEqual(proc_missing.returncode, 0)
+            self.assertIn("docs/guide.md links to missing.md", proc_missing.stderr)
 
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:

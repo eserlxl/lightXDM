@@ -41,6 +41,8 @@ TOP_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(?:#.*)?$")
 CHILD_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(.*)$")
 LIST_ITEM_RE = re.compile(r"^-\s+(.*)$")
 HEREDOC_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)")
+URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -261,10 +263,56 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
             if req_entry not in keep_entries:
                 errors.append(f"aur/aurgen.install.yaml package.keep missing entry: {req_entry}")
 
+    check_installed_doc_links(root, pkgname, source_to_dest, post_package, errors)
+
     pam_fields = next((f for f in copy_sections.values() if f.get("source", "").rstrip("/") == "pam"), None)
     pam_source = pam_fields["source"].rstrip("/") if pam_fields else None
     pam_dest = pam_fields["destination"].rstrip("/") if pam_fields else None
     return pkgname, pam_source, pam_dest
+
+
+def check_installed_doc_links(
+    root: Path, pkgname: str, source_to_dest: dict[str, str], post_package: list[str], errors: list[str]
+) -> None:
+    """Verify every relative .md link in an installed Markdown file resolves to a file the package installs."""
+
+    def installed_path(dest_dir: str, rel: str) -> str:
+        dest_dir = dest_dir.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
+        return os.path.normpath(os.path.join("/", dest_dir, rel))
+
+    # Repo-relative path -> installed path, as the PKGBUILD's copy_tree and post_package lay them out.
+    # shortcut: copy-section excludes are not applied (all are empty); apply them once a section has one.
+    installs: dict[str, str] = {}
+    for src_rel, dest_rel in source_to_dest.items():
+        for path in (root / src_rel).rglob("*"):
+            if path.is_file():
+                rel = path.relative_to(root / src_rel).as_posix()
+                installs[f"{src_rel}/{rel}"] = installed_path(dest_rel, rel)
+    for cmd in post_package:
+        try:
+            tokens = shlex.split(cmd)
+        except ValueError:
+            continue
+        # shortcut: only `install -t DIR` lines are mapped, the only form post_package uses.
+        target_idx = next((i + 1 for i, tok in enumerate(tokens[:-1]) if tok in ("-t", "--target-directory")), None)
+        if target_idx is None:
+            continue
+        target_dir = tokens[target_idx].removeprefix("${pkgdir}").removeprefix("$pkgdir")
+        for src_file in _extract_post_package_sources([cmd]):
+            installs[src_file] = installed_path(target_dir, PurePosixPath(src_file).name)
+
+    installed = set(installs.values())
+    for rel, inst in sorted(installs.items()):
+        doc = root / rel
+        if not rel.endswith(".md") or not doc.is_file():
+            continue
+        for target in dict.fromkeys(MARKDOWN_LINK_RE.findall(doc.read_text(encoding="utf-8"))):
+            link_path = target.split("#", 1)[0]
+            if not link_path.endswith(".md") or link_path.startswith("/") or URL_SCHEME_RE.match(link_path):
+                continue
+            resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path))
+            if resolved not in installed:
+                errors.append(f"{rel} links to {target}, but the package installs no {resolved}")
 
 
 def check_alpm_hook(root: Path, pkgname: str, pam_source: str | None, pam_dest: str | None, errors: list[str]) -> None:

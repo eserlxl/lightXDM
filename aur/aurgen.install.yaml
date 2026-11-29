@@ -58,10 +58,10 @@ alpm:
   permissions: read-only
   exclude: []
 
-# User guides and maintainer docs
+# User guides and maintainer docs, under docs/ beside README.md so their relative links resolve
 docs:
   source: docs
-  destination: usr/share/doc/$pkgname
+  destination: usr/share/doc/$pkgname/docs
   permissions: read-only
   exclude: []
 

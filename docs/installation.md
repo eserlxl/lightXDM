@@ -9,7 +9,7 @@ yay -S lightxdm    # or: paru -S lightxdm
 lightxdm-install   # as your regular user, not root
 ```
 
-The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, these guides in `/usr/share/doc/lightxdm`, and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
+The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
 
 | Command | Runs |
 |---------|------|

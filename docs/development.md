@@ -97,6 +97,6 @@ aurgen aur-deploy   # pushes PKGBUILD, .SRCINFO and lightxdm.install to the AUR
 ```
 
 `aur/aurgen.install.yaml` decides the package layout (`bin/` to `/usr/bin`, the scripts, `dotfiles/` and
-`pam/` to `/usr/share/lightxdm`, the guides to `/usr/share/doc/lightxdm`), the signing key and the notes
+`pam/` to `/usr/share/lightxdm`, the README to `/usr/share/doc/lightxdm` and the guides to `/usr/share/doc/lightxdm/docs`), the signing key and the notes
 pacman prints after install and upgrade and before removal. aurgen generates every other file in `aur/`,
 and `aur/.gitignore` keeps them out of git.
