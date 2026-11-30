@@ -3808,18 +3808,23 @@ EOF
   # after a recorded gdm.service that is masked or gone: the live run skips gdm.service for that and keeps the link, as
   # the preview, which judges sddm.service alone, predicts. A relative link out of the unit path whose raw target lies in
   # it and is named after the enabled sddm.service is that unit's alias, which its enable accepts, as with systemd 262.
+  # The link's own target, with only its last component kept, decides: one out of the unit path that links back into it
+  # to another unit's file (cage-back.service to cage.service, not enabled) is kept as a unit file of its own too.
   mkdir -p "$TMP_DIR/dm_outside" "$dm_alias_dir/sub"
   printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$dm_alias_dir/sddm.service"
   cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/sddm.service"
   cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/kiosk.service"
   cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/gdm.service"
   cp -- "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub/sddm.service"
+  printf '[Service]\nExecStart=/usr/bin/cage -- foot\n' >"$dm_alias_dir/cage.service"
   ln -sfn -- "$dm_alias_dir" "$TMP_DIR/dm_libstyle"
   ln -sfn -- "$TMP_DIR/dm_outside" "$dm_alias_dir/custom"
   ln -sfn -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/sddm-back.service"
+  ln -sfn -- "$dm_alias_dir/cage.service" "$TMP_DIR/dm_outside/cage-back.service"
   for dm_alias_row in "$TMP_DIR/dm_outside/sddm.service|sddm.service|keep" \
     "$TMP_DIR/dm_outside/sddm.service|gdm.service sddm.service|keep" "$TMP_DIR/dm_libstyle/sddm.service|sddm.service|reenable" \
-    "$TMP_DIR/dm_outside/sddm-back.service|sddm.service|reenable" "sub/sddm.service|sddm.service|reenable" \
+    "$TMP_DIR/dm_outside/sddm-back.service|sddm.service|reenable" "$TMP_DIR/dm_outside/cage-back.service|sddm.service|keep" \
+    "sub/sddm.service|sddm.service|reenable" \
     "../dm_outside/kiosk.service|sddm.service|keep" "custom/kiosk.service|sddm.service|keep" \
     "../dm_outside/sddm.service|sddm.service|reenable" "../dm_outside/gdm.service|gdm.service sddm.service|keep|masked" \
     "../dm_outside/gdm.service|gdm.service sddm.service|keep|not-found"; do
@@ -3866,12 +3871,75 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
       fail "uninstall.sh display-manager.service link to ${dm_alias_to#"$TMP_DIR"/} with $dm_alias_record recorded (want=$dm_alias_want, gdm=${dm_alias_gdm_state:-enabled}, preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
     fi
   done
-  rm -rf -- "$dm_alias_dir/outside.service" "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub" "$dm_alias_dir/custom" "$TMP_DIR/dm_outside" "$TMP_DIR/dm_libstyle"
+  rm -rf -- "$dm_alias_dir/outside.service" "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub" "$dm_alias_dir/custom" "$TMP_DIR/dm_outside" "$TMP_DIR/dm_libstyle" \
+    "$dm_alias_dir/cage.service"
+
+  # A display-manager.service moved aside on install.sh's advice (here a link to a non-empty unit file) is named with the
+  # command that moves it back while nothing takes its place: with no record, or only ly@tty1.service recorded (a
+  # template instance never takes display-manager.service), the preview, text and JSON alike, and the live run print it;
+  # with sddm.service recorded and re-enabled, neither does. It changes no JSON status.
+  dm_alias_moved="$dm_alias_dir/moved.service"
+  printf '[Service]\nExecStart=/usr/bin/cage -- foot\n' >"$dm_alias_dir/kiosk.service"
+  ln -sfn -- "$dm_alias_dir/kiosk.service" "$dm_alias_moved.lightxdm-moved"
+  printf -v dm_alias_back 'Warning: display-manager.service was moved aside to %s; move it back with: sudo mv -T -- %q %q && sudo systemctl daemon-reload' \
+    "$dm_alias_moved.lightxdm-moved" "$dm_alias_moved.lightxdm-moved" "$dm_alias_moved"
+  for dm_alias_case in none:absent ly@tty1.service:reenable sddm.service:reenable; do
+    IFS=: read -r dm_alias_record dm_alias_want <<<"$dm_alias_case"
+    rm -f -- "$dm_alias_moved" "$dm_alias_dir/state"
+    [[ "$dm_alias_record" == none ]] || printf '%s\n' "$dm_alias_record" >"$dm_alias_dir/state"
+    set +e
+    dm_alias_text="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_moved" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+    dm_alias_text_status=$?
+    dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_moved" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+    dm_alias_preview_status=$?
+    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_moved" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    status=$?
+    set -e
+    dm_alias_hinted=1
+    [[ "$dm_alias_record" != sddm.service ]] || dm_alias_hinted=0
+    if [[ $dm_alias_text_status -eq 0 && $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+      [[ $(grep -cFx -- "$dm_alias_back" <<<"$dm_alias_text") -eq $dm_alias_hinted && $(grep -cFx -- "$dm_alias_back" <<<"$output") -eq $dm_alias_hinted ]] &&
+      python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["display_managers"]["status"]==sys.argv[1] and (sys.argv[2] in d["warnings"])==(sys.argv[3]=="1") else 1)' \
+        "$dm_alias_want" "$dm_alias_back" "$dm_alias_hinted" <<<"$dm_alias_preview"; then
+      pass "uninstall.sh and --dry-run name moving back a display-manager.service moved aside only while nothing takes its place (record: $dm_alias_record)"
+    else
+      fail "uninstall.sh display-manager.service moved aside (record: $dm_alias_record, text_status=$dm_alias_text_status, preview_status=$dm_alias_preview_status, status=$status, text=$dm_alias_text, preview=$dm_alias_preview, output=$output)"
+    fi
+  done
+  # With nothing recorded to take display-manager.service, neither names it for what is no unit install.sh moved aside
+  # (a directory dm_block_fix moved, an empty file, a dangling link), nor while display-manager.service is there.
+  for dm_alias_case in directory:none empty:ly@tty1.service dangling:none present:none; do
+    IFS=: read -r dm_alias_kind dm_alias_record <<<"$dm_alias_case"
+    rm -rf -- "$dm_alias_moved" "$dm_alias_moved.lightxdm-moved" "$dm_alias_dir/state"
+    [[ "$dm_alias_record" == none ]] || printf '%s\n' "$dm_alias_record" >"$dm_alias_dir/state"
+    dm_alias_what="a $dm_alias_kind .lightxdm-moved"
+    case "$dm_alias_kind" in
+      directory) mkdir -- "$dm_alias_moved.lightxdm-moved" ;;
+      empty) : >"$dm_alias_moved.lightxdm-moved" && dm_alias_what="an empty .lightxdm-moved" ;;
+      dangling) ln -s -- "$dm_alias_dir/gone.service" "$dm_alias_moved.lightxdm-moved" ;;
+      present)
+        cp -- "$dm_alias_dir/kiosk.service" "$dm_alias_moved.lightxdm-moved" && cp -- "$dm_alias_dir/kiosk.service" "$dm_alias_moved"
+        dm_alias_what="a unit moved aside while display-manager.service is there"
+        ;;
+    esac
+    set +e
+    dm_alias_text="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_moved" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+    dm_alias_text_status=$?
+    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_moved" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    status=$?
+    set -e
+    if [[ $dm_alias_text_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$dm_alias_text$output" != *"was moved aside"* ]]; then
+      pass "uninstall.sh and --dry-run name no move back for $dm_alias_what (record: $dm_alias_record)"
+    else
+      fail "uninstall.sh with $dm_alias_what (record: $dm_alias_record, text_status=$dm_alias_text_status, status=$status, text=$dm_alias_text, output=$output)"
+    fi
+  done
+  rm -rf -- "$dm_alias_moved" "$dm_alias_moved.lightxdm-moved" "$dm_alias_dir/kiosk.service"
 
   # A directory there, or a FIFO, socket or device node, is neither a link nor a unit file, and systemctl enable refuses
   # sddm.service next to it: the preview predicts the failure (the record kept) and names moving it aside, the live run
   # exits 1 naming the same fix and keeps the record, and once that fix has run (only when it is exactly the expected
-  # command; sudo is stubbed) a rerun re-enables sddm.service and removes the record.
+  # command; sudo is stubbed) a rerun re-enables sddm.service and removes the record. No run names moving it back.
   for dm_alias_odd in 'directory|is a directory, not a unit file or link' 'fifo|is not a unit file or link'; do
     dm_alias_path="$dm_alias_dir/${dm_alias_odd%%|*}.service"
     if [[ "${dm_alias_odd%%|*}" == directory ]]; then
@@ -3879,7 +3947,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
     else
       mkfifo "$dm_alias_path"
     fi
-    printf -v dm_alias_mv 'sudo mv -- %q %q' "$dm_alias_path" "$dm_alias_path.lightxdm-moved"
+    printf -v dm_alias_mv 'sudo mv -T --backup=numbered -- %q %q' "$dm_alias_path" "$dm_alias_path.lightxdm-moved"
     printf 'sddm.service\n' >"$dm_alias_dir/state"
     set +e
     dm_alias_text="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_path" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
@@ -3899,7 +3967,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
       [[ $status -eq 1 && "$dm_alias_state" == sddm.service && "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]] &&
       [[ "$output" == *"display-manager.service ${dm_alias_odd#*|}, which blocks the re-enable: run '$dm_alias_mv', then run the uninstall again."* ]] &&
       [[ $dm_alias_fix_status -eq 0 && ! -e "$dm_alias_path" && $dm_alias_rerun_status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
-      [[ "$dm_alias_rerun" == *"Reboot to return to sddm.service:"* ]]; then
+      [[ "$dm_alias_rerun" == *"Reboot to return to sddm.service:"* && "$dm_alias_text$output$dm_alias_rerun" != *"was moved aside"* ]]; then
       pass "uninstall.sh predicts and names moving aside a ${dm_alias_odd%%|*} at display-manager.service, and re-enables sddm.service once the fix has run"
     else
       fail "uninstall.sh ${dm_alias_odd%%|*} at display-manager.service (text_status=$dm_alias_text_status, status=$status, state=$dm_alias_state, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, rerun_status=$dm_alias_rerun_status, text=$dm_alias_text, output=$output, rerun=$dm_alias_rerun)"
@@ -14378,7 +14446,7 @@ chmod +x "$dmu_dir/bin/sudo"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$dmu_dir/login"
 cp -- "$dmu_dir/login" "$dmu_dir/login.orig"
 dmu_pkgs="$(list_packages xfce | tr '\n' ' ')"
-printf -v dmu_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' "$dmu_link" "$dmu_link.lightxdm-moved"
+printf -v dmu_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' "$dmu_link" "$dmu_link.lightxdm-moved"
 dmu_run() {
   : >"$dmu_dir/stub.log"
   env -u SHELLOPTS -u SUDO_USER HOME="$dmu_dir/home" USER=tester PATH="$dmu_dir/bin:$STUB_BIN:$PATH" \
@@ -14401,6 +14469,21 @@ for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce
     dmu_report+=" [$dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
   fi
 done
+# Following that remedy never overwrites a unit moved aside earlier: with one already at .lightxdm-moved, the printed
+# remedy (run only when it is exactly the expected command; sudo is stubbed) keeps it as .lightxdm-moved.~1~. The unit
+# file is written again for the rows below.
+printf '[Service]\nExecStart=/usr/bin/kiosk\n' >"$dmu_link.lightxdm-moved"
+dmu_fix="${dmu_out##*move it aside with: }"
+set +e
+[[ "$dmu_fix" == "$dmu_remedy" ]] && env PATH="$dmu_dir/bin:$STUB_BIN:$PATH" STUB_LOG="$dmu_dir/stub.log" bash -c "$dmu_fix"
+dmu_status=$?
+set -e
+if [[ $dmu_status -ne 0 || -e "$dmu_link" || "$(cat -- "$dmu_link.lightxdm-moved")" != *"/usr/bin/true"* ||
+  "$(cat -- "$dmu_link.lightxdm-moved.~1~" 2>/dev/null)" != *"/usr/bin/kiosk"* ]]; then
+  dmu_report+=" [move-aside remedy over an earlier one: fix=$dmu_fix, status=$dmu_status, files=$(ls -A "$dmu_dir")]"
+fi
+rm -f -- "$dmu_link.lightxdm-moved" "$dmu_link.lightxdm-moved.~1~"
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$dmu_link"
 for dmu_args in "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
   read -r -a dmu_argv <<<"$dmu_args"
   set +e
@@ -14603,7 +14686,7 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, and --update still runs"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, keeps a unit moved aside earlier when the move-aside remedy runs, and --update still runs"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -20273,7 +20356,7 @@ fi
 # A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: a
 # blocker naming it and the move-aside remedy, with no display manager id added; an empty one is systemd's mask.
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$preflight_dm_dir/display-manager.service"
-printf -v pf_dm_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' \
+printf -v pf_dm_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' \
   "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/display-manager.service.lightxdm-moved"
 set +e
 pf_dm_unit="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
@@ -23677,7 +23760,7 @@ fi
 # Display managers check fails with the move-aside remedy
 reset_doctor_gnome_fixture
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
-printf -v doc_dm_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' \
+printf -v doc_dm_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' \
   "$doctor_etc/systemd/system/display-manager.service" "$doctor_etc/systemd/system/display-manager.service.lightxdm-moved"
 doc_rc=0
 doc_js_dm_unit="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dm_unit.err")" || doc_rc=$?

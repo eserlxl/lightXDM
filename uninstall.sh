@@ -969,7 +969,8 @@ remove_kept_dangling_alias() {
 # and disabling the target leaves a runtime mask in place and brings back a masked recorded unit. A link that loops or
 # whose path passes through a non-directory fails the enable, and removing it is the fix too. A link to /dev/null and
 # an empty regular file are systemd's mask. A directory, FIFO, socket or device node there blocks the enable as well,
-# and moving it aside to a name with no unit suffix, which systemd ignores, is the fix.
+# and moving it aside to a name with no unit suffix, which systemd ignores, is the fix: as install.sh's move-aside
+# remedy does, GNU mv keeps an entry moved aside earlier as .lightxdm-moved.~N~ and -T never moves into a directory.
 dm_block_fix() {
   local unit="$1"
   shift
@@ -999,8 +1000,21 @@ dm_block_fix() {
   elif [[ -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -f "$DISPLAY_MANAGER_LINK" ]]; then
     dm_why="is not a unit file or link"
     [[ ! -d "$DISPLAY_MANAGER_LINK" ]] || dm_why="is a directory, not a unit file or link"
-    printf -v dm_fix 'sudo mv -- %q %q' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
+    printf -v dm_fix 'sudo mv -T --backup=numbered -- %q %q' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
   fi
+}
+
+# Print the warning that names the command moving back a display-manager.service moved aside on install.sh's advice,
+# when nothing takes its place: display-manager.service is absent and none of the recorded display managers given, those
+# the uninstall re-enables (or, in the preview, would), is other than a template instance, which never takes it. Only a
+# non-empty regular file, or a link to one, is such a unit: dm_block_fix moves aside a directory or other node for
+# blocking the re-enable, and a dangling link starts nothing.
+moved_display_manager_hint() {
+  local moved="$DISPLAY_MANAGER_LINK.lightxdm-moved"
+  [[ -f "$moved" && -s "$moved" && ! -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]] || return 1
+  ! first_non_template_unit "$@" >/dev/null || return 1
+  printf 'Warning: display-manager.service was moved aside to %s; move it back with: sudo mv -T -- %q %q && sudo systemctl daemon-reload\n' \
+    "$moved" "$moved" "$DISPLAY_MANAGER_LINK"
 }
 
 # Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
@@ -1026,7 +1040,7 @@ preview_uninstall() {
   local override_dir="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
   local autologin_status="kept-keyring-only" autologin_recommended_cmd=""
   local -a autologin_remove_files=() autologin_keep_files=()
-  local dm_status="kept-keyring-only"
+  local dm_status="kept-keyring-only" dm_hint=""
   local -a dm_reenable=() dm_skip=() dm_fail=()
 
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
@@ -1335,6 +1349,11 @@ preview_uninstall() {
     else
       dm_status="absent"
       dry_action "No disabled display managers recorded ($DM_STATE_FILE)."
+    fi
+    # As the live run judges it, from the units it would re-enable (none for a symlinked or missing record); an
+    # unreadable record leaves them unknown.
+    if [[ "$dm_status" != unknown-needs-root ]] && dm_hint="$(moved_display_manager_hint "${dm_reenable[@]}")"; then
+      dry_warn_out "$dm_hint"
     fi
   fi
 
@@ -1773,9 +1792,12 @@ main() {
         [[ -z "$dm_tmp" ]] || rm -f -- "$dm_tmp" 2>/dev/null || true
         echo "Warning: Could not update $DM_STATE_FILE." >&2
       fi
+      moved_display_manager_hint "${re_enabled[@]}" >&2 || true
       exit 1
     fi
   fi
+  # Judged from the units re-enabled: none when the record is a link or missing.
+  moved_display_manager_hint "${re_enabled[@]}" >&2 || true
   # install.sh creates the state directory even when it disables nothing.
   rmdir --ignore-fail-on-non-empty "$(dirname -- "$DM_STATE_FILE")" 2>/dev/null || true
 

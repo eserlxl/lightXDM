@@ -3538,8 +3538,10 @@ display_manager_unit_file() {
   local out_var="${1:-}" fix_var="${2:-}" why_var="${3:-}" unmask_var="${4:-}" unit_target unit_final unit_name unit_dir
   local unit_dirs=() unit_file="" unit_state="" unit_linked="" in_path=0 relink=0 handover=0 linked_rc=0
   # Moved aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a unit
-  # file there, and a link moved aside keeps its target on record for moving it back.
-  [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo mv -- %q %q && sudo systemctl daemon-reload' \
+  # file there, and a link moved aside keeps its target on record for moving it back (uninstall.sh names that move).
+  # GNU mv keeps an entry moved aside earlier as .lightxdm-moved.~N~, which systemd ignores too, and -T never moves into
+  # a directory of that name.
+  [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' \
     "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
   [[ -z "$why_var" ]] || printf -v "$why_var" 'disabling display managers cannot stop it'
   if [[ ! -L "$DISPLAY_MANAGER_LINK" ]]; then
