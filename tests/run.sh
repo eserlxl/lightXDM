@@ -33117,7 +33117,8 @@ if [[ $sg_unm_gssh_rc -ne 0 || "$sg_unm_gssh_out" != *"leaving untouched; --gpg-
   sg_report+=" [unmanaged-gpg-ssh rc=$sg_unm_gssh_rc out=$sg_unm_gssh_out dry_rc=$sg_unm_gssh_dry_rc dry=$sg_unm_gssh_dry_out]"
 fi
 
-# No such note when the managed block already enables SSH support next to an unmanaged pinentry-program
+# No such note, nor a refused-line one, when the managed block already enables SSH support next to an unmanaged
+# pinentry-program
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
 sg_unm_mssh_sha="$(sha256sum <"$sg_conf")"
 set +e
@@ -33125,7 +33126,8 @@ sg_unm_mssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
 sg_unm_mssh_rc=$?
 set -e
 if [[ $sg_unm_mssh_rc -ne 0 || "$sg_unm_mssh_out" != *"Existing unmanaged pinentry-program already configured"* ||
-  "$sg_unm_mssh_out" == *"not applied"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_mssh_sha" ]]; then
+  "$sg_unm_mssh_out" == *"not applied"* || "$sg_unm_mssh_out" == *"fix or remove"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_mssh_sha" ]]; then
   sg_ok=0
   sg_report+=" [unmanaged-managed-ssh rc=$sg_unm_mssh_rc out=$sg_unm_mssh_out]"
 fi
@@ -33187,19 +33189,51 @@ for sg_ref_name in ssh-only ssh-block bare-only; do
   fi
 done
 
-# A block whose enable-ssh-support line has trailing text enables no SSH support, so next to an unmanaged
-# pinentry-program line --gpg-ssh says it was not applied
+# Next to an unmanaged pinentry-program line the block stays as it is too, so --setup-gpg names a block line gpg-agent
+# refuses, with --doctor's remedy; an enable-ssh-support line with trailing text enables no SSH support either, so
+# --gpg-ssh still says it was not applied
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support # x\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
 sg_unm_bssh_sha="$(sha256sum <"$sg_conf")"
+sg_unm_bssh_reloads="$(wc -l <"$sg_case/gpgconf.log")"
 set +e
 sg_unm_bssh_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh 2>&1)"
 sg_unm_bssh_rc=$?
 set -e
-if [[ $sg_unm_bssh_rc -ne 0 || "$sg_unm_bssh_out" != *"leaving untouched; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
-  "$(sha256sum <"$sg_conf")" != "$sg_unm_bssh_sha" ]]; then
+sg_unm_bssh_want="leaving untouched; $sg_conf has an enable-ssh-support line with trailing text in lightXDM's block — fix or remove that line (gpg-agent does not start with it); --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself."
+if [[ $sg_unm_bssh_rc -ne 0 || "$sg_unm_bssh_out" != *"$sg_unm_bssh_want"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_bssh_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_bssh_reloads" ]]; then
   sg_ok=0
   sg_report+=" [unmanaged-block-ssh-trailing rc=$sg_unm_bssh_rc out=$sg_unm_bssh_out]"
 fi
+
+# The same for a value-less pinentry-program line in the block, live, in --dry-run and with --gpg-ssh
+printf '# >>> lightXDM GPG setup >>>\npinentry-program\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_bare_sha="$(sha256sum <"$sg_conf")"
+sg_unm_bare_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+sg_unm_bare_note="$sg_conf has a pinentry-program line without a value in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
+for sg_unm_bare_mode in live dry-run gpg-ssh; do
+  sg_unm_bare_args=(--setup-gpg kwallet)
+  sg_unm_bare_want="leaving untouched; $sg_unm_bare_note."
+  case "$sg_unm_bare_mode" in
+    dry-run)
+      sg_unm_bare_args+=(--dry-run)
+      sg_unm_bare_want="(leaving untouched); $sg_unm_bare_note"
+      ;;
+    gpg-ssh)
+      sg_unm_bare_args+=(--gpg-ssh)
+      sg_unm_bare_want="leaving untouched; $sg_unm_bare_note; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself."
+      ;;
+  esac
+  set +e
+  sg_unm_bare_out="$(run_sg_cmd "${sg_unm_bare_args[@]}" 2>&1)"
+  sg_unm_bare_rc=$?
+  set -e
+  if [[ $sg_unm_bare_rc -ne 0 || "$sg_unm_bare_out" != *"$sg_unm_bare_want"* ||
+    "$(sha256sum <"$sg_conf")" != "$sg_unm_bare_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_bare_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [unmanaged-block-bare-pinentry($sg_unm_bare_mode) rc=$sg_unm_bare_rc out=$sg_unm_bare_out]"
+  fi
+done
 rm -f "$sg_conf"
 
 # GNUPGHOME containment & symlink safety
@@ -33681,7 +33715,7 @@ PY
 done
 
 # gpg-agent takes enable-ssh-support with trailing blanks (spaces, a tab, or a CRLF file's CR), so --status, --doctor and
-# --setup-gpg --gpg-ssh keep counting such a line as SSH support, outside the block and in it
+# --setup-gpg --gpg-ssh keep counting such a line as SSH support, outside the block and in it, and never name it refused
 for sg_sshok_line in 'enable-ssh-support  ' $'enable-ssh-support\t' $'enable-ssh-support\r'; do
   printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\n%s\n' "$sg_case" "$sg_sshok_line" >"$sg_conf"
   set +e
@@ -33697,7 +33731,8 @@ for sg_sshok_line in 'enable-ssh-support  ' $'enable-ssh-support\t' $'enable-ssh
   if [[ -s "$sg_case/doc_sshok.err" || $sg_sshok_rc -ne 0 || $sg_sshok_in_rc -ne 0 ||
     "$sg_sshok_txt" != *"GPG agent setup: managed ($sg_case/bin/pinentry-qt; ssh-support=true) (~/.gnupg/gpg-agent.conf)"$'\n'* ||
     "$sg_sshok_out" != *"(enable-ssh-support already configured outside managed block)"* ||
-    "$sg_sshok_in_out" != *"(leaving untouched)"* || "$sg_sshok_in_out" == *"not applied"* ]] ||
+    "$sg_sshok_in_out" != *"(leaving untouched)"* || "$sg_sshok_in_out" == *"not applied"* ||
+    "$sg_sshok_in_out" == *"fix or remove"* ]] ||
     ! DOC="$sg_sshok_doc" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]

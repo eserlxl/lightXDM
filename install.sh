@@ -9642,7 +9642,7 @@ apply_gpg_setup() {
     log "WARNING: Pinentry executable not found: $pinentry_bin (install 'pinentry' before applying)."
   fi
 
-  local unmanaged_pinentry=0 unmanaged_ssh=0 managed_ssh=0 line="" inside=0
+  local unmanaged_pinentry=0 unmanaged_ssh=0 managed_ssh=0 line="" inside=0 block_refused=""
   if [[ -f "$target" ]]; then
     _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
       "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
@@ -9664,11 +9664,19 @@ apply_gpg_setup() {
         fi
       elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
         managed_ssh=1
+      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
+        block_refused="an enable-ssh-support line with trailing text"
+      elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+        block_refused="a pinentry-program line without a value"
       fi
     done <"$target"
     if [[ $unmanaged_pinentry -eq 1 ]]; then
       local ssh_skip=""
-      [[ $gpg_ssh -eq 1 && $unmanaged_ssh -eq 0 && $managed_ssh -eq 0 ]] && ssh_skip="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
+      # validate_setup_gpg stops on these gpg-agent-refused lines only outside the block; here the block stays as it
+      # is too, so name such a line in it.
+      [[ -z "$block_refused" ]] ||
+        ssh_skip="; $target has $block_refused in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
+      [[ $gpg_ssh -eq 1 && $unmanaged_ssh -eq 0 && $managed_ssh -eq 0 ]] && ssh_skip+="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
       if [[ $preview -eq 1 ]]; then
         printf 'GPG configuration (%s): existing unmanaged pinentry-program found in %s (leaving untouched)%s\n' "$resolved" "$target" "$ssh_skip"
       else
