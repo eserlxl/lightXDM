@@ -3908,10 +3908,11 @@ record_login_base() {
 }
 # Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy (for
 # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere):
-# a symlinked or non-directory state path, a directory on it lightXDM cannot search, a non-regular or
-# unreadable file, and last a state directory lightXDM cannot write, where the install the caller asks for
-# could not save the choices either. A missing file, or a symlinked one (an install with options replaces it,
-# and a chmod would follow the link), in a writable state directory passes, so the caller asks for that install.
+# a symlinked or non-directory state path, a directory on it lightXDM cannot search, a non-regular file (once the
+# state directory can be written, as removing the file needs that) or an unreadable one, and last a state directory
+# lightXDM cannot write, where the install the caller asks for could not save the choices either. A missing file, or
+# a symlinked one (an install with options replaces it, and a chmod would follow the link), in a writable state
+# directory passes, so the caller asks for that install.
 check_install_choices_path() {
   local file="$1" rc=0
   state_path_is_safe "$file" || rc=$?
@@ -3924,6 +3925,7 @@ check_install_choices_path() {
   fi
   check_dotfile_dir_writable "$file" search || return 1
   if [[ -e "$file" && ! -L "$file" && ! -f "$file" ]]; then
+    check_dotfile_dir_writable "$file" || return 1
     log "$file is not a regular file; remove it, then re-run."
     return 1
   fi
@@ -4729,6 +4731,10 @@ show_install_status() {
   elif ! check_dotfile_dir_writable "$choices_file" search 2>/dev/null; then
     choices_state="unsafe state path: $PATH_ISSUE_AT cannot be searched"
     [[ -d "$PATH_ISSUE_AT" ]] || choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
+  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # Where --update and the other readers stop: an install could not save the choices there either (as --doctor
+    # words it, not for a parent of a home that is no directory).
+    choices_state="not recorded; $PATH_ISSUE_AT cannot be written"
   fi
 
   local template="" template_source="" template_text="" session_dotfile="" session_source="" gpg_dotfile="$HOME/.gpg-agent-gnome"
@@ -6766,13 +6772,27 @@ run_doctor() {
     issues=$((issues + 1))
   elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
     choices_kind="not-regular"
-    # The re-run's mv -T cannot replace a directory here.
-    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    # The re-run's mv -T cannot replace a directory here, and removing it needs the state directory writable first.
+    if check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then remove %s (not a regular file) and re-run %s --de <id>%s' \
+        "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" ]]; then
     choices_kind="unreadable"
     printf -v diag_msg '%s is unreadable; fix permissions on %s' "$choices_file" "$choices_file"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && check_dotfile_dir_writable "$choices_file" search 2>/dev/null &&
+    ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # A missing install-choices in a state directory lightXDM can search but not write, where --update and the other
+    # readers stop: the install that saves the choices needs the directory writable first. Under a home that is no
+    # directory the walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
+    printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   fi
