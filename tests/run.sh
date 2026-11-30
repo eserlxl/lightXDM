@@ -14089,6 +14089,72 @@ else
   fail "install.sh --de budgie with a budgie-desktop provider (status=$prov_status, log=$(cat "$prov_dir/stub.log"), output=$prov_out)"
 fi
 
+# A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1, and no
+# display manager can be disabled to stop it: the install and --fix stop with the move-aside remedy before sudo and
+# any change, and so do their --dry-run previews; --update, which disables no display manager, still runs.
+dmu_dir="$TMP_DIR/install_dm_unit_file"
+dmu_link="$dmu_dir/display-manager.service"
+mkdir -p "$dmu_dir/home" "$dmu_dir/bin"
+cat >"$dmu_dir/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_LOG"
+[[ "${1:-}" != -n ]] || shift
+[[ "${1:-}" != -v ]] || exit 0
+exec "$@"
+EOF
+chmod +x "$dmu_dir/bin/sudo"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$dmu_dir/login"
+cp -- "$dmu_dir/login" "$dmu_dir/login.orig"
+dmu_pkgs="$(list_packages xfce | tr '\n' ' ')"
+printf -v dmu_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' "$dmu_link" "$dmu_link.lightxdm-moved"
+dmu_run() {
+  : >"$dmu_dir/stub.log"
+  env -u SHELLOPTS -u SUDO_USER HOME="$dmu_dir/home" USER=tester PATH="$dmu_dir/bin:$STUB_BIN:$PATH" \
+    STUB_LOG="$dmu_dir/stub.log" STUB_PACMAN_MISSING="$dmu_pkgs" LOGIN_FILE="$dmu_dir/login" \
+    PAM_KEYRING_STATE="$dmu_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$dmu_dir/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$dmu_dir/gnome-session-type.conf" DM_STATE_FILE="$dmu_dir/dm-state" \
+    DISPLAY_MANAGER_LINK="$dmu_link" AUTOLOGIN_DROPIN_DIR="$dmu_dir/getty.d" \
+    bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+dmu_report=""
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$dmu_link"
+for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce"; do
+  read -r -a dmu_argv <<<"$dmu_args"
+  set +e
+  dmu_out="$(dmu_run "${dmu_argv[@]}")"
+  dmu_status=$?
+  set -e
+  if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_remedy"* || -n "$(ls -A "$dmu_dir/home")" || -e "$dmu_dir/dm-state" ]] ||
+    ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" || grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"; then
+    dmu_report+=" [$dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+  fi
+done
+for dmu_args in "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
+  read -r -a dmu_argv <<<"$dmu_args"
+  set +e
+  dmu_out="$(dmu_run "${dmu_argv[@]}")"
+  dmu_status=$?
+  set -e
+  [[ $dmu_status -eq 1 && "$dmu_out" == *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
+done
+# The unit appears after a clean install: --update and its --dry-run go on as before.
+rm -f -- "$dmu_link"
+dmu_out="$(dmu_run --de xfce --non-interactive)" || dmu_report+=" [clean install failed: $dmu_out]"
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$dmu_link"
+for dmu_args in "--update --dry-run" "--update --non-interactive"; do
+  read -r -a dmu_argv <<<"$dmu_args"
+  set +e
+  dmu_out="$(dmu_run "${dmu_argv[@]}")"
+  dmu_status=$?
+  set -e
+  [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
+done
+if [[ -z "$dmu_report" ]]; then
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, and --update still runs"
+else
+  fail "install.sh with a regular display-manager.service:$dmu_report"
+fi
+
 # A group in the list (i3) is resolved to its members before that check, so a member an installed provider
 # satisfies (i3lock-color provides and conflicts with i3lock) stays out of pacman -S too; with every member
 # satisfied or up to date no pacman -S runs, and a failed resolution or a failed deptest of the members keeps
@@ -19749,6 +19815,61 @@ if [[ $pf_rc -ne 1 || "$pf_disabled" != *"getty@tty1.service: FAIL (disabled —
   preflight_report+=" [disabled getty rc=$pf_rc out=$pf_disabled]"
 fi
 
+# A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: a
+# blocker naming it and the move-aside remedy, with no display manager id added; an empty one is systemd's mask.
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$preflight_dm_dir/display-manager.service"
+printf -v pf_dm_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' \
+  "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/display-manager.service.lightxdm-moved"
+set +e
+pf_dm_unit="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+pf_dm_unit_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_dm_unit.err")"
+pf_js_rc=$?
+set -e
+if [[ $pf_rc -ne 1 || "$pf_dm_unit" != *"Display managers: FAIL ($preflight_dm_dir/display-manager.service "*" — move it aside with: $pf_dm_remedy)"* ||
+  "$pf_dm_unit" == *"Next step:"* || "$pf_dm_unit" != *"Preflight: FAIL (1 blocker(s)"* || $pf_js_rc -ne 1 ||
+  -s "$preflight_dir/js_dm_unit.err" ]] ||
+  ! JSON_OUT="$pf_dm_unit_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False and d["blockers"] == 1 and d["enabled_display_managers"] == [], d
+assert {c["name"]: c for c in d["checks"]}["Display managers"]["status"] == "fail", d
+PY
+then
+  preflight_ok=0
+  preflight_report+=" [display-manager.service unit rc=$pf_rc/$pf_js_rc out=$pf_dm_unit json=$pf_dm_unit_js err=$(<"$preflight_dir/js_dm_unit.err")]"
+fi
+: >"$preflight_dm_dir/display-manager.service"
+set +e
+pf_dm_empty="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+set -e
+if [[ $pf_rc -ne 0 || "$pf_dm_empty" != *"Display managers: ok (none enabled)"* || "$pf_dm_empty" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [empty display-manager.service rc=$pf_rc out=$pf_dm_empty]"
+fi
+# The usual alias, a symlink to a non-empty unit, stays a display manager the install disables: no blocker.
+printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nAlias=display-manager.service\n' >"$preflight_dir/sddm.service"
+ln -sf "$preflight_dir/sddm.service" "$preflight_dm_dir/display-manager.service"
+set +e
+pf_dm_alias="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+set -e
+if [[ $pf_rc -ne 0 || "$pf_dm_alias" != *"Display managers: sddm enabled (install will disable cleanly; uninstall restores)"* ||
+  "$pf_dm_alias" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [display-manager.service alias rc=$pf_rc out=$pf_dm_alias]"
+fi
+rm -f -- "$preflight_dm_dir/display-manager.service" "$preflight_dir/sddm.service"
+
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
 for b in cut dirname grep readlink stat date find uname id getent pacman systemctl locale; do
@@ -22851,6 +22972,29 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled �
   doctor_ok=0
   doctor_report+=" no-de-dm-hand-hint rc=$doc_rc out=[$doc_out];"
 fi
+
+# A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: the
+# Display managers check fails with the move-aside remedy
+reset_doctor_gnome_fixture
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+printf -v doc_dm_remedy 'sudo mv -- %q %q && sudo systemctl daemon-reload' \
+  "$doctor_etc/systemd/system/display-manager.service" "$doctor_etc/systemd/system/display-manager.service.lightxdm-moved"
+doc_rc=0
+doc_js_dm_unit="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dm_unit.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_dm_unit.err" ]] ||
+  ! JSON_OUT="$doc_js_dm_unit" REMEDY="$doc_dm_remedy" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is False and d["status"] == "fail", d
+dm = {c["name"]: c for c in d["checks"]}["Display managers"]
+assert dm["status"] == "fail" and "display-manager.service is a unit file" in dm["detail"], dm
+assert dm["detail"].endswith("move it aside with: " + os.environ["REMEDY"]), dm
+PY
+then
+  doctor_ok=0
+  doctor_report+=" dm-unit-file-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_unit.err") out=[$doc_js_dm_unit];"
+fi
+rm -f -- "$doctor_etc/systemd/system/display-manager.service"
 
 # Autologin enabled alongside configured PAM keyring emits warning
 reset_doctor_gnome_fixture

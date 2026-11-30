@@ -3441,6 +3441,27 @@ check_tty1_getty() {
   return 0
 }
 
+# A non-empty regular file at display-manager.service (a copied sddm.service, a hand-written kiosk unit) is a unit
+# of its own that graphical.target starts at boot next to TTY1, as uninstall.sh reads it; no display manager can be
+# disabled to stop it. An empty one is systemd's mask.
+display_manager_unit_file() {
+  [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]]
+}
+
+# Move it aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change it.
+display_manager_unit_file_remedy() {
+  printf 'sudo mv -- %q %q && sudo systemctl daemon-reload' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
+}
+
+# Stop the install, its --dry-run and --fix before any change while it is there; --update disables no display manager.
+check_display_manager_unit_file() {
+  [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
+  display_manager_unit_file || return 0
+  log "$DISPLAY_MANAGER_LINK is a unit file of its own that graphical.target starts at boot next to TTY1; disabling display managers cannot stop it."
+  log "Move it aside, then re-run the installer: $(display_manager_unit_file_remedy)"
+  return 1
+}
+
 disable_display_managers() {
   local preview="${1:-0}"
   if [[ $preview -eq 0 && "${UPDATE_RUN:-0}" != 1 ]]; then
@@ -3528,6 +3549,7 @@ preview_install() {
   template="$(xinitrc_template "$de")" || return 1
   check_template_syntax "$template" || return 1
   check_tty1_getty || return 1
+  check_display_manager_unit_file || return 1
   check_template_not_self "$de" "$template" || return 1
   real_user="${USER:-$(id -un)}"
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
@@ -5798,7 +5820,12 @@ run_preflight() {
     fi
 
     mapfile -t enabled_dms < <(detect_enabled_dms)
-    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+    if display_manager_unit_file; then
+      printf -v diag_msg '%s is a unit file of its own that graphical.target starts next to TTY1 — move it aside with: %s' \
+        "$DISPLAY_MANAGER_LINK" "$(display_manager_unit_file_remedy)"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      blockers=$((blockers + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"
       diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
     else
@@ -7559,6 +7586,12 @@ run_doctor() {
       fi
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
+    elif display_manager_unit_file; then
+      # --fix stops while it is there, so the remedy is the move alone.
+      printf -v diag_msg '%s is a unit file of its own that graphical.target starts next to TTY1 — move it aside with: %s' \
+        "$DISPLAY_MANAGER_LINK" "$(display_manager_unit_file_remedy)"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       local dm_disable_units=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
@@ -8036,6 +8069,7 @@ run_fix() {
   local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
   validate_repair_target_de "--fix" "$target_de" || return 1
   target_de="$REPAIR_TARGET_DE"
+  check_display_manager_unit_file || return 1
 
   local template="$REPAIR_TEMPLATE" expected_mode="x11"
   if [[ "${template##*/}" == .wayland-session-* ]]; then
@@ -11463,6 +11497,10 @@ EOF
   fi
   if [[ -n "$setup_gpg" ]]; then
     validate_setup_gpg "$setup_gpg" 0 "$gpg_ssh" "$de" "$keyring" || exit 1
+  fi
+  # Before sudo: --pam-only disables no display manager.
+  if [[ $pam_only -eq 0 ]]; then
+    check_display_manager_unit_file || exit 1
   fi
 
   local real_user
