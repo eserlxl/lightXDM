@@ -7187,12 +7187,17 @@ run_doctor() {
   record_file="$(dotfile_record_file)"
   record_dir="${record_file%/*}"
   state_path_is_safe "$record_file" || record_parent_rc=$?
-  if [[ $record_parent_rc -eq 1 || -L "$record_file" ]]; then
+  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state or $XDG_STATE_HOME above the record's dir.
+  if [[ $record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$record_dir" ]]; then
+    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks' "$PATH_ISSUE_AT"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $record_parent_rc -eq 1 || -L "$record_file" ]]; then
     printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$record_file"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then
-    printf -v diag_msg '%s is not a directory' "$record_dir"
+    printf -v diag_msg '%s is not a directory' "${PATH_ISSUE_AT:-$record_dir}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -d "$record_dir" && ! -x "$record_dir" ]]; then
@@ -8249,11 +8254,15 @@ run_fix() {
   fix_record="$(dotfile_record_file)"
   fix_record_dir="${fix_record%/*}"
   state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
-  if [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
+  # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it.
+  if [[ $fix_record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$fix_record_dir" ]]; then
+    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM ignores symlinks."
+    return 1
+  elif [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
     log "ERROR: $fix_record or its directory is a symlink; lightXDM ignores symlinks."
     return 1
   elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
-    log "ERROR: $fix_record_dir is not a directory."
+    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory."
     return 1
   elif [[ -d "$fix_record_dir" && ! -x "$fix_record_dir" ]]; then
     log "ERROR: $fix_record_dir is unsearchable; fix permissions before running --fix."
