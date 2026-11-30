@@ -4545,10 +4545,11 @@ show_install_status() {
   if [[ $config_parent_rc -eq 1 ]]; then
     config_skipped_at="$PATH_ISSUE_AT"
   elif [[ $config_parent_rc -eq 0 ]]; then
-    if [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+    # -e, as the shipped login gates test: a dangling or looping marker link pauses nothing and enables no journal.
+    if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
       autostart_paused=1
     fi
-    if [[ -e "$HOME/.config/lightxdm/session-journal" || -L "$HOME/.config/lightxdm/session-journal" ]]; then
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       session_journal=1
     fi
   fi
@@ -6922,7 +6923,7 @@ run_doctor() {
     perm_fix u+rx "$HOME/.config/lightxdm"
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
     issues=$((issues + 1))
-  elif [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+  elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — check logs: journalctl -b -t lightxdm, then resume: rm ~/.config/lightxdm/no-autostart"
@@ -8093,7 +8094,8 @@ run_fix() {
       ;;
   esac
 
-  if [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+  # A dangling marker link pauses nothing (the gates test -e), so it starts no recovery; --recover still removes it.
+  if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
     need_home_recover=1
   fi
 

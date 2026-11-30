@@ -19098,11 +19098,19 @@ fi
 
 # 3c) The markers are null exactly when the text says unknown: under a real ~/.config, a symlinked ~/.config/lightxdm is
 # skipped although its target holds both markers; a regular file at ~/.config holds no marker, so both stay false.
+# Under real directories a marker link reads as the shipped gates test it (-e): a dangling or self-looping link is
+# absent (false), a link to an existing file present (true).
 mkdir -p "$js_dir/mk_link_home/.config" "$js_dir/mk_link_target" "$js_dir/mk_file_home"
 ln -s "$js_dir/mk_link_target" "$js_dir/mk_link_home/.config/lightxdm"
 : >"$js_dir/mk_link_target/no-autostart"
 : >"$js_dir/mk_link_target/session-journal"
 : >"$js_dir/mk_file_home/.config"
+mkdir -p "$js_dir/mk_dangling_home/.config/lightxdm" "$js_dir/mk_loop_home/.config/lightxdm" "$js_dir/mk_target_home/.config/lightxdm"
+for mk_marker in no-autostart session-journal; do
+  ln -s "$js_dir/mk_missing/$mk_marker" "$js_dir/mk_dangling_home/.config/lightxdm/$mk_marker"
+  ln -s "$mk_marker" "$js_dir/mk_loop_home/.config/lightxdm/$mk_marker"
+  ln -s "$js_dir/mk_link_target/$mk_marker" "$js_dir/mk_target_home/.config/lightxdm/$mk_marker"
+done
 run_js_markers() {
   local mk_home="$1"
   shift
@@ -19113,9 +19121,12 @@ run_js_markers() {
     bash "$REPO_ROOT/install.sh" "$@"
 }
 mk_link_unknown="unknown ($js_dir/mk_link_home/.config/lightxdm is not a real directory; lightXDM skips symlinks there)"
-for mk_case in link file; do
+for mk_case in link file dangling loop target; do
   if [[ $mk_case == link ]]; then
     mk_json=None mk_pause="TTY1 auto-start: $mk_link_unknown" mk_journal="Session journal: $mk_link_unknown"
+  elif [[ $mk_case == target ]]; then
+    mk_json=True mk_pause="TTY1 auto-start: paused ($js_dir/mk_target_home/.config/lightxdm/no-autostart exists)"
+    mk_journal="Session journal: enabled ($js_dir/mk_target_home/.config/lightxdm/session-journal exists)"
   else
     mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled"
   fi
@@ -19130,7 +19141,7 @@ for mk_case in link file; do
     ! JSON_OUT="$mk_js_out" MK_JSON="$mk_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
-want = {"None": None, "False": False}[os.environ["MK_JSON"]]
+want = {"None": None, "False": False, "True": True}[os.environ["MK_JSON"]]
 assert d["tty1"]["autostart_paused"] is want, d
 assert d["tty1"]["session_journal"] is want, d
 PY
@@ -22383,6 +22394,59 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   doctor_report+=" pause-marker-x11-with-journal rc=$doc_rc out=[$doc_out];"
 fi
 
+# A dangling no-autostart link pauses nothing (the shipped gates test -e): --doctor reports auto-start as not paused
+# with no "Auto-start pause" check in text or --json, and --fix --dry-run finds nothing to fix
+reset_doctor_gnome_fixture
+ln -s "$doctor_dir/missing-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" != *"Auto-start status: ok (not paused)"* ||
+  "$doc_out" == *"Auto-start pause"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_dangling="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dangling.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_dangling.err" ]] ||
+  ! JSON_OUT="$doc_js_dangling" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert d["healthy"] is True, d
+assert "Auto-start pause" not in checks, checks
+assert checks["Auto-start status"]["status"] == "ok", checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dangling.err") out=[$doc_js_dangling];"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link-fix rc=$doc_rc out=[$doc_out];"
+fi
+
+# A link to an existing no-autostart (a stow-managed marker, say) still pauses auto-start, as the gates follow it:
+# --doctor fails "Auto-start pause" and --fix --dry-run plans the marker's removal
+reset_doctor_gnome_fixture
+: >"$doctor_dir/real-no-autostart"
+ln -s "$doctor_dir/real-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-target-link rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Remove auto-start pause marker: $doctor_home/.config/lightxdm/no-autostart"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-target-link-fix rc=$doc_rc out=[$doc_out];"
+fi
+
 # PAM login.pacnew package replacement + dropped keyring lines
 reset_doctor_gnome_fixture
 cat >"$doctor_etc/pam.d/login" <<'EOF'
@@ -24104,6 +24168,17 @@ doc_after_out="$(run_doctor_cmd --doctor 2>&1)" || doc_after_rec=$?
 if [[ $doc_after_rec -ne 0 || "$doc_after_out" != *"Doctor: PASS" ]]; then
   recover_ok=0
   recover_report+=" doctor-after-recover rc=$doc_after_rec out=[$doc_after_out];"
+fi
+
+# A dangling no-autostart link pauses nothing, but a recovery still cleans it up
+reset_doctor_gnome_fixture
+ln -s "$doctor_dir/missing-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -L "$doctor_home/.config/lightxdm/no-autostart" ||
+  "$rec_out" != *"Removed auto-start pause marker $doctor_home/.config/lightxdm/no-autostart"* ]]; then
+  recover_ok=0
+  recover_report+=" dangling-pause-link rc=$rec_rc out=[$rec_out];"
 fi
 
 # Recover X11 setup preserves & removes shadowing executable ~/.wayland-session and restores ~/.xinitrc
