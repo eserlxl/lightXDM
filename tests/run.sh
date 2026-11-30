@@ -5178,6 +5178,37 @@ if [[ $status_paused -eq 0 && "$out_paused" == *"auto-start on TTY1 stays paused
 else
   fail "main with no-autostart marker (status=$status_paused, output=$out_paused | disabled DM status=$status_paused_dm, output=$out_paused_dm)"
 fi
+# ...and for a marker rm cannot delete it names the remedy --doctor gives: a directory is moved aside (quoted for the
+# space in the home), and a read-only ~/.config/lightxdm gets its permission fix first (root can write it)
+paused_odd_home="$TMP_DIR/paused odd home"
+paused_odd_marker="$paused_odd_home/.config/lightxdm/no-autostart"
+paused_odd_report=""
+for paused_odd_case in dir read-only; do
+  [[ $paused_odd_case == dir || $EUID -ne 0 ]] || continue
+  rm -rf "$paused_odd_home"
+  mkdir -p "${paused_odd_marker%/*}"
+  if [[ $paused_odd_case == dir ]]; then
+    mkdir "$paused_odd_marker"
+    printf -v paused_odd_want "Run 'mv -- %q %q' to start i3" "$paused_odd_marker" "$paused_odd_marker.lightxdm-moved"
+  else
+    : >"$paused_odd_marker"
+    chmod 555 "${paused_odd_marker%/*}"
+    printf -v paused_odd_want "First fix permissions on %s (chmod u+rwx -- %q), then run 'rm ~/.config/lightxdm/no-autostart' to start i3" \
+      "${paused_odd_marker%/*}" "${paused_odd_marker%/*}"
+  fi
+  paused_odd_rc=0
+  paused_odd_out="$(HOME="$paused_odd_home" USER=testuser run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)" || paused_odd_rc=$?
+  chmod 755 "${paused_odd_marker%/*}"
+  if [[ $paused_odd_rc -ne 0 || "$paused_odd_out" != *"$paused_odd_want"* || ! -e "$paused_odd_marker" ]]; then
+    paused_odd_report+=" [$paused_odd_case rc=$paused_odd_rc out=$paused_odd_out]"
+  fi
+done
+rm -rf "$paused_odd_home"
+if [[ -z "$paused_odd_report" ]]; then
+  pass "main's paused summary moves a directory marker aside and fixes a read-only ~/.config/lightxdm first"
+else
+  fail "main's paused summary for a marker rm cannot delete:$paused_odd_report"
+fi
 
 # A PAM line that existed before install survives uninstall
 if [[ $can_unshare -eq 0 ]]; then
@@ -22692,6 +22723,34 @@ if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   doctor_report+=" pause-marker-target-link-fix rc=$doc_rc out=[$doc_out];"
 fi
 
+# A pause marker --recover cannot delete gets the remedy --recover gives: a directory is moved aside (the home has a
+# space, so the pin checks the quoting), and a read-only ~/.config/lightxdm gets its permission fix first, as
+# touching session-journal needs it too (root can write it)
+doc_pause_home="$doctor_dir/home sp"
+doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
+for doc_pause_case in dir read-only; do
+  [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
+  doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
+  if [[ $doc_pause_case == dir ]]; then
+    mkdir "$doc_pause_marker"
+    printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: mv -- %q %q)' \
+      "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
+  else
+    : >"$doc_pause_marker"
+    chmod 555 "${doc_pause_marker%/*}"
+    printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart)' \
+      "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}"
+  fi
+  doc_rc=0
+  doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "${doc_pause_marker%/*}"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_pause_want"* ]]; then
+    doctor_ok=0
+    doctor_report+=" pause-marker-$doc_pause_case rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -rf "$doc_pause_home"
+
 # PAM login.pacnew package replacement + dropped keyring lines
 reset_doctor_gnome_fixture
 cat >"$doctor_etc/pam.d/login" <<'EOF'
@@ -24448,6 +24507,35 @@ if [[ $rec_rc -ne 0 || -L "$doctor_home/.config/lightxdm/no-autostart" ||
   recover_ok=0
   recover_report+=" dangling-pause-link rc=$rec_rc out=[$rec_out];"
 fi
+
+# A pause marker --recover cannot delete stops the preview and the live run alike, with the same remedy, before any
+# dotfile is written: a directory there is moved aside (rm -f refuses it), and a read-only ~/.config/lightxdm gets
+# its permission fix (root can write it)
+rec_pause_marker="$doctor_home/.config/lightxdm/no-autostart"
+for rec_pause_case in dir read-only; do
+  [[ $rec_pause_case == dir || $EUID -ne 0 ]] || continue
+  reset_doctor_gnome_fixture
+  if [[ $rec_pause_case == dir ]]; then
+    mkdir "$rec_pause_marker"
+    printf -v rec_pause_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
+      "$rec_pause_marker" "$rec_pause_marker" "$rec_pause_marker.lightxdm-moved"
+  else
+    : >"$rec_pause_marker"
+    chmod 555 "${rec_pause_marker%/*}"
+    printf -v rec_pause_want 'Cannot search or write %s for %s; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "${rec_pause_marker%/*}" "$rec_pause_marker" "${rec_pause_marker%/*}" "${rec_pause_marker%/*}"
+  fi
+  for rec_pause_dry in --dry-run ""; do
+    rec_rc=0
+    rec_out="$(run_doctor_cmd --recover ${rec_pause_dry:+"$rec_pause_dry"} 2>&1)" || rec_rc=$?
+    if [[ $rec_rc -ne 1 || "$rec_out" != *"$rec_pause_want"* || ! -e "$rec_pause_marker" ||
+      -e "$doctor_home/.gpg-agent-gnome" || -e "$doctor_home/.gpg-agent-gnome.lightxdm.absent" ]]; then
+      recover_ok=0
+      recover_report+=" undeletable-pause-marker [$rec_pause_case ${rec_pause_dry:-live}] rc=$rec_rc out=[$rec_out];"
+    fi
+  done
+  chmod 755 "${rec_pause_marker%/*}"
+done
 
 # Recover X11 setup preserves & removes shadowing executable ~/.wayland-session and restores ~/.xinitrc
 reset_doctor_gnome_fixture
@@ -26270,6 +26358,43 @@ if [[ $EUID -ne 0 ]]; then
   fi
   chmod 755 "$doc_sp_home/.config/autostart"
   rm -rf "$doc_sp_home"
+fi
+# 9) A symlinked ~/.config/autostart or ~/.config stays a warning, whose advice is to make it a real directory and
+# then run --recover (which skips it until then); --fix refuses it. A symlinked ~/.config fails Auto-start pause too.
+for doc_link_dir in "$doctor_home/.config/autostart" "$doctor_home/.config"; do
+  reset_doctor_gnome_fixture
+  rm -rf "$doc_link_dir"
+  mkdir -p "$doctor_dir/dir_link_target"
+  ln -s "$doctor_dir/dir_link_target" "$doc_link_dir"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_fix_rc=0
+  doc_fix_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_fix_rc=$?
+  rm -rf "$doc_link_dir" "$doctor_dir/dir_link_target"
+  doc_link_rc=0
+  [[ $doc_link_dir != "$doctor_home/.config" ]] || doc_link_rc=1
+  if [[ $doc_rc -ne $doc_link_rc || $doc_fix_rc -ne 1 ||
+    "$doc_out" != *"Helper dotfiles: WARN ($doc_link_dir is not a real directory; lightXDM skips symlinks there — make $doc_link_dir a real directory (--fix refuses it until then), then run: $CMD_INSTALL --recover)"* ||
+    "$doc_fix_out" != *"ERROR: $doc_link_dir is not a real directory; lightXDM skips symlinks there."* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" symlinked-dir [$doc_link_dir] rc=$doc_rc fix-rc=$doc_fix_rc out=[$doc_out] fix=[$doc_fix_out];"
+  fi
+done
+# ...and next to a helper issue (an unreadable ~/.gpg-agent-gnome), making it real is the first step of the FAIL advice
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  mkdir -p "$doctor_dir/dir_link_target"
+  ln -s "$doctor_dir/dir_link_target" "$doctor_home/.config/autostart"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome"
+  rm -rf "$doctor_home/.config/autostart" "$doctor_dir/dir_link_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.config/autostart is not a real directory; lightXDM skips symlinks there — make $doctor_home/.config/autostart a real directory (--fix refuses it until then) and fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r -- $doc_q_gnome), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" symlinked-autostart-unreadable-gpg rc=$doc_rc out=[$doc_out];"
+  fi
 fi
 
 if [[ $doc_shell_syntax_ok -eq 1 ]]; then
@@ -30234,6 +30359,23 @@ if [[ $EUID -ne 0 ]]; then
     fix_ok=0
     fix_report+=" undeletable-pause-fix-recover fx_rc=$fx_rm_pause_rc rec_rc=$rec_rm_pause_rc fx_out=[$fx_rm_pause_out] rec_out=[$rec_rm_pause_out];"
   fi
+  # A directory pause marker, which run_recover cannot delete, stops --fix and its preview before sudo (the masked
+  # getty@tty1 needs it) and before the Xauthority repairs: the broken link stays
+  reset_fix_fixture xfce
+  mkdir -p "$fix_home/.config/lightxdm/no-autostart"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  printf 'masked\n' >"$fix_getty_file"
+  printf -v fx_pause_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
+    "$fix_home/.config/lightxdm/no-autostart" "$fix_home/.config/lightxdm/no-autostart" "$fix_home/.config/lightxdm/no-autostart.lightxdm-moved"
+  for fx_pause_dry in --dry-run ""; do
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix ${fx_pause_dry:+"$fx_pause_dry"} 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 1 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -d "$fix_home/.config/lightxdm/no-autostart" ||
+      "$fx_out" != *"$fx_pause_want"* || "$fx_out" == *"Fix plan"* ]]; then
+      fix_ok=0
+      fix_report+=" dir-pause-marker-xauth [${fx_pause_dry:-live}] rc=$fx_rc out=[$fx_out];"
+    fi
+  done
 fi
 
 # 11. Xauthority repairs in --fix on X11 targets (non-root) and untouched/Wayland safety

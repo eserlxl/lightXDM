@@ -6954,21 +6954,27 @@ run_doctor() {
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
     issues=$((issues + 1))
   elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    # The remedy --recover and --fix give when they refuse a marker they cannot delete (check_pause_marker_removable);
+    # the permission fix comes first, as touching session-journal needs it too.
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    local PAUSE_RESUME="" PAUSE_FIRST="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start' pause_first=""
+    pause_marker_remedy
+    if [[ -n "$PAUSE_FIRST" ]]; then
+      pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
+      pause_first="first $PAUSE_FIRST; "
+    fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — check logs: journalctl -b -t lightxdm, then resume: rm ~/.config/lightxdm/no-autostart"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
       if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
         pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
       fi
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      printf -v diag_msg '~/.config/lightxdm/no-autostart disables TTY1 auto-start — check %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart' "$pause_xorg_log"
+      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$PAUSE_RESUME"
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
     else
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "~/.config/lightxdm/no-autostart disables TTY1 auto-start — session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: $PAUSE_RESUME"
     fi
     issues=$((issues + 1))
   else
@@ -7044,15 +7050,18 @@ run_doctor() {
 
   local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
   if [[ $installed_any -eq 1 ]]; then
+    # --recover installs the autostart entry only into a real directory there, and --fix refuses to run until then.
     if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
       helper_bad_dir=1
       helper_warns+=("$HOME/.config is not a real directory; lightXDM skips symlinks there")
+      helper_steps+=("make $HOME/.config a real directory (--fix refuses it until then)")
     elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
       helper_bad_dir=1
       helper_dir="$HOME/.config"
     elif [[ -L "$HOME/.config/autostart" || ( -e "$HOME/.config/autostart" && ! -d "$HOME/.config/autostart" ) ]]; then
       helper_bad_dir=1
       helper_warns+=("$HOME/.config/autostart is not a real directory; lightXDM skips symlinks there")
+      helper_steps+=("make $HOME/.config/autostart a real directory (--fix refuses it until then)")
     elif [[ -d "$HOME/.config/autostart" && ! -x "$HOME/.config/autostart" ]]; then
       helper_bad_dir=1
       helper_dir="$HOME/.config/autostart"
@@ -7111,9 +7120,11 @@ run_doctor() {
     diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ ${#helper_warns[@]} -gt 0 ]]; then
-    local helper_joined=""
+    local helper_joined="" helper_advice="inspect or restore with: $recover_cmd"
     printf -v helper_joined '%s; ' "${helper_warns[@]}"
-    printf -v diag_msg '%s — inspect or restore with: %s' "${helper_joined%; }" "$recover_cmd"
+    # With no issue, the one step there can be is making a directory real.
+    [[ ${#helper_steps[@]} -eq 0 ]] || helper_advice="${helper_steps[0]}, then run: $recover_cmd"
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
     diag_record_check "$json_mode" "Helper dotfiles" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
@@ -7824,6 +7835,34 @@ validate_repair_target_de() {
   REPAIR_TEMPLATE="$template"
 }
 
+# Set PAUSE_RESUME to the command that clears the TTY1 pause marker and PAUSE_FIRST to the permission fix it needs
+# first ("" when none): rm cannot delete a real directory there, so it is moved aside, empty or not, and neither works
+# in a ~/.config/lightxdm lightXDM cannot write (perm_fix also sets PERM_OWNER).
+pause_marker_remedy() {
+  local marker="$HOME/.config/lightxdm/no-autostart"
+  PAUSE_RESUME="rm ~/.config/lightxdm/no-autostart" PAUSE_FIRST=""
+  if [[ -d "$marker" && ! -L "$marker" ]]; then
+    printf -v PAUSE_RESUME 'mv -- %q %q' "$marker" "$marker.lightxdm-moved"
+  fi
+  if [[ ! -w "${marker%/*}" ]]; then
+    perm_fix u+rwx "${marker%/*}"
+    PAUSE_FIRST="fix permissions on ${marker%/*}${PERM_FIX:+ ($PERM_FIX)}"
+  fi
+}
+
+# Refuse a pause marker run_recover could not delete before --recover or --fix changes anything, naming the remedy
+# --doctor gives. run_recover leaves a marker in a symlinked config directory alone, so that one passes.
+check_pause_marker_removable() {
+  local marker="$HOME/.config/lightxdm/no-autostart" PAUSE_RESUME="" PAUSE_FIRST=""
+  [[ ( -e "$marker" || -L "$marker" ) && ! -L "$HOME/.config" && ! -L "$HOME/.config/lightxdm" ]] || return 0
+  check_dotfile_dir_writable "$marker" || return 1
+  if [[ -d "$marker" && ! -L "$marker" ]]; then
+    pause_marker_remedy
+    log "ERROR: $marker is a directory; move it aside, then re-run: $PAUSE_RESUME"
+    return 1
+  fi
+}
+
 # Recover user session dotfiles and clear boot-loop pauses cleanly without sudo or package changes.
 run_recover() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" setup_shell="${3:-}" resolved_setup_shell=""
@@ -7838,6 +7877,7 @@ run_recover() {
     validate_setup_shell "$setup_shell" "$preview" || return 1
     resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
   fi
+  check_pause_marker_removable || return 1
 
   # Force fresh preservation/restoration semantics in copy_dotfile rather than --update skipping edits.
   local UPDATE_RUN=0
@@ -8213,6 +8253,10 @@ run_fix() {
       need_home_recover=1
     fi
   done
+  # run_recover stops at a pause marker it cannot delete: refuse it here, before sudo and the Xauthority repairs.
+  if [[ $need_home_recover -eq 1 ]]; then
+    check_pause_marker_removable || return 1
+  fi
 
   local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
   local FIX_GNOME_DE="$target_de" FIX_NEED_PAM_PROBE=0
@@ -11781,6 +11825,10 @@ EOF
   fi
   save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}"
   if [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
+    pause_marker_remedy
+    pause_run="Run '$PAUSE_RESUME'"
+    [[ -z "$PAUSE_FIRST" ]] || pause_run="First $PAUSE_FIRST, then run '$PAUSE_RESUME'"
     cat <<EOF
 
 lightXDM install complete!
@@ -11788,7 +11836,7 @@ lightXDM install complete!
 - $unlock_summary
 - Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists
 
-Run 'rm ~/.config/lightxdm/no-autostart' to start $de automatically at the next TTY1 login, then $test_summary_after_then.
+$pause_run to start $de automatically at the next TTY1 login, then $test_summary_after_then.
 EOF
   elif [[ -z "$shell_profile" && $is_wayland -eq 1 ]]; then
     cat <<EOF
