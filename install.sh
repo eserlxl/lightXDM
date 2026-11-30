@@ -808,7 +808,8 @@ check_dotfile_copyable() {
     return 1
   fi
   if [[ -f "$target" && ! -L "$target" && ! -r "$target" ]]; then
-    log "Cannot read $target to preserve it; fix permissions on $target and re-run."
+    perm_fix u+r "$target"
+    log "Cannot read $target$PERM_OWNER to preserve it; fix permissions on $target${PERM_FIX:+ ($PERM_FIX)} and re-run."
     return 1
   fi
   check_dotfile_dir_writable "$target"
@@ -7035,7 +7036,9 @@ run_doctor() {
   for helper_dot in \
     "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" \
     "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
-    if [[ "$helper_dot" == "$HOME/.config/"* && $helper_bad_dir -eq 1 ]]; then
+    # With no install recorded the directory checks above do not run, and a remedy through a symlinked
+    # ~/.config or ~/.config/autostart would act on a file outside the home.
+    if [[ "$helper_dot" == "$HOME/.config/"* ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
       continue
     fi
     if [[ -L "$helper_dot" ]]; then
@@ -8141,7 +8144,8 @@ run_fix() {
     "$active_gpg_helper" "$inactive_gpg_helper" \
     "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
     if [[ -f "$fix_dot" && ! -L "$fix_dot" && ! -r "$fix_dot" ]]; then
-      log "ERROR: $fix_dot is unreadable; fix permissions with chmod u+r before running --fix."
+      perm_fix u+r "$fix_dot"
+      log "ERROR: $fix_dot is unreadable$PERM_OWNER; fix permissions on $fix_dot${PERM_FIX:+ ($PERM_FIX)} before running --fix."
       return 1
     elif [[ -e "$fix_dot" && ! -L "$fix_dot" && ! -f "$fix_dot" ]]; then
       log "ERROR: $fix_dot is not a regular file; inspect or remove it before running --fix."
@@ -10302,10 +10306,6 @@ run_dotfile_updates() {
     fi
     if [[ -e "$target" && ! -f "$target" ]]; then
       log "WARNING: Refusing to replace non-regular path $target with $new_file."
-      return 1
-    fi
-    if [[ -f "$target" && ! -r "$target" ]]; then
-      log "WARNING: Cannot read $target to preserve edits before adopting $new_file."
       return 1
     fi
     case "$target" in

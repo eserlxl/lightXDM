@@ -24634,17 +24634,30 @@ if [[ $EUID -ne 0 ]]; then
     dot_guard_report+=" unreadable-target rc=$rec_rc out=[$rec_out];"
   fi
 
-  # 1b) --recover --dry-run stops on an unreadable dotfile with the same message instead of previewing it
+  # 1b) --recover --dry-run stops on an unreadable dotfile with the same message instead of previewing it, and
+  # the command it names, pasted as printed, lets the next dry run preview the file
   reset_doctor_gnome_fixture
-  printf '# private helper\n' >"$doctor_home/.gpg-agent-gnome"
-  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  rec_dot="$doctor_home/.gpg-agent-gnome"
+  printf '# private helper\n' >"$rec_dot"
+  chmod 000 "$rec_dot"
+  printf -v rec_fix_want 'chmod u+r -- %q' "$rec_dot"
+  printf -v rec_msg 'Cannot read %s to preserve it; fix permissions on %s (chmod u+r -- %q) and re-run.' "$rec_dot" "$rec_dot" "$rec_dot"
   rec_rc=0
   rec_out="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
-  chmod 644 "$doctor_home/.gpg-agent-gnome"
-  if [[ $rec_rc -ne 1 || "$rec_out" == *"Dotfile: $doctor_home/.gpg-agent-gnome"* ||
-    "$rec_out" != *"Cannot read $doctor_home/.gpg-agent-gnome to preserve it; fix permissions on $doctor_home/.gpg-agent-gnome and re-run."* ]]; then
+  rec_fix="${rec_out##*"fix permissions on $rec_dot ("}"
+  rec_fix="${rec_fix%%") and re-run."*}"
+  rec_fix_rc=1 rec_after_rc=1 rec_after=""
+  if [[ "$rec_fix" == "$rec_fix_want" ]]; then
+    rec_fix_rc=0
+    eval "$rec_fix" || rec_fix_rc=$?
+    rec_after_rc=0
+    rec_after="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_after_rc=$?
+  fi
+  chmod 644 "$rec_dot"
+  if [[ $rec_rc -ne 1 || "$rec_out" == *"Dotfile: $rec_dot"* || "$rec_out" != *"$rec_msg"* ||
+    $rec_fix_rc -ne 0 || $rec_after_rc -ne 0 || "$rec_after" != *"Dotfile: $rec_dot"* ]]; then
     dot_guard_ok=0
-    dot_guard_report+=" unreadable-target-dry-run rc=$rec_rc out=[$rec_out];"
+    dot_guard_report+=" unreadable-target-dry-run rc=$rec_rc fix=[$rec_fix] fix-rc=$rec_fix_rc after-rc=$rec_after_rc out=[$rec_out] after=[$rec_after];"
   fi
 
   # 1c) A dotfile directory lightXDM cannot search (600) or write (500), or with no ~/.config/autostart
@@ -25882,6 +25895,23 @@ if [[ $EUID -ne 0 ]]; then
     fi
   done
   rm -f "$doctor_home/.config/autostart"
+  # With no install recorded, --doctor names no chmod or chown for an unreadable autostart entry under a
+  # ~/.config or ~/.config/autostart symlinked out of the home: the remedy would act on the file there.
+  for own_link in "$doctor_home/.config" "$doctor_home/.config/autostart"; do
+    reset_doctor_gnome_fixture
+    rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.wayland-session"
+    mkdir -p "$doctor_dir/own_out/autostart"
+    : >"$doctor_dir/own_out/autostart/lightxdm-gpg-agent-tty.desktop"
+    chmod 000 "$doctor_dir/own_out/autostart/lightxdm-gpg-agent-tty.desktop"
+    rm -rf "$own_link"
+    ln -s "$doctor_dir/own_out${own_link#"$doctor_home/.config"}" "$own_link"
+    own_link_rc=0
+    own_link_out="$(run_doctor_cmd --doctor 2>&1)" || own_link_rc=$?
+    rm -rf "$own_link" "$doctor_dir/own_out"
+    if [[ $own_link_rc -ne 1 || "$own_link_out" != *"Install state: FAIL"* || "$own_link_out" == *chmod* || "$own_link_out" == *chown* ]]; then
+      own_report+=" [unreadable entry under symlinked $own_link, no install: rc=$own_link_rc out=$own_link_out]"
+    fi
+  done
   if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1 && [[ -d /root && ! -x /root ]]; then
     # run_doctor_cmd's env runs install.sh in bwrap, with the root-owned /root over ~/.config/autostart and
     # ~/.config/lightxdm; the home has a space, so the exact chown pins check the quoting too.
@@ -25908,6 +25938,37 @@ if [[ $EUID -ne 0 ]]; then
     rm -rf "$doctor_dir/bwrap_bin" "$own_home"
   else
     skip "install.sh names the owner of a root-owned ~/.config/autostart and chowns it back (needs bwrap, unprivileged user namespaces and an unsearchable /root)"
+  fi
+  # A system file the user cannot read (root's, so nobody's in bwrap), bound over ~/.bash_profile: --recover
+  # --dry-run and --fix --dry-run name its owner and the chown that makes it readable, quoted for the space.
+  own_src=""
+  for own_try in /etc/shadow /etc/gshadow /etc/sudoers; do
+    if [[ -f "$own_try" && ! -r "$own_try" ]]; then
+      own_src="$own_try"
+      break
+    fi
+  done
+  if [[ -n "$own_src" ]] && command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1; then
+    own_home="$doctor_dir/home sp"
+    own_bp="$own_home/.bash_profile"
+    doctor_home="$own_home" reset_doctor_gnome_fixture
+    mkdir -p "$doctor_dir/bwrap_bin"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind %q %q /usr/bin/env "$@"\n' "$own_src" "$own_bp" >"$doctor_dir/bwrap_bin/env"
+    chmod +x "$doctor_dir/bwrap_bin/env"
+    own_bp_owner="$(bwrap --dev-bind / / --ro-bind "$own_src" "$own_bp" stat -c %U -- "$own_bp")" || own_bp_owner=""
+    printf -v own_bp_cmd 'sudo chown testuser: -- %q && chmod u+r -- %q' "$own_bp" "$own_bp"
+    own_bp_rc=0
+    own_bp_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --recover --dry-run 2>&1)" || own_bp_rc=$?
+    own_bp_fix_rc=0
+    own_bp_fix_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --fix --dry-run 2>&1)" || own_bp_fix_rc=$?
+    if [[ -z "$own_bp_owner" || $own_bp_rc -ne 1 || $own_bp_fix_rc -ne 1 ||
+      "$own_bp_out" != *"Cannot read $own_bp (owned by $own_bp_owner) to preserve it; fix permissions on $own_bp ($own_bp_cmd) and re-run."* ||
+      "$own_bp_fix_out" != *"ERROR: $own_bp is unreadable (owned by $own_bp_owner); fix permissions on $own_bp ($own_bp_cmd) before running --fix."* ]]; then
+      own_report+=" [$own_src over ~/.bash_profile: owner=$own_bp_owner rc=$own_bp_rc/$own_bp_fix_rc recover=$own_bp_out fix=$own_bp_fix_out]"
+    fi
+    rm -rf "$doctor_dir/bwrap_bin" "$own_home"
+  else
+    skip "install.sh names the owner of a root-owned ~/.bash_profile and chowns it back (needs an unreadable /etc/shadow, /etc/gshadow or /etc/sudoers, bwrap and unprivileged user namespaces)"
   fi
   if [[ -z "$own_report" ]]; then
     pass "permission remedies name another owner, chown such a path back below a home the user owns, and never chown \$HOME, a path outside it or a symlink"
@@ -29696,7 +29757,9 @@ if [[ $EUID -ne 0 ]]; then
   fx_rc=0
   fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
   chmod 744 "$fix_home/.gpg-agent-gnome" 2>/dev/null || true
-  if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"is unreadable"* ]]; then
+  printf -v fx_unr_msg 'ERROR: %s is unreadable; fix permissions on %s (chmod u+r -- %q) before running --fix.' \
+    "$fix_home/.gpg-agent-gnome" "$fix_home/.gpg-agent-gnome" "$fix_home/.gpg-agent-gnome"
+  if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"$fx_unr_msg"* ]]; then
     fix_ok=0
     fix_report+=" helper-unreadable rc=$fx_rc out=[$fx_out];"
   fi
@@ -32282,8 +32345,10 @@ if [[ $EUID -ne 0 ]]; then
   set -e
   chmod 755 "$du_case/home/.xinitrc"
   rm -f "$du_case/home/.xinitrc.lightxdm-new"
+  printf -v du_unr_msg 'Cannot read %s to preserve it; fix permissions on %s (chmod u+r -- %q) and re-run.' \
+    "$du_case/home/.xinitrc" "$du_case/home/.xinitrc" "$du_case/home/.xinitrc"
   if [[ $du_unr_diff_rc -ne 0 || "$du_unr_diff_out" != *"current file is unreadable"* ||
-    $du_unr_acc_rc -eq 0 || "$du_unr_acc_out" != *"Cannot read $du_case/home/.xinitrc to preserve edits"* ]]; then
+    $du_unr_acc_rc -eq 0 || "$du_unr_acc_out" != *"$du_unr_msg"* ]]; then
     du_ok=0
     du_report+=" [unreadable-diff-accept rc=$du_unr_diff_rc/$du_unr_acc_rc out=$du_unr_diff_out|$du_unr_acc_out]"
   fi
