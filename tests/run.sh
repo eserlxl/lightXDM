@@ -4636,7 +4636,7 @@ if [[ $status_zsh_in -eq 0 && "$out_zsh_in" != *'~/~/'* &&
   "$out_fish_out" == *"Add the TTY1 auto-start block to \$XDG_CONFIG_HOME/fish/config.fish ("* &&
   "$out_fish_out" != *'~/.config/fish/config.fish'* &&
   $status_sh_other -eq 0 && "$out_sh_other" != *'~/~/'* &&
-  "$out_sh_other" == *'Add the TTY1 auto-start block to ~/.profile (see docs/startx-autologin.md)'* ]]; then
+  "$out_sh_other" == *"Add the TTY1 auto-start block to ~/.profile (see $REPO_ROOT/docs/startx-autologin.md)"* ]]; then
   pass "main non-bash missing-hook summary renders custom in-home, out-of-home, and ~/.profile paths without ~/~/ duplication"
 else
   fail "main non-bash summary env paths (zsh_in=$status_zsh_in:$out_zsh_in | zsh_out=$status_zsh_out:$out_zsh_out | fish_out=$status_fish_out:$out_fish_out | sh=$status_sh_other:$out_sh_other)"
@@ -9829,7 +9829,7 @@ PY
   vs_status=$?
   set -e
   if [[ $vs_status -eq 1 &&
-    "$vs_output" == *"Power-off: fail (org.freedesktop.login1.power-off needs authentication (pkcheck exited 2): Authorization requires authentication) — fix: log in on TTY1 so the session is active and local (check with: loginctl session-status), then see docs/polkit-support.md"* ]]; then
+    "$vs_output" == *"Power-off: fail (org.freedesktop.login1.power-off needs authentication (pkcheck exited 2): Authorization requires authentication) — fix: log in on TTY1 so the session is active and local (check with: loginctl session-status), then see $REPO_ROOT/docs/polkit-support.md"* ]]; then
     pass "--verify-session fails Power-off with fix when pkcheck denies power-off"
   else
     fail "--verify-session power-off deny prose (status=$vs_status, out=$vs_output)"
@@ -10708,6 +10708,30 @@ if [[ "$spaced_cmd" == 'bash '*'/dir\ with\ space/lightxdm/install.sh' && $space
   pass "a printed command names the script by its shell-escaped absolute path and runs from another directory"
 else
   fail "printed command from a path with a space (cmd=$spaced_cmd, status=$spaced_status)"
+fi
+# That tree has the package's shape, no docs/ beside install.sh: messages name the guide where the package installs it.
+mkdir -p "$TMP_DIR/getent_tcsh"
+cat >"$TMP_DIR/getent_tcsh/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
+  echo "testuser:x:1000:1000::/home/testuser:/usr/bin/tcsh"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$TMP_DIR/getent_tcsh/getent"
+pkg_doc_out="$(cd / && HOME="$spaced_home" USER=testuser PATH="$TMP_DIR/getent_tcsh:$PATH" STUB_LOG=/dev/null \
+  bash "$spaced_root/install.sh" --preflight 2>&1)" || true
+if [[ "$pkg_doc_out" == *"Login shell: WARN (/usr/bin/tcsh does not read ~/.bash_profile — add TTY1 auto-start block per /usr/share/doc/lightxdm/docs/startx-autologin.md)"* ]]; then
+  pass "--preflight run from the package layout names the guide under /usr/share/doc/lightxdm/docs"
+else
+  fail "--preflight package-layout guide path (out=$pkg_doc_out)"
+fi
+# LC_ALL=C: under tr_TR.UTF-8 the [a-z] range misses i, so docs/installation.md would not match.
+if LC_ALL=C grep -nE 'docs/[a-z-]+\.md|README\.md' "$REPO_ROOT/install.sh" "$REPO_ROOT"/lib/*.sh; then
+  fail "install.sh or lib/ names a guide by a checkout-relative path"
+else
+  pass "install.sh and lib/ name every guide through doc_path"
 fi
 rm -rf "$TMP_DIR/dir with space" "$spaced_home"
 resolved_plasma_override="$(HOME="$init_home" xinitrc_template plasma)"
@@ -12393,7 +12417,7 @@ fi
 
 output_gnome="$(USER="$gnome_user" run_main_with_stubs "$sudo_pw_dir" --de gnome --no-keyring 2>&1)"
 output_xfce="$(USER="$gnome_user" run_main_with_stubs "$sudo_pw_dir" --de xfce --no-keyring 2>&1)"
-if [[ "$output_gnome" == *"GNOME cannot lock the screen without GDM"* &&
+if [[ "$output_gnome" == *"GNOME cannot lock the screen without GDM (see $REPO_ROOT/docs/installation.md)."* &&
   "$output_xfce" != *"GNOME cannot lock the screen without GDM"* ]]; then
   pass "main warns that GNOME cannot lock the screen without GDM and omits warning for xfce"
 else
@@ -30546,7 +30570,7 @@ set -e
 
 if [[ $onb_gnome_rc -ne 0 || "$onb_gnome_out" != *"Existing setup: recorded for gnome"* ||
   "$onb_gnome_out" != *"--update --dry-run"* ||
-  "$onb_gnome_out" != *"GNOME note: GNOME cannot lock the screen without GDM"* ||
+  "$onb_gnome_out" != *"GNOME note: GNOME cannot lock the screen without GDM (see $REPO_ROOT/docs/installation.md)"* ||
   $onb_gnome_json_rc -ne 0 ]] ||
   { [[ $onb_have_python -eq 1 ]] && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
@@ -30828,7 +30852,7 @@ guided_gnome_out="$(printf '1\nn\n2\n4\n3\n' | env HOME="$guided_case/home" USER
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
 guided_gnome_rc=$?
 if [[ $guided_gnome_rc -ne 0 ||
-  "$guided_gnome_out" != *"Note: GNOME cannot lock the screen without GDM"* ||
+  "$guided_gnome_out" != *"Note: GNOME cannot lock the screen without GDM (see $REPO_ROOT/docs/installation.md)."* ||
   "$guided_gnome_out" != *"Equivalent command:"*"--de xfce --no-keyring --autologin"* ||
   "$guided_gnome_out" != *"TTY1 autologin:"* ||
   -s "$guided_case/sudo.log" ]]; then

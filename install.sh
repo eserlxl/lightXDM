@@ -317,7 +317,7 @@ run_verify_session() {
       pkcheck_err="${pkcheck_err//$'\n'/ }"
       power_detail="org.freedesktop.login1.power-off needs authentication (pkcheck exited $pkcheck_rc)"
       [[ -z "$pkcheck_err" ]] || power_detail+=": $pkcheck_err"
-      power_fix="log in on TTY1 so the session is active and local (check with: loginctl session-status), then see docs/polkit-support.md"
+      power_fix="log in on TTY1 so the session is active and local (check with: loginctl session-status), then see $(doc_path polkit-support.md)"
       failures=$((failures + 1))
     fi
   fi
@@ -5878,7 +5878,7 @@ run_preflight() {
       esac
       ;;
     unsupported)
-      printf -v diag_msg '%s does not read ~/.bash_profile — add TTY1 auto-start block per docs/startx-autologin.md' "$login_shell"
+      printf -v diag_msg '%s does not read ~/.bash_profile — add TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
       diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
       warnings=$((warnings + 1))
       ;;
@@ -5925,7 +5925,7 @@ run_preflight() {
       first_de="${detected_des[0]}"
       diag_record_check "$json_mode" "Detected desktop(s)" "info" "${detected_des[*]}" "${detected_des[*]}"
       if [[ " ${detected_des[*]} " == *" gnome "* ]]; then
-        diag_msg="GNOME cannot lock the screen without GDM (see docs/installation.md)"
+        diag_msg="GNOME cannot lock the screen without GDM (see $(doc_path installation.md))"
         diag_record_check "$json_mode" "GNOME note" "info" "$diag_msg" "$diag_msg"
       fi
       if [[ $blockers -eq 0 ]]; then
@@ -6234,7 +6234,7 @@ run_guided_wizard() {
     fi
 
     if [[ "$chosen_kind" == builtin && "$chosen_de" == gnome ]]; then
-      printf '\nNote: GNOME cannot lock the screen without GDM (see docs/installation.md).\n'
+      printf '\nNote: GNOME cannot lock the screen without GDM (see %s).\n' "$(doc_path installation.md)"
       while true; do
         printf 'Continue with gnome? [Y/n]: '
         if ! IFS= read -r gnome_confirm; then
@@ -6885,7 +6885,7 @@ run_doctor() {
         fi
         ;;
       unsupported)
-        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per docs/startx-autologin.md' "$login_shell"
+        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
         diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
         warnings=$((warnings + 1))
         ;;
@@ -11574,7 +11574,7 @@ EOF
     apply_gpg_setup "$setup_gpg" 0 "$gpg_ssh" "$de" "$keyring" || exit 1
     completed_steps+=("$install_step")
   fi
-  local login_shell shell_profile="" shell_hint="docs/startx-autologin.md" shell_hook_configured=0
+  local login_shell shell_profile="" shell_hint="" shell_hook_configured=0
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status "$real_user"
@@ -11610,19 +11610,19 @@ EOF
           symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
             main_hook_problem=1
             shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see docs/startx-autologin.md)"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
             log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and update with $shell_hint."
             ;;
           *)
             shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see docs/startx-autologin.md)"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
             ;;
         esac
       fi
     else
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       shell_profile="~/.profile"
-      shell_hint="see docs/startx-autologin.md"
+      shell_hint="see $(doc_path startx-autologin.md)"
     fi
     if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
       if [[ $main_env_outside -eq 1 ]]; then
@@ -11723,7 +11723,7 @@ EOF
   fi
 
   if [[ "$de" == gnome ]]; then
-    log "WARNING: GNOME cannot lock the screen without GDM (see README.md, Before you install)."
+    log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
   fi
 }
 

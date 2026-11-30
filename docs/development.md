@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules install.sh sources (common.sh: log, script_cmd, check_root)
+├── lib/                     # modules install.sh sources (common.sh: log, script_cmd, doc_path, check_root)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
