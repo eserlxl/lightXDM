@@ -21999,7 +21999,7 @@ run_doctor_cmd() {
     SWAY_CONF="${DOCTOR_SWAY_CONF-${SWAY_CONF:-/nonexistent}}" \
     HYPRLAND_CONF="${DOCTOR_HYPRLAND_CONF-${HYPRLAND_CONF:-/nonexistent}}" \
     PATH="$doctor_bin:/usr/bin:/bin" \
-    bash "$REPO_ROOT/install.sh" "$@"
+    ${DOCTOR_UNSET_HOME:+env -u HOME} bash ${DOCTOR_XTRACE:+-x} "$REPO_ROOT/install.sh" "$@"
 }
 
 reset_doctor_gnome_fixture() {
@@ -25004,7 +25004,7 @@ for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
   if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
     "$sym_doc_out" != *"Home directory: FAIL ($doctor_home is a symlink to $sym_doc_real, and $sym_doc_top is writable by group or others;"* ||
     "$sym_doc_out" != *"run as root: usermod -d $sym_doc_real testuser)"* ||
-    ("$sym_doc_shell" != */tcsh && "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"*) ]]; then
+    "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ]]; then
     sym_doc_report+=" [$sym_doc_shell untrusted: rc=$sym_doc_rc, out=$sym_doc_out]"
   fi
   for sym_doc_args in "--doctor" "--doctor --json"; do
@@ -25016,6 +25016,14 @@ for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
       sym_doc_report+=" [$sym_doc_shell trusted $sym_doc_args: out=$sym_doc_out, want=$sym_doc_want]"
     fi
   done
+  # Without ~/.wayland-session the Session launcher names --recover, which refuses that home as well.
+  rm -f "$doctor_dir/home_real/.wayland-session"
+  chmod g+w "$doctor_dir"
+  sym_doc_wl_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd --doctor 2>&1)" || true
+  chmod g-w "$doctor_dir"
+  if [[ "$sym_doc_wl_out" != *"Session launcher: FAIL (missing $doctor_home/.wayland-session for de=gnome — restore with: $CMD_INSTALL --recover once the Home directory check passes)"* ]]; then
+    sym_doc_report+=" [$sym_doc_shell untrusted without ~/.wayland-session: out=$sym_doc_wl_out]"
+  fi
   rm -f "$doctor_home"
   mv "$doctor_dir/home_real" "$doctor_home"
 done
@@ -25051,13 +25059,51 @@ if [[ -z "$sym_doc_report" ]]; then
 else
   fail "--doctor symlinked home:$sym_doc_report"
 fi
-# --doctor fails the Home directory check for a missing home, as the writers refuse it.
-miss_doc_rc=0
-miss_doc_out="$(doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || miss_doc_rc=$?
-if [[ $miss_doc_rc -eq 1 && "$miss_doc_out" == *"Home directory: FAIL ($doctor_dir/missing_home)"* ]]; then
-  pass "--doctor fails the Home directory check for a missing home, as the writers refuse it"
+# --doctor fails the Home directory check for a missing, regular-file, empty or unset home, as the writers refuse it,
+# skips the Login shell check for every login shell, and words each remedy that names a writer command as applying
+# once that check passes. The install record stays readable through XDG_STATE_HOME; an enabled display manager adds
+# a --fix remedy, and a de=xfce record next to the GNOME PAM block another.
+miss_doc_report=""
+for miss_doc_row in missing:bash:gnome file:bash:gnome empty:bash:gnome unset:bash:gnome missing:zsh:xfce; do
+  IFS=: read -r miss_doc_kind miss_doc_shell miss_doc_de <<<"$miss_doc_row"
+  reset_doctor_gnome_fixture
+  [[ "$miss_doc_de" == gnome ]] || printf 'de=%s\nno_packages=1\n' "$miss_doc_de" >"$doctor_state/lightxdm/install-choices"
+  miss_doc_home="$doctor_dir/missing_home" miss_doc_shown="$doctor_dir/missing_home" miss_doc_unset=""
+  case "$miss_doc_kind" in
+    file)
+      miss_doc_home="$doctor_dir/file_home" miss_doc_shown="$doctor_dir/file_home"
+      : >"$miss_doc_home"
+      ;;
+    empty) miss_doc_home="" miss_doc_shown="<unset>" ;;
+    unset) miss_doc_shown="<unset>" miss_doc_unset=1 ;;
+  esac
+  miss_doc_rc=0
+  miss_doc_out="$(DOCTOR_UNSET_HOME="$miss_doc_unset" FAKE_SHELL="/usr/bin/$miss_doc_shell" FAKE_SDDM_STATE=enabled \
+    doctor_home="$miss_doc_home" run_doctor_cmd --doctor 2>&1)" || miss_doc_rc=$?
+  rm -f "$doctor_dir/file_home"
+  # With the qualified remedies taken out, no writer command may be left.
+  miss_doc_rest="${miss_doc_out//--recover once the Home directory check passes/}"
+  miss_doc_rest="${miss_doc_rest//--fix once the Home directory check passes/}"
+  if [[ $miss_doc_rc -ne 1 || "$miss_doc_out" != *"Home directory: FAIL ($miss_doc_shown)"* ||
+    "$miss_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ||
+    "$miss_doc_out" != *"Session launcher: FAIL (missing "*" — restore with: $CMD_INSTALL --recover once the Home directory check passes)"* ||
+    "$miss_doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix once the Home directory check passes (or: "* ||
+    "$miss_doc_rest" == *"--recover"* || "$miss_doc_rest" == *"--fix"* ]]; then
+    miss_doc_report+=" [$miss_doc_row: rc=$miss_doc_rc, out=$miss_doc_out]"
+  fi
+done
+# A safe home keeps the Login shell check and the plain remedies under bash -x too, where the Home directory check's
+# captured output holds trace lines.
+reset_doctor_gnome_fixture
+miss_doc_out="$(DOCTOR_XTRACE=1 FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>/dev/null)" || true
+if [[ "$miss_doc_out" == *"home directory refused"* || "$miss_doc_out" == *" once the Home directory check passes"* ||
+  "$miss_doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: "* ]]; then
+  miss_doc_report+=" [safe home under bash -x: out=$miss_doc_out]"
+fi
+if [[ -z "$miss_doc_report" ]]; then
+  pass "--doctor fails the Home directory check for an unset, empty, missing or non-directory home and words writer remedies for after it passes"
 else
-  fail "--doctor missing home: rc=$miss_doc_rc, out=$miss_doc_out"
+  fail "--doctor refused home:$miss_doc_report"
 fi
 
 # --recover refuses a ~/.bash_profile or GPG helper that is not a regular file, so --doctor says to move it

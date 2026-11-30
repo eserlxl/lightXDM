@@ -6452,10 +6452,13 @@ run_doctor() {
     real_user="$(id -un 2>/dev/null || true)"
   fi
   # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
-  local home_reason=""
+  local home_reason="" home_wait=""
   if ! home_reason="$(check_home_dir_safe 2>&1)"; then
     diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     issues=$((issues + 1))
+    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed. Set here,
+    # as home_reason also holds bash -x trace lines when the check passes.
+    home_wait=" once the Home directory check passes"
   fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
@@ -6473,21 +6476,21 @@ run_doctor() {
     # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a
     # symlinked or non-directory parent, so those need fixing by hand first.
     if [[ $choices_parent_rc -eq 1 ]]; then
-      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>' "$PATH_ISSUE_AT" "$install_cmd"
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "$home_wait"
     else
-      printf -v diag_msg '%s is a symlink; re-run %s --de <id>' "$choices_file" "$install_cmd"
+      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "$home_wait"
     fi
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $choices_parent_rc -eq 2 ]]; then
     choices_kind="not-dir"
-    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>' "$PATH_ISSUE_AT" "$install_cmd"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "$home_wait"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
     choices_kind="not-regular"
     # The re-run's mv -T cannot replace a directory here.
-    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>' "$choices_file" "$install_cmd"
+    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "$home_wait"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" ]]; then
@@ -6499,6 +6502,7 @@ run_doctor() {
   # --recover needs a saved desktop; without one it exits "No saved install choices", so name --de.
   recover_cmd="$install_cmd --recover"
   [[ -n "$de" ]] || recover_cmd+=" --de <id>"
+  recover_cmd+="$home_wait"
 
   local installed_any=0
   if [[ "$choices_kind" != "not-recorded" || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
@@ -6533,7 +6537,7 @@ run_doctor() {
         expected_mode="x11"
       fi
       if [[ ! -f "$template" ]]; then
-        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template%s --de %s' "$template" "$de" "$install_cmd" "$init_wayland_flag" "$de"
+        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template%s --de %s%s' "$template" "$de" "$install_cmd" "$init_wayland_flag" "$de" "$home_wait"
         diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
         issues=$((issues + 1))
       fi
@@ -6627,15 +6631,15 @@ run_doctor() {
     fi
   elif [[ $installed_any -eq 1 ]]; then
     if [[ -L "$wl" && ! -e "$wl" ]]; then
-      printf -v diag_msg 'broken symlink %s — remove or run: %s --de <id>' "$wl" "$install_cmd"
+      printf -v diag_msg 'broken symlink %s — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$wl" && ! -f "$wl" ]]; then
-      printf -v diag_msg '%s is a symlink to a non-regular file — remove or run: %s --de <id>' "$wl" "$install_cmd"
+      printf -v diag_msg '%s is a symlink to a non-regular file — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$wl" && ! -f "$wl" ]]; then
-      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>' "$wl" "$install_cmd"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$wl" && -x "$wl" ]]; then
@@ -6653,15 +6657,15 @@ run_doctor() {
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$xi" && ! -e "$xi" ]]; then
-      printf -v diag_msg 'broken symlink %s — restore with: %s --de <id>' "$xi" "$install_cmd"
+      printf -v diag_msg 'broken symlink %s — restore with: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$xi" && ! -f "$xi" ]]; then
-      printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s --de <id>' "$xi" "$install_cmd"
+      printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$xi" && ! -f "$xi" ]]; then
-      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>' "$xi" "$install_cmd"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$xi" ]]; then
@@ -6680,7 +6684,7 @@ run_doctor() {
         active_launcher="$xi"
       fi
     else
-      printf -v diag_msg 'missing %s or %s — re-run %s --de <id>' "$wl" "$xi" "$install_cmd"
+      printf -v diag_msg 'missing %s or %s — re-run %s --de <id>%s' "$wl" "$xi" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     fi
@@ -6731,7 +6735,7 @@ run_doctor() {
     elif [[ -n "$active_launcher" && -r "$active_launcher" ]] &&
       [[ "$(sha256sum <"$active_launcher")" != "$(sha256sum <"$template")" ]] &&
       dotfile_unchanged "$active_launcher" "$template"; then
-      printf -v diag_msg '%s differs from %s — apply with: %s' "$template" "$active_launcher" "$update_cmd"
+      printf -v diag_msg '%s differs from %s — apply with: %s%s' "$template" "$active_launcher" "$update_cmd" "$home_wait"
       diag_record_check "$json_mode" "Session template" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
@@ -6759,14 +6763,13 @@ run_doctor() {
   local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   if [[ $installed_any -eq 1 ]]; then
     local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
-    local doc_home="${HOME%/}"
-    # The home symlink is still here only when follow_home_link refused it: the Home directory check
-    # says why, and --recover or --setup-shell refuse it too.
-    if [[ "$SHELL_HOOK_STATUS_STATE" == refused-symlink-dir && -L "${doc_home:-/}" ]]; then
-      doc_hook_kind="symlinked-home"
+    # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
+    # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
+    if [[ -n "$home_wait" ]]; then
+      doc_hook_kind="refused-home"
     fi
     case "$doc_hook_kind" in
-      symlinked-home)
+      refused-home)
         diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
         ;;
       bash)
@@ -6953,7 +6956,7 @@ run_doctor() {
     fi
   done
   if [[ ${#pending_files[@]} -gt 0 ]]; then
-    printf -v diag_msg '%s — review with: %s --dotfile-updates diff (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd"
+    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd" "$home_wait"
     diag_record_check "$json_mode" "Pending dotfile updates" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
@@ -6985,7 +6988,7 @@ run_doctor() {
     # --update needs a saved desktop; without one, a plain install records it and refreshes the same files.
     local outdated_cmd="$update_cmd"
     [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>"
-    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$outdated_cmd"
+    printf -v diag_msg '%s — refresh with: %s%s' "${outdated_files[*]}" "$outdated_cmd" "$home_wait"
     diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
@@ -7106,13 +7109,13 @@ run_doctor() {
         diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
-        local gpg_fix="rerun: $install_cmd --setup-gpg auto"
+        local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
         # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the
         # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone.
         if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 1 ]]; then
           gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
         elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
-          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove) so the pinentry-program line outside it applies"
+          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
         fi
         printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
           "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
@@ -7121,8 +7124,8 @@ run_doctor() {
       fi
       ;;
     malformed)
-      printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto' \
-        "$GPG_SETUP_STATUS_PATH" "$install_cmd"
+      printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto%s' \
+        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
       issues=$((issues + 1))
       ;;
@@ -7187,8 +7190,8 @@ run_doctor() {
         -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
       if login_file_replaced_by_package 1; then
         if [[ -n "$de" ]]; then
-          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s or %s %s' \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
         else
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s %s' \
             "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
@@ -7364,7 +7367,8 @@ run_doctor() {
         diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
         ;;
       stale-non-gnome)
-        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+        # The message ends with its --fix remedy.
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG$home_wait"
         warnings=$((warnings + 1))
         ;;
       other-user)
@@ -7392,7 +7396,7 @@ run_doctor() {
         if [[ -z "$de" || "$de" == gnome ]]; then
           printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         else
-          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd"
+          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$home_wait"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -7402,8 +7406,8 @@ run_doctor() {
           printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then restore with: %s %s" \
             "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         else
-          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix" \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd"
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$home_wait"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -7418,7 +7422,7 @@ run_doctor() {
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         else
-          printf -v diag_msg '%s — fix with: %s --fix' "$GNOME_PAM_STATUS_MSG" "$install_cmd"
+          printf -v diag_msg '%s — fix with: %s --fix%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$home_wait"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
@@ -7532,7 +7536,7 @@ run_doctor() {
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
       # --fix records the unit so uninstall.sh can re-enable it; it needs a saved desktop.
       if [[ -n "$de" ]]; then
-        printf -v diag_msg '%s enabled — disable with: %s --fix (or: sudo systemctl disable %s)' "${enabled_dms[*]}" "$install_cmd" "${dm_disable_units% }"
+        printf -v diag_msg '%s enabled — disable with: %s --fix%s (or: sudo systemctl disable %s)' "${enabled_dms[*]}" "$install_cmd" "$home_wait" "${dm_disable_units% }"
       else
         printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s' "${enabled_dms[*]}" "${dm_disable_units% }"
       fi
