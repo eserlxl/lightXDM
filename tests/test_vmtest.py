@@ -444,51 +444,122 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
                 self.assertEqual(installed[signal.SIGHUP], [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL]
                                  if hup is signal.SIG_DFL else [signal.SIG_IGN, signal.SIG_IGN])
 
-    @unittest.skipUnless(os.access("/dev/kvm", os.R_OK | os.W_OK), "qemu-arch.sh needs /dev/kvm")
-    def test_qemu_arch_forwards_sigterm_and_sigint_to_its_vm_jobs_and_waits_for_them(self):
+    # A terminal sends Ctrl-C to its whole foreground process group; kill sends TERM or HUP to the harness
+    # alone.
+    SENDS = ((signal.SIGTERM, lambda proc: proc.send_signal(signal.SIGTERM)),
+             (signal.SIGINT, lambda proc: os.killpg(proc.pid, signal.SIGINT)),
+             (signal.SIGHUP, lambda proc: proc.send_signal(signal.SIGHUP)))
+    QEMU_TOOL_STUBS = {
+        "qemu-system-x86_64": "exit 0",
+        "ssh": "exit 0",
+        "ssh-keygen": 'while [[ $# -gt 0 ]]; do [[ "$1" != -f ]] || touch "$2" "$2.pub"; shift; done',
+    }
+    # The real docker CLI hands INT, TERM and HUP to the container, whose PID 1 ignores them, so this run
+    # survives them too and ends half a second after docker kill names its container (run-ended shows that
+    # the harness waited for it). docker kill fails while the container does not exist yet; with
+    # STUB_CREATE_LATE the run creates it only after such a failed kill, and with STUB_KILL_RC=1 the kill
+    # stops it but still fails, as docker kill does on a container that is already stopping.
+    DOCKER_KILL_STUB = """case "$1" in
+  info) exit 0 ;;
+  kill)
+    [[ -e "$LIGHTXDM_VM_DIR/created" ]] || { : >"$LIGHTXDM_VM_DIR/kill-failed"; exit 1; }
+    : >"$LIGHTXDM_VM_DIR/killed-$2"
+    exit "${STUB_KILL_RC:-0}" ;;
+  run)
+    while [[ $# -gt 0 && "$1" != --name ]]; do shift; done
+    trap : INT TERM HUP
+    : >"$LIGHTXDM_VM_DIR/run-started"
+    [[ -z "${STUB_CREATE_LATE:-}" ]] || until [[ -e "$LIGHTXDM_VM_DIR/kill-failed" ]]; do sleep 0.1; done
+    : >"$LIGHTXDM_VM_DIR/created"
+    until [[ -e "$LIGHTXDM_VM_DIR/killed-$2" ]]; do sleep 0.1; done
+    sleep 0.5
+    : >"$LIGHTXDM_VM_DIR/run-ended"
+    exit 137 ;;
+  *) exit 1 ;;
+esac"""
+    # Each case: name, sender, the stub file whose creation triggers the signal, stub settings. The container
+    # runs (one case per signal), does not exist yet (an image pull, the CLI start-up), or refuses the kill:
+    # the trap must retry docker kill while docker runs and stop once docker has ended.
+    KILL_CASES = (*((sig.name, send, "created", {}) for sig, send in SENDS),
+                  ("SIGTERM-before-create", SENDS[0][1], "run-started", {"STUB_CREATE_LATE": "1"}),
+                  ("SIGTERM-kill-fails", SENDS[0][1], "created", {"STUB_KILL_RC": "1"}))
+
+    def _stub_bin(self, stubs):
         bin_dir = os.path.join(self.tmpdir.name, "bin")
         os.makedirs(bin_dir)
-        stubs = {
-            "docker": '[[ "$1" != run ]] || touch "$LIGHTXDM_VM_DIR/BUILD_DONE"',
-            "qemu-system-x86_64": "exit 0",
-            "ssh": "exit 0",
-            "ssh-keygen": 'while [[ $# -gt 0 ]]; do [[ "$1" != -f ]] || touch "$2" "$2.pub"; shift; done',
-            # The VM job (python3 -B vmtest.py <spec> <repo> <vm-dir> <port>) records the forwarded SIGTERM.
-            "python3": 'trap \'echo stopped > "$5/job-stopped"; exit 0\' TERM; : > "$5/job-started"\n'
-                       "while :; do sleep 0.1; done",
-        }
         for name, body in stubs.items():
             with open(os.path.join(bin_dir, name), "w", encoding="utf-8") as f:
                 f.write(f"#!/usr/bin/env bash\n{body}\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
-        # A terminal sends Ctrl-C to its whole foreground process group; the VM job ignores SIGINT as a
-        # background job, so only the harness can stop it.
-        for sig, send in ((signal.SIGTERM, lambda proc: proc.send_signal(signal.SIGTERM)),
-                          (signal.SIGINT, lambda proc: os.killpg(proc.pid, signal.SIGINT))):
+        return bin_dir
+
+    def _signal_harness(self, bin_dir, argv, vm_dir, marker, send, stub_env=None):
+        """Run a harness with the stubs first in PATH, signal it once vm_dir/marker exists, return pid and rc."""
+        os.makedirs(vm_dir)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "LIGHTXDM_VM_DIR": vm_dir,
+               "HOME": self.tmpdir.name, **(stub_env or {})}
+        # A suite run as a background job inherits SIGINT ignored, one run under nohup SIGHUP ignored, and
+        # bash cannot trap a signal ignored at its start.
+        harness = subprocess.Popen(["bash", *argv], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True,
+                                   preexec_fn=lambda: (signal.signal(signal.SIGINT, signal.SIG_DFL),
+                                                       signal.signal(signal.SIGHUP, signal.SIG_DFL)))
+        try:
+            deadline = time.monotonic() + 60
+            while not os.path.exists(os.path.join(vm_dir, marker)) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            send(harness)
+            return harness.pid, harness.wait(timeout=60)
+        finally:
+            try:  # a job outlives a harness without the trap
+                os.killpg(harness.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            harness.wait()
+
+    @unittest.skipUnless(os.access("/dev/kvm", os.R_OK | os.W_OK), "qemu-arch.sh needs /dev/kvm")
+    def test_qemu_arch_forwards_sigterm_sigint_and_sighup_to_its_vm_jobs_and_waits_for_them(self):
+        bin_dir = self._stub_bin({
+            **self.QEMU_TOOL_STUBS,
+            "docker": '[[ "$1" != run ]] || touch "$LIGHTXDM_VM_DIR/BUILD_DONE"',
+            # The VM job (python3 -B vmtest.py <spec> <repo> <vm-dir> <port>) records the forwarded SIGTERM.
+            "python3": 'trap \'echo stopped > "$5/job-stopped"; exit 0\' TERM; : > "$5/job-started"\n'
+                       "while :; do sleep 0.1; done",
+        })
+        # The VM job ignores SIGINT as a background job, so only the harness can stop it.
+        for sig, send in self.SENDS:
             with self.subTest(signal=sig.name):
                 vm_dir = os.path.join(self.tmpdir.name, f"vm-{sig.name}")
-                env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "LIGHTXDM_VM_DIR": vm_dir,
-                       "HOME": self.tmpdir.name}
-                # A suite run as a background job inherits SIGINT ignored, and bash cannot trap a signal
-                # ignored at its start.
-                harness = subprocess.Popen(["bash", os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], env=env,
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, start_new_session=True,
-                                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-                try:
-                    deadline = time.monotonic() + 60
-                    while not os.path.exists(os.path.join(vm_dir, "job-started")) and time.monotonic() < deadline:
-                        time.sleep(0.1)
-                    send(harness)
-                    rc = harness.wait(timeout=60)
-                finally:
-                    try:  # the job outlives a harness without the trap
-                        os.killpg(harness.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    harness.wait()
+                _, rc = self._signal_harness(bin_dir, [os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], vm_dir,
+                                             "job-started", send)
                 self.assertEqual(rc, 130)
                 self.assertTrue(os.path.exists(os.path.join(vm_dir, "job-stopped")))
+
+    @unittest.skipUnless(os.access("/dev/kvm", os.R_OK | os.W_OK), "qemu-arch.sh needs /dev/kvm")
+    def test_qemu_arch_kills_its_image_build_on_sigint_sigterm_and_sighup(self):
+        bin_dir = self._stub_bin({**self.QEMU_TOOL_STUBS, "docker": self.DOCKER_KILL_STUB,
+                                  "python3": ': > "$5/job-started"'})
+        for case, send, marker, stub_env in self.KILL_CASES:
+            with self.subTest(case=case):
+                vm_dir = os.path.join(self.tmpdir.name, f"vm-{case}")
+                pid, rc = self._signal_harness(bin_dir, [os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], vm_dir,
+                                               marker, send, stub_env)
+                self.assertEqual(rc, 130)
+                self.assertTrue(os.path.exists(os.path.join(vm_dir, f"killed-lightxdm-vm-build-{pid}")))
+                self.assertTrue(os.path.exists(os.path.join(vm_dir, "run-ended")))
+                self.assertFalse(os.path.exists(os.path.join(vm_dir, "job-started")))
+
+    def test_docker_arch_kills_its_container_on_sigint_sigterm_and_sighup(self):
+        bin_dir = self._stub_bin({"docker": self.DOCKER_KILL_STUB})
+        # docker-arch.sh ignores LIGHTXDM_VM_DIR; only the stub writes there.
+        for case, send, marker, stub_env in self.KILL_CASES:
+            with self.subTest(case=case):
+                vm_dir = os.path.join(self.tmpdir.name, f"vm-{case}")
+                pid, rc = self._signal_harness(bin_dir, [os.path.join(TESTS_DIR, "docker-arch.sh")], vm_dir,
+                                               marker, send, stub_env)
+                self.assertEqual(rc, 130)
+                self.assertTrue(os.path.exists(os.path.join(vm_dir, f"killed-lightxdm-docker-arch-{pid}")))
+                self.assertTrue(os.path.exists(os.path.join(vm_dir, "run-ended")))
 
     def test_main_success_and_keep_mode_writes_done_line(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:

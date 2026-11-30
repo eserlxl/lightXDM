@@ -87,7 +87,14 @@ if [[ $in_container -eq 0 ]]; then
     exit "$strict"
   fi
 
-  if ! docker run --rm -e LIGHTXDM_IN_CONTAINER=1 -v "$REPO_ROOT:/repo:ro" archlinux:latest bash /repo/tests/docker-arch.sh --in-container; then
+  # docker kill stops the container: a foreground docker run hands Ctrl-C to the container's PID 1,
+  # which ignores it, and bash would run the trap only after the run; a trapped signal ends wait at once.
+  # docker kill fails while the container does not exist yet (an image pull, the CLI start-up), so the
+  # trap retries it while the docker job runs (jobs -pr: $! is unset under set -u before the job starts).
+  run_name="lightxdm-docker-arch-$$"
+  trap 'until docker kill "$run_name" >/dev/null 2>&1 || [[ -z "$(jobs -pr)" ]]; do sleep 1; done; wait; exit 130' INT TERM HUP
+  docker run --rm --name "$run_name" -e LIGHTXDM_IN_CONTAINER=1 -v "$REPO_ROOT:/repo:ro" archlinux:latest bash /repo/tests/docker-arch.sh --in-container &
+  if ! wait $!; then
     echo "FAIL: Docker Arch package/PAM test failed"
     exit 1
   fi

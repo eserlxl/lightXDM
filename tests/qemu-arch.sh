@@ -151,12 +151,24 @@ if [[ "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)" != "$stamp" || ! -f "$V
   printf '%s\n' "$pkgs" >"$VM_DIR/pkgs.txt"
   cp "$REPO_ROOT/tests/qemu/build-image.sh" "$VM_DIR/build-image.sh"
   rm -f "$VM_DIR/BUILD_DONE" "$VM_DIR/BUILD_FAILED" "$VM_DIR/image.stamp"
-  if ! docker run --rm --privileged -e LIGHTXDM_IN_CONTAINER=1 -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
-    archlinux:latest bash /out/build-image.sh "$(id -u)" "$(id -g)" >"$VM_DIR/build.log" 2>&1 ||
-    [[ ! -f "$VM_DIR/BUILD_DONE" ]]; then
+  # docker kill stops the build: a foreground docker run hands Ctrl-C to the container's PID 1, which
+  # ignores it, and bash would run the trap only after the build; a trapped signal ends wait at once.
+  # docker kill fails while the container does not exist yet (an image pull, the CLI start-up), so the
+  # trap retries it while the docker job runs (jobs -pr: $! is unset under set -u before the job starts).
+  # The trap's bare wait returns 0 (errexit applies in the trap, and wait "$!" would return the killed
+  # docker's 137, ending the script before exit 130).
+  # Known limit: a killed build leaves what a failed one does (alpm-owned download-* directories,
+  # root-owned partial image files); the next successful build cleans the cache, and with image.stamp removed
+  # above a partial image is never reused.
+  build_name="lightxdm-vm-build-$$"
+  trap 'until docker kill "$build_name" >/dev/null 2>&1 || [[ -z "$(jobs -pr)" ]]; do sleep 1; done; wait; exit 130' INT TERM HUP
+  docker run --rm --name "$build_name" --privileged -e LIGHTXDM_IN_CONTAINER=1 -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
+    archlinux:latest bash /out/build-image.sh "$(id -u)" "$(id -g)" >"$VM_DIR/build.log" 2>&1 &
+  if ! wait $! || [[ ! -f "$VM_DIR/BUILD_DONE" ]]; then
     echo "FAIL: VM image build failed (see $VM_DIR/build.log)"
     exit 1
   fi
+  trap - INT TERM HUP
   printf '%s\n' "$stamp" >"$VM_DIR/image.stamp"
 fi
 if [[ $package_lane -eq 1 ]]; then
