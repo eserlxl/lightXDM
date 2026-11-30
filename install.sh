@@ -8217,9 +8217,11 @@ run_fix() {
     active_gpg_helper="$HOME/.gpg-agent-kwallet"
     inactive_gpg_helper="$HOME/.gpg-agent-gnome"
   fi
-  local fix_dot=""
+  # Only X11 mode reads ~/.xinitrc; both modes read an existing ~/.wayland-session (X11 moves it aside).
+  local fix_dot="" fix_launchers=("$wl")
+  [[ "$expected_mode" == wayland ]] || fix_launchers+=("$xi")
   for fix_dot in \
-    "$wl" "$xi" "$HOME/.bash_profile" \
+    "${fix_launchers[@]}" "$HOME/.bash_profile" \
     "$active_gpg_helper" "$inactive_gpg_helper" \
     "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
     if [[ -f "$fix_dot" && ! -L "$fix_dot" && ! -r "$fix_dot" ]]; then

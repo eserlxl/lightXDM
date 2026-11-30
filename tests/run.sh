@@ -30294,6 +30294,46 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
+# 9d. A Wayland install never reads ~/.xinitrc, so --fix passes a leftover one it cannot read (a directory or a
+# mode-000 file) as --doctor does; an unreadable launcher the active mode reads still stops it with its remedy
+reset_fix_fixture gnome
+mkdir "$fix_home/.xinitrc"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != "Nothing to fix for de=gnome (dry run; system is healthy)" ]]; then
+  fix_ok=0
+  fix_report+=" wayland-xinitrc-dir rc=$fx_rc out=[$fx_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture gnome
+  : >"$fix_home/.xinitrc"
+  chmod 000 "$fix_home/.xinitrc"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  fx_live_rc=0
+  fx_live_out="$(run_fix_cmd --fix 2>&1)" || fx_live_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != "Nothing to fix for de=gnome (dry run; system is healthy)" ||
+    $fx_live_rc -ne 0 || "$fx_live_out" != *"Doctor: PASS"* || -s "$fix_sudo_log" ]]; then
+    fix_ok=0
+    fix_report+=" wayland-xinitrc-unreadable rc=$fx_rc live_rc=$fx_live_rc out=[$fx_out] live=[$fx_live_out];"
+  fi
+  # X11 reads an existing ~/.wayland-session too: --recover moves it aside.
+  for fx_case in gnome/.wayland-session i3/.xinitrc i3/.wayland-session; do
+    reset_fix_fixture "${fx_case%%/*}"
+    fx_launcher="$fix_home/${fx_case#*/}"
+    : >>"$fx_launcher"
+    chmod 000 "$fx_launcher"
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    printf -v fx_unr_msg 'ERROR: %s is unreadable; fix permissions on %s (chmod u+r -- %q) before running --fix.' \
+      "$fx_launcher" "$fx_launcher" "$fx_launcher"
+    if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"$fx_unr_msg"* ]]; then
+      fix_ok=0
+      fix_report+=" launcher-unreadable($fx_case) rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+fi
+
 reset_fix_fixture i3
 rm -f "$fix_state/lightxdm/installed-dotfiles"
 ln -s "$fix_dir/sym_dots_rec" "$fix_state/lightxdm/installed-dotfiles"
