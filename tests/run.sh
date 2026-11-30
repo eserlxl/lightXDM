@@ -23516,13 +23516,16 @@ rm -f -- "$doctor_etc/systemd/system/display-manager.service"
 # and with a refused home too once both checks pass (--recover waits for the Home directory check alone). A link
 # systemd starts at boot to a unit not enabled as a display manager fails it the same way, naming the target, and a
 # link to a stock display manager masked for this boot only (its file declares the alias) fails it with the unmask that
-# makes it an enabled unit --fix disables, text and JSON alike. A link out of the unit path to a copy of that enabled
-# display manager, which disabling it would delete for good, fails it with the move.
+# makes it an enabled unit --fix disables, text and JSON alike, so those remedies apply once it is unmasked (with a
+# refused home, once the Home directory check passes too). A link out of the unit path to a copy of that enabled display
+# manager, which disabling it would delete for good, fails it with the move, and so does a link to sddm.service linked
+# in from outside the unit path and masked for this boot only, whose unmask would not settle it: they wait for the check.
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_dir/kiosk.service"
 mkdir -p "$doctor_dir/units"
 printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/units/sddm.service"
 printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/sddm.service"
-for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash copy:home:bash; do
+for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash mask:missing_home:bash \
+  copy:home:bash linked-mask:home:bash; do
   IFS=: read -r doc_dm_kind doc_dm_home doc_dm_shell <<<"$doc_dm_row"
   reset_doctor_gnome_fixture
   rm -f "$doctor_home/.wayland-session"
@@ -23543,12 +23546,19 @@ for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_ho
     ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
     doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1"
     doc_dm_units="$doctor_dir/units" doc_dm_sddm=enabled
+  elif [[ "$doc_dm_kind" == linked-mask ]]; then
+    ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+    ln -s -- "$doctor_etc/systemd/system/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_etc/systemd/system/sddm.service, which links to $doctor_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1"
+    doc_dm_units="$doctor_etc/systemd/system:$doctor_dir/units" doc_dm_sddm=masked-runtime
   else
     printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
   fi
   doc_dm_wait=" once the Display managers check passes" doc_dm_also=""
+  [[ "$doc_dm_kind" != mask ]] || doc_dm_wait=" once sddm.service is unmasked"
   if [[ "$doc_dm_home" != home ]]; then
     doc_dm_wait=" once the Home directory and Display managers checks pass"
+    [[ "$doc_dm_kind" != mask ]] || doc_dm_wait=" once the Home directory check passes and sddm.service is unmasked"
     doc_dm_also="--recover once the Home directory check passes)"
   elif [[ "$doc_dm_shell" == zsh ]]; then
     doc_dm_also="--setup-shell zsh (or: $CMD_INSTALL --fix$doc_dm_wait)"
@@ -23675,7 +23685,7 @@ for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-
   fi
 done
 rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
-rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/units"
+rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/sddm.service" "$doctor_dir/units"
 
 # Autologin enabled alongside configured PAM keyring emits warning
 reset_doctor_gnome_fixture

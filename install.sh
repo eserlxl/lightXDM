@@ -3472,11 +3472,11 @@ check_tty1_getty() {
 # disables and uninstall.sh restores, so that is the remedy; every other target is moved aside, a linked unit file
 # masked for this boot only too. Outside the unit path, the link is a linked unit file that systemd loads as
 # display-manager.service itself, whatever the target is named and however a unit of that name is masked. Writes what
-# is there to $1, the remedy to $2 and why disabling display managers does not settle it to $3, when given, for the
-# messages.
+# is there to $1, the remedy to $2, why disabling display managers does not settle it to $3 and the unit that remedy
+# unmasks to $4 (left as it is for a move), when given, for the messages.
 display_manager_unit_file() {
-  local out_var="${1:-}" fix_var="${2:-}" why_var="${3:-}" unit_target unit_final unit_name unit_dir unit_dirs=() unit_file=""
-  local unit_state="" unit_linked="" in_path=0 relink=0 handover=0 unit_via=""
+  local out_var="${1:-}" fix_var="${2:-}" why_var="${3:-}" unmask_var="${4:-}" unit_target unit_final unit_name unit_dir
+  local unit_dirs=() unit_file="" unit_state="" unit_linked="" in_path=0 relink=0 handover=0 unit_via=""
   # Moved aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a unit
   # file there, and a link moved aside keeps its target on record for moving it back.
   [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo mv -- %q %q && sudo systemctl daemon-reload' \
@@ -3541,6 +3541,7 @@ display_manager_unit_file() {
       "$DISPLAY_MANAGER_LINK" "$unit_name"
     [[ -z "$fix_var" ]] || printf -v "$fix_var" 'unmask it with: sudo systemctl unmask --runtime %q (or reboot without systemd.mask=%s)' \
       "$unit_name" "$unit_name"
+    [[ -z "$unmask_var" ]] || printf -v "$unmask_var" '%s' "$unit_name"
     return 0
   fi
   [[ -z "$out_var" ]] || printf -v "$out_var" '%s links to %s, which is not enabled as a display manager but which graphical.target still starts at boot next to TTY1' \
@@ -6641,11 +6642,14 @@ run_doctor() {
     home_wait=" once the Home directory check passes"
   fi
   # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
-  # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it.
-  local dm_unit_what="" dm_unit_fix="" dm_wait=""
-  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what dm_unit_fix; then
+  # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it. When
+  # that check's remedy unmasks a display manager masked for this boot only, they run once it is unmasked: the unit is
+  # then enabled, which they disable (and the check fails until they do).
+  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait=""
+  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
     dm_wait=" once the Display managers check passes"
     [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
+    [[ -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
   fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
