@@ -10618,9 +10618,13 @@ Options:
                     (standalone with optional --dry-run; zsh/fish/auto may also combine with install or --recover)
   --setup-gpg <gnome|kwallet|auto|remove> configure (or remove) a fenced keyring-backed pinentry-program block in
                     ~/.gnupg/gpg-agent.conf ($GNUPGHOME/gpg-agent.conf when inside $HOME) and reload gpg-agent
-                    (standalone with optional --gpg-ssh and --dry-run, or combined with install)
+                    (standalone with optional --gpg-ssh and --dry-run, or combined with install); gnome, kwallet and
+                    auto leave gpg-agent.conf as it is, with no reload, when a pinentry-program line outside the block exists
+                    (--gpg-ssh then adds nothing)
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
-  --preflight       check user/sudo, pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
+  --preflight       check user/sudo, the home directory (an unset, missing or non-directory $HOME, or a symlinked one
+                    root alone does not control, is a blocker, as the installer refuses it),
+                    pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
                     console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland, login shell,
                     systemd-homed account, and installed desktops without sudo or changes,
                     then suggest the next command (use alone, or with --json)
@@ -10628,7 +10632,9 @@ Options:
                     .desktop session or built-in desktop, keyring/autologin mode, --uwsm for a custom Wayland session,
                     and zsh/fish shell hook, prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
-  --doctor          verify post-install session launcher, shell hooks, PAM keyring/GNOME rules (warning on another user or a
+  --doctor          verify the home directory (an unset, missing or non-directory $HOME, or a symlinked one root alone
+                    does not control, fails, as the installer refuses it),
+                    post-install session launcher, shell hooks, PAM keyring/GNOME rules (warning on another user or a
                     current-user GNOME block left on a non-GNOME desktop, stale-non-gnome), default keyring/wallet, .pacnew drift,
                     console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
                     and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
