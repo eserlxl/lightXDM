@@ -3443,21 +3443,67 @@ check_tty1_getty() {
 
 # A non-empty regular file at display-manager.service (a copied sddm.service, a hand-written kiosk unit) is a unit
 # of its own that graphical.target starts at boot next to TTY1, as uninstall.sh reads it; no display manager can be
-# disabled to stop it. An empty one is systemd's mask.
+# disabled to stop it. An empty one is systemd's mask. A link there counts as well when systemd starts its target and
+# that target is not enabled: disable_display_managers disables only an enabled target (whose systemctl disable
+# removes every link that resolves to its name), as uninstall.sh's systemctl enable cannot recreate a link that no
+# [Install] section names. systemd reads the link by its own target, made absolute and normalized without following
+# links. Inside the unit path that target is an alias, resolved by its name there: a plain .service name (systemd
+# rejects a template or instance as this alias) that is not masked ('masked-runtime' counts: the /run mask is gone at
+# the next boot). Outside it, the link is a linked unit file that systemd loads as display-manager.service itself,
+# whatever the target is named and however a unit of that name is masked. Writes what is there to $1, when given, for
+# the messages.
 display_manager_unit_file() {
-  [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]]
+  local out_var="${1:-}" unit_target unit_final unit_name unit_dir unit_dirs=() part parts=() in_path=0 by_name=0
+  if [[ ! -L "$DISPLAY_MANAGER_LINK" ]]; then
+    [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
+    [[ -z "$out_var" ]] || printf -v "$out_var" '%s is a unit file of its own that graphical.target starts at boot next to TTY1' "$DISPLAY_MANAGER_LINK"
+    return 0
+  fi
+  unit_target="$(readlink -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)" || return 1
+  [[ "$unit_target" == /* ]] || unit_target="${DISPLAY_MANAGER_LINK%/*}/$unit_target"
+  IFS=/ read -r -a parts <<<"$unit_target"
+  unit_target=""
+  for part in "${parts[@]}"; do
+    case "$part" in
+      "" | .) ;;
+      ..) unit_target="${unit_target%/*}" ;;
+      *) unit_target+="/$part" ;;
+    esac
+  done
+  unit_name="${unit_target##*/}"
+  IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system}"
+  for unit_dir in "${unit_dirs[@]}"; do
+    [[ "$unit_target" != "$unit_dir"/* ]] || in_path=1
+    # -f and -s follow a link of that name out of the unit path, as systemd does.
+    [[ ! -f "$unit_dir/$unit_name" || ! -s "$unit_dir/$unit_name" ]] || by_name=1
+  done
+  if [[ $in_path -eq 0 ]]; then
+    [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
+  else
+    [[ $by_name -eq 1 && "$unit_name" == *.service && "$unit_name" != *@* ]] || return 1
+    [[ "$(systemctl is-enabled "$unit_name" 2>/dev/null || true)" != masked ]] || return 1
+  fi
+  # An enabled target is disable_display_managers' to disable, by the name it and detect_enabled_dms test.
+  unit_final="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null || true)"
+  [[ "$(systemctl is-enabled "${unit_final##*/}" 2>/dev/null || true)" != enabled ]] || return 1
+  [[ -z "$out_var" ]] || printf -v "$out_var" '%s links to %s, which does not declare Alias=display-manager.service but which graphical.target still starts at boot next to TTY1' \
+    "$DISPLAY_MANAGER_LINK" "$unit_target"
+  return 0
 }
 
-# Move it aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change it.
+# Move it aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a
+# unit file there, and a link moved aside keeps its target on record for moving it back.
 display_manager_unit_file_remedy() {
   printf 'sudo mv -- %q %q && sudo systemctl daemon-reload' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
 }
 
-# Stop the install, its --dry-run and --fix before any change while it is there; --update disables no display manager.
+# Stop the install, its --dry-run and --fix before any change while that unit file or link is there; --update disables
+# no display manager.
 check_display_manager_unit_file() {
+  local dm_unit_what=""
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
-  display_manager_unit_file || return 0
-  log "$DISPLAY_MANAGER_LINK is a unit file of its own that graphical.target starts at boot next to TTY1; disabling display managers cannot stop it."
+  display_manager_unit_file dm_unit_what || return 0
+  log "$dm_unit_what; disabling display managers cannot stop it."
   log "Move it aside, then re-run the installer: $(display_manager_unit_file_remedy)"
   return 1
 }
@@ -5822,10 +5868,10 @@ run_preflight() {
       fi
     fi
 
+    local dm_unit_what=""
     mapfile -t enabled_dms < <(detect_enabled_dms)
-    if display_manager_unit_file; then
-      printf -v diag_msg '%s is a unit file of its own that graphical.target starts next to TTY1 — move it aside with: %s' \
-        "$DISPLAY_MANAGER_LINK" "$(display_manager_unit_file_remedy)"
+    if display_manager_unit_file dm_unit_what; then
+      printf -v diag_msg '%s — move it aside with: %s' "$dm_unit_what" "$(display_manager_unit_file_remedy)"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       blockers=$((blockers + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
@@ -6509,6 +6555,13 @@ run_doctor() {
     # as home_reason also holds bash -x trace lines when the check passes.
     home_wait=" once the Home directory check passes"
   fi
+  # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
+  # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it.
+  local dm_unit_what="" dm_wait=""
+  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what; then
+    dm_wait=" once the Display managers check passes"
+    [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
+  fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -6525,21 +6578,21 @@ run_doctor() {
     # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a
     # symlinked or non-directory parent, so those need fixing by hand first.
     if [[ $choices_parent_rc -eq 1 ]]; then
-      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
     else
-      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
     fi
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $choices_parent_rc -eq 2 ]]; then
     choices_kind="not-dir"
-    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "$home_wait"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
     choices_kind="not-regular"
     # The re-run's mv -T cannot replace a directory here.
-    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "$home_wait"
+    printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$choices_file" ]]; then
@@ -6680,15 +6733,15 @@ run_doctor() {
     fi
   elif [[ $installed_any -eq 1 ]]; then
     if [[ -L "$wl" && ! -e "$wl" ]]; then
-      printf -v diag_msg 'broken symlink %s — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
+      printf -v diag_msg 'broken symlink %s — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$wl" && ! -f "$wl" ]]; then
-      printf -v diag_msg '%s is a symlink to a non-regular file — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is a symlink to a non-regular file — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$wl" && ! -f "$wl" ]]; then
-      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$wl" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$wl" && -x "$wl" ]]; then
@@ -6706,15 +6759,15 @@ run_doctor() {
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$xi" && ! -e "$xi" ]]; then
-      printf -v diag_msg 'broken symlink %s — restore with: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
+      printf -v diag_msg 'broken symlink %s — restore with: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -L "$xi" && ! -f "$xi" ]]; then
-      printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -e "$xi" && ! -f "$xi" ]]; then
-      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$xi" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$xi" ]]; then
@@ -6733,7 +6786,7 @@ run_doctor() {
         active_launcher="$xi"
       fi
     else
-      printf -v diag_msg 'missing %s or %s — re-run %s --de <id>%s' "$wl" "$xi" "$install_cmd" "$home_wait"
+      printf -v diag_msg 'missing %s or %s — re-run %s --de <id>%s' "$wl" "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     fi
@@ -6874,8 +6927,8 @@ run_doctor() {
               diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             else
               if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix (or: %s --setup-shell %s)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$install_cmd" "$doc_hook_kind"
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s (or: %s --setup-shell %s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$dm_wait" "$install_cmd" "$doc_hook_kind"
               else
                 printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
@@ -6903,8 +6956,8 @@ run_doctor() {
           *)
             if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
               if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd"
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$dm_wait"
               else
                 printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
@@ -7041,9 +7094,9 @@ run_doctor() {
   done
   if [[ ${#outdated_files[@]} -gt 0 ]]; then
     # --update needs a saved desktop; without one, a plain install records it and refreshes the same files.
-    local outdated_cmd="$update_cmd"
-    [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>"
-    printf -v diag_msg '%s — refresh with: %s%s' "${outdated_files[*]}" "$outdated_cmd" "$home_wait"
+    local outdated_cmd="$update_cmd$home_wait"
+    [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>${dm_wait:-$home_wait}"
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$outdated_cmd"
     diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
@@ -7437,7 +7490,7 @@ run_doctor() {
         ;;
       stale-non-gnome)
         # The message ends with its --fix remedy.
-        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG$home_wait"
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG${dm_wait:-$home_wait}"
         warnings=$((warnings + 1))
         ;;
       other-user)
@@ -7465,7 +7518,7 @@ run_doctor() {
         if [[ -z "$de" || "$de" == gnome ]]; then
           printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         else
-          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$home_wait"
+          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -7476,7 +7529,7 @@ run_doctor() {
             "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
         else
           printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s" \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$home_wait"
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -7491,7 +7544,7 @@ run_doctor() {
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         else
-          printf -v diag_msg '%s — fix with: %s --fix%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$home_wait"
+          printf -v diag_msg '%s — fix with: %s --fix%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "${dm_wait:-$home_wait}"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
@@ -7600,10 +7653,10 @@ run_doctor() {
       fi
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
-    elif display_manager_unit_file; then
-      # --fix stops while it is there, so the remedy is the move alone.
-      printf -v diag_msg '%s is a unit file of its own that graphical.target starts next to TTY1 — move it aside with: %s' \
-        "$DISPLAY_MANAGER_LINK" "$(display_manager_unit_file_remedy)"
+    elif [[ -n "$dm_unit_what" ]]; then
+      # display_manager_unit_file held above. --fix stops while that unit file or link is there, so the remedy is the
+      # move alone.
+      printf -v diag_msg '%s — move it aside with: %s' "$dm_unit_what" "$(display_manager_unit_file_remedy)"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
