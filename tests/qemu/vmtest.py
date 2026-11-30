@@ -14,7 +14,8 @@ sudo lightxdm-uninstall and pacman -R.
 Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass=N fail=M'.
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
 root@127.0.0.1 with <vm-dir>/id_vm). Outside +recovery the checks after that login never run,
-so such a run records a failing 'scenario finished' check.
+so such a run records a failing 'scenario finished' check. A later run on the port such a VM
+holds records a failing check and stops before touching the VM or its files.
 """
 import json
 import os
@@ -539,7 +540,19 @@ def main(argv=None):
         return 1
     configure(args)
     os.makedirs(RUN, exist_ok=True)
-    with open(RESULT, "w"):
+    # A VM kept with LIGHTXDM_VM_KEEP=1 holds its port: stop before boot() removes its qmp.sock and the run
+    # files are truncated, and never send it the poweroff. SO_REUSEADDR binds as QEMU's hostfwd does, so the
+    # TIME_WAIT an earlier VM leaves on the port does not count as in use.
+    try:
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", PORT))
+    except OSError:
+        with open(RESULT, "w") as f:
+            f.write(f"FAIL: {DESKTOP}: port {PORT} is in use (a VM kept with LIGHTXDM_VM_KEEP=1?)\n"
+                    "DONE pass=0 fail=1\n")
+        return 0
+    with open(RESULT, "w"), open(os.path.join(RUN, "driver.log"), "w"):
         pass
     pin_host_key()
     proc = boot()
@@ -570,9 +583,13 @@ def main(argv=None):
             # Copy the working tree (tracked and untracked, not ignored) so uncommitted changes are tested.
             files = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard"],
                                    capture_output=True, check=True).stdout
+            # A VM dir inside the checkout that git does not ignore holds root.img and the VM's keys: copy none of
+            # it. git lists no path above the checkout, so a VM dir outside it matches nothing here.
+            vm_rel = os.fsencode(os.path.relpath(os.path.realpath(VM_DIR), os.path.realpath(REPO)))
             # A tracked file deleted but not staged is still listed, and tar cannot read it.
             files = b"".join(p + b"\0" for p in files.split(b"\0")
-                             if p and os.path.lexists(os.path.join(os.fsencode(REPO), p)))
+                             if p and os.path.lexists(os.path.join(os.fsencode(REPO), p))
+                             and p != vm_rel and not p.startswith(vm_rel + b"/"))
             tar = subprocess.run(["tar", "-C", REPO, "--null", "-T", "-", "-c"], input=files,
                                  capture_output=True, check=True).stdout
             rc, _, err = ssh(f"mkdir -p /home/{USER}/lightXDM && tar -x -C /home/{USER}/lightXDM && "
@@ -793,14 +810,24 @@ def main(argv=None):
         for sig in saved:  # a second signal must not cut the shutdown short
             signal.signal(sig, signal.SIG_IGN)
         if not kept:
-            try:
-                ssh("systemctl poweroff", timeout=20)
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            if proc.poll() is not None:
+                # QEMU has exited (the port was taken after the check above, a crash): a poweroff would reach
+                # whatever answers on the port now, such as a VM kept there.
+                try:
+                    with open(os.path.join(RUN, "qemu.log"), errors="replace") as f:
+                        tail = f.read().strip()[-400:]
+                except OSError as exc:
+                    tail = repr(exc)
+                check("QEMU ran until the shutdown", False, tail)
+            else:
+                try:
+                    ssh("systemctl poweroff", timeout=20)
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
         passed = sum(r.startswith("PASS") for r in results)
         failed = sum(r.startswith("FAIL") for r in results)
         with open(RESULT, "a") as f:

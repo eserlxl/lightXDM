@@ -8,6 +8,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,13 @@ def _make_fake_qmp_socket(incoming_lines):
     sock = mock.MagicMock()
     sock.makefile.return_value = FakeStream()
     return sock, raw_out
+
+
+def _free_port():
+    """A loopback port nothing holds: main stops on a port in use, and a real VM may hold 2231."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
 
 
 def _package_only_check_names(session, gnome):
@@ -305,6 +313,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         os.makedirs(self.repo_dir, exist_ok=True)
         vmtest.configure(vmtest.parse_args(["xfce", self.repo_dir, self.vm_dir, "2231"]))
         os.makedirs(vmtest.RUN, exist_ok=True)
+        self.port = _free_port()
 
     def test_pin_host_key_strips_comment_and_pins_port(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
@@ -345,7 +354,11 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         self.assertIn("IdentitiesOnly=yes", cmd)
         self.assertIn(os.path.join(self.vm_dir, "id_vm"), cmd)
         self.assertIn("2231", cmd)
-        self.assertIn(f"UserKnownHostsFile={vmtest.KNOWN_HOSTS}", cmd)
+        # ssh takes the first value it gets for an option, its keywords ignore case and -o may carry the value
+        # attached: an earlier StrictHostKeyChecking=no or UserKnownHostsFile would win, so pin the only value.
+        self.assertEqual([a for a in cmd if "stricthostkeychecking" in a.lower()], ["StrictHostKeyChecking=yes"])
+        self.assertEqual([a for a in cmd if "userknownhostsfile" in a.lower()],
+                         [f"UserKnownHostsFile={vmtest.KNOWN_HOSTS}"])
         self.assertEqual(run_mock.call_args.kwargs["timeout"], 42)
         self.assertEqual(run_mock.call_args.kwargs["input"], b"payload")
 
@@ -393,13 +406,13 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
     def test_main_exception_writes_done_and_kills_unresponsive_qemu(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
-        fake_proc = mock.MagicMock()
+        fake_proc = mock.MagicMock(**{"poll.return_value": None})
         fake_proc.wait.side_effect = subprocess.TimeoutExpired("qemu", 60)
 
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp", side_effect=OSError("qmp connect failed")), \
                 mock.patch("vmtest.ssh") as ssh_mock:
-            rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, "2231"])
+            rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc, 0)
         ssh_mock.assert_called_once_with("systemctl poweroff", timeout=20)
@@ -410,6 +423,134 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         self.assertEqual(lines[0], "FAIL: xfce: driver ran without errors (OSError('qmp connect failed'))")
         self.assertEqual(lines[-1], "DONE pass=0 fail=1")
 
+    def test_main_reports_a_qemu_that_exited_early_and_powers_nothing_off(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        hostfwd_error = ("qemu-system-x86_64: -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2231-:22: "
+                         "Could not set up host forwarding rule 'tcp:127.0.0.1:2231-:22'")
+        # boot() writes qemu.log; without a readable one (the first case) the DONE line is still written.
+        for qemu_log, detail in ((None, repr(FileNotFoundError(2, os.strerror(2)))),
+                                 (hostfwd_error + "\n", hostfwd_error)):
+            with self.subTest(qemu_log=qemu_log):
+                exited_proc = mock.MagicMock(**{"poll.return_value": 1})
+
+                def boot_and_exit():
+                    if qemu_log is not None:
+                        with open(os.path.join(vmtest.RUN, "qemu.log"), "w", encoding="utf-8") as f:
+                            f.write(qemu_log)
+                    return exited_proc
+
+                with mock.patch("vmtest.boot", side_effect=boot_and_exit), \
+                        mock.patch("vmtest.Qmp", side_effect=ConnectionRefusedError(111, "Connection refused")), \
+                        mock.patch("vmtest.ssh") as ssh_mock:
+                    rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
+
+                self.assertEqual(rc, 0)
+                ssh_mock.assert_not_called()
+                exited_proc.wait.assert_not_called()
+                exited_proc.kill.assert_not_called()
+                with open(vmtest.RESULT, encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), [
+                        "FAIL: xfce: driver ran without errors (ConnectionRefusedError(111, 'Connection refused'))",
+                        f"FAIL: xfce: QEMU ran until the shutdown ({detail})",
+                        "DONE pass=0 fail=2",
+                    ])
+
+    def test_main_stops_before_touching_a_vm_kept_on_its_port(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        kept_files = {name: f"the kept VM's {name}\n"
+                      for name in ("qmp.sock", "qemu.log", "serial.log", "driver.log", "known_hosts")}
+        for name, text in kept_files.items():
+            with open(os.path.join(vmtest.RUN, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        # The kept VM's QEMU listens on the port with SO_REUSEADDR, as its hostfwd does.
+        with socket.socket() as kept_vm:
+            kept_vm.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            kept_vm.bind(("127.0.0.1", 0))
+            kept_vm.listen()
+            port = kept_vm.getsockname()[1]
+            with mock.patch("vmtest.boot", side_effect=AssertionError("boot() ran on a port in use")), \
+                    mock.patch("vmtest.ssh") as ssh_mock:
+                rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, str(port)])
+
+        self.assertEqual(rc, 0)
+        ssh_mock.assert_not_called()
+        with open(vmtest.RESULT, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), [
+                f"FAIL: xfce: port {port} is in use (a VM kept with LIGHTXDM_VM_KEEP=1?)",
+                "DONE pass=0 fail=1",
+            ])
+        for name, text in kept_files.items():
+            with open(os.path.join(vmtest.RUN, name), encoding="utf-8") as f:
+                self.assertEqual(f.read(), text, name)
+
+    def test_main_runs_on_a_port_an_earlier_vm_left_in_time_wait(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        with socket.socket() as earlier_vm:
+            earlier_vm.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            earlier_vm.bind(("127.0.0.1", 0))
+            earlier_vm.listen()
+            port = earlier_vm.getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port)):
+                earlier_vm.accept()[0].close()  # the VM side closes first, so the port is left in TIME_WAIT
+
+        with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
+                mock.patch("vmtest.Qmp"), \
+                mock.patch("vmtest.wait_ssh", return_value=False), \
+                mock.patch("vmtest.ssh"):
+            vmtest.main(["xfce", self.repo_dir, self.vm_dir, str(port)])
+
+        with open(vmtest.RESULT, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), ["FAIL: xfce: VM boots and answers SSH", "DONE pass=0 fail=1"])
+
+    def test_main_copies_no_vm_dir_inside_the_checkout(self):
+        # git lists the files of a VM dir inside the checkout that it does not ignore; the VM dir or the checkout
+        # may be named through a symlink, and a sibling whose name starts like it is still copied.
+        vm_inside = os.path.join(self.repo_dir, "vm")
+        vm_link = os.path.join(self.tmpdir.name, "vm-link")
+        repo_link = os.path.join(self.tmpdir.name, "repo-link")
+        os.makedirs(vm_inside)
+        os.symlink(vm_inside, vm_link)
+        os.symlink(self.repo_dir, repo_link)
+        with open(os.path.join(vm_inside, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        for repo, vm_dir in ((self.repo_dir, vm_inside), (self.repo_dir, vm_link), (repo_link, vm_inside)):
+            with self.subTest(repo=repo, vm_dir=vm_dir):
+                tar_inputs = []
+
+                def fake_run(cmd, **kwargs):
+                    if cmd[:2] == ["git", "-C"]:
+                        return SimpleNamespace(returncode=0, stderr=b"",
+                                               stdout=b"install.sh\0vm/root.img\0vm/run-xfce/driver.log\0vmx/a.sh\0")
+                    tar_inputs.append(kwargs["input"])
+                    return SimpleNamespace(returncode=0, stdout=b"tarbytes", stderr=b"")
+
+                with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
+                        mock.patch("vmtest.Qmp"), \
+                        mock.patch("vmtest.wait_ssh", return_value=True), \
+                        mock.patch("vmtest.subprocess.run", side_effect=fake_run), \
+                        mock.patch("vmtest.os.path.lexists", return_value=True), \
+                        mock.patch("vmtest.ssh", return_value=(1, "", "")):
+                    vmtest.main(["xfce", repo, vm_dir, self.port])
+
+                self.assertEqual(tar_inputs, [b"install.sh\0vmx/a.sh\0"])
+
+    def test_main_starts_each_driver_log_fresh(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        for _ in range(2):
+            with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
+                    mock.patch("vmtest.Qmp"), \
+                    mock.patch("vmtest.wait_ssh", return_value=False), \
+                    mock.patch("vmtest.ssh"):
+                vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
+
+        with open(os.path.join(vmtest.RUN, "driver.log"), encoding="utf-8") as f:
+            self.assertEqual([line.split(" ", 1)[1] for line in f.read().splitlines()],
+                             ["FAIL: xfce: VM boots and answers SSH"])
+
     def test_main_turns_sigterm_into_a_failure_that_still_stops_qemu(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
@@ -417,7 +558,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         for hup in (signal.SIG_DFL, signal.SIG_IGN):
             with self.subTest(sighup=hup):
                 installed = {signal.SIGTERM: [], signal.SIGHUP: []}
-                fake_proc = mock.MagicMock(pid=9997)
+                fake_proc = mock.MagicMock(pid=9997, **{"poll.return_value": None})
 
                 def sigterm_while_waiting(*_args, **_kwargs):
                     installed[signal.SIGTERM][-1](int(signal.SIGTERM), None)
@@ -429,7 +570,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
                         mock.patch("vmtest.signal.getsignal",
                                    side_effect=lambda sig: hup if sig == signal.SIGHUP else signal.SIG_DFL), \
                         mock.patch("vmtest.signal.signal", side_effect=lambda sig, handler: installed[sig].append(handler)):
-                    rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, "2231"])
+                    rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
 
                 self.assertEqual(rc, 0)
                 ssh_mock.assert_called_once_with("systemctl poweroff", timeout=20)
@@ -564,7 +705,7 @@ esac"""
     def test_main_success_and_keep_mode_writes_done_line(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
-        fake_proc = mock.MagicMock(pid=9999)
+        fake_proc = mock.MagicMock(pid=9999, **{"poll.return_value": None})
 
         def fake_subprocess_run(cmd, **kwargs):
             if cmd[:2] == ["git", "-C"]:
@@ -588,7 +729,7 @@ esac"""
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[123]"]), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, "2231"])
+            rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc, 0)
         fake_proc.wait.assert_called_once_with(timeout=60)
@@ -596,17 +737,21 @@ esac"""
             lines = f.read().splitlines()
         self.assertEqual(lines[-1], "DONE pass=7 fail=0")
 
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
+        kept_proc = mock.MagicMock(pid=9999, **{"poll.return_value": None})
+        with mock.patch("vmtest.boot", return_value=kept_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
                 mock.patch("vmtest.subprocess.run", side_effect=fake_subprocess_run), \
-                mock.patch("vmtest.ssh", return_value=(0, f"enabled for {vmtest.USER}", "")), \
+                mock.patch("vmtest.ssh", return_value=(0, f"enabled for {vmtest.USER}", "")) as keep_ssh, \
                 mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.recovery_checks"), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "1"}):
-            rc_keep = vmtest.main(["xfce+recovery", self.repo_dir, self.vm_dir, "2231"])
+            rc_keep = vmtest.main(["xfce+recovery", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc_keep, 0)
+        self.assertNotIn("systemctl poweroff", [c.args[0] for c in keep_ssh.call_args_list])
+        kept_proc.wait.assert_not_called()
+        kept_proc.kill.assert_not_called()
         with open(vmtest.RESULT, encoding="utf-8") as f:
             kept_lines = f.read().splitlines()
         self.assertTrue(kept_lines[-1].endswith(" kept"))
@@ -617,14 +762,14 @@ esac"""
             f.write("ssh-ed25519 AAAATESTKEY\n")
         for spec in ("xfce", "xfce+package"):
             with self.subTest(spec=spec):
-                fake_proc = mock.MagicMock(pid=9998)
+                fake_proc = mock.MagicMock(pid=9998, **{"poll.return_value": None})
                 with mock.patch("vmtest.boot", return_value=fake_proc), \
                         mock.patch("vmtest.Qmp"), \
                         mock.patch("vmtest.wait_ssh", return_value=False), \
                         mock.patch("vmtest.subprocess.run") as run_mock, \
                         mock.patch("vmtest.ssh") as ssh_mock, \
                         mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-                    rc = vmtest.main([spec, self.repo_dir, self.vm_dir, "2231"])
+                    rc = vmtest.main([spec, self.repo_dir, self.vm_dir, self.port])
 
                 self.assertEqual(rc, 0)
                 run_mock.assert_not_called()
@@ -953,6 +1098,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         os.makedirs(self.repo_dir, exist_ok=True)
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
+        self.port = _free_port()
 
     @staticmethod
     def _fake_tree_copy_run(cmd, **kwargs):
@@ -963,7 +1109,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         raise AssertionError(f"unexpected subprocess.run: {cmd}")
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
-        fake_proc = mock.MagicMock(pid=5001)
+        fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
         cmds_abort = []
 
         def abort_ssh(cmd, timeout=600, stdin=None):
@@ -979,7 +1125,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.ssh", side_effect=abort_ssh), \
                 mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["xfce:plasma", self.repo_dir, self.vm_dir, "2231"])
+            rc = vmtest.main(["xfce:plasma", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc, 0)
         self.assertFalse(any("install.sh --de plasma" in c for c in cmds_abort))
@@ -995,7 +1141,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 return (0, "", "")
             return (0, "ok", "")
 
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
+        kept_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
+        with mock.patch("vmtest.boot", return_value=kept_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
                 mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
@@ -1005,9 +1152,12 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "1"}):
-            rc_ok = vmtest.main(["xfce:plasma", self.repo_dir, self.vm_dir, "2231"])
+            rc_ok = vmtest.main(["xfce:plasma", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc_ok, 0)
+        self.assertNotIn("systemctl poweroff", cmds_ok)
+        kept_proc.wait.assert_not_called()
+        kept_proc.kill.assert_not_called()
         self.assertTrue(any("install.sh --de xfce" in c for c in cmds_ok))
         self.assertTrue(any("install.sh --de plasma" in c for c in cmds_ok))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install-xfce.log")))
@@ -1019,7 +1169,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
 
     def test_main_lightdm_and_relogin_modes(self):
-        fake_proc = mock.MagicMock(pid=5002)
+        fake_proc = mock.MagicMock(pid=5002, **{"poll.return_value": None})
         lightdm_enabled = False
         lightdm_cmds = []
 
@@ -1055,7 +1205,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[456]"]), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["xfce+lightdm", self.repo_dir, self.vm_dir, "2231"])
+            rc = vmtest.main(["xfce+lightdm", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc, 0)
         self.assertTrue(any(c == "systemctl enable lightdm.service" for c in lightdm_cmds))
@@ -1085,7 +1235,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.relogin", side_effect=lambda qmp, tag: call_order.append(("relogin", tag)) or True), \
                 mock.patch("vmtest.session_checks", side_effect=lambda tag, qmp: call_order.append(("session", tag))), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc_relogin = vmtest.main(["xfce+relogin", self.repo_dir, self.vm_dir, "2231"])
+            rc_relogin = vmtest.main(["xfce+relogin", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc_relogin, 0)
         self.assertEqual(
@@ -1104,7 +1254,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(os.path.join(pkgcache, "util-linux-2.40.2-1-x86_64.pkg.tar.zst"), "wb") as f:
             f.write(b"fake-util-linux-pkg")
 
-        fake_proc = mock.MagicMock(pid=5003)
+        fake_proc = mock.MagicMock(pid=5003, **{"poll.return_value": None})
         state = {
             "install_count": 0,
             "update_count": 0,
@@ -1196,7 +1346,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[789]"]), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["gnome+package", self.repo_dir, self.vm_dir, "2231"])
+            rc = vmtest.main(["gnome+package", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc, 0)
         for log_name in ("install.log", "update-user-changes.log", "update-hand-edit.log", "update.log", "pam-only.log", "uninstall.log"):
@@ -1215,7 +1365,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(os.path.join(pkgcache, "util-linux-2.40.2-1-x86_64.pkg.tar.zst"), "wb") as f:
             f.write(b"fake-util-linux-pkg")
 
-        fake_proc = mock.MagicMock(pid=5004)
+        fake_proc = mock.MagicMock(pid=5004, **{"poll.return_value": None})
         cmds_abort = []
 
         def abort_pkg_ssh(cmd, timeout=600, stdin=None):
@@ -1231,7 +1381,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.wait_ssh", return_value=True), \
                 mock.patch("vmtest.ssh", side_effect=abort_pkg_ssh), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc_abort = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, "2231"])
+            rc_abort = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc_abort, 0)
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_abort))
@@ -1318,7 +1468,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[789]"]), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc_ok = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, "2231"])
+            rc_ok = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, self.port])
 
         self.assertEqual(rc_ok, 0)
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_ok))
