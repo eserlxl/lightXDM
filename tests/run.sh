@@ -26414,21 +26414,23 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# --update, --recover and --fix without --de name the state path that keeps install-choices from being read, with
-# its remedy, instead of asking for an install (which replaces edited dotfiles); --status names it once; --doctor
-# and --fix fail on a state directory lightXDM cannot search
+# --update, --recover and --fix without --de name the state path that keeps install-choices from being read (as
+# --status does once), and then a state directory lightXDM cannot write it in, with its remedy, instead of asking
+# for an install (which replaces edited dotfiles, and could not save the choices there either); --doctor and --fix
+# fail on a state directory lightXDM cannot search
 # ---------------------------------------------------------------------------
 state_fault_ok=1
 state_fault_report=""
-# With install-choices under state root $2, each command stops before sudo with message $3, and the --status row
-# reads "$4 (<install-choices>)".
+# With install-choices under state root $2, each command stops before sudo with message $3 (and without text $5,
+# when given), and the --status row reads "$4 (<install-choices>)".
 check_state_fault() {
-  local label="$1" root="$2" want="$3" status_want="$4" args out rc
+  local label="$1" root="$2" want="$3" status_want="$4" unwanted="${5:-}" args out rc
   for args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
     rc=0
     # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
     out="$(doctor_state="$root" run_doctor_cmd $args 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || "$out" != *"=> $want"* || "$out" == *"No saved install choices"* || -e "$doctor_dir/sudo.log" ]]; then
+    if [[ $rc -ne 1 || "$out" != *"=> $want"* || "$out" == *"No saved install choices"* || -e "$doctor_dir/sudo.log" ||
+      (-n "$unwanted" && "$out" == *"$unwanted"*) ]]; then
       state_fault_ok=0
       state_fault_report+=" $label [$args] rc=$rc out=[$out];"
     fi
@@ -26538,6 +26540,11 @@ if [[ $EUID -ne 0 ]]; then
   printf -v state_fault_msg 'Cannot read %s; fix permissions on %s (chmod u+r -- %q) and re-run.' \
     "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices"
   check_state_fault unreadable-choices "$doctor_state" "$state_fault_msg" "unreadable"
+  # In a state directory lightXDM cannot write too: the file checks run before the write-mode walk-up, so the
+  # remedy stays chmod u+r, which is all the commands need to read the saved choices.
+  chmod 555 "$doctor_state/lightxdm"
+  check_state_fault unreadable-in-readonly "$doctor_state" "$state_fault_msg" "unreadable" "Cannot search or write"
+  chmod 755 "$doctor_state/lightxdm"
   chmod 644 "$doctor_state/lightxdm/install-choices"
 
   # A symlinked install-choices, even to an unreadable file, gets no chmod (it would follow the link): it is left
@@ -26557,10 +26564,49 @@ if [[ $EUID -ne 0 ]]; then
     state_fault_ok=0
     state_fault_report+=" symlinked-choices rc=$up_rc out=[$up_out] status=[$st_out];"
   fi
+
+  # A state directory lightXDM cannot write is named before any ask for an install, which could not save the
+  # choices there either; --pam-only and --login-mode read them too. --status and --doctor do not name it yet (a
+  # known gap, left unpinned here). The mode goes back before the next reset.
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_state/lightxdm/install-choices"
+  chmod 555 "$doctor_state/lightxdm"
+  printf -v state_fault_msg 'Cannot search or write %s for %s/install-choices; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+    "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm"
+  for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run" "--pam-only --dry-run" \
+    "--login-mode password --dry-run"; do
+    up_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+    if [[ $up_rc -ne 1 || "$up_out" != *"=> $state_fault_msg"* || "$up_out" == *"No saved install choices"* ||
+      -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unwritable-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+    fi
+  done
+  chmod 755 "$doctor_state/lightxdm"
 fi
 
+# A symlinked install-choices, even to a directory, is left to the ask for an install (which replaces it), not
+# taken for a directory install-choices.
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_dir/choices-dir"
+ln -s "$doctor_dir/choices-dir" "$doctor_state/lightxdm/install-choices"
+for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+  up_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+  if [[ $up_rc -ne 1 || "$up_out" == *"is not a regular file"* ||
+    "$up_out" != *"=> No saved install choices in $doctor_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-choices-dir [$state_fault_args] rc=$up_rc out=[$up_out];"
+  fi
+done
+rmdir "$doctor_dir/choices-dir"
+
 if [[ $state_fault_ok -eq 1 ]]; then
-  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices; --status names it once; --doctor and --fix fail on an unsearchable state directory or a file in its place; a missing relative XDG_STATE_HOME stays a missing record"
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write (as --pam-only and --login-mode do); --doctor and --fix fail on an unsearchable state directory or a file in its place; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
 fi

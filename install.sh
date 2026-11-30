@@ -3830,9 +3830,10 @@ record_login_base() {
   fi
 }
 # Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy:
-# a symlinked or non-directory state path, a directory on it lightXDM cannot search, or a non-regular or
-# unreadable file. A missing file, or a symlinked one (an install with options replaces it, and a chmod would
-# follow the link), passes, so the caller asks for that install.
+# a symlinked or non-directory state path, a directory on it lightXDM cannot search, a non-regular or
+# unreadable file, and last a state directory lightXDM cannot write, where the install the caller asks for
+# could not save the choices either. A missing file, or a symlinked one (an install with options replaces it,
+# and a chmod would follow the link), in a writable state directory passes, so the caller asks for that install.
 check_install_choices_path() {
   local file="$1" rc=0
   state_path_is_safe "$file" || rc=$?
@@ -3853,6 +3854,7 @@ check_install_choices_path() {
     log "Cannot read $file$PERM_OWNER; fix permissions on $file${PERM_FIX:+ ($PERM_FIX)} and re-run."
     return 1
   fi
+  check_dotfile_dir_writable "$file"
 }
 
 # Print the desktop id saved in install-choices, or fail with the --update guidance.
