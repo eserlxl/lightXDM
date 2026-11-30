@@ -877,16 +877,40 @@ first_non_template_unit() {
 
 # Print the enabled unit display-manager.service points at (resolved as install.sh does) unless it is
 # one of the units given as arguments: the unit there holds the alias, so no other display manager can be
-# enabled next to it. A non-empty regular file there is a unit of its own that graphical.target starts
-# (Wants=display-manager.service), so it prints display-manager.service; an empty one is systemd's mask.
+# enabled next to it. A unit file of its own there is a unit that graphical.target starts
+# (Wants=display-manager.service), so it prints display-manager.service: a non-empty regular file (an empty one is
+# systemd's mask), or a link to one outside systemd's unit directories, which systemd loads as a linked unit file and
+# systemctl enable refuses to replace, whatever its target is named. Such a link's raw target is made absolute as
+# remove_kept_dangling_alias does; one that is the file of a unit given, as found in the unit path, is that unit's own
+# alias, which its enable accepts (/lib on Arch, a link back to that file, a hard link).
 other_enabled_display_manager() {
-  local dm_unit
+  local dm_unit dm_target dir unit unit_dirs=() own_unit=0
   if [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
     [[ -s "$DISPLAY_MANAGER_LINK" ]] || return 1
     printf '%s\n' display-manager.service
     return 0
   fi
   [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 1
+  if [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] && dm_target="$(readlink -- "$DISPLAY_MANAGER_LINK")"; then
+    [[ "$dm_target" == /* ]] || dm_target="${DISPLAY_MANAGER_LINK%/*}/$dm_target"
+    mapfile -t unit_dirs < <(systemd-analyze unit-paths 2>/dev/null)
+    # Without a unit path to judge by, the link is read by its target's name below.
+    [[ ${#unit_dirs[@]} -eq 0 ]] || own_unit=1
+    for dir in "${unit_dirs[@]}"; do
+      [[ -z "$dir" || "$dm_target" != "$dir"/* ]] || own_unit=0
+    done
+    for unit in "$@"; do
+      for dir in "${unit_dirs[@]}"; do
+        [[ -n "$dir" && -e "$dir/$unit" ]] || continue
+        [[ ! "$DISPLAY_MANAGER_LINK" -ef "$dir/$unit" ]] || own_unit=0
+        break
+      done
+    done
+    if [[ $own_unit -eq 1 ]]; then
+      printf '%s\n' display-manager.service
+      return 0
+    fi
+  fi
   dm_unit="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)" || return 1
   dm_unit="${dm_unit##*/}"
   [[ -n "$dm_unit" && " $* " != *" $dm_unit "* ]] || return 1
@@ -1264,9 +1288,10 @@ preview_uninstall() {
             # replaces it, and the live run first removes the one systemctl would keep (named after the unit it
             # re-enables, in the unit path), so the lookup skips one whatever its target name reports. It skips a link
             # that loops or passes through a non-directory as well: that fails the enable, and dm_block_fix names it.
-            # The lookup keeps a non-empty regular file there (a unit of its own). With nothing kept, dm_block_fix
-            # judges what else is there: a recorded unit the link points at may still be kept, and any other block
-            # makes this unit fail with the fix the live run names too, so the record stays.
+            # The lookup keeps a unit file of its own there (a non-empty regular file, or a link to one outside
+            # systemd's unit directories). With nothing kept, dm_block_fix judges what else is there: a recorded
+            # unit the link points at may still be kept, and any other block makes this unit fail with the fix the
+            # live run names too, so the record stays.
             dm_kept="" dm_fix="" dm_why=""
             if [[ "$dm_unit" != *@* ]]; then
               dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
@@ -1693,9 +1718,10 @@ main() {
       fi
     done
     # Only one display manager can own display-manager.service: once one is back, or when it already points
-    # at another enabled unit (one enabled since install) or is a unit file of its own (a non-empty regular file;
-    # an empty one is a mask and keeps the record), the rest are warnings. A template instance such as
-    # ly@tty1 never takes display-manager.service: it is never kept and never skipped, so its failure stays an error.
+    # at another enabled unit (one enabled since install) or is a unit file of its own (a non-empty regular file, or
+    # a link to one outside systemd's unit directories; an empty file is a mask and keeps the record), the rest are
+    # warnings. A template instance such as ly@tty1 never takes display-manager.service: it is never kept and never
+    # skipped, so its failure stays an error.
     dm_kept="$(first_non_template_unit "${re_enabled[@]}")" || true
     if [[ -z "$dm_kept" ]] && first_non_template_unit "${failed[@]}" >/dev/null; then
       dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
