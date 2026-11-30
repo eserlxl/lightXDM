@@ -3324,9 +3324,25 @@ else
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_LOG"
 case "$1" in
-  # As in systemd, sddm.service's alias replaces a dangling display-manager.service, while a link to an existing
-  # unit or /dev/null, or a regular file there, blocks the enable.
-  enable) [[ ( "${2:-}" != sddm.service || ! -e "$DISPLAY_MANAGER_LINK" ) && "${2:-}" != "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]] ;;
+  # As systemd 262 does, enabling a unit other than a template instance writes display-manager.service when nothing is
+  # there, keeps a dangling link named after the unit inside the unit path (the link's directory, as the systemd-analyze
+  # stub says), replaces any other dangling link, and fails on a loop, a path through a regular file, a link to another
+  # unit or /dev/null, or a file of any kind there. shortcut: the alias points into the link's directory, where only
+  # gdm.service exists, so another unit's alias dangles; give that unit a file there if a later enable meets it.
+  enable)
+    [[ "${2:-}" != "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]] || exit 1
+    [[ "${2:-}" != *@* ]] || exit 0
+    dm_dir="${DISPLAY_MANAGER_LINK%/*}"
+    if [[ ! -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
+      ln -s "$dm_dir/$2" "$DISPLAY_MANAGER_LINK"
+    elif [[ -e "$DISPLAY_MANAGER_LINK" ]]; then
+      [[ -L "$DISPLAY_MANAGER_LINK" && "$(readlink -f -- "$DISPLAY_MANAGER_LINK")" == */"$2" ]]
+    else
+      dm_target="$(readlink -- "$DISPLAY_MANAGER_LINK")"
+      [[ "$(find "$DISPLAY_MANAGER_LINK" -maxdepth 0 -printf %Y)" != L && ! -f "${dm_target%/*}" ]] || exit 1
+      [[ "${dm_target##*/}" == "$2" && "$dm_target" == "$dm_dir"/* ]] || ln -sfn "$dm_dir/$2" "$DISPLAY_MANAGER_LINK"
+    fi
+    ;;
   is-enabled)
     dm_state=disabled
     [[ "${2:-}" != gdm.service ]] || dm_state="${STUB_GDM_STATE:-enabled}"
@@ -3336,7 +3352,12 @@ case "$1" in
   *) exit 0 ;;
 esac
 EOF
-  chmod +x "$dm_alias_dir/bin/systemctl"
+  # The unit path is the directory display-manager.service is in, as /etc/systemd/system is.
+  cat >"$dm_alias_dir/bin/systemd-analyze" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" != unit-paths ]] || printf '%s\n' "${DISPLAY_MANAGER_LINK%/*}"
+EOF
+  chmod +x "$dm_alias_dir/bin/systemctl" "$dm_alias_dir/bin/systemd-analyze"
   dm_alias_env=(PATH="$dm_alias_dir/bin:$PATH" DISPLAY_MANAGER_LINK="$dm_alias_dir/display-manager.service"
     DM_STATE_FILE="$dm_alias_dir/state" TARGET_HOME="$dm_home" LOGIN_FILE="$TMP_DIR/dm_login"
     OVERRIDE_DIR="$TMP_DIR/dm_getty.d" POLKIT_RULE="$TMP_DIR/dm_polkit")
@@ -3428,6 +3449,8 @@ EOF
     output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/no-link" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
     status=$?
     set -e
+    # gdm.service's enable wrote the alias; the next case starts with no link again.
+    rm -f -- "$dm_alias_dir/no-link"
     dm_alias_enabled="$(sed -n 's/^systemctl enable //p' "$STUB_LOG")"
     if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
       [[ "$output" == *"Reboot to return to ${dm_alias_enabled//$'\n'/ }:"* ]] &&
@@ -3607,11 +3630,11 @@ EOF
     fi
   done
 
-  # A dangling alias blocks nothing, since systemctl enable replaces it (the stub enables lightdm.service), whatever
-  # the unit name it points at reports: the preview still predicts the re-enable.
+  # A dangling alias blocks nothing, since systemctl enable replaces it (the stub links lightdm.service there, so the link
+  # is made again for each state), whatever the unit name it points at reports: the preview still predicts the re-enable.
   mkdir -p "$dm_alias_dir/gone"
-  ln -s "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
   for dm_alias_gdm_state in enabled masked not-found; do
+    ln -sfn "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
     printf 'lightdm.service\n' >"$dm_alias_dir/state"
     set +e
     dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE="$dm_alias_gdm_state" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
@@ -3624,6 +3647,75 @@ EOF
       pass "uninstall.sh --dry-run --json still re-enables a unit next to a dangling display-manager.service ($dm_alias_gdm_state target)"
     else
       fail "uninstall.sh --dry-run --json dangling display-manager.service (target=$dm_alias_gdm_state, preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
+    fi
+  done
+
+  # A dangling alias named after a recorded unit and lying in the unit path is the one systemctl enable keeps (as the
+  # stub does), so the live run removes it before re-enabling that unit: with gdm.service the newest recorded unit,
+  # gdm.service takes the alias back and sddm.service is skipped next to it, as the preview predicts, and the record goes.
+  ln -sfn "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
+  printf 'sddm.service\ngdm.service\n' >"$dm_alias_dir/state"
+  set +e
+  dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  dm_alias_preview_status=$?
+  output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+    [[ "$(readlink -- "$dm_alias_dir/dangling.service")" == "$dm_alias_dir/gdm.service" ]] &&
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
+    [[ "$output" == *"Reboot to return to gdm.service:"* ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["gdm.service"] and m["skip"]==["sddm.service"] and m["fail"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
+    pass "uninstall.sh re-enables gdm.service, as --dry-run --json predicts, when a dangling display-manager.service in the unit path is named after it"
+  else
+    fail "uninstall.sh dangling display-manager.service named after the newest recorded unit (preview_status=$dm_alias_preview_status, status=$status, link=$(readlink -- "$dm_alias_dir/dangling.service" || true), preview=$dm_alias_preview, output=$output)"
+  fi
+
+  # With gdm.service masked or not installed, the live run does not re-enable it, so it removes nothing: recorded alone,
+  # gdm.service is skipped and the link is left as it was; recorded after sddm.service, it is skipped and sddm.service's
+  # own enable replaces the link. The preview predicts both.
+  for dm_alias_gdm_state in masked masked-runtime not-found; do
+    for dm_alias_record in gdm.service $'sddm.service\ngdm.service'; do
+      dm_alias_back='[]' dm_alias_after="$dm_alias_dir/gone/gdm.service"
+      dm_alias_done="Uninstall complete. Changes will take effect at the next login or reboot."
+      if [[ "$dm_alias_record" == sddm.service* ]]; then
+        dm_alias_back='["sddm.service"]' dm_alias_after="$dm_alias_dir/sddm.service" dm_alias_done="Reboot to return to sddm.service:"
+      fi
+      ln -sfn "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
+      printf '%s\n' "$dm_alias_record" >"$dm_alias_dir/state"
+      set +e
+      dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE="$dm_alias_gdm_state" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+      dm_alias_preview_status=$?
+      output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE="$dm_alias_gdm_state" STUB_SYSTEMCTL_FAIL_UNIT=gdm.service unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+      status=$?
+      set -e
+      if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"$dm_alias_done"* ]] &&
+        [[ "$(readlink -- "$dm_alias_dir/dangling.service")" == "$dm_alias_after" ]] &&
+        python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; back=json.loads(sys.argv[1]); sys.exit(0 if m["status"]==("reenable" if back else "skip-only") and m["reenable"]==back and m["skip"]==["gdm.service"] and m["fail"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' "$dm_alias_back" <<<"$dm_alias_preview"; then
+        pass "uninstall.sh leaves a dangling display-manager.service named after a $dm_alias_gdm_state gdm.service to systemctl, as --dry-run --json predicts (${dm_alias_record//$'\n'/,})"
+      else
+        fail "uninstall.sh dangling display-manager.service named after a $dm_alias_gdm_state gdm.service (state=${dm_alias_record//$'\n'/,}, preview_status=$dm_alias_preview_status, status=$status, link=$(readlink -- "$dm_alias_dir/dangling.service" || true), preview=$dm_alias_preview, output=$output)"
+      fi
+    done
+  done
+
+  # The live run removes only the dangling link systemctl enable keeps: one it replaces (named after gdm.service but
+  # outside the unit path, or in the unit path but named after another unit, which systemd reads as that unit's alias)
+  # is left to it, so when gdm.service (indirect: neither masked nor gone) fails to enable, the run exits 1 and keeps
+  # the record and the link as they were.
+  for dm_alias_to in "$TMP_DIR/outside/gdm.service" "$dm_alias_dir/gone/sddm.service"; do
+    ln -sfn "$dm_alias_to" "$dm_alias_dir/dangling.service"
+    printf 'gdm.service\n' >"$dm_alias_dir/state"
+    set +e
+    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE=indirect STUB_SYSTEMCTL_FAIL_UNIT=gdm.service unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    status=$?
+    set -e
+    if [[ $status -eq 1 && "$(cat "$dm_alias_dir/state" 2>/dev/null)" == gdm.service ]] &&
+      [[ "$(readlink -- "$dm_alias_dir/dangling.service")" == "$dm_alias_to" ]] &&
+      [[ "$output" == *"Failed to re-enable display manager(s): gdm.service"* ]]; then
+      pass "uninstall.sh does not remove a dangling display-manager.service that systemctl enable replaces (${dm_alias_to#"$TMP_DIR"/})"
+    else
+      fail "uninstall.sh dangling display-manager.service that systemctl enable replaces (${dm_alias_to#"$TMP_DIR"/}, status=$status, state=$(cat "$dm_alias_dir/state" 2>/dev/null || true), link=$(readlink -- "$dm_alias_dir/dangling.service" || true), output=$output)"
     fi
   done
 
@@ -3719,6 +3811,54 @@ EOF
     else
       fail "uninstall.sh ${dm_alias_odd%%|*} at display-manager.service (text_status=$dm_alias_text_status, status=$status, state=$dm_alias_state, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, rerun_status=$dm_alias_rerun_status, text=$dm_alias_text, output=$output, rerun=$dm_alias_rerun)"
     fi
+  done
+
+  # A link there that loops (to itself, or through a second link named after gdm.service) or whose path passes through a
+  # regular file (ending in gdm.service too) makes systemctl enable fail, and the live run does not take it for a dangling
+  # link to remove: the preview predicts the failure and names removing the link, the live run exits 1 naming the same
+  # fix and keeps the record, and once that fix has run (only when it is exactly the expected command; sudo is stubbed) a
+  # rerun re-enables gdm.service and removes the record. The verdict does not depend on the locale: with tr_TR.UTF-8
+  # installed, the rows run under it too.
+  mkdir -p "$dm_alias_dir/loop"
+  dm_alias_locales=(C)
+  if grep -qi '^tr_TR\.utf-\?8$' <<<"$(locale -a 2>/dev/null)"; then
+    dm_alias_locales+=(tr_TR.UTF-8)
+  else
+    skip "uninstall.sh looping or broken display-manager.service under tr_TR.UTF-8 (locale not installed)"
+  fi
+  for dm_alias_locale in "${dm_alias_locales[@]}"; do
+    for dm_alias_odd in 'self|is a symbolic link loop' 'loop|is a symbolic link loop' 'notdir|points through a non-directory'; do
+      dm_alias_path="$dm_alias_dir/${dm_alias_odd%%|*}.service"
+      case "${dm_alias_odd%%|*}" in
+        self) ln -sfn "$dm_alias_path" "$dm_alias_path" ;;
+        loop) ln -sfn "$dm_alias_dir/loop/gdm.service" "$dm_alias_path" && ln -sfn "$dm_alias_path" "$dm_alias_dir/loop/gdm.service" ;;
+        notdir) ln -sfn "$dm_alias_dir/gdm.service/gdm.service" "$dm_alias_path" ;;
+      esac
+      dm_alias_loop_env=("${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_path" LANG="$dm_alias_locale" LC_ALL="$dm_alias_locale")
+      printf -v dm_alias_rm 'sudo rm -- %q' "$dm_alias_path"
+      dm_alias_warn="cannot be re-enabled while display-manager.service ${dm_alias_odd#*|}: uninstall would keep it recorded and exit with an error (run '$dm_alias_rm' first)."
+      printf 'sddm.service\ngdm.service\n' >"$dm_alias_dir/state"
+      set +e
+      dm_alias_preview="$(env -u SUDO_USER "${dm_alias_loop_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+      dm_alias_preview_status=$?
+      output="$(env "${dm_alias_loop_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+      status=$?
+      dm_alias_state="$(cat "$dm_alias_dir/state" 2>/dev/null)"
+      [[ "$output" == *"display-manager.service ${dm_alias_odd#*|}, which blocks the re-enable: run '$dm_alias_rm', then run the uninstall again."* ]] &&
+        env "${dm_alias_loop_env[@]}" bash -c "$dm_alias_rm"
+      dm_alias_fix_status=$?
+      dm_alias_rerun="$(env "${dm_alias_loop_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+      dm_alias_rerun_status=$?
+      set -e
+      if [[ $dm_alias_preview_status -eq 0 && $status -eq 1 && "$dm_alias_state" == $'sddm.service\ngdm.service' ]] &&
+        [[ "$output" == *"Failed to re-enable display manager(s): sddm.service gdm.service"* && $dm_alias_fix_status -eq 0 ]] &&
+        [[ $dm_alias_rerun_status -eq 0 && ! -e "$dm_alias_dir/state" && "$dm_alias_rerun" == *"Reboot to return to gdm.service:"* ]] &&
+        python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["gdm.service","sddm.service"] and m["reenable"]==[] and m["skip"]==[] and all("Warning: " + u + " " + sys.argv[1] in d["warnings"] for u in m["fail"]) and "Would remove %s." % m["state_file"] not in d["actions"] else 1)' "$dm_alias_warn" <<<"$dm_alias_preview"; then
+        pass "uninstall.sh predicts and names removing display-manager.service when it ${dm_alias_odd#*|} (${dm_alias_odd%%|*}, $dm_alias_locale), and re-enables gdm.service once the fix has run"
+      else
+        fail "uninstall.sh display-manager.service that ${dm_alias_odd#*|} (${dm_alias_odd%%|*}, $dm_alias_locale, preview_status=$dm_alias_preview_status, status=$status, state=$dm_alias_state, fix_status=$dm_alias_fix_status, rerun_status=$dm_alias_rerun_status, preview=$dm_alias_preview, output=$output, rerun=$dm_alias_rerun)"
+      fi
+    done
   done
 
   # A template instance's own failed enable is never a warning: the run exits 1 and keeps it recorded, after

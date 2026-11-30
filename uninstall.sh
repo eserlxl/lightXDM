@@ -894,15 +894,48 @@ other_enabled_display_manager() {
   printf '%s\n' "$dm_unit"
 }
 
+# Print ENOENT, ELOOP or ENOTDIR when display-manager.service is a link that does not resolve for that reason, the
+# errors systemctl enable meets there. stat's message is read in the C locale: uninstall.sh pins none, and
+# find -printf %Y reports ENOTDIR as a missing target.
+dm_link_errno() {
+  local err
+  [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 0
+  err="$(LC_ALL=C stat -L -- "$DISPLAY_MANAGER_LINK" 2>&1 >/dev/null)" && return 0
+  case "$err" in
+    *": No such file or directory") echo ENOENT ;;
+    *": Too many levels of symbolic links") echo ELOOP ;;
+    *": Not a directory") echo ENOTDIR ;;
+  esac
+}
+
+# systemctl enable keeps a dangling display-manager.service whose target is named after the unit and lies in the unit
+# path (systemd-analyze unit-paths), so the unit does not take the alias and an older recorded unit replaces the link
+# after it. Remove such a link before unit $1 is re-enabled, unless the unit is masked or gone and so is not re-enabled.
+remove_kept_dangling_alias() {
+  local unit="$1" target dir
+  [[ "$(dm_link_errno)" == ENOENT ]] && target="$(readlink -- "$DISPLAY_MANAGER_LINK")" &&
+    [[ "${target##*/}" == "$unit" ]] || return 0
+  [[ "$target" == /* ]] || target="${DISPLAY_MANAGER_LINK%/*}/$target"
+  while IFS= read -r dir; do
+    [[ -n "$dir" && "$target" == "$dir"/* ]] || continue
+    case "$(systemctl is-enabled "$unit" 2>/dev/null)" in
+      masked | masked-runtime | not-found) ;;
+      *) rm -f -- "$DISPLAY_MANAGER_LINK" ;;
+    esac
+    return 0
+  done < <(systemd-analyze unit-paths 2>/dev/null)
+}
+
 # Judge what display-manager.service holds when it blocks re-enabling unit $1, for the preview and the live run alike,
 # with the recorded units it may keep as the rest of the arguments (the live run passes none). Sets the caller's
 # dm_fix to the command that clears the block and dm_why to what is there (empty for a link, which points at
 # dm_target), or dm_kept to the recorded unit the link points at when the live run re-enables it (not masked or gone).
-# systemctl enable replaces a dangling link but not one pointing at another existing unit, and removing that link is
-# the fix in every target state: unmasking and disabling the target leaves a runtime mask in place and brings back a
-# masked recorded unit. A link to /dev/null and an empty regular file are systemd's mask. A directory, FIFO, socket
-# or device node there blocks the enable as well, and moving it aside to a name with no unit suffix, which systemd
-# ignores, is the fix.
+# systemctl enable replaces a dangling link (the live run first removes the one it would keep, named after the unit)
+# but not one pointing at another existing unit, and removing that link is the fix in every target state: unmasking
+# and disabling the target leaves a runtime mask in place and brings back a masked recorded unit. A link that loops or
+# whose path passes through a non-directory fails the enable, and removing it is the fix too. A link to /dev/null and
+# an empty regular file are systemd's mask. A directory, FIFO, socket or device node there blocks the enable as well,
+# and moving it aside to a name with no unit suffix, which systemd ignores, is the fix.
 dm_block_fix() {
   local unit="$1"
   shift
@@ -921,6 +954,12 @@ dm_block_fix() {
         esac
       fi
     fi
+  elif [[ -L "$DISPLAY_MANAGER_LINK" ]]; then
+    case "$(dm_link_errno)" in
+      ELOOP) dm_why="is a symbolic link loop" ;;
+      ENOTDIR) dm_why="points through a non-directory" ;;
+    esac
+    [[ -z "$dm_why" ]] || printf -v dm_fix 'sudo rm -- %q' "$DISPLAY_MANAGER_LINK"
   elif [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -s "$DISPLAY_MANAGER_LINK" ]]; then
     dm_why="is masked by an empty file" dm_fix="sudo systemctl unmask display-manager.service"
   elif [[ -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -f "$DISPLAY_MANAGER_LINK" ]]; then
@@ -1221,11 +1260,13 @@ preview_uninstall() {
             # already points at; a unit that cannot be enabled next to the kept one is a warning. A template
             # instance such as ly@tty1 never takes display-manager.service: it is never kept and never skipped.
             # The alias lookup leaves out only the unit judged, so a recorded unit enabled there is kept for
-            # the others and is itself re-enabled. systemctl enable replaces a dangling display-manager.service
-            # (so the lookup skips one, whatever its target name reports), and the lookup keeps a non-empty regular
-            # file there (a unit of its own). With nothing kept, dm_block_fix judges what else is there: a recorded
-            # unit the link points at may still be kept, and any other block makes this unit fail with the fix the
-            # live run names too, so the record stays.
+            # the others and is itself re-enabled. A dangling display-manager.service blocks nothing: systemctl enable
+            # replaces it, and the live run first removes the one systemctl would keep (named after the unit it
+            # re-enables, in the unit path), so the lookup skips one whatever its target name reports. It skips a link
+            # that loops or passes through a non-directory as well: that fails the enable, and dm_block_fix names it.
+            # The lookup keeps a non-empty regular file there (a unit of its own). With nothing kept, dm_block_fix
+            # judges what else is there: a recorded unit the link points at may still be kept, and any other block
+            # makes this unit fail with the fix the live run names too, so the record stays.
             dm_kept="" dm_fix="" dm_why=""
             if [[ "$dm_unit" != *@* ]]; then
               dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
@@ -1639,6 +1680,7 @@ main() {
     done < "$DM_STATE_FILE"
     for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
       dm_unit="${dm_units[$dm_idx]}"
+      [[ "$dm_unit" == *@* ]] || remove_kept_dangling_alias "$dm_unit"
       if systemctl enable "$dm_unit"; then
         re_enabled+=("$dm_unit")
       else
