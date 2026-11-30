@@ -89,6 +89,10 @@ printf -v CMD_UNINSTALL 'bash %q' "$REPO_ROOT/uninstall.sh"
 printf -v CMD_AUTOLOGIN 'bash %q' "$REPO_ROOT/enable-autologin.sh"
 
 TMP_DIR="$(mktemp -d)"
+# Resolved: install.sh resolves display-manager.service link targets before comparing them with fixture unit
+# directories built from TMP_DIR, and refuses state paths with a symlinked component. set -e stops here, before the
+# trap, should cd fail.
+TMP_DIR="$(CDPATH='' cd -P -- "$TMP_DIR" && pwd)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 # LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
@@ -20198,8 +20202,8 @@ fi
 rm -f -- "$preflight_dm_dir/display-manager.service" "$preflight_dir/sddm.service"
 # A link to a non-empty unit that is not enabled (systemctl is-enabled reports it indirect) is a blocker naming the
 # link's target, with the move-aside remedy, when systemd starts that unit. systemd reads the link by its own target,
-# with the directories on its way resolved and its last component kept (the rows assume a TMP_DIR without a symlinked
-# component, as the unit path is compared unresolved): out of the unit path ($preflight_dm_dir and units here), also
+# with the directories on its way resolved and its last component kept (the harness resolves TMP_DIR, as the unit path
+# is compared unresolved): out of the unit path ($preflight_dm_dir and units here), also
 # through a directory link out of it (custom), the link is a linked unit file, started whatever the target is named and
 # however a unit of that name is masked (sddm.service masked for this boot only); in it, also through a directory link
 # into it (lib-link), an alias resolved by name (also through cage.service's own link out of the path, and when the link
