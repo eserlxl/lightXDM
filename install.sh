@@ -822,7 +822,8 @@ check_dotfile_copyable() {
 # alone fails: PERM_OWNER names the owner (" (owned by <owner>)"), and the command chowns the path back
 # first only when it is no symlink (chown follows one) and lies below a $HOME the user owns (callers refuse
 # symlinked directories there first). $HOME itself, a path outside it or a symlink gets no command (and
-# PERM_ADVICE "fix permissions on <path>"), so a remedy never chowns / or /home.
+# PERM_ADVICE "fix permissions on <path>"), so a remedy never chowns / or /home; for $XDG_STATE_HOME or a
+# directory above it, check_dotfile_dir_writable then points XDG_STATE_HOME elsewhere instead.
 perm_fix() {
   local home="${HOME:-}" user="${USER:-}" owner=""
   home="${home%/}"
@@ -843,7 +844,9 @@ perm_fix() {
 # Refuse home dotfile $1 when the nearest existing directory at or above its parent is not searchable or
 # not writable, so a run stops with this message instead of a raw shell error from the write. With $2 =
 # search only searchability counts, for a caller that writes nothing but must see whether $1 is there.
-# On failure PATH_ISSUE_AT names that directory, or the non-directory found in its place.
+# On failure PATH_ISSUE_AT names that directory, or the non-directory found in its place, and perm_fix's PERM_*
+# its remedy. A state file whose directory at fault is $XDG_STATE_HOME or one above it, with no command to fix it
+# (/, /var/lib, /root), gets no chmod of a system directory: the user points XDG_STATE_HOME at one they can write.
 check_dotfile_dir_writable() {
   local dir="${1%/*}"
   [[ "$1" == */* ]] || dir="."
@@ -862,7 +865,13 @@ check_dotfile_dir_writable() {
   if [[ ! -x "$dir" || ( "${2:-}" != search && ! -w "$dir" ) ]]; then
     PATH_ISSUE_AT="$dir"
     perm_fix u+rwx "$dir"
-    log "Cannot search or write $dir$PERM_OWNER for $1; fix permissions on $dir${PERM_FIX:+ ($PERM_FIX)} and re-run."
+    if [[ -z "$PERM_FIX" && -n "${XDG_STATE_HOME:-}" && "$1" == "$XDG_STATE_HOME"/lightxdm/* &&
+      "$dir" != "${XDG_STATE_HOME%/}"/?* ]]; then
+      PERM_ADVICE="point XDG_STATE_HOME at a directory you can write"
+      log "Cannot search or write $dir$PERM_OWNER for $1; $PERM_ADVICE, then re-run."
+    else
+      log "Cannot search or write $dir$PERM_OWNER for $1; fix permissions on $dir${PERM_FIX:+ ($PERM_FIX)} and re-run."
+    fi
     return 1
   fi
 }
@@ -3897,7 +3906,8 @@ record_login_base() {
     printf '%s\n' "$UPDATE_LOGIN_SUM" | sudo install -TDm644 /dev/stdin "$PAM_LOGIN_BASE_STATE" || return 1
   fi
 }
-# Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy:
+# Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy (for
+# $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere):
 # a symlinked or non-directory state path, a directory on it lightXDM cannot search, a non-regular or
 # unreadable file, and last a state directory lightXDM cannot write, where the install the caller asks for
 # could not save the choices either. A missing file, or a symlinked one (an install with options replaces it,
@@ -7366,7 +7376,8 @@ run_doctor() {
     issues=$((issues + 1))
   elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then
     # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search, in the
-    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and perm_fix's PERM_* name it. A file the
+    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and its PERM_* name it and the remedy (for
+    # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere). A file the
     # walk-up finds instead (above $XDG_STATE_HOME) keeps the writers' sentence: the Install choices check prints no
     # row there, so this is the doctor's only remedy for it.
     if [[ -d "$PATH_ISSUE_AT" ]]; then

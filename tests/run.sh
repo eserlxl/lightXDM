@@ -26775,7 +26775,8 @@ fi
 # --update, --recover and --fix without --de name the state path that keeps install-choices from being read (as
 # --status does once), and then a state directory lightXDM cannot write it in, with its remedy, instead of asking
 # for an install (which replaces edited dotfiles, and could not save the choices there either); --doctor and --fix
-# fail on a state directory lightXDM cannot search
+# fail on a state directory lightXDM cannot search. Where that directory is XDG_STATE_HOME or one above it the user
+# cannot fix (/, /root), the remedy points XDG_STATE_HOME elsewhere instead of a chmod of a system directory.
 # ---------------------------------------------------------------------------
 state_fault_ok=1
 state_fault_report=""
@@ -26951,6 +26952,35 @@ if [[ $EUID -ne 0 ]]; then
     fi
   done
   chmod 755 "$doctor_state/lightxdm"
+
+  # XDG_STATE_HOME at / (unwritable) or below /root (unsearchable), neither of which the user can chown back, gets no
+  # chmod of that system directory: the remedy points XDG_STATE_HOME at a directory they can write. Each call sets
+  # the state alone, as reset_doctor_gnome_fixture removes $doctor_state.
+  if [[ ! -w / && ! -e /lightxdm && ! -L /lightxdm ]]; then
+    for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run" "--pam-only --dry-run" \
+      "--login-mode password --dry-run"; do
+      up_rc=0
+      # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+      up_out="$(doctor_state=/ run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+      if [[ $up_rc -ne 1 || "$up_out" == *"fix permissions on /"* ||
+        "$up_out" != *"=> Cannot search or write / (owned by root) for //lightxdm/install-choices; point XDG_STATE_HOME at a directory you can write, then re-run."* ]]; then
+        state_fault_ok=0
+        state_fault_report+=" root-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+      fi
+    done
+  fi
+  if [[ -d /root && ! -x /root ]]; then
+    doc_rc=0
+    doc_out="$(doctor_state=/root/state run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    fx_rc=0
+    fx_out="$(doctor_state=/root/state run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+    if [[ $doc_rc -ne 1 ||
+      "$doc_out" != *"Dotfile record: FAIL (/root is unsearchable (owned by root) — point XDG_STATE_HOME at a directory you can write)"* ||
+      $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: Cannot search or write /root (owned by root) for /root/state/lightxdm/installed-dotfiles; point XDG_STATE_HOME at a directory you can write, then re-run."* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" state-below-root [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+    fi
+  fi
 fi
 
 # A symlinked install-choices, even to a directory, is left to the ask for an install (which replaces it), not
@@ -26972,7 +27002,7 @@ done
 rmdir "$doctor_dir/choices-dir"
 
 if [[ $state_fault_ok -eq 1 ]]; then
-  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write (as --pam-only and --login-mode do); --doctor and --fix fail on an unsearchable state directory or a file in its place; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write (as --pam-only and --login-mode do); --doctor and --fix fail on an unsearchable state directory or a file in its place; an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
 fi
@@ -27630,9 +27660,20 @@ if [[ $EUID -ne 0 ]]; then
       "$own_doc_out" != *"Auto-start pause: FAIL ($own_lxdm is unsearchable (owned by $own_owner) — fix with: $own_lxdm_cmd)"* ]]; then
       own_report+=" [root-owned ~/.config/autostart and ~/.config/lightxdm: owner=$own_owner rc=$own_rc/$own_doc_rc out=$own_out doctor=$own_doc_out]"
     fi
-    rm -rf "$doctor_dir/bwrap_bin" "$own_home"
+    # With /root over $doctor_state/lightxdm, lightXDM's own state directory keeps its permission remedy: only
+    # XDG_STATE_HOME and the directories above it are pointed elsewhere.
+    mkdir -p "$doctor_dir/bwrap_state_bin"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q /usr/bin/env "$@"\n' "$doctor_state/lightxdm" >"$doctor_dir/bwrap_state_bin/env"
+    chmod +x "$doctor_dir/bwrap_state_bin/env"
+    own_st_rc=0
+    own_st_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_state_bin:$PATH" run_doctor_cmd --update --dry-run 2>&1)" || own_st_rc=$?
+    if [[ -z "$own_owner" || $own_st_rc -ne 1 ||
+      "$own_st_out" != *"=> Cannot search or write $doctor_state/lightxdm (owned by $own_owner) for $doctor_state/lightxdm/install-choices; fix permissions on $doctor_state/lightxdm and re-run."* ]]; then
+      own_report+=" [root-owned state directory: owner=$own_owner rc=$own_st_rc out=$own_st_out]"
+    fi
+    rm -rf "$doctor_dir/bwrap_bin" "$doctor_dir/bwrap_state_bin" "$own_home"
   else
-    skip "install.sh names the owner of a root-owned ~/.config/autostart and chowns it back (needs bwrap, unprivileged user namespaces and an unsearchable /root)"
+    skip "install.sh names the owner of a root-owned ~/.config/autostart and chowns it back, and keeps the permission remedy for a root-owned lightXDM state directory (needs bwrap, unprivileged user namespaces and an unsearchable /root)"
   fi
   # A system file the user cannot read (root's, so nobody's in bwrap), bound over ~/.bash_profile: --recover
   # --dry-run and --fix --dry-run name its owner and the chown that makes it readable, quoted for the space.
