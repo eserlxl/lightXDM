@@ -21638,6 +21638,39 @@ if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && "$(stat -c 
 else
   skip "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own (needs a non-root run and /bin -> usr/bin owned by root)"
 fi
+# --preflight blocks, with no next step, on a HOME the writers refuse: missing, a regular file, empty or unset.
+pf_home_report=""
+: >"$preflight_dir/home_file"
+run_pf_home() {
+  env -i ${pf_home_case:+"$pf_home_case"} USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+for pf_home_case in "HOME=$preflight_dir/missing_home" "HOME=$preflight_dir/home_file" "HOME=" ""; do
+  pf_home_want="${pf_home_case#HOME=}"
+  pf_home_want="${pf_home_want:-<unset>}"
+  pf_home_rc=0
+  pf_home_out="$(run_pf_home --preflight)" || pf_home_rc=$?
+  pf_home_js_rc=0
+  pf_home_js="$(run_pf_home --preflight --json)" || pf_home_js_rc=$?
+  if [[ $pf_home_rc -ne 1 || $pf_home_js_rc -ne 1 || "$pf_home_out" != *"Home directory: FAIL ($pf_home_want)"* ||
+    "$pf_home_out" != *"Preflight: FAIL (1 blocker(s)"* || "$pf_home_out" == *"Next step:"* ]] ||
+    ! JSON_OUT="$pf_home_js" WANT="$pf_home_want" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False and d["blockers"] == 1 and d["next_step"] is None, d
+assert [c["detail"] for c in d["checks"] if c["name"] == "Home directory"] == [os.environ["WANT"]], d["checks"]
+PY
+  then
+    pf_home_report+=" [${pf_home_case:-HOME unset}: rc=$pf_home_rc/$pf_home_js_rc out=$pf_home_out json=$pf_home_js]"
+  fi
+done
+rm -f "$preflight_dir/home_file"
+if [[ -z "$pf_home_report" ]]; then
+  pass "install.sh --preflight blocks with no next step on a missing, non-directory, empty or unset HOME, as the writers do"
+else
+  fail "install.sh --preflight unsafe HOME:$pf_home_report"
+fi
 
 # --preflight warns (or reports info when install-choices records no_keyring=1) when a TTY1 autologin drop-in is active
 pf_auto_dir="$preflight_dir/autologin_fixtures"
@@ -24915,6 +24948,14 @@ if [[ -z "$sym_doc_report" ]]; then
   pass "--doctor fails the Home directory check for a home symlink root alone does not control and follows one it does"
 else
   fail "--doctor symlinked home:$sym_doc_report"
+fi
+# --doctor fails the Home directory check for a missing home, as the writers refuse it.
+miss_doc_rc=0
+miss_doc_out="$(doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || miss_doc_rc=$?
+if [[ $miss_doc_rc -eq 1 && "$miss_doc_out" == *"Home directory: FAIL ($doctor_dir/missing_home)"* ]]; then
+  pass "--doctor fails the Home directory check for a missing home, as the writers refuse it"
+else
+  fail "--doctor missing home: rc=$miss_doc_rc, out=$miss_doc_out"
 fi
 
 # --recover refuses a ~/.bash_profile or GPG helper that is not a regular file, so --doctor says to move it

@@ -5638,8 +5638,10 @@ run_preflight() {
     printf -v diag_msg '%s, sudo available%s' "${current_user:-regular user}" "$group_note"
     diag_record_check "$json_mode" "User/sudo" "ok" "$diag_msg"
   fi
-  if ! follow_home_link; then
-    diag_record_check "$json_mode" "Home directory" "fail" "$(home_link_refusal)"
+  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
+  local home_reason=""
+  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
+    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     blockers=$((blockers + 1))
   fi
 
@@ -6398,8 +6400,10 @@ run_doctor() {
   if [[ -z "$real_user" ]]; then
     real_user="$(id -un 2>/dev/null || true)"
   fi
-  if ! follow_home_link; then
-    diag_record_check "$json_mode" "Home directory" "fail" "$(home_link_refusal)"
+  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
+  local home_reason=""
+  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
+    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     issues=$((issues + 1))
   fi
 
