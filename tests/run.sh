@@ -19049,7 +19049,7 @@ assert mw["session_type"] == "wayland" and mw["scope"] == "user"
 assert mw["name"] == 'My "Way" Session' and mw["desktop_names"] == "MyWay"
 assert mw["template_path"] == os.path.join(ls_home, ".config/lightxdm/.wayland-session-my-way")
 assert mw["template_exists"] is True
-assert "--wayland" in mw["suggested_init_command"] and "--wayland" in mw["suggested_install_command"]
+assert mw["suggested_init_command"] is None and "--wayland" in mw["suggested_install_command"]
 
 mwl = by_file[os.path.join(ls_dir, "user_w/missing-wl.desktop")]
 assert mwl["valid"] is True and mwl["ready"] is False and mwl["status"] == "unavailable"

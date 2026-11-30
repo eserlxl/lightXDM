@@ -1601,6 +1601,8 @@ list_desktop_sessions() {
         if [[ -e "$existing_tmpl" || -L "$existing_tmpl" ]]; then
           tmpl_exists_json="true"
           status_note+="; template exists: $existing_tmpl"
+          # --init-template refuses an existing template; --install-session reuses it.
+          init_cmd=""
         fi
         if [[ -e "$other_tmpl" || -L "$other_tmpl" ]]; then
           # A custom id uses one session template, so --init-template and --install-session refuse this entry.
@@ -1613,8 +1615,7 @@ list_desktop_sessions() {
         if [[ $json_mode -eq 0 ]]; then
           printf '[%s] %s (%s) — %s\n' "$session_type" "$label" "$entry" "$status_note"
           if [[ "$entry_ready" == true ]]; then
-            # --init-template refuses an existing template; --install-session reuses it.
-            if [[ -n "$init_cmd" && "$tmpl_exists_json" == false ]]; then
+            if [[ -n "$init_cmd" ]]; then
               printf '  init: %s\n' "$init_cmd"
             fi
             if [[ -n "$builtin_id" && -n "$install_session_cmd" ]]; then
