@@ -22728,8 +22728,8 @@ PY
     pf_home_report+=" [${pf_home_case:-HOME unset}: rc=$pf_home_rc/$pf_home_js_rc out=$pf_home_out json=$pf_home_js]"
   fi
 done
-# A safe home keeps both hints plain, under bash -x too, where the Home directory check's captured output holds trace
-# lines.
+# A safe home keeps both hints plain under bash -x too: install.sh traces to its own descriptor, so the Home directory
+# check's captured output holds no trace lines.
 pf_home_out="$(pf_home_case="HOME=$preflight_home" pf_home_xtrace=1 run_pf_home --preflight 2>/dev/null)" || true
 pf_home_js="$(pf_home_case="HOME=$preflight_home" run_pf_home --preflight --json 2>&1)" || true
 if [[ "$pf_home_out" != *"Login shell: unknown (non-bash users see: $CMD_INSTALL --setup-shell <zsh|fish> (or: $CMD_INSTALL --shell-snippet <zsh|fish>))"* ||
@@ -26626,14 +26626,22 @@ for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices
   fi
 done
 rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
-# A safe home keeps the Login shell check and the plain remedies under bash -x too, where the Home directory check's
-# captured output holds trace lines.
+# A safe home keeps the Login shell check and the plain remedies under bash -x too, and a missing one a Home directory
+# row with the check's message alone: install.sh traces to its own descriptor, so captured output holds no trace lines,
+# while the trace, main's call included, still goes to standard error.
 reset_doctor_gnome_fixture
 miss_doc_out="$(DOCTOR_XTRACE=1 FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>/dev/null)" || true
 if [[ "$miss_doc_out" == *"home directory refused"* || "$miss_doc_out" == *" once the Home directory check passes"* ||
   "$miss_doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: "* ]]; then
   miss_doc_report+=" [safe home under bash -x: out=$miss_doc_out]"
 fi
+miss_doc_out="$(PS4='+ ' DOCTOR_XTRACE=1 doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>"$doctor_dir/trace.err")" ||
+  true
+if [[ $'\n'"$miss_doc_out"$'\n' != *$'\n'"Home directory: FAIL ($doctor_dir/missing_home)"$'\n'* ]] ||
+  ! grep -qxF -e '+ main --doctor' "$doctor_dir/trace.err"; then
+  miss_doc_report+=" [missing home under bash -x: trace lines=$(grep -c -e '^+' "$doctor_dir/trace.err" || true) out=$miss_doc_out]"
+fi
+rm -f "$doctor_dir/trace.err"
 if [[ -z "$miss_doc_report" ]]; then
   pass "--doctor fails the Home directory check for an unset, empty, missing or non-directory home and words writer remedies for after it passes"
 else
@@ -26867,11 +26875,19 @@ doc_rc=0
 doc_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+# Under bash -x the message keeps a line of its own: the walk-up's trace lines stay out of the text --fix captures.
+fx_x_rc=0
+fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" ||
+  fx_x_rc=$?
 rm -f "$doctor_dir/state_parent_file"
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* || "$doc_out" == *"Install choices:"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
   state_fault_ok=0
   state_fault_report+=" file-above-state [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+if [[ $fx_x_rc -ne 1 || $'\n'"$fx_x_out"$'\n' != *$'\n'"=> ERROR: $state_fault_msg"$'\n'* ]]; then
+  state_fault_ok=0
+  state_fault_report+=" file-above-state [traced --fix --de gnome] rc=$fx_x_rc messages=[$(grep -e '^=> ' <<<"$fx_x_out" || true)];"
 fi
 
 # A relative XDG_STATE_HOME whose first component is missing (a literal ~, as a quoted assignment leaves it) lies in
@@ -26922,11 +26938,18 @@ if [[ $EUID -ne 0 ]]; then
     doc_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
     fx_rc=0
     fx_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+    # Under bash -x too, with the message on a line of its own.
+    fx_x_rc=0
+    fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_x_rc=$?
     chmod 755 "$state_fault_dir"
     if [[ $doc_rc -ne 1 || $'\n'"$doc_out"$'\n' != *$'\n'"$state_fault_doc"$'\n'* || "$doc_out" == *"Install choices:"* ||
       $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
       state_fault_ok=0
       state_fault_report+=" unsearchable-$state_fault_mode [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+    fi
+    if [[ $fx_x_rc -ne 1 || $'\n'"$fx_x_out"$'\n' != *$'\n'"=> ERROR: $state_fault_msg"$'\n'* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unsearchable-$state_fault_mode [traced --fix --de gnome] rc=$fx_x_rc messages=[$(grep -e '^=> ' <<<"$fx_x_out" || true)];"
     fi
   done
 
@@ -27081,7 +27104,7 @@ done
 rmdir "$doctor_dir/choices-dir"
 
 if [[ $state_fault_ok -eq 1 ]]; then
-  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status); --doctor and --fix fail on an unsearchable state directory or a file in its place; an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
 fi
@@ -27718,32 +27741,33 @@ if [[ $EUID -ne 0 ]]; then
   done
   if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1 && [[ -d /root && ! -x /root ]]; then
     # run_doctor_cmd's env runs install.sh in bwrap, with the root-owned /root over ~/.config/autostart and
-    # ~/.config/lightxdm; the home has a space, so the exact chown pins check the quoting too.
+    # ~/.config/lightxdm, and for --doctor and --update over $doctor_state/lightxdm as well; the home has a space, so
+    # the exact chown pins check the quoting too.
     own_home="$doctor_dir/home sp"
     own_dir="$own_home/.config/autostart"
     own_lxdm="$own_home/.config/lightxdm"
     doctor_home="$own_home" reset_doctor_gnome_fixture
-    mkdir -p "$own_dir" "$doctor_dir/bwrap_bin"
+    mkdir -p "$own_dir" "$doctor_dir/bwrap_bin" "$doctor_dir/bwrap_state_bin"
     printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q --ro-bind /root %q /usr/bin/env "$@"\n' "$own_dir" "$own_lxdm" >"$doctor_dir/bwrap_bin/env"
-    chmod +x "$doctor_dir/bwrap_bin/env"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q --ro-bind /root %q --ro-bind /root %q /usr/bin/env "$@"\n' \
+      "$own_dir" "$own_lxdm" "$doctor_state/lightxdm" >"$doctor_dir/bwrap_state_bin/env"
+    chmod +x "$doctor_dir/bwrap_bin/env" "$doctor_dir/bwrap_state_bin/env"
     own_owner="$(bwrap --dev-bind / / --ro-bind /root "$own_dir" stat -c %U -- "$own_dir")" || own_owner=""
     printf -v own_cmd 'sudo chown testuser: -- %q && chmod u+rwx -- %q' "$own_dir" "$own_dir"
     printf -v own_lxdm_cmd 'sudo chown testuser: -- %q && chmod u+rx -- %q' "$own_lxdm" "$own_lxdm"
     own_rc=0
     own_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --recover --dry-run 2>&1)" || own_rc=$?
     own_doc_rc=0
-    own_doc_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --doctor 2>&1)" || own_doc_rc=$?
+    own_doc_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_state_bin:$PATH" run_doctor_cmd --doctor 2>&1)" || own_doc_rc=$?
     if [[ -z "$own_owner" || $own_rc -ne 1 || $own_doc_rc -ne 1 ||
       "$own_out" != *"Cannot search or write $own_dir (owned by $own_owner) for $own_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $own_dir ($own_cmd) and re-run."* ||
       "$own_doc_out" != *"Helper dotfiles: FAIL ($own_dir is unsearchable (owned by $own_owner) — fix with: $own_cmd)"* ||
-      "$own_doc_out" != *"Auto-start pause: FAIL ($own_lxdm is unsearchable (owned by $own_owner) — fix with: $own_lxdm_cmd)"* ]]; then
-      own_report+=" [root-owned ~/.config/autostart and ~/.config/lightxdm: owner=$own_owner rc=$own_rc/$own_doc_rc out=$own_out doctor=$own_doc_out]"
+      "$own_doc_out" != *"Auto-start pause: FAIL ($own_lxdm is unsearchable (owned by $own_owner) — fix with: $own_lxdm_cmd)"* ||
+      "$own_doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is unsearchable (owned by $own_owner) — fix permissions on $doctor_state/lightxdm)"* ]]; then
+      own_report+=" [root-owned ~/.config/autostart, ~/.config/lightxdm and state directory: owner=$own_owner rc=$own_rc/$own_doc_rc out=$own_out doctor=$own_doc_out]"
     fi
-    # With /root over $doctor_state/lightxdm, lightXDM's own state directory keeps its permission remedy: only
-    # XDG_STATE_HOME and the directories above it are pointed elsewhere.
-    mkdir -p "$doctor_dir/bwrap_state_bin"
-    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q /usr/bin/env "$@"\n' "$doctor_state/lightxdm" >"$doctor_dir/bwrap_state_bin/env"
-    chmod +x "$doctor_dir/bwrap_state_bin/env"
+    # lightXDM's own state directory keeps its permission remedy in --update too: only XDG_STATE_HOME and the
+    # directories above it are pointed elsewhere.
     own_st_rc=0
     own_st_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_state_bin:$PATH" run_doctor_cmd --update --dry-run 2>&1)" || own_st_rc=$?
     if [[ -z "$own_owner" || $own_st_rc -ne 1 ||

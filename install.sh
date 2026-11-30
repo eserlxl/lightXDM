@@ -12172,5 +12172,7 @@ EOF
 
 # Run only when executed directly, so tests can source the functions.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  # Under bash -x, trace to a copy of standard error, so the messages captured with $(fn 2>&1) hold no trace lines.
+  [[ $- != *x* ]] || { exec {xtrace_fd}>&2; BASH_XTRACEFD=$xtrace_fd; }
   main "$@"
 fi
