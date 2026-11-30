@@ -6731,6 +6731,13 @@ run_doctor() {
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
             issues=$((issues + 1))
             ;;
+          unreadable)
+            # --recover refuses it too; once it is readable, the trigger and Shell syntax checks name
+            # --recover if it still needs restoring.
+            printf -v diag_msg '%s (%s) — fix with: chmod u+r ~/.bash_profile' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
           *)
             printf -v diag_msg '%s (%s) — inspect ~/.bash_profile or restore with: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
@@ -6924,20 +6931,22 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=()
+  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_unreadable=() helper_dir=""
   if [[ $installed_any -eq 1 ]]; then
     if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
       helper_bad_dir=1
       helper_warns+=("$HOME/.config is not a real directory; lightXDM skips symlinks there")
     elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
       helper_bad_dir=1
-      helper_issues+=("$HOME/.config is unsearchable")
+      helper_dir="$HOME/.config"
+      helper_issues+=("$helper_dir is unsearchable")
     elif [[ -L "$HOME/.config/autostart" || ( -e "$HOME/.config/autostart" && ! -d "$HOME/.config/autostart" ) ]]; then
       helper_bad_dir=1
       helper_warns+=("$HOME/.config/autostart is not a real directory; lightXDM skips symlinks there")
     elif [[ -d "$HOME/.config/autostart" && ! -x "$HOME/.config/autostart" ]]; then
       helper_bad_dir=1
-      helper_issues+=("$HOME/.config/autostart is unsearchable")
+      helper_dir="$HOME/.config/autostart"
+      helper_issues+=("$helper_dir is unsearchable")
     fi
   fi
   for helper_dot in \
@@ -6959,14 +6968,34 @@ run_doctor() {
       helper_move+=("$helper_dot")
     elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
       helper_issues+=("$helper_dot is unreadable")
+      helper_unreadable+=("$helper_dot")
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
-    local helper_joined="" helper_advice="inspect or restore with"
+    local helper_joined="" helper_advice="" helper_fix="" helper_steps=() helper_perm=${#helper_unreadable[@]}
     printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
-    # --recover refuses a helper that is not a regular file until it is moved aside.
-    [[ ${#helper_move[@]} -eq 0 ]] || helper_advice="move ${helper_move[*]} aside, then run"
-    printf -v diag_msg '%s — %s: %s' "${helper_joined%; }" "$helper_advice" "$recover_cmd"
+    # --recover refuses a helper that is not a regular file until it is moved aside, and an unreadable
+    # helper or a directory it cannot search until its permissions are fixed; when only permissions are
+    # wrong (no symlink either), the files are intact once they are fixed and need no --recover.
+    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps+=("move ${helper_move[*]} aside")
+    if [[ ${#helper_unreadable[@]} -gt 0 ]]; then
+      helper_fix="chmod u+r ${helper_unreadable[*]}"
+      helper_steps+=("fix permissions on ${helper_unreadable[*]} (chmod u+r)")
+    fi
+    if [[ -n "$helper_dir" ]]; then
+      helper_perm=$((helper_perm + 1))
+      helper_fix+="${helper_fix:+ and }chmod u+rwx $helper_dir"
+      helper_steps+=("fix permissions on $helper_dir (chmod u+rwx)")
+    fi
+    if [[ $helper_perm -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
+      helper_advice="fix with: $helper_fix"
+    elif [[ ${#helper_steps[@]} -eq 0 ]]; then
+      helper_advice="inspect or restore with: $recover_cmd"
+    else
+      printf -v helper_advice '%s and ' "${helper_steps[@]}"
+      helper_advice="${helper_advice% and }, then run: $recover_cmd"
+    fi
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
     diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ ${#helper_warns[@]} -gt 0 ]]; then

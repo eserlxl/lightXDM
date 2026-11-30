@@ -24934,6 +24934,23 @@ else
   fail "--doctor non-regular ~/.bash_profile or GPG helper advice (rc=$nonreg_doc_rc, out=$nonreg_doc_out)"
 fi
 
+# --recover refuses an unreadable ~/.bash_profile too, so --doctor says to fix its permissions instead; once it
+# is readable, the doctor checks it again.
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_home/.bash_profile"
+  unr_doc_rc=0
+  unr_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || unr_doc_rc=$?
+  chmod 644 "$doctor_home/.bash_profile"
+  reset_doctor_gnome_fixture
+  if [[ $unr_doc_rc -eq 1 &&
+    "$unr_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — unreadable ($doctor_home/.bash_profile) (unreadable) — fix with: chmod u+r ~/.bash_profile)"* ]]; then
+    pass "--doctor tells to fix the permissions of an unreadable ~/.bash_profile instead of the --recover that refuses it"
+  else
+    fail "--doctor unreadable ~/.bash_profile advice (rc=$unr_doc_rc, out=$unr_doc_out)"
+  fi
+fi
+
 # ---------------------------------------------------------------------------
 # install.sh --doctor says what to fix by hand when a re-run cannot save install-choices
 # ---------------------------------------------------------------------------
@@ -25492,22 +25509,66 @@ then
   doc_shell_syntax_report+=" broken-multi-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_syntax.err" 2>/dev/null) out=[$doc_js_syntax];"
 fi
 
-# 6) Unreadable ~/.gpg-agent-gnome is skipped by bash -n and handled by Helper dotfiles
+# 6) Unreadable GPG helpers are skipped by bash -n and handled by Helper dotfiles, which says to fix their
+# permissions: --recover refuses the active one (~/.gpg-agent-gnome here) and leaves the inactive one as it is
 if [[ $EUID -ne 0 ]]; then
   reset_doctor_gnome_fixture
   printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
-  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  printf 'if true; then\n' >"$doctor_home/.gpg-agent-kwallet"
+  chmod 000 "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  chmod 744 "$doctor_home/.gpg-agent-gnome" 2>/dev/null || true
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL"* || "$doc_out" != *"is unreadable"* || "$doc_out" == *"Shell syntax"* ]]; then
+  chmod 744 "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet" 2>/dev/null || true
+  if [[ $doc_rc -ne 1 || "$doc_out" == *"Shell syntax"* ||
+    "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is unreadable — fix with: chmod u+r $doctor_home/.gpg-agent-gnome $doctor_home/.gpg-agent-kwallet)"* ]]; then
     doc_shell_syntax_ok=0
     doc_shell_syntax_report+=" unreadable-gpg-gnome rc=$doc_rc out=[$doc_out];"
   fi
+
+  # 7) A helper that is not a regular file next to an unreadable one gets both remedies on one line
+  reset_doctor_gnome_fixture
+  mkdir "$doctor_home/.gpg-agent-gnome"
+  printf '# kwallet helper\n' >"$doctor_home/.gpg-agent-kwallet"
+  chmod 000 "$doctor_home/.gpg-agent-kwallet"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-kwallet"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file; $doctor_home/.gpg-agent-kwallet is unreadable — move $doctor_home/.gpg-agent-gnome aside and fix permissions on $doctor_home/.gpg-agent-kwallet (chmod u+r), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" non-regular-and-unreadable-gpg rc=$doc_rc out=[$doc_out];"
+  fi
+  # ...and a symlinked one keeps its --recover advice there
+  reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  printf '# kwallet helper\n' >"$doctor_dir/kwallet_target"
+  ln -s "$doctor_dir/kwallet_target" "$doctor_home/.gpg-agent-kwallet"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome"
+  rm -f "$doctor_dir/kwallet_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is a symlink; lightXDM skips symlinks — fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" unreadable-and-symlinked-gpg rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # 8) An unsearchable ~/.config/autostart or ~/.config, which --recover refuses too, gets the chmod that fixes it
+  for doc_helper_dir in "$doctor_home/.config/autostart" "$doctor_home/.config"; do
+    reset_doctor_gnome_fixture
+    mkdir -p "$doc_helper_dir"
+    chmod 600 "$doc_helper_dir"
+    doc_rc=0
+    doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "$doc_helper_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doc_helper_dir is unsearchable — fix with: chmod u+rwx $doc_helper_dir)"* ]]; then
+      doc_shell_syntax_ok=0
+      doc_shell_syntax_report+=" unsearchable-dir rc=$doc_rc out=[$doc_out];"
+    fi
+  done
 fi
 
 if [[ $doc_shell_syntax_ok -eq 1 ]]; then
-  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs"
+  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs and says how to fix unreadable helpers"
 else
   fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
 fi
