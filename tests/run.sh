@@ -22787,6 +22787,11 @@ auth       include      system-local-login
 session    include      system-local-login
 EOF
 }
+# The update command the doctor's remedies name: lightxdm-update when its PATH has the package's command.
+doctor_update_cmd="$CMD_INSTALL --update"
+if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+  doctor_update_cmd=lightxdm-update
+fi
 
 doctor_ok=1
 doctor_report=""
@@ -23610,11 +23615,13 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink $doctor_home/.xinitrc — 
   doctor_report+=" dm-unit-file-wait-no-desktop rc=$doc_rc out=[$doc_out];"
 fi
 # So do the other install re-run remedies, those of the Install choices check and of a launcher without a saved
-# desktop, and the --fix remedies for a GNOME PAM block left on an xfce install.
+# desktop, and the --fix remedies for a GNOME PAM block left on an xfce install. A symlinked state path names
+# --update instead, which does not stop on display-manager.service, so its remedy does not wait for that check.
 for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-link wl-dir xi-dir-link xi-dir \
   no-launcher pam-no-type-file pam-no-user-gate pam-no-block; do
   reset_doctor_gnome_fixture
   printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  doc_dm_wait=" once the Display managers check passes"
   case "$doc_dm_row" in
     wl-* | xi-* | no-launcher) rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices" ;;
     pam-*) printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices" ;;
@@ -23623,7 +23630,8 @@ for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-
     state-link)
       mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
       ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
-      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id>"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd"
+      doc_dm_wait=""
       ;;
     choices-link)
       mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
@@ -23679,7 +23687,7 @@ for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-
   esac
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want once the Display managers check passes)"* ]]; then
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want$doc_dm_wait)"* ]]; then
     doctor_ok=0
     doctor_report+=" dm-unit-file-wait-$doc_dm_row rc=$doc_rc out=[$doc_out];"
   fi
@@ -25842,7 +25850,7 @@ fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/xdg_state_sym" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories"* ||
   "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM ignores symlinks)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM ignores symlinks."* || -e "$doctor_dir/sudo.log" ]]; then
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   dot_guard_ok=0
   dot_guard_report+=" doctor-xdg-symlink rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -26193,10 +26201,6 @@ for miss_doc_row in missing:bash:gnome file:bash:gnome empty:bash:gnome unset:ba
   fi
 done
 # The remedies below name a writer command as well: one row each, on a missing home.
-miss_doc_update="$CMD_INSTALL --update"
-if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
-  miss_doc_update=lightxdm-update
-fi
 for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices-dir:gnome template:mywm pacnew:gnome \
   no-type-file:xfce no-user-gate:xfce no-block:xfce; do
   IFS=: read -r miss_doc_kind miss_doc_de <<<"$miss_doc_row"
@@ -26207,7 +26211,7 @@ for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices
     state-link)
       mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
       ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
-      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd once the Home directory check passes)"
       ;;
     choices-link)
       mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
@@ -26232,7 +26236,7 @@ for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices
       # The login now differs from both its backup and the recorded pam-login-base.
       printf '# updated pambase\n' >>"$doctor_etc/pam.d/login"
       : >"$doctor_etc/pam.d/login.pacnew"
-      miss_doc_want="PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade while $doctor_etc/pam.d/login.pacnew exists — restore with: $miss_doc_update once the Home directory check passes or $CMD_INSTALL --pam-only --de gnome)"
+      miss_doc_want="PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade while $doctor_etc/pam.d/login.pacnew exists — restore with: $doctor_update_cmd once the Home directory check passes or $CMD_INSTALL --pam-only --de gnome)"
       ;;
     no-type-file)
       rm "$doctor_etc/lightxdm/gnome-session-type.conf"
@@ -26309,14 +26313,15 @@ doc_cpath_ok=1
 doc_cpath_report=""
 home_state="$doctor_home/.local/state"
 
-# 1) ~/.local/state/lightxdm symlinked elsewhere: save_install_choices refuses it, so name it and ask for a real dir
+# 1) ~/.local/state/lightxdm symlinked elsewhere: save_install_choices refuses it, so name it and ask for a real dir,
+# then --update (the choices kept behind the link come back with that directory)
 reset_doctor_gnome_fixture
 mkdir -p "$home_state" "$doctor_dir/state_elsewhere"
 cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/state_elsewhere/install-choices"
 ln -s "$doctor_dir/state_elsewhere" "$home_state/lightxdm"
 doc_rc=0
 doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd)"* ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" symlinked-state-dir rc=$doc_rc out=[$doc_out];"
 fi
@@ -26333,7 +26338,7 @@ fx_rc=0
 fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
   "$doc_out" != *"Dotfile record: FAIL ($home_state is not a directory)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $home_state is not a directory."* || -e "$doctor_dir/sudo.log" ]]; then
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $home_state is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-state-root rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -26347,7 +26352,7 @@ fx_rc=0
 fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_home/.local is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
   "$doc_out" != *"Dotfile record: FAIL ($doctor_home/.local is not a directory)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_home/.local is not a directory."* || -e "$doctor_dir/sudo.log" ]]; then
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_home/.local is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-local rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -26411,7 +26416,7 @@ fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_file is not a directory; make it a real directory"* ||
   "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_file is not a directory)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/state_file is not a directory."* || -e "$doctor_dir/sudo.log" ]]; then
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/state_file is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-xdg-state-home rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -26457,9 +26462,15 @@ reset_doctor_gnome_fixture
 mkdir -p "$doctor_dir/local_elsewhere/state/lightxdm"
 cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/local_elsewhere/state/lightxdm/"
 ln -s "$doctor_dir/local_elsewhere" "$doctor_home/.local"
-check_state_fault symlinked-local "$home_state" \
-  "$doctor_home/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run." \
-  "symlink ignored: $doctor_home/.local is a symlink"
+state_fault_msg="$doctor_home/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+check_state_fault symlinked-local "$home_state" "$state_fault_msg" "symlink ignored: $doctor_home/.local is a symlink"
+# --fix --de, which reads the dotfile record there, refuses it with the same remedy.
+fx_rc=0
+fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" symlinked-local [--fix --de gnome] rc=$fx_rc out=[$fx_out];"
+fi
 rm -rf "$doctor_dir/local_elsewhere"
 
 reset_doctor_gnome_fixture
@@ -26486,7 +26497,7 @@ fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 rm -f "$doctor_dir/state_parent_file"
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* || $fx_rc -ne 1 ||
-  "$fx_out" != *"=> $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
+  "$fx_out" != *"=> ERROR: $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
   state_fault_ok=0
   state_fault_report+=" file-above-state [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -26519,7 +26530,8 @@ fi
 
 if [[ $EUID -ne 0 ]]; then
   # A custom XDG_STATE_HOME at 0600 and ~/.local/state at 0644 hide valid records: the walk-up names the
-  # directory, in --doctor's Dotfile record row and --fix --de too. The modes go back before each reset (rm -rf).
+  # directory, in --doctor's Dotfile record row (in the doctor's own form) and --fix --de too. The modes go back
+  # before each reset (rm -rf).
   for state_fault_case in "$doctor_state 600" "$home_state 644"; do
     read -r state_fault_dir state_fault_mode <<<"$state_fault_case"
     reset_doctor_gnome_fixture
@@ -26533,13 +26545,14 @@ if [[ $EUID -ne 0 ]]; then
     check_state_fault "unsearchable-$state_fault_mode" "$state_fault_dir" "$state_fault_msg" \
       "unsafe state path: $state_fault_dir cannot be searched"
     state_fault_msg="${state_fault_msg/install-choices/installed-dotfiles}"
+    printf -v state_fault_doc 'Dotfile record: FAIL (%s is unsearchable — fix with: chmod u+rwx -- %q)' "$state_fault_dir" "$state_fault_dir"
     doc_rc=0
     doc_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
     fx_rc=0
     fx_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
     chmod 755 "$state_fault_dir"
-    if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* ||
-      $fx_rc -ne 1 || "$fx_out" != *"=> $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+    if [[ $doc_rc -ne 1 || $'\n'"$doc_out"$'\n' != *$'\n'"$state_fault_doc"$'\n'* ||
+      $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
       state_fault_ok=0
       state_fault_report+=" unsearchable-$state_fault_mode [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
     fi

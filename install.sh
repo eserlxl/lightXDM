@@ -6665,9 +6665,12 @@ run_doctor() {
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
     # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a
-    # symlinked or non-directory parent, so those need fixing by hand first.
+    # symlinked or non-directory parent, so those need fixing by hand first. A state path made a real directory again
+    # can bring back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does
+    # not stop on display-manager.service; only the install's mv -T replaces a symlinked install-choices, which
+    # --update never reads through.
     if [[ $choices_parent_rc -eq 1 ]]; then
-      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s%s' "$PATH_ISSUE_AT" "$update_cmd" "$home_wait"
     else
       printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
     fi
@@ -7288,9 +7291,17 @@ run_doctor() {
     printf -v diag_msg '%s is not a directory' "${PATH_ISSUE_AT:-$record_dir}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
-  elif ! diag_msg="$(check_dotfile_dir_writable "$record_file" search 2>&1)"; then
-    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search.
-    diag_record_check "$json_mode" "Dotfile record" "fail" "${diag_msg#=> }"
+  elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then
+    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search, in the
+    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and perm_fix's PERM_* name it. A file the
+    # walk-up finds instead (above $XDG_STATE_HOME) keeps the writers' sentence: the Install choices check prints no
+    # row there, so this is the doctor's only remedy for it.
+    if [[ -d "$PATH_ISSUE_AT" ]]; then
+      diag_msg="$PATH_ISSUE_AT is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    else
+      diag_msg="$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+    fi
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -e "$record_file" && ! -f "$record_file" ]]; then
     printf -v diag_msg '%s is not a regular file' "$record_file"
@@ -8338,21 +8349,23 @@ run_fix() {
     fi
   done
 
-  local fix_record="" fix_record_dir="" fix_record_parent_rc=0
+  local fix_record="" fix_record_dir="" fix_record_parent_rc=0 fix_msg=""
   fix_record="$(dotfile_record_file)"
   fix_record_dir="${fix_record%/*}"
   state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
-  # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it.
+  # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it. A symlink or a
+  # non-directory there, and a directory lightXDM cannot search, get the remedy --update and a bare --fix give.
   if [[ $fix_record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$fix_record_dir" ]]; then
-    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM ignores symlinks."
+    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
     return 1
   elif [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
     log "ERROR: $fix_record or its directory is a symlink; lightXDM ignores symlinks."
     return 1
   elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
-    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory."
+    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
     return 1
-  elif ! check_dotfile_dir_writable "$fix_record" search; then
+  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" search 2>&1)"; then
+    log "ERROR: ${fix_msg#=> }"
     return 1
   elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then
     log "ERROR: $fix_record is not a regular file."
