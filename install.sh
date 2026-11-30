@@ -5731,10 +5731,13 @@ run_preflight() {
     diag_record_check "$json_mode" "User/sudo" "ok" "$diag_msg"
   fi
   # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
-  local home_reason=""
+  local home_reason="" home_wait=""
   if ! home_reason="$(check_home_dir_safe 2>&1)"; then
     diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     blockers=$((blockers + 1))
+    # --update and --setup-shell refuse that same home, so a hint naming one applies only after it is fixed. Set
+    # here, as home_reason also holds bash -x trace lines when the check passes.
+    home_wait=" once the Home directory check passes"
   fi
 
   local have_pacman=0 have_systemctl=0 missing_tools=()
@@ -5866,7 +5869,7 @@ run_preflight() {
   local hook_kind="$SHELL_HOOK_STATUS_KIND" hook_display="$SHELL_HOOK_STATUS_DISPLAY"
   case "$hook_kind" in
     unknown)
-      printf -v diag_msg 'non-bash users see: %s --setup-shell <zsh|fish> (or: %s --shell-snippet <zsh|fish>)' "$install_cmd" "$install_cmd"
+      printf -v diag_msg 'non-bash users see: %s --setup-shell <zsh|fish>%s (or: %s --shell-snippet <zsh|fish>)' "$install_cmd" "$home_wait" "$install_cmd"
       diag_record_check "$json_mode" "Login shell" "unknown" "$diag_msg"
       ;;
     bash)
@@ -5894,8 +5897,8 @@ run_preflight() {
             printf -v diag_msg '%s — TTY1 hook present in %s' "$login_shell" "$hook_display"
             diag_record_check "$json_mode" "Login shell" "ok" "$diag_msg"
           else
-            printf -v diag_msg '%s — managed TTY1 hook in %s is outdated — update with: %s --setup-shell %s' \
-              "$login_shell" "$hook_display" "$install_cmd" "$hook_kind"
+            printf -v diag_msg '%s — managed TTY1 hook in %s is outdated — update with: %s --setup-shell %s%s' \
+              "$login_shell" "$hook_display" "$install_cmd" "$hook_kind" "$home_wait"
             missing_hook_kind="$hook_kind"
             diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
             warnings=$((warnings + 1))
@@ -5903,8 +5906,8 @@ run_preflight() {
           ;;
         missing | missing-trigger)
           if validate_setup_shell "$hook_kind" 0 >/dev/null 2>&1; then
-            printf -v diag_msg '%s does not read ~/.bash_profile — run: %s --setup-shell %s (or: %s --shell-snippet %s >> %s)' \
-              "$login_shell" "$install_cmd" "$hook_kind" "$install_cmd" "$hook_kind" "$hook_display"
+            printf -v diag_msg '%s does not read ~/.bash_profile — run: %s --setup-shell %s%s (or: %s --shell-snippet %s >> %s)' \
+              "$login_shell" "$install_cmd" "$hook_kind" "$home_wait" "$install_cmd" "$hook_kind" "$hook_display"
             missing_hook_kind="$hook_kind"
           else
             printf -v diag_msg '%s does not read ~/.bash_profile and %s cannot be auto-configured (symlink, permissions, or incomplete markers) — inspect %s and add snippet via: %s --shell-snippet %s' \
@@ -5930,8 +5933,8 @@ run_preflight() {
 
   if [[ $choices_readable -eq 1 ]]; then
     if [[ -n "$existing_de" ]]; then
-      printf -v diag_msg 'recorded for %s — run: %s --update --dry-run (or %s --status / --doctor)' \
-        "$existing_de" "$install_cmd" "$install_cmd"
+      printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
+        "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
     else
       printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     fi

@@ -21991,36 +21991,90 @@ if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && "$(stat -c 
 else
   skip "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own (needs a non-root run and /bin -> usr/bin owned by root)"
 fi
-# --preflight blocks, with no next step, on a HOME the writers refuse: missing, a regular file, empty or unset.
+# --preflight blocks, with no next step, on a HOME the writers refuse: missing, a regular file, empty or unset. The
+# install record stays readable through XDG_STATE_HOME and, with no passwd entry, the login shell is unknown: the
+# --update and --setup-shell hints, which refuse that home as well, apply once the Home directory check passes.
 pf_home_report=""
+pf_home_bin="$preflight_dir/no_passwd_bin" pf_home_state="$preflight_dir/home_state"
+mkdir -p "$pf_home_bin" "$pf_home_state/lightxdm"
+printf '#!/bin/sh\nexit 2\n' >"$pf_home_bin/getent"
+chmod +x "$pf_home_bin/getent"
+printf 'de=gnome\nno_packages=0\n' >"$pf_home_state/lightxdm/install-choices"
 : >"$preflight_dir/home_file"
 run_pf_home() {
-  env -i ${pf_home_case:+"$pf_home_case"} USER=testuser PATH="$preflight_bin" \
-    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
-    "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" "$@" 2>&1
+  env -i ${pf_home_case:+"$pf_home_case"} USER=testuser PATH="$pf_home_bin:$preflight_bin" XDG_STATE_HOME="$pf_home_state" \
+    PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" ${pf_home_xtrace:+-x} "$REPO_ROOT/install.sh" "$@"
 }
 for pf_home_case in "HOME=$preflight_dir/missing_home" "HOME=$preflight_dir/home_file" "HOME=" ""; do
   pf_home_want="${pf_home_case#HOME=}"
   pf_home_want="${pf_home_want:-<unset>}"
   pf_home_rc=0
-  pf_home_out="$(run_pf_home --preflight)" || pf_home_rc=$?
+  pf_home_out="$(run_pf_home --preflight 2>&1)" || pf_home_rc=$?
   pf_home_js_rc=0
-  pf_home_js="$(run_pf_home --preflight --json)" || pf_home_js_rc=$?
+  pf_home_js="$(run_pf_home --preflight --json 2>&1)" || pf_home_js_rc=$?
   if [[ $pf_home_rc -ne 1 || $pf_home_js_rc -ne 1 || "$pf_home_out" != *"Home directory: FAIL ($pf_home_want)"* ||
-    "$pf_home_out" != *"Preflight: FAIL (1 blocker(s)"* || "$pf_home_out" == *"Next step:"* ]] ||
-    ! JSON_OUT="$pf_home_js" WANT="$pf_home_want" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+    "$pf_home_out" != *"Preflight: FAIL (1 blocker(s)"* || "$pf_home_out" == *"Next step:"* ||
+    "$pf_home_out" != *"Login shell: unknown (non-bash users see: $CMD_INSTALL --setup-shell <zsh|fish> once the Home directory check passes (or: $CMD_INSTALL --shell-snippet <zsh|fish>))"* ||
+    "$pf_home_out" != *"Existing setup: recorded for gnome — run: $CMD_INSTALL --update --dry-run once the Home directory check passes (or $CMD_INSTALL --status / --doctor)"* ]] ||
+    ! JSON_OUT="$pf_home_js" WANT="$pf_home_want" CMD="$CMD_INSTALL" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["ready"] is False and d["blockers"] == 1 and d["next_step"] is None, d
 assert [c["detail"] for c in d["checks"] if c["name"] == "Home directory"] == [os.environ["WANT"]], d["checks"]
+cmd, wait = os.environ["CMD"], " once the Home directory check passes"
+details = {c["name"]: c["detail"] for c in d["checks"]}
+assert details["Login shell"] == f"non-bash users see: {cmd} --setup-shell <zsh|fish>{wait} (or: {cmd} --shell-snippet <zsh|fish>)", details
+assert details["Existing setup"] == f"recorded for gnome — run: {cmd} --update --dry-run{wait} (or {cmd} --status / --doctor)", details
 PY
   then
     pf_home_report+=" [${pf_home_case:-HOME unset}: rc=$pf_home_rc/$pf_home_js_rc out=$pf_home_out json=$pf_home_js]"
   fi
 done
-rm -f "$preflight_dir/home_file"
+# A safe home keeps both hints plain, under bash -x too, where the Home directory check's captured output holds trace
+# lines.
+pf_home_out="$(pf_home_case="HOME=$preflight_home" pf_home_xtrace=1 run_pf_home --preflight 2>/dev/null)" || true
+pf_home_js="$(pf_home_case="HOME=$preflight_home" run_pf_home --preflight --json 2>&1)" || true
+if [[ "$pf_home_out" != *"Login shell: unknown (non-bash users see: $CMD_INSTALL --setup-shell <zsh|fish> (or: $CMD_INSTALL --shell-snippet <zsh|fish>))"* ||
+  "$pf_home_out" != *"Existing setup: recorded for gnome — run: $CMD_INSTALL --update --dry-run (or $CMD_INSTALL --status / --doctor)"* ]] ||
+  ! JSON_OUT="$pf_home_js" CMD="$CMD_INSTALL" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+cmd = os.environ["CMD"]
+details = {c["name"]: c["detail"] for c in d["checks"]}
+assert details["Login shell"] == f"non-bash users see: {cmd} --setup-shell <zsh|fish> (or: {cmd} --shell-snippet <zsh|fish>)", details
+assert details["Existing setup"] == f"recorded for gnome — run: {cmd} --update --dry-run (or {cmd} --status / --doctor)", details
+PY
+then
+  pf_home_report+=" [safe home: out=$pf_home_out json=$pf_home_js]"
+fi
+# Named with two trailing slashes, a home link root alone does not control fails the Home directory check, while the
+# shell hook checks, which strip one slash, accept it: the --setup-shell hint for a missing or an outdated zsh hook
+# waits as well, and stays plain once the link is trusted (run_pf_link's seam, as in the home symlink test above).
+pf_home_hooks="$preflight_dir/slash_home"
+mkdir -p "$pf_home_hooks"
+ln -s "$pf_home_hooks" "$preflight_dir/slash_link"
+for pf_home_hook in missing outdated; do
+  pf_home_want="Login shell: WARN (/usr/bin/zsh does not read ~/.bash_profile — run: $CMD_INSTALL --setup-shell zsh (or: $CMD_INSTALL --shell-snippet zsh >> ~/.zprofile))"
+  if [[ "$pf_home_hook" == outdated ]]; then
+    printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'exec startx' '# <<< lightXDM TTY1 auto-start <<<' >"$pf_home_hooks/.zprofile"
+    pf_home_want="Login shell: WARN (/usr/bin/zsh — managed TTY1 hook in ~/.zprofile is outdated — update with: $CMD_INSTALL --setup-shell zsh)"
+  fi
+  chmod g+w "$preflight_dir"
+  pf_home_out="$(run_pf_link "$preflight_dir/slash_link//" --preflight)" || true
+  chmod g-w "$preflight_dir"
+  pf_home_safe="$(run_pf_link "$preflight_dir/slash_link//" --preflight)" || true
+  # Every --setup-shell left after dropping the qualified ones is a hint that does not wait.
+  pf_home_plain="${pf_home_out//"--setup-shell zsh once the Home directory check passes"/}"
+  if [[ "$pf_home_out" != *"Home directory: FAIL ($preflight_dir/slash_link// is a symlink to "* ||
+    "$pf_home_out" != *"Login shell: WARN (/usr/bin/zsh "* || "$pf_home_plain" == *--setup-shell* ||
+    "$pf_home_safe" != *"$pf_home_want"* || "$pf_home_safe" == *"once the Home directory check passes"* ]]; then
+    pf_home_report+=" [untrusted home link// with a $pf_home_hook zsh hook: out=$pf_home_out trusted=$pf_home_safe]"
+  fi
+done
+rm -rf "$preflight_dir/home_file" "$pf_home_bin" "$pf_home_state" "$pf_home_hooks" "$preflight_dir/slash_link"
 if [[ -z "$pf_home_report" ]]; then
-  pass "install.sh --preflight blocks with no next step on a missing, non-directory, empty or unset HOME, as the writers do"
+  pass "install.sh --preflight blocks with no next step on a missing, non-directory, empty or unset HOME, as the writers do, and words its --update and --setup-shell hints for after the Home directory check passes"
 else
   fail "install.sh --preflight unsafe HOME:$pf_home_report"
 fi
@@ -25467,6 +25521,67 @@ for miss_doc_row in missing:bash:gnome file:bash:gnome empty:bash:gnome unset:ba
     miss_doc_report+=" [$miss_doc_row: rc=$miss_doc_rc, out=$miss_doc_out]"
   fi
 done
+# The remedies below name a writer command as well: one row each, on a missing home.
+miss_doc_update="$CMD_INSTALL --update"
+if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+  miss_doc_update=lightxdm-update
+fi
+for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices-dir:gnome template:mywm pacnew:gnome \
+  no-type-file:xfce no-user-gate:xfce no-block:xfce; do
+  IFS=: read -r miss_doc_kind miss_doc_de <<<"$miss_doc_row"
+  reset_doctor_gnome_fixture
+  [[ "$miss_doc_de" == gnome ]] || printf 'de=%s\nno_packages=1\n' "$miss_doc_de" >"$doctor_state/lightxdm/install-choices"
+  miss_doc_also=""
+  case "$miss_doc_kind" in
+    state-link)
+      mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
+      ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    choices-link)
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    state-file)
+      rm -r "$doctor_state/lightxdm"
+      : >"$doctor_state/lightxdm"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    choices-dir)
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      miss_doc_also="Session launcher: FAIL (missing $doctor_dir/missing_home/.wayland-session or $doctor_dir/missing_home/.xinitrc — re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    template)
+      miss_doc_want="Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-mywm for de=mywm — run: $CMD_INSTALL --init-template --de mywm once the Home directory check passes)"
+      ;;
+    pacnew)
+      # The login now differs from both its backup and the recorded pam-login-base.
+      printf '# updated pambase\n' >>"$doctor_etc/pam.d/login"
+      : >"$doctor_etc/pam.d/login.pacnew"
+      miss_doc_want="PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade while $doctor_etc/pam.d/login.pacnew exists — restore with: $miss_doc_update once the Home directory check passes or $CMD_INSTALL --pam-only --de gnome)"
+      ;;
+    no-type-file)
+      rm "$doctor_etc/lightxdm/gnome-session-type.conf"
+      miss_doc_want="PAM GNOME session type: FAIL (missing $doctor_etc/lightxdm/gnome-session-type.conf referenced by $doctor_etc/pam.d/login — fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+    no-user-gate)
+      sed -i '/quiet user != testuser$/d' "$doctor_etc/pam.d/login"
+      miss_doc_want="PAM GNOME session type: FAIL (incomplete GNOME session-type block in $doctor_etc/pam.d/login — remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak, then fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+    no-block)
+      sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$doctor_etc/pam.d/login"
+      miss_doc_want="PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf) — fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+  esac
+  miss_doc_out="$(doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || true
+  if [[ "$miss_doc_out" != *"$miss_doc_want"* || "$miss_doc_out" != *"$miss_doc_also"* ]]; then
+    miss_doc_report+=" [$miss_doc_row: out=$miss_doc_out]"
+  fi
+done
+rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
 # A safe home keeps the Login shell check and the plain remedies under bash -x too, where the Home directory check's
 # captured output holds trace lines.
 reset_doctor_gnome_fixture
