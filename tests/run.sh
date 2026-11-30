@@ -14413,6 +14413,38 @@ for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce
     dmu_report+=" [masked-runtime $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
   fi
 done
+# A link that disabling sddm.service would delete for good stops them the same way, with the move and its own reason,
+# while that unit is enabled: next to the stock units/sddm.service, (a) a link out of the unit path to a copy named
+# sddm.service; (b) a link to etc/sddm.service, a linked unit file (systemctl link, or systemctl enable /path); (c) a link
+# straight to that file's target; (d) (b) masked for this boot only, moved aside, as its unmask would make it (b).
+mkdir -p "$dmu_dir/etc" "$dmu_dir/opt"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$dmu_dir/opt/sddm.service"
+for dmu_row in a:enabled b:enabled c:enabled d:masked-runtime; do
+  IFS=: read -r dmu_layout dmu_state <<<"$dmu_row"
+  rm -f -- "$dmu_dir/etc/sddm.service"
+  [[ "$dmu_layout" == a ]] || ln -s -- "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/sddm.service"
+  dmu_what="$dmu_link links to $dmu_dir/opt/sddm.service"
+  if [[ "$dmu_layout" == [bd] ]]; then
+    ln -sfn -- "$dmu_dir/etc/sddm.service" "$dmu_link"
+    dmu_what="$dmu_link links to $dmu_dir/etc/sddm.service, which links to $dmu_dir/opt/sddm.service"
+  else
+    ln -sfn -- "$dmu_dir/opt/sddm.service" "$dmu_link"
+  fi
+  dmu_what+=", a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1; disabling sddm.service would delete that link, and uninstall.sh could not link it back."
+  for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce" "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
+    read -r -a dmu_argv <<<"$dmu_args"
+    set +e
+    dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE="$dmu_state" dmu_run "${dmu_argv[@]}")"
+    dmu_status=$?
+    set -e
+    if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_what"* || "$dmu_out" != *"$dmu_remedy"* || "$dmu_out" == *"unmask it with"* ||
+      -n "$(ls -A "$dmu_dir/home")" || -e "$dmu_dir/dm-state" ]] ||
+      ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" || grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"; then
+      dmu_report+=" [$dmu_row $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+    fi
+  done
+done
+rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/opt"
 # The unit appears after a clean install: --update and its --dry-run go on as before.
 rm -f -- "$dmu_link"
 dmu_out="$(dmu_run --de xfce --non-interactive)" || dmu_report+=" [clean install failed: $dmu_out]"
@@ -14426,7 +14458,7 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own or a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only), and --update still runs"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, and --update still runs"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -20132,12 +20164,13 @@ if [[ $pf_rc -ne 0 || "$pf_dm_empty" != *"Display managers: ok (none enabled)"* 
   preflight_ok=0
   preflight_report+=" [empty display-manager.service rc=$pf_rc out=$pf_dm_empty]"
 fi
-# The usual alias, a symlink to a non-empty unit, stays a display manager the install disables: no blocker.
+# The usual alias, a symlink to a non-empty unit in the unit path, stays a display manager the install disables: no
+# blocker.
 printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nAlias=display-manager.service\n' >"$preflight_dir/sddm.service"
 ln -sf "$preflight_dir/sddm.service" "$preflight_dm_dir/display-manager.service"
 set +e
 pf_dm_alias="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service "${preflight_env[@]}" \
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service SYSTEMD_UNIT_DIRS="$preflight_dir" "${preflight_env[@]}" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_rc=$?
 set -e
@@ -20199,6 +20232,42 @@ for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirec
     pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to ${pf_dm_named##*/}, which is masked for this boot only and starts again at the next boot — unmask it with: sudo systemctl unmask --runtime ${pf_dm_named##*/} (or reboot without systemd.mask=${pf_dm_named##*/}))"
   elif [[ "$pf_dm_want" == enabled ]]; then
     pf_dm_check="Display managers: ${pf_dm_unit%.service} enabled (install will disable cleanly; uninstall restores)"
+  fi
+  if [[ $pf_rc -ne $pf_dm_rc || "$pf_dm_link" != *"$pf_dm_check"* || "$pf_dm_link" != *"$pf_dm_verdict"* ]]; then
+    preflight_ok=0
+    preflight_report+=" [display-manager.service link $pf_dm_row rc=$pf_rc out=$pf_dm_link]"
+  fi
+done
+# A link that disabling sddm.service would delete for good, one uninstall.sh could not link back, is a blocker with the
+# move while that unit is enabled, named by what systemd starts: next to the stock units/sddm.service, (a) a link out of
+# the unit path to the copy sddm.service; (b) a link to sddm.service in the unit path, a linked unit file whose target is
+# that copy; (c) a link straight to that target; (d) (b) masked for this boot only, moved aside, as its unmask would make
+# it (b). A link out of the unit path that is the stock file itself (opt-units/sddm.service links back to it) stays a
+# display manager the install disables.
+ln -s -- "$preflight_dir/units/sddm.service" "$preflight_dir/opt-units/sddm.service"
+for pf_dm_row in a:enabled b:enabled c:enabled d:masked-runtime same:enabled; do
+  IFS=: read -r pf_dm_layout pf_dm_state <<<"$pf_dm_row"
+  rm -f -- "$preflight_dm_dir/sddm.service"
+  [[ "$pf_dm_layout" != [bcd] ]] || ln -s -- "$preflight_dir/sddm.service" "$preflight_dm_dir/sddm.service"
+  pf_dm_target="$preflight_dir/sddm.service" pf_dm_named="$preflight_dir/sddm.service"
+  if [[ "$pf_dm_layout" == [bd] ]]; then
+    pf_dm_target="$preflight_dm_dir/sddm.service" pf_dm_named="$preflight_dm_dir/sddm.service, which links to $preflight_dir/sddm.service"
+  elif [[ "$pf_dm_layout" == same ]]; then
+    pf_dm_target="$preflight_dir/opt-units/sddm.service"
+  fi
+  ln -sfn -- "$pf_dm_target" "$preflight_dm_dir/display-manager.service"
+  set +e
+  pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service PREFLIGHT_DM_STATE="$pf_dm_state" \
+    SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" "${preflight_env[@]}" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+  pf_rc=$?
+  set -e
+  pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
+  pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $pf_dm_named, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"
+  if [[ "$pf_dm_layout" == same ]]; then
+    pf_dm_rc=0 pf_dm_verdict="Preflight: PASS"
+    pf_dm_check="Display managers: sddm enabled (install will disable cleanly; uninstall restores)"
   fi
   if [[ $pf_rc -ne $pf_dm_rc || "$pf_dm_link" != *"$pf_dm_check"* || "$pf_dm_link" != *"$pf_dm_verdict"* ]]; then
     preflight_ok=0
@@ -23431,11 +23500,13 @@ rm -f -- "$doctor_etc/systemd/system/display-manager.service"
 # and with a refused home too once both checks pass (--recover waits for the Home directory check alone). A link
 # systemd starts at boot to a unit not enabled as a display manager fails it the same way, naming the target, and a
 # link to a stock display manager masked for this boot only (its file declares the alias) fails it with the unmask that
-# makes it an enabled unit --fix disables, text and JSON alike.
+# makes it an enabled unit --fix disables, text and JSON alike. A link out of the unit path to a copy of that enabled
+# display manager, which disabling it would delete for good, fails it with the move.
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_dir/kiosk.service"
 mkdir -p "$doctor_dir/units"
 printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/units/sddm.service"
-for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash; do
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/sddm.service"
+for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash copy:home:bash; do
   IFS=: read -r doc_dm_kind doc_dm_home doc_dm_shell <<<"$doc_dm_row"
   reset_doctor_gnome_fixture
   rm -f "$doctor_home/.wayland-session"
@@ -23452,6 +23523,10 @@ for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_ho
     doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot"
     doc_dm_fix="unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"
     doc_dm_units="$doctor_dir/units" doc_dm_sddm=masked-runtime
+  elif [[ "$doc_dm_kind" == copy ]]; then
+    ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1"
+    doc_dm_units="$doctor_dir/units" doc_dm_sddm=enabled
   else
     printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
   fi
