@@ -445,7 +445,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
                                  if hup is signal.SIG_DFL else [signal.SIG_IGN, signal.SIG_IGN])
 
     @unittest.skipUnless(os.access("/dev/kvm", os.R_OK | os.W_OK), "qemu-arch.sh needs /dev/kvm")
-    def test_qemu_arch_forwards_sigterm_to_its_vm_jobs_and_waits_for_them(self):
+    def test_qemu_arch_forwards_sigterm_and_sigint_to_its_vm_jobs_and_waits_for_them(self):
         bin_dir = os.path.join(self.tmpdir.name, "bin")
         os.makedirs(bin_dir)
         stubs = {
@@ -461,25 +461,34 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
             with open(os.path.join(bin_dir, name), "w", encoding="utf-8") as f:
                 f.write(f"#!/usr/bin/env bash\n{body}\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "LIGHTXDM_VM_DIR": self.vm_dir,
-               "HOME": self.tmpdir.name}
-        harness = subprocess.Popen(["bash", os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], env=env,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   start_new_session=True)
-        try:
-            deadline = time.monotonic() + 60
-            while not os.path.exists(os.path.join(self.vm_dir, "job-started")) and time.monotonic() < deadline:
-                time.sleep(0.1)
-            harness.send_signal(signal.SIGTERM)
-            rc = harness.wait(timeout=60)
-        finally:
-            try:  # the job outlives a harness without the trap
-                os.killpg(harness.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            harness.wait()
-        self.assertEqual(rc, 130)
-        self.assertTrue(os.path.exists(os.path.join(self.vm_dir, "job-stopped")))
+        # A terminal sends Ctrl-C to its whole foreground process group; the VM job ignores SIGINT as a
+        # background job, so only the harness can stop it.
+        for sig, send in ((signal.SIGTERM, lambda proc: proc.send_signal(signal.SIGTERM)),
+                          (signal.SIGINT, lambda proc: os.killpg(proc.pid, signal.SIGINT))):
+            with self.subTest(signal=sig.name):
+                vm_dir = os.path.join(self.tmpdir.name, f"vm-{sig.name}")
+                env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "LIGHTXDM_VM_DIR": vm_dir,
+                       "HOME": self.tmpdir.name}
+                # A suite run as a background job inherits SIGINT ignored, and bash cannot trap a signal
+                # ignored at its start.
+                harness = subprocess.Popen(["bash", os.path.join(TESTS_DIR, "qemu-arch.sh"), "xfce"], env=env,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True,
+                                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                try:
+                    deadline = time.monotonic() + 60
+                    while not os.path.exists(os.path.join(vm_dir, "job-started")) and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    send(harness)
+                    rc = harness.wait(timeout=60)
+                finally:
+                    try:  # the job outlives a harness without the trap
+                        os.killpg(harness.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    harness.wait()
+                self.assertEqual(rc, 130)
+                self.assertTrue(os.path.exists(os.path.join(vm_dir, "job-stopped")))
 
     def test_main_success_and_keep_mode_writes_done_line(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
