@@ -912,7 +912,7 @@ preview_uninstall() {
   local autologin_status="kept-keyring-only" autologin_recommended_cmd=""
   local -a autologin_remove_files=() autologin_keep_files=()
   local dm_status="kept-keyring-only"
-  local -a dm_reenable=() dm_skip=()
+  local -a dm_reenable=() dm_skip=() dm_fail=()
 
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
     pam_unknown=1
@@ -1157,7 +1157,7 @@ preview_uninstall() {
       dm_status="unlink-symlink"
       dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
     elif [[ -f "$DM_STATE_FILE" ]]; then
-      local dm_unit dm_state dm_idx dm_kept dm_units=()
+      local dm_unit dm_state dm_idx dm_kept dm_target dm_fix dm_units=()
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
         dm_units+=("$dm_unit")
@@ -1179,15 +1179,35 @@ preview_uninstall() {
             # already points at; a unit that cannot be enabled next to the kept one is a warning. A template
             # instance such as ly@tty1 never takes display-manager.service: it is never kept and never skipped.
             # The alias lookup leaves out only the unit judged, so a recorded unit enabled there is kept for
-            # the others and is itself re-enabled.
-            dm_kept=""
+            # the others and is itself re-enabled. systemctl enable replaces a dangling display-manager.service
+            # but not one pointing at another existing unit: a recorded unit there that the live run re-enables
+            # (not masked or gone) is kept, and any other target makes this unit fail, so the record stays.
+            dm_kept="" dm_fix=""
             if [[ "$dm_unit" != *@* ]]; then
               dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
                 dm_kept="$(other_enabled_display_manager "$dm_unit")" || true
+              if [[ -z "$dm_kept" && -L "$DISPLAY_MANAGER_LINK" && -e "$DISPLAY_MANAGER_LINK" ]] &&
+                dm_target="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)"; then
+                if [[ "$dm_target" == /dev/null ]]; then
+                  dm_fix="sudo systemctl unmask display-manager.service"
+                elif [[ "${dm_target##*/}" != "$dm_unit" ]]; then
+                  dm_target="${dm_target##*/}"
+                  dm_fix="sudo systemctl unmask $dm_target && sudo systemctl disable $dm_target"
+                  if [[ " ${dm_units[*]} " == *" $dm_target "* ]]; then
+                    case "$(systemctl is-enabled "$dm_target" 2>/dev/null || true)" in
+                      masked | masked-runtime | not-found) ;;
+                      *) dm_kept="$dm_target" dm_fix="" ;;
+                    esac
+                  fi
+                fi
+              fi
             fi
             if [[ -n "$dm_kept" ]]; then
               dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to $dm_kept: only one display manager can be enabled."
               dm_skip+=("$dm_unit")
+            elif [[ -n "$dm_fix" ]]; then
+              dry_warn_out "Warning: $dm_unit cannot be re-enabled while display-manager.service points at $dm_target: uninstall would keep it recorded and exit with an error (run '$dm_fix' first)."
+              dm_fail+=("$dm_unit")
             else
               dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
               dm_reenable+=("$dm_unit")
@@ -1198,12 +1218,14 @@ preview_uninstall() {
       if [[ ${#dm_units[@]} -eq 0 ]]; then
         dm_status="empty"
         dry_action "No disabled display managers listed in $DM_STATE_FILE."
+      elif [[ ${#dm_fail[@]} -gt 0 ]]; then
+        dm_status="fail"
       elif [[ ${#dm_reenable[@]} -gt 0 ]]; then
         dm_status="reenable"
       else
         dm_status="skip-only"
       fi
-      dry_action "Would remove $DM_STATE_FILE."
+      [[ ${#dm_fail[@]} -gt 0 ]] || dry_action "Would remove $DM_STATE_FILE."
     else
       dm_status="absent"
       dry_action "No disabled display managers recorded ($DM_STATE_FILE)."
@@ -1277,6 +1299,9 @@ preview_uninstall() {
   printf ',\n'
   printf '    "skip": '
   print_json_string_array "${dm_skip[@]}"
+  printf ',\n'
+  printf '    "fail": '
+  print_json_string_array "${dm_fail[@]}"
   printf '\n  },\n'
   printf '  "dotfiles": [\n'
   for ((idx = 0; idx < ${#DRY_DOTFILE_JSON[@]}; idx++)); do
