@@ -3789,29 +3789,44 @@ EOF
   # the display manager, leaves it as it is and finishes, as the preview predicts. A link that is the unit's own file
   # through a path outside the unit path (a /lib-style directory link, a link back to the stock file), and a relative one
   # to a same-named file inside it, are the unit's alias, which its enable accepts: sddm.service is re-enabled as before.
+  # systemd reads the target with the directories on its way resolved, so a relative link out of the unit path (as ln -sr
+  # writes) or one through a directory link out of it ($dm_alias_dir/custom) is kept the same way, also when it is named
+  # after a recorded gdm.service that is masked or gone: the live run skips gdm.service for that and keeps the link, as
+  # the preview, which judges sddm.service alone, predicts. A relative link out of the unit path whose raw target lies in
+  # it and is named after the enabled sddm.service is that unit's alias, which its enable accepts, as with systemd 262.
   mkdir -p "$TMP_DIR/dm_outside" "$dm_alias_dir/sub"
   printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$dm_alias_dir/sddm.service"
   cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/sddm.service"
+  cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/kiosk.service"
+  cp -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/gdm.service"
   cp -- "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub/sddm.service"
   ln -sfn -- "$dm_alias_dir" "$TMP_DIR/dm_libstyle"
+  ln -sfn -- "$TMP_DIR/dm_outside" "$dm_alias_dir/custom"
   ln -sfn -- "$dm_alias_dir/sddm.service" "$TMP_DIR/dm_outside/sddm-back.service"
   for dm_alias_row in "$TMP_DIR/dm_outside/sddm.service|sddm.service|keep" \
     "$TMP_DIR/dm_outside/sddm.service|gdm.service sddm.service|keep" "$TMP_DIR/dm_libstyle/sddm.service|sddm.service|reenable" \
-    "$TMP_DIR/dm_outside/sddm-back.service|sddm.service|reenable" "sub/sddm.service|sddm.service|reenable"; do
-    IFS='|' read -r dm_alias_to dm_alias_record dm_alias_want <<<"$dm_alias_row"
+    "$TMP_DIR/dm_outside/sddm-back.service|sddm.service|reenable" "sub/sddm.service|sddm.service|reenable" \
+    "../dm_outside/kiosk.service|sddm.service|keep" "custom/kiosk.service|sddm.service|keep" \
+    "../dm_outside/sddm.service|sddm.service|reenable" "../dm_outside/gdm.service|gdm.service sddm.service|keep|masked" \
+    "../dm_outside/gdm.service|gdm.service sddm.service|keep|not-found"; do
+    IFS='|' read -r dm_alias_to dm_alias_record dm_alias_want dm_alias_gdm_state <<<"$dm_alias_row"
     read -r -a dm_alias_units <<<"$dm_alias_record"
+    dm_alias_row_env=()
+    [[ -z "$dm_alias_gdm_state" ]] || dm_alias_row_env=(STUB_SYSTEMCTL_FAIL_UNIT=gdm.service STUB_GDM_STATE="$dm_alias_gdm_state")
     ln -sfn -- "$dm_alias_to" "$dm_alias_dir/outside.service"
     printf '%s\n' "${dm_alias_units[@]}" >"$dm_alias_dir/state"
     set +e
-    dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/outside.service" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+    dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" "${dm_alias_row_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/outside.service" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
     dm_alias_preview_status=$?
-    output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/outside.service" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+    output="$(env "${dm_alias_env[@]}" "${dm_alias_row_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/outside.service" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
     status=$?
     set -e
     dm_alias_live_ok=1
     if [[ "$dm_alias_want" == keep ]]; then
       for dm_alias_unit in "${dm_alias_units[@]}"; do
-        [[ "$output" == *"Warning: $dm_alias_unit not re-enabled: only one display manager can be enabled; kept display-manager.service."* ]] ||
+        # A masked or gone gdm.service is skipped for that, not for the link kept.
+        [[ -n "$dm_alias_gdm_state" && "$dm_alias_unit" == gdm.service ]] ||
+          [[ "$output" == *"Warning: $dm_alias_unit not re-enabled: only one display manager can be enabled; kept display-manager.service."* ]] ||
           dm_alias_live_ok=0
       done
       [[ "$output" != *"Failed to re-enable"* && "$(readlink -- "$dm_alias_dir/outside.service")" == "$dm_alias_to" ]] || dm_alias_live_ok=0
@@ -3824,19 +3839,20 @@ import json, sys
 d = json.load(sys.stdin)
 m = d["display_managers"]
 units = sys.argv[1].split()[::-1]
+kept = [u for u in units if not (sys.argv[3] and u == "gdm.service")]
 if sys.argv[2] == "keep":
     ok = m["status"] == "skip-only" and m["reenable"] == [] and m["skip"] == units and all(
         "Warning: %s would not be re-enabled if it cannot be enabled next to display-manager.service: only one display manager can be enabled." % u
-        in d["warnings"] for u in units)
+        in d["warnings"] for u in kept)
 else:
     ok = m["status"] == "reenable" and m["reenable"] == units and m["skip"] == []
-sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' "$dm_alias_record" "$dm_alias_want" <<<"$dm_alias_preview"; then
-      pass "uninstall.sh and --dry-run --json agree on a display-manager.service link to ${dm_alias_to#"$TMP_DIR"/} with $dm_alias_record recorded ($dm_alias_want)"
+sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' "$dm_alias_record" "$dm_alias_want" "$dm_alias_gdm_state" <<<"$dm_alias_preview"; then
+      pass "uninstall.sh and --dry-run --json agree on a display-manager.service link to ${dm_alias_to#"$TMP_DIR"/} with $dm_alias_record recorded ($dm_alias_want${dm_alias_gdm_state:+, gdm.service $dm_alias_gdm_state})"
     else
-      fail "uninstall.sh display-manager.service link to ${dm_alias_to#"$TMP_DIR"/} with $dm_alias_record recorded (want=$dm_alias_want, preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
+      fail "uninstall.sh display-manager.service link to ${dm_alias_to#"$TMP_DIR"/} with $dm_alias_record recorded (want=$dm_alias_want, gdm=${dm_alias_gdm_state:-enabled}, preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
     fi
   done
-  rm -rf -- "$dm_alias_dir/outside.service" "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub" "$TMP_DIR/dm_outside" "$TMP_DIR/dm_libstyle"
+  rm -rf -- "$dm_alias_dir/outside.service" "$dm_alias_dir/sddm.service" "$dm_alias_dir/sub" "$dm_alias_dir/custom" "$TMP_DIR/dm_outside" "$TMP_DIR/dm_libstyle"
 
   # A directory there, or a FIFO, socket or device node, is neither a link nor a unit file, and systemctl enable refuses
   # sddm.service next to it: the preview predicts the failure (the record kept) and names moving it aside, the live run

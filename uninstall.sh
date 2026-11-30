@@ -880,25 +880,35 @@ first_non_template_unit() {
 # enabled next to it. A unit file of its own there is a unit that graphical.target starts
 # (Wants=display-manager.service), so it prints display-manager.service: a non-empty regular file (an empty one is
 # systemd's mask), or a link to one outside systemd's unit directories, which systemd loads as a linked unit file and
-# systemctl enable refuses to replace, whatever its target is named. Such a link's raw target is made absolute as
-# remove_kept_dangling_alias does; one that is the file of a unit given, as found in the unit path, is that unit's own
-# alias, which its enable accepts (/lib on Arch, a link back to that file, a hard link).
+# systemctl enable refuses to replace, whatever its target is named. systemd reads such a link by its target made
+# absolute, with the directories on its way resolved (links followed) and its last component kept, as install.sh's
+# display_manager_unit_file does, so a relative link (as ln -sr writes) or one through a directory link can leave the
+# unit path. One that is the file of a unit given, as found in the unit path, is that unit's own alias, which its
+# enable accepts (/lib on Arch, a link back to that file, a hard link). So is one whose raw target, made absolute as
+# remove_kept_dangling_alias does, lies in the unit path and is named after a unit systemctl is-enabled reports
+# enabled, as systemd 262 does. That test reads the unit's state, as the name fallthrough below does, not the units
+# given, so the preview (one unit) and the live run (every recorded unit) judge the link alike.
 other_enabled_display_manager() {
-  local dm_unit dm_target dir unit unit_dirs=() own_unit=0
+  local dm_unit dm_raw dm_target dir unit unit_dirs=() own_unit=0 raw_in_path=0
   if [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
     [[ -s "$DISPLAY_MANAGER_LINK" ]] || return 1
     printf '%s\n' display-manager.service
     return 0
   fi
   [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 1
-  if [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] && dm_target="$(readlink -- "$DISPLAY_MANAGER_LINK")"; then
-    [[ "$dm_target" == /* ]] || dm_target="${DISPLAY_MANAGER_LINK%/*}/$dm_target"
+  if [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] && dm_raw="$(readlink -- "$DISPLAY_MANAGER_LINK")"; then
+    [[ "$dm_raw" == /* ]] || dm_raw="${DISPLAY_MANAGER_LINK%/*}/$dm_raw"
+    # A target right under / has an empty parent, which readlink fails on with no output: '/<name>' then.
+    dm_target="$(readlink -m -- "${dm_raw%/*}")/${dm_raw##*/}"
     mapfile -t unit_dirs < <(systemd-analyze unit-paths 2>/dev/null)
     # Without a unit path to judge by, the link is read by its target's name below.
     [[ ${#unit_dirs[@]} -eq 0 ]] || own_unit=1
     for dir in "${unit_dirs[@]}"; do
       [[ -z "$dir" || "$dm_target" != "$dir"/* ]] || own_unit=0
+      [[ -z "$dir" || "$dm_raw" != "$dir"/* ]] || raw_in_path=1
     done
+    [[ $own_unit -eq 0 || $raw_in_path -eq 0 ]] ||
+      [[ "$(systemctl is-enabled "${dm_raw##*/}" 2>/dev/null || true)" != enabled ]] || own_unit=0
     for unit in "$@"; do
       for dir in "${unit_dirs[@]}"; do
         [[ -n "$dir" && -e "$dir/$unit" ]] || continue
