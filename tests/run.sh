@@ -3087,6 +3087,25 @@ if [[ $status -eq 0 && "$output" == *"display_manager_disabled=0"* && "$(cat "$D
 else
   fail "--update display managers (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
+# The disable of a unit file linked in from outside the unit path (systemctl enable /path for a WantedBy= unit, with no
+# display-manager.service) deletes it: --update names the link-back that keeps it, so uninstall.sh can restore it.
+dm_update_dir="$TMP_DIR/dm_update_linked"
+mkdir -p "$dm_update_dir/units" "$dm_update_dir/opt"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$dm_update_dir/opt/sddm.service"
+ln -s -- "$dm_update_dir/opt/sddm.service" "$dm_update_dir/units/sddm.service"
+: >"$STUB_LOG"
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell
+output="$(env PATH="$dm_stub_dir:$PATH" DISPLAY_MANAGER_LINK="$TMP_DIR/no-dm-link" DM_STATE_FILE="$dm_update_dir/state" \
+  SYSTEMD_UNIT_DIRS="$dm_update_dir/units" UPDATE_RUN=1 bash -c 'source "$1/install.sh"; disable_display_managers' bash "$REPO_ROOT" 2>&1)"
+status=$?
+set -e
+if [[ $status -eq 0 && ! -e "$dm_update_dir/state" ]] && ! grep -qE '^systemctl (disable|link)' "$STUB_LOG" &&
+  [[ "$output" == *"sddm.service is enabled, so --update leaves it alone"*"To use lightXDM's login again, run: sudo systemctl disable sddm.service && sudo systemctl link -- $dm_update_dir/opt/sddm.service"* ]]; then
+  pass "--update names the disable and the link-back that keep a display manager's unit file linked in from outside the unit path"
+else
+  fail "--update with a linked unit file (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+fi
 
 # disable_display_managers also skips an indirect or static unit behind display-manager.service. The install stops
 # before it when systemd would start such a unit (check_display_manager_unit_file); these are empty, which systemd
@@ -14685,8 +14704,25 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   set -e
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
+# A link out of the unit path to a copy of the enabled sddm.service, next to the stock units/sddm.service, appears after
+# the install: --update names the move that keeps it, not the disable that would delete it for good, and keeps the plain
+# disable for ly@tty1.service, which that link does not hold.
+mkdir -p "$dmu_dir/opt"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$dmu_dir/opt/sddm.service"
+ln -sfn -- "$dmu_dir/opt/sddm.service" "$dmu_link"
+set +e
+dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run --update --non-interactive)"
+dmu_status=$?
+set -e
+dmu_sddm_line="$(grep -F '=> sddm.service is enabled, so --update leaves it alone' <<<"$dmu_out" || true)"
+dmu_ly_line="$(grep -F '=> ly@tty1.service is enabled, so --update leaves it alone' <<<"$dmu_out" || true)"
+if [[ $dmu_status -ne 0 || "$dmu_sddm_line" != *"move display-manager.service aside (disabling sddm.service would delete its link for good): $dmu_remedy" ||
+  "$dmu_sddm_line" == *"run: sudo systemctl disable sddm.service"* || "$dmu_ly_line" != *"run: sudo systemctl disable ly@tty1.service" ]]; then
+  dmu_report+=" [--update with a link out of the unit path to a copy: status=$dmu_status, output=$dmu_out]"
+fi
+rm -rf -- "${dmu_dir:?}/opt"
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, keeps a unit moved aside earlier when the move-aside remedy runs, and --update still runs"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, keeps a unit moved aside earlier when the move-aside remedy runs, and --update still runs, naming the move that keeps such a link"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -23755,6 +23791,28 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled â
   doctor_ok=0
   doctor_report+=" no-de-dm-hand-hint rc=$doc_rc out=[$doc_out];"
 fi
+# An enabled sddm.service whose unit file is linked in from outside the unit path (systemctl enable /path for a WantedBy=
+# unit, no display-manager.service): the hand command links it back after the disable, with a saved desktop or not.
+for doc_dm_case in de no-de; do
+  reset_doctor_gnome_fixture
+  mkdir -p "$doctor_dir/opt"
+  printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt/sddm.service"
+  ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+  doc_dm_want="sudo systemctl disable sddm.service && sudo systemctl link -- $doctor_dir/opt/sddm.service"
+  if [[ "$doc_dm_case" == de ]]; then
+    doc_dm_want="disable with: $CMD_INSTALL --fix (or: $doc_dm_want)"
+  else
+    printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+    doc_dm_want="disable with: $doc_dm_want"
+  fi
+  doc_rc=0
+  doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm enabled â€” $doc_dm_want)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" linked-dm-hand-hint-$doc_dm_case rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -rf -- "$doctor_dir/opt"
 
 # A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: the
 # Display managers check fails with the move-aside remedy

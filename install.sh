@@ -3444,7 +3444,17 @@ record_and_disable_unit() {
     if [[ "${2:-0}" == 1 ]]; then
       printf 'Display manager: %s (stays enabled: --update)\n' "$unit"
     else
-      log "$unit is enabled, so --update leaves it alone; while it is enabled, its login screen takes the display at boot instead of lightXDM's TTY1 login. To use lightXDM's login again, run: sudo systemctl disable $unit"
+      # The command that keeps the user's unit, as the install would: the move of a display-manager.service link this
+      # disable would delete for good (the install stops on it), or the link-back of the unit's linked unit file.
+      local dm_off="run: sudo systemctl disable $unit" dm_fix="" dm_why=""
+      if display_manager_unit_file "" dm_fix dm_why && [[ "$dm_why" == "disabling $unit "* ]]; then
+        dm_off="move display-manager.service aside (disabling $unit would delete its link for good): ${dm_fix#move it aside with: }"
+      elif [[ $linked_rc -eq 0 ]]; then
+        printf -v dm_off 'run: sudo systemctl disable %s && sudo systemctl link -- %q' "$unit" "$unit_linked"
+      elif [[ $linked_rc -eq 2 ]]; then
+        dm_off+=" (it deletes $unit_link -> $unit_linked for good, which systemctl link cannot restore)"
+      fi
+      log "$unit is enabled, so --update leaves it alone; while it is enabled, its login screen takes the display at boot instead of lightXDM's TTY1 login. To use lightXDM's login again, $dm_off"
     fi
     return 0
   fi
@@ -7828,13 +7838,19 @@ run_doctor() {
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
-      local dm_disable_units=""
+      local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
+      # The disable deletes a unit file linked in from outside the unit path: linked back, as --fix does, uninstall.sh can
+      # still re-enable the user's unit.
+      for dm_relink_unit in "${enabled_dms[@]}"; do
+        ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
+      done
+      [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
       # --fix records the unit so uninstall.sh can re-enable it; it needs a saved desktop.
       if [[ -n "$de" ]]; then
-        printf -v diag_msg '%s enabled — disable with: %s --fix%s (or: sudo systemctl disable %s)' "${enabled_dms[*]}" "$install_cmd" "$home_wait" "${dm_disable_units% }"
+        printf -v diag_msg '%s enabled — disable with: %s --fix%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$home_wait" "${dm_disable_units% }" "$dm_relink"
       else
-        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s' "${enabled_dms[*]}" "${dm_disable_units% }"
+        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
       fi
       # Either way, the disable deletes a linked unit file systemctl link cannot put back: named, as --preflight does.
       local dm_lost=""
