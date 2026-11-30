@@ -841,6 +841,7 @@ perm_fix() {
 # Refuse home dotfile $1 when the nearest existing directory at or above its parent is not searchable or
 # not writable, so a run stops with this message instead of a raw shell error from the write. With $2 =
 # search only searchability counts, for a caller that writes nothing but must see whether $1 is there.
+# On failure PATH_ISSUE_AT names that directory, or the non-directory found in its place.
 check_dotfile_dir_writable() {
   local dir="${1%/*}"
   [[ "$1" == */* ]] || dir="."
@@ -848,7 +849,16 @@ check_dotfile_dir_writable() {
     dir="${dir%/*}"
   done
   [[ -n "$dir" ]] || dir="/"
+  # A relative path's missing first component lies in the current directory.
+  [[ -e "$dir" || -L "$dir" ]] || dir=.
+  # A file or a dangling symlink there cannot hold $1, and a chmod would only hide that.
+  if [[ ! -d "$dir" ]]; then
+    PATH_ISSUE_AT="$dir"
+    log "$dir is not a directory; make it a real directory, then re-run."
+    return 1
+  fi
   if [[ ! -x "$dir" || ( "${2:-}" != search && ! -w "$dir" ) ]]; then
+    PATH_ISSUE_AT="$dir"
     perm_fix u+rwx "$dir"
     log "Cannot search or write $dir$PERM_OWNER for $1; fix permissions on $dir${PERM_FIX:+ ($PERM_FIX)} and re-run."
     return 1
@@ -3781,13 +3791,40 @@ record_login_base() {
     printf '%s\n' "$UPDATE_LOGIN_SUM" | sudo install -TDm644 /dev/stdin "$PAM_LOGIN_BASE_STATE" || return 1
   fi
 }
+# Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy:
+# a symlinked or non-directory state path, a directory on it lightXDM cannot search, or a non-regular or
+# unreadable file. A missing file, or a symlinked one (an install with options replaces it, and a chmod would
+# follow the link), passes, so the caller asks for that install.
+check_install_choices_path() {
+  local file="$1" rc=0
+  state_path_is_safe "$file" || rc=$?
+  if [[ $rc -eq 1 ]]; then
+    log "$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+    return 1
+  elif [[ $rc -eq 2 ]]; then
+    log "$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+    return 1
+  fi
+  check_dotfile_dir_writable "$file" search || return 1
+  if [[ -e "$file" && ! -L "$file" && ! -f "$file" ]]; then
+    log "$file is not a regular file; remove it, then re-run."
+    return 1
+  fi
+  if [[ -f "$file" && ! -L "$file" && ! -r "$file" ]]; then
+    perm_fix u+r "$file"
+    log "Cannot read $file$PERM_OWNER; fix permissions on $file${PERM_FIX:+ ($PERM_FIX)} and re-run."
+    return 1
+  fi
+}
+
 # Print the desktop id saved in install-choices, or fail with the --update guidance.
 saved_install_de() {
   local file SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   file="$(install_choices_file)"
   read_install_choices "$file" || true
   if [[ -z "$SAVED_CHOICES_DE" ]]; then
-    log "No saved install choices in $file; run $(script_cmd install.sh) with your options first."
+    check_install_choices_path "$file" &&
+      log "No saved install choices in $file; run $(script_cmd install.sh) with your options first."
     return 1
   fi
   printf '%s\n' "$SAVED_CHOICES_DE"
@@ -3826,7 +3863,8 @@ saved_install_args() {
     no_keyring="$SAVED_CHOICES_NO_KEYRING"
   fi
   if [[ -z "$de" ]]; then
-    log "No saved install choices in $file; run $(script_cmd install.sh) with your options first."
+    check_install_choices_path "$file" &&
+      log "No saved install choices in $file; run $(script_cmd install.sh) with your options first."
     return 1
   fi
   printf '%s\n' --de "$de"
@@ -4562,13 +4600,17 @@ show_install_status() {
     fi
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
-    choices_state="symlink ignored ($choices_file)"
+    # The row ends with the file, so only a symlinked directory above it is named here.
+    choices_state="symlink ignored${PATH_ISSUE_AT:+: $PATH_ISSUE_AT is a symlink}"
   elif [[ $choices_parent_rc -eq 2 ]]; then
     choices_kind="unreadable"
-    choices_state="unsafe state directory (${choices_file%/*})"
+    choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
   elif [[ -e "$choices_file" ]]; then
     choices_kind="unreadable"
-    choices_state="unreadable ($choices_file)"
+    choices_state="unreadable"
+  elif ! check_dotfile_dir_writable "$choices_file" search 2>/dev/null; then
+    choices_state="unsafe state path: $PATH_ISSUE_AT cannot be searched"
+    [[ -d "$PATH_ISSUE_AT" ]] || choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
   fi
 
   local template="" template_source="" template_text="" session_dotfile="" session_source="" gpg_dotfile="$HOME/.gpg-agent-gnome"
@@ -7202,9 +7244,9 @@ run_doctor() {
     printf -v diag_msg '%s is not a directory' "${PATH_ISSUE_AT:-$record_dir}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
-  elif [[ -d "$record_dir" && ! -x "$record_dir" ]]; then
-    printf -v diag_msg '%s is unsearchable — --update/--recover cannot inspect recorded dotfile hashes' "$record_dir"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+  elif ! diag_msg="$(check_dotfile_dir_writable "$record_file" search 2>&1)"; then
+    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search.
+    diag_record_check "$json_mode" "Dotfile record" "fail" "${diag_msg#=> }"
     issues=$((issues + 1))
   elif [[ -e "$record_file" && ! -f "$record_file" ]]; then
     printf -v diag_msg '%s is not a regular file' "$record_file"
@@ -8266,8 +8308,7 @@ run_fix() {
   elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
     log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory."
     return 1
-  elif [[ -d "$fix_record_dir" && ! -x "$fix_record_dir" ]]; then
-    log "ERROR: $fix_record_dir is unsearchable; fix permissions before running --fix."
+  elif ! check_dotfile_dir_writable "$fix_record" search; then
     return 1
   elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then
     log "ERROR: $fix_record is not a regular file."

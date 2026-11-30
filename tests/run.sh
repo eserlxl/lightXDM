@@ -15304,8 +15304,9 @@ choices_dir_rc=$?
 set -e
 [[ $choices_sym_rc -eq 1 && "$choices_sym_read" == *"No saved install choices"* ]] ||
   choices_safe_report+=" [symlink install-choices was read: rc=$choices_sym_rc out=$choices_sym_read]"
-[[ $choices_dir_rc -eq 1 && "$choices_dir_read" == *"No saved install choices"* ]] ||
-  choices_safe_report+=" [symlink state dir was read: rc=$choices_dir_rc out=$choices_dir_read]"
+# A symlinked state dir is named with its remedy, not taken for a missing record (which asks for an install).
+[[ $choices_dir_rc -eq 1 && "$choices_dir_read" == "=> $choices_safe_dir/home2/.local/state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run." ]] ||
+  choices_safe_report+=" [symlink state dir was read or not named: rc=$choices_dir_rc out=$choices_dir_read]"
 # shellcheck disable=SC2016
 choices_pkg_plan="$(env HOME="$choices_safe_dir/home1" STUB_PACMAN_MISSING="newpkg" \
   bash -c 'source "$1/install.sh" && update_package_plan newpkg' _ "$REPO_ROOT" 2>&1)"
@@ -15350,8 +15351,8 @@ cfg_copy_warn="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" \
 cfg_upd_warn="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" \
   bash -c 'source "$1/install.sh" && UPDATE_RUN=1 copy_dotfile 0 644 "$1/dotfiles/lightxdm-gpg-agent-tty.desktop" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"' _ "$REPO_ROOT" 2>&1)"
 set -e
-[[ $choices_anc_rc -eq 1 && "$choices_anc_read" == *"No saved install choices"* ]] ||
-  choices_safe_report+=" [symlink ~/.local install-choices was read: rc=$choices_anc_rc out=$choices_anc_read]"
+[[ $choices_anc_rc -eq 1 && "$choices_anc_read" == "=> $choices_safe_dir/home3/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run." ]] ||
+  choices_safe_report+=" [symlink ~/.local install-choices was read or not named: rc=$choices_anc_rc out=$choices_anc_read]"
 [[ "$choices_anc_warn" == *"WARNING: Could not save the install choices"* &&
   "$(cat "$choices_safe_dir/home3/.local_target/state/lightxdm/install-choices")" == $'de=plasma\nno_packages=1\npackages=oldpkg' ]] ||
   choices_safe_report+=" [symlink ~/.local write not refused: $choices_anc_warn]"
@@ -26233,6 +26234,158 @@ if [[ $doc_cpath_ok -eq 1 ]]; then
   pass "install.sh --doctor names a symlinked or non-directory state path (as its Dotfile record row and --fix do) and a directory install-choices instead of only suggesting a re-run"
 else
   fail "install.sh --doctor install-choices and dotfile record path hints:$doc_cpath_report"
+fi
+
+# ---------------------------------------------------------------------------
+# --update, --recover and --fix without --de name the state path that keeps install-choices from being read, with
+# its remedy, instead of asking for an install (which replaces edited dotfiles); --status names it once; --doctor
+# and --fix fail on a state directory lightXDM cannot search
+# ---------------------------------------------------------------------------
+state_fault_ok=1
+state_fault_report=""
+# With install-choices under state root $2, each command stops before sudo with message $3, and the --status row
+# reads "$4 (<install-choices>)".
+check_state_fault() {
+  local label="$1" root="$2" want="$3" status_want="$4" args out rc
+  for args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+    rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    out="$(doctor_state="$root" run_doctor_cmd $args 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"=> $want"* || "$out" == *"No saved install choices"* || -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" $label [$args] rc=$rc out=[$out];"
+    fi
+  done
+  rc=0
+  out="$(doctor_state="$root" run_doctor_cmd --status 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || $'\n'"$out" != *$'\n'"Install choices: $status_want ($root/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" $label [--status] rc=$rc out=[$out];"
+  fi
+}
+
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/local_elsewhere/state/lightxdm"
+cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/local_elsewhere/state/lightxdm/"
+ln -s "$doctor_dir/local_elsewhere" "$doctor_home/.local"
+check_state_fault symlinked-local "$home_state" \
+  "$doctor_home/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run." \
+  "symlink ignored: $doctor_home/.local is a symlink"
+rm -rf "$doctor_dir/local_elsewhere"
+
+reset_doctor_gnome_fixture
+: >"$doctor_home/.local"
+check_state_fault file-local "$home_state" "$doctor_home/.local is not a directory; make it a real directory, then re-run." \
+  "unsafe state path: $doctor_home/.local is not a directory"
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_state/lightxdm/install-choices"
+check_state_fault dir-choices "$doctor_state" \
+  "$doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run." "unreadable"
+
+# A regular file above XDG_STATE_HOME is named as not a directory, in --doctor's Dotfile record row and --fix --de
+# too, with no chmod: that would only make the file executable and hide the fault.
+reset_doctor_gnome_fixture
+: >"$doctor_dir/state_parent_file"
+state_fault_msg="$doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run."
+check_state_fault file-above-state "$doctor_dir/state_parent_file/state" "$state_fault_msg" \
+  "unsafe state path: $doctor_dir/state_parent_file is not a directory"
+doc_rc=0
+doc_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+rm -f "$doctor_dir/state_parent_file"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* || $fx_rc -ne 1 ||
+  "$fx_out" != *"=> $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" file-above-state [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+
+# A relative XDG_STATE_HOME whose first component is missing (a literal ~, as a quoted assignment leaves it) lies in
+# the current directory: its record is missing, not behind a directory lightXDM cannot search.
+reset_doctor_gnome_fixture
+# shellcheck disable=SC2088 # the literal tilde is the case under test
+state_fault_rel='~/.local/state'
+for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+  up_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  up_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+  if [[ $up_rc -ne 1 ||
+    "$up_out" != *"=> No saved install choices in $state_fault_rel/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" relative-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+  fi
+done
+st_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --status 2>&1)" || true
+doc_rc=0
+doc_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $'\n'"$st_out" != *$'\n'"Install choices: not recorded ($state_fault_rel/lightxdm/install-choices)"$'\n'* ||
+  "$doc_out" == *"Dotfile record: FAIL"* || $fx_rc -ne 0 || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" relative-state [--status, --doctor, --fix --de gnome] rc=$doc_rc/$fx_rc status=[$st_out] out=[$doc_out] fix=[$fx_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  # A custom XDG_STATE_HOME at 0600 and ~/.local/state at 0644 hide valid records: the walk-up names the
+  # directory, in --doctor's Dotfile record row and --fix --de too. The modes go back before each reset (rm -rf).
+  for state_fault_case in "$doctor_state 600" "$home_state 644"; do
+    read -r state_fault_dir state_fault_mode <<<"$state_fault_case"
+    reset_doctor_gnome_fixture
+    if [[ "$state_fault_dir" == "$home_state" ]]; then
+      mkdir -p "$home_state/lightxdm"
+      cp "$doctor_state/lightxdm/install-choices" "$home_state/lightxdm/"
+    fi
+    chmod "$state_fault_mode" "$state_fault_dir"
+    printf -v state_fault_msg 'Cannot search or write %s for %s/lightxdm/install-choices; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "$state_fault_dir" "$state_fault_dir" "$state_fault_dir" "$state_fault_dir"
+    check_state_fault "unsearchable-$state_fault_mode" "$state_fault_dir" "$state_fault_msg" \
+      "unsafe state path: $state_fault_dir cannot be searched"
+    state_fault_msg="${state_fault_msg/install-choices/installed-dotfiles}"
+    doc_rc=0
+    doc_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    fx_rc=0
+    fx_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+    chmod 755 "$state_fault_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* ||
+      $fx_rc -ne 1 || "$fx_out" != *"=> $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unsearchable-$state_fault_mode [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+    fi
+  done
+
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_state/lightxdm/install-choices"
+  printf -v state_fault_msg 'Cannot read %s; fix permissions on %s (chmod u+r -- %q) and re-run.' \
+    "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices"
+  check_state_fault unreadable-choices "$doctor_state" "$state_fault_msg" "unreadable"
+  chmod 644 "$doctor_state/lightxdm/install-choices"
+
+  # A symlinked install-choices, even to an unreadable file, gets no chmod (it would follow the link): it is left
+  # to the ask for an install, which replaces it.
+  reset_doctor_gnome_fixture
+  mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+  chmod 000 "$doctor_dir/choices-target"
+  ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+  up_rc=0
+  up_out="$(run_doctor_cmd --update --dry-run 2>&1)" || up_rc=$?
+  st_out="$(run_doctor_cmd --status 2>&1)" || true
+  chmod 644 "$doctor_dir/choices-target"
+  rm -f "$doctor_dir/choices-target"
+  if [[ $up_rc -ne 1 || "$up_out" == *chmod* ||
+    "$up_out" != *"=> No saved install choices in $doctor_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ||
+    $'\n'"$st_out" != *$'\n'"Install choices: symlink ignored ($doctor_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-choices rc=$up_rc out=[$up_out] status=[$st_out];"
+  fi
+fi
+
+if [[ $state_fault_ok -eq 1 ]]; then
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices; --status names it once; --doctor and --fix fail on an unsearchable state directory or a file in its place; a missing relative XDG_STATE_HOME stays a missing record"
+else
+  fail "hidden install-choices paths:$state_fault_report"
 fi
 
 # ---------------------------------------------------------------------------
