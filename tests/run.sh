@@ -24650,13 +24650,15 @@ if [[ $EUID -ne 0 ]]; then
       chmod 755 "$dot_dir_at"
     done
   done
-  # --update's previews of an unchanged copy (refreshed) and an edited one (template beside it), and
-  # --dotfile-updates accept, stop the same way in a read-only directory, as their live runs do; so does
-  # --update when an unsearchable directory hides an installed (recorded) entry, which is not gone.
+  # --update of an unchanged copy (refreshed) and an edited one (template beside it), and --dotfile-updates
+  # accept and dismiss (which keep the pending copy), stop the same way in a read-only directory, in the
+  # previews as in the live runs; so does --update when an unsearchable directory hides an installed
+  # (recorded) entry, which is not gone.
   reset_doctor_gnome_fixture
   mkdir -p "$dot_dir"
   cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/"
-  for dot_dir_case in update-dry-run update-live edited-update-dry-run accept-dry-run accept-live hidden-update-dry-run hidden-update-live; do
+  for dot_dir_case in update-dry-run update-live edited-update-dry-run edited-update-live accept-dry-run accept-live \
+    dismiss-dry-run dismiss-live hidden-update-dry-run hidden-update-live; do
     case "$dot_dir_case" in
       edited-update-dry-run) printf '# edited\n' >>"$dot_dir/lightxdm-gpg-agent-tty.desktop" ;;
       accept-dry-run) cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ;;
@@ -24676,10 +24678,13 @@ if [[ $EUID -ne 0 ]]; then
         ;;
       accept-dry-run) rec_out="$(run_doctor_cmd --dotfile-updates accept --dry-run 2>&1)" || rec_rc=$? ;;
       accept-live) rec_out="$(run_doctor_cmd --dotfile-updates accept 2>&1)" || rec_rc=$? ;;
+      dismiss-dry-run) rec_out="$(run_doctor_cmd --dotfile-updates dismiss --dry-run 2>&1)" || rec_rc=$? ;;
+      dismiss-live) rec_out="$(run_doctor_cmd --dotfile-updates dismiss 2>&1)" || rec_rc=$? ;;
     esac
     chmod 755 "$dot_dir"
     if [[ $rec_rc -ne 1 || "$rec_out" != *"$dot_dir_msg"* || "$rec_out" == *"Permission denied"* ||
-      "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* || "$rec_out" == *"Would adopt"* ]]; then
+      "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* || "$rec_out" == *"Would adopt"* ||
+      "$rec_out" == *"Would dismiss"* || ( "$dot_dir_case" == dismiss-* && ! -f "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ) ]]; then
       dot_guard_ok=0
       dot_guard_report+=" dir-$dot_dir_case rc=$rec_rc out=[$rec_out];"
     fi

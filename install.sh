@@ -10313,14 +10313,11 @@ run_dotfile_updates() {
 
   _dismiss_dotfile_update() {
     local target="$1" new_file="$2" is_preview="$3"
+    # Removing the pending copy needs its directory writable, so the preview stops where the live run does.
+    check_dotfile_dir_writable "$target" || return 1
     if [[ $is_preview -eq 1 ]]; then
       printf 'Would dismiss %s (keeping %s unchanged)\n' "$new_file" "$target"
       return 0
-    fi
-    local parent_dir="${new_file%/*}"
-    if [[ ! -w "$parent_dir" ]]; then
-      log "WARNING: Cannot write parent directory $parent_dir to dismiss $new_file."
-      return 1
     fi
     rm -f -- "$new_file" || return 1
     log "Dismissed $new_file (kept $target unchanged)."
