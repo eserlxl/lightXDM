@@ -3447,14 +3447,20 @@ check_tty1_getty() {
 # disabled to stop it. An empty one is systemd's mask. A link there counts as well when systemd starts its target and
 # that target is not enabled: disable_display_managers disables only an enabled target (whose systemctl disable
 # removes every link that resolves to its name), as uninstall.sh's systemctl enable cannot recreate a link that no
-# [Install] section names. systemd reads the link by its own target, made absolute and normalized without following
-# links. Inside the unit path that target is an alias, resolved by its name there: a plain .service name (systemd
-# rejects a template or instance as this alias) that is not masked ('masked-runtime' counts: the /run mask is gone at
-# the next boot). Outside it, the link is a linked unit file that systemd loads as display-manager.service itself,
-# whatever the target is named and however a unit of that name is masked. Writes what is there to $1, when given, for
-# the messages.
+# [Install] section names. systemd reads the link by its own target, made absolute, with the directories on its way
+# resolved (links followed) and its last component kept. Inside the unit path that target is an alias, resolved by its
+# name there: a plain .service name (systemd rejects a template or instance as this alias) that is not masked. A
+# runtime mask ('masked-runtime') is gone at the next boot: when the unit's file declares Alias=display-manager.service,
+# unmasking it makes the unit enabled, which the install disables and uninstall.sh restores, so that is the remedy;
+# every other target is moved aside. Outside the unit path, the link is a linked unit file that systemd loads as
+# display-manager.service itself, whatever the target is named and however a unit of that name is masked. Writes what
+# is there to $1 and the remedy to $2, when given, for the messages.
 display_manager_unit_file() {
-  local out_var="${1:-}" unit_target unit_final unit_name unit_dir unit_dirs=() part parts=() in_path=0 by_name=0
+  local out_var="${1:-}" fix_var="${2:-}" unit_target unit_final unit_name unit_dir unit_dirs=() unit_file="" unit_state="" in_path=0
+  # Moved aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a unit
+  # file there, and a link moved aside keeps its target on record for moving it back.
+  [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo mv -- %q %q && sudo systemctl daemon-reload' \
+    "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
   if [[ ! -L "$DISPLAY_MANAGER_LINK" ]]; then
     [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
     [[ -z "$out_var" ]] || printf -v "$out_var" '%s is a unit file of its own that graphical.target starts at boot next to TTY1' "$DISPLAY_MANAGER_LINK"
@@ -3462,50 +3468,46 @@ display_manager_unit_file() {
   fi
   unit_target="$(readlink -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)" || return 1
   [[ "$unit_target" == /* ]] || unit_target="${DISPLAY_MANAGER_LINK%/*}/$unit_target"
-  IFS=/ read -r -a parts <<<"$unit_target"
-  unit_target=""
-  for part in "${parts[@]}"; do
-    case "$part" in
-      "" | .) ;;
-      ..) unit_target="${unit_target%/*}" ;;
-      *) unit_target+="/$part" ;;
-    esac
-  done
+  # A target right under / has an empty parent, which readlink fails on with no output: '/<name>' then.
+  unit_target="$(readlink -m -- "${unit_target%/*}")/${unit_target##*/}"
   unit_name="${unit_target##*/}"
   IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system}"
   for unit_dir in "${unit_dirs[@]}"; do
     [[ "$unit_target" != "$unit_dir"/* ]] || in_path=1
-    # -f and -s follow a link of that name out of the unit path, as systemd does.
-    [[ ! -f "$unit_dir/$unit_name" || ! -s "$unit_dir/$unit_name" ]] || by_name=1
+    # -f and -s follow a link of that name out of the unit path, as systemd does; the first one is the unit's file.
+    [[ -n "$unit_file" || ! -f "$unit_dir/$unit_name" || ! -s "$unit_dir/$unit_name" ]] || unit_file="$unit_dir/$unit_name"
   done
   if [[ $in_path -eq 0 ]]; then
     [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
   else
-    [[ $by_name -eq 1 && "$unit_name" == *.service && "$unit_name" != *@* ]] || return 1
-    [[ "$(systemctl is-enabled "$unit_name" 2>/dev/null || true)" != masked ]] || return 1
+    [[ -n "$unit_file" && "$unit_name" == *.service && "$unit_name" != *@* ]] || return 1
+    unit_state="$(systemctl is-enabled "$unit_name" 2>/dev/null || true)"
+    [[ "$unit_state" != masked ]] || return 1
   fi
   # An enabled target is disable_display_managers' to disable, by the name it and detect_enabled_dms test.
   unit_final="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null || true)"
   [[ "$(systemctl is-enabled "${unit_final##*/}" 2>/dev/null || true)" != enabled ]] || return 1
-  [[ -z "$out_var" ]] || printf -v "$out_var" '%s links to %s, which does not declare Alias=display-manager.service but which graphical.target still starts at boot next to TTY1' \
+  if [[ "$unit_state" == masked-runtime ]] &&
+    grep -Eq -- '^[[:space:]]*Alias[[:space:]]*=(.*[[:space:]])?display-manager\.service([[:space:]]|$)' "$unit_file" 2>/dev/null; then
+    [[ -z "$out_var" ]] || printf -v "$out_var" '%s links to %s, which is masked for this boot only and starts again at the next boot' \
+      "$DISPLAY_MANAGER_LINK" "$unit_name"
+    [[ -z "$fix_var" ]] || printf -v "$fix_var" 'unmask it with: sudo systemctl unmask --runtime %q (or reboot without systemd.mask=%s)' \
+      "$unit_name" "$unit_name"
+    return 0
+  fi
+  [[ -z "$out_var" ]] || printf -v "$out_var" '%s links to %s, which is not enabled as a display manager but which graphical.target still starts at boot next to TTY1' \
     "$DISPLAY_MANAGER_LINK" "$unit_target"
   return 0
-}
-
-# Move it aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a
-# unit file there, and a link moved aside keeps its target on record for moving it back.
-display_manager_unit_file_remedy() {
-  printf 'sudo mv -- %q %q && sudo systemctl daemon-reload' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
 }
 
 # Stop the install, its --dry-run and --fix before any change while that unit file or link is there; --update disables
 # no display manager.
 check_display_manager_unit_file() {
-  local dm_unit_what=""
+  local dm_unit_what="" dm_unit_fix=""
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
-  display_manager_unit_file dm_unit_what || return 0
+  display_manager_unit_file dm_unit_what dm_unit_fix || return 0
   log "$dm_unit_what; disabling display managers cannot stop it."
-  log "Move it aside, then re-run the installer: $(display_manager_unit_file_remedy)"
+  log "Re-run the installer once you $dm_unit_fix"
   return 1
 }
 
@@ -5869,10 +5871,10 @@ run_preflight() {
       fi
     fi
 
-    local dm_unit_what=""
+    local dm_unit_what="" dm_unit_fix=""
     mapfile -t enabled_dms < <(detect_enabled_dms)
-    if display_manager_unit_file dm_unit_what; then
-      printf -v diag_msg '%s — move it aside with: %s' "$dm_unit_what" "$(display_manager_unit_file_remedy)"
+    if display_manager_unit_file dm_unit_what dm_unit_fix; then
+      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       blockers=$((blockers + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
@@ -6558,8 +6560,8 @@ run_doctor() {
   fi
   # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
   # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it.
-  local dm_unit_what="" dm_wait=""
-  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what; then
+  local dm_unit_what="" dm_unit_fix="" dm_wait=""
+  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what dm_unit_fix; then
     dm_wait=" once the Display managers check passes"
     [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
   fi
@@ -7660,9 +7662,9 @@ run_doctor() {
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -n "$dm_unit_what" ]]; then
-      # display_manager_unit_file held above. --fix stops while that unit file or link is there, so the remedy is the
-      # move alone.
-      printf -v diag_msg '%s — move it aside with: %s' "$dm_unit_what" "$(display_manager_unit_file_remedy)"
+      # display_manager_unit_file held above. --fix stops while that unit file or link is there, so the remedy is its
+      # own alone: the move, or the unmask of a display manager masked for this boot only.
+      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then

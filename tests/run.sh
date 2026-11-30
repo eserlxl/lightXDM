@@ -14268,8 +14268,9 @@ fi
 # A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1, and no
 # display manager can be disabled to stop it: the install and --fix stop with the move-aside remedy before sudo and
 # any change, and so do their --dry-run previews; --update, which disables no display manager, still runs. A link there
-# to a unit that does not declare Alias=display-manager.service (systemctl is-enabled reports it indirect) stops them
-# the same way, naming the target.
+# that systemd starts at boot to a unit that is not enabled as a display manager (systemctl is-enabled reports it
+# indirect) stops them the same way, naming the target; a link to a stock display manager masked for this boot only
+# stops them with the unmask --runtime remedy instead of the move.
 dmu_dir="$TMP_DIR/install_dm_unit_file"
 dmu_link="$dmu_dir/display-manager.service"
 mkdir -p "$dmu_dir/home" "$dmu_dir/bin"
@@ -14325,10 +14326,28 @@ for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce
   dmu_out="$(STUB_SYSTEMCTL_STATE=indirect dmu_run "${dmu_argv[@]}")"
   dmu_status=$?
   set -e
-  if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_link links to $dmu_dir/kiosk.service, which does not declare Alias=display-manager.service"* ||
+  if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_link links to $dmu_dir/kiosk.service, which is not enabled as a display manager"* ||
     "$dmu_out" != *"$dmu_remedy"* || -n "$(ls -A "$dmu_dir/home")" || -e "$dmu_dir/dm-state" ]] ||
     ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" || grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"; then
     dmu_report+=" [link $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+  fi
+done
+# A link to sddm.service in the unit path, masked for this boot only: its file declares the alias, so the unmask makes
+# it an enabled unit the install disables and uninstall restores; the stop names that and no move.
+mkdir -p "$dmu_dir/units"
+printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$dmu_dir/units/sddm.service"
+ln -sfn -- "$dmu_dir/units/sddm.service" "$dmu_link"
+for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce" "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
+  read -r -a dmu_argv <<<"$dmu_args"
+  set +e
+  dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/units" STUB_SYSTEMCTL_STATE=masked-runtime dmu_run "${dmu_argv[@]}")"
+  dmu_status=$?
+  set -e
+  if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_link links to sddm.service, which is masked for this boot only and starts again at the next boot"* ||
+    "$dmu_out" != *"unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"* ||
+    "$dmu_out" == *"$dmu_remedy"* || -n "$(ls -A "$dmu_dir/home")" || -e "$dmu_dir/dm-state" ]] ||
+    ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" || grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"; then
+    dmu_report+=" [masked-runtime $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
   fi
 done
 # The unit appears after a clean install: --update and its --dry-run go on as before.
@@ -14344,7 +14363,7 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own or links to a unit without Alias=display-manager.service, and --update still runs"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own or a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only), and --update still runs"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -20066,21 +20085,34 @@ fi
 rm -f -- "$preflight_dm_dir/display-manager.service" "$preflight_dir/sddm.service"
 # A link to a non-empty unit that is not enabled (systemctl is-enabled reports it indirect) is a blocker naming the
 # link's target, with the move-aside remedy, when systemd starts that unit. systemd reads the link by its own target,
-# normalized without following links: out of the unit path ($preflight_dm_dir and units here), the link is a linked
-# unit file, started whatever the target is named and however a unit of that name is masked; in it, an alias resolved
-# by name (also through cage.service's own link out of the path, and when the link dangles by path), unless that name
-# is masked (a runtime mask is gone at the next boot) or a template. The enabled alias above is today's disable path,
-# and so is a link through another alias (alias.service) to an enabled unit, by the name detect_enabled_dms lists.
-mkdir -p "$preflight_dir/units"
-for pf_dm_file in kiosk.service kiosk.unit ly@.service cage.conf units/kiosk.service units/ly@.service units/real.service; do
+# with the directories on its way resolved and its last component kept (the rows assume a TMP_DIR without a symlinked
+# component, as the unit path is compared unresolved): out of the unit path ($preflight_dm_dir and units here), also
+# through a directory link out of it (custom), the link is a linked unit file, started whatever the target is named and
+# however a unit of that name is masked (sddm.service masked for this boot only); in it, also through a directory link
+# into it (lib-link), an alias resolved by name (also through cage.service's own link out of the path, and when the link
+# dangles by path), unless that name is masked or a template. A runtime mask is gone at the next boot: a unit whose
+# file declares Alias=display-manager.service (units/sddm.service) is a blocker with the unmask --runtime remedy, which
+# makes it an enabled unit the install disables and uninstall restores, any other one (units/kiosk.service) with the
+# move. The enabled alias above is today's disable path, and so is a link through another alias (alias.service) to an
+# enabled unit, by the name detect_enabled_dms lists.
+mkdir -p "$preflight_dir/units" "$preflight_dir/opt-units"
+for pf_dm_file in kiosk.service kiosk.unit ly@.service cage.conf units/kiosk.service units/ly@.service units/real.service \
+  opt-units/cage-kiosk.service; do
   printf '[Service]\nExecStart=/usr/bin/cage -- foot\n' >"$preflight_dir/$pf_dm_file"
+done
+for pf_dm_file in sddm.service units/sddm.service; do
+  printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$preflight_dir/$pf_dm_file"
 done
 ln -s -- "$preflight_dir/cage.conf" "$preflight_dm_dir/cage.service"
 ln -s -- "$preflight_dir/units/real.service" "$preflight_dm_dir/alias.service"
+ln -s -- "$preflight_dir/opt-units" "$preflight_dm_dir/custom"
+ln -s -- units "$preflight_dir/lib-link"
 for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirect:fail" \
   "$preflight_dir/kiosk.service:masked:fail" cage.service:indirect:fail kiosk.service:indirect:fail \
   "$preflight_dir/units/kiosk.service:masked-runtime:fail" "$preflight_dir/units/kiosk.service:masked:ok" \
-  "$preflight_dir/units/ly@.service:indirect:ok" alias.service:enabled:enabled:real.service; do
+  "$preflight_dir/units/ly@.service:indirect:ok" alias.service:enabled:enabled:real.service \
+  custom/cage-kiosk.service:indirect:fail "$preflight_dir/lib-link/kiosk.service:masked:ok" \
+  "$preflight_dir/units/sddm.service:masked-runtime:unmask" "$preflight_dir/sddm.service:masked-runtime:fail"; do
   IFS=: read -r pf_dm_target pf_dm_state pf_dm_want pf_dm_unit <<<"$pf_dm_row"
   ln -sfn -- "$pf_dm_target" "$preflight_dm_dir/display-manager.service"
   set +e
@@ -20090,12 +20122,17 @@ for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirec
     "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
   pf_rc=$?
   set -e
+  # Named as the code resolves it: the parent with readlink -m, the last component kept.
   pf_dm_named="$pf_dm_target"
-  [[ "$pf_dm_named" == /* ]] || pf_dm_named="$(realpath -m -s -- "$preflight_dm_dir/$pf_dm_named")"
+  [[ "$pf_dm_named" == /* ]] || pf_dm_named="$preflight_dm_dir/$pf_dm_named"
+  pf_dm_named="$(readlink -m -- "${pf_dm_named%/*}")/${pf_dm_named##*/}"
   pf_dm_rc=0 pf_dm_check="Display managers: ok (none enabled)" pf_dm_verdict="Preflight: PASS"
   if [[ "$pf_dm_want" == fail ]]; then
     pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
-    pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $pf_dm_named, which does not declare Alias=display-manager.service but which graphical.target still starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"
+    pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $pf_dm_named, which is not enabled as a display manager but which graphical.target still starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"
+  elif [[ "$pf_dm_want" == unmask ]]; then
+    pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
+    pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to ${pf_dm_named##*/}, which is masked for this boot only and starts again at the next boot — unmask it with: sudo systemctl unmask --runtime ${pf_dm_named##*/} (or reboot without systemd.mask=${pf_dm_named##*/}))"
   elif [[ "$pf_dm_want" == enabled ]]; then
     pf_dm_check="Display managers: ${pf_dm_unit%.service} enabled (install will disable cleanly; uninstall restores)"
   fi
@@ -20106,7 +20143,7 @@ for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirec
 done
 rm -rf -- "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/cage.service" "$preflight_dm_dir/alias.service" \
   "$preflight_dir/units" "$preflight_dir/kiosk.service" "$preflight_dir/kiosk.unit" "$preflight_dir/ly@.service" \
-  "$preflight_dir/cage.conf"
+  "$preflight_dir/cage.conf" "$preflight_dm_dir/custom" "$preflight_dir/opt-units" "$preflight_dir/lib-link" "$preflight_dir/sddm.service"
 
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
@@ -23317,10 +23354,14 @@ fi
 rm -f -- "$doctor_etc/systemd/system/display-manager.service"
 # While that check fails the install and --fix stop as well, so the --fix remedies for a GNOME PAM block left on an
 # xfce install and for a zsh login shell without the auto-start block or with an outdated one apply once it passes,
-# and with a refused home too once both checks pass (--recover waits for the Home directory check alone). A link to a
-# unit that does not declare Alias=display-manager.service fails it the same way, naming the target.
+# and with a refused home too once both checks pass (--recover waits for the Home directory check alone). A link
+# systemd starts at boot to a unit not enabled as a display manager fails it the same way, naming the target, and a
+# link to a stock display manager masked for this boot only (its file declares the alias) fails it with the unmask that
+# makes it an enabled unit --fix disables, text and JSON alike.
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_dir/kiosk.service"
-for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash; do
+mkdir -p "$doctor_dir/units"
+printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/units/sddm.service"
+for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash; do
   IFS=: read -r doc_dm_kind doc_dm_home doc_dm_shell <<<"$doc_dm_row"
   reset_doctor_gnome_fixture
   rm -f "$doctor_home/.wayland-session"
@@ -23328,9 +23369,15 @@ for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_ho
   cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
   chmod 755 "$doctor_home/.xinitrc"
   doc_dm_what="$doctor_etc/systemd/system/display-manager.service is a unit file of its own that graphical.target starts at boot next to TTY1"
+  doc_dm_fix="move it aside with: $doc_dm_remedy" doc_dm_units="$SYSTEMD_UNIT_DIRS" doc_dm_sddm=disabled
   if [[ "$doc_dm_kind" == link ]]; then
     ln -s -- "$doctor_dir/kiosk.service" "$doctor_etc/systemd/system/display-manager.service"
-    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/kiosk.service, which does not declare Alias=display-manager.service but which graphical.target still starts at boot next to TTY1"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/kiosk.service, which is not enabled as a display manager but which graphical.target still starts at boot next to TTY1"
+  elif [[ "$doc_dm_kind" == mask ]]; then
+    ln -s -- "$doctor_dir/units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot"
+    doc_dm_fix="unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"
+    doc_dm_units="$doctor_dir/units" doc_dm_sddm=masked-runtime
   else
     printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
   fi
@@ -23345,13 +23392,32 @@ for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_ho
     doc_dm_also="refresh with: $CMD_INSTALL --fix$doc_dm_wait (or: $CMD_INSTALL --setup-shell zsh)"
   fi
   doc_rc=0
-  doc_out="$(FAKE_SHELL="/usr/bin/${doc_dm_shell%-old}" doctor_home="$doctor_dir/$doc_dm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL ($doc_dm_what — move it aside with: $doc_dm_remedy)"* ||
+  doc_out="$(SYSTEMD_UNIT_DIRS="$doc_dm_units" FAKE_SDDM_STATE="$doc_dm_sddm" FAKE_SHELL="/usr/bin/${doc_dm_shell%-old}" \
+    doctor_home="$doctor_dir/$doc_dm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL ($doc_dm_what — $doc_dm_fix)"* ||
     "$doc_out" != *"PAM GNOME session type: WARN ("*"— fix with: $CMD_INSTALL --fix$doc_dm_wait)"* || "$doc_out" != *"$doc_dm_also"* ]]; then
     doctor_ok=0
     doctor_report+=" dm-unit-file-wait $doc_dm_row rc=$doc_rc out=[$doc_out];"
   fi
 done
+reset_doctor_gnome_fixture
+ln -s -- "$doctor_dir/units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+doc_rc=0
+doc_js_dm_mask="$(SYSTEMD_UNIT_DIRS="$doctor_dir/units" FAKE_SDDM_STATE=masked-runtime run_doctor_cmd --doctor --json \
+  2>"$doctor_dir/doc_js_dm_mask.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_dm_mask.err" ]] ||
+  ! JSON_OUT="$doc_js_dm_mask" LINK="$doctor_etc/systemd/system/display-manager.service" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+dm = {c["name"]: c for c in d["checks"]}["Display managers"]
+assert dm["status"] == "fail", dm
+assert dm["detail"].startswith(os.environ["LINK"] + " links to sddm.service, which is masked for this boot only and starts again at the next boot "), dm
+assert dm["detail"].endswith(" unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"), dm
+PY
+then
+  doctor_ok=0
+  doctor_report+=" dm-masked-runtime-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_mask.err") out=[$doc_js_dm_mask];"
+fi
 # Without a saved desktop, a broken ~/.xinitrc link and an outdated ~/.bash_profile name a plain install, which waits
 # for that check too.
 reset_doctor_gnome_fixture
@@ -23368,7 +23434,7 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink $doctor_home/.xinitrc — 
   doctor_ok=0
   doctor_report+=" dm-unit-file-wait-no-desktop rc=$doc_rc out=[$doc_out];"
 fi
-rm -f -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service"
+rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/units"
 
 # Autologin enabled alongside configured PAM keyring emits warning
 reset_doctor_gnome_fixture
