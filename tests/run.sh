@@ -184,6 +184,16 @@ fi
 if [[ "${1:-}" == "enable" && "${2:-}" == "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]]; then
   exit 1
 fi
+if [[ "${1:-}" == "link" ]]; then
+  [[ "${STUB_SYSTEMCTL_FAIL_LINK:-0}" != "1" ]] || exit 1
+  # As systemd 262 does, refuse a file under the unit path, judged by its path as given ('..' and all).
+  IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system}"
+  for arg in "${@:2}"; do
+    for unit_dir in "${unit_dirs[@]}"; do
+      [[ "$arg" != "$unit_dir"/* ]] || exit 1
+    done
+  done
+fi
 if [[ "${1:-}" == "is-enabled" && -n "${STUB_SYSTEMCTL_STATE:-}" ]]; then
   echo "$STUB_SYSTEMCTL_STATE"
   exit 1
@@ -14434,39 +14444,154 @@ for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce
   fi
 done
 # A link that disabling sddm.service would delete for good stops them the same way, with the move and its own reason,
-# while that unit is enabled: next to the stock units/sddm.service, (a) a link out of the unit path to a copy named
-# sddm.service; (b) a link to etc/sddm.service, a linked unit file (systemctl link, or systemctl enable /path); (c) a link
-# straight to that file's target; (d) (b) masked for this boot only, moved aside, as its unmask would make it (b).
-mkdir -p "$dmu_dir/etc" "$dmu_dir/opt"
-printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$dmu_dir/opt/sddm.service"
-for dmu_row in a:enabled b:enabled c:enabled d:masked-runtime; do
+# while that unit is enabled, next to the stock units/sddm.service: (a) a link out of the unit path to a copy named
+# sddm.service; (e) a link to etc/sddm.service, a linked unit file whose target is itself a link (opt/sddm.service ->
+# opt-1.2/sddm.service), which systemctl link refuses to put back; (f) a link straight to that target. A linked unit file
+# systemctl link can put back (systemctl link, or systemctl enable /path) is theirs to disable and link back, so
+# uninstall.sh's enable finds it: (b) a link to etc/sddm.service linking to the file opt/sddm.service, and (c) a link
+# straight to that file; (d), (b) masked for this boot only, stops them with the unmask, which makes it (b). Live runs
+# start from a clean home, login file and records; the stub reports ly@tty1.service enabled too.
+dmu_reset() {
+  rm -rf -- "${dmu_dir:?}/home" "$dmu_dir/dm-state" "$dmu_dir/pam-keyring" "$dmu_dir/pam-login-base" \
+    "$dmu_dir/gnome-session-type.conf" "$dmu_dir/getty.d" "$dmu_dir/login.lightxdm.bak"
+  mkdir -- "$dmu_dir/home"
+  cp -- "$dmu_dir/login.orig" "$dmu_dir/login"
+}
+# Each run's disable of sddm.service and its link-back, in order, as the systemctl stub logs them.
+dmu_relinks() {
+  grep -E '^systemctl (disable sddm\.service|link )' "$dmu_dir/stub.log" || true
+}
+mkdir -p "$dmu_dir/etc" "$dmu_dir/opt" "$dmu_dir/opt-1.2"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$dmu_dir/opt-1.2/sddm.service"
+for dmu_row in a:enabled b:enabled c:enabled d:masked-runtime e:enabled f:enabled; do
   IFS=: read -r dmu_layout dmu_state <<<"$dmu_row"
-  rm -f -- "$dmu_dir/etc/sddm.service"
+  rm -f -- "$dmu_dir/etc/sddm.service" "$dmu_dir/opt/sddm.service"
+  if [[ "$dmu_layout" == [ef] ]]; then
+    ln -s -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
+  else
+    cp -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
+  fi
   [[ "$dmu_layout" == a ]] || ln -s -- "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/sddm.service"
-  dmu_what="$dmu_link links to $dmu_dir/opt/sddm.service"
-  if [[ "$dmu_layout" == [bd] ]]; then
+  if [[ "$dmu_layout" == [bde] ]]; then
     ln -sfn -- "$dmu_dir/etc/sddm.service" "$dmu_link"
-    dmu_what="$dmu_link links to $dmu_dir/etc/sddm.service, which links to $dmu_dir/opt/sddm.service"
   else
     ln -sfn -- "$dmu_dir/opt/sddm.service" "$dmu_link"
   fi
+  dmu_what="$dmu_link links to $dmu_dir/opt/sddm.service"
+  [[ "$dmu_layout" != e ]] ||
+    dmu_what="$dmu_link links to sddm.service, whose unit file $dmu_dir/etc/sddm.service links to $dmu_dir/opt/sddm.service"
   dmu_what+=", a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1; disabling sddm.service would delete that link, and uninstall.sh could not link it back."
   for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce" "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
     read -r -a dmu_argv <<<"$dmu_args"
+    dmu_reset
     set +e
     dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE="$dmu_state" dmu_run "${dmu_argv[@]}")"
     dmu_status=$?
     set -e
-    if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_what"* || "$dmu_out" != *"$dmu_remedy"* || "$dmu_out" == *"unmask it with"* ||
-      -n "$(ls -A "$dmu_dir/home")" || -e "$dmu_dir/dm-state" ]] ||
-      ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" || grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"; then
-      dmu_report+=" [$dmu_row $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+    case "$dmu_layout:$dmu_args" in
+      [bc]:*--dry-run*)
+        [[ $dmu_status -eq 0 && -z "$(dmu_relinks)" &&
+          "$dmu_out" == *"Display manager: sddm.service (its linked unit file is linked back after the disable: sudo systemctl link -- $dmu_dir/opt/sddm.service)"* ]]
+        ;;
+      [bc]:*)
+        # The live --fix ends with --doctor, which still sees the stub's units enabled: its status is not the point.
+        [[ ( $dmu_status -eq 0 || "$dmu_args" == --fix* ) && "$(dmu_relinks)" == "systemctl disable sddm.service"$'\n'"systemctl link -- $dmu_dir/opt/sddm.service" ]]
+        ;;
+      d:*)
+        [[ $dmu_status -eq 1 && "$dmu_out" == *"$dmu_link links to sddm.service, which is masked for this boot only and starts again at the next boot"* &&
+          "$dmu_out" == *"unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"* &&
+          "$dmu_out" != *"$dmu_remedy"* && -z "$(ls -A "$dmu_dir/home")" && ! -e "$dmu_dir/dm-state" ]] &&
+          cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" && ! grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"
+        ;;
+      *)
+        [[ $dmu_status -eq 1 && "$dmu_out" == *"$dmu_what"* && "$dmu_out" == *"$dmu_remedy"* && "$dmu_out" != *"unmask it with"* &&
+          -z "$(ls -A "$dmu_dir/home")" && ! -e "$dmu_dir/dm-state" ]] &&
+          cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" && ! grep -qE '^(sudo |pacman -S |systemctl disable)' "$dmu_dir/stub.log"
+        ;;
+    esac || dmu_report+=" [$dmu_row $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+  done
+done
+# With no display-manager.service, the install and --fix still disable an enabled sddm.service listed among the unit
+# files and link its linked unit file back, with a WantedBy=graphical.target [Install] section this time:
+# (wanted) etc/sddm.service links to opt/sddm.service; it links there by (relative) ../opt/sddm.service or (dir-link)
+# etc/custom/sddm.service, custom linking to opt, linked back by that target as systemd reads it, as systemctl link
+# refuses a path under the unit path (the stub too); (in-path) it links by ../units/sddm.service to the stock unit,
+# which is no linked unit file: no link-back. (refused) A link-back systemctl link refuses warns with the command, and
+# the record stays. (chained) A linked unit file whose target is itself a link cannot be linked back: the disable
+# deletes it, with a warning. Their --dry-run names the link-back, or the loss.
+rm -f -- "$dmu_link"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$dmu_dir/opt-1.2/sddm.service"
+cat >"$dmu_dir/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" != list-unit-files ]] || echo 'sddm.service enabled'
+exec $(printf '%q' "$STUB_BIN/systemctl") "\$@"
+EOF
+chmod +x "$dmu_dir/bin/systemctl"
+for dmu_layout in wanted relative dir-link in-path refused chained; do
+  rm -f -- "$dmu_dir/etc/sddm.service" "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/custom"
+  if [[ "$dmu_layout" == chained ]]; then
+    ln -s -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
+  else
+    cp -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
+  fi
+  dmu_target="$dmu_dir/opt/sddm.service"
+  case "$dmu_layout" in
+    relative) ln -s -- ../opt/sddm.service "$dmu_dir/etc/sddm.service" ;;
+    dir-link) ln -s -- "$dmu_dir/opt" "$dmu_dir/etc/custom" && ln -s -- "$dmu_dir/etc/custom/sddm.service" "$dmu_dir/etc/sddm.service" ;;
+    in-path) ln -s -- ../units/sddm.service "$dmu_dir/etc/sddm.service" ;;
+    *) ln -s -- "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/sddm.service" ;;
+  esac
+  for dmu_args in "--de xfce --non-interactive" "--dry-run --de xfce"; do
+    read -r -a dmu_argv <<<"$dmu_args"
+    dmu_reset
+    dmu_fail_link=0
+    [[ "$dmu_layout" != refused ]] || dmu_fail_link=1
+    set +e
+    dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled STUB_SYSTEMCTL_FAIL_LINK="$dmu_fail_link" \
+      dmu_run "${dmu_argv[@]}")"
+    dmu_status=$?
+    set -e
+    if [[ "$dmu_args" == --dry-run* ]]; then
+      dmu_want_log=""
+      case "$dmu_layout" in
+        in-path) dmu_want_out=$'Display manager: sddm.service\n' ;;
+        chained) dmu_want_out="Display manager: sddm.service (the disable deletes $dmu_dir/etc/sddm.service -> $dmu_target, which systemctl link cannot restore)" ;;
+        *) dmu_want_out="Display manager: sddm.service (its linked unit file is linked back after the disable: sudo systemctl link -- $dmu_target)" ;;
+      esac
+    else
+      dmu_want_log="systemctl disable sddm.service"$'\n'"systemctl link -- $dmu_target" dmu_want_out="Disabled display manager(s): sddm"
+      case "$dmu_layout" in
+        in-path) dmu_want_log="systemctl disable sddm.service" ;;
+        refused) dmu_want_out="=> WARNING: Could not link sddm.service's unit file back; uninstall.sh needs it to re-enable sddm.service. Run: sudo systemctl link -- $dmu_target" ;;
+        chained)
+          dmu_want_log="systemctl disable sddm.service"
+          dmu_want_out="=> WARNING: Disabling sddm.service deleted $dmu_dir/etc/sddm.service -> $dmu_target, which systemctl link cannot restore."
+          ;;
+      esac
+    fi
+    if [[ $dmu_status -ne 0 || "$(dmu_relinks)" != "$dmu_want_log" || "$dmu_out" != *"$dmu_want_out"* ]] ||
+      [[ "$dmu_layout" != refused && "$dmu_layout" != chained && "$dmu_out" == *WARNING* ]] ||
+      { [[ "$dmu_args" != --dry-run* ]] && ! grep -Fxq sddm.service "$dmu_dir/dm-state"; }; then
+      dmu_report+=" [$dmu_layout $dmu_args: status=$dmu_status, log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
     fi
   done
 done
-rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/opt"
+# An instance of a linked template (systemctl enable /path/ly@.service, then systemctl enable ly@tty1.service, which
+# links etc/ly@tty1.service to that file too) has no linked unit file of its own: its disable keeps etc/ly@.service,
+# which uninstall.sh's enable reuses, so --dry-run names no loss for it.
+cp -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/ly@.service"
+ln -s -- "$dmu_dir/opt/ly@.service" "$dmu_dir/etc/ly@.service"
+ln -s -- "$dmu_dir/opt/ly@.service" "$dmu_dir/etc/ly@tty1.service"
+dmu_reset
+set +e
+dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run --dry-run --de xfce)"
+dmu_status=$?
+set -e
+[[ $dmu_status -eq 0 && "$dmu_out" == *$'Display manager: ly@tty1.service\n'* ]] ||
+  dmu_report+=" [linked template instance --dry-run: status=$dmu_status, output=$dmu_out]"
+rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/opt" "$dmu_dir/opt-1.2" "$dmu_dir/bin/systemctl"
+dmu_reset
 # The unit appears after a clean install: --update and its --dry-run go on as before.
-rm -f -- "$dmu_link"
 dmu_out="$(dmu_run --de xfce --non-interactive)" || dmu_report+=" [clean install failed: $dmu_out]"
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$dmu_link"
 for dmu_args in "--update --dry-run" "--update --non-interactive"; do
@@ -14478,7 +14603,7 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, and --update still runs"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, and --update still runs"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -20259,22 +20384,25 @@ for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirec
   fi
 done
 # A link that disabling sddm.service would delete for good, one uninstall.sh could not link back, is a blocker with the
-# move while that unit is enabled, named by what systemd starts: next to the stock units/sddm.service, (a) a link out of
-# the unit path to the copy sddm.service; (b) a link to sddm.service in the unit path, a linked unit file whose target is
-# that copy; (c) a link straight to that target; (d) (b) masked for this boot only, moved aside, as its unmask would make
-# it (b). A link out of the unit path that is the stock file itself (opt-units/sddm.service links back to it) stays a
-# display manager the install disables.
+# move while that unit is enabled: next to the stock units/sddm.service, (a) a link out of the unit path to the copy
+# sddm.service. A linked unit file systemctl link can put back is the install's to disable and link back, so a link to
+# it stays a display manager the install disables: (b) one to sddm.service in the unit path, a linked unit file whose
+# target is that copy, and (c) one straight to that target; (d), (b) masked for this boot only, is a blocker with the
+# unmask, which makes it (b). So does a link out of the unit path to the stock file itself, judged by the unit it
+# resolves to: (same) opt-units/sddm.service links back to it, (relay) so does relay/display.service, named otherwise.
 ln -s -- "$preflight_dir/units/sddm.service" "$preflight_dir/opt-units/sddm.service"
-for pf_dm_row in a:enabled b:enabled c:enabled d:masked-runtime same:enabled; do
+mkdir -p "$preflight_dir/relay"
+ln -s -- "$preflight_dir/units/sddm.service" "$preflight_dir/relay/display.service"
+for pf_dm_row in a:enabled b:enabled c:enabled d:masked-runtime same:enabled relay:enabled; do
   IFS=: read -r pf_dm_layout pf_dm_state <<<"$pf_dm_row"
   rm -f -- "$preflight_dm_dir/sddm.service"
   [[ "$pf_dm_layout" != [bcd] ]] || ln -s -- "$preflight_dir/sddm.service" "$preflight_dm_dir/sddm.service"
-  pf_dm_target="$preflight_dir/sddm.service" pf_dm_named="$preflight_dir/sddm.service"
-  if [[ "$pf_dm_layout" == [bd] ]]; then
-    pf_dm_target="$preflight_dm_dir/sddm.service" pf_dm_named="$preflight_dm_dir/sddm.service, which links to $preflight_dir/sddm.service"
-  elif [[ "$pf_dm_layout" == same ]]; then
-    pf_dm_target="$preflight_dir/opt-units/sddm.service"
-  fi
+  case "$pf_dm_layout" in
+    [ac]) pf_dm_target="$preflight_dir/sddm.service" ;;
+    [bd]) pf_dm_target="$preflight_dm_dir/sddm.service" ;;
+    same) pf_dm_target="$preflight_dir/opt-units/sddm.service" ;;
+    relay) pf_dm_target="$preflight_dir/relay/display.service" ;;
+  esac
   ln -sfn -- "$pf_dm_target" "$preflight_dm_dir/display-manager.service"
   set +e
   pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
@@ -20283,20 +20411,42 @@ for pf_dm_row in a:enabled b:enabled c:enabled d:masked-runtime same:enabled; do
     "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
   pf_rc=$?
   set -e
-  pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
-  pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $pf_dm_named, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"
-  if [[ "$pf_dm_layout" == same ]]; then
-    pf_dm_rc=0 pf_dm_verdict="Preflight: PASS"
-    pf_dm_check="Display managers: sddm enabled (install will disable cleanly; uninstall restores)"
+  pf_dm_rc=0 pf_dm_verdict="Preflight: PASS"
+  pf_dm_check="Display managers: sddm enabled (install will disable cleanly; uninstall restores)"
+  if [[ "$pf_dm_layout" == a ]]; then
+    pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
+    pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $preflight_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"
+  elif [[ "$pf_dm_layout" == d ]]; then
+    pf_dm_rc=1 pf_dm_verdict="Preflight: FAIL (1 blocker(s)"
+    pf_dm_check="Display managers: FAIL ($preflight_dm_dir/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot — unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service))"
   fi
   if [[ $pf_rc -ne $pf_dm_rc || "$pf_dm_link" != *"$pf_dm_check"* || "$pf_dm_link" != *"$pf_dm_verdict"* ]]; then
     preflight_ok=0
     preflight_report+=" [display-manager.service link $pf_dm_row rc=$pf_rc out=$pf_dm_link]"
   fi
 done
+# With no display-manager.service, an enabled sddm.service whose linked unit file systemctl link cannot put back (its
+# target, chain/sddm.service, is itself a link) is a warning naming the link its disable deletes for good, which the
+# install disables all the same.
+rm -f -- "$preflight_dm_dir/display-manager.service"
+mkdir -p "$preflight_dir/chain"
+ln -s -- "$preflight_dir/sddm.service" "$preflight_dir/chain/sddm.service"
+ln -s -- "$preflight_dir/chain/sddm.service" "$preflight_dm_dir/sddm.service"
+set +e
+pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
+  "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+set -e
+if [[ $pf_rc -ne 0 || "$pf_dm_link" != *"Preflight: PASS"* ||
+  "$pf_dm_link" != *"Display managers: WARN (sddm enabled — disabling sddm.service deletes $preflight_dm_dir/sddm.service -> $preflight_dir/chain/sddm.service for good, which systemctl link cannot restore)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [chained linked unit file rc=$pf_rc out=$pf_dm_link]"
+fi
 rm -rf -- "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/cage.service" "$preflight_dm_dir/alias.service" \
   "$preflight_dir/units" "$preflight_dir/kiosk.service" "$preflight_dir/kiosk.unit" "$preflight_dir/ly@.service" \
-  "$preflight_dir/cage.conf" "$preflight_dm_dir/custom" "$preflight_dir/opt-units" "$preflight_dir/lib-link" "$preflight_dir/sddm.service"
+  "$preflight_dir/cage.conf" "$preflight_dm_dir/custom" "$preflight_dir/opt-units" "$preflight_dir/lib-link" "$preflight_dir/sddm.service" \
+  "$preflight_dir/relay" "$preflight_dir/chain" "$preflight_dm_dir/sddm.service"
 
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
@@ -23490,6 +23640,21 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm lightdm enab
   doctor_report+=" two-dms-disable-hint rc=$doc_rc out=[$doc_out];"
 fi
 
+# An enabled sddm.service whose linked unit file systemctl link cannot put back (its target, opt/sddm.service, is itself
+# a link), with no display-manager.service: the hint names the link the disable deletes for good, as --preflight does.
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/opt" "$doctor_dir/opt-1.2"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt-1.2/sddm.service"
+ln -s -- "$doctor_dir/opt-1.2/sddm.service" "$doctor_dir/opt/sddm.service"
+ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+doc_rc=0
+doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service); disabling sddm.service deletes $doctor_etc/systemd/system/sddm.service -> $doctor_dir/opt/sddm.service for good, which systemctl link cannot restore)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" chained-dm-hand-hint rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf -- "$doctor_dir/opt" "$doctor_dir/opt-1.2"
+
 # An enabled lightdm with no state file: --fix records the unit for uninstall.sh, so the hint names it;
 # without a saved desktop --fix cannot run, so only the hand command is offered
 reset_doctor_gnome_fixture
@@ -23536,9 +23701,10 @@ rm -f -- "$doctor_etc/systemd/system/display-manager.service"
 # systemd starts at boot to a unit not enabled as a display manager fails it the same way, naming the target, and a
 # link to a stock display manager masked for this boot only (its file declares the alias) fails it with the unmask that
 # makes it an enabled unit --fix disables, text and JSON alike, so those remedies apply once it is unmasked (with a
-# refused home, once the Home directory check passes too). A link out of the unit path to a copy of that enabled display
-# manager, which disabling it would delete for good, fails it with the move, and so does a link to sddm.service linked
-# in from outside the unit path and masked for this boot only, whose unmask would not settle it: they wait for the check.
+# refused home, once the Home directory check passes too); so does a link to sddm.service linked in from outside the
+# unit path and masked for this boot only, as the install links that file back after its disable. A link out of the unit
+# path to a copy of that enabled display manager, which disabling it would delete for good, fails it with the move: its
+# remedies wait for the check.
 printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_dir/kiosk.service"
 mkdir -p "$doctor_dir/units"
 printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/units/sddm.service"
@@ -23568,16 +23734,17 @@ for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_ho
   elif [[ "$doc_dm_kind" == linked-mask ]]; then
     ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/sddm.service"
     ln -s -- "$doctor_etc/systemd/system/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
-    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_etc/systemd/system/sddm.service, which links to $doctor_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot"
+    doc_dm_fix="unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"
     doc_dm_units="$doctor_etc/systemd/system:$doctor_dir/units" doc_dm_sddm=masked-runtime
   else
     printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
   fi
   doc_dm_wait=" once the Display managers check passes" doc_dm_also=""
-  [[ "$doc_dm_kind" != mask ]] || doc_dm_wait=" once sddm.service is unmasked"
+  [[ "$doc_dm_kind" != *mask ]] || doc_dm_wait=" once sddm.service is unmasked"
   if [[ "$doc_dm_home" != home ]]; then
     doc_dm_wait=" once the Home directory and Display managers checks pass"
-    [[ "$doc_dm_kind" != mask ]] || doc_dm_wait=" once the Home directory check passes and sddm.service is unmasked"
+    [[ "$doc_dm_kind" != *mask ]] || doc_dm_wait=" once the Home directory check passes and sddm.service is unmasked"
     doc_dm_also="--recover once the Home directory check passes)"
   elif [[ "$doc_dm_shell" == zsh ]]; then
     doc_dm_also="--setup-shell zsh (or: $CMD_INSTALL --fix$doc_dm_wait)"
