@@ -485,6 +485,48 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
             with open(os.path.join(vmtest.RUN, name), encoding="utf-8") as f:
                 self.assertEqual(f.read(), text, name)
 
+    def test_main_stops_before_touching_a_vm_kept_for_its_spec_on_another_port(self):
+        # The run gets a free port but shares run-xfce with the kept VM, whose QEMU takes the connect on qmp.sock,
+        # or (queued=1) has its one-client QMP queue full: the alarm fails a probe that waits in that queue.
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        kept_files = {name: f"the kept VM's {name}\n"
+                      for name in ("qemu.log", "serial.log", "driver.log", "known_hosts")}
+        for name, text in kept_files.items():
+            with open(os.path.join(vmtest.RUN, name), "w", encoding="utf-8") as f:
+                f.write(text)
+
+        def waited(_signum, _frame):
+            raise AssertionError("main waited in the kept VM's full QMP queue")
+
+        old_alarm = signal.signal(signal.SIGALRM, waited)
+        self.addCleanup(signal.signal, signal.SIGALRM, old_alarm)
+        for queued in (0, 1):  # listen(0) queues one connection, so one waiting client fills the queue
+            with self.subTest(queued=queued), socket.socket(socket.AF_UNIX) as kept_qmp, \
+                    socket.socket(socket.AF_UNIX) as waiting:
+                kept_qmp.bind(vmtest.QMP_SOCK)
+                kept_qmp.listen(0)
+                if queued:
+                    waiting.connect(vmtest.QMP_SOCK)
+                signal.alarm(10)
+                try:
+                    with mock.patch("vmtest.boot", side_effect=AssertionError("boot() ran beside a running VM")), \
+                            mock.patch("vmtest.ssh") as ssh_mock:
+                        rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
+                finally:
+                    signal.alarm(0)
+                    os.remove(vmtest.QMP_SOCK)
+                self.assertEqual(rc, 0)
+                ssh_mock.assert_not_called()
+                with open(vmtest.RESULT, encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), [
+                        "FAIL: xfce: run-xfce belongs to a running VM (kept with LIGHTXDM_VM_KEEP=1?)",
+                        "DONE pass=0 fail=1",
+                    ])
+                for name, text in kept_files.items():
+                    with open(os.path.join(vmtest.RUN, name), encoding="utf-8") as f:
+                        self.assertEqual(f.read(), text, name)
+
     def test_main_runs_on_a_port_an_earlier_vm_left_in_time_wait(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
@@ -501,6 +543,21 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
                 mock.patch("vmtest.wait_ssh", return_value=False), \
                 mock.patch("vmtest.ssh"):
             vmtest.main(["xfce", self.repo_dir, self.vm_dir, str(port)])
+
+        with open(vmtest.RESULT, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), ["FAIL: xfce: VM boots and answers SSH", "DONE pass=0 fail=1"])
+
+    def test_main_runs_beside_the_stale_qmp_sock_an_earlier_vm_left(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        with socket.socket(socket.AF_UNIX) as earlier_qmp:
+            earlier_qmp.bind(vmtest.QMP_SOCK)  # closed without unlinking: the socket refuses every connect
+
+        with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
+                mock.patch("vmtest.Qmp"), \
+                mock.patch("vmtest.wait_ssh", return_value=False), \
+                mock.patch("vmtest.ssh"):
+            vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
 
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines(), ["FAIL: xfce: VM boots and answers SSH", "DONE pass=0 fail=1"])

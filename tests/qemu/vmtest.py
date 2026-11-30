@@ -15,7 +15,8 @@ Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
 root@127.0.0.1 with <vm-dir>/id_vm). Outside +recovery the checks after that login never run,
 so such a run records a failing 'scenario finished' check. A later run on the port such a VM
-holds records a failing check and stops before touching the VM or its files.
+holds, or of its spec on any port (both use run-<spec>), records a failing check and stops before
+touching the VM or its files.
 """
 import json
 import os
@@ -540,9 +541,10 @@ def main(argv=None):
         return 1
     configure(args)
     os.makedirs(RUN, exist_ok=True)
-    # A VM kept with LIGHTXDM_VM_KEEP=1 holds its port: stop before boot() removes its qmp.sock and the run
-    # files are truncated, and never send it the poweroff. SO_REUSEADDR binds as QEMU's hostfwd does, so the
-    # TIME_WAIT an earlier VM leaves on the port does not count as in use.
+    # A VM kept with LIGHTXDM_VM_KEEP=1 holds its port, and its run-<spec> whatever port the next run of its spec
+    # gets: stop before boot() removes its qmp.sock and the run files are truncated, and never send it the poweroff.
+    # SO_REUSEADDR binds as QEMU's hostfwd does, so the TIME_WAIT an earlier VM leaves on the port does not count
+    # as in use.
     try:
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -551,6 +553,21 @@ def main(argv=None):
         with open(RESULT, "w") as f:
             f.write(f"FAIL: {DESKTOP}: port {PORT} is in use (a VM kept with LIGHTXDM_VM_KEEP=1?)\n"
                     "DONE pass=0 fail=1\n")
+        return 0
+    # A running QEMU takes the connect on qmp.sock, or answers EAGAIN while its one-client QMP queue is full (a
+    # blocking connect would wait there forever). A stale socket refuses the connect and an absent one is not found;
+    # any other error leaves the run to report what fails, as before.
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.setblocking(False)
+            probe.connect(QMP_SOCK)
+        served = True
+    except OSError as exc:
+        served = isinstance(exc, BlockingIOError)
+    if served:
+        with open(RESULT, "w") as f:
+            f.write(f"FAIL: {DESKTOP}: {os.path.basename(RUN)} belongs to a running VM "
+                    "(kept with LIGHTXDM_VM_KEEP=1?)\nDONE pass=0 fail=1\n")
         return 0
     with open(RESULT, "w"), open(os.path.join(RUN, "driver.log"), "w"):
         pass
