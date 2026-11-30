@@ -23270,15 +23270,16 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/fish
   doctor_report+=" valid-fish rc=$doc_rc out=[$doc_out];"
 fi
 
-# no-autostart pause detection (Wayland/X11 with and without session-journal)
+# no-autostart pause detection (Wayland/X11 with and without session-journal); GNOME runs as systemd user services,
+# so without capture its advice names the user journal, not the lightxdm tag
 reset_doctor_gnome_fixture
 : >"$doctor_home/.config/lightxdm/no-autostart"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
-  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
-  "$doc_out" == *"journalctl"* || "$doc_out" == *"Xorg.0.log"* ]]; then
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* || "$doc_out" != *"journalctl --user -b"* ||
+  "$doc_out" == *"journalctl -b -t lightxdm"* || "$doc_out" == *"Xorg.0.log"* ]]; then
   doctor_ok=0
   doctor_report+=" pause-marker-wayland-no-journal rc=$doc_rc out=[$doc_out];"
 fi
@@ -23398,29 +23399,46 @@ fi
 # advice alike: a directory is moved aside (the home has a space, so the pin checks the quoting), and a read-only
 # ~/.config/lightxdm gets its permission fix first, as touching session-journal needs it too (root can write it). With
 # no desktop saved, the active ~/.xinitrc gives the X11 advice and an active ~/.wayland-session the Wayland one.
+# Plasma, GNOME and uwsm sessions run as systemd user services, so their advice names the user journal after that
+# fix: a saved plasma or gnome desktop (their rows have no ~/.wayland-session left, so the saved desktop alone tells),
+# or with none saved the active launcher's last exec line (the bundled Plasma one names startplasma-wayland second, and
+# uwsm start default is a uwsm start that unwrap_uwsm_start_exec refuses); sway keeps the plain Wayland advice. Only
+# the active launcher counts: x11-journal (an X11 desktop with capture on) keeps the plain capture advice with GNOME's
+# ~/.wayland-session made non-executable, as the doctor's shadow remedy leaves it.
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
-for doc_pause_branch in wayland journal x11 x11-nodesk wayland-nodesk; do
+for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk sway-nodesk; do
   for doc_pause_case in dir read-only; do
     [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
     doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
     doc_pause_log='session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal)'
-    if [[ $doc_pause_branch == journal ]]; then
-      : >"${doc_pause_marker%/*}/session-journal"
-      doc_pause_log='check logs: journalctl -b -t lightxdm'
-    elif [[ $doc_pause_branch == x11* ]]; then
+    if [[ $doc_pause_branch == x11* ]]; then
       printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
       doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
+    elif [[ $doc_pause_branch == plasma ]]; then
+      printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
     fi
-    # With no desktop saved, the active launcher picks the advice. Both branches get xfce's ~/.xinitrc: x11-nodesk
-    # removes the reset's ~/.wayland-session so the ~/.xinitrc is active, and in wayland-nodesk the executable
+    if [[ $doc_pause_branch == *journal ]]; then
+      : >"${doc_pause_marker%/*}/session-journal"
+      doc_pause_log='check logs: journalctl -b -t lightxdm'
+    fi
+    [[ $doc_pause_branch == x11* || $doc_pause_branch == sway-nodesk ]] ||
+      doc_pause_log="check journalctl --user -b (-b -1 after a reboot); $doc_pause_log"
+    # With no desktop saved, the active launcher picks the advice. The nodesk branches get xfce's ~/.xinitrc: x11-nodesk
+    # removes the reset's ~/.wayland-session so the ~/.xinitrc is active, and in the others the executable
     # ~/.wayland-session shadows it, so an ~/.xinitrc that is only present cannot pass for the active one. Paths are
     # named in full: the reset set doctor_home for its own call only.
     if [[ $doc_pause_branch == *-nodesk ]]; then
       rm -f "$doctor_state/lightxdm/install-choices"
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doc_pause_home/.xinitrc"
     fi
-    [[ $doc_pause_branch != x11-nodesk ]] || rm -f "$doc_pause_home/.wayland-session"
+    case $doc_pause_branch in
+      x11-nodesk | plasma | gnome) rm -f "$doc_pause_home/.wayland-session" ;;
+      x11-journal) chmod a-x "$doc_pause_home/.wayland-session" ;;
+      plasma-nodesk) cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doc_pause_home/.wayland-session" ;;
+      uwsm-nodesk) printf '#!/bin/bash\nexec uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      sway-nodesk) printf '#!/bin/bash\nexec sway\n' >"$doc_pause_home/.wayland-session" ;;
+    esac
     if [[ $doc_pause_case == dir ]]; then
       mkdir "$doc_pause_marker"
       printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \

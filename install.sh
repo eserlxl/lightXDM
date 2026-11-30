@@ -7191,8 +7191,24 @@ run_doctor() {
       pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
       pause_first="first $PAUSE_FIRST; "
     fi
+    # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so the crash is in the user journal
+    # already. The saved desktop or the active launcher's last exec line tells: a bundled launcher's command names its
+    # desktop when none is saved, and uwsm start counts with any target (unwrap_uwsm_start_exec fails on default and
+    # select).
+    local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
+    if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
+      while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
+        [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
+      done <"$wl"
+    fi
+    read -ra pause_words <<<"$pause_exec"
+    pause_names=" ${pause_words[*]##*/} "
+    if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
+      ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
+      pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
+    fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
@@ -7202,7 +7218,7 @@ run_doctor() {
       printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$PAUSE_RESUME"
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
     else
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: $PAUSE_RESUME"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: $PAUSE_RESUME"
     fi
     issues=$((issues + 1))
   else
