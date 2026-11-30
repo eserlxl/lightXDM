@@ -32685,6 +32685,54 @@ if [[ $sg_mal_rc -eq 0 || "$sg_mal_out" != *"incomplete lightXDM GPG markers"* ]
 fi
 rm -f "$sg_conf"
 
+# gpg-agent refuses the whole file for an enable-ssh-support line with trailing text or a pinentry-program line without
+# a value, so --setup-gpg and its --dry-run stop on one outside the block, leaving the file and the agent alone
+for sg_ref_name in ssh-only ssh-block bare-only; do
+  sg_ref_what="an enable-ssh-support line with trailing text"
+  sg_ref_args=(--setup-gpg kwallet --gpg-ssh)
+  case "$sg_ref_name" in
+    ssh-only) printf 'enable-ssh-support # for ssh keys\n' >"$sg_conf" ;;
+    ssh-block)
+      printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\nenable-ssh-support # for ssh keys\n' \
+        "$sg_case" >"$sg_conf"
+      ;;
+    bare-only)
+      printf 'pinentry-program\n' >"$sg_conf"
+      sg_ref_what="a pinentry-program line without a value"
+      sg_ref_args=(--setup-gpg kwallet)
+      ;;
+  esac
+  sg_ref_sha="$(sha256sum <"$sg_conf")"
+  sg_ref_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+  set +e
+  sg_ref_out="$(run_sg_cmd "${sg_ref_args[@]}" 2>&1)"
+  sg_ref_rc=$?
+  sg_ref_dry_out="$(run_sg_cmd "${sg_ref_args[@]}" --dry-run 2>&1)"
+  sg_ref_dry_rc=$?
+  set -e
+  sg_ref_want="$sg_conf has $sg_ref_what — fix or remove that line (gpg-agent does not start with it)."
+  if [[ $sg_ref_rc -ne 1 || "$sg_ref_out" != *"$sg_ref_want"* || $sg_ref_dry_rc -ne 1 || "$sg_ref_dry_out" != *"$sg_ref_want"* ||
+    "$(sha256sum <"$sg_conf")" != "$sg_ref_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ref_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [refused-line($sg_ref_name) rc=$sg_ref_rc out=$sg_ref_out dry_rc=$sg_ref_dry_rc dry=$sg_ref_dry_out]"
+  fi
+done
+
+# A block whose enable-ssh-support line has trailing text enables no SSH support, so next to an unmanaged
+# pinentry-program line --gpg-ssh says it was not applied
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support # x\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_bssh_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_bssh_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh 2>&1)"
+sg_unm_bssh_rc=$?
+set -e
+if [[ $sg_unm_bssh_rc -ne 0 || "$sg_unm_bssh_out" != *"leaving untouched; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_bssh_sha" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-block-ssh-trailing rc=$sg_unm_bssh_rc out=$sg_unm_bssh_out]"
+fi
+rm -f "$sg_conf"
+
 # GNUPGHOME containment & symlink safety
 # These runs are live: run them from $sg_case so the relative and refused paths stay in the sandbox, and fail on any write there.
 for bad_gnupg in "gnupg" "$sg_case/outside-gnupg" "$sg_case/home/.gnupg/../other"; do
@@ -32807,6 +32855,22 @@ if [[ $sg_comb_presudo_rc -eq 0 || "$sg_comb_presudo_out" != *"Pinentry executab
   sg_ok=0
   sg_report+=" [combined-presudo rc=$sg_comb_presudo_rc sudo=$(cat "$sg_case/sudo.log") out=$sg_comb_presudo_out]"
 fi
+
+# A line outside the block that gpg-agent refuses also aborts it before sudo, not at the --setup-gpg step after the
+# install steps
+mkdir -p "$sg_case/home/.gnupg"
+printf 'enable-ssh-support # for ssh keys\n' >"$sg_conf"
+: >"$sg_case/sudo.log"
+set +e
+sg_comb_ref_out="$(SG_SUDO_LOG="$sg_case/sudo.log" run_sg_cmd --de plasma --no-packages --setup-gpg kwallet 2>&1)"
+sg_comb_ref_rc=$?
+set -e
+if [[ $sg_comb_ref_rc -eq 0 || -s "$sg_case/sudo.log" || -e "$sg_case/home/.wayland-session" ||
+  "$sg_comb_ref_out" != *"$sg_conf has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)."* ]]; then
+  sg_ok=0
+  sg_report+=" [combined-presudo-refused-line rc=$sg_comb_ref_rc sudo=$(cat "$sg_case/sudo.log") out=$sg_comb_ref_out]"
+fi
+rm -rf "$sg_case/home/.gnupg"
 
 : >"$sg_case/sudo.log"
 set +e
@@ -33089,17 +33153,22 @@ PY
   fi
 done
 mv "$sg_case/gpgconf.logging" "$sg_case/bin/gpgconf"
-# A value-less line after a block whose pinentry is missing: no rerun advice, and --setup-gpg leaves the file alone
+# A value-less line after a block whose pinentry is missing: no rerun advice, and --setup-gpg and its --dry-run stop on
+# that line, leaving the file alone
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program\n' >"$sg_conf"
 sg_bare_sha="$(sha256sum <"$sg_conf")"
 set +e
 sg_doc_bare="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_bare.err")"
 sg_bare_set_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)"
 sg_bare_set_rc=$?
+sg_bare_dry_out="$(run_sg_cmd --setup-gpg kwallet --dry-run 2>&1)"
+sg_bare_dry_rc=$?
 set -e
 sg_bare_sha_after="$(sha256sum <"$sg_conf")"
 rm -rf "$sg_case/home/.gnupg" "$sg_case/home/bin" "$sg_case/my tools"
-if [[ -s "$sg_case/doc_bare.err" || $sg_bare_set_rc -ne 0 || "$sg_bare_sha_after" != "$sg_bare_sha" ]] ||
+sg_bare_want="$sg_conf has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)."
+if [[ -s "$sg_case/doc_bare.err" || $sg_bare_set_rc -ne 1 || "$sg_bare_set_out" != *"$sg_bare_want"* ||
+  $sg_bare_dry_rc -ne 1 || "$sg_bare_dry_out" != *"$sg_bare_want"* || "$sg_bare_sha_after" != "$sg_bare_sha" ]] ||
   ! DOC="$sg_doc_bare" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
@@ -33107,8 +33176,92 @@ assert d["status"] == "fail" and "--setup-gpg auto" not in d["detail"], d
 PY
 then
   sg_ok=0
-  sg_report+=" [status-doc-bare-pinentry doc=$sg_doc_bare set_rc=$sg_bare_set_rc set=$sg_bare_set_out]"
+  sg_report+=" [status-doc-bare-pinentry doc=$sg_doc_bare set_rc=$sg_bare_set_rc set=$sg_bare_set_out dry_rc=$sg_bare_dry_rc dry=$sg_bare_dry_out]"
 fi
+
+# gpg-agent does not start with an enable-ssh-support line with trailing text, so --status counts no SSH support, even
+# with the block's own enable-ssh-support line, and names that line, and --doctor fails on it
+mkdir -p "$sg_case/home/.gnupg"
+for sg_sshv_name in note hash; do
+  if [[ "$sg_sshv_name" == note ]]; then
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\nenable-ssh-support # note\n' \
+      "$sg_case" >"$sg_conf"
+  else
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\nenable-ssh-support#x\n' "$sg_case" >"$sg_conf"
+  fi
+  set +e
+  sg_sshv_st="$(run_sg_cmd --status --json 2>"$sg_case/st_sshv.err")"
+  sg_sshv_st_rc=$?
+  sg_sshv_txt="$(run_sg_cmd --status 2>&1)"
+  sg_sshv_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_sshv.err")"
+  set -e
+  if [[ $sg_sshv_st_rc -ne 0 || -s "$sg_case/st_sshv.err" || -s "$sg_case/doc_sshv.err" ||
+    "$sg_sshv_txt" != *"GPG agent setup: managed ($sg_case/bin/pinentry-qt; ssh-support=false) (~/.gnupg/gpg-agent.conf) [enable-ssh-support line with trailing text]"$'\n'* ]] ||
+    ! ST="$sg_sshv_st" DOC="$sg_sshv_doc" CONF="$sg_conf" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "managed" and g["ssh_support"] is False and g["pinentry_executable"] is True, g
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+want = os.environ["CONF"] + " has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)"
+assert d["status"] == "fail" and d["detail"] == want, d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-ssh-trailing($sg_sshv_name) rc=$sg_sshv_st_rc st=$sg_sshv_st txt=$sg_sshv_txt doc=$sg_sshv_doc]"
+  fi
+done
+
+# gpg-agent takes enable-ssh-support with trailing blanks (spaces, a tab, or a CRLF file's CR), so --status, --doctor and
+# --setup-gpg --gpg-ssh keep counting such a line as SSH support, outside the block and in it
+for sg_sshok_line in 'enable-ssh-support  ' $'enable-ssh-support\t' $'enable-ssh-support\r'; do
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\n%s\n' "$sg_case" "$sg_sshok_line" >"$sg_conf"
+  set +e
+  sg_sshok_txt="$(run_sg_cmd --status 2>&1)"
+  sg_sshok_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_sshok.err")"
+  sg_sshok_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh --dry-run 2>&1)"
+  sg_sshok_rc=$?
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n%s\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' \
+    "$sg_sshok_line" >"$sg_conf"
+  sg_sshok_in_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh --dry-run 2>&1)"
+  sg_sshok_in_rc=$?
+  set -e
+  if [[ -s "$sg_case/doc_sshok.err" || $sg_sshok_rc -ne 0 || $sg_sshok_in_rc -ne 0 ||
+    "$sg_sshok_txt" != *"GPG agent setup: managed ($sg_case/bin/pinentry-qt; ssh-support=true) (~/.gnupg/gpg-agent.conf)"$'\n'* ||
+    "$sg_sshok_out" != *"(enable-ssh-support already configured outside managed block)"* ||
+    "$sg_sshok_in_out" != *"(leaving untouched)"* || "$sg_sshok_in_out" == *"not applied"* ]] ||
+    ! DOC="$sg_sshok_doc" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "ok", d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-ssh-blanks($(printf '%q' "$sg_sshok_line")) txt=$sg_sshok_txt doc=$sg_sshok_doc rc=$sg_sshok_rc out=$sg_sshok_out in_rc=$sg_sshok_in_rc in=$sg_sshok_in_out]"
+  fi
+done
+
+# An outside pinentry-program line before the block that names no executable file would not run once the block is
+# gone either (gpg-agent runs the last one), so --doctor advises fixing that line instead of dropping the block
+for sg_preun_line in "pinentry-program $sg_case/bin/pinentry-gnome3 # GNOME" "pinentry-program /nonexistent/pinentry-gnome3" \
+  "pinentry-program $sg_case/bin/pinentry-gnome3"$'\n'"pinentry-program /nonexistent/pinentry-gnome3"; do
+  printf '%s\n# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' "$sg_preun_line" >"$sg_conf"
+  set +e
+  sg_preun_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_preun.err")"
+  set -e
+  if [[ -s "$sg_case/doc_preun.err" ]] ||
+    ! DOC="$sg_preun_doc" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "(/nonexistent/pinentry)" in d["detail"], d
+assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
+assert "--setup-gpg" not in d["detail"], d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-pre-pinentry-unusable($sg_preun_line) doc=$sg_preun_doc]"
+  fi
+done
+rm -rf "$sg_case/home/.gnupg"
 
 if [[ $sg_ok -eq 1 ]]; then
   pass "install.sh --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] resolution, permissions, reload, and symlink safety"

@@ -4286,6 +4286,8 @@ inspect_gpg_setup_status() {
   GPG_SETUP_STATUS_PIN_OUTSIDE=0
   GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   GPG_SETUP_STATUS_PIN_BARE=0
+  GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0
+  GPG_SETUP_STATUS_SSH_BAD=0
   GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
 
   if ! rel="$(_gpg_conf_relpath 0)"; then
@@ -4369,8 +4371,12 @@ inspect_gpg_setup_status() {
       inside=0
       continue
     fi
-    if [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
+    # gpg-agent takes enable-ssh-support with trailing blanks only: any other trailing text makes it refuse the whole
+    # file ('argument not expected', or 'invalid option' for enable-ssh-support#x).
+    if [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
       GPG_SETUP_STATUS_SSH="true"
+    elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
+      GPG_SETUP_STATUS_SSH_BAD=1
     fi
     # apply_gpg_setup's condition for leaving the file untouched.
     if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
@@ -4392,7 +4398,13 @@ inspect_gpg_setup_status() {
         [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]] || GPG_SETUP_STATUS_PINENTRY="/usr/bin/pinentry"
       fi
       GPG_SETUP_STATUS_PIN_OVERRIDDEN=$((1 - inside))
-      [[ $inside -eq 0 ]] || managed_pin="$GPG_SETUP_STATUS_PINENTRY"
+      if [[ $inside -eq 1 ]]; then
+        managed_pin="$GPG_SETUP_STATUS_PINENTRY"
+      elif [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+        GPG_SETUP_STATUS_PIN_OUTSIDE_OK=1
+      else
+        GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0
+      fi
     elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
       GPG_SETUP_STATUS_PIN_BARE=1
     fi
@@ -4415,6 +4427,8 @@ inspect_gpg_setup_status() {
   fi
   # gpg-agent does not start at all with a pinentry-program line without a value ('missing argument'), wherever it lies.
   [[ $GPG_SETUP_STATUS_PIN_BARE -eq 0 ]] || GPG_SETUP_STATUS_PINENTRY_OK="false"
+  # Nor with an enable-ssh-support line it refuses, so no other enable-ssh-support line takes effect either.
+  [[ $GPG_SETUP_STATUS_SSH_BAD -eq 0 ]] || GPG_SETUP_STATUS_SSH="false"
 
   if [[ $marker_rc -eq 1 ]]; then
     GPG_SETUP_STATUS_STATE="malformed"
@@ -4429,6 +4443,7 @@ inspect_gpg_setup_status() {
     elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
       GPG_SETUP_STATUS_TEXT+=" [pinentry missing or not executable]"
     fi
+    [[ $GPG_SETUP_STATUS_SSH_BAD -eq 0 ]] || GPG_SETUP_STATUS_TEXT+=" [enable-ssh-support line with trailing text]"
   else
     GPG_SETUP_STATUS_STATE="unmanaged"
     if [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]]; then
@@ -4451,7 +4466,7 @@ show_install_status() {
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
-  local GPG_SETUP_STATUS_PIN_BARE=0
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
   inspect_gpg_setup_status
 
   local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
@@ -7098,11 +7113,17 @@ run_doctor() {
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
-  local GPG_SETUP_STATUS_PIN_BARE=0
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
   inspect_gpg_setup_status
   case "$GPG_SETUP_STATUS_STATE" in
     managed)
-      if [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
+      if [[ "$GPG_SETUP_STATUS_SSH_BAD" == 1 ]]; then
+        # gpg-agent refuses the whole file while an enable-ssh-support line with trailing text is in it, wherever it lies.
+        printf -v diag_msg '%s has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
         diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
       elif [[ "$GPG_SETUP_STATUS_PIN_BARE" == 1 ]]; then
         # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
@@ -7113,11 +7134,12 @@ run_doctor() {
       else
         local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
         # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the
-        # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone.
-        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 1 ]]; then
-          gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
-        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
+        # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone, which
+        # helps only when it names an executable file.
+        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
           gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
+        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
+          gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
         fi
         printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
           "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
@@ -9448,7 +9470,7 @@ _reload_gpg_agent() {
 
 validate_setup_gpg() {
   local spec="$1" preview="${2:-0}" gpg_ssh="${3:-0}" context_de="${4:-}" context_keyring="${5:-}"
-  local resolved="" pinentry_bin="" rel="" home="${HOME%/}" target="" marker_rc=0
+  local resolved="" pinentry_bin="" rel="" home="${HOME%/}" target="" marker_rc=0 line="" inside=0 refused_line=""
   case "$spec" in
     gnome | kwallet | auto | remove) ;;
     *)
@@ -9468,6 +9490,27 @@ validate_setup_gpg() {
     _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
       "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
     [[ $marker_rc -ne 1 ]] || return 1
+    # gpg-agent refuses the whole file for a value-less pinentry-program line or an enable-ssh-support line with
+    # trailing text, and lines outside the block are not lightXDM's to change: like malformed markers, stop here,
+    # before a combined install's sudo and install steps.
+    if [[ "$spec" != "remove" ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
+          inside=1
+        elif [[ "$line" == "$GPG_CONF_END" ]]; then
+          inside=0
+        elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+          refused_line="a pinentry-program line without a value"
+        elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] &&
+          ! "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
+          refused_line="an enable-ssh-support line with trailing text"
+        fi
+      done <"$target"
+      if [[ -n "$refused_line" ]]; then
+        log "$target has $refused_line — fix or remove that line (gpg-agent does not start with it)."
+        return 1
+      fi
+    fi
   fi
   if [[ "$spec" != "remove" ]]; then
     resolved="$(resolve_setup_gpg "$spec" "$context_de" "$context_keyring")" || return 1
@@ -9573,10 +9616,10 @@ apply_gpg_setup() {
         if [[ "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
           unmanaged_pinentry=1
         fi
-        if [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
+        if [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
           unmanaged_ssh=1
         fi
-      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support([[:space:]#]|$) ]]; then
+      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
         managed_ssh=1
       fi
     done <"$target"
