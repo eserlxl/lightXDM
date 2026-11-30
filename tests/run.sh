@@ -3319,7 +3319,9 @@ else
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_LOG"
 case "$1" in
-  enable) [[ "${2:-}" != sddm.service && "${2:-}" != "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]] ;;
+  # As in systemd, sddm.service's alias replaces a dangling display-manager.service, while a link to an existing
+  # unit or /dev/null, or a regular file there, blocks the enable.
+  enable) [[ ( "${2:-}" != sddm.service || ! -e "$DISPLAY_MANAGER_LINK" ) && "${2:-}" != "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]] ;;
   is-enabled)
     dm_state=disabled
     [[ "${2:-}" != gdm.service ]] || dm_state="${STUB_GDM_STATE:-enabled}"
@@ -3483,28 +3485,73 @@ EOF
     fail "uninstall.sh --dry-run --json display-manager.service at an indirect recorded unit (preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
   fi
 
-  # The alias at an existing unit that is not enabled (masked gdm.service) makes systemctl enable refuse sddm.service:
-  # the preview predicts the live failure (status fail, the record kept) and names the fix; ly@tty1 still comes back.
-  dm_alias_warn="Warning: sddm.service cannot be re-enabled while display-manager.service points at gdm.service: uninstall would keep it recorded and exit with an error (run 'sudo systemctl unmask gdm.service && sudo systemctl disable gdm.service' first)."
-  for dm_alias_case in 'sddm.service|[]' $'sddm.service\nly@tty1.service|["ly@tty1.service"]' $'ly@tty1.service\nsddm.service|["ly@tty1.service"]'; do
-    printf '%s\n' "${dm_alias_case%|*}" >"$dm_alias_dir/state"
-    set +e
-    dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" STUB_GDM_STATE=masked bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
-    dm_alias_preview_status=$?
-    dm_alias_text="$(env -u SUDO_USER "${dm_alias_env[@]}" STUB_GDM_STATE=masked bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
-    dm_alias_text_status=$?
-    output="$(env "${dm_alias_env[@]}" STUB_GDM_STATE=masked unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
-    status=$?
-    set -e
-    if [[ $dm_alias_preview_status -eq 0 && $dm_alias_text_status -eq 0 && $status -eq 1 ]] &&
-      [[ "$(cat "$dm_alias_dir/state" 2>/dev/null)" == sddm.service && "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]] &&
-      [[ "$dm_alias_text" == *"$dm_alias_warn"* && "$dm_alias_text" != *"Would remove $dm_alias_dir/state."* ]] &&
-      python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["sddm.service"] and m["reenable"]==json.loads(sys.argv[2]) and m["skip"]==[] and sys.argv[1] in d["warnings"] and "Would remove %s." % m["state_file"] not in d["actions"] else 1)' "$dm_alias_warn" "${dm_alias_case#*|}" <<<"$dm_alias_preview"; then
-      pass "uninstall.sh --dry-run predicts the failed re-enable and the kept record when display-manager.service points at a masked unit (${dm_alias_case//$'\n'/,})"
-    else
-      fail "uninstall.sh --dry-run display-manager.service at a masked unit (state=${dm_alias_case//$'\n'/,}, preview_status=$dm_alias_preview_status, text_status=$dm_alias_text_status, status=$status, preview=$dm_alias_preview, text=$dm_alias_text, output=$output)"
-    fi
+  # The alias at an existing unit that is not enabled (gdm.service masked in /etc or at runtime) makes systemctl enable
+  # refuse sddm.service: the preview predicts the live failure (status fail, the record kept) and names the fix, removing
+  # the alias, after which the live run re-enables sddm.service; ly@tty1 still comes back. The fix runs as printed (sudo
+  # is stubbed), and the alias is linked again for the next case.
+  printf -v dm_alias_warn "Warning: sddm.service cannot be re-enabled while display-manager.service points at gdm.service: uninstall would keep it recorded and exit with an error (run 'sudo rm -- %q' first)." "$dm_alias_dir/display-manager.service"
+  for dm_alias_gdm_state in masked masked-runtime; do
+    for dm_alias_case in 'sddm.service|[]' $'sddm.service\nly@tty1.service|["ly@tty1.service"]' $'ly@tty1.service\nsddm.service|["ly@tty1.service"]'; do
+      printf '%s\n' "${dm_alias_case%|*}" >"$dm_alias_dir/state"
+      set +e
+      dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" STUB_GDM_STATE="$dm_alias_gdm_state" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+      dm_alias_preview_status=$?
+      dm_alias_text="$(env -u SUDO_USER "${dm_alias_env[@]}" STUB_GDM_STATE="$dm_alias_gdm_state" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+      dm_alias_text_status=$?
+      output="$(env "${dm_alias_env[@]}" STUB_GDM_STATE="$dm_alias_gdm_state" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+      status=$?
+      set -e
+      if [[ $dm_alias_preview_status -eq 0 && $dm_alias_text_status -eq 0 && $status -eq 1 ]] &&
+        [[ "$(cat "$dm_alias_dir/state" 2>/dev/null)" == sddm.service && "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]] &&
+        [[ "$dm_alias_text" == *"$dm_alias_warn"* && "$dm_alias_text" != *"Would remove $dm_alias_dir/state."* ]] &&
+        python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["sddm.service"] and m["reenable"]==json.loads(sys.argv[2]) and m["skip"]==[] and sys.argv[1] in d["warnings"] and "Would remove %s." % m["state_file"] not in d["actions"] else 1)' "$dm_alias_warn" "${dm_alias_case#*|}" <<<"$dm_alias_preview"; then
+        pass "uninstall.sh --dry-run predicts the failed re-enable and the kept record when display-manager.service points at a $dm_alias_gdm_state unit (${dm_alias_case//$'\n'/,})"
+      else
+        fail "uninstall.sh --dry-run display-manager.service at a $dm_alias_gdm_state unit (state=${dm_alias_case//$'\n'/,}, preview_status=$dm_alias_preview_status, text_status=$dm_alias_text_status, status=$status, preview=$dm_alias_preview, text=$dm_alias_text, output=$output)"
+      fi
+      dm_alias_fix="${dm_alias_text#*"(run '"}"
+      dm_alias_fix="${dm_alias_fix%%"' first)"*}"
+      set +e
+      [[ "$dm_alias_text" == *"(run '"* ]] && env "${dm_alias_env[@]}" bash -c "$dm_alias_fix"
+      dm_alias_fix_status=$?
+      output="$(env "${dm_alias_env[@]}" STUB_GDM_STATE="$dm_alias_gdm_state" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+      status=$?
+      set -e
+      ln -sf "$dm_alias_dir/gdm.service" "$dm_alias_dir/display-manager.service"
+      if [[ $dm_alias_fix_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"Reboot to return to sddm.service:"* ]]; then
+        pass "uninstall.sh re-enables sddm.service once the fix the preview names for display-manager.service at a $dm_alias_gdm_state unit has run (${dm_alias_case//$'\n'/,})"
+      else
+        fail "uninstall.sh after the preview's fix for display-manager.service at a $dm_alias_gdm_state unit (state=${dm_alias_case//$'\n'/,}, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, status=$status, output=$output)"
+      fi
+    done
   done
+
+  # With sddm.service and then a masked gdm.service recorded, the printed fix (run before the live run, so the record
+  # still holds gdm.service) removes only the alias: gdm.service stays masked and is not re-enabled, sddm.service is.
+  ln -s "$dm_alias_dir/gdm.service" "$dm_alias_dir/order.service"
+  dm_alias_order_env=("${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/order.service" STUB_SYSTEMCTL_FAIL_UNIT=gdm.service STUB_GDM_STATE=masked)
+  printf 'sddm.service\ngdm.service\n' >"$dm_alias_dir/state"
+  set +e
+  dm_alias_preview="$(env -u SUDO_USER "${dm_alias_order_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  dm_alias_preview_status=$?
+  dm_alias_text="$(env -u SUDO_USER "${dm_alias_order_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+  dm_alias_fix="${dm_alias_text#*"(run '"}"
+  dm_alias_fix="${dm_alias_fix%%"' first)"*}"
+  : >"$STUB_LOG"
+  [[ "$dm_alias_text" == *"(run '"* ]] && env "${dm_alias_order_env[@]}" bash -c "$dm_alias_fix"
+  dm_alias_fix_status=$?
+  output="$(env "${dm_alias_order_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $dm_alias_preview_status -eq 0 && $dm_alias_fix_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+    [[ "$output" == *"Warning: gdm.service is masked; unmask it to use it again."* && "$output" == *"Reboot to return to sddm.service:"* ]] &&
+    [[ "$log_content" != *"systemctl unmask"* ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["sddm.service"] and m["skip"]==["gdm.service"] and m["reenable"]==[] else 1)' <<<"$dm_alias_preview"; then
+    pass "uninstall.sh re-enables sddm.service, not a masked gdm.service recorded after it, once the fix the preview names has run"
+  else
+    fail "uninstall.sh preview fix with a masked gdm.service recorded after sddm.service (preview_status=$dm_alias_preview_status, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, status=$status, log=$log_content, preview=$dm_alias_preview, output=$output)"
+  fi
 
   # The alias at a recorded unit the live run cannot re-enable (masked or gone) keeps nothing: the live run skips
   # it with a warning and sddm.service fails next to it, so the preview predicts the failure and the kept record.
@@ -3530,7 +3577,7 @@ EOF
   # the unit name it points at reports: the preview still predicts the re-enable.
   mkdir -p "$dm_alias_dir/gone"
   ln -s "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
-  for dm_alias_gdm_state in masked not-found; do
+  for dm_alias_gdm_state in enabled masked not-found; do
     printf 'lightdm.service\n' >"$dm_alias_dir/state"
     set +e
     dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE="$dm_alias_gdm_state" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
@@ -3561,6 +3608,42 @@ EOF
     pass "uninstall.sh --dry-run --json predicts the failed re-enable when display-manager.service is masked and names its unmask"
   else
     fail "uninstall.sh --dry-run --json masked display-manager.service (preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
+  fi
+
+  # An empty regular file at display-manager.service is systemd's mask as well: it blocks the re-enable, and unmasking
+  # display-manager.service is the fix.
+  : >"$dm_alias_dir/empty.service"
+  printf 'sddm.service\n' >"$dm_alias_dir/state"
+  set +e
+  dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/empty.service" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  dm_alias_preview_status=$?
+  output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/empty.service" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ $dm_alias_preview_status -eq 0 && $status -eq 1 && "$(cat "$dm_alias_dir/state" 2>/dev/null)" == sddm.service ]] &&
+    [[ "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["sddm.service"] and m["skip"]==[] and sys.argv[1] in d["warnings"] and "Would remove %s." % m["state_file"] not in d["actions"] else 1)' "Warning: sddm.service cannot be re-enabled while display-manager.service is masked by an empty file: uninstall would keep it recorded and exit with an error (run 'sudo systemctl unmask display-manager.service' first)." <<<"$dm_alias_preview"; then
+    pass "uninstall.sh --dry-run --json predicts the failed re-enable when display-manager.service is an empty file and names its unmask"
+  else
+    fail "uninstall.sh --dry-run --json empty display-manager.service (preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
+  fi
+
+  # A non-empty regular file there is a unit of its own that graphical.target starts: systemctl enable still refuses
+  # sddm.service next to it, so the live run keeps it as the display manager and finishes, as the preview predicts.
+  printf '[Service]\nExecStart=/usr/bin/true\n' >"$dm_alias_dir/unit.service"
+  printf 'sddm.service\n' >"$dm_alias_dir/state"
+  set +e
+  dm_alias_preview="$(env -u SUDO_USER "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/unit.service" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
+  dm_alias_preview_status=$?
+  output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/unit.service" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
+    [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept display-manager.service."* && "$output" != *"Failed to re-enable"* ]] &&
+    python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="skip-only" and m["skip"]==["sddm.service"] and m["reenable"]==[] and m["fail"]==[] and "Warning: sddm.service would not be re-enabled if it cannot be enabled next to display-manager.service: only one display manager can be enabled." in d["warnings"] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
+    pass "uninstall.sh keeps a non-empty display-manager.service unit as the display manager and finishes, as --dry-run --json predicts"
+  else
+    fail "uninstall.sh non-empty display-manager.service unit (preview_status=$dm_alias_preview_status, status=$status, preview=$dm_alias_preview, output=$output)"
   fi
 
   # A template instance's own failed enable is never a warning: the run exits 1 and keeps it recorded, after

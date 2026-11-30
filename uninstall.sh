@@ -877,9 +877,15 @@ first_non_template_unit() {
 
 # Print the enabled unit display-manager.service points at (resolved as install.sh does) unless it is
 # one of the units given as arguments: the unit there holds the alias, so no other display manager can be
-# enabled next to it.
+# enabled next to it. A non-empty regular file there is a unit of its own that graphical.target starts
+# (Wants=display-manager.service), so it prints display-manager.service; an empty one is systemd's mask.
 other_enabled_display_manager() {
   local dm_unit
+  if [[ -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
+    [[ -s "$DISPLAY_MANAGER_LINK" ]] || return 1
+    printf '%s\n' display-manager.service
+    return 0
+  fi
   [[ -L "$DISPLAY_MANAGER_LINK" ]] || return 1
   dm_unit="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)" || return 1
   dm_unit="${dm_unit##*/}"
@@ -1157,7 +1163,7 @@ preview_uninstall() {
       dm_status="unlink-symlink"
       dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
     elif [[ -f "$DM_STATE_FILE" ]]; then
-      local dm_unit dm_state dm_idx dm_kept dm_target dm_fix dm_units=()
+      local dm_unit dm_state dm_idx dm_kept dm_target dm_why dm_fix dm_units=()
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
         dm_units+=("$dm_unit")
@@ -1180,19 +1186,23 @@ preview_uninstall() {
             # instance such as ly@tty1 never takes display-manager.service: it is never kept and never skipped.
             # The alias lookup leaves out only the unit judged, so a recorded unit enabled there is kept for
             # the others and is itself re-enabled. systemctl enable replaces a dangling display-manager.service
-            # but not one pointing at another existing unit: a recorded unit there that the live run re-enables
-            # (not masked or gone) is kept, and any other target makes this unit fail, so the record stays.
-            dm_kept="" dm_fix=""
+            # (so the lookup skips one, whatever its target name reports) but not one pointing at another existing
+            # unit: a recorded unit there that the live run re-enables (not masked or gone) is kept, and any other
+            # target makes this unit fail, so the record stays. Removing that alias is the fix in every target
+            # state: unmasking and disabling the target leaves a runtime mask in place and brings back a masked
+            # recorded unit. A regular file there blocks the enable too: the lookup keeps a non-empty one (a unit of
+            # its own), and an empty one is systemd's mask.
+            dm_kept="" dm_fix="" dm_why=""
             if [[ "$dm_unit" != *@* ]]; then
               dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
-                dm_kept="$(other_enabled_display_manager "$dm_unit")" || true
+                { [[ -e "$DISPLAY_MANAGER_LINK" ]] && dm_kept="$(other_enabled_display_manager "$dm_unit")"; } || true
               if [[ -z "$dm_kept" && -L "$DISPLAY_MANAGER_LINK" && -e "$DISPLAY_MANAGER_LINK" ]] &&
                 dm_target="$(readlink -f -- "$DISPLAY_MANAGER_LINK" 2>/dev/null)"; then
                 if [[ "$dm_target" == /dev/null ]]; then
                   dm_fix="sudo systemctl unmask display-manager.service"
                 elif [[ "${dm_target##*/}" != "$dm_unit" ]]; then
                   dm_target="${dm_target##*/}"
-                  dm_fix="sudo systemctl unmask $dm_target && sudo systemctl disable $dm_target"
+                  printf -v dm_fix 'sudo rm -- %q' "$DISPLAY_MANAGER_LINK"
                   if [[ " ${dm_units[*]} " == *" $dm_target "* ]]; then
                     case "$(systemctl is-enabled "$dm_target" 2>/dev/null || true)" in
                       masked | masked-runtime | not-found) ;;
@@ -1200,13 +1210,15 @@ preview_uninstall() {
                     esac
                   fi
                 fi
+              elif [[ -z "$dm_kept" && -f "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -s "$DISPLAY_MANAGER_LINK" ]]; then
+                dm_why="is masked by an empty file" dm_fix="sudo systemctl unmask display-manager.service"
               fi
             fi
             if [[ -n "$dm_kept" ]]; then
               dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to $dm_kept: only one display manager can be enabled."
               dm_skip+=("$dm_unit")
             elif [[ -n "$dm_fix" ]]; then
-              dry_warn_out "Warning: $dm_unit cannot be re-enabled while display-manager.service points at $dm_target: uninstall would keep it recorded and exit with an error (run '$dm_fix' first)."
+              dry_warn_out "Warning: $dm_unit cannot be re-enabled while display-manager.service ${dm_why:-points at $dm_target}: uninstall would keep it recorded and exit with an error (run '$dm_fix' first)."
               dm_fail+=("$dm_unit")
             else
               dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
@@ -1621,7 +1633,8 @@ main() {
       fi
     done
     # Only one display manager can own display-manager.service: once one is back, or when it already points
-    # at another enabled unit (one enabled since install), the rest are warnings. A template instance such as
+    # at another enabled unit (one enabled since install) or is a unit file of its own (a non-empty regular file;
+    # an empty one is a mask and keeps the record), the rest are warnings. A template instance such as
     # ly@tty1 never takes display-manager.service: it is never kept and never skipped, so its failure stays an error.
     dm_kept="$(first_non_template_unit "${re_enabled[@]}")" || true
     if [[ -z "$dm_kept" ]] && first_non_template_unit "${failed[@]}" >/dev/null; then
