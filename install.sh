@@ -4724,6 +4724,8 @@ show_install_status() {
     [[ "$no_packages" == 0 ]] && no_pkg_json="false"
     [[ $autostart_paused -eq 1 ]] && autostart_json="true"
     [[ $session_journal -eq 1 ]] && journal_json="true"
+    # A skipped symlinked parent leaves both markers unknown, as the text says; a non-directory one holds neither.
+    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null"
     [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
     [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
 

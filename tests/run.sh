@@ -19039,7 +19039,8 @@ then
   js_report+=" [rich state: rc=$rich_js_rc err=$(cat "$js_dir/rich.err") out=$rich_js_out]"
 fi
 
-# 3b) --status --json never traverses symlinked ~/.config, ~/.config/lightxdm, or ~/.local state dirs
+# 3b) --status --json never traverses symlinked ~/.config, ~/.config/lightxdm, or ~/.local state dirs: the markers behind
+# a symlinked ~/.config are unknown (null), as the text says; a traversal would print true.
 sym_st_home="$js_dir/sym_status_home"
 sym_st_cfg="$js_dir/sym_status_cfg_target"
 sym_st_loc="$js_dir/sym_status_loc_target"
@@ -19063,13 +19064,56 @@ if [[ $sym_st_js_rc -ne 0 || -s "$js_dir/sym_status.err" ]] ||
   ! JSON_OUT="$sym_st_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
-assert d["tty1"]["autostart_paused"] is False, d
-assert d["tty1"]["session_journal"] is False, d
+assert d["tty1"]["autostart_paused"] is None, d
+assert d["tty1"]["session_journal"] is None, d
 assert d["tty1"]["recent_launch_attempts_30s"] == 0, d
 PY
 then
   js_report+=" [symlink config/local status leak: rc=$sym_st_js_rc err=$(cat "$js_dir/sym_status.err") out=$sym_st_js_out]"
 fi
+
+# 3c) The markers are null exactly when the text says unknown: under a real ~/.config, a symlinked ~/.config/lightxdm is
+# skipped although its target holds both markers; a regular file at ~/.config holds no marker, so both stay false.
+mkdir -p "$js_dir/mk_link_home/.config" "$js_dir/mk_link_target" "$js_dir/mk_file_home"
+ln -s "$js_dir/mk_link_target" "$js_dir/mk_link_home/.config/lightxdm"
+: >"$js_dir/mk_link_target/no-autostart"
+: >"$js_dir/mk_link_target/session-journal"
+: >"$js_dir/mk_file_home/.config"
+run_js_markers() {
+  local mk_home="$1"
+  shift
+  env -u XDG_STATE_HOME USER="${USER:-tester}" HOME="$mk_home" PATH="$js_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$js_dir/empty_etc/login" PAM_KEYRING_STATE="$js_dir/empty_etc/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$js_dir/empty_etc/gnome-session-type.conf" \
+    DM_STATE_FILE="$js_dir/empty_etc/disabled-display-managers" AUTOLOGIN_DROPIN_DIR="$js_dir/empty_getty" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+mk_link_unknown="unknown ($js_dir/mk_link_home/.config/lightxdm is not a real directory; lightXDM skips symlinks there)"
+for mk_case in link file; do
+  if [[ $mk_case == link ]]; then
+    mk_json=None mk_pause="TTY1 auto-start: $mk_link_unknown" mk_journal="Session journal: $mk_link_unknown"
+  else
+    mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled"
+  fi
+  set +e
+  mk_text="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status 2>&1)"
+  mk_text_rc=$?
+  mk_js_out="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status --json 2>"$js_dir/mk.err")"
+  mk_js_rc=$?
+  set -e
+  if [[ $mk_text_rc -ne 0 || "$mk_text" != *$'\n'"$mk_pause"$'\n'* || "$mk_text" != *$'\n'"$mk_journal"$'\n'* ||
+    $mk_js_rc -ne 0 || -s "$js_dir/mk.err" ]] ||
+    ! JSON_OUT="$mk_js_out" MK_JSON="$mk_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+want = {"None": None, "False": False}[os.environ["MK_JSON"]]
+assert d["tty1"]["autostart_paused"] is want, d
+assert d["tty1"]["session_journal"] is want, d
+PY
+  then
+    js_report+=" [markers $mk_case: text_rc=$mk_text_rc text=$mk_text js_rc=$mk_js_rc err=$(cat "$js_dir/mk.err") out=$mk_js_out]"
+  fi
+done
 
 # 4) Unreadable root-owned files emit unknown-needs-root + notes in JSON with zero stderr output
 if [[ $EUID -ne 0 ]]; then
