@@ -23031,31 +23031,41 @@ if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   doctor_report+=" pause-marker-target-link-fix rc=$doc_rc out=[$doc_out];"
 fi
 
-# A pause marker --recover cannot delete gets the remedy --recover gives: a directory is moved aside (the home has a
-# space, so the pin checks the quoting), and a read-only ~/.config/lightxdm gets its permission fix first, as
-# touching session-journal needs it too (root can write it)
+# A pause marker --recover cannot delete gets the remedy --recover gives, in the Wayland, session-journal and X11
+# advice alike: a directory is moved aside (the home has a space, so the pin checks the quoting), and a read-only
+# ~/.config/lightxdm gets its permission fix first, as touching session-journal needs it too (root can write it)
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
-for doc_pause_case in dir read-only; do
-  [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
-  doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
-  if [[ $doc_pause_case == dir ]]; then
-    mkdir "$doc_pause_marker"
-    printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: mv -- %q %q)' \
-      "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
-  else
-    : >"$doc_pause_marker"
-    chmod 555 "${doc_pause_marker%/*}"
-    printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: rm ~/.config/lightxdm/no-autostart)' \
-      "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}"
-  fi
-  doc_rc=0
-  doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  chmod 755 "${doc_pause_marker%/*}"
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_pause_want"* ]]; then
-    doctor_ok=0
-    doctor_report+=" pause-marker-$doc_pause_case rc=$doc_rc out=[$doc_out];"
-  fi
+for doc_pause_branch in wayland journal x11; do
+  for doc_pause_case in dir read-only; do
+    [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
+    doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
+    doc_pause_log='session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal)'
+    if [[ $doc_pause_branch == journal ]]; then
+      : >"${doc_pause_marker%/*}/session-journal"
+      doc_pause_log='check logs: journalctl -b -t lightxdm'
+    elif [[ $doc_pause_branch == x11 ]]; then
+      printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
+    fi
+    if [[ $doc_pause_case == dir ]]; then
+      mkdir "$doc_pause_marker"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
+        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
+    else
+      : >"$doc_pause_marker"
+      chmod 555 "${doc_pause_marker%/*}"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart)' \
+        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log"
+    fi
+    doc_rc=0
+    doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "${doc_pause_marker%/*}"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_pause_want"* ]]; then
+      doctor_ok=0
+      doctor_report+=" pause-marker-$doc_pause_branch-$doc_pause_case rc=$doc_rc out=[$doc_out];"
+    fi
+  done
 done
 rm -rf "$doc_pause_home"
 
@@ -23498,6 +23508,82 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink $doctor_home/.xinitrc — 
   doctor_ok=0
   doctor_report+=" dm-unit-file-wait-no-desktop rc=$doc_rc out=[$doc_out];"
 fi
+# So do the other install re-run remedies, those of the Install choices check and of a launcher without a saved
+# desktop, and the --fix remedies for a GNOME PAM block left on an xfce install.
+for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-link wl-dir xi-dir-link xi-dir \
+  no-launcher pam-no-type-file pam-no-user-gate pam-no-block; do
+  reset_doctor_gnome_fixture
+  printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  case "$doc_dm_row" in
+    wl-* | xi-* | no-launcher) rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices" ;;
+    pam-*) printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices" ;;
+  esac
+  case "$doc_dm_row" in
+    state-link)
+      mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
+      ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $CMD_INSTALL --de <id>"
+      ;;
+    choices-link)
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id>"
+      ;;
+    state-file)
+      rm -r "$doctor_state/lightxdm"
+      : >"$doctor_state/lightxdm"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>"
+      ;;
+    choices-dir)
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id>"
+      ;;
+    wl-link)
+      ln -s -- "$doctor_home/.wayland-session-missing" "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL (broken symlink $doctor_home/.wayland-session — remove or run: $CMD_INSTALL --de <id>"
+      ;;
+    wl-dir-link)
+      ln -s -- "$doctor_home/.config" "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.wayland-session is a symlink to a non-regular file — remove or run: $CMD_INSTALL --de <id>"
+      ;;
+    wl-dir)
+      mkdir "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.wayland-session is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>"
+      ;;
+    xi-dir-link)
+      ln -s -- "$doctor_home/.config" "$doctor_home/.xinitrc"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.xinitrc is a symlink to a non-regular file — restore with: $CMD_INSTALL --de <id>"
+      ;;
+    xi-dir)
+      mkdir "$doctor_home/.xinitrc"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>"
+      ;;
+    no-launcher)
+      printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Session launcher: FAIL (missing $doctor_home/.wayland-session or $doctor_home/.xinitrc — re-run $CMD_INSTALL --de <id>"
+      ;;
+    pam-no-type-file)
+      rm "$doctor_etc/lightxdm/gnome-session-type.conf"
+      doc_dm_want="PAM GNOME session type: FAIL (missing $doctor_etc/lightxdm/gnome-session-type.conf referenced by $doctor_etc/pam.d/login — fix with: $CMD_INSTALL --fix"
+      ;;
+    pam-no-user-gate)
+      sed -i '/quiet user != testuser$/d' "$doctor_etc/pam.d/login"
+      doc_dm_want="PAM GNOME session type: FAIL (incomplete GNOME session-type block in $doctor_etc/pam.d/login — remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak, then fix with: $CMD_INSTALL --fix"
+      ;;
+    pam-no-block)
+      sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$doctor_etc/pam.d/login"
+      doc_dm_want="PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf) — fix with: $CMD_INSTALL --fix"
+      ;;
+  esac
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want once the Display managers check passes)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" dm-unit-file-wait-$doc_dm_row rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
 rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/units"
 
 # Autologin enabled alongside configured PAM keyring emits warning
