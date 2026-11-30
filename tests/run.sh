@@ -23603,39 +23603,44 @@ then
   doctor_report+=" dm-masked-runtime-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_mask.err") out=[$doc_js_dm_mask];"
 fi
 # Without a saved desktop, a broken ~/.xinitrc link and an outdated ~/.bash_profile name a plain install, which waits
-# for that check too.
-reset_doctor_gnome_fixture
-rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices"
-ln -s -- "$doctor_home/.xinitrc-missing" "$doctor_home/.xinitrc"
-printf '\n# older recorded bundled bash_profile version\n' >>"$doctor_home/.bash_profile"
-doc_dm_sum="$(sha256sum <"$doctor_home/.bash_profile")"
-printf '%s  .bash_profile\n' "${doc_dm_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
-printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
-doc_rc=0
-doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink $doctor_home/.xinitrc — restore with: $CMD_INSTALL --de <id> once the Display managers check passes)"* ||
-  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de <id> once the Display managers check passes)"* ]]; then
-  doctor_ok=0
-  doctor_report+=" dm-unit-file-wait-no-desktop rc=$doc_rc out=[$doc_out];"
-fi
-# So do the other install re-run remedies, those of the Install choices check and of a launcher without a saved
-# desktop, and the --fix remedies for a GNOME PAM block left on an xfce install. A symlinked state path names
-# --update instead, which does not stop on display-manager.service, so its remedy does not wait for that check.
-for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-link wl-dir xi-dir-link xi-dir \
-  no-launcher pam-no-type-file pam-no-user-gate pam-no-block; do
+# for that check too. So do the other install re-run remedies, those of the Install choices check and of a launcher
+# without a saved desktop, and the --fix remedies for the GNOME PAM lines left on an xfce install: a block without its
+# type file, a block without its user gate, and a type file left without the block. A symlinked state path names
+# --update instead, which does not stop on display-manager.service, so its remedy waits for the Home directory check
+# alone. Every row runs with a safe home, then with a home symlink root alone does not control (a missing home would
+# hide the launcher fixtures from the doctor), where the remedies wait for both checks; the no-desktop row and the
+# five launcher rows run a third time on that home without display-manager.service, where they wait for the Home
+# directory check alone.
+for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
+  refused-no-unit:{no-desktop,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir}; do
+  IFS=: read -r doc_dm_home doc_dm_row <<<"$doc_dm_case"
   reset_doctor_gnome_fixture
-  printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
-  doc_dm_wait=" once the Display managers check passes"
+  [[ "$doc_dm_home" == refused-no-unit ]] ||
+    printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  case "$doc_dm_home" in
+    safe) doc_dm_wait=" once the Display managers check passes" doc_dm_home_wait="" ;;
+    refused) doc_dm_wait=" once the Home directory and Display managers checks pass" doc_dm_home_wait=" once the Home directory check passes" ;;
+    *) doc_dm_wait=" once the Home directory check passes" doc_dm_home_wait=" once the Home directory check passes" ;;
+  esac
+  doc_dm_also=""
   case "$doc_dm_row" in
-    wl-* | xi-* | no-launcher) rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices" ;;
+    no-desktop | wl-* | xi-* | no-launcher) rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices" ;;
     pam-*) printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices" ;;
   esac
   case "$doc_dm_row" in
+    no-desktop)
+      ln -s -- "$doctor_home/.xinitrc-missing" "$doctor_home/.xinitrc"
+      printf '\n# older recorded bundled bash_profile version\n' >>"$doctor_home/.bash_profile"
+      doc_dm_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+      printf '%s  .bash_profile\n' "${doc_dm_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+      doc_dm_want="broken symlink $doctor_home/.xinitrc — restore with: $CMD_INSTALL --de <id>"
+      doc_dm_also="Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de <id>"
+      ;;
     state-link)
       mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
       ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
       doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd"
-      doc_dm_wait=""
+      doc_dm_wait="$doc_dm_home_wait"
       ;;
     choices-link)
       mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
@@ -23689,14 +23694,30 @@ for doc_dm_row in state-link choices-link state-file choices-dir wl-link wl-dir-
       doc_dm_want="PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf) — fix with: $CMD_INSTALL --fix"
       ;;
   esac
+  doc_dm_root=""
+  if [[ "$doc_dm_home" != safe ]]; then
+    # A home link in a directory others can write, as the symlinked-home rows build it: the doctor refuses that home
+    # but still reads the fixtures through it.
+    doc_dm_mode="$(stat -c %a -- "$doctor_dir")"
+    mv "$doctor_home" "$doctor_dir/home_real"
+    ln -s "$doctor_dir/home_real" "$doctor_home"
+    chmod g+w "$doctor_dir"
+    doc_dm_root="$doctor_dir"
+  fi
   doc_rc=0
-  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want$doc_dm_wait)"* ]]; then
+  doc_out="$(LIGHTXDM_TRUSTED_ROOT="$doc_dm_root" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$doc_dm_home" != safe ]]; then
+    chmod "$doc_dm_mode" "$doctor_dir"
+    rm -f "$doctor_home"
+    mv "$doctor_dir/home_real" "$doctor_home"
+  fi
+  rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want$doc_dm_wait)"* ||
+    ( -n "$doc_dm_also" && "$doc_out" != *"$doc_dm_also$doc_dm_wait)"* ) ]]; then
     doctor_ok=0
-    doctor_report+=" dm-unit-file-wait-$doc_dm_row rc=$doc_rc out=[$doc_out];"
+    doctor_report+=" dm-unit-file-wait-$doc_dm_home-$doc_dm_row rc=$doc_rc out=[$doc_out];"
   fi
 done
-rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
 rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/sddm.service" "$doctor_dir/units"
 
 # Autologin enabled alongside configured PAM keyring emits warning
