@@ -4261,6 +4261,7 @@ inspect_gpg_setup_status() {
   GPG_SETUP_STATUS_BACKEND=""
   GPG_SETUP_STATUS_PIN_OUTSIDE=0
   GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  GPG_SETUP_STATUS_PIN_BARE=0
   GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
 
   if ! rel="$(_gpg_conf_relpath 0)"; then
@@ -4351,11 +4352,25 @@ inspect_gpg_setup_status() {
     if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
       GPG_SETUP_STATUS_PIN_OUTSIDE=1
     fi
-    if [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+([^[:space:]#]+) ]]; then
-      # gpg-agent applies options in order, so the last pinentry-program line wins, block or not.
+    if [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+(.*[^[:space:]]) ]]; then
+      # gpg-agent applies options in order, so the last pinentry-program line wins, block or not. Its value is read
+      # as gpg-agent 2.4 does: '#' and inner spaces belong to it, a leading double quote and the trailing one go,
+      # a leading ~/ is the home directory (known limit: a leading ~name/ is not expanded here), and an empty value
+      # ("") runs gpg-agent's default pinentry, which gpgconf lists.
       GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
+      if [[ "$GPG_SETUP_STATUS_PINENTRY" == \"* ]]; then
+        GPG_SETUP_STATUS_PINENTRY="${GPG_SETUP_STATUS_PINENTRY#\"}"
+        GPG_SETUP_STATUS_PINENTRY="${GPG_SETUP_STATUS_PINENTRY%\"}"
+      fi
+      [[ "$GPG_SETUP_STATUS_PINENTRY" != \~/* ]] || GPG_SETUP_STATUS_PINENTRY="${home%/}/${GPG_SETUP_STATUS_PINENTRY#\~/}"
+      if [[ -z "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+        GPG_SETUP_STATUS_PINENTRY="$(gpgconf --list-components 2>/dev/null | sed -n 's/^pinentry:[^:]*://p')"
+        [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]] || GPG_SETUP_STATUS_PINENTRY="/usr/bin/pinentry"
+      fi
       GPG_SETUP_STATUS_PIN_OVERRIDDEN=$((1 - inside))
       [[ $inside -eq 0 ]] || managed_pin="$GPG_SETUP_STATUS_PINENTRY"
+    elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+      GPG_SETUP_STATUS_PIN_BARE=1
     fi
   done <"$target"
 
@@ -4374,6 +4389,8 @@ inspect_gpg_setup_status() {
       GPG_SETUP_STATUS_BACKEND="gnome"
     fi
   fi
+  # gpg-agent does not start at all with a pinentry-program line without a value ('missing argument'), wherever it lies.
+  [[ $GPG_SETUP_STATUS_PIN_BARE -eq 0 ]] || GPG_SETUP_STATUS_PINENTRY_OK="false"
 
   if [[ $marker_rc -eq 1 ]]; then
     GPG_SETUP_STATUS_STATE="malformed"
@@ -4383,7 +4400,9 @@ inspect_gpg_setup_status() {
     GPG_SETUP_STATUS_TEXT="managed"
     [[ $GPG_SETUP_STATUS_PIN_OVERRIDDEN -eq 0 ]] || GPG_SETUP_STATUS_TEXT+=", overridden by a pinentry-program line outside the block"
     GPG_SETUP_STATUS_TEXT+=" (${GPG_SETUP_STATUS_PINENTRY:-missing pinentry-program}; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
-    if [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
+    if [[ $GPG_SETUP_STATUS_PIN_BARE -eq 1 ]]; then
+      GPG_SETUP_STATUS_TEXT+=" [pinentry-program line without a value]"
+    elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
       GPG_SETUP_STATUS_TEXT+=" [pinentry missing or not executable]"
     fi
   else
@@ -4408,6 +4427,7 @@ show_install_status() {
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  local GPG_SETUP_STATUS_PIN_BARE=0
   inspect_gpg_setup_status
 
   local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
@@ -7046,11 +7066,18 @@ run_doctor() {
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  local GPG_SETUP_STATUS_PIN_BARE=0
   inspect_gpg_setup_status
   case "$GPG_SETUP_STATUS_STATE" in
     managed)
       if [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
         diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
+      elif [[ "$GPG_SETUP_STATUS_PIN_BARE" == 1 ]]; then
+        # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
+        printf -v diag_msg '%s has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
       else
         local gpg_fix="rerun: $install_cmd --setup-gpg auto"
         # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the

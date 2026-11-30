@@ -32733,6 +32733,81 @@ then
   sg_report+=" [status-doc-overridden-pinentry rc=$sg_st_ovr_rc txt=$sg_st_ovr_txt repro=$sg_ovr_repro_line doc=$sg_doc_ovr pre=$sg_st_pre pre_txt=$sg_st_pre_txt doc_pre=$sg_doc_pre]"
 fi
 
+# gpg-agent keeps '#' and inner spaces in a pinentry-program value, strips its surrounding double quotes, expands
+# a leading ~/ to the home directory and runs its default pinentry (which gpgconf lists) for an empty "" value, so
+# --status and --doctor check that path; it does not start at all with a pinentry-program line without a value, so
+# --status names that line and --doctor fails on it without --setup-gpg advice
+mkdir -p "$sg_case/home/.gnupg" "$sg_case/home/bin" "$sg_case/my tools"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/home/bin/pw"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/my tools/pinentry"
+# Here gpgconf lists ~/bin/pw as gpg-agent's default pinentry.
+mv "$sg_case/bin/gpgconf" "$sg_case/gpgconf.logging"
+printf '%s\n' '#!/usr/bin/env bash' "echo 'pinentry:Passphrase Entry:$sg_case/home/bin/pw'" >"$sg_case/bin/gpgconf"
+chmod +x "$sg_case/home/bin/pw" "$sg_case/my tools/pinentry" "$sg_case/bin/gpgconf"
+for sg_val_name in tilde quoted space unmanaged-tilde comment empty bare; do
+  sg_val_exec=true
+  sg_val_want=ok
+  case "$sg_val_name" in
+    tilde | unmanaged-tilde) sg_val_line='pinentry-program ~/bin/pw' sg_val_bin="$sg_case/home/bin/pw" ;;
+    quoted) sg_val_line="pinentry-program \"$sg_case/bin/pinentry-gnome3\"" sg_val_bin="$sg_case/bin/pinentry-gnome3" ;;
+    space) sg_val_line="pinentry-program $sg_case/my tools/pinentry" sg_val_bin="$sg_case/my tools/pinentry" ;;
+    comment) sg_val_line="pinentry-program $sg_case/bin/pinentry-gnome3 # note" sg_val_bin="$sg_case/bin/pinentry-gnome3 # note" sg_val_exec=false sg_val_want=fail ;;
+    empty) sg_val_line='pinentry-program ""' sg_val_bin="$sg_case/home/bin/pw" ;;
+    bare) sg_val_line='pinentry-program' sg_val_bin="$sg_case/bin/pinentry-qt" sg_val_exec=false sg_val_want=fail ;;
+  esac
+  if [[ "$sg_val_name" == unmanaged-* ]]; then
+    printf '%s\n' "$sg_val_line" >"$sg_conf"
+    sg_val_want=""
+  else
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\n%s\n' "$sg_case" "$sg_val_line" >"$sg_conf"
+  fi
+  set +e
+  sg_val_st="$(run_sg_cmd --status --json 2>"$sg_case/st_val.err")"
+  sg_val_st_rc=$?
+  sg_val_txt="$(run_sg_cmd --status 2>&1)"
+  sg_val_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_val.err")"
+  set -e
+  if [[ $sg_val_st_rc -ne 0 || -s "$sg_case/st_val.err" || -s "$sg_case/doc_val.err" ||
+    ( "$sg_val_name" == tilde && "$sg_val_txt" != *"outside the block ($sg_case/home/bin/pw; ssh-support=false) (~/.gnupg/gpg-agent.conf)"$'\n'* ) ||
+    ( "$sg_val_name" == bare && "$sg_val_txt" != *"managed ($sg_case/bin/pinentry-qt; ssh-support=false) (~/.gnupg/gpg-agent.conf) [pinentry-program line without a value]"$'\n'* ) ]] ||
+    ! NAME="$sg_val_name" ST="$sg_val_st" DOC="$sg_val_doc" BIN="$sg_val_bin" EXEC="$sg_val_exec" WANT="$sg_val_want" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["pinentry_program"] == (os.environ["BIN"] or None), g
+assert g["pinentry_executable"] is (os.environ["EXEC"] == "true"), g
+if os.environ["WANT"]:
+    d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+    assert d["status"] == os.environ["WANT"], d
+    if os.environ["NAME"] == "bare":
+        assert "pinentry-program line without a value" in d["detail"] and "--setup-gpg" not in d["detail"], d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-pinentry-value($sg_val_name) rc=$sg_val_st_rc st=$sg_val_st txt=$sg_val_txt doc=$sg_val_doc]"
+  fi
+done
+mv "$sg_case/gpgconf.logging" "$sg_case/bin/gpgconf"
+# A value-less line after a block whose pinentry is missing: no rerun advice, and --setup-gpg leaves the file alone
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program\n' >"$sg_conf"
+sg_bare_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_doc_bare="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_bare.err")"
+sg_bare_set_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)"
+sg_bare_set_rc=$?
+set -e
+sg_bare_sha_after="$(sha256sum <"$sg_conf")"
+rm -rf "$sg_case/home/.gnupg" "$sg_case/home/bin" "$sg_case/my tools"
+if [[ -s "$sg_case/doc_bare.err" || $sg_bare_set_rc -ne 0 || "$sg_bare_sha_after" != "$sg_bare_sha" ]] ||
+  ! DOC="$sg_doc_bare" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "--setup-gpg auto" not in d["detail"], d
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-bare-pinentry doc=$sg_doc_bare set_rc=$sg_bare_set_rc set=$sg_bare_set_out]"
+fi
+
 if [[ $sg_ok -eq 1 ]]; then
   pass "install.sh --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] resolution, permissions, reload, and symlink safety"
 else
