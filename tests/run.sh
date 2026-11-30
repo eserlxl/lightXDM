@@ -23127,10 +23127,11 @@ fi
 
 # A pause marker --recover cannot delete gets the remedy --recover gives, in the Wayland, session-journal and X11
 # advice alike: a directory is moved aside (the home has a space, so the pin checks the quoting), and a read-only
-# ~/.config/lightxdm gets its permission fix first, as touching session-journal needs it too (root can write it)
+# ~/.config/lightxdm gets its permission fix first, as touching session-journal needs it too (root can write it). With
+# no desktop saved, the active ~/.xinitrc gives the X11 advice and an active ~/.wayland-session the Wayland one.
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
-for doc_pause_branch in wayland journal x11; do
+for doc_pause_branch in wayland journal x11 x11-nodesk wayland-nodesk; do
   for doc_pause_case in dir read-only; do
     [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
     doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
@@ -23138,10 +23139,19 @@ for doc_pause_branch in wayland journal x11; do
     if [[ $doc_pause_branch == journal ]]; then
       : >"${doc_pause_marker%/*}/session-journal"
       doc_pause_log='check logs: journalctl -b -t lightxdm'
-    elif [[ $doc_pause_branch == x11 ]]; then
+    elif [[ $doc_pause_branch == x11* ]]; then
       printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
       doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
     fi
+    # With no desktop saved, the active launcher picks the advice. Both branches get xfce's ~/.xinitrc: x11-nodesk
+    # removes the reset's ~/.wayland-session so the ~/.xinitrc is active, and in wayland-nodesk the executable
+    # ~/.wayland-session shadows it, so an ~/.xinitrc that is only present cannot pass for the active one. Paths are
+    # named in full: the reset set doctor_home for its own call only.
+    if [[ $doc_pause_branch == *-nodesk ]]; then
+      rm -f "$doctor_state/lightxdm/install-choices"
+      cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doc_pause_home/.xinitrc"
+    fi
+    [[ $doc_pause_branch != x11-nodesk ]] || rm -f "$doc_pause_home/.wayland-session"
     if [[ $doc_pause_case == dir ]]; then
       mkdir "$doc_pause_marker"
       printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
