@@ -23241,16 +23241,32 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" ==
   doctor_report+=" doc-config-lightxdm-symlink rc=$doc_rc out=[$doc_out];"
 fi
 if [[ $EUID -ne 0 ]]; then
-  reset_doctor_gnome_fixture
-  : >"$doctor_home/.config/lightxdm/no-autostart"
-  chmod 000 "$doctor_home/.config/lightxdm"
+  # An unsearchable ~/.config/lightxdm or ~/.config, and an unreadable launcher (mode 100 keeps it the active
+  # one), get the chmod that fixes them; the home has a space, so the exact pins check the quoting too.
+  doc_perm_home="$doctor_dir/home sp"
+  for doc_perm_dir in "$doc_perm_home/.config/lightxdm" "$doc_perm_home/.config"; do
+    doctor_home="$doc_perm_home" reset_doctor_gnome_fixture
+    : >"$doc_perm_home/.config/lightxdm/no-autostart"
+    chmod 000 "$doc_perm_dir"
+    doc_rc=0
+    doc_out="$(doctor_home="$doc_perm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "$doc_perm_dir"
+    printf -v doc_perm_want 'Auto-start pause: FAIL (%s is unsearchable — fix with: chmod u+rx -- %q)' "$doc_perm_dir" "$doc_perm_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_perm_want"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+      doctor_ok=0
+      doctor_report+=" doc-config-unsearchable [$doc_perm_dir] rc=$doc_rc out=[$doc_out];"
+    fi
+  done
+  doctor_home="$doc_perm_home" reset_doctor_gnome_fixture
+  chmod 100 "$doc_perm_home/.wayland-session"
   doc_rc=0
-  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  chmod 755 "$doctor_home/.config/lightxdm"
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" != *"is unsearchable"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doc_out="$(doctor_home="$doc_perm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  printf -v doc_perm_want 'Session checks: FAIL (%s is not readable — fix with: chmod u+r -- %q)' "$doc_perm_home/.wayland-session" "$doc_perm_home/.wayland-session"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_perm_want"* ]]; then
     doctor_ok=0
-    doctor_report+=" doc-config-lightxdm-unsearchable rc=$doc_rc out=[$doc_out];"
+    doctor_report+=" doc-launcher-unreadable rc=$doc_rc out=[$doc_out];"
   fi
+  rm -rf "$doc_perm_home"
 fi
 
 reset_doctor_gnome_fixture
@@ -24568,8 +24584,11 @@ if [[ $EUID -ne 0 ]]; then
   # live run writes there (no raw shell error). The fixture makes no ~/.config/autostart, and the mode
   # goes back before each reset (rm -rf).
   dot_dir="$doctor_home/.config/autostart"
-  dot_dir_msg="Cannot search or write $dot_dir for $dot_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $dot_dir (chmod u+rwx) and re-run."
+  printf -v dot_dir_msg 'Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+    "$dot_dir" "$dot_dir" "$dot_dir" "$dot_dir"
   for dot_dir_at in "$dot_dir" "$doctor_home/.config"; do
+    printf -v dot_dir_at_msg 'Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "$dot_dir_at" "$dot_dir" "$dot_dir_at" "$dot_dir_at"
     for dot_dir_mode in 600 500; do
       reset_doctor_gnome_fixture
       mkdir -p "$dot_dir_at"
@@ -24579,7 +24598,7 @@ if [[ $EUID -ne 0 ]]; then
         # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
         rec_out="$(run_doctor_cmd $dot_dir_args 2>&1)" || rec_rc=$?
         if [[ $rec_rc -ne 1 || "$rec_out" == *"Permission denied"* || "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* ||
-          "$rec_out" != *"Cannot search or write $dot_dir_at for $dot_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $dot_dir_at (chmod u+rwx) and re-run."* ]]; then
+          "$rec_out" != *"$dot_dir_at_msg"* ]]; then
           dot_guard_ok=0
           dot_guard_report+=" unusable-dir-$dot_dir_mode [$dot_dir_at] [$dot_dir_args] rc=$rec_rc out=[$rec_out];"
         fi
@@ -25067,8 +25086,9 @@ if [[ $EUID -ne 0 ]]; then
   unr_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || unr_doc_rc=$?
   chmod 644 "$doctor_home/.bash_profile"
   reset_doctor_gnome_fixture
+  printf -v unr_doc_fix 'chmod u+r -- %q' "$doctor_home/.bash_profile"
   if [[ $unr_doc_rc -eq 1 &&
-    "$unr_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — unreadable ($doctor_home/.bash_profile) (unreadable) — fix with: chmod u+r ~/.bash_profile)"* ]]; then
+    "$unr_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — unreadable ($doctor_home/.bash_profile) (unreadable) — fix with: $unr_doc_fix)"* ]]; then
     pass "--doctor tells to fix the permissions of an unreadable ~/.bash_profile instead of the --recover that refuses it"
   else
     fail "--doctor unreadable ~/.bash_profile advice (rc=$unr_doc_rc, out=$unr_doc_out)"
@@ -25636,6 +25656,8 @@ fi
 # 6) Unreadable GPG helpers are skipped by bash -n and handled by Helper dotfiles, which says to fix their
 # permissions: --recover refuses the active one (~/.gpg-agent-gnome here) and leaves the inactive one as it is
 if [[ $EUID -ne 0 ]]; then
+  printf -v doc_q_gnome '%q' "$doctor_home/.gpg-agent-gnome"
+  printf -v doc_q_kwallet '%q' "$doctor_home/.gpg-agent-kwallet"
   reset_doctor_gnome_fixture
   printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
   printf 'if true; then\n' >"$doctor_home/.gpg-agent-kwallet"
@@ -25644,7 +25666,7 @@ if [[ $EUID -ne 0 ]]; then
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 744 "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet" 2>/dev/null || true
   if [[ $doc_rc -ne 1 || "$doc_out" == *"Shell syntax"* ||
-    "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is unreadable — fix with: chmod u+r $doctor_home/.gpg-agent-gnome $doctor_home/.gpg-agent-kwallet)"* ]]; then
+    "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is unreadable — fix with: chmod u+r -- $doc_q_gnome && chmod u+r -- $doc_q_kwallet)"* ]]; then
     doc_shell_syntax_ok=0
     doc_shell_syntax_report+=" unreadable-gpg-gnome rc=$doc_rc out=[$doc_out];"
   fi
@@ -25657,7 +25679,7 @@ if [[ $EUID -ne 0 ]]; then
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 744 "$doctor_home/.gpg-agent-kwallet"
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file; $doctor_home/.gpg-agent-kwallet is unreadable — move $doctor_home/.gpg-agent-gnome aside and fix permissions on $doctor_home/.gpg-agent-kwallet (chmod u+r), then run: $CMD_INSTALL --recover)"* ]]; then
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file; $doctor_home/.gpg-agent-kwallet is unreadable — move $doctor_home/.gpg-agent-gnome aside and fix permissions on $doctor_home/.gpg-agent-kwallet (chmod u+r -- $doc_q_kwallet), then run: $CMD_INSTALL --recover)"* ]]; then
     doc_shell_syntax_ok=0
     doc_shell_syntax_report+=" non-regular-and-unreadable-gpg rc=$doc_rc out=[$doc_out];"
   fi
@@ -25671,7 +25693,7 @@ if [[ $EUID -ne 0 ]]; then
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 744 "$doctor_home/.gpg-agent-gnome"
   rm -f "$doctor_dir/kwallet_target"
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is a symlink; lightXDM skips symlinks — fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r), then run: $CMD_INSTALL --recover)"* ]]; then
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is a symlink; lightXDM skips symlinks — fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r -- $doc_q_gnome), then run: $CMD_INSTALL --recover)"* ]]; then
     doc_shell_syntax_ok=0
     doc_shell_syntax_report+=" unreadable-and-symlinked-gpg rc=$doc_rc out=[$doc_out];"
   fi
@@ -25684,17 +25706,95 @@ if [[ $EUID -ne 0 ]]; then
     doc_rc=0
     doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
     chmod 755 "$doc_helper_dir"
-    if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doc_helper_dir is unsearchable — fix with: chmod u+rwx $doc_helper_dir)"* ]]; then
+    printf -v doc_q_dir '%q' "$doc_helper_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doc_helper_dir is unsearchable — fix with: chmod u+rwx -- $doc_q_dir)"* ]]; then
       doc_shell_syntax_ok=0
       doc_shell_syntax_report+=" unsearchable-dir rc=$doc_rc out=[$doc_out];"
     fi
   done
+  # ...and under a home with a space, the text after 'fix with:' pastes as is: it makes an unreadable helper
+  # readable and ~/.config/autostart searchable, with no sudo for paths the user owns, and --doctor then
+  # passes them.
+  doc_sp_home="$doctor_dir/home sp"
+  doctor_home="$doc_sp_home" reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doc_sp_home/.gpg-agent-gnome"
+  mkdir -p "$doc_sp_home/.config/autostart"
+  chmod 000 "$doc_sp_home/.gpg-agent-gnome"
+  chmod 600 "$doc_sp_home/.config/autostart"
+  doc_rc=0
+  doc_out="$(doctor_home="$doc_sp_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_sp_fix="$(sed -n 's/^Helper dotfiles: FAIL (.* — fix with: \(.*\))$/\1/p' <<<"$doc_out")"
+  doc_sp_rc=0
+  doc_sp_eval="$(eval "$doc_sp_fix" 2>&1)" || doc_sp_rc=$?
+  doc_sp_after="$(doctor_home="$doc_sp_home" run_doctor_cmd --doctor 2>&1)" || true
+  if [[ $doc_rc -ne 1 || -z "$doc_sp_fix" || "$doc_sp_fix" == *sudo* || $doc_sp_rc -ne 0 || ! -r "$doc_sp_home/.gpg-agent-gnome" ||
+    ! -x "$doc_sp_home/.config/autostart" || "$doc_sp_after" == *"Helper dotfiles"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" paste-fix-space-home rc=$doc_rc fix=[$doc_sp_fix] eval-rc=$doc_sp_rc eval=[$doc_sp_eval] out=[$doc_out] after=[$doc_sp_after];"
+  fi
+  chmod 755 "$doc_sp_home/.config/autostart"
+  rm -rf "$doc_sp_home"
 fi
 
 if [[ $doc_shell_syntax_ok -eq 1 ]]; then
   pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs and says how to fix unreadable helpers"
 else
   fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
+fi
+
+# ---------------------------------------------------------------------------
+# A path someone else owns gets its owner named: a chown back when it lies below a home the user owns, and
+# no chown for $HOME itself, a path outside it or a symlink
+# ---------------------------------------------------------------------------
+if [[ $EUID -ne 0 ]]; then
+  own_report=""
+  reset_doctor_gnome_fixture
+  ln -s /usr/share "$doctor_home/.config/autostart"
+  # HOME=/, a root-owned home, a symlink to a root-owned directory, and a root-owned directory outside the home.
+  for own_row in "/|//.config/autostart/x.desktop" "/usr|/usr/share/x.desktop" \
+    "$doctor_home|$doctor_home/.config/autostart/x.desktop" "$doctor_home|/usr/share/x.desktop"; do
+    own_row_rc=0
+    # shellcheck disable=SC2016 # expand inside the child shell
+    own_row_out="$(HOME="${own_row%%|*}" USER=testuser bash -c 'source "$1/install.sh" && check_dotfile_dir_writable "$2"' \
+      _ "$REPO_ROOT" "${own_row#*|}" 2>&1)" || own_row_rc=$?
+    if [[ $own_row_rc -ne 1 || "$own_row_out" == *chown* ||
+      "$own_row_out" != *" (owned by root) for ${own_row#*|}; fix permissions on "*" and re-run." ]]; then
+      own_report+=" [$own_row: rc=$own_row_rc out=$own_row_out]"
+    fi
+  done
+  rm -f "$doctor_home/.config/autostart"
+  if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1 && [[ -d /root && ! -x /root ]]; then
+    # run_doctor_cmd's env runs install.sh in bwrap, with the root-owned /root over ~/.config/autostart and
+    # ~/.config/lightxdm; the home has a space, so the exact chown pins check the quoting too.
+    own_home="$doctor_dir/home sp"
+    own_dir="$own_home/.config/autostart"
+    own_lxdm="$own_home/.config/lightxdm"
+    doctor_home="$own_home" reset_doctor_gnome_fixture
+    mkdir -p "$own_dir" "$doctor_dir/bwrap_bin"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q --ro-bind /root %q /usr/bin/env "$@"\n' "$own_dir" "$own_lxdm" >"$doctor_dir/bwrap_bin/env"
+    chmod +x "$doctor_dir/bwrap_bin/env"
+    own_owner="$(bwrap --dev-bind / / --ro-bind /root "$own_dir" stat -c %U -- "$own_dir")" || own_owner=""
+    printf -v own_cmd 'sudo chown testuser: -- %q && chmod u+rwx -- %q' "$own_dir" "$own_dir"
+    printf -v own_lxdm_cmd 'sudo chown testuser: -- %q && chmod u+rx -- %q' "$own_lxdm" "$own_lxdm"
+    own_rc=0
+    own_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --recover --dry-run 2>&1)" || own_rc=$?
+    own_doc_rc=0
+    own_doc_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --doctor 2>&1)" || own_doc_rc=$?
+    if [[ -z "$own_owner" || $own_rc -ne 1 || $own_doc_rc -ne 1 ||
+      "$own_out" != *"Cannot search or write $own_dir (owned by $own_owner) for $own_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $own_dir ($own_cmd) and re-run."* ||
+      "$own_doc_out" != *"Helper dotfiles: FAIL ($own_dir is unsearchable (owned by $own_owner) — fix with: $own_cmd)"* ||
+      "$own_doc_out" != *"Auto-start pause: FAIL ($own_lxdm is unsearchable (owned by $own_owner) — fix with: $own_lxdm_cmd)"* ]]; then
+      own_report+=" [root-owned ~/.config/autostart and ~/.config/lightxdm: owner=$own_owner rc=$own_rc/$own_doc_rc out=$own_out doctor=$own_doc_out]"
+    fi
+    rm -rf "$doctor_dir/bwrap_bin" "$own_home"
+  else
+    skip "install.sh names the owner of a root-owned ~/.config/autostart and chowns it back (needs bwrap, unprivileged user namespaces and an unsearchable /root)"
+  fi
+  if [[ -z "$own_report" ]]; then
+    pass "permission remedies name another owner, chown such a path back below a home the user owns, and never chown \$HOME, a path outside it or a symlink"
+  else
+    fail "permission remedies for paths another user owns:$own_report"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

@@ -814,6 +814,29 @@ check_dotfile_copyable() {
   check_dotfile_dir_writable "$target"
 }
 
+# Give the remedy for path $2, which the user needs mode $1 on, ready to paste (path and user shell-quoted):
+# PERM_FIX is the command and PERM_ADVICE "fix with: <command>". When someone else owns the path, chmod
+# alone fails: PERM_OWNER names the owner (" (owned by <owner>)"), and the command chowns the path back
+# first only when it is no symlink (chown follows one) and lies below a $HOME the user owns (callers refuse
+# symlinked directories there first). $HOME itself, a path outside it or a symlink gets no command (and
+# PERM_ADVICE "fix permissions on <path>"), so a remedy never chowns / or /home.
+perm_fix() {
+  local home="${HOME:-}" user="${USER:-}" owner=""
+  home="${home%/}"
+  PERM_FIX="" PERM_OWNER="" PERM_ADVICE="fix permissions on $2"
+  if [[ -O "$2" ]]; then
+    printf -v PERM_FIX 'chmod %s -- %q' "$1" "$2"
+  else
+    owner="$(stat -L -c %U -- "$2" 2>/dev/null)" || owner=""
+    PERM_OWNER="${owner:+ (owned by $owner)}"
+    [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
+    if [[ -n "$user" && ! -L "$2" && "$2" == "$home"/?* && -O "${home:-/}" ]]; then
+      printf -v PERM_FIX 'sudo chown %q: -- %q && chmod %s -- %q' "$user" "$2" "$1" "$2"
+    fi
+  fi
+  [[ -z "$PERM_FIX" ]] || PERM_ADVICE="fix with: $PERM_FIX"
+}
+
 # Refuse home dotfile $1 when the nearest existing directory at or above its parent is not searchable or
 # not writable, so a run stops with this message instead of a raw shell error from the write. With $2 =
 # search only searchability counts, for a caller that writes nothing but must see whether $1 is there.
@@ -825,7 +848,8 @@ check_dotfile_dir_writable() {
   done
   [[ -n "$dir" ]] || dir="/"
   if [[ ! -x "$dir" || ( "${2:-}" != search && ! -w "$dir" ) ]]; then
-    log "Cannot search or write $dir for $1; fix permissions on $dir (chmod u+rwx) and re-run."
+    perm_fix u+rwx "$dir"
+    log "Cannot search or write $dir$PERM_OWNER for $1; fix permissions on $dir${PERM_FIX:+ ($PERM_FIX)} and re-run."
     return 1
   fi
 }
@@ -6664,7 +6688,8 @@ run_doctor() {
 
   if [[ -n "$active_launcher" ]]; then
     if [[ ! -r "$active_launcher" ]]; then
-      printf -v diag_msg '%s is not readable — fix with: chmod u+r %s' "$active_launcher" "$active_launcher"
+      perm_fix u+r "$active_launcher"
+      printf -v diag_msg '%s is not readable%s — %s' "$active_launcher" "$PERM_OWNER" "$PERM_ADVICE"
       diag_record_check "$json_mode" "Session checks" "fail" "$diag_msg"
       issues=$((issues + 1))
     else
@@ -6765,7 +6790,8 @@ run_doctor() {
           unreadable)
             # --recover refuses it too; once it is readable, the trigger and Shell syntax checks name
             # --recover if it still needs restoring.
-            printf -v diag_msg '%s (%s) — fix with: chmod u+r ~/.bash_profile' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE"
+            perm_fix u+r "$HOME/.bash_profile"
+            printf -v diag_msg '%s (%s)%s — %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$PERM_OWNER" "$PERM_ADVICE"
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
             issues=$((issues + 1))
             ;;
@@ -6865,13 +6891,15 @@ run_doctor() {
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
     issues=$((issues + 1))
   elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is unsearchable — fix permissions (chmod u+rx ~/.config)"
+    perm_fix u+rx "$HOME/.config"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is unsearchable$PERM_OWNER — $PERM_ADVICE"
     issues=$((issues + 1))
   elif [[ -L "$HOME/.config/lightxdm" || ( -e "$HOME/.config/lightxdm" && ! -d "$HOME/.config/lightxdm" ) ]]; then
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is not a real directory; lightXDM skips symlinks there"
     issues=$((issues + 1))
   elif [[ -d "$HOME/.config/lightxdm" && ! -x "$HOME/.config/lightxdm" ]]; then
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable — fix permissions (chmod u+rx ~/.config/lightxdm)"
+    perm_fix u+rx "$HOME/.config/lightxdm"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
     issues=$((issues + 1))
   elif [[ -e "$HOME/.config/lightxdm/no-autostart" || -L "$HOME/.config/lightxdm/no-autostart" ]]; then
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
@@ -6962,7 +6990,7 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_unreadable=() helper_dir=""
+  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
   if [[ $installed_any -eq 1 ]]; then
     if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
       helper_bad_dir=1
@@ -6970,15 +6998,19 @@ run_doctor() {
     elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
       helper_bad_dir=1
       helper_dir="$HOME/.config"
-      helper_issues+=("$helper_dir is unsearchable")
     elif [[ -L "$HOME/.config/autostart" || ( -e "$HOME/.config/autostart" && ! -d "$HOME/.config/autostart" ) ]]; then
       helper_bad_dir=1
       helper_warns+=("$HOME/.config/autostart is not a real directory; lightXDM skips symlinks there")
     elif [[ -d "$HOME/.config/autostart" && ! -x "$HOME/.config/autostart" ]]; then
       helper_bad_dir=1
       helper_dir="$HOME/.config/autostart"
-      helper_issues+=("$helper_dir is unsearchable")
     fi
+  fi
+  if [[ -n "$helper_dir" ]]; then
+    perm_fix u+rwx "$helper_dir"
+    helper_issues+=("$helper_dir is unsearchable$PERM_OWNER")
+    helper_steps+=("fix permissions on $helper_dir${PERM_FIX:+ ($PERM_FIX)}")
+    [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
   fi
   for helper_dot in \
     "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" \
@@ -6998,28 +7030,23 @@ run_doctor() {
       helper_issues+=("$helper_dot is not a regular file")
       helper_move+=("$helper_dot")
     elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
-      helper_issues+=("$helper_dot is unreadable")
-      helper_unreadable+=("$helper_dot")
+      perm_fix u+r "$helper_dot"
+      helper_issues+=("$helper_dot is unreadable$PERM_OWNER")
+      helper_steps+=("fix permissions on $helper_dot${PERM_FIX:+ ($PERM_FIX)}")
+      [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
-    local helper_joined="" helper_advice="" helper_fix="" helper_steps=() helper_perm=${#helper_unreadable[@]}
+    local helper_joined="" helper_advice=""
     printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
     # --recover refuses a helper that is not a regular file until it is moved aside, and an unreadable
     # helper or a directory it cannot search until its permissions are fixed; when only permissions are
-    # wrong (no symlink either), the files are intact once they are fixed and need no --recover.
-    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps+=("move ${helper_move[*]} aside")
-    if [[ ${#helper_unreadable[@]} -gt 0 ]]; then
-      helper_fix="chmod u+r ${helper_unreadable[*]}"
-      helper_steps+=("fix permissions on ${helper_unreadable[*]} (chmod u+r)")
-    fi
-    if [[ -n "$helper_dir" ]]; then
-      helper_perm=$((helper_perm + 1))
-      helper_fix+="${helper_fix:+ and }chmod u+rwx $helper_dir"
-      helper_steps+=("fix permissions on $helper_dir (chmod u+rwx)")
-    fi
-    if [[ $helper_perm -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
-      helper_advice="fix with: $helper_fix"
+    # wrong (no symlink either), the files are intact once they are fixed and need no --recover, so the
+    # fix commands, joined with && to paste as one line, are the advice (when each path has one).
+    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps=("move ${helper_move[*]} aside" "${helper_steps[@]}")
+    if [[ ${#helper_fixes[@]} -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
+      printf -v helper_advice '%s && ' "${helper_fixes[@]}"
+      helper_advice="fix with: ${helper_advice% && }"
     elif [[ ${#helper_steps[@]} -eq 0 ]]; then
       helper_advice="inspect or restore with: $recover_cmd"
     else
