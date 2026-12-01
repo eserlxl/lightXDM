@@ -141,13 +141,38 @@ machine_login_is_fresh() {
 }
 
 plan_install_owner() {
-  local allow_claim="$1"
+  local allow_claim="$1" preview="$2" dir="${MACHINE_OWNER_FILE%/*}"
+  # --update reuses this decision and descriptor when it applies the saved choices.
+  [[ -z "${install_uid:-}" ]] || return 0
+  resolve_desktop_user || return 1
+  install_uid="$(login_actor_uid)" || return 1
   inspect_machine_owner
+  if [[ "$MACHINE_OWNER_UID" != none || "${UPDATE_RUN:-0}" == 1 || ! "$install_uid" =~ ^[1-9][0-9]*$ ]]; then
+    allow_claim=0
+  fi
+  if [[ $preview -eq 0 ]]; then
+    if [[ $allow_claim -eq 1 && ! -d "$dir" ]]; then
+      # A configured home cannot claim the machine. For a possible first install,
+      # create the lock directory before reading PAM or the rollback records.
+      local choices
+      choices="$(install_choices_file)"
+      if [[ -e "$choices" || -L "$choices" ]]; then
+        allow_claim=0
+      else
+        check_root || return 1
+        authenticate_sudo "$non_interactive" "$DESKTOP_USER"
+        sudo_ready=1
+        sudo install -d -m755 -- "$dir" || return 1
+      fi
+    fi
+    if machine_owner_matches "$install_uid" || [[ $allow_claim -eq 1 ]]; then
+      lock_machine_owner || return 1
+    fi
+  fi
   shared_login=0 claim_owner=0
   if machine_owner_matches "$install_uid"; then
     shared_login=1
-  elif [[ "$MACHINE_OWNER_UID" == none && "$allow_claim" == 1 && "${UPDATE_RUN:-0}" != 1 && "$install_uid" =~ ^[1-9][0-9]*$ ]] &&
-    machine_login_is_fresh; then
+  elif [[ "$MACHINE_OWNER_UID" == none && $allow_claim -eq 1 ]] && machine_login_is_fresh; then
     shared_login=1 claim_owner=1
     OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
   else
@@ -167,44 +192,21 @@ write_machine_owner() (
   trap - EXIT
 )
 
-assign_machine_owner() {
-  local uid="$1" transfer="$2" dir="${MACHINE_OWNER_FILE%/*}"
-  shift 2
-  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
-  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
-    "$@" install -d -m755 -- "$dir" || return 1
-  fi
-  lock_machine_owner -x || return 1
-  if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
-    if [[ -z "$MACHINE_OWNER_UID" || "$MACHINE_OWNER_UID" == unknown || ( "$transfer" != 1 && "$MACHINE_OWNER_UID" != none ) ]]; then
-      log "$OWNER_NOTE"
-      return 1
-    fi
-    if [[ "$transfer" == 0 ]] && ! machine_login_is_fresh; then
-      log "$OWNER_NOTE"
-      return 1
-    fi
-    write_machine_owner "$uid" "$@" || return 1
-  fi
-  log "Machine login owner: UID $uid."
-}
-
-begin_install_login_changes() {
-  if [[ $claim_owner -eq 1 ]]; then
-    assign_machine_owner "$install_uid" 0 sudo || return 1
-    exec {owner_lock_fd}<&-
-  fi
-  require_machine_owner "$install_uid"
-}
-
 set_machine_owner() {
-  local user="$1" preview="$2" entry name uid owner_lock_fd
+  local user="$1" preview="$2" entry name uid dir="${MACHINE_OWNER_FILE%/*}"
   if ! entry="$(getent passwd "$user")" ||
     ! IFS=: read -r name _ uid _ <<<"$entry" || [[ "$name" != "$user" || ! "$uid" =~ ^[1-9][0-9]*$ ]]; then
     log "Choose an existing non-root account for --set-owner."
     return 1
   fi
-  inspect_machine_owner
+  if [[ $preview -eq 0 && $EUID -eq 0 ]]; then
+    if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+      install -d -m755 -- "$dir" || return 1
+    fi
+    lock_machine_owner || return 1
+  else
+    inspect_machine_owner
+  fi
   log "$OWNER_NOTE"
   [[ -n "$MACHINE_OWNER_UID" && "$MACHINE_OWNER_UID" != unknown ]] || return 1
   if [[ "$preview" == 1 ]]; then
@@ -215,7 +217,10 @@ set_machine_owner() {
     log "Run sudo $(script_cmd install.sh) --set-owner $(printf '%q' "$name") to assign the machine login configuration."
     return 1
   fi
-  assign_machine_owner "$uid" 1
+  if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
+    write_machine_owner "$uid" || return 1
+  fi
+  log "Machine login owner: UID $uid."
 }
 
 # Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
@@ -8632,12 +8637,10 @@ inspect_fix_pam_state() {
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
   local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
+  plan_install_owner 0 "$preview" || return 1
   validate_repair_target_de "--fix" "$target_de" || return 1
   target_de="$REPAIR_TARGET_DE"
-  resolve_desktop_user || return 1
   local real_user="$DESKTOP_USER"
-  install_uid="$(login_actor_uid)" || return 1
-  plan_install_owner 0
   log "$OWNER_NOTE"
   [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
 
@@ -8955,9 +8958,6 @@ run_fix() {
   if [[ $need_sudo -eq 1 ]]; then
     check_root || return $?
     authenticate_sudo "$non_interactive" "$real_user"
-    if [[ $shared_login -eq 1 ]]; then
-      begin_install_login_changes || return 1
-    fi
     if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
       inspect_fix_pam_state 0 "$target_de" "$real_user" || return 1
     fi
@@ -10446,9 +10446,9 @@ _login_mode_sudo_script() {
       "POLKIT_RULE=${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
     )
     [[ -n "${SYSTEMD_RUN_DIR:-}" ]] && env_vars+=("SYSTEMD_RUN_DIR=$SYSTEMD_RUN_DIR")
-    sudo env "${env_vars[@]}" bash "$@"
+    sudo env "${env_vars[@]}" bash "$@" <&"${owner_lock_fd:-0}"
   else
-    sudo bash "$@"
+    sudo bash "$@" <&"${owner_lock_fd:-0}"
   fi
 }
 
@@ -10561,14 +10561,12 @@ run_login_mode() {
   if [[ $preview -eq 0 ]]; then
     check_root || return $?
   fi
-  resolve_desktop_user || return 1
+  plan_install_owner 0 "$preview" || return 1
   local real_user="$DESKTOP_USER"
   if [[ -z "$real_user" || "$real_user" == -* || "$real_user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
     log "ERROR: Invalid user name: $real_user"
     return 1
   fi
-  install_uid="$(login_actor_uid)" || return 1
-  plan_install_owner 0
   log "$OWNER_NOTE"
   [[ $shared_login -eq 1 ]] || return 1
 
@@ -10652,7 +10650,6 @@ run_login_mode() {
     fi
 
     authenticate_sudo "$non_interactive" "$real_user"
-    begin_install_login_changes || return 1
     _login_mode_check_dropin_paths 1 1 || return 1
     if _lm_test_path 1 -d "$PAM_KEYRING_STATE" && ! _lm_test_path 1 -L "$PAM_KEYRING_STATE"; then
       log "ERROR: $PAM_KEYRING_STATE is a directory; expected a regular state file."
@@ -10705,7 +10702,6 @@ run_login_mode() {
   if [[ $preview -eq 0 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
     authenticate_sudo "$non_interactive" "$real_user"
-    begin_install_login_changes || return 1
   fi
   local resolved_keyring=""
   if [[ $no_keyring -eq 0 ]]; then
@@ -11108,9 +11104,15 @@ run_dotfile_updates() {
 # --- Main ---
 
 main() {
-  local DESKTOP_USER="$DESKTOP_USER"
-  local install_uid="" shared_login=1 claim_owner=0 owner_lock_fd set_owner=""
-  local UPDATE_SUDO_READY="${UPDATE_SUDO_READY:-0}"
+  local install_uid="" shared_login=1 claim_owner=0 owner_lock_fd="" sudo_ready=0 rc
+  install_main "$@"
+  rc=$?
+  [[ -z "$owner_lock_fd" ]] || exec {owner_lock_fd}<&-
+  return "$rc"
+}
+
+install_main() {
+  local DESKTOP_USER="$DESKTOP_USER" set_owner=""
   local display_manager_disabled=0
   local de=""
   local de_specified=0
@@ -11679,14 +11681,12 @@ EOF
       log "--update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run $(script_cmd install.sh) with its options."
       exit 1
     fi
-    install_uid="$(login_actor_uid)" || return 1
-    plan_install_owner 0
+    plan_install_owner 0 "$dry_run" || return 1
     if [[ $dry_run -eq 0 && ( $EUID -eq 0 || $shared_login -eq 1 ) ]]; then
       check_root || exit $?
     fi
     check_home_dir_safe || exit 1
     saved_install_de >/dev/null || exit 1
-    resolve_desktop_user || return 1
     if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||
         pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
@@ -11694,7 +11694,7 @@ EOF
         pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1
     }; then
       authenticate_sudo "$non_interactive" "$DESKTOP_USER"
-      UPDATE_SUDO_READY=1
+      sudo_ready=1
     fi
     if [[ $shared_login -eq 1 ]]; then
       start_update_run "$dry_run"
@@ -11711,7 +11711,7 @@ EOF
       saved_args+=(--non-interactive)
     fi
     log "Updating with the saved choices: ${saved_args[*]}"
-    main "${saved_args[@]}"
+    install_main "${saved_args[@]}"
     return
   fi
   if [[ -n "$check_keyring" ]]; then
@@ -11857,6 +11857,7 @@ EOF
     fi
     # The saved desktop skips the session-template check below: lightXDM installed it, and ~/.xinitrc
     # keeps working after its template is gone.
+    plan_install_owner 0 "$dry_run" || return 1
     if [[ $de_specified -eq 0 ]]; then
       de="$(saved_install_de)" || exit 1
       de_specified=1
@@ -12079,10 +12080,8 @@ EOF
   if [[ $pam_only -eq 0 ]]; then
     check_home_dir_safe || exit 1
   fi
-  resolve_desktop_user || return 1
+  plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
-  install_uid="$(login_actor_uid)" || return 1
-  plan_install_owner "$((pam_only == 0))"
   if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1
@@ -12151,7 +12150,7 @@ EOF
   fi
 
   log "$OWNER_NOTE"
-  if [[ $UPDATE_SUDO_READY -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then
+  if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then
     check_root
     authenticate_sudo "$non_interactive" "$real_user"
   fi
@@ -12221,7 +12220,6 @@ EOF
   fi
 
   if [[ $pam_only -eq 1 ]]; then
-    begin_install_login_changes || return 1
     if [[ $no_keyring -eq 1 ]]; then
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
@@ -12270,8 +12268,9 @@ EOF
     exit "$install_status"
   ' EXIT
 
-  if [[ $shared_login -eq 1 ]]; then
-    begin_install_login_changes || exit 1
+  if [[ $claim_owner -eq 1 ]]; then
+    write_machine_owner "$install_uid" sudo || exit 1
+    log "Machine login owner: UID $install_uid."
   fi
   RECORDED_PACKAGES=()
   if [[ $shared_login -eq 0 ]]; then

@@ -485,6 +485,7 @@ main() {
     exit 1
   fi
 
+  require_machine_owner "$pw_uid" "$actor_uid" || return 1
   check_tty1_getty || return 1
 
   if command -v homectl >/dev/null 2>&1 && homectl inspect "$target_user" >/dev/null 2>&1; then
@@ -492,7 +493,6 @@ main() {
   fi
 
   validate_override_paths 1 || exit 1
-  require_machine_owner "$pw_uid" "$actor_uid" || return 1
   # --status reads the drop-in without sudo, so never inherit a stricter root umask.
   umask 022
   mkdir -p "$OVERRIDE_DIR"

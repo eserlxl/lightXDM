@@ -1724,9 +1724,7 @@ main() {
         echo "Please run as root (with sudo)."
         return 1
       fi
-      local lock_mode=-x
-      [[ $keyring_only -eq 0 ]] || lock_mode=-s
-      lock_machine_owner "$lock_mode" || return 1
+      lock_machine_owner || return 1
       machine_owner_matches "$target_uid" "$actor_uid" || shared_login=0
     fi
   fi
@@ -1796,8 +1794,8 @@ main() {
     exit 0
   fi
 
-  # Save the owner record path before the autologin subshell re-applies common.sh's default.
-  local owner_file="$MACHINE_OWNER_FILE"
+  # Save the owner record path and lock fd before the autologin subshell re-applies common.sh.
+  local owner_file="$MACHINE_OWNER_FILE" lock_fd="$owner_lock_fd"
   # Remove the autologin drop-in and any legacy lightXDM-written override.conf (OVERRIDE_DIR
   # selects the getty@tty1 drop-in directory); a failed daemon-reload stops the uninstall.
   (
@@ -1914,8 +1912,12 @@ main() {
     if [[ $home_cleanup_status -eq 0 ]]; then
       rm -f -- "$owner_file"
     fi
-    # install.sh creates the state directory even when it disables nothing.
-    rmdir --ignore-fail-on-non-empty "$(dirname -- "$DM_STATE_FILE")" 2>/dev/null || true
+    # Keep the directory used for flock, including between uninstall and a fresh install.
+    local state_dir
+    state_dir="$(dirname -- "$DM_STATE_FILE")"
+    if [[ ! "$state_dir" -ef "/dev/fd/$lock_fd" ]]; then
+      rmdir --ignore-fail-on-non-empty "$state_dir" 2>/dev/null || true
+    fi
   fi
 
   if [[ $home_cleanup_status -ne 0 ]]; then

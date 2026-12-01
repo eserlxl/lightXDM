@@ -2361,6 +2361,7 @@ grep_bin="$(command -v grep)"
 bash_bin="$(command -v bash)"
 ln -sf "$STUB_BIN/stat" "$no_sudo_path/stat"
 ln -sf "$STUB_BIN/id" "$no_sudo_path/id"
+ln -sf "$(command -v flock)" "$no_sudo_path/flock"
 ln -sf "$grep_bin" "$no_sudo_path/grep"
 ln -sf "$bash_bin" "$no_sudo_path/bash"
 ln -sf "$STUB_BIN/systemctl" "$no_sudo_path/systemctl"
@@ -34425,6 +34426,76 @@ cp "$REPO_ROOT/pam/gnome-session-type.conf" "$lm_case/sim/pam/gnome-session-type
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/uninstall.sh" >"$lm_case/sim/uninstall.sh"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$lm_case/sim/enable-autologin.sh"
 chmod +x "$lm_case/sim/install.sh" "$lm_case/sim/uninstall.sh" "$lm_case/sim/enable-autologin.sh"
+
+# Pause a live update at its first PAM snapshot. All other writers must see a
+# busy machine, and killing the update must allow a new install to finish.
+machine_login_lock_case() (
+  local machine="$TMP_DIR/machine-lock" holder ready out
+  local state="$machine/etc/lightxdm" login="$machine/etc/login"
+  local fixture=(env HOME="$machine/home" USER=testuser XDG_STATE_HOME="$machine/home/.local/state"
+    MACHINE_OWNER_FILE="$state/owner-uid" DM_STATE_FILE="$state/disabled-display-managers"
+    LOGIN_FILE="$login" PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" OVERRIDE_DIR="$machine/getty.d"
+    AUTOLOGIN_DROPIN_DIR="$machine/getty.d" DISPLAY_MANAGER_LINK="$machine/display-manager.service"
+    POLKIT_RULE="$machine/polkit" STUB_LOG="$machine/log" PATH="$machine/bin:$sudo_pw_dir:$PATH")
+  mkdir -p "$machine"/{bin,etc,home}
+  cp "$TMP_DIR/gnome-original" "$login"
+  cat >"$machine/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$1" in
+  list-unit-files) echo "$TEST_DM enabled" ;;
+  is-enabled) [[ "$2" == "$TEST_DM" || "$2" == getty@tty1.service ]] && echo enabled ;;
+  disable) echo "$2" >>"$STUB_LOG" ;;
+esac
+EOF
+  chmod +x "$machine/bin/systemctl"
+  local install=(bash "$REPO_ROOT/install.sh")
+  "${fixture[@]}" TEST_DM=sddm.service "${install[@]}" --de xfce --no-packages || return 1
+
+  # exec makes the coprocess PID the installer itself. The pipes synchronize
+  # at start_update_run without sleeps or a child process holding the lock.
+  # shellcheck disable=SC2016
+  coproc { exec "${fixture[@]}" TEST_DM=gdm.service bash -c '
+    source "$1"
+    start_update_run() { echo ready; IFS= read -r -t 30 _ || exit 1; }
+    main --update
+  ' _ "$REPO_ROOT/install.sh"; }
+  holder=$!
+  trap 'kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true' EXIT
+  IFS= read -r -t 10 -u "${COPROC[0]}" ready && [[ "$ready" == ready ]] || return 1
+
+  expect_busy() {
+    if out="$("${fixture[@]}" TEST_DM=gdm.service "$@" 2>&1)" || [[ "$out" != *"Machine login configuration is busy"* ]]; then
+      echo "Expected busy from $*: $out"
+      return 1
+    fi
+  }
+  expect_busy "${install[@]}" --de gnome --no-packages --no-keyring || return 1
+  expect_busy "${install[@]}" --update || return 1
+  expect_busy "${install[@]}" --fix --de gnome || return 1
+  expect_busy "${install[@]}" --pam-only --de gnome || return 1
+  expect_busy "${install[@]}" --login-mode autologin || return 1
+  # An independently opened directory on stdin confers no lock.
+  expect_busy bash "$lm_case/sim/enable-autologin.sh" --disable <"$state" || return 1
+  expect_busy bash "$lm_case/sim/uninstall.sh" --keyring-only || return 1
+  if [[ $can_unshare -eq 1 ]]; then
+    expect_busy TARGET_HOME="$machine/home" STUB_HOME_UID="$EUID" unshare -r bash "$REPO_ROOT/uninstall.sh" || return 1
+    expect_busy unshare -r bash "$REPO_ROOT/install.sh" --set-owner "$(command -p id -un)" || return 1
+  fi
+
+  kill -TERM "$holder" || return 1
+  wait "$holder" && return 1
+  trap - EXIT
+  "${fixture[@]}" TEST_DM=gdm.service "${install[@]}" --de gnome --no-packages --no-keyring || return 1
+  [[ "$(<"$state/disabled-display-managers")" == $'sddm.service\ngdm.service' && "$(<"$state/pam-keyring")" == gnome ]] &&
+    grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$login" && grep -Fxq "$gnome_marker" "$login" &&
+    cmp -s "$login.lightxdm.bak" "$TMP_DIR/gnome-original"
+)
+if output="$(machine_login_lock_case 2>&1)"; then
+  pass "a live update excludes machine login changes and releases its lock on termination, preserving PAM and rollback records"
+else
+  fail "overlapping machine login commands (output=$output)"
+fi
 
 run_lm_sim_cmd() {
   env -u SUDO_USER \

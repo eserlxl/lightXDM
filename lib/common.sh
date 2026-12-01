@@ -64,16 +64,31 @@ login_actor_uid() {
   fi
 }
 
-# Hold the directory lock until the caller exits. Nested login-mode helpers can
-# share it. Ownership changes and full rollback take an exclusive lock.
+# Hold the directory exclusively from planning through publication. A login-mode
+# helper receives the same open file description on stdin across sudo. flock on
+# that description keeps the existing lock and also checks a direct caller's fd.
 lock_machine_owner() {
-  local mode="$1" dir="${MACHINE_OWNER_FILE%/*}"
-  root_controls_owner_path "$dir" && exec {owner_lock_fd}<"$dir" &&
-    flock "$mode" "$owner_lock_fd" && [[ "$dir" -ef "/dev/fd/$owner_lock_fd" ]] || {
-    log "Cannot lock the machine login configuration in $dir. Retry the command."
-    return 1
-  }
-  inspect_machine_owner
+  local dir="${MACHINE_OWNER_FILE%/*}" rc=0
+  if [[ -d "$dir" ]] && root_controls_owner_path "$dir"; then
+    if [[ "$dir" -ef /dev/stdin ]]; then
+      exec {owner_lock_fd}<&0 </dev/null || return 1
+    else
+      exec {owner_lock_fd}<"$dir" || return 1
+    fi
+    flock -xn "$owner_lock_fd" || rc=$?
+    if [[ $rc -eq 0 && "$dir" -ef "/dev/fd/$owner_lock_fd" ]]; then
+      inspect_machine_owner
+      return
+    fi
+    exec {owner_lock_fd}<&-
+    owner_lock_fd=""
+    if [[ $rc -eq 1 ]]; then
+      log "Machine login configuration is busy. Retry the command."
+      return 1
+    fi
+  fi
+  log "Cannot lock the machine login configuration in $dir. Retry the command."
+  return 1
 }
 
 machine_owner_matches() {
@@ -87,7 +102,7 @@ machine_owner_matches() {
 require_machine_owner() {
   inspect_machine_owner
   if machine_owner_matches "$@"; then
-    lock_machine_owner -s || return 1
+    lock_machine_owner || return 1
     machine_owner_matches "$@" && return 0
   fi
   log "$OWNER_NOTE Shared login changes require the owner."
