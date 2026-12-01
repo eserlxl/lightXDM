@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# lib/common.sh: install.sh's logging, bundled-script command, guide path and root check helpers
+# lib/common.sh: Helpers for the lightXDM install and uninstall scripts
 
 # Log a message to the console
 log() {
@@ -32,3 +32,26 @@ check_root() {
     exit 1
   fi
 }
+
+# Publish a complete edit or restore a backup at LOGIN_FILE. The installer passes sudo for
+# access to the PAM directory. Uninstall also restores missing files and replaces dangling links.
+publish_login_pam_file() (
+  local action="$1" source_file="$2" target="$LOGIN_FILE" staged
+  local elevate=("${@:3}")
+  if [[ "$action" != restore || -e "$LOGIN_FILE" ]]; then
+    IFS= read -r -d '' target < <("${elevate[@]}" readlink -ez -- "$LOGIN_FILE") || return 1
+    "${elevate[@]}" test -f "$target" || return 1
+  elif [[ "$target" != */* ]]; then
+    target="./$target"
+  fi
+  staged="$("${elevate[@]}" mktemp -- "${target%/*}/.lightxdm-login.XXXXXX")" || return 1
+  trap '"${elevate[@]}" rm -f -- "$staged"' EXIT
+  if [[ "$action" == restore ]]; then
+    "${elevate[@]}" cp -p -- "$source_file" "$staged" || return 1
+  else
+    "${elevate[@]}" tee -- "$staged" < "$source_file" > /dev/null || return 1
+    "${elevate[@]}" cp --attributes-only --preserve=mode,ownership -- "$target" "$staged" || return 1
+  fi
+  "${elevate[@]}" mv -Tf -- "$staged" "$target" || return 1
+  trap - EXIT
+)

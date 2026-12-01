@@ -2651,7 +2651,7 @@ if [[ $can_unshare -eq 0 ]]; then
 else
   no_cmp_bin="$TMP_DIR/no_cmp_bin"
   mkdir -p "$no_cmp_bin"
-  for tool in bash dirname cp rm mv sha256sum sed tail cat; do
+  for tool in bash dirname cp rm mv sha256sum sed tail cat grep mktemp readlink tee; do
     ln -sf "$(command -v "$tool")" "$no_cmp_bin/$tool"
   done
   ln -sf "$STUB_BIN/systemctl" "$no_cmp_bin/systemctl"
@@ -8569,30 +8569,30 @@ else
   fail "main interactive desktop menu selection (status=$status, log=$log_content, output=$output)"
 fi
 
-# Case 71: a failed PAM append stops main before display managers
-fail_pam_append_dir="$TMP_DIR/fail_pam_append"
-mkdir -p "$fail_pam_append_dir"
-printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fail_pam_append_dir/login"
-cat >"$fail_pam_append_dir/sudo" <<'EOF'
+# Case 71: a failed PAM rename stops main before display managers
+fail_pam_dir="$TMP_DIR/fail_pam_rename"
+mkdir -p "$fail_pam_dir"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fail_pam_dir/login"
+cat >"$fail_pam_dir/sudo" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-v" ]]; then
   echo "sudo -v" >>"$STUB_LOG"
   exit 0
 fi
-if [[ "${1:-}" == "tee" && "${2:-}" == "-a" && "${3:-}" == "$LOGIN_FILE" ]]; then
-  echo "failed PAM append" >>"$STUB_LOG"
+if [[ "${1:-}" == "mv" && "${!#}" == "$LOGIN_FILE" ]]; then
+  echo "failed PAM rename" >>"$STUB_LOG"
   exit 1
 fi
 exec "$@"
 EOF
-chmod +x "$fail_pam_append_dir/sudo"
+chmod +x "$fail_pam_dir/sudo"
 : >"$STUB_LOG"
 set +e
 # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
 output="$(
   env -u SHELLOPTS -u SUDO_USER \
-    LOGIN_FILE="$fail_pam_append_dir/login" \
-    PATH="$fail_pam_append_dir:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$fail_pam_dir/login" \
+    PATH="$fail_pam_dir:$STUB_BIN:$PATH" \
     USER="testuser" \
     bash -c '
       source "$1/install.sh"
@@ -8609,13 +8609,14 @@ log_content="$(cat "$STUB_LOG")"
 if [[ $status -ne 0 ]] &&
   grep -Fxq -- "install_packages i3" "$STUB_LOG" &&
   grep -Fxq -- "copy_dotfiles i3" "$STUB_LOG" &&
-  grep -Fxq -- "failed PAM append" "$STUB_LOG" &&
+  grep -Fxq -- "failed PAM rename" "$STUB_LOG" &&
+  cmp -s "$fail_pam_dir/login" "$fail_pam_dir/login.lightxdm.bak" &&
   [[ "$log_content" != *"disable_display_managers"* &&
     "$output" == *"$recovery_hint"* && "$output" != *"lightXDM install complete!"* ]] &&
   grep -Fxq '=> Install stopped during configure_pam; already done: install_packages copy_dotfiles' <<<"$output"; then
-  pass "main stops on PAM append failure before display managers"
+  pass "main keeps the login file and stops before display managers when the PAM rename fails"
 else
-  fail "main on PAM append failure (status=$status, log=$log_content, output=$output)"
+  fail "main on PAM rename failure (status=$status, log=$log_content, output=$output)"
 fi
 
 # Case 72: ~/.config/lightxdm/.xinitrc-<id> supports custom sessions, overrides bundled templates, survives reruns, and is recognized by uninstall.sh
@@ -12731,47 +12732,118 @@ else
   fail "GNOME configuration changed standalone module lines outside its block"
 fi
 
-# Fail each privileged write independently while allowing the backup copy to run.
-gnome_fail_bin="$TMP_DIR/gnome-fail-bin"
-mkdir -p "$gnome_fail_bin"
-cat >"$gnome_fail_bin/sudo" <<'EOF'
+# Interrupt the writer after it writes some bytes, or reject the rename of a complete file.
+pam_publish="$TMP_DIR/pam-publish"
+mkdir -p "$pam_publish/bin" "$pam_publish/target dir" "$pam_publish/home"
+cat >"$pam_publish/bin/fault" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "$GNOME_FAIL_CMD" ]]; then
-  exit 1
-fi
-exec "$@"
+cmd="${0##*/}"
+dest="${!#}"
+case "$PAM_FAULT:$cmd" in
+  config:install) exit 1 ;;
+  stage:tee) head -c 9 | /usr/bin/tee "$@" >/dev/null || exit 1 ;;
+  stage:cp)
+    [[ "${@: -2:1}" == "${LOGIN_FILE}.lightxdm.bak" ]] || exec /usr/bin/cp "$@"
+    head -c 9 -- "${LOGIN_FILE}.lightxdm.bak" >"$dest" || exit 1
+    ;;
+  rename:mv)
+    [[ "$dest" == "$PAM_TARGET" ]] || exec /usr/bin/mv "$@"
+    dest="${@: -2:1}"
+    cmp -s -- "$dest" "$PAM_EXPECTED" || exit 1
+    ;;
+  *) exec "/usr/bin/$cmd" "$@" ;;
+esac
+printf '%s\n' "$dest" >"$PAM_FAULT_PATH"
+exit 1
 EOF
-chmod +x "$gnome_fail_bin/sudo"
+chmod +x "$pam_publish/bin/fault"
+for pam_cmd in tee cp mv install; do ln -s fault "$pam_publish/bin/$pam_cmd"; done
 
-rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
-write_stock_login
-cp "$LOGIN_FILE" "$TMP_DIR/gnome-failure-stock"
-set +e
-( export PATH="$gnome_fail_bin:$PATH" GNOME_FAIL_CMD=install; configure_gnome_session_type gnome "$gnome_user" ) 2>/dev/null
-gnome_install_status=$?
-set -e
-gnome_login_unchanged=0
-cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-failure-stock" && gnome_login_unchanged=1
-gnome_config_absent=0
-[[ ! -e "$GNOME_SESSION_TYPE_DEST" ]] && gnome_config_absent=1
+run_pam_publish() (
+  export PATH="$pam_publish/bin:$PATH" PAM_FAULT="$2" PAM_TARGET="$pam_target"
+  export PAM_EXPECTED="$pam_publish/expected" PAM_FAULT_PATH="$pam_publish/fault-path"
+  case "$1" in
+    gnome) configure_gnome_session_type gnome "$gnome_user" ;;
+    keyring) configure_pam xfce ;;
+    *)
+      if [[ $can_unshare -eq 1 || $EUID -eq 0 ]]; then
+        TARGET_HOME="$pam_publish/home" OVERRIDE_DIR="$pam_publish/getty.d" \
+          DM_STATE_FILE="$pam_publish/dm" POLKIT_RULE="$pam_publish/polkit" \
+          "${uninstall_runner[@]}"
+      else
+        bash -c 'source "$1/uninstall.sh"; uninstall_login_pam 0 "${LOGIN_FILE}.lightxdm.bak"' _ "$REPO_ROOT"
+      fi
+      ;;
+  esac
+)
 
-rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
-write_stock_login
-cp "$LOGIN_FILE" "$TMP_DIR/gnome-failure-stock"
-set +e
-# A failed rewrite (tee truncates first) names the backup to restore.
-gnome_tee_out="$(export PATH="$gnome_fail_bin:$PATH" GNOME_FAIL_CMD=tee; configure_gnome_session_type gnome "$gnome_user" 2>&1)"
-gnome_tee_status=$?
-set -e
-if [[ $gnome_install_status -ne 0 && $gnome_tee_status -ne 0 &&
-  $gnome_login_unchanged -eq 1 && $gnome_config_absent -eq 1 &&
-  "$gnome_tee_out" == *"restore the original with: sudo cp -p ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"* ]]; then
-  pass "GNOME session-type configuration stops when install or login write fails"
-else
-  fail "GNOME write failures (install status=$gnome_install_status, tee status=$gnome_tee_status, stock login unchanged=$gnome_login_unchanged, config absent=$gnome_config_absent, tee output=$gnome_tee_out)"
-fi
+pam_target="$pam_publish/target dir/stack"
+for pam_op in gnome keyring restore edited; do
+  rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
+  ln -s "pam-publish/target dir/stack" "$LOGIN_FILE"
+  cp "$TMP_DIR/gnome-original" "$pam_target"
+  chmod 640 "$pam_target"
+  pam_expected_backup="$TMP_DIR/gnome-original"
+  cp "$pam_expected_backup" "$pam_publish/expected"
+  pam_faults=(stage rename)
+  case "$pam_op" in
+    gnome)
+      cp "$TMP_DIR/gnome-expected" "$pam_publish/expected"
+      pam_faults=(config stage rename)
+      ;;
+    keyring)
+      cp -p "$pam_target" "${LOGIN_FILE}.lightxdm.bak"
+      printf '%s\n%s' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$pam_target"
+      printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_publish/expected"
+      ;;
+    restore | edited)
+      # The separator before the keyring lines was added by install. The backup lacks it.
+      pam_expected_backup="$pam_publish/backup"
+      head -c -1 "$TMP_DIR/gnome-original" >"$pam_expected_backup"
+      cp "$pam_expected_backup" "${LOGIN_FILE}.lightxdm.bak"
+      chmod 604 "${LOGIN_FILE}.lightxdm.bak"
+      cp "$TMP_DIR/gnome-expected" "$pam_target"
+      printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_target"
+      if [[ "$pam_op" == restore ]]; then
+        cp "${LOGIN_FILE}.lightxdm.bak" "$pam_publish/expected"
+      else
+        printf '# administrator edit' | tee -a "$pam_target" >>"$pam_publish/expected"
+      fi
+      ;;
+  esac
+  cp "$pam_target" "$pam_publish/before"
+  pam_stat="$(stat -c '%i %u %g %a %y %z' -- "$LOGIN_FILE" "$pam_target")"
+  pam_owner_mode="$(stat -c '%u %g %a' -- "$pam_target")"
+  [[ "$pam_op" != restore ]] || pam_owner_mode="$(stat -c '%u %g %a' -- "${LOGIN_FILE}.lightxdm.bak")"
+  for pam_fault in "${pam_faults[@]}"; do
+    : >"$pam_publish/fault-path"
+    status=0
+    output="$(run_pam_publish "$pam_op" "$pam_fault" 2>&1)" || status=$?
+    pam_stage="$(cat "$pam_publish/fault-path")"
+    if [[ $status -ne 0 && -L "$LOGIN_FILE" &&
+      "$pam_stat" == "$(stat -c '%i %u %g %a %y %z' -- "$LOGIN_FILE" "$pam_target")" ]] &&
+      cmp -s "$LOGIN_FILE" "$pam_publish/before" && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$pam_expected_backup" &&
+      { [[ "$pam_fault" == config && ! -e "$GNOME_SESSION_TYPE_DEST" ]] ||
+        [[ "${pam_stage%/*}" == "${pam_target%/*}" && ! -e "$pam_stage" ]]; }; then
+      pass "PAM $pam_op keeps the login bytes, metadata and symlink on $pam_fault failure"
+    else
+      fail "PAM $pam_op on $pam_fault failure (status=$status, stage=$pam_stage, output=$output)"
+    fi
+  done
+  status=0
+  output="$(run_pam_publish "$pam_op" success 2>&1)" || status=$?
+  if [[ $status -eq 0 && "$(readlink -- "$LOGIN_FILE")" == "pam-publish/target dir/stack" &&
+    "$pam_owner_mode" == "$(stat -c '%u %g %a' -- "$pam_target")" ]] &&
+    cmp -s "$LOGIN_FILE" "$pam_publish/expected" &&
+    { [[ "$pam_op" == restore && ! -e "${LOGIN_FILE}.lightxdm.bak" ]] ||
+      { [[ "$pam_op" != restore ]] && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$pam_expected_backup"; }; }; then
+    pass "PAM $pam_op retry publishes the expected bytes and permissions through the symlink"
+  else
+    fail "PAM $pam_op retry (status=$status, output=$output)"
+  fi
+done
 
-# A staging write into $TMPDIR that fails (a full TMPDIR) stops the rewrite before sudo tee, with
+# A staging write into $TMPDIR that fails (a full TMPDIR) stops the rewrite before publication, with
 # errexit off as in the --fix and --login-mode callers; the sudo stub lifts the file-size limit, so
 # only the unprivileged staging writes fail.
 gnome_fsize_bin="$TMP_DIR/gnome-fsize-bin"
@@ -12795,14 +12867,14 @@ for gnome_fsize_de in gnome xfce; do
   set -e
   if [[ $status -eq 1 && "$output" != *"Configured GNOME session type"* ]] &&
     cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-fsize-login"; then
-    pass "GNOME session-type rewrite for $gnome_fsize_de stops before sudo tee and keeps the login file when a staging write fails"
+    pass "GNOME session-type rewrite for $gnome_fsize_de keeps the login file when a staging write fails"
   else
     fail "GNOME session-type rewrite for $gnome_fsize_de after a failed staging write (status=$status, login=$(wc -c <"$LOGIN_FILE") of $(wc -c <"$TMP_DIR/gnome-fsize-login") bytes, output=$output)"
   fi
 done
 
 # Opening the staging file can fail too (here mktemp hands back a file its owner cannot write): the
-# loop's redirection fails before any staging write, and the rewrite must still stop before sudo tee
+# loop's redirection fails before any staging write, and the rewrite must still stop
 # instead of writing the empty staging file over the login file, without blaming the login file.
 if [[ $EUID -eq 0 ]]; then
   skip "GNOME session-type rewrite with a staging file that cannot be opened (running as root)"
@@ -12827,7 +12899,7 @@ EOF
     set -e
     if [[ $status -eq 1 && "$output" != *"Configured GNOME session type"* && "$output" != *"No session line"* ]] &&
       cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-open-login"; then
-      pass "GNOME session-type rewrite for $gnome_open_de stops before sudo tee and keeps the login file when the staging file cannot be opened"
+      pass "GNOME session-type rewrite for $gnome_open_de keeps the login file when the staging file cannot be opened"
     else
       fail "GNOME session-type rewrite for $gnome_open_de with a staging file that cannot be opened (status=$status, login=$(wc -c <"$LOGIN_FILE") of $(wc -c <"$TMP_DIR/gnome-open-login") bytes, output=$output)"
     fi
@@ -15497,7 +15569,7 @@ else
   rm -rf "$past_dir"
   mkdir -p "$past_repo"
   cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$past_repo/"
-  cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$past_repo/"
+  cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$REPO_ROOT/lib" "$past_repo/"
   # An older ~/.bash_profile template and the removed separate kwallet helper exist only in the list
   { cat "$past_repo/dotfiles/.bash_profile"; echo "# older lightXDM template line"; } >"$past_dir/old_bash_profile"
   { echo "#!/bin/bash"; echo "# old kwallet header"; tail -n +3 "$past_repo/dotfiles/.gpg-agent-gnome"; } >"$past_dir/old_gpg_agent_kwallet"
@@ -34509,7 +34581,7 @@ set -e
 if [[ $lm_fail_tee_rc -eq 0 ||
   "$lm_fail_tee_out" == *"Configured pam_gnome_keyring.so"* ||
   "$lm_fail_tee_out" == *"Login mode switched to password login"* ||
-  "$lm_fail_tee_out" != *"restore the original with: sudo cp -p"* ]]; then
+  "$lm_fail_tee_out" != *"could not update $lm_case/etc/pam.d/login"* ]]; then
   lm_ok=0
   lm_report+=" [fail-sudo-tee rc=$lm_fail_tee_rc out=$lm_fail_tee_out]"
 fi

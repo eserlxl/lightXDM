@@ -2904,10 +2904,30 @@ gnome_pam_restore_cmd() {
   printf '%s\n' "$hint"
 }
 
-# A PAM write failed part-way: $LOGIN_FILE may be half-written, and its pre-lightXDM backup exists.
 pam_write_failed() {
-  log "ERROR: could not finish writing $LOGIN_FILE. Check it before logging out; if it is broken, restore the original with: sudo cp -p ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+  log "ERROR: could not update $LOGIN_FILE."
 }
+
+# Apply the backend switch in one edit, including the separator after an unterminated last line.
+write_keyring_pam_lines() (
+  local removals="$1" additions="$2" line tmp last
+  local pam_sed=(-e '')
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || pam_sed+=(-e "/^${line//./\\.}\$/d")
+  done <<<"$removals"
+  tmp="$(mktemp)" || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  # shellcheck disable=SC2024  # the temporary output file belongs to the calling user
+  sudo sed "${pam_sed[@]}" -- "$LOGIN_FILE" > "$tmp" || return 1
+  if [[ -n "$additions" ]]; then
+    last="$(tail -c 1 -- "$tmp")" || return 1
+    if [[ -n "$last" ]]; then
+      printf '\n' >> "$tmp" || return 1
+    fi
+    printf '%s\n' "$additions" >> "$tmp" || return 1
+  fi
+  publish_login_pam_file edit "$tmp" sudo
+)
 
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 configure_pam() {
@@ -3048,34 +3068,20 @@ configure_pam() {
     log "WARNING: $module is not installed (/usr/lib/security/$module); install $package or the keyring will not unlock at login."
   fi
 
-  local backup_file="${LOGIN_FILE}.lightxdm.bak"
-  if [[ -f "$backup_file" && ! -L "$backup_file" ]] ||
-    { pam_path_needs_sudo "$backup_file" 2 && ! sudo test -L "$backup_file" && sudo test -f "$backup_file"; }; then
-    local pam_sed=() stale_lines=() stale_line
-    while IFS= read -r stale_line; do
-      if [[ -n "$stale_line" ]]; then
-        stale_lines+=("$stale_line")
-        pam_sed+=(-e "/^${stale_line//./\\.}\$/d")
-      fi
-    done < <(pam_lines_to_remove "$auth_line" "$session_line" 0)
-    if [[ ${#pam_sed[@]} -gt 0 ]]; then
-      sudo sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE" || { pam_write_failed; return 1; }
-      for stale_line in "${stale_lines[@]}"; do
-        log "Removed '$stale_line' from $LOGIN_FILE."
-      done
-    fi
-  fi
-
-  local lines_to_add=()
-  mapfile -t lines_to_add < <(pam_lines_to_add "$module" "$auth_line" "$session_line" "" 0)
-
-  if [[ ${#lines_to_add[@]} -gt 0 ]]; then
+  local removals additions stale_line
+  removals="$(pam_lines_to_remove "$auth_line" "$session_line" 0)" || return 1
+  additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 0)" || return 1
+  if [[ -n "$additions" ]]; then
     prepare_login_base_record 0 || return 1
     backup_login_pam_file || return 1
-    if [[ -n "$(read_pam_file "$LOGIN_FILE" 0 | tail -c 1)" ]]; then
-      printf '\n' | sudo tee -a "$LOGIN_FILE" > /dev/null || { pam_write_failed; return 1; }
-    fi
-    printf '%s\n' "${lines_to_add[@]}" | sudo tee -a "$LOGIN_FILE" > /dev/null || { pam_write_failed; return 1; }
+  fi
+  if [[ -n "$removals" || -n "$additions" ]]; then
+    write_keyring_pam_lines "$removals" "$additions" || { pam_write_failed; return 1; }
+    while IFS= read -r stale_line; do
+      [[ -z "$stale_line" ]] || log "Removed '$stale_line' from $LOGIN_FILE."
+    done <<<"$removals"
+  fi
+  if [[ -n "$additions" ]]; then
     log "Configured $module in $LOGIN_FILE."
     record_login_base || return 1
   else
@@ -3386,8 +3392,7 @@ configure_gnome_session_type() (
     fi
   fi
   if [[ $changed -eq 1 ]]; then
-    # shellcheck disable=SC2024  # the temporary input file belongs to the calling user
-    sudo tee "$LOGIN_FILE" < "$tmp" > /dev/null || { pam_write_failed; return 1; }
+    publish_login_pam_file edit "$tmp" sudo || { pam_write_failed; return 1; }
     log "Configured GNOME session type in $LOGIN_FILE for $de."
     if [[ "$de" == gnome ]]; then
       record_login_base || return 1

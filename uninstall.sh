@@ -2,9 +2,11 @@
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
 # uninstall.sh: Revert changes made by install scripts (PAM, autologin, Polkit)
+# shellcheck source-path=SCRIPTDIR
 set -e
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 # Every keyring line lightXDM ever appended to the login file; install.sh keeps an identical list.
 readonly LIGHTXDM_KEYRING_LINES=(
@@ -850,16 +852,17 @@ cleanup_home_state_dir() {
   fi
 }
 
-# Return 0 when stdin matches backup $1 (including backups missing a trailing newline).
+# Return 0 for a match, 1 for different content, or 2 if the comparison fails.
 pam_matches_backup_stream() {
-  local backup="$1" stream_sum backup_sum
-  stream_sum="$(sha256sum)"
-  backup_sum="$(sha256sum <"$backup")"
+  local backup="$1" stream_sum backup_sum last
+  stream_sum="$(sha256sum)" || return 2
+  backup_sum="$(sha256sum <"$backup")" || return 2
   if [[ "$stream_sum" == "$backup_sum" ]]; then
     return 0
   fi
-  if [[ -s "$backup" && -n "$(tail -c 1 "$backup")" ]]; then
-    backup_sum="$( (cat -- "$backup"; printf '\n') | sha256sum )"
+  last="$(tail -c 1 -- "$backup")" || return 2
+  if [[ -n "$last" ]]; then
+    backup_sum="$(set -o pipefail; { cat -- "$backup" && printf '\n'; } | sha256sum)" || return 2
     [[ "$stream_sum" == "$backup_sum" ]] && return 0
   fi
   return 1
@@ -1462,6 +1465,67 @@ preview_uninstall() {
   printf '\n}\n'
 }
 
+# Strip managed lines from a private copy and choose between that edit and the exact backup
+# before publishing either. A backup without its last newline may match after keyring removal.
+uninstall_login_pam() (
+  local keyring_only="$1" backup_file="$2" have_backup=0 edited="$LOGIN_FILE"
+  local pam_sed=() pam_line
+  if [[ -f "$backup_file" && ! -L "$backup_file" ]]; then
+    have_backup=1
+  fi
+  if [[ -f "$LOGIN_FILE" && $keyring_only -eq 0 ]]; then
+    local gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
+    local gnome_tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
+    local gnome_user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
+    local gnome_env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
+    local line_number=0 line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line_number=$((line_number + 1))
+      if [[ "$line" == "$gnome_marker" || "$line" == "$gnome_tty_gate" || "$line" =~ $gnome_user_gate_re || "$line" == "$gnome_env_line" ]]; then
+        if [[ $have_backup -eq 0 ]] || ! grep -Fxq -- "$line" "$backup_file"; then
+          pam_sed+=(-e "${line_number}d")
+        fi
+      fi
+    done < "$LOGIN_FILE" || return 1
+  fi
+  if [[ $have_backup -eq 1 && -f "$LOGIN_FILE" ]]; then
+    for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+      if grep -Fxq -- "$pam_line" "$LOGIN_FILE" && ! grep -Fxq -- "$pam_line" "$backup_file"; then
+        pam_sed+=(-e "/^${pam_line//./\\.}\$/d")
+      fi
+    done
+  fi
+  if [[ ${#pam_sed[@]} -gt 0 ]]; then
+    edited="$(mktemp)" || return 1
+    trap 'rm -f -- "$edited"' EXIT
+    sed "${pam_sed[@]}" -- "$LOGIN_FILE" > "$edited" || return 1
+  fi
+  if [[ $have_backup -eq 1 ]]; then
+    if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
+      echo "Error: $LOGIN_FILE is not a regular file." >&2
+      return 1
+    fi
+    if [[ ! -e "$LOGIN_FILE" ]] || pam_matches_backup_stream "$backup_file" < "$edited"; then
+      echo "Restoring $LOGIN_FILE from backup..."
+      publish_login_pam_file restore "$backup_file" || return 1
+      rm -f -- "$backup_file"
+      return
+    elif [[ $? -ne 1 ]]; then
+      return 1
+    fi
+  fi
+  if [[ ${#pam_sed[@]} -gt 0 ]]; then
+    publish_login_pam_file edit "$edited" || return 1
+  fi
+  if [[ $have_backup -eq 0 ]]; then
+    echo "No $backup_file found; skipping PAM restore."
+  elif [[ ${#pam_sed[@]} -eq 0 ]]; then
+    echo "No lightXDM PAM lines in $LOGIN_FILE to remove; backup kept for review: $backup_file"
+  else
+    echo "Removed lightXDM PAM lines from $LOGIN_FILE; backup kept for review: $backup_file"
+  fi
+)
+
 main() {
   local keyring_only=0 dry_run=0 json_mode=0 arg
   local usage="Usage: sudo bash $0 [-h|--help] [--keyring-only] [--dry-run [--json]]"
@@ -1607,71 +1671,14 @@ main() {
     exit 0
   fi
 
-  # Remove GNOME session-type lines before comparing the login file with its backup.
-  local pam_lines_removed=0
+  uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
   if [[ $keyring_only -eq 0 ]]; then
-    local gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
-    local gnome_tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
-    local gnome_user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
-    # Only lightXDM's own conffile: a user's pam_env line for another file stays.
-    local gnome_env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
-    local gnome_pam_sed=()
-    if [[ -f "$LOGIN_FILE" ]]; then
-      local line_number=0 line
-      while IFS= read -r line || [[ -n "$line" ]]; do
-        line_number=$((line_number + 1))
-        if [[ "$line" == "$gnome_marker" || "$line" == "$gnome_tty_gate" || "$line" =~ $gnome_user_gate_re || "$line" == "$gnome_env_line" ]]; then
-          if [[ ! -f "$BACKUP_FILE" || -L "$BACKUP_FILE" ]] || ! grep -Fxq -- "$line" "$BACKUP_FILE"; then
-            gnome_pam_sed+=(-e "${line_number}d")
-          fi
-        fi
-      done < "$LOGIN_FILE"
-      if [[ ${#gnome_pam_sed[@]} -gt 0 ]]; then
-        sed -i --follow-symlinks "${gnome_pam_sed[@]}" "$LOGIN_FILE"
-        pam_lines_removed=$((pam_lines_removed + ${#gnome_pam_sed[@]} / 2))
-      fi
-    fi
     rm -f -- "$GNOME_SESSION_TYPE_DEST"
     # The packaged login version install.sh --update recorded after a .pacnew merge; --keyring-only keeps
     # it for the GNOME block that stays.
     rm -f -- "$PAM_LOGIN_BASE_STATE"
   fi
 
-  # Remove only the exact PAM lines configure_pam appends.
-  if [[ -f "$BACKUP_FILE" && ! -L "$BACKUP_FILE" ]]; then
-    if [[ ! -e "$LOGIN_FILE" ]]; then
-      echo "Restoring $LOGIN_FILE from backup..."
-      rm -f -- "$LOGIN_FILE"
-      cp -p -- "$BACKUP_FILE" "$LOGIN_FILE"
-      rm -f -- "$BACKUP_FILE"
-    else
-      # A line already present before install (it is in the backup) is the user's, not ours.
-      local pam_sed=() pam_line pam_re
-      for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
-        pam_re="^${pam_line//./\\.}\$"
-        if [[ -z "$(sed -n "/${pam_re}/p" "$BACKUP_FILE")" && -n "$(sed -n "/${pam_re}/p" "$LOGIN_FILE")" ]]; then
-          pam_sed+=(-e "/${pam_re}/d")
-          pam_lines_removed=$((pam_lines_removed + 1))
-        fi
-      done
-      if [[ ${#pam_sed[@]} -gt 0 ]]; then
-        sed -i --follow-symlinks "${pam_sed[@]}" "$LOGIN_FILE"
-      fi
-      if files_match "$LOGIN_FILE" "$BACKUP_FILE" ||
-        { [[ -s "$BACKUP_FILE" && -n "$(tail -c 1 "$BACKUP_FILE")" ]] &&
-          files_match "$LOGIN_FILE" <(cat "$BACKUP_FILE"; printf '\n'); }; then
-        echo "Restoring $LOGIN_FILE from backup..."
-        cp -p -- "$BACKUP_FILE" "$LOGIN_FILE"
-        rm -f -- "$BACKUP_FILE"
-      elif [[ $pam_lines_removed -eq 0 ]]; then
-        echo "No lightXDM PAM lines in $LOGIN_FILE to remove; backup kept for review: $BACKUP_FILE"
-      else
-        echo "Removed lightXDM PAM lines from $LOGIN_FILE; backup kept for review: $BACKUP_FILE"
-      fi
-    fi
-  else
-    echo "No $BACKUP_FILE found; skipping PAM restore."
-  fi
   # The keyring backend install.sh recorded for --update goes with its lines.
   rm -f -- "$PAM_KEYRING_STATE"
 
