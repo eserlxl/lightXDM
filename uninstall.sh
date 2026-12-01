@@ -1731,6 +1731,7 @@ main() {
   fi
 
   # Drop privileges for the cleanup functions themselves, including their shell redirections.
+  local home_cleanup_status=0
   # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
   setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env -- \
     env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" \
@@ -1738,14 +1739,14 @@ main() {
       source "$1"
       cleanup_home_dotfiles
       cleanup_home_state_dir
-    ' bash "$SCRIPT_DIR/uninstall.sh" || return $?
+    ' bash "$SCRIPT_DIR/uninstall.sh" || home_cleanup_status=$?
 
   # Re-enable only display managers disabled by the installer
-  local re_enabled=()
+  local re_enabled=() failed=()
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
-    local failed=() dm_units=() dm_left=() dm_unit dm_idx dm_kept
+    local dm_units=() dm_left=() dm_unit dm_idx dm_kept
     while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
       [[ -n "$dm_unit" ]] || continue
       dm_units+=("$dm_unit")
@@ -1810,16 +1811,21 @@ main() {
         [[ -z "$dm_tmp" ]] || rm -f -- "$dm_tmp" 2>/dev/null || true
         echo "Warning: Could not update $DM_STATE_FILE." >&2
       fi
-      moved_display_manager_hint "${re_enabled[@]}" >&2 || true
-      exit 1
     fi
   fi
   # Judged from the units re-enabled: none when the record is a link or missing.
   moved_display_manager_hint "${re_enabled[@]}" >&2 || true
-  # install.sh creates the state directory even when it disables nothing.
-  rmdir --ignore-fail-on-non-empty "$(dirname -- "$DM_STATE_FILE")" 2>/dev/null || true
+  if [[ ${#failed[@]} -eq 0 ]]; then
+    # install.sh creates the state directory even when it disables nothing.
+    rmdir --ignore-fail-on-non-empty "$(dirname -- "$DM_STATE_FILE")" 2>/dev/null || true
+  fi
 
-  if [[ ${#re_enabled[@]} -gt 0 ]]; then
+  if [[ $home_cleanup_status -ne 0 ]]; then
+    echo "Error: Home cleanup did not finish. Fix the files named in the warnings above and run the uninstall again." >&2
+    return "$home_cleanup_status"
+  elif [[ ${#failed[@]} -gt 0 ]]; then
+    exit 1
+  elif [[ ${#re_enabled[@]} -gt 0 ]]; then
     echo "Uninstall complete. Reboot to return to ${re_enabled[*]}: they are enabled for the next boot, not started now."
   else
     echo "Uninstall complete. Changes will take effect at the next login or reboot."

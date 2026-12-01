@@ -2905,7 +2905,7 @@ EOF
   for tool in awk mktemp chmod chown cp mv rm rmdir systemctl; do
     ln -s record "$identity_dir/bin/$tool"
   done
-  for identity_case in explicit sudo unknown root root-group hook dotfile state; do
+  for identity_case in explicit sudo unknown root root-group unreadable-hook hook dotfile state; do
     rm -rf -- "$identity_home"
     mkdir -p "$identity_home/zsh" "$identity_state"
     printf '%s\n' '# keep' '# >>> lightXDM TTY1 auto-start >>>' 'managed' '# <<< lightXDM TTY1 auto-start <<<' >"$identity_home/zsh/.zprofile"
@@ -2917,6 +2917,7 @@ EOF
     printf 'stock Polkit\n' >"$identity_dir/etc/polkit.lightxdm.bak"
     printf 'sddm.service\n' >"$identity_dir/etc/dm"
     : >"$identity_dir/ids"
+    : >"$STUB_LOG"
     failed_operation=""
     identity_target=(TARGET_HOME="$identity_home" SUDO_USER=invoker)
     case "$identity_case" in
@@ -2924,6 +2925,7 @@ EOF
       unknown) identity_target+=(STUB_HOME_UID=98765) ;;
       root) identity_target+=(STUB_HOME_UID=0) ;;
       root-group) identity_target+=(STUB_DESKTOP_GID=0) ;;
+      unreadable-hook) chmod 000 "$identity_home/zsh/.zprofile" ;;
       hook) failed_operation="mv $identity_home/zsh/.zprofile" ;;
       dotfile) failed_operation="rm $identity_home/.bash_profile.lightxdm-new" ;;
       state) failed_operation="rmdir $identity_state" ;;
@@ -2953,8 +2955,19 @@ EOF
         else
           fail "uninstall.sh $identity_case account (rc=$rc, ids=$ids, output=$output)"
         fi ;;
+      unreadable-hook)
+        if [[ $rc -eq 1 && ! -e "$identity_dir/etc/dm" && -f "$identity_state/installed-shell-hooks" &&
+          "$output" == *"Cannot read $identity_home/zsh/.zprofile"*"Home cleanup did not finish"*"run the uninstall again"* &&
+          "$output" != *"Uninstall complete."* ]] &&
+          grep -Fxq 'systemctl enable sddm.service' "$STUB_LOG"; then
+          pass "uninstall.sh re-enables the recorded display manager when a managed shell hook is unreadable"
+        else
+          fail "uninstall.sh unreadable shell hook (rc=$rc, log=$(cat "$STUB_LOG"), output=$output)"
+        fi ;;
       *)
-        if [[ $rc -ne 0 && -e "${failed_operation#* }" && -f "$identity_dir/etc/dm" && "$ids" == *"home 1000:2001 $failed_operation"* ]]; then
+        expected_rc=42
+        [[ "$identity_case" != hook ]] || expected_rc=1
+        if [[ $rc -eq $expected_rc && -e "${failed_operation#* }" && ! -e "$identity_dir/etc/dm" && "$ids" == *"home 1000:2001 $failed_operation"* ]]; then
           pass "uninstall.sh propagates a $identity_case cleanup failure"
         else
           fail "uninstall.sh $identity_case (rc=$rc, ids=$ids, output=$output)"
