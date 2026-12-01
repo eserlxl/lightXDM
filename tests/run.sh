@@ -23601,14 +23601,18 @@ fi
 # Plasma, GNOME and uwsm sessions run as systemd user services, so their advice names the user journal after that
 # fix: a saved plasma or gnome desktop (their rows have no ~/.wayland-session left, so the saved desktop alone tells),
 # or with none saved the active launcher's last exec line (the bundled Plasma one names startplasma-wayland second, and
-# uwsm start default is a uwsm start that unwrap_uwsm_start_exec refuses); sway keeps the plain Wayland advice. Only
-# the active launcher counts: x11-journal (an X11 desktop with capture on) keeps the plain capture advice with GNOME's
-# ~/.wayland-session made non-executable, as the doctor's shadow remedy leaves it.
+# uwsm start default is a uwsm start that unwrap_uwsm_start_exec refuses, also through an absolute path in
+# uwsm-path-nodesk or a printf %q escaped one in uwsm-escaped-nodesk, which joins as the shell joins it); sway and
+# uwsm app (uwsm-app-nodesk) keep the plain Wayland advice. Only the active launcher counts: x11-journal (an X11
+# desktop with capture on) keeps the plain capture advice with GNOME's ~/.wayland-session made non-executable, as the
+# doctor's shadow remedy leaves it. The recent case has no marker but two launches in the last 30 s: the doctor's
+# recent-launch warning names the user journal for the same sessions.
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
-for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk sway-nodesk; do
-  for doc_pause_case in dir read-only; do
-    [[ $doc_pause_case == dir || $EUID -ne 0 ]] || continue
+for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk \
+  uwsm-path-nodesk uwsm-escaped-nodesk uwsm-app-nodesk sway-nodesk; do
+  for doc_pause_case in dir read-only recent; do
+    [[ $doc_pause_case != read-only || $EUID -ne 0 ]] || continue
     doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
     doc_pause_log='session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal)'
     if [[ $doc_pause_branch == x11* ]]; then
@@ -23621,8 +23625,10 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
       : >"${doc_pause_marker%/*}/session-journal"
       doc_pause_log='check logs: journalctl -b -t lightxdm'
     fi
-    [[ $doc_pause_branch == x11* || $doc_pause_branch == sway-nodesk ]] ||
-      doc_pause_log="check journalctl --user -b (-b -1 after a reboot); $doc_pause_log"
+    doc_pause_hint=""
+    [[ $doc_pause_branch == x11* || $doc_pause_branch == sway-nodesk || $doc_pause_branch == uwsm-app-nodesk ]] ||
+      doc_pause_hint='check journalctl --user -b (-b -1 after a reboot); '
+    doc_pause_log="$doc_pause_hint$doc_pause_log"
     # With no desktop saved, the active launcher picks the advice. The nodesk branches get xfce's ~/.xinitrc: x11-nodesk
     # removes the reset's ~/.wayland-session so the ~/.xinitrc is active, and in the others the executable
     # ~/.wayland-session shadows it, so an ~/.xinitrc that is only present cannot pass for the active one. Paths are
@@ -23636,22 +23642,31 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
       x11-journal) chmod a-x "$doc_pause_home/.wayland-session" ;;
       plasma-nodesk) cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doc_pause_home/.wayland-session" ;;
       uwsm-nodesk) printf '#!/bin/bash\nexec uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-path-nodesk) printf '#!/bin/bash\nexec /usr/bin/uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-escaped-nodesk) printf '#!/bin/bash\nexec /opt/my\\ apps/uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-app-nodesk) printf '#!/bin/bash\nexec uwsm app -- sway\n' >"$doc_pause_home/.wayland-session" ;;
       sway-nodesk) printf '#!/bin/bash\nexec sway\n' >"$doc_pause_home/.wayland-session" ;;
     esac
     if [[ $doc_pause_case == dir ]]; then
       mkdir "$doc_pause_marker"
       printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
         "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
-    else
+    elif [[ $doc_pause_case == read-only ]]; then
       : >"$doc_pause_marker"
       chmod 555 "${doc_pause_marker%/*}"
       printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart)' \
         "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log"
+    else
+      printf -v doc_pause_now '%(%s)T' -1
+      printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
+      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal)' \
+        "$doc_pause_hint"
     fi
     doc_rc=0
     doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
     chmod 755 "${doc_pause_marker%/*}"
-    if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_pause_want"* ]]; then
+    # A warning leaves the exit code to the other rows, which some of these fixtures fail.
+    if [[ $doc_rc -gt 1 || ( $doc_pause_case != recent && $doc_rc -ne 1 ) || "$doc_out" != *"$doc_pause_want"* ]]; then
       doctor_ok=0
       doctor_report+=" pause-marker-$doc_pause_branch-$doc_pause_case rc=$doc_rc out=[$doc_out];"
     fi

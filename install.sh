@@ -7232,6 +7232,25 @@ run_doctor() {
     esac
   fi
 
+  # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
+  # already: the pause advice and the recent-launch warning name it for them. The saved desktop or the active
+  # launcher's last exec line tells: a bundled launcher's command names its desktop when none is saved, and uwsm start
+  # counts with any target (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers,
+  # read -a joins a path's printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
+  local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
+  if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
+    while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
+      [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
+    done <"$wl"
+  fi
+  # shellcheck disable=SC2162
+  read -a pause_words <<<"$pause_exec" || :
+  pause_names=" ${pause_words[*]##*/} "
+  if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
+    ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
+    pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
+  fi
+
   if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
     issues=$((issues + 1))
@@ -7255,22 +7274,6 @@ run_doctor() {
     if [[ -n "$PAUSE_FIRST" ]]; then
       pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
       pause_first="first $PAUSE_FIRST; "
-    fi
-    # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so the crash is in the user journal
-    # already. The saved desktop or the active launcher's last exec line tells: a bundled launcher's command names its
-    # desktop when none is saved, and uwsm start counts with any target (unwrap_uwsm_start_exec fails on default and
-    # select).
-    local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
-    if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
-      while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
-        [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
-      done <"$wl"
-    fi
-    read -ra pause_words <<<"$pause_exec"
-    pause_names=" ${pause_words[*]##*/} "
-    if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
-      ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
-      pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
     fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
@@ -7301,7 +7304,7 @@ run_doctor() {
       done
     fi
     if [[ $recent_count -gt 0 ]]; then
-      printf -v diag_msg '%d launch attempt(s) in last 30s — check journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count"
+      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count" "$pause_user_log"
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else
