@@ -2536,14 +2536,34 @@ dotfile_installed_before() {
     -e "${target}.lightxdm.absent" || -L "${target}.lightxdm.absent" ]]
 }
 
-# True when home dotfile $1 is lightXDM's own unchanged copy: what lightXDM last wrote there, the
-# template it would write now ($2), or a template an older lightXDM bundled.
-dotfile_unchanged() {
-  local target="$1" source="$2" sum
-  home_target_parent_is_safe "$target" && [[ -f "$target" && ! -L "$target" && -r "$target" && -f "$source" && -r "$source" ]] || return 1
+# Print the match for a readable regular home dotfile, or fail if the user changed it.
+dotfile_match_state() {
+  local target="$1" source="$2" rel sum recorded_sum
+  rel="$(_home_relpath "$target")"
+  # TTY1 tests -x, and lightXDM installs this launcher executable even from a non-executable template.
+  [[ "$rel" != .wayland-session || -x "$target" ]] || return 1
   sum="$(sha256sum <"$target")" || return 1
-  [[ "${sum%% *}" == "$(recorded_dotfile_sum "$target")" || "$sum" == "$(sha256sum <"$source")" ]] ||
-    is_past_lightxdm_template "$target" "$(_home_relpath "$target")"
+  if [[ -f "$source" && -r "$source" && "$sum" == "$(sha256sum <"$source")" ]]; then
+    echo "up-to-date"
+    return 0
+  fi
+  # A per-path record wins over the historical templates: a restored older copy is the user's choice.
+  recorded_sum="$(recorded_dotfile_sum "$target")"
+  if [[ -n "$recorded_sum" ]]; then
+    [[ "${sum%% *}" == "$recorded_sum" ]] || return 1
+    echo "matches-recorded"
+  elif is_past_lightxdm_template "$target" "$rel"; then
+    echo "matches-past-template"
+  else
+    return 1
+  fi
+}
+
+# True when home dotfile $1 is an unchanged copy eligible for update from template $2.
+dotfile_unchanged() {
+  local target="$1" source="$2"
+  home_target_parent_is_safe "$target" && [[ -f "$target" && ! -L "$target" && -r "$target" && -f "$source" && -r "$source" ]] || return 1
+  dotfile_match_state "$target" "$source" >/dev/null
 }
 
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
@@ -4489,7 +4509,7 @@ print_diag_checks_json() {
 
 # Inspect managed home dotfile $1 compared against resolved template $2 into DOTFILE_STATUS_* globals.
 inspect_dotfile_status() {
-  local target="$1" source="${2:-}" sum="" recorded_sum=""
+  local target="$1" source="${2:-}"
   DOTFILE_STATUS_STATE=""
   DOTFILE_STATUS_SYMLINK_TARGET=""
   DOTFILE_STATUS_PENDING_UPDATE=""
@@ -4521,21 +4541,7 @@ inspect_dotfile_status() {
     DOTFILE_STATUS_STATE="unreadable"
     return 0
   fi
-  sum="$(sha256sum <"$target")"
-  if [[ -n "$source" && -f "$source" && -r "$source" ]] && [[ "$sum" == "$(sha256sum <"$source")" ]]; then
-    DOTFILE_STATUS_STATE="up-to-date"
-    return 0
-  fi
-  recorded_sum="$(recorded_dotfile_sum "$target")"
-  if [[ -n "$recorded_sum" && "${sum%% *}" == "$recorded_sum" ]]; then
-    DOTFILE_STATUS_STATE="matches-recorded"
-    return 0
-  fi
-  if is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
-    DOTFILE_STATUS_STATE="matches-past-template"
-    return 0
-  fi
-  DOTFILE_STATUS_STATE="modified"
+  DOTFILE_STATUS_STATE="$(dotfile_match_state "$target" "$source")" || DOTFILE_STATUS_STATE="modified"
 }
 
 # Print one status line for managed home dotfile $1 compared against resolved template $2 (when known).

@@ -14960,6 +14960,54 @@ if [[ -z "$cus_report" ]]; then
 else
   fail "install.sh --update custom template:$cus_report"
 fi
+
+# The same Plasma launcher can be a rollback from GNOME, an unchanged install, or a legacy copy.
+check_wayland_update() (
+  local installed_de="$1" live_de="$2" mode="$3" expected_status="$4"
+  export HOME="$TMP_DIR/update_wayland_${installed_de}_${live_de}_${mode}"
+  local target="$HOME/.wayland-session" templates="$REPO_ROOT/dotfiles"
+  local source="$HOME/.config/lightxdm/.wayland-session-gnome" live="$templates/.wayland-session-$live_de"
+  local candidate="$target.lightxdm-new" preview status_line before expected_line="Dotfile: $target"
+  # The installer gives the launcher execute permission even when its source lacks it.
+  install -Dm644 "$templates/.wayland-session-gnome" "$source" || return 1
+  # Even the legacy case has an installed-dotfiles record for a different path.
+  copy_dotfile 0 644 "$templates/.bash_profile" "$HOME/.bash_profile" || return 1
+  if [[ "$installed_de" != none ]]; then
+    copy_dotfile 0 755 "$templates/.wayland-session-$installed_de" "$target" || return 1
+  fi
+  install -m "$mode" "$live" "$target" || return 1
+  before="$(recorded_dotfile_sum "$target")"
+  # shellcheck disable=SC2034  # read by the sourced install.sh functions
+  UPDATE_RUN=1
+  preview="$(copy_dotfiles gnome 1)" || return 1
+  status_line="$(dotfile_status_line "$target" "$source")" || return 1
+  [[ ! -e "$candidate" ]] || return 1
+  copy_dotfiles gnome || return 1
+  if [[ "$expected_status" == modified ]]; then
+    expected_line+=" (stays: your own edits; current template to $candidate)"
+    cmp -s "$live" "$target" && [[ "$(stat -c %a -- "$target")" == "$mode" ]] || return 1
+    cmp -s "$source" "$candidate" && [[ -x "$candidate" ]] || return 1
+    [[ "$(recorded_dotfile_sum "$target")" == "$before" ]] || return 1
+  else
+    cmp -s "$source" "$target" && [[ -x "$target" && ! -e "$candidate" ]] || return 1
+  fi
+  [[ "$status_line" == "  $target: $expected_status" ]] && grep -Fxq -- "$expected_line" <<<"$preview"
+)
+while read -r wl_case wl_installed wl_live wl_mode wl_status; do
+  if wl_output="$(check_wayland_update "$wl_installed" "$wl_live" "$wl_mode" "$wl_status" 2>&1)"; then
+    pass "Wayland launcher $wl_case agrees across --update, preview and --status"
+  else
+    fail "Wayland launcher $wl_case (--update, preview and --status): $wl_output"
+  fi
+done <<'EOF'
+rollback gnome plasma 755 modified
+disabled gnome gnome 644 modified
+restored-current-template plasma gnome 755 up-to-date
+recorded plasma plasma 700 matches recorded install
+legacy none plasma 755 matches past lightXDM template
+disabled-legacy none plasma 644 modified
+EOF
+
 # --update installs only the packages this lightXDM version adds to the saved list and leaves a listed
 # package the user removed uninstalled; a group counts as installed while any member is. Without a
 # saved list it installs nothing. A normal install asks pacman only for the packages nothing installed
