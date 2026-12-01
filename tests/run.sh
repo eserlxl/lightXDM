@@ -632,7 +632,7 @@ run_main_with_stubs() (
   main "$@"
 )
 
-# A persistent getty mask or disabled state must stop the handover before any install step.
+# Check the unit-file state and the query status independently on each handover path.
 tty1_bin="$TMP_DIR/tty1_bin"
 tty1_home="$TMP_DIR/tty1_home"
 mkdir -p "$tty1_bin" "$tty1_home"
@@ -641,76 +641,100 @@ cat >"$tty1_bin/systemctl" <<'EOF'
 if [[ "$*" == 'is-enabled getty@tty1.service' ]]; then
   printf '%s\n' "$*" >>"$TTY1_CHECK_LOG"
   printf '%s\n' "$STUB_TTY1_STATE"
-  case "$STUB_TTY1_STATE" in
-    masked | masked-runtime | disabled) exit 1 ;;
-    *) exit 0 ;;
-  esac
+  exit "$STUB_TTY1_RC"
 fi
 echo "systemctl $*" >>"$STUB_LOG"
 case "${1:-}" in
   list-unit-files) exit 0 ;;
   is-enabled) echo disabled; exit 1 ;;
+  daemon-reload) exit 0 ;;
   *) exit 1 ;;
 esac
 EOF
-chmod +x "$tty1_bin/systemctl"
-for tty1_state in masked disabled masked-runtime enabled static; do
+cat >"$tty1_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == passwd ]] || exit 2
+printf '%s:x:1000:1000::%s:/bin/bash\n' "$2" "$HOME"
+EOF
+chmod +x "$tty1_bin/systemctl" "$tty1_bin/getent"
+# Exercise the real autologin write path in the fixture even when unshare -r is unavailable.
+sim_autologin="$tty1_bin/enable-autologin.sh"
+sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$sim_autologin"
+ln -s "$REPO_ROOT/lib" "$tty1_bin/lib"
+while IFS='|' read -r tty1_state tty1_rc tty1_problem tty1_advice; do
+  tty1_case="${tty1_state:-empty}, exit $tty1_rc"
+  tty1_env=(STUB_TTY1_STATE="$tty1_state" STUB_TTY1_RC="$tty1_rc" TTY1_CHECK_LOG="$TMP_DIR/tty1-check.log"
+    HOME="$tty1_home" PATH="$tty1_bin:$PATH")
   : >"$STUB_LOG"
   : >"$TMP_DIR/tty1-check.log"
-  set +e
+  status=0
   output="$(HOME="$tty1_home" STUB_REAL_TTY1_CHECK=1 STUB_RECORD_GNOME_STEP=1 \
-    STUB_TTY1_STATE="$tty1_state" TTY1_CHECK_LOG="$TMP_DIR/tty1-check.log" \
-    run_main_with_stubs "$tty1_bin:$sudo_pw_dir" --de i3 2>&1)"
-  status=$?
-  set -e
+    STUB_TTY1_STATE="$tty1_state" STUB_TTY1_RC="$tty1_rc" TTY1_CHECK_LOG="$TMP_DIR/tty1-check.log" \
+    run_main_with_stubs "$tty1_bin:$sudo_pw_dir" --de i3 2>&1)" || status=$?
   log_content="$(cat "$STUB_LOG")"
   tty1_expected_log="sudo -v"
-  if [[ "$tty1_state" != masked && "$tty1_state" != disabled ]]; then
+  if [[ -z "$tty1_problem" ]]; then
     tty1_expected_log+=$'\ninstall_packages i3\ncopy_dotfiles i3\nconfigure_pam i3\nconfigure_gnome_session_type i3 '"${USER:-testuser}"$'\ndisable_display_managers'
   fi
   if [[ "$(cat "$TMP_DIR/tty1-check.log")" == 'is-enabled getty@tty1.service' &&
     "$log_content" == "$tty1_expected_log" ]] &&
-    { [[ "$tty1_state" == masked && $status -eq 1 &&
-         "$output" == *'getty@tty1.service is masked'* &&
-         "$output" == *'next boot would have no TTY1 login'* &&
-         "$output" == *'sudo systemctl unmask getty@tty1.service'* &&
+    { [[ -n "$tty1_problem" && $status -eq 1 && "$output" == *"$tty1_problem"* && "$output" == *"$tty1_advice"* &&
          "$output" != *'lightXDM install complete!'* ]] ||
-      [[ "$tty1_state" == disabled && $status -eq 1 &&
-         "$output" == *'getty@tty1.service is disabled'* &&
-         "$output" == *'next boot would have no TTY1 login'* &&
-         "$output" == *'sudo systemctl enable getty@tty1.service'* &&
-         "$output" != *'lightXDM install complete!'* ]] ||
-      [[ "$tty1_state" != masked && "$tty1_state" != disabled && $status -eq 0 &&
-         "$output" == *'lightXDM install complete!'* ]]; }; then
-    pass "main refuses a persistent TTY1 getty mask or disabled state ($tty1_state) before install steps"
+      [[ -z "$tty1_problem" && $status -eq 0 && "$output" == *'lightXDM install complete!'* ]]; }; then
+    pass "install checks TTY1 before disabling display managers ($tty1_case)"
   else
-    fail "main TTY1 getty check ($tty1_state, status=$status, log=$log_content, output=$output)"
+    fail "main TTY1 getty check ($tty1_case, status=$status, log=$log_content, output=$output)"
   fi
 
   : >"$STUB_LOG"
   : >"$TMP_DIR/tty1-check.log"
-  set +e
-  output="$(env -u SHELLOPTS -u SUDO_USER HOME="$tty1_home" PATH="$tty1_bin:$PATH" \
-    STUB_TTY1_STATE="$tty1_state" TTY1_CHECK_LOG="$TMP_DIR/tty1-check.log" \
-    bash "$REPO_ROOT/install.sh" --dry-run --de i3 2>&1)"
-  status=$?
-  set -e
+  status=0
+  output="$(env -u SHELLOPTS -u SUDO_USER "${tty1_env[@]}" bash "$REPO_ROOT/install.sh" --dry-run --de i3 2>&1)" || status=$?
   if [[ "$(cat "$TMP_DIR/tty1-check.log")" == 'is-enabled getty@tty1.service' ]] &&
     ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
-    { [[ "$tty1_state" == masked && $status -eq 1 && ! -s "$STUB_LOG" &&
-         "$output" == *'getty@tty1.service is masked'* &&
-         "$output" == *'sudo systemctl unmask getty@tty1.service'* &&
-         "$output" != *'Desktop:'* ]] ||
-      [[ "$tty1_state" == disabled && $status -eq 1 && ! -s "$STUB_LOG" &&
-         "$output" == *'getty@tty1.service is disabled'* &&
-         "$output" == *'sudo systemctl enable getty@tty1.service'* &&
-         "$output" != *'Desktop:'* ]] ||
-      [[ "$tty1_state" != masked && "$tty1_state" != disabled && $status -eq 0 && "$output" == *'Desktop: i3'* ]]; }; then
-    pass "--dry-run refuses a persistent TTY1 getty mask or disabled state ($tty1_state) without changes"
+    { [[ -n "$tty1_problem" && $status -eq 1 && ! -s "$STUB_LOG" && "$output" == *"$tty1_problem"* &&
+         "$output" == *"$tty1_advice"* && "$output" != *'Desktop:'* ]] ||
+      [[ -z "$tty1_problem" && $status -eq 0 && "$output" == *'Desktop: i3'* ]]; }; then
+    pass "--dry-run checks TTY1 before previewing handover ($tty1_case)"
   else
-    fail "--dry-run TTY1 getty check ($tty1_state, status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+    fail "--dry-run TTY1 getty check ($tty1_case, status=$status, log=$(cat "$STUB_LOG"), output=$output)"
   fi
-done
+
+  status=0
+  output="$(env "${tty1_env[@]}" bash "$REPO_ROOT/install.sh" --preflight 2>&1)" || status=$?
+  if [[ -n "$tty1_problem" && $status -eq 1 && "$output" == *"getty@tty1.service: FAIL ("*"$tty1_advice"* &&
+        "$output" == *'Preflight: FAIL'* ]] ||
+    [[ -z "$tty1_problem" && $status -eq 0 && "$output" == *"getty@tty1.service: ok ($tty1_state)"* ]]; then
+    pass "--preflight reports TTY1 readiness ($tty1_case)"
+  else
+    fail "--preflight TTY1 getty check ($tty1_case, status=$status, output=$output)"
+  fi
+
+  : >"$STUB_LOG"
+  tty1_dropin="$tty1_home/${tty1_state:-empty}-$tty1_rc.d"
+  status=0
+  output="$(env "${tty1_env[@]}" OVERRIDE_DIR="$tty1_dropin" bash "$sim_autologin" testuser 2>&1)" || status=$?
+  if [[ -n "$tty1_problem" && $status -eq 1 && "$output" == *"$tty1_problem"* && ! -e "$tty1_dropin" && ! -s "$STUB_LOG" ]] ||
+    [[ -z "$tty1_problem" && $status -eq 0 && -f "$tty1_dropin/lightxdm-autologin.conf" &&
+       "$(cat "$STUB_LOG")" == 'systemctl daemon-reload' ]]; then
+    pass "enable-autologin.sh checks TTY1 before writing the override ($tty1_case)"
+  else
+    fail "enable-autologin.sh TTY1 getty check ($tty1_case, status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+  fi
+done <<'EOF'
+masked|1|getty@tty1.service is masked; the next boot would have no TTY1 login|sudo systemctl unmask getty@tty1.service
+disabled|1|getty@tty1.service is disabled; the next boot would have no TTY1 login|sudo systemctl enable getty@tty1.service
+not-found|4|unit file is missing|unit file is missing
+|4|unit file is missing|unit file is missing
+|1|cannot verify next-boot state|systemctl is-enabled returned no state
+|0|cannot verify next-boot state|systemctl is-enabled returned no state
+enabled|1|cannot verify next-boot state|systemctl is-enabled returned enabled, exit 1
+unexpected|0|cannot verify next-boot state|systemctl is-enabled returned unexpected
+enabled-runtime|0|enabled only for this boot|enabled only for this boot
+masked-runtime|1
+enabled|0
+static|0
+EOF
 
 # Non-interactive installs never allow sudo to prompt.
 ni_bin="$TMP_DIR/non_interactive_bin"
@@ -14256,7 +14280,7 @@ mkdir -p "$ly_upd_home" "$ly_upd_bin"
 cat >"$ly_upd_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  'is-enabled getty@tty1.service') echo "${LY_GETTY_STATE:-disabled}"; exit 1 ;;
+  'is-enabled getty@tty1.service') echo "${LY_GETTY_STATE-disabled}"; exit 1 ;;
   'is-enabled ly@tty1.service') echo enabled; exit 0 ;;
 esac
 echo "systemctl $*" >>"${STUB_LOG:-/dev/null}"
@@ -14307,6 +14331,16 @@ for ly_upd_mode in update dry-run; do
     "$ly_upd_out" == *"next boot would have no TTY1 login"* || "$ly_upd_out" == *"systemctl unmask"* ]] ||
     grep -Eq '^systemctl (disable|enable|mask|unmask) ' "$STUB_LOG"; then
     ly_upd_report+=" [masked $ly_upd_mode: status=$ly_upd_rc, log=$(cat "$STUB_LOG"), output=$ly_upd_out]"
+  fi
+done
+# A missing getty or a failed query is also irrelevant to an update that leaves ly in charge.
+for ly_getty in not-found ''; do
+  : >"$STUB_LOG"
+  ly_upd_rc=0
+  ly_upd_out="$(LY_GETTY_STATE="$ly_getty" PATH="$ly_upd_bin:$sudo_pw_dir:$PATH" update_run "$ly_upd_home" --update)" || ly_upd_rc=$?
+  if [[ $ly_upd_rc -ne 0 || "$ly_upd_out" != *'ly@tty1.service is enabled, so --update leaves it alone'* ]] ||
+    grep -Eq '^systemctl (disable|enable|mask|unmask) ' "$STUB_LOG"; then
+    ly_upd_report+=" [getty ${ly_getty:-unknown}: status=$ly_upd_rc, log=$(cat "$STUB_LOG"), output=$ly_upd_out]"
   fi
 done
 set +e
@@ -17303,9 +17337,7 @@ else
 fi
 
 # Non-unshare simulated-root check so enable-autologin.sh atomic mv-failure and 0644 symlink replacement always execute.
-sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$atomic_dir/sim_enable_autologin.sh"
-chmod +x "$atomic_dir/sim_enable_autologin.sh"
-check_enable_autologin_atomic sim_autologin "$atomic_dir/sim_auto" bash "$atomic_dir/sim_enable_autologin.sh"
+check_enable_autologin_atomic sim_autologin "$atomic_dir/sim_auto" bash "$sim_autologin"
 if [[ -z "$atomic_autologin_report" ]]; then
   pass "enable-autologin.sh writes autologin drop-in atomically as 0644 under simulated root"
 else
@@ -17326,7 +17358,7 @@ auto_guard_report=""
 
 set +e
 ag_sym_en_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/sym_dir/" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" testuser 2>&1)"
+  bash "$sim_autologin" testuser 2>&1)"
 ag_sym_en_rc=$?
 set -e
 if [[ $ag_sym_en_rc -ne 1 || "$(stat -c %a -- "$auto_guard_dir/target_dir")" != "700" ||
@@ -17337,7 +17369,7 @@ fi
 
 set +e
 ag_sym_dis_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/sym_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" --disable 2>&1)"
+  bash "$sim_autologin" --disable 2>&1)"
 ag_sym_dis_rc=$?
 set -e
 chmod 755 "$auto_guard_dir/target_dir"
@@ -17349,7 +17381,7 @@ fi
 printf 'not-a-dir\n' >"$auto_guard_dir/file_dir"
 set +e
 ag_file_dir_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/file_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" testuser 2>&1)"
+  bash "$sim_autologin" testuser 2>&1)"
 ag_file_dir_rc=$?
 set -e
 if [[ $ag_file_dir_rc -ne 1 || "$(cat "$auto_guard_dir/file_dir")" != "not-a-dir" ||
@@ -17362,10 +17394,10 @@ mkdir -p "$auto_guard_dir/real_dir/lightxdm-autologin.conf"
 printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$auto_guard_dir/real_dir/override.conf"
 set +e
 ag_dropdir_en_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/real_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" testuser 2>&1)"
+  bash "$sim_autologin" testuser 2>&1)"
 ag_dropdir_en_rc=$?
 ag_dropdir_dis_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/real_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" --disable 2>&1)"
+  bash "$sim_autologin" --disable 2>&1)"
 ag_dropdir_dis_rc=$?
 set -e
 if [[ $ag_dropdir_en_rc -ne 1 || ! -d "$auto_guard_dir/real_dir/lightxdm-autologin.conf" ||
@@ -17379,10 +17411,10 @@ rm -f "$auto_guard_dir/real_dir/override.conf"
 mkdir -p "$auto_guard_dir/real_dir/override.conf"
 set +e
 ag_legdir_en_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/real_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" testuser 2>&1)"
+  bash "$sim_autologin" testuser 2>&1)"
 ag_legdir_en_rc=$?
 ag_absent_dis_out="$(env PATH="$atomic_dir/priv/bin:$PATH" OVERRIDE_DIR="$auto_guard_dir/absent_dir" LOGIN_FILE="$auto_guard_dir/pam.d/login" \
-  bash "$atomic_dir/sim_enable_autologin.sh" --disable 2>&1)"
+  bash "$sim_autologin" --disable 2>&1)"
 ag_absent_dis_rc=$?
 set -e
 if [[ $ag_legdir_en_rc -ne 1 || ! -d "$auto_guard_dir/real_dir/override.conf" ||
@@ -31525,7 +31557,8 @@ case "${1:-}" in
       getty@tty1.service)
         st="$(cat "${FIX_GETTY_FILE:?}")"
         printf '%s\n' "$st"
-        [[ "$st" == "enabled" ]]
+        [[ "$st" == "enabled" ]] && exit 0
+        exit 1
         ;;
       sddm.service)
         if [[ "$(cat "${FIX_SDDM_FILE:?}")" == "1" ]]; then
@@ -31735,6 +31768,18 @@ if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
   fix_ok=0
   fix_report+=" sys-live rc=$fx_rc getty=$(cat "$fix_getty_file") sddm=$(cat "$fix_sddm_file") out=[$fx_out];"
 fi
+
+# The unit can be missing on the first lookup or underneath a mask that --fix removes.
+for fx_getty in not-found masked; do
+  printf '%s\n' "$fx_getty" >"$fix_getty_file"
+  printf '1\n' >"$fix_sddm_file"
+  fx_rc=0
+  fx_out="$(FIX_UNMASK_RESULT=not-found run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 1 || "$fx_out" != *"getty@tty1.service: not-found"* || "$(cat "$fix_sddm_file")" != 1 ]]; then
+    fix_ok=0
+    fix_report+=" [handover with getty $fx_getty: rc=$fx_rc, output=$fx_out]"
+  fi
+done
 
 # 4. GNOME session-type PAM + file remediation alongside keyring restoration
 reset_fix_fixture gnome

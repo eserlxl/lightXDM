@@ -5,6 +5,8 @@
 set -e
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
 OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
 LEGACY_OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
@@ -473,18 +475,7 @@ main() {
     exit 1
   fi
 
-  local state
-  state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-  if [[ "$state" == masked ]]; then
-    echo "getty@tty1.service is masked; autologin cannot start a TTY1 login." >&2
-    echo "Run systemctl unmask getty@tty1.service and re-run this script." >&2
-    exit 1
-  fi
-  if [[ "$state" == disabled ]]; then
-    echo "getty@tty1.service is disabled; autologin cannot start a TTY1 login." >&2
-    echo "Run systemctl enable getty@tty1.service and re-run this script." >&2
-    exit 1
-  fi
+  check_tty1_getty || return 1
 
   if command -v homectl >/dev/null 2>&1 && homectl inspect "$target_user" >/dev/null 2>&1; then
     echo "Warning: account '$target_user' is managed by systemd-homed; its home may not unlock with passwordless autologin." >&2

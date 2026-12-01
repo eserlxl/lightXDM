@@ -3539,29 +3539,6 @@ enable_autologin() {
   sudo bash "$SCRIPT_DIR/enable-autologin.sh" "$1"
 }
 
-# Refuse a handover that would leave the next boot without a TTY1 login.
-check_tty1_getty() {
-  local state
-  state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-  # --update hands nothing over (it disables no display manager and never enables autologin), so a
-  # getty@tty1 masked or disabled for another tty1 login such as ly@tty1 is left as it is.
-  if [[ ( "$state" == masked || "$state" == disabled ) && "${UPDATE_RUN:-0}" == 1 ]]; then
-    log "Note: getty@tty1.service is $state; --update leaves it as it is."
-    return 0
-  fi
-  if [[ "$state" == masked ]]; then
-    log "getty@tty1.service is masked; the next boot would have no TTY1 login."
-    log "Run sudo systemctl unmask getty@tty1.service and re-run the installer."
-    return 1
-  fi
-  if [[ "$state" == disabled ]]; then
-    log "getty@tty1.service is disabled; the next boot would have no TTY1 login."
-    log "Run sudo systemctl enable getty@tty1.service and re-run the installer."
-    return 1
-  fi
-  return 0
-}
-
 # A non-empty regular file at display-manager.service (a copied sddm.service, a hand-written kiosk unit) is a unit
 # of its own that graphical.target starts at boot next to TTY1, as uninstall.sh reads it; no display manager can be
 # disabled to stop it. An empty one is systemd's mask. A link there counts as well when systemd starts its target and
@@ -3754,7 +3731,7 @@ preview_install() {
   [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
   template="$(xinitrc_template "$de")" || return 1
   check_template_syntax "$template" || return 1
-  check_tty1_getty || return 1
+  check_tty1_getty "${UPDATE_RUN:-0}" || return 1
   check_display_manager_unit_file || return 1
   check_template_not_self "$de" "$template" || return 1
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
@@ -4257,6 +4234,17 @@ diag_record_check() {
     printf '%s: %s (%s)\n' "$name" "$label" "$detail"
   else
     printf '%s: %s\n' "$name" "$label"
+  fi
+}
+
+# Record the same next-boot check for --preflight and --doctor.
+diag_tty1_getty() {
+  local state="" detail=""
+  if tty1_getty_ready state detail; then
+    diag_record_check "$1" "getty@tty1.service" "ok" "$state"
+  else
+    diag_record_check "$1" "getty@tty1.service" "fail" "$state — $detail"
+    return 1
   fi
 }
 
@@ -6134,17 +6122,7 @@ run_preflight() {
 
   local enabled_dms=()
   if [[ $have_systemctl -eq 1 ]]; then
-    local getty_state=""
-    getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-    if [[ "$getty_state" == masked ]]; then
-      diag_record_check "$json_mode" "getty@tty1.service" "fail" "masked — unmask with: sudo systemctl unmask getty@tty1.service"
-      blockers=$((blockers + 1))
-    elif [[ "$getty_state" == disabled ]]; then
-      diag_record_check "$json_mode" "getty@tty1.service" "fail" "disabled — enable with: sudo systemctl enable getty@tty1.service"
-      blockers=$((blockers + 1))
-    else
-      diag_record_check "$json_mode" "getty@tty1.service" "ok" "${getty_state:-unknown}"
-    fi
+    diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
 
     if [[ -n "$current_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$current_user" >/dev/null 2>&1; then
       printf -v diag_msg "account '%s' is managed by systemd-homed; its home may not unlock with passwordless autologin" "$current_user"
@@ -7983,25 +7961,7 @@ run_doctor() {
   fi
 
   if command -v systemctl >/dev/null 2>&1; then
-    local getty_state=""
-    getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-    case "$getty_state" in
-      masked)
-        diag_record_check "$json_mode" "getty@tty1.service" "fail" "masked — unmask with: sudo systemctl unmask getty@tty1.service"
-        issues=$((issues + 1))
-        ;;
-      disabled)
-        diag_record_check "$json_mode" "getty@tty1.service" "fail" "disabled — enable with: sudo systemctl enable getty@tty1.service"
-        issues=$((issues + 1))
-        ;;
-      "")
-        diag_record_check "$json_mode" "getty@tty1.service" "warn" "unknown systemd state"
-        warnings=$((warnings + 1))
-        ;;
-      *)
-        diag_record_check "$json_mode" "getty@tty1.service" "ok" "$getty_state"
-        ;;
-    esac
+    diag_tty1_getty "$json_mode" || issues=$((issues + 1))
 
     local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
     dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
@@ -8715,13 +8675,6 @@ run_fix() {
   local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0
   local enabled_dms=() extra_dm_units=() dm_unit dm_state_content
   if command -v systemctl >/dev/null 2>&1; then
-    local getty_state=""
-    getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-    case "$getty_state" in
-      masked) need_getty_unmask=1 ;;
-      disabled) need_getty_enable=1 ;;
-    esac
-
     mapfile -t enabled_dms < <(detect_enabled_dms)
     if [[ ${#enabled_dms[@]} -gt 0 ]]; then
       need_disable_dms=1
@@ -8742,6 +8695,19 @@ run_fix() {
     fi
     if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
       need_disable_dms=1
+    fi
+    local getty_state="" getty_detail=""
+    if ! tty1_getty_ready getty_state getty_detail; then
+      case "$getty_state" in
+        masked) need_getty_unmask=1 ;;
+        disabled) need_getty_enable=1 ;;
+        *)
+          if [[ $need_disable_dms -eq 1 ]]; then
+            log "getty@tty1.service: $getty_state — $getty_detail"
+            return 1
+          fi
+          ;;
+      esac
     fi
   fi
 
@@ -8930,7 +8896,11 @@ run_fix() {
   if [[ $need_getty_unmask -eq 1 ]]; then
     log "Unmasking getty@tty1.service..."
     sudo systemctl unmask getty@tty1.service || return 1
-    if [[ "$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)" == "disabled" ]]; then
+    if ! tty1_getty_ready getty_state getty_detail; then
+      if [[ "$getty_state" != disabled ]]; then
+        log "getty@tty1.service: $getty_state — $getty_detail"
+        return 1
+      fi
       need_getty_enable=1
     fi
   fi
@@ -8939,6 +8909,8 @@ run_fix() {
     sudo systemctl enable getty@tty1.service || return 1
   fi
   if [[ $need_disable_dms -eq 1 ]]; then
+    # The repair or privileged state-file probe may have changed what the preview could verify.
+    check_tty1_getty || return 1
     if [[ ${#enabled_dms[@]} -gt 0 ]]; then
       disable_display_managers 0 || return 1
     fi
@@ -12106,7 +12078,7 @@ EOF
   install_step="check_template_syntax"
   check_template_syntax "$template" || exit 1
   install_step="check_tty1_getty"
-  check_tty1_getty || exit 1
+  check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
   if [[ "${template##*/}" == .wayland-session-* ]]; then
     is_wayland=1
     session_dotfile=".wayland-session"

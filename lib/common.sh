@@ -8,6 +8,47 @@ log() {
   echo "=> $1" >&2
 }
 
+# Set $1 to the TTY1 unit-file state and $2 to a failure detail. Return success for a usable next boot.
+tty1_getty_ready() {
+  local unit=getty@tty1.service reply hint="" rc=0
+  reply="$(systemctl is-enabled "$unit" 2>/dev/null)" || rc=$?
+  # is-enabled exits 1 for a mask that expires at reboot and 4 for a missing unit.
+  case "$rc:$reply" in
+    0:enabled | 0:static | 0:generated | 0:alias | 0:indirect | [01]:masked-runtime) ;;
+    0:enabled-runtime) hint="enabled only for this boot" ;;
+    [01]:masked) hint="unmask with: sudo systemctl unmask $unit" ;;
+    [01]:disabled) hint="enable with: sudo systemctl enable $unit" ;;
+    [014]:not-found | 4:) reply=not-found; hint="unit file is missing" ;;
+    *)
+      hint="cannot verify next-boot state (systemctl is-enabled returned ${reply:-no state}, exit $rc)"
+      reply=unknown
+      ;;
+  esac
+  printf -v "$1" '%s' "$reply"
+  printf -v "$2" '%s' "$hint"
+  [[ -z "$hint" ]]
+}
+
+# Refuse a handover that would leave the next boot without a TTY1 login.
+check_tty1_getty() {
+  local state="" detail=""
+  tty1_getty_ready state detail && return 0
+  # --update disables no display manager and never enables autologin.
+  if [[ "${1:-0}" == 1 ]]; then
+    if [[ "$state" == masked || "$state" == disabled ]]; then
+      log "Note: getty@tty1.service is $state; --update leaves it as it is."
+    fi
+    return 0
+  fi
+  if [[ "$state" == masked || "$state" == disabled ]]; then
+    log "getty@tty1.service is $state; the next boot would have no TTY1 login."
+    log "$detail"
+  else
+    log "getty@tty1.service: $state — $detail"
+  fi
+  return 1
+}
+
 # Print how to run bundled script $1 from any directory: bash and its shell-escaped path
 script_cmd() {
   printf 'bash %q' "$SCRIPT_DIR/$1"
