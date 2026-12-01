@@ -4725,11 +4725,16 @@ show_install_status() {
       fi
     else
       choices_state="readable, no desktop recorded"
+      # Every reader stops on a state directory lightXDM cannot write, so it is named, as --doctor does.
+      check_dotfile_dir_writable "$choices_file" 2>/dev/null || choices_state+="; $PATH_ISSUE_AT cannot be written"
     fi
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
-    # The row ends with the file, so only a symlinked directory above it is named here.
+    # The row ends with the file, so only a symlinked directory above it is named here; when install-choices itself
+    # is the link, a state directory lightXDM cannot write is named after it.
     choices_state="symlink ignored${PATH_ISSUE_AT:+: $PATH_ISSUE_AT is a symlink}"
+    [[ $choices_parent_rc -eq 1 ]] || check_dotfile_dir_writable "$choices_file" 2>/dev/null ||
+      choices_state+="; $PATH_ISSUE_AT cannot be written"
   elif [[ $choices_parent_rc -eq 2 ]]; then
     choices_kind="unreadable"
     choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
@@ -6761,15 +6766,19 @@ run_doctor() {
     [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || choices_no_keyring=1
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     choices_kind="symlink-ignored"
-    # A re-run replaces a symlinked install-choices file, but save_install_choices refuses a
-    # symlinked or non-directory parent, so those need fixing by hand first. A state path made a real directory again
-    # can bring back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does
-    # not stop on display-manager.service; only the install's mv -T replaces a symlinked install-choices, which
-    # --update never reads through.
+    # A re-run replaces a symlinked install-choices file in a state directory lightXDM can write (one it cannot write,
+    # where every reader stops as well, is named first with its remedy), but save_install_choices refuses a symlinked
+    # or non-directory parent, so those need fixing by hand first. A state path made a real directory again can bring
+    # back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does not stop on
+    # display-manager.service; only the install's mv -T replaces a symlinked install-choices, which --update never
+    # reads through.
     if [[ $choices_parent_rc -eq 1 ]]; then
       printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s%s' "$PATH_ISSUE_AT" "$update_cmd" "$home_wait"
-    else
+    elif check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
       printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is a symlink and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+        "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
     fi
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
@@ -6825,6 +6834,12 @@ run_doctor() {
       printf -v diag_msg 'de=%s' "$de"
     fi
     diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
+  elif [[ "$choices_kind" == "readable" ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # Every reader stops on a state directory lightXDM cannot write, where an install could not record a desktop either.
+    printf -v diag_msg '%s has no desktop recorded and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
   elif [[ "$choices_kind" == "readable" ]]; then
     printf -v diag_msg '%s has no desktop recorded' "$choices_file"
     diag_record_check "$json_mode" "Install choices" "warn" "$diag_msg"

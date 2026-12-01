@@ -24055,7 +24055,7 @@ fi
 # hide the launcher fixtures from the doctor), where the remedies wait for both checks; the no-desktop row and the
 # five launcher rows run a third time on that home without display-manager.service, where they wait for the Home
 # directory check alone.
-for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,state-ro,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
+for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,state-ro,state-ro-link,state-ro-no-desktop,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
   refused-no-unit:{no-desktop,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir}; do
   IFS=: read -r doc_dm_home doc_dm_row <<<"$doc_dm_case"
   reset_doctor_gnome_fixture
@@ -24108,6 +24108,22 @@ for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file
       chmod 555 "$doctor_state/lightxdm"
       printf -v doc_dm_want 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
         "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-link)
+      # As a user only too. The mode goes back after the run: the next reset's rm -rf could not empty the directory.
+      [[ $EUID -ne 0 ]] || continue
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s/install-choices is a symlink and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-no-desktop)
+      [[ $EUID -ne 0 ]] || continue
+      printf 'no_packages=0\n' >"$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s/install-choices has no desktop recorded and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
       ;;
     wl-link)
       ln -s -- "$doctor_home/.wayland-session-missing" "$doctor_home/.wayland-session"
@@ -24163,6 +24179,7 @@ for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file
     rm -f "$doctor_home"
     mv "$doctor_dir/home_real" "$doctor_home"
   fi
+  [[ "$doc_dm_row" != state-ro-* ]] || chmod 755 "$doctor_state/lightxdm"
   rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
   if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want$doc_dm_wait)"* ||
     ( -n "$doc_dm_also" && "$doc_out" != *"$doc_dm_also$doc_dm_wait)"* ) ]]; then
@@ -26917,9 +26934,10 @@ fi
 # --update, --recover and --fix without --de name the state path that keeps install-choices from being read (as
 # --status does once), and then a state directory lightXDM cannot write it in, with its remedy, instead of asking
 # for an install (which replaces edited dotfiles, and could not save the choices there either) or for the removal of
-# a non-regular install-choices there; --status names that directory and --doctor fails on it, and --doctor and --fix
-# fail on a state directory lightXDM cannot search. Where that directory is XDG_STATE_HOME or one above it the user
-# cannot fix (/, /root), the remedy points XDG_STATE_HOME elsewhere instead of a chmod of a system directory.
+# a non-regular install-choices there; --status names that directory and --doctor fails on it, for a missing, symlinked
+# or desktop-less install-choices alike, and --doctor and --fix fail on a state directory lightXDM cannot search.
+# Where that directory is XDG_STATE_HOME or one above it the user cannot fix (/, /root), the remedy points
+# XDG_STATE_HOME elsewhere instead of a chmod of a system directory.
 # ---------------------------------------------------------------------------
 state_fault_ok=1
 state_fault_report=""
@@ -26943,6 +26961,11 @@ check_state_fault() {
     state_fault_ok=0
     state_fault_report+=" $label [--status] rc=$rc out=[$out];"
   fi
+}
+# True when --status --json output $1 gives install_choices.state $2.
+state_choices_json_is() {
+  JSON_OUT="$1" WANT="$2" PYTHONDONTWRITEBYTECODE=1 python3 -B -c \
+    'import json, os, sys; sys.exit(json.loads(os.environ["JSON_OUT"])["install_choices"]["state"] != os.environ["WANT"])' 2>/dev/null
 }
 
 reset_doctor_gnome_fixture
@@ -27116,11 +27139,80 @@ if [[ $EUID -ne 0 ]]; then
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   st_rc=0
   st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+  st_js="$(run_doctor_cmd --status --json 2>/dev/null)" || st_rc=$?
   chmod 755 "$doctor_state/lightxdm"
   if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || "$doc_out" != *"Doctor: FAIL"* || $st_rc -ne 0 ||
-    $'\n'"$st_out" != *$'\n'"Install choices: not recorded; $doctor_state/lightxdm cannot be written ($doctor_state/lightxdm/install-choices)"$'\n'* ]]; then
+    $'\n'"$st_out" != *$'\n'"Install choices: not recorded; $doctor_state/lightxdm cannot be written ($doctor_state/lightxdm/install-choices)"$'\n'* ]] ||
+    ! state_choices_json_is "$st_js" not-recorded; then
     state_fault_ok=0
-    state_fault_report+=" unwritable-state [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out];"
+    state_fault_report+=" unwritable-state [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out] json=[$st_js];"
+  fi
+
+  # The same with the state under the home, where the walk-up stays inside the home. Only the runs get that state: the
+  # reset keeps its own. The mode goes back before the next reset.
+  reset_doctor_gnome_fixture
+  mkdir -p "$home_state/lightxdm"
+  chmod 555 "$home_state/lightxdm"
+  printf -v state_fault_doc 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>)' \
+    "$home_state/lightxdm" "$home_state/lightxdm" "$CMD_INSTALL"
+  doc_rc=0
+  doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  st_rc=0
+  st_out="$(doctor_state="$home_state" run_doctor_cmd --status 2>&1)" || st_rc=$?
+  chmod 755 "$home_state/lightxdm"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || $st_rc -ne 0 ||
+    $'\n'"$st_out" != *$'\n'"Install choices: not recorded; $home_state/lightxdm cannot be written ($home_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" unwritable-home-state [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out];"
+  fi
+
+  # A symlinked install-choices, or one with no desktop recorded, there: the readers stop on that directory too, and
+  # the install that replaces the link or records a desktop could not save the choices, so --doctor fails naming the
+  # file's condition, then the directory with its remedy, and --status names the directory; the --json states stay.
+  # The mode goes back before the next reset, whose rm -rf could not empty the directory otherwise.
+  for state_fault_case in "symlink-ignored|is a symlink|symlink ignored" \
+    "readable|has no desktop recorded|readable, no desktop recorded"; do
+    IFS='|' read -r state_fault_kind state_fault_what state_fault_st <<<"$state_fault_case"
+    reset_doctor_gnome_fixture
+    if [[ "$state_fault_kind" == symlink-ignored ]]; then
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+      ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+    else
+      printf 'no_packages=0\n' >"$doctor_state/lightxdm/install-choices"
+    fi
+    chmod 555 "$doctor_state/lightxdm"
+    printf -v state_fault_doc 'Install choices: FAIL (%s %s and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>)' \
+      "$doctor_state/lightxdm/install-choices" "$state_fault_what" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+    doc_rc=0
+    doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    st_rc=0
+    st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+    st_js="$(run_doctor_cmd --status --json 2>/dev/null)" || st_rc=$?
+    chmod 755 "$doctor_state/lightxdm"
+    rm -f "$doctor_dir/choices-target"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || "$doc_out" != *"Doctor: FAIL"* || $st_rc -ne 0 ||
+      $'\n'"$st_out" != *$'\n'"Install choices: $state_fault_st; $doctor_state/lightxdm cannot be written ($doctor_state/lightxdm/install-choices)"$'\n'* ]] ||
+      ! state_choices_json_is "$st_js" "$state_fault_kind"; then
+      state_fault_ok=0
+      state_fault_report+=" unwritable-state-$state_fault_kind [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out] json=[$st_js];"
+    fi
+  done
+
+  # A symlinked state directory keeps its own --status row, with no unwritable directory after it, even when the
+  # directory it points to cannot be written: it must become a real directory first. The mode goes back, and the
+  # target goes, before the next reset, whose rm -rf removes only the link.
+  reset_doctor_gnome_fixture
+  mv "$doctor_state/lightxdm" "$doctor_dir/ro-state-target"
+  ln -s "$doctor_dir/ro-state-target" "$doctor_state/lightxdm"
+  chmod 555 "$doctor_dir/ro-state-target"
+  st_rc=0
+  st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+  chmod 755 "$doctor_dir/ro-state-target"
+  rm -rf "$doctor_dir/ro-state-target"
+  if [[ $st_rc -ne 0 ||
+    $'\n'"$st_out" != *$'\n'"Install choices: symlink ignored: $doctor_state/lightxdm is a symlink ($doctor_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-unwritable-state [--status] rc=$st_rc status=[$st_out];"
   fi
 
   # A directory install-choices there: rm cannot remove it from that directory, so the five commands name the
@@ -27178,6 +27270,8 @@ if [[ $EUID -ne 0 ]]; then
       state_fault_ok=0
       state_fault_report+=" missing-home-state [--doctor, --status] out=[$doc_out] status=[$st_out];"
     fi
+  else
+    skip "an XDG_STATE_HOME at / pointed elsewhere, and no state directory named for a missing home (/ is writable or /lightxdm exists)"
   fi
   if [[ -d /root && ! -x /root ]]; then
     doc_rc=0
@@ -27190,7 +27284,11 @@ if [[ $EUID -ne 0 ]]; then
       state_fault_ok=0
       state_fault_report+=" state-below-root [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
     fi
+  else
+    skip "an XDG_STATE_HOME below /root pointed elsewhere (/root is missing or searchable)"
   fi
+else
+  skip "install-choices in a state directory lightXDM cannot search or write, and an unreadable or symlinked one (running as root)"
 fi
 
 # A symlinked install-choices, even to a directory, is left to the ask for an install (which replaces it), not
@@ -27212,7 +27310,7 @@ done
 rmdir "$doctor_dir/choices-dir"
 
 if [[ $state_fault_ok -eq 1 ]]; then
-  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status, also with a symlinked or desktop-less install-choices there and under the home); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
 fi
@@ -27817,12 +27915,13 @@ if [[ $EUID -ne 0 ]]; then
   own_report=""
   reset_doctor_gnome_fixture
   ln -s /usr/share "$doctor_home/.config/autostart"
-  # HOME=/, a root-owned home, a symlink to a root-owned directory, and a root-owned directory outside the home.
+  # HOME=/, a root-owned home, a symlink to a root-owned directory, and a root-owned directory outside the home, with
+  # XDG_STATE_HOME set: a file outside its lightxdm directory keeps the permission remedy.
   for own_row in "/|//.config/autostart/x.desktop" "/usr|/usr/share/x.desktop" \
     "$doctor_home|$doctor_home/.config/autostart/x.desktop" "$doctor_home|/usr/share/x.desktop"; do
     own_row_rc=0
     # shellcheck disable=SC2016 # expand inside the child shell
-    own_row_out="$(HOME="${own_row%%|*}" USER=testuser bash -c 'source "$1/install.sh" && check_dotfile_dir_writable "$2"' \
+    own_row_out="$(HOME="${own_row%%|*}" USER=testuser XDG_STATE_HOME="$doctor_state" bash -c 'source "$1/install.sh" && check_dotfile_dir_writable "$2"' \
       _ "$REPO_ROOT" "${own_row#*|}" 2>&1)" || own_row_rc=$?
     if [[ $own_row_rc -ne 1 || "$own_row_out" == *chown* ||
       "$own_row_out" != *" (owned by root) for ${own_row#*|}; fix permissions on "*" and re-run." ]]; then
