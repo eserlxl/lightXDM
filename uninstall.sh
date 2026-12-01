@@ -17,6 +17,7 @@ readonly LIGHTXDM_KEYRING_LINES=(
   "session    optional   pam_gnome_keyring.so auto_start"
 )
 readonly GNOME_SESSION_TYPE_DEST="${GNOME_SESSION_TYPE_DEST:-/etc/lightxdm/gnome-session-type.conf}"
+readonly GNOME_PAM_MARKER='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
 DM_STATE_FILE="${DM_STATE_FILE:-/etc/lightxdm/disabled-display-managers}"
 DISPLAY_MANAGER_LINK="${DISPLAY_MANAGER_LINK:-/etc/systemd/system/display-manager.service}"
 PAM_KEYRING_STATE="${PAM_KEYRING_STATE:-/etc/lightxdm/pam-keyring}"
@@ -858,6 +859,99 @@ pam_matches_backup_stream() {
   return 1
 }
 
+# Set gnome_pam_sed to whole-block deletions and gnome_config_in_use if a reference
+# will survive. On failure, gnome_pam_issue names the file that needs review.
+plan_gnome_pam_removal() {
+  local backup="$1"
+  local tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
+  local user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
+  local env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
+  local files=() lines=() file i user_gate line delta copies
+  local -A original_blocks=() extra_copies=()
+  if [[ -f "$backup" && ! -L "$backup" ]]; then
+    files+=("$backup")
+  fi
+  if [[ -f "$LOGIN_FILE" ]]; then
+    files+=("$LOGIN_FILE")
+  fi
+  for file in "${files[@]}"; do
+    # If login is missing, the restored backup determines whether the config is still in use.
+    gnome_config_in_use=0
+    if ! mapfile -t lines < "$file"; then
+      gnome_pam_issue="Cannot read $file to check the GNOME PAM block."
+      return 1
+    fi
+    # Count copies added since the backup. A block can repeat an original rule
+    # verbatim, in which case its independent copy must survive the edit.
+    delta=1
+    [[ "$file" != "$backup" ]] || delta=-1
+    for line in "${lines[@]}"; do
+      [[ -z "$line" ]] || extra_copies["$line"]=$(( ${extra_copies[$line]:-0} + delta ))
+    done
+    for ((i = 0; i < ${#lines[@]}; i++)); do
+      if [[ "${lines[i]}" == "$env_line" ]]; then
+        gnome_config_in_use=1
+      fi
+      [[ "${lines[i]}" == "$GNOME_PAM_MARKER" ]] || continue
+      user_gate="${lines[i+2]-}"
+      if [[ "${lines[i+1]-}" != "$tty_gate" || ! "$user_gate" =~ $user_gate_re || "${lines[i+3]-}" != "$env_line" ]]; then
+        if [[ "$file" == "$backup" ]]; then
+          # A missing login is restored verbatim, including any edits and their config.
+          gnome_config_in_use=1
+          continue
+        fi
+        gnome_pam_issue="Edited lightXDM GNOME block in $file at line $((i + 1)). Review the block before uninstalling."
+        return 1
+      fi
+      if [[ "$file" == "$backup" ]]; then
+        original_blocks["$user_gate"]=1
+      fi
+      if [[ -n "${original_blocks[$user_gate]:-}" ]]; then
+        gnome_config_in_use=1
+      else
+        for line in "${lines[@]:i:4}"; do
+          copies="${extra_copies[$line]}"
+          if [[ $copies -le 0 ]]; then
+            gnome_pam_issue="The GNOME block in $file at line $((i + 1)) contains a rule from $backup with no extra copy. Review the block before uninstalling."
+            return 1
+          fi
+          extra_copies["$line"]=$((copies - 1))
+        done
+        gnome_pam_sed+=(-e "$((i + 1)),$((i + 4))d")
+      fi
+      i=$((i + 3))
+    done
+  done
+}
+
+# A retry or a full uninstall after --keyring-only still needs the original marker
+# as evidence that its block predates installation.
+restore_login_pam_backup() {
+  local backup="$1" preview="${2:-0}" keep=0
+  if grep -Fxq -- "$GNOME_PAM_MARKER" "$backup"; then
+    keep=1
+  elif [[ $? -ne 1 ]]; then
+    return 1
+  fi
+  if [[ $preview -eq 1 ]]; then
+    pam_status="restore-from-backup"
+    local action="remove backup"
+    if [[ $keep -eq 1 ]]; then
+      pam_keep_backup=true
+      action="keep backup as a record of the original GNOME PAM rules"
+    fi
+    dry_action "Would restore $LOGIN_FILE from backup ($backup) and $action."
+  else
+    echo "Restoring $LOGIN_FILE from backup..."
+    publish_login_pam_file restore "$backup" || return 1
+    if [[ $keep -eq 1 ]]; then
+      echo "Keeping $backup as a record of the original GNOME PAM rules."
+    else
+      rm -f -- "$backup"
+    fi
+  fi
+}
+
 # Print the first unit given that is not a template instance such as ly@tty1.service: a template instance
 # never takes display-manager.service, so it is never the display manager kept.
 first_non_template_unit() {
@@ -1019,35 +1113,38 @@ preview_shared_uninstall() {
     dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
   fi
 
-  local gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
-  local gnome_tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
-  local gnome_user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
-  local gnome_env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
-  local gnome_pam_sed=()
-  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 && -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
-    local line_number=0 line
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      line_number=$((line_number + 1))
-      if [[ "$line" == "$gnome_marker" || "$line" == "$gnome_tty_gate" || "$line" =~ $gnome_user_gate_re || "$line" == "$gnome_env_line" ]]; then
-        if [[ ! -f "$backup_file" || -L "$backup_file" || ! -r "$backup_file" ]] || ! grep -Fxq -- "$line" "$backup_file"; then
-          gnome_pam_sed+=(-e "${line_number}d")
-        fi
-      fi
-    done < "$LOGIN_FILE"
-    gnome_hits=$(( ${#gnome_pam_sed[@]} / 2 ))
+  local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
+    if ! plan_gnome_pam_removal "$backup_file"; then
+      pam_status="needs-review"
+      [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
+      gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+      polkit_status=kept autologin_status=kept dm_status=kept
+      DRY_STATE_DIR="$TARGET_HOME/.local/state/lightxdm"
+      DRY_STATE_DIR_STATUS=kept
+      dry_warn_err "Warning: $gnome_pam_issue"
+      return 0
+    fi
+    # Each block adds one -e pair and removes four lines.
+    gnome_hits=$(( ${#gnome_pam_sed[@]} * 4 / 2 ))
     if [[ $gnome_hits -gt 0 ]]; then
       dry_action "Would remove $gnome_hits GNOME session-type PAM line(s) from $LOGIN_FILE."
     fi
   fi
 
   if [[ $keyring_only -eq 0 ]]; then
-    if path_needs_sudo "$GNOME_SESSION_TYPE_DEST"; then
+    if path_needs_sudo "$GNOME_SESSION_TYPE_DEST" || [[ $pam_unknown -eq 1 && ( -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ) ]]; then
       gnome_session_status="unknown-needs-root"
       DRY_NEEDS_ROOT=true
       dry_action "GNOME session-type config ($GNOME_SESSION_TYPE_DEST): unknown (needs root)."
     elif [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
-      gnome_session_status="remove"
-      dry_action "Would remove $GNOME_SESSION_TYPE_DEST."
+      if [[ $gnome_config_in_use -eq 1 ]]; then
+        gnome_session_status="kept"
+        dry_action "Would keep $GNOME_SESSION_TYPE_DEST because $LOGIN_FILE would still reference it."
+      else
+        gnome_session_status="remove"
+        dry_action "Would remove $GNOME_SESSION_TYPE_DEST."
+      fi
     else
       gnome_session_status="absent"
     fi
@@ -1066,8 +1163,7 @@ preview_shared_uninstall() {
   if [[ $pam_unknown -eq 0 ]]; then
     if [[ -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
       if [[ ! -e "$LOGIN_FILE" ]]; then
-        pam_status="restore-from-backup"
-        dry_action "Would restore $LOGIN_FILE from backup ($backup_file) and remove backup."
+        restore_login_pam_backup "$backup_file" 1
       elif [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
         local pam_sed=() pam_line pam_re hits
         for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
@@ -1080,8 +1176,7 @@ preview_shared_uninstall() {
         done
         local all_sed=("${gnome_pam_sed[@]}" "${pam_sed[@]}")
         if (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) | pam_matches_backup_stream "$backup_file"; then
-          pam_status="restore-from-backup"
-          dry_action "Would restore $LOGIN_FILE from backup ($backup_file) and remove backup."
+          restore_login_pam_backup "$backup_file" 1
         else
           pam_status="remove-lines-keep-backup"
           pam_keep_backup=true
@@ -1357,7 +1452,7 @@ preview_uninstall() {
     polkit_status=kept autologin_status=kept dm_status=kept
     [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   fi
-  if [[ $keyring_only -eq 0 ]]; then
+  if [[ $keyring_only -eq 0 && "$pam_status" != needs-review ]]; then
     cleanup_home_dotfiles 1
     cleanup_home_state_dir 1
     if [[ $shared_login -eq 1 && ${#dm_fail[@]} -eq 0 ]]; then
@@ -1475,26 +1570,12 @@ preview_uninstall() {
 
 # Strip managed lines from a private copy and choose between that edit and the exact backup
 # before publishing either. A backup without its last newline may match after keyring removal.
-uninstall_login_pam() (
-  local keyring_only="$1" backup_file="$2" have_backup=0 edited="$LOGIN_FILE"
-  local pam_sed=() pam_line
+restore_login_pam() (
+  local backup_file="$1" have_backup=0 edited="$LOGIN_FILE"
+  shift
+  local pam_sed=("$@") pam_line
   if [[ -f "$backup_file" && ! -L "$backup_file" ]]; then
     have_backup=1
-  fi
-  if [[ -f "$LOGIN_FILE" && $keyring_only -eq 0 ]]; then
-    local gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
-    local gnome_tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
-    local gnome_user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
-    local gnome_env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
-    local line_number=0 line
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      line_number=$((line_number + 1))
-      if [[ "$line" == "$gnome_marker" || "$line" == "$gnome_tty_gate" || "$line" =~ $gnome_user_gate_re || "$line" == "$gnome_env_line" ]]; then
-        if [[ $have_backup -eq 0 ]] || ! grep -Fxq -- "$line" "$backup_file"; then
-          pam_sed+=(-e "${line_number}d")
-        fi
-      fi
-    done < "$LOGIN_FILE" || return 1
   fi
   if [[ $have_backup -eq 1 && -f "$LOGIN_FILE" ]]; then
     for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
@@ -1514,9 +1595,7 @@ uninstall_login_pam() (
       return 1
     fi
     if [[ ! -e "$LOGIN_FILE" ]] || pam_matches_backup_stream "$backup_file" < "$edited"; then
-      echo "Restoring $LOGIN_FILE from backup..."
-      publish_login_pam_file restore "$backup_file" || return 1
-      rm -f -- "$backup_file"
+      restore_login_pam_backup "$backup_file"
       return
     elif [[ $? -ne 1 ]]; then
       return 1
@@ -1533,6 +1612,24 @@ uninstall_login_pam() (
     echo "Removed lightXDM PAM lines from $LOGIN_FILE; backup kept for review: $backup_file"
   fi
 )
+
+uninstall_login_pam() {
+  local keyring_only="$1" backup_file="$2" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file"; then
+    echo "Error: $gnome_pam_issue" >&2
+    return 1
+  fi
+  restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" || return 1
+  if [[ $keyring_only -eq 0 ]]; then
+    if [[ $gnome_config_in_use -eq 0 ]]; then
+      rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
+    fi
+    # The packaged login version recorded after a .pacnew merge goes with the full rollback.
+    rm -f -- "$PAM_LOGIN_BASE_STATE" || return 1
+  fi
+  # The keyring backend install.sh recorded for --update goes with its lines.
+  rm -f -- "$PAM_KEYRING_STATE"
+}
 
 uninstall_home() {
   # Drop privileges for the cleanup functions themselves, including their shell redirections.
@@ -1771,15 +1868,6 @@ main() {
   fi
 
   uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
-  if [[ $keyring_only -eq 0 ]]; then
-    rm -f -- "$GNOME_SESSION_TYPE_DEST"
-    # The packaged login version install.sh --update recorded after a .pacnew merge; --keyring-only keeps
-    # it for the GNOME block that stays.
-    rm -f -- "$PAM_LOGIN_BASE_STATE"
-  fi
-
-  # The keyring backend install.sh recorded for --update goes with its lines.
-  rm -f -- "$PAM_KEYRING_STATE"
 
   if [[ $keyring_only -eq 1 ]]; then
     if [[ -f "$LOGIN_FILE" ]] && grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then

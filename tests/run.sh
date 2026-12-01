@@ -13310,16 +13310,21 @@ else
   fail "main light-locker warning (xfce output=$output_ll_xfce, xfce without it=$output_xfce, plasma output=$output_ll_plasma, cinnamon rc=$output_ll_cinnamon_rc output=$output_ll_cinnamon)"
 fi
 
+gnome_uninstall_env=(env TARGET_HOME="$TMP_DIR/gnome-main-home" LOGIN_FILE="$LOGIN_FILE"
+  GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" OVERRIDE_DIR="$TMP_DIR/gnome-getty.d"
+  POLKIT_RULE="$TMP_DIR/gnome-polkit" DM_STATE_FILE="$TMP_DIR/gnome-dm/state")
 if [[ $can_unshare -eq 0 ]]; then
   skip "GNOME session-type uninstall modes (unshare -r unavailable)"
+  # shellcheck disable=SC2016  # Expand the paths in the child shell.
+  gnome_pam_uninstall=("${gnome_uninstall_env[@]}" bash -c 'source "$1/uninstall.sh"; uninstall_login_pam "$2" "${LOGIN_FILE}.lightxdm.bak"' _ "$REPO_ROOT")
+  gnome_keyring_uninstall=("${gnome_pam_uninstall[@]}" 1)
+  gnome_pam_uninstall+=(0)
 else
+  gnome_pam_uninstall=("${gnome_uninstall_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh")
+  gnome_keyring_uninstall=("${gnome_pam_uninstall[@]}" --keyring-only)
   # Add keyring lines after the block to verify --keyring-only removes only those.
   configure_pam gnome 2>/dev/null
-  gnome_uninstall_env=(env TARGET_HOME="$TMP_DIR/gnome-main-home" LOGIN_FILE="$LOGIN_FILE"
-    GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" OVERRIDE_DIR="$TMP_DIR/gnome-getty.d"
-    POLKIT_RULE="$TMP_DIR/gnome-polkit"
-    DM_STATE_FILE="$TMP_DIR/gnome-dm/state")
-  output="$("${gnome_uninstall_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
+  output="$("${gnome_keyring_uninstall[@]}" 2>&1)"
   if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" &&
     cmp -s "$GNOME_SESSION_TYPE_DEST" "$REPO_ROOT/pam/gnome-session-type.conf" &&
     [[ -f "${LOGIN_FILE}.lightxdm.bak" ]]; then
@@ -13327,29 +13332,107 @@ else
   else
     fail "uninstall --keyring-only changed GNOME session-type configuration (output=$output)"
   fi
-  output="$("${gnome_uninstall_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  output="$("${gnome_pam_uninstall[@]}" 2>&1)"
   if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-original" &&
     [[ ! -e "${LOGIN_FILE}.lightxdm.bak" && ! -e "$GNOME_SESSION_TYPE_DEST" ]]; then
     pass "uninstall removes the GNOME block and config and restores the login file byte-identical to its backup"
   else
     fail "uninstall GNOME restore (output=$output)"
   fi
-
-  # Matching pre-existing lines belong to the user, including a different valid user.
-  cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
-  cp "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
-  # A user's own pam_env line for another conffile is not lightXDM's and must survive.
-  printf '%s\n' 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != another-user' 'session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/user/session-type.conf' \
-    "$gnome_marker extra" 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != -invalid' >>"$LOGIN_FILE"
-  cp "$TMP_DIR/gnome-expected" "$TMP_DIR/gnome-preexisting-expected"
-  printf '%s\n' 'session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/user/session-type.conf' "$gnome_marker extra" 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != -invalid' >>"$TMP_DIR/gnome-preexisting-expected"
-  output="$("${gnome_uninstall_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
-  if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-preexisting-expected" && [[ -f "${LOGIN_FILE}.lightxdm.bak" ]]; then
-    pass "uninstall preserves GNOME lines present in the backup, nonmatching lines and a user pam_env line for another conffile, removing only a newly added valid user gate"
-  else
-    fail "uninstall GNOME pre-existing and anchored-line handling (output=$output)"
-  fi
 fi
+
+# A keyring-only restore must keep the evidence that the GNOME block predates installation.
+cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+cp "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
+cp "$REPO_ROOT/pam/gnome-session-type.conf" "$GNOME_SESSION_TYPE_DEST"
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$LOGIN_FILE"
+gnome_uninstall_preview=("${gnome_uninstall_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run)
+if preview="$("${gnome_uninstall_preview[@]}" --keyring-only --json)" &&
+  python3 -c '
+import json, sys
+pam = json.load(sys.stdin)["pam"]
+assert pam["status"] == "restore-from-backup" and pam["keep_backup"], pam
+' <<<"$preview" &&
+  output="$("${gnome_keyring_uninstall[@]}" 2>&1)" && cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" &&
+  cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-expected"; then
+  pass "keyring-only preview and uninstall retain the original GNOME block and its backup for a later full uninstall"
+else
+  fail "keyring-only uninstall with a backed-up GNOME block (preview=$preview, output=$output)"
+fi
+
+# The full uninstall must keep both that block and a later, independent user gate.
+printf '%s\n' 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != another-user' 'session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/user/session-type.conf' \
+  "$gnome_marker extra" 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != -invalid' >>"$LOGIN_FILE"
+cp "$LOGIN_FILE" "$TMP_DIR/gnome-preexisting-expected"
+if output="$("${gnome_pam_uninstall[@]}" 2>&1)" &&
+  cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-preexisting-expected" &&
+  cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-expected" && [[ -f "$GNOME_SESSION_TYPE_DEST" ]]; then
+  pass "uninstall preserves a backed-up GNOME block, its config and a standalone gate for another user"
+else
+  fail "uninstall GNOME pre-existing and standalone lines (output=$output)"
+fi
+
+# The independent rules are identical to those inside the block. One predates installation.
+mapfile -t gnome_uninstall_block < <(gnome_session_type_block "$gnome_user")
+cp "$TMP_DIR/gnome-original" "${LOGIN_FILE}.lightxdm.bak"
+printf '%s\n' "${gnome_uninstall_block[2]}" >>"${LOGIN_FILE}.lightxdm.bak"
+cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+cp "$TMP_DIR/gnome-original" "$TMP_DIR/gnome-unmarked"
+printf '%s\n' "${gnome_uninstall_block[@]:1}" >>"$LOGIN_FILE"
+printf '%s\n' "${gnome_uninstall_block[@]:1}" >>"$TMP_DIR/gnome-unmarked"
+for gnome_count in 4 0; do
+  if preview="$("${gnome_uninstall_preview[@]}" --json)" &&
+    python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["pam"]["gnome_lines_to_remove"] == int(sys.argv[1]), d["pam"]
+assert d["gnome_session_type"]["status"] == "kept", d["gnome_session_type"]
+' "$gnome_count" <<<"$preview" &&
+    output="$("${gnome_pam_uninstall[@]}" 2>&1)" && cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-unmarked" &&
+    cmp -s "$GNOME_SESSION_TYPE_DEST" "$REPO_ROOT/pam/gnome-session-type.conf"; then
+    pass "GNOME uninstall previews and removes $gnome_count block lines while preserving identical standalone rules"
+  else
+    fail "GNOME uninstall with $gnome_count block lines (preview=$preview, output=$output)"
+  fi
+  rm -f -- "${LOGIN_FILE}.lightxdm.bak"
+done
+
+# Removing the whole block would also remove the last copy of a backed-up gate.
+cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+cp "$TMP_DIR/gnome-original" "${LOGIN_FILE}.lightxdm.bak"
+printf '%s\n' "${gnome_uninstall_block[2]}" >>"${LOGIN_FILE}.lightxdm.bak"
+if ! output="$("${gnome_pam_uninstall[@]}" 2>&1)" && [[ "$output" == *"Review the block"* ]] &&
+  cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" && [[ -f "$GNOME_SESSION_TYPE_DEST" ]]; then
+  pass "uninstall keeps a GNOME block for review when it contains the last copy of an original PAM rule"
+else
+  fail "uninstall GNOME block overlapping the original PAM rules (output=$output)"
+fi
+
+# A damaged second block stops the entire PAM edit, including a valid first block.
+cp "$TMP_DIR/gnome-original" "${LOGIN_FILE}.lightxdm.bak"
+cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$gnome_marker" "${gnome_uninstall_block[1]}" \
+  '# administrator comment' "${gnome_uninstall_block[@]:2}" >>"$LOGIN_FILE"
+cp "$LOGIN_FILE" "$TMP_DIR/gnome-uninstall-damaged"
+printf 'base\n' >"$PAM_LOGIN_BASE_STATE"
+if preview="$("${gnome_uninstall_preview[@]}" --json)" &&
+  python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+pam = d["pam"]
+assert pam["status"] == "needs-review" and pam["lightxdm_lines_to_remove"] == 0 and pam["keep_backup"], pam
+assert d["gnome_session_type"]["status"] == d["pam_login_base_state"]["status"] == "kept", d
+assert any("Review the block" in w for w in d["warnings"]), d["warnings"]
+' <<<"$preview" &&
+  ! output="$("${gnome_pam_uninstall[@]}" 2>&1)" && [[ "$output" == *"Edited lightXDM GNOME block in $LOGIN_FILE"* ]] &&
+  cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-uninstall-damaged" && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-original" &&
+  cmp -s "$GNOME_SESSION_TYPE_DEST" "$REPO_ROOT/pam/gnome-session-type.conf" && [[ "$(<"$PAM_LOGIN_BASE_STATE")" == base ]]; then
+  pass "preview and uninstall flag a damaged GNOME block before changing PAM or its supporting config"
+else
+  fail "uninstall damaged GNOME block (preview=$preview, output=$output)"
+fi
+cp "$TMP_DIR/gnome-original" "$LOGIN_FILE"
+rm -f -- "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST" "$PAM_LOGIN_BASE_STATE"
 
 # An early VM driver crash must not reuse a previous run's successful result.
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
@@ -19003,6 +19086,7 @@ if [[ $EUID -ne 0 ]]; then
   set +e
   sudo_u_un_out="$(env -u TARGET_HOME SUDO_USER=root HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
     DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$dry_un_dir/state/gnome-session-type.conf" \
     OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
     bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
   sudo_u_un_rc=$?
@@ -19017,11 +19101,13 @@ printf 'sddm.service\ngdm.service\n' >"$dry_un_dir/state/two-dms"
 set +e
 two_dm_out="$(env -u SUDO_USER TARGET_HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
   DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/two-dms" DISPLAY_MANAGER_LINK="$dry_un_dir/no-link" \
+  GNOME_SESSION_TYPE_DEST="$dry_un_dir/state/gnome-session-type.conf" \
   OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
   bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
 two_dm_rc=$?
 two_dm_json="$(env -u SUDO_USER TARGET_HOME="$dry_un_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
   DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$dry_un_dir/login" DM_STATE_FILE="$dry_un_dir/state/two-dms" DISPLAY_MANAGER_LINK="$dry_un_dir/no-link" \
+  GNOME_SESSION_TYPE_DEST="$dry_un_dir/state/gnome-session-type.conf" \
   OVERRIDE_DIR="$dry_un_dir/getty.d" POLKIT_RULE="$dry_un_dir/state/49-nopasswd.rules" \
   bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>/dev/null)"
 two_dm_json_rc=$?
