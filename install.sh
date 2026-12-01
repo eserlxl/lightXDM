@@ -5803,6 +5803,15 @@ resolve_x11_target() {
   return 1
 }
 
+# light-locker locks the screen only under LightDM (it exits at session start without LightDM's XDG_SESSION_PATH), and
+# XFCE's lock action falls back to it: for an X11 desktop, write the note naming a locker that works without a display
+# manager to $1 when light-locker is installed; return 1 when it is not. Wayland desktops use their own lockers.
+light_locker_note() {
+  command -v "${LIGHT_LOCKER_BIN:-light-locker}" >/dev/null 2>&1 || return 1
+  printf -v "$1" 'light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE, mate-screensaver on MATE, xscreensaver elsewhere (see %s)' \
+    "$(doc_path installation.md)"
+}
+
 # Check whether the running kernel's module directory exists in /usr/lib/modules.
 # Sets $1 (or prints) the warning message and returns 1 when missing; returns 0 when present.
 check_kernel_modules() {
@@ -6254,6 +6263,9 @@ run_preflight() {
       diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
+    if [[ $pf_x11_target -eq 1 ]] && light_locker_note diag_msg; then
+      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
+    fi
     if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
       printf 'Next step: %s\n' "$next_step"
     fi
@@ -6278,6 +6290,9 @@ run_preflight() {
     if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
       diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
       warnings=$((warnings + 1))
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && light_locker_note diag_msg; then
+      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
     fi
   fi
 
@@ -6536,6 +6551,10 @@ run_guided_wizard() {
     fi
     break
   done
+  local lock_note=""
+  if { [[ "$chosen_type" == x11 ]] || is_x11_target "$chosen_de"; } && light_locker_note lock_note; then
+    printf '\nNote: %s.\n' "$lock_note"
+  fi
 
   local chosen_uwsm=0
   if [[ "$chosen_kind" == custom && "$chosen_type" == wayland ]] && session_command_exists uwsm; then
@@ -12188,8 +12207,11 @@ Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not a
 EOF
   fi
 
+  local lock_note=""
   if [[ "$de" == gnome ]]; then
     log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
+  elif is_x11_target "$de" && light_locker_note lock_note; then
+    log "WARNING: $lock_note."
   fi
 }
 

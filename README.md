@@ -90,7 +90,7 @@ Wayland desktops do not install `xorg-server` or `xorg-xinit`. See [GNOME sessio
 
 ## Before you install
 
-**GNOME cannot lock the screen without GDM.** It shows “Screen Lock disabled — Screen Locking requires the GNOME display manager”. lightXDM disables GDM along with other display managers.
+**GNOME cannot lock the screen without GDM.** It shows “Screen Lock disabled — Screen Locking requires the GNOME display manager”. lightXDM disables GDM along with other display managers. **light-locker likewise locks only under LightDM**, which the TTY1 login replaces: on an X11 desktop lock with `xfce4-screensaver` (XFCE), `mate-screensaver` (MATE) or `xscreensaver` instead; see [Screen locking with light-locker](docs/installation.md#screen-locking-with-light-locker).
 
 > **Important:**
 > - **Do NOT run `install.sh` as root or with `sudo`.** Run it as your regular user. The script will use `sudo` internally when needed.

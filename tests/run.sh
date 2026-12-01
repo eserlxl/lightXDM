@@ -278,6 +278,8 @@ export VCONSOLE_CONF=/nonexistent
 export X11_KEYBOARD_CONF=/nonexistent
 export KXKB_CONF=/nonexistent
 export GSETTINGS_BIN=/nonexistent
+# --preflight, --guided and the install summary note an installed light-locker; keep every run off the host's.
+export LIGHT_LOCKER_BIN=/nonexistent
 export XFCE_KEYBOARD_CONF=/nonexistent
 export LXQT_KEYBOARD_CONF=/nonexistent
 export SWAY_CONF=/nonexistent
@@ -12849,6 +12851,20 @@ if [[ "$output_gnome" == *"GNOME cannot lock the screen without GDM (see $REPO_R
 else
   fail "main GNOME screen-lock warning (gnome output=$output_gnome, xfce output=$output_xfce)"
 fi
+# light-locker locks the screen only under LightDM, which the TTY1 login replaces: with it installed, the summary of an
+# X11 desktop warns and names a locker that works without a display manager; without it (xfce above) or on a Wayland
+# desktop (plasma) it does not.
+printf '#!/bin/sh\nexit 0\n' >"$TMP_DIR/light-locker"
+chmod +x "$TMP_DIR/light-locker"
+output_ll_xfce="$(USER="$gnome_user" LIGHT_LOCKER_BIN="$TMP_DIR/light-locker" run_main_with_stubs "$sudo_pw_dir" --de xfce --no-keyring 2>&1)"
+output_ll_plasma="$(USER="$gnome_user" LIGHT_LOCKER_BIN="$TMP_DIR/light-locker" run_main_with_stubs "$sudo_pw_dir" --de plasma --no-keyring 2>&1)"
+if [[ "$output_ll_xfce" == *"=> WARNING: light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE, mate-screensaver on MATE, xscreensaver elsewhere (see $REPO_ROOT/docs/installation.md)."* &&
+  "$output_xfce" == *"lightXDM install complete!"* && "$output_xfce" != *"light-locker"* &&
+  "$output_ll_plasma" == *"lightXDM install complete!"* && "$output_ll_plasma" != *"light-locker"* ]]; then
+  pass "main warns on an X11 desktop with light-locker installed that it locks only under LightDM, and stays silent without it or on Wayland"
+else
+  fail "main light-locker warning (xfce output=$output_ll_xfce, xfce without it=$output_xfce, plasma output=$output_ll_plasma)"
+fi
 
 if [[ $can_unshare -eq 0 ]]; then
   skip "GNOME session-type uninstall modes (unshare -r unavailable)"
@@ -20406,6 +20422,7 @@ preflight_env=(
   X11_KEYBOARD_CONF=/nonexistent
   KXKB_CONF=/nonexistent
   GSETTINGS_BIN=/nonexistent
+  LIGHT_LOCKER_BIN=/nonexistent
   XFCE_KEYBOARD_CONF=/nonexistent
   LXQT_KEYBOARD_CONF=/nonexistent
   SWAY_CONF=/nonexistent
@@ -22353,6 +22370,59 @@ if [[ $pf_nv_x11_rc -ne 0 || "$pf_nv_x11" == *"NVIDIA DRM modeset"* ||
   "$pf_nv_x11" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [x11 nvidia modeset=N preflight rc=$pf_nv_x11_rc out=$pf_nv_x11]"
+fi
+
+# light-locker locks the screen only under LightDM, which the TTY1 login replaces: with it installed, an X11 target
+# (xfce, detected or, with no pacman, saved) gets an info row naming a locker that works without a display manager, in
+# text and --json; without it, or on a Wayland target (plasma, detected or, with no pacman, saved), there is none.
+printf '#!/bin/sh\nexit 0\n' >"$preflight_dir/light-locker"
+chmod +x "$preflight_dir/light-locker"
+mkdir -p "$preflight_dir/ll_home/.local/state/lightxdm" "$preflight_dir/ll_wl_home/.local/state/lightxdm"
+printf 'de=xfce\nno_packages=0\n' >"$preflight_dir/ll_home/.local/state/lightxdm/install-choices"
+printf 'de=plasma\nno_packages=0\n' >"$preflight_dir/ll_wl_home/.local/state/lightxdm/install-choices"
+pf_ll_note="Screen lock note: light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE, mate-screensaver on MATE, xscreensaver elsewhere (see $REPO_ROOT/docs/installation.md)"
+set +e
+pf_ll_x11="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+  LIGHT_LOCKER_BIN="$preflight_dir/light-locker" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_ll_x11_rc=$?
+pf_ll_x11_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+  LIGHT_LOCKER_BIN="$preflight_dir/light-locker" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json \
+  2>"$preflight_dir/js_ll.err")"
+pf_ll_x11_js_rc=$?
+pf_ll_nopac="$(env -i HOME="$preflight_dir/ll_home" USER=testuser PATH="$preflight_no_pacman" "${preflight_env[@]}" \
+  LIGHT_LOCKER_BIN="$preflight_dir/light-locker" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_ll_nopac_rc=$?
+pf_ll_nopac_wl="$(env -i HOME="$preflight_dir/ll_wl_home" USER=testuser PATH="$preflight_no_pacman" "${preflight_env[@]}" \
+  LIGHT_LOCKER_BIN="$preflight_dir/light-locker" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_ll_nopac_wl_rc=$?
+pf_ll_none="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_ll_none_rc=$?
+pf_ll_wayland="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=plasma-desktop PREFLIGHT_DM= "${preflight_env[@]}" \
+  LIGHT_LOCKER_BIN="$preflight_dir/light-locker" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_ll_wayland_rc=$?
+set -e
+if [[ $pf_ll_x11_rc -ne 0 || "$pf_ll_x11" != *"$pf_ll_note"* || "$pf_ll_x11" != *"Preflight: PASS"* ||
+  $pf_ll_nopac_rc -ne 1 || "$pf_ll_nopac" != *"$pf_ll_note"* || "$pf_ll_nopac" != *"Detected desktop(s): skipped (pacman unavailable)"* ||
+  $pf_ll_nopac_wl_rc -ne 1 || "$pf_ll_nopac_wl" != *"Existing setup: recorded for plasma"* ||
+  "$pf_ll_nopac_wl" != *"Detected desktop(s): skipped (pacman unavailable)"* || "$pf_ll_nopac_wl" == *"light-locker"* ||
+  $pf_ll_none_rc -ne 0 || "$pf_ll_none" != *"Detected desktop(s): xfce"* || "$pf_ll_none" == *"light-locker"* ||
+  $pf_ll_wayland_rc -ne 0 || "$pf_ll_wayland" != *"Detected desktop(s): plasma"* || "$pf_ll_wayland" == *"light-locker"* ||
+  $pf_ll_x11_js_rc -ne 0 || -s "$preflight_dir/js_ll.err" ]] ||
+  ! JSON_OUT="$pf_ll_x11_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+c = {c["name"]: c for c in d["checks"]}["Screen lock note"]
+assert d["ready"] is True and c["status"] == "info", d
+assert c["detail"].startswith("light-locker locks the screen only under LightDM, which the TTY1 login replaces;"), c
+PY
+then
+  preflight_ok=0
+  preflight_report+=" [light-locker note x11=$pf_ll_x11_rc:$pf_ll_x11 nopac=$pf_ll_nopac_rc:$pf_ll_nopac nopac wayland=$pf_ll_nopac_wl_rc:$pf_ll_nopac_wl none=$pf_ll_none_rc:$pf_ll_none wayland=$pf_ll_wayland_rc:$pf_ll_wayland json=$pf_ll_x11_js_rc:$pf_ll_x11_js err=$(<"$preflight_dir/js_ll.err")]"
 fi
 
 preflight_xauth_dir="$preflight_dir/xauth_fixtures"
@@ -33024,6 +33094,29 @@ if [[ $guided_gnome_rc -ne 0 ||
   -s "$guided_case/sudo.log" ]]; then
   guided_ok=0
   guided_report+=" [gnome decline->xfce autologin rc=$guided_gnome_rc out=$guided_gnome_out]"
+fi
+
+# With light-locker installed, choosing an X11 desktop (xfce) shows the note that it locks only under LightDM, which
+# the TTY1 login replaces; choosing a Wayland one (plasma, the input then ends at the login step) does not.
+printf '#!/bin/sh\nexit 0\n' >"$guided_case/light-locker"
+chmod +x "$guided_case/light-locker"
+guided_ll_x11_out="$(printf '4\n1\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" LIGHT_LOCKER_BIN="$guided_case/light-locker" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_ll_x11_rc=$?
+guided_ll_wayland_out="$(printf '1\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" LIGHT_LOCKER_BIN="$guided_case/light-locker" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_ll_wayland_rc=$?
+if [[ $guided_ll_x11_rc -ne 0 ||
+  "$guided_ll_x11_out" != *$'\nNote: light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE, mate-screensaver on MATE, xscreensaver elsewhere (see '"$REPO_ROOT/docs/installation.md)."$'\n'* ||
+  "$guided_ll_x11_out" != *"Guided dry run complete; no changes were made."* ||
+  $guided_ll_wayland_rc -ne 1 || "$guided_ll_wayland_out" != *"Step 2 — Login and keyring unlock for plasma:"* ||
+  "$guided_ll_wayland_out" == *$'\nNote: light-locker'* || -s "$guided_case/sudo.log" ]]; then
+  guided_ok=0
+  guided_report+=" [light-locker note x11=$guided_ll_x11_rc:$guided_ll_x11_out wayland=$guided_ll_wayland_rc:$guided_ll_wayland_out]"
 fi
 
 guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
