@@ -3090,7 +3090,8 @@ else
   fail "--update display managers (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
 # The disable of a unit file linked in from outside the unit path (systemctl enable /path for a WantedBy= unit, with no
-# display-manager.service) deletes it: --update names the link-back that keeps it, so uninstall.sh can restore it.
+# display-manager.service) deletes it: --update names the link-back that keeps it, so uninstall.sh can restore it once
+# the install or --fix has recorded the unit.
 dm_update_dir="$TMP_DIR/dm_update_linked"
 mkdir -p "$dm_update_dir/units" "$dm_update_dir/opt"
 printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$dm_update_dir/opt/sddm.service"
@@ -3107,6 +3108,26 @@ if [[ $status -eq 0 && ! -e "$dm_update_dir/state" ]] && ! grep -qE '^systemctl 
   pass "--update names the disable and the link-back that keep a display manager's unit file linked in from outside the unit path"
 else
   fail "--update with a linked unit file (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+fi
+# A linked unit file systemctl link cannot put back (opt/sddm.service is itself a link to opt-1.2/sddm.service): --update
+# names the plain disable with a note on the link it deletes for good, and no link-back.
+mkdir -p "$dm_update_dir/opt-1.2"
+mv -- "$dm_update_dir/opt/sddm.service" "$dm_update_dir/opt-1.2/sddm.service"
+ln -s -- "$dm_update_dir/opt-1.2/sddm.service" "$dm_update_dir/opt/sddm.service"
+: >"$STUB_LOG"
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell
+output="$(env PATH="$dm_stub_dir:$PATH" DISPLAY_MANAGER_LINK="$TMP_DIR/no-dm-link" DM_STATE_FILE="$dm_update_dir/state" \
+  SYSTEMD_UNIT_DIRS="$dm_update_dir/units" UPDATE_RUN=1 bash -c 'source "$1/install.sh"; disable_display_managers' bash "$REPO_ROOT" 2>&1)"
+status=$?
+set -e
+dm_update_line="$(grep -F 'sddm.service is enabled, so --update leaves it alone' <<<"$output" || true)"
+if [[ $status -eq 0 && ! -e "$dm_update_dir/state" ]] && ! grep -qE '^systemctl (disable|link)' "$STUB_LOG" &&
+  [[ "$dm_update_line" == *"To use lightXDM's login again, run: sudo systemctl disable sddm.service (it deletes $dm_update_dir/units/sddm.service -> $dm_update_dir/opt/sddm.service for good, which systemctl link cannot restore)" &&
+    "$dm_update_line" != *"systemctl link --"* ]]; then
+  pass "--update names the plain disable and the link it deletes for good for a linked unit file systemctl link cannot restore"
+else
+  fail "--update with a linked unit file systemctl link cannot restore (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
 
 # disable_display_managers also skips an indirect or static unit behind display-manager.service. The install stops

@@ -3453,8 +3453,11 @@ record_and_disable_unit() {
     if [[ "${2:-0}" == 1 ]]; then
       printf 'Display manager: %s (stays enabled: --update)\n' "$unit"
     else
-      # The command that keeps the user's unit, as the install would: the move of a display-manager.service link this
-      # disable would delete for good (the install stops on it), or the link-back of the unit's linked unit file.
+      # The command that turns the unit off, as the install would: the move of a display-manager.service link this
+      # disable would delete for good or that is display-manager.service itself (the install stops on both); else the
+      # disable, followed by the link-back of the unit's linked unit file when systemctl link can put it back, or with a
+      # note naming the link it deletes for good. Run by hand, it records nothing: uninstall.sh re-enables only units the
+      # install or --fix recorded.
       local dm_off="run: sudo systemctl disable $unit" dm_fix="" dm_why=""
       if display_manager_unit_file "" dm_fix dm_why && [[ "$dm_why" == "disabling $unit "* ]]; then
         dm_why="disabling $unit would delete its link for good"
@@ -7929,8 +7932,9 @@ run_doctor() {
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
-      # The disable deletes a unit file linked in from outside the unit path: linked back, as --fix does, uninstall.sh can
-      # still re-enable the user's unit.
+      # The disable deletes the unit's link in /etc/systemd/system to its linked unit file: linked back, as --fix does,
+      # when systemctl link can put it back (display_manager_losses names one it cannot, below). The hand command records
+      # nothing, so uninstall.sh re-enables the unit only once the install or --fix has recorded it.
       for dm_relink_unit in "${enabled_dms[@]}"; do
         ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
       done
