@@ -23,6 +23,7 @@ show_help() {
 Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help
 
 Turn passwordless TTY1 autologin on or off (changes apply at the next login or reboot).
+Run changes from the machine login owner's account. Autologin can target that account.
   <username>  log <username> in on TTY1 without a password
   --disable   remove lightXDM's autologin drop-in
   --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
@@ -341,6 +342,53 @@ validate_override_paths() {
   fi
 }
 
+disable_autologin() {
+  local require_password="$1"
+  validate_override_paths 0 || exit 1
+  echo "Disabling TTY1 autologin..."
+  local removed=0
+  if [[ -f "$OVERRIDE_FILE" || -L "$OVERRIDE_FILE" ]]; then
+    echo "Removing autologin drop-in..."
+    rm -f "$OVERRIDE_FILE"
+    removed=1
+  fi
+  if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
+    if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
+      echo "Removing legacy autologin override..."
+      rm -f "$LEGACY_OVERRIDE_FILE"
+      removed=1
+    else
+      echo "Keeping $LEGACY_OVERRIDE_FILE (not written by lightXDM)."
+    fi
+  fi
+  if [[ $require_password -eq 1 ]]; then
+    # Also reload on retry when the managed drop-in has already been removed.
+    if ! systemctl daemon-reload; then
+      echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
+      return 1
+    fi
+    verify_tty1_password_login
+    return
+  fi
+  local drop_in LC_ALL=C
+  for drop_in in "$OVERRIDE_DIR"/*.conf; do
+    if dropin_enables_autologin "$drop_in"; then
+      echo "Warning: $drop_in still enables autologin."
+    fi
+  done
+  # A failed reload can leave systemd using a drop-in removed by an earlier run.
+  local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
+  if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
+    systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
+  fi
+  if [[ $removed -eq 0 ]]; then
+    echo "No lightXDM autologin drop-in found; nothing to remove."
+    return 0
+  fi
+  echo "Autologin disabled. Change will take effect at the next login or reboot."
+  return 0
+}
+
 main() {
   if [[ $# -eq 1 ]] && [[ "$1" == "-h" || "$1" == "--help" ]]; then
     show_help
@@ -399,50 +447,12 @@ main() {
     exit 1
   fi
 
+  local actor_uid owner_lock_fd
+  actor_uid="$(login_actor_uid)" || return 1
   if [[ "$1" == "--disable" ]]; then
-    validate_override_paths 0 || exit 1
-    echo "Disabling TTY1 autologin..."
-    local removed=0
-    if [[ -f "$OVERRIDE_FILE" || -L "$OVERRIDE_FILE" ]]; then
-      echo "Removing autologin drop-in..."
-      rm -f "$OVERRIDE_FILE"
-      removed=1
-    fi
-    if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
-      if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
-        echo "Removing legacy autologin override..."
-        rm -f "$LEGACY_OVERRIDE_FILE"
-        removed=1
-      else
-        echo "Keeping $LEGACY_OVERRIDE_FILE (not written by lightXDM)."
-      fi
-    fi
-    if [[ $require_password -eq 1 ]]; then
-      # Also reload on retry when the managed drop-in has already been removed.
-      if ! systemctl daemon-reload; then
-        echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
-        return 1
-      fi
-      verify_tty1_password_login
-      return
-    fi
-    local drop_in LC_ALL=C
-    for drop_in in "$OVERRIDE_DIR"/*.conf; do
-      if dropin_enables_autologin "$drop_in"; then
-        echo "Warning: $drop_in still enables autologin."
-      fi
-    done
-    # A failed reload can leave systemd using a drop-in removed by an earlier run.
-    local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
-    if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
-      systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
-    fi
-    if [[ $removed -eq 0 ]]; then
-      echo "No lightXDM autologin drop-in found; nothing to remove."
-      exit 0
-    fi
-    echo "Autologin disabled. Change will take effect at the next login or reboot."
-    exit 0
+    require_machine_owner "$actor_uid" || return 1
+    disable_autologin "$require_password"
+    return
   fi
 
   local target_user
@@ -482,6 +492,7 @@ main() {
   fi
 
   validate_override_paths 1 || exit 1
+  require_machine_owner "$pw_uid" "$actor_uid" || return 1
   # --status reads the drop-in without sudo, so never inherit a stricter root umask.
   umask 022
   mkdir -p "$OVERRIDE_DIR"
@@ -514,4 +525,6 @@ main() {
   warn_keyring_unlock
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

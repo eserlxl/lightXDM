@@ -96,7 +96,7 @@ TMP_DIR="$(CDPATH='' cd -P -- "$TMP_DIR" && pwd)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 # LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
-unset SUDO_USER LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
+unset SUDO_USER SUDO_UID LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
 # Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
@@ -231,6 +231,10 @@ cat >"$STUB_BIN/stat" <<'EOF'
 #!/usr/bin/env bash
 if [[ $EUID -eq 0 && $# -eq 4 && "$1 $2 $3" == "-c %u --" && "$4" == "${TARGET_HOME:-}" ]]; then
   printf '%s\n' "${STUB_HOME_UID:-1000}"
+elif [[ $# -eq 4 && "$1 $2 $3" == "-c %u %a --" && ( "$4" == "${MACHINE_OWNER_FILE:-}" || "$4" == "${MACHINE_OWNER_FILE%/*}" ) ]]; then
+  # sudo is stubbed: the fixture owner stands in for root on these two paths.
+  printf '%s ' "${STUB_OWNER_PATH_UID:-0}"
+  command -p stat -c %a -- "$4"
 else
   command -p stat "$@"
 fi
@@ -296,6 +300,19 @@ export SYSTEMD_UNIT_DIRS="$TMP_DIR/systemd-unit-path"
 export DM_STATE_FILE="$TMP_DIR/lightxdm/disabled-display-managers"
 export PAM_KEYRING_STATE="$TMP_DIR/lightxdm/pam-keyring"
 export PAM_LOGIN_BASE_STATE="$TMP_DIR/lightxdm/pam-login-base"
+# Most cases build an already configured single-user machine. Full uninstall
+# consumes its record, so give each independent rollback fixture its own copy.
+export FIXTURE_OWNER_FILE="$TMP_DIR/owner/owner-uid"
+export MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE"
+mkdir -p "${MACHINE_OWNER_FILE%/*}"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$MACHINE_OWNER_FILE"
+export BASH_ENV="$TMP_DIR/fixture-owner.sh"
+cat >"$BASH_ENV" <<'EOF'
+if [[ $EUID -eq 0 && "$0" == */uninstall.sh && $# -eq 0 && "${MACHINE_OWNER_FILE:-}" == "$FIXTURE_OWNER_FILE" ]]; then
+  MACHINE_OWNER_FILE="${FIXTURE_OWNER_FILE%/*}/rollback-$BASHPID"
+  printf '1000\n' >"$MACHINE_OWNER_FILE"
+fi
+EOF
 # --preflight reads the pacman database; keep every run off the host's /var/lib/pacman.
 mkdir -p "$TMP_DIR/pacman_db/sync" && : >"$TMP_DIR/pacman_db/sync/core.db"
 export PACMAN_DB_DIR="$TMP_DIR/pacman_db"
@@ -862,7 +879,7 @@ chmod +x "$autologin_call_dir/sudo"
 : >"$STUB_LOG"
 # shellcheck disable=SC2016  # expand inside the child shell
 env -u SHELLOPTS PATH="$autologin_call_dir:$PATH" bash -c 'source "$1/install.sh"; enable_autologin someone' bash "$REPO_ROOT" >/dev/null 2>&1 || true
-if [[ "$(cat "$STUB_LOG")" == "sudo bash $REPO_ROOT/enable-autologin.sh someone" ]]; then
+if [[ "$(<"$STUB_LOG")" == "sudo env MACHINE_OWNER_FILE=$MACHINE_OWNER_FILE "*" bash $REPO_ROOT/enable-autologin.sh someone" ]]; then
   pass "enable_autologin calls enable-autologin.sh through sudo for the user"
 else
   fail "enable_autologin call (log=$(cat "$STUB_LOG"))"
@@ -2342,6 +2359,7 @@ no_sudo_path="$TMP_DIR/no_sudo_path"
 mkdir -p "$no_sudo_path"
 grep_bin="$(command -v grep)"
 bash_bin="$(command -v bash)"
+ln -sf "$STUB_BIN/stat" "$no_sudo_path/stat"
 ln -sf "$STUB_BIN/id" "$no_sudo_path/id"
 ln -sf "$grep_bin" "$no_sudo_path/grep"
 ln -sf "$bash_bin" "$no_sudo_path/bash"
@@ -2717,7 +2735,7 @@ if [[ $can_unshare -eq 0 ]]; then
 else
   no_cmp_bin="$TMP_DIR/no_cmp_bin"
   mkdir -p "$no_cmp_bin"
-  for tool in bash dirname cp rm mv sha256sum sed tail cat grep mktemp readlink tee stat getent setpriv env rmdir; do
+  for tool in bash dirname cp rm mv sha256sum sed tail cat grep mktemp readlink tee stat flock getent setpriv env rmdir; do
     ln -sf "$(command -v "$tool")" "$no_cmp_bin/$tool"
   done
   ln -sf "$STUB_BIN/systemctl" "$no_cmp_bin/systemctl"
@@ -4374,7 +4392,7 @@ done
 # Missing startup commands stop before any configuration, even after package installation.
 startup_bin="$TMP_DIR/startup_bin"
 mkdir -p "$startup_bin"
-for startup_tool in bash id tr grep getent cut cat; do
+for startup_tool in bash id tr grep getent cut cat stat flock; do
   ln -s "$(command -v "$startup_tool")" "$startup_bin/$startup_tool"
 done
 ln -s "$STUB_BIN/systemctl" "$startup_bin/systemctl"
@@ -11879,6 +11897,7 @@ fi
 # uninstall.sh removes keyring lines an install before 2026-11-03 added and restores its .lightxde backup
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh old .lightxde backup (unshare -r unavailable)"
+  skip "root uninstall without an owner record before and after shared rollback (unshare -r unavailable)"
 else
   old_dir="$TMP_DIR/old_lightxde"
   mkdir -p "$old_dir/home"
@@ -11947,8 +11966,32 @@ else
   else
     fail "configure_pam adopt .lightxde backup (log=$old_pam_log, login=$(cat "$old_dir/login"))"
   fi
+
+  # A sudo uninstall on an older machine must leave this account's home for a later cleanup.
+  old_other_home="$old_dir/other-home"
+  mkdir -p "$old_other_home"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$old_other_home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$old_other_home/.xinitrc"
+  printf 'sddm.service\n' >"$old_dir/dm"
+  old_ownerless_uninstall=("${old_uninstall_env[@]}" MACHINE_OWNER_FILE="$old_dir/owner-uid" TARGET_HOME="$old_other_home"
+    SUDO_UID=1000 unshare -r bash "$REPO_ROOT/uninstall.sh")
+  old_files=("$old_other_home/.bash_profile" "$old_other_home/.xinitrc" "$old_dir/login" "$old_dir/login.lightxdm.bak" "$old_dir/dm")
+  old_hashes="$(sha256sum -- "${old_files[@]}")"
+  : >"$STUB_LOG"
+  status=0
+  output="$("${old_ownerless_uninstall[@]}" 2>&1)" || status=$?
+  if [[ $status -ne 0 && "$output" == *"$old_dir/owner-uid"* && "$output" == *"Shared login settings are still installed"* &&
+    "$output" == *"unassigned"*"sudo $CMD_INSTALL --set-owner <user>"*"run the uninstall again"* &&
+    "$(sha256sum -- "${old_files[@]}" 2>/dev/null)" == "$old_hashes" ]] && ! grep -q '^systemctl enable ' "$STUB_LOG"; then
+    pass "root uninstall refuses unassigned shared login settings before changing the home, PAM or display managers"
+  else
+    fail "root uninstall with unassigned shared login settings (status=$status, output=$output, log=$(cat "$STUB_LOG"))"
+  fi
+
+  # The owner rolls back the shared settings from the original home.
+  printf '1000\n' >"$old_dir/owner-uid"
   set +e
-  output="$("${old_uninstall_env[@]}" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
+  output="$("${old_uninstall_env[@]}" MACHINE_OWNER_FILE="$old_dir/owner-uid" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
   status=$?
   set -e
   if [[ $status -eq 0 && "$output" == *"Restoring $old_dir/login from backup"* && "$output" != *"lines lightXDM did not add"* && ! -e "$old_dir/login.lightxde.bak.1751000000" ]] &&
@@ -11957,6 +12000,19 @@ else
   else
     fail "uninstall.sh after re-install over old install (status=$status, output=$output, login=$(cat "$old_dir/login"))"
   fi
+
+  : >"$STUB_LOG"
+  status=0
+  output="$("${old_ownerless_uninstall[@]}" 2>&1)" || status=$?
+  if [[ $status -eq 0 && "$output" == *"Removing $old_other_home/.xinitrc"*"Home uninstall complete."* &&
+    ! -e "$old_other_home/.bash_profile" && ! -e "$old_other_home/.xinitrc" && ! -e "$old_dir/owner-uid" &&
+    ! -e "$old_dir/login.lightxdm.bak" && ! -e "$old_dir/dm" ]] && cmp -s "$old_dir/login" "$old_dir/login.expected" &&
+    ! grep -q '^systemctl enable ' "$STUB_LOG"; then
+    pass "root uninstall cleans the remaining home after the owner releases the shared login settings"
+  else
+    fail "root home-only uninstall after shared rollback (status=$status, output=$output, log=$(cat "$STUB_LOG"))"
+  fi
+
   # Switching an older GNOME keyring install to Plasma removes the legacy auth line alongside the session line.
   rm -f -- "$old_dir/login" "$old_dir"/login.*.bak*
   printf %b "$old_stock" >"$old_dir/login.lightxde.bak.1751000000"
@@ -12783,13 +12839,108 @@ else
   fail "GNOME session-type configuration rewrites files on a second run"
 fi
 
-configure_gnome_session_type gnome another.user 2>/dev/null || fail "configure_gnome_session_type gnome another.user returned $?"
-configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
-if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" &&
-  cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-original"; then
-  pass "GNOME replaces another user's block without duplicating it or overwriting the original backup"
+# Run the public commands as two desktop UIDs and as root on the same fixture.
+machine_login_case() (
+  local machine="$TMP_DIR/machine-login" first=1001 second=1002 out before file
+  local owner="$machine/etc/lightxdm/owner-uid" login="$machine/etc/login" keyring="$machine/etc/lightxdm/pam-keyring"
+  local base="$machine/etc/lightxdm/pam-login-base" dm="$machine/etc/lightxdm/disabled-display-managers"
+  local gnome_conf="$machine/etc/lightxdm/gnome-session-type.conf" getty="$machine/getty.d"
+  local fixture=(env MACHINE_OWNER_FILE="$owner" LOGIN_FILE="$login" PAM_KEYRING_STATE="$keyring" PAM_LOGIN_BASE_STATE="$base"
+    DM_STATE_FILE="$dm" GNOME_SESSION_TYPE_DEST="$gnome_conf" OVERRIDE_DIR="$getty" AUTOLOGIN_DROPIN_DIR="$getty"
+    POLKIT_RULE="$machine/polkit" DISPLAY_MANAGER_LINK="$machine/display-manager.service" STUB_LOG="$machine/commands")
+  local shared=("$owner" "$login" "${login}.lightxdm.bak" "$keyring" "$base" "$gnome_conf" "$getty/lightxdm-autologin.conf" "$dm")
+  mkdir -p "$machine"/{bin,etc,first,second}
+  export PATH="$machine/bin:$sudo_pw_dir:$PATH"
+  cat >"$machine/bin/getent" <<'EOF'
+#!/bin/bash
+case "$1:$2" in
+  passwd:Test_i.9-user | passwd:1001) printf 'Test_i.9-user:x:1001:1001::%s/first:/bin/bash\n' "${0%/bin/*}" ;;
+  passwd:another.user | passwd:1002) printf 'another.user:x:1002:1002::%s/second:/bin/bash\n' "${0%/bin/*}" ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$machine/bin/getent"
+  cp "$TMP_DIR/gnome-original" "$login"
+  first_install() { "${fixture[@]}" HOME="$machine/first" USER="$gnome_user" unshare --map-user "$first" --map-group "$first" bash "$REPO_ROOT/install.sh" "$@"; }
+  second_install() { "${fixture[@]}" HOME="$machine/second" USER=another.user unshare --map-user "$second" --map-group "$second" bash "$REPO_ROOT/install.sh" "$@"; }
+  second_uninstall() { "${fixture[@]}" SUDO_UID="$second" SUDO_USER=another.user unshare -r bash "$REPO_ROOT/uninstall.sh" "$@"; }
+
+  out="$(first_install --de gnome --no-packages --dry-run)" || return 1
+  [[ "$out" == *"would assign $gnome_user (UID $first)"* && ! -e "$owner" ]] || return 1
+  first_install --de gnome --no-packages || return 1
+  [[ "$(<"$owner")" == "$first" && "$(stat -c %a "$owner")" == 644 ]] || return 1
+  "${fixture[@]}" SUDO_UID="$first" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$gnome_user" || return 1
+  printf 'sddm.service\n' >"$dm"
+  sha256sum <"$TMP_DIR/gnome-original" >"$base"
+  before="$(sha256sum -- "${shared[@]}")" || return 1
+  second_install --de xfce --no-packages || return 1
+  printf '# local edit\n' >>"$machine/second/.xinitrc"
+  : >"$machine/commands"
+  out="$(second_install --update --dry-run 2>&1)" || return 1
+  [[ "$out" == *"UID $first ($gnome_user)"* && "$out" == *"skipped for another.user (UID $second)"* &&
+    "$out" != *"remove the lightXDM GNOME block"* && ! -e "$machine/second/.xinitrc.lightxdm-new" ]] || return 1
+  second_install --update || return 1
+  cmp -s "$machine/second/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce" || return 1
+  out="$(second_install --fix --dry-run --de xfce 2>&1)" || return 1
+  [[ "$out" == *"UID $first"* && "$out" != *"sudo systemctl"* && "$out" != *"PAM keyring:"* ]] || return 1
+  out="$(second_uninstall --dry-run --json)" || return 1
+  python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["machine_owner_uid"] == 1001 and d["pam"]["status"] == d["autologin"]["status"] == d["display_managers"]["status"] == "kept"' <<<"$out" || return 1
+  second_uninstall || return 1
+  [[ ! -e "$machine/second/.xinitrc" && -f "$machine/second/.xinitrc.lightxdm-edited" &&
+    ! -e "$machine/second/.local/state/lightxdm/install-choices" && -x "$machine/first/.wayland-session" ]] || return 1
+
+  second_install --pam-only --de gnome && return 1
+  second_install --login-mode autologin && return 1
+  second_uninstall --keyring-only && return 1
+  "${fixture[@]}" SUDO_UID="$second" unshare -r bash "$REPO_ROOT/enable-autologin.sh" --disable && return 1
+  "${fixture[@]}" SUDO_UID="$second" unshare -r bash "$REPO_ROOT/enable-autologin.sh" another.user && return 1
+  [[ "$(sha256sum -- "${shared[@]}")" == "$before" && ! -s "$machine/commands" ]] || return 1
+
+  # An unsafe record must not authorize even the UID written in it.
+  chmod 666 "$owner"
+  first_install --pam-only --de xfce && return 1
+  chmod 644 "$owner"
+  mv "$owner" "$machine/record"
+  ln -s "$machine/record" "$owner"
+  first_install --pam-only --de xfce && return 1
+  rm "$owner"
+  printf '%s\n%s\n' "$first" "$second" >"$owner"
+  first_install --pam-only --de xfce && return 1
+  mv -T "$machine/record" "$owner"
+  STUB_OWNER_PATH_UID="$first" first_install --pam-only --de xfce && return 1
+  [[ "$(sha256sum -- "${shared[@]}")" == "$before" ]] || return 1
+
+  # An older machine can have several users' home choices and anonymous rollback records.
+  rm -- "$owner"
+  second_install --de xfce --no-packages || return 1
+  [[ ! -e "$owner" ]] && grep -Fq "user != $gnome_user" "$login" || return 1
+  "${fixture[@]}" unshare -r bash "$REPO_ROOT/install.sh" --set-owner "$gnome_user" || return 1
+  "${fixture[@]}" HOME="$machine/second" unshare --map-user "$second" --map-group "$second" bash "$REPO_ROOT/uninstall.sh" || return 1
+  [[ ! -e "$machine/second/.xinitrc" ]] || return 1
+  [[ "$(sha256sum -- "${shared[@]}")" == "$before" ]] || return 1
+
+  # An administrator authorizes the replacement of the marked GNOME block.
+  "${fixture[@]}" unshare -r bash "$REPO_ROOT/install.sh" --set-owner another.user || return 1
+  first_install --pam-only --de xfce && return 1
+  second_install --de gnome --no-packages || return 1
+  [[ "$(<"$owner")" == "$second" && "$(grep -Fc "$gnome_marker" "$login")" == 1 ]] &&
+    grep -Fq 'user != another.user' "$login" && ! grep -Fq "user != $gnome_user" "$login" &&
+    cmp -s "${login}.lightxdm.bak" "$TMP_DIR/gnome-original" || return 1
+
+  STUB_SYSTEMCTL_FAIL_UNIT=sddm.service second_uninstall && return 1
+  [[ "$(<"$owner")" == "$second" && "$(<"$dm")" == sddm.service ]] || return 1
+  second_uninstall || return 1
+  for file in "${shared[@]}"; do
+    [[ "$file" == "$login" || ! -e "$file" ]] || return 1
+  done
+  cmp "$login" "$TMP_DIR/gnome-original"
+)
+if [[ $can_unshare -eq 0 ]]; then
+  skip "two-account machine login ownership and GNOME handover (unshare unavailable)"
+elif output="$(machine_login_case 2>&1)"; then
+  pass "two accounts update and uninstall their homes independently, adopt legacy state and hand over GNOME with the original rollback intact"
 else
-  fail "GNOME failed to replace another user's block"
+  fail "two-account machine login ownership and GNOME handover (output=$output)"
 fi
 
 for gnome_bad_user in '' '-testuser' 'test user' 'test/user' 'test;user' "test\$user" 'test[user]' $'test\nuser' $'us\u00e9r'; do
@@ -19306,7 +19457,7 @@ un_aw_src_full="$(
   env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
     LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
     PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
-    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 0 "$3"' _ "$REPO_ROOT" "$un_aw_dir/foreign_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main --dry-run' _ "$REPO_ROOT" "$un_aw_dir/foreign_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
 )"
 un_aw_src_full_rc=$?
 # shellcheck disable=SC2016  # expand inside the child shell
@@ -19314,7 +19465,7 @@ un_aw_src_ko_en="$(
   env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
     LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
     PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
-    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 1 "$3"' _ "$REPO_ROOT" "$un_aw_dir/flags_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main --keyring-only --dry-run' _ "$REPO_ROOT" "$un_aw_dir/flags_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
 )"
 un_aw_src_ko_en_rc=$?
 # shellcheck disable=SC2016  # expand inside the child shell
@@ -19322,7 +19473,7 @@ un_aw_src_ko_dis="$(
   env -u OVERRIDE_DIR -u SUDO_USER HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
     LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
     PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
-    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; preview_uninstall 1 "$3"' _ "$REPO_ROOT" "$un_aw_dir/empty_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
+    bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main --keyring-only --dry-run' _ "$REPO_ROOT" "$un_aw_dir/empty_getty.d" "$un_aw_dir/login.lightxdm.bak" 2>&1
 )"
 un_aw_src_ko_dis_rc=$?
 set -e
@@ -19353,9 +19504,10 @@ if [[ $can_unshare -eq 1 ]]; then
   un_aw_live_ko_en_rc=$?
   cp "$un_aw_dir/login.lightxdm.bak" "$un_aw_dir/live_login.lightxdm.bak"
   cp "$un_aw_dir/login" "$un_aw_dir/live_login"
+  cp "$FIXTURE_OWNER_FILE" "$un_aw_dir/live-owner"
   # shellcheck disable=SC2016  # expand inside the child shell
   un_aw_live_full="$(
-    env -u OVERRIDE_DIR -u SUDO_USER USER=testuser HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    env -u OVERRIDE_DIR -u SUDO_USER MACHINE_OWNER_FILE="$un_aw_dir/live-owner" USER=testuser HOME="$un_aw_dir/home" TARGET_HOME="$un_aw_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
       LOGIN_FILE="$un_aw_dir/live_login" GNOME_SESSION_TYPE_DEST="$un_aw_dir/missing" PAM_KEYRING_STATE="$un_aw_dir/missing" \
       PAM_LOGIN_BASE_STATE="$un_aw_dir/missing" DM_STATE_FILE="$un_aw_dir/missing" POLKIT_RULE="$un_aw_dir/missing" \
       unshare -r bash -c 'source "$1/uninstall.sh"; OVERRIDE_DIR="$2"; main' _ "$REPO_ROOT" "$un_aw_dir/live_getty.d" 2>&1
@@ -23568,6 +23720,7 @@ doctor_root="$doctor_dir/sysroot"
 rm -rf "$doctor_dir"
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
 
+ln -sf "$STUB_BIN/stat" "$doctor_bin/stat"
 cp "$preflight_bin/id" "$doctor_bin/id"
 cat >"$doctor_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -27055,18 +27208,22 @@ for sym_home_name in dangling loop1; do
 done
 rm -f "$sym_home_dir/home/dangling" "$sym_home_dir/home/loop1" "$sym_home_dir/home/loop2"
 if [[ $EUID -ne 0 ]]; then
-  # With no seam, the case directory belongs to this user, not root; with it, / belongs to root, not this user.
+  # The case directory belongs to this user. The link target must belong to
+  # another UID; a rootless test environment can map / to this user.
+  foreign_home=/
+  [[ ! -O / && ! -w / ]] || foreign_home=/usr
+  foreign_uid="$(stat -c %u -- "$foreign_home")"
   sym_home_rc=0
   sym_home_out="$(SYM_HOME_SEAM="" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
   if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *", and $sym_home_top/data is owned by uid $EUID, not by root;"* ]]; then
     sym_home_report+=" [no seam: rc=$sym_home_rc, out=$sym_home_out]"
   fi
-  ln -s / "$sym_home_dir/home/root"
+  ln -s "$foreign_home" "$sym_home_dir/home/root"
   sym_home_rc=0
   sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/root" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
   rm -f "$sym_home_dir/home/root"
-  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to /, and / is owned by uid 0, not uid $EUID;"* ]]; then
-    sym_home_report+=" [link to /: rc=$sym_home_rc, out=$sym_home_out]"
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to $foreign_home, and $foreign_home is owned by uid $foreign_uid, not uid $EUID;"* ]]; then
+    sym_home_report+=" [link to $foreign_home: rc=$sym_home_rc, out=$sym_home_out]"
   fi
 fi
 if [[ -z "$sym_home_report" ]]; then
@@ -28501,16 +28658,19 @@ if [[ $EUID -ne 0 ]]; then
   own_report=""
   reset_doctor_gnome_fixture
   ln -s /usr/share "$doctor_home/.config/autostart"
-  # HOME=/, a root-owned home, a symlink to a root-owned directory, and a root-owned directory outside the home, with
-  # XDG_STATE_HOME set: a file outside its lightxdm directory keeps the permission remedy.
-  for own_row in "/|//.config/autostart/x.desktop" "/usr|/usr/share/x.desktop" \
+  # A foreign home, a directory below it, and paths inside and outside this user's home.
+  # The owner shown by stat can be nobody on a rootless mount.
+  for own_row in "$foreign_home|$foreign_home/.config/autostart/x.desktop" "/usr|/usr/share/x.desktop" \
     "$doctor_home|$doctor_home/.config/autostart/x.desktop" "$doctor_home|/usr/share/x.desktop"; do
     own_row_rc=0
+    own_dir=/usr/share
+    [[ "${own_row#*|}" != "$foreign_home/.config/autostart/x.desktop" ]] || own_dir="$foreign_home"
+    own_expected="$(stat -c %U -- "$own_dir")"
     # shellcheck disable=SC2016 # expand inside the child shell
     own_row_out="$(HOME="${own_row%%|*}" USER=testuser XDG_STATE_HOME="$doctor_state" bash -c 'source "$1/install.sh" && check_dotfile_dir_writable "$2"' \
       _ "$REPO_ROOT" "${own_row#*|}" 2>&1)" || own_row_rc=$?
     if [[ $own_row_rc -ne 1 || "$own_row_out" == *chown* ||
-      "$own_row_out" != *" (owned by root) for ${own_row#*|}; fix permissions on "*" and re-run." ]]; then
+      "$own_row_out" != *" (owned by $own_expected) for ${own_row#*|}; fix permissions on "*" and re-run." ]]; then
       own_report+=" [$own_row: rc=$own_row_rc out=$own_row_out]"
     fi
   done
@@ -30335,7 +30495,7 @@ isess_sudo_log="$isess_dir/sudo.log"
 mkdir -p "$isess_home" "$isess_state" "$isess_etc/pam.d" "$isess_etc/lightxdm" "$isess_etc/systemd/system" \
   "$isess_etc/getty@tty1.service.d" "$isess_bin" "$isess_xsess" "$isess_wl" "$isess_custom"
 
-cp "$setup_shell_bin/"{id,getent,systemctl,pacman,startx} "$isess_bin/"
+cp "$setup_shell_bin/"{id,getent,systemctl,pacman,startx,stat} "$isess_bin/"
 cat >"$isess_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${ISESS_SUDO_LOG:?}"
@@ -30586,7 +30746,7 @@ reset_isess_fixture
 isess_nostartx_bin="$isess_dir/nostartx_bin"
 mkdir -p "$isess_nostartx_bin"
 cp "$isess_bin/"{sudo,openbox,id,getent,systemctl,pacman} "$isess_nostartx_bin/"
-for is_tool in bash dirname tr readlink cat date rm mkdir grep cut; do
+for is_tool in bash dirname tr readlink cat date rm mkdir grep cut stat flock; do
   if is_tool_path="$(command -v "$is_tool" 2>/dev/null)"; then
     ln -sf "$is_tool_path" "$isess_nostartx_bin/$is_tool"
   fi
@@ -30851,8 +31011,8 @@ chmod +x "$isess_bin/uwsm"
 # --init-template warns but writes; --install-session refuses before any change.
 isess_nouwsm_bin="$isess_dir/nouwsm_bin"
 mkdir -p "$isess_nouwsm_bin"
-cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx} "$isess_nouwsm_bin/"
-for is_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
+cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx,stat} "$isess_nouwsm_bin/"
+for is_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk flock; do
   if is_tool_path="$(PATH="/usr/bin:/bin" command -v "$is_tool" 2>/dev/null)"; then
     ln -sf "$is_tool_path" "$isess_nouwsm_bin/$is_tool"
   fi
@@ -31078,8 +31238,8 @@ uw_wrap_state="$uw_wrap_dir/state"
 mkdir -p "$uw_wrap_home" "$uw_wrap_wl" "$uw_wrap_x11" "$uw_wrap_root/usr/bin" "$uw_wrap_bin" \
   "$uw_wrap_etc/pam.d" "$uw_wrap_etc/lightxdm" "$uw_wrap_etc/systemd/system" "$uw_wrap_etc/getty@tty1.service.d" "$uw_wrap_state"
 printf '#%%PAM-1.0\nauth include system-local-login\n' >"$uw_wrap_etc/pam.d/login"
-cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx} "$uw_wrap_bin/"
-for uw_tool in bash dirname basename env tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk install sed head tail tee stat touch wc sort find uname locale; do
+cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx,stat} "$uw_wrap_bin/"
+for uw_tool in bash dirname basename env tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk install sed head tail tee flock touch wc sort find uname locale; do
   if uw_tool_path="$(PATH="/usr/bin:/bin" command -v "$uw_tool" 2>/dev/null)"; then
     ln -sf "$uw_tool_path" "$uw_wrap_bin/$uw_tool"
   fi
@@ -31534,7 +31694,7 @@ fix_sddm_file="$fix_dir/sddm_enabled"
 mkdir -p "$fix_home" "$fix_state" "$fix_etc/pam.d" "$fix_etc/lightxdm" "$fix_etc/systemd/system" \
   "$fix_etc/getty@tty1.service.d" "$fix_root/usr/lib/security" "$fix_root/usr/bin" "$fix_bin"
 
-cp "$setup_shell_bin/"{id,pacman,startx} "$fix_bin/"
+cp "$setup_shell_bin/"{id,pacman,startx,stat} "$fix_bin/"
 : >"$fix_root/usr/lib/security/pam_gnome_keyring.so"
 : >"$fix_root/usr/lib/security/pam_kwallet5.so"
 cat >"$fix_root/usr/bin/gnome-session" <<'EOF'
@@ -32416,7 +32576,7 @@ reset_fix_fixture gnome
 mkdir "$fix_home/.xinitrc"
 fx_rc=0
 fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
-if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != "Nothing to fix for de=gnome (dry run; system is healthy)" ]]; then
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ]]; then
   fix_ok=0
   fix_report+=" wayland-xinitrc-dir rc=$fx_rc out=[$fx_out];"
 fi
@@ -32428,7 +32588,7 @@ if [[ $EUID -ne 0 ]]; then
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   fx_live_rc=0
   fx_live_out="$(run_fix_cmd --fix 2>&1)" || fx_live_rc=$?
-  if [[ $fx_rc -ne 0 || "$fx_out" != "Nothing to fix for de=gnome (dry run; system is healthy)" ||
+  if [[ $fx_rc -ne 0 || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ||
     $fx_live_rc -ne 0 || "$fx_live_out" != *"Doctor: PASS"* || -s "$fix_sudo_log" ]]; then
     fix_ok=0
     fix_report+=" wayland-xinitrc-unreadable rc=$fx_rc live_rc=$fx_live_rc out=[$fx_out] live=[$fx_live_out];"
@@ -33525,7 +33685,8 @@ case "${1:-}" in
 esac
 EOF
 chmod +x "$guided_case/bin"/{id,getent,sudo,pacman,systemctl}
-for guided_tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
+ln -s "$STUB_BIN/stat" "$guided_case/bin/stat"
+for guided_tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk flock; do
   if guided_tool_path="$(PATH="/usr/bin:/bin" command -v "$guided_tool" 2>/dev/null)"; then
     ln -sf "$guided_tool_path" "$guided_case/bin/$guided_tool"
   fi
@@ -34780,7 +34941,7 @@ EOF
   set +e
   lm_sudo_dry_out="$(
     env \
-      SUDO_USER=testuser \
+      SUDO_USER=testuser SUDO_UID=1000 \
       HOME="$lm_case/home" \
       USER=root \
       XDG_STATE_HOME="$lm_case/home/.local/state" \

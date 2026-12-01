@@ -1011,31 +1011,7 @@ moved_display_manager_hint() {
 }
 
 # Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
-preview_uninstall() {
-  local keyring_only="$1" backup_file="$2"
-  DRY_NEEDS_ROOT=false
-  DRY_ACTIONS=()
-  DRY_WARNINGS=()
-  DRY_NOTES=()
-  DRY_DOTFILE_JSON=()
-  DRY_SHELL_HOOK_JSON=()
-  DRY_STATE_FILE_JSON=()
-  DRY_STATE_DIR=""
-  DRY_STATE_DIR_STATUS="absent"
-  DRY_STATE_DIR_REMOVE=false
-
-  [[ $DRY_RUN_JSON -eq 0 ]] && echo "Dry run: no files or systemd units will be modified."
-
-  local pam_unknown=0 pam_status="skip-no-backup" pam_keep_backup=false pam_residual_warning=false
-  local gnome_hits=0 keyring_hits=0
-  local gnome_session_status="kept-keyring-only" pam_login_base_status="kept-keyring-only" pam_keyring_status="absent"
-  local polkit_status="kept-keyring-only" polkit_edited_backup=""
-  local override_dir="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
-  local autologin_status="kept-keyring-only" autologin_recommended_cmd=""
-  local -a autologin_remove_files=() autologin_keep_files=()
-  local dm_status="kept-keyring-only" dm_hint=""
-  local -a dm_reenable=() dm_skip=() dm_fail=()
-
+preview_shared_uninstall() {
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
     pam_unknown=1
     pam_status="unknown-needs-root"
@@ -1268,9 +1244,6 @@ preview_uninstall() {
       dry_action "No Polkit rule found; would skip."
     fi
 
-    cleanup_home_dotfiles 1
-    cleanup_home_state_dir 1
-
     if path_needs_sudo "$DM_STATE_FILE"; then
       dm_status="unknown-needs-root"
       DRY_NEEDS_ROOT=true
@@ -1349,6 +1322,48 @@ preview_uninstall() {
       dry_warn_out "$dm_hint"
     fi
   fi
+}
+
+preview_uninstall() {
+  local keyring_only="$1" backup_file="$2"
+  DRY_NEEDS_ROOT=false
+  DRY_ACTIONS=()
+  DRY_WARNINGS=()
+  DRY_NOTES=()
+  DRY_DOTFILE_JSON=()
+  DRY_SHELL_HOOK_JSON=()
+  DRY_STATE_FILE_JSON=()
+  DRY_STATE_DIR=""
+  DRY_STATE_DIR_STATUS="absent"
+  DRY_STATE_DIR_REMOVE=false
+
+  [[ $DRY_RUN_JSON -eq 0 ]] && echo "Dry run: no files or systemd units will be modified."
+
+  local pam_unknown=0 pam_status="skip-no-backup" pam_keep_backup=false pam_residual_warning=false
+  local gnome_hits=0 keyring_hits=0
+  local gnome_session_status="kept-keyring-only" pam_login_base_status="kept-keyring-only" pam_keyring_status="absent"
+  local polkit_status="kept-keyring-only" polkit_edited_backup=""
+  local override_dir="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
+  local autologin_status="kept-keyring-only" autologin_recommended_cmd=""
+  local -a autologin_remove_files=() autologin_keep_files=()
+  local dm_status="kept-keyring-only" dm_hint=""
+  local -a dm_reenable=() dm_skip=() dm_fail=()
+
+  dry_note "$OWNER_NOTE"
+  if [[ $shared_login -eq 1 ]]; then
+    preview_shared_uninstall
+  else
+    pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+    polkit_status=kept autologin_status=kept dm_status=kept
+    [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
+  fi
+  if [[ $keyring_only -eq 0 ]]; then
+    cleanup_home_dotfiles 1
+    cleanup_home_state_dir 1
+    if [[ $shared_login -eq 1 && ${#dm_fail[@]} -eq 0 ]]; then
+      dry_action "Would release machine login ownership after a successful uninstall."
+    fi
+  fi
 
   if [[ $DRY_RUN_JSON -eq 0 ]]; then
     echo "Dry run complete: no files or systemd units were modified."
@@ -1370,6 +1385,9 @@ preview_uninstall() {
   printf '{\n'
   printf '  "mode": "uninstall-dry-run",\n'
   printf '  "keyring_only": %s,\n' "$keyring_json"
+  local owner_json=null
+  [[ "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] && owner_json="$MACHINE_OWNER_UID"
+  printf '  "machine_owner_uid": %s,\n' "$owner_json"
   printf '  "target_home": %s,\n' "$(json_str_or_null "$target_home_val")"
   printf '  "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
   printf '  "needs_root": %s,\n' "$DRY_NEEDS_ROOT"
@@ -1516,8 +1534,33 @@ uninstall_login_pam() (
   fi
 )
 
+uninstall_home() {
+  # Drop privileges for the cleanup functions themselves, including their shell redirections.
+  local as_target=()
+  if [[ $EUID -eq 0 ]]; then
+    as_target=(setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env --)
+  fi
+  # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
+  "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" \
+    bash -ec '
+      source "$1"
+      cleanup_home_dotfiles
+      cleanup_home_state_dir
+    ' bash "$SCRIPT_DIR/uninstall.sh"
+}
+
+shared_login_state_present() {
+  local file
+  for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$DM_STATE_FILE" \
+    "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" "$OVERRIDE_DIR/lightxdm-autologin.conf"; do
+    [[ -f "$file" || -L "$file" ]] && return 0
+  done
+  return 1
+}
+
 main() {
   local keyring_only=0 dry_run=0 json_mode=0 arg
+  local target_uid="" target_gid="" actor_uid shared_login=0 owner_lock_fd
   local usage="Usage: sudo bash $0 [-h|--help] [--keyring-only] [--dry-run [--json]]"
   for arg in "$@"; do
     case "$arg" in
@@ -1532,6 +1575,7 @@ main() {
         echo "  --dry-run       preview the changes uninstall would make without modifying files or systemd units (no sudo needed for readable files)"
         echo "  --json          emit machine-readable JSON on stdout (requires --dry-run; implies no writes or prompts)"
         echo "Run it with sudo from your user account; as root without sudo, set TARGET_HOME=/home/<user>."
+        echo "The machine login owner also rolls back shared settings. Other accounts can remove their own home configuration without sudo."
         exit 0
         ;;
       --keyring-only)
@@ -1573,13 +1617,21 @@ main() {
   fi
 
   if [[ $EUID -ne 0 && $dry_run -eq 0 ]]; then
-    echo "Please run as root (with sudo)."
-    exit 1
+    inspect_machine_owner
+    if [[ $keyring_only -eq 1 ]] || machine_owner_matches "$EUID"; then
+      echo "Please run as root (with sudo)."
+      exit 1
+    fi
+    if [[ -n "${TARGET_HOME:-}" && "$TARGET_HOME" != "${HOME:-}" ]]; then
+      log "Run without TARGET_HOME to remove your own home configuration."
+      return 1
+    fi
+    target_uid="$EUID"
   fi
 
   # --keyring-only touches only PAM, so it needs no target home.
   if [[ $keyring_only -eq 0 ]]; then
-    local passwd_entry="" target_uid="" target_gid account_uid home_user="" home_fix env_name env_value
+    local passwd_entry="" account_uid home_user="" home_fix env_name env_value
     # Only a root run acts for SUDO_USER; under `sudo -u <user>` SUDO_USER names the invoking user, not the target.
     if [[ -z "${TARGET_HOME:-}" && $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
       if passwd_entry="$(getent passwd "$SUDO_USER")"; then
@@ -1591,7 +1643,7 @@ main() {
       fi
     fi
 
-    if [[ -z "${TARGET_HOME:-}" && $dry_run -eq 1 && $EUID -ne 0 ]]; then
+    if [[ -z "${TARGET_HOME:-}" && $EUID -ne 0 ]]; then
       TARGET_HOME="${HOME:-}"
       target_uid="$EUID"
     fi
@@ -1638,7 +1690,14 @@ main() {
       echo "Error: Target home directory does not exist: $TARGET_HOME" >&2
       exit 1
     fi
-    if [[ $dry_run -eq 0 ]]; then
+    if [[ $dry_run -eq 0 && $EUID -ne 0 && ! -O "$TARGET_HOME" ]]; then
+      log "UID $EUID does not own $TARGET_HOME."
+      return 1
+    fi
+    if [[ $dry_run -eq 1 && -z "$target_uid" ]]; then
+      target_uid="$(stat -c %u -- "$TARGET_HOME")" || return 1
+    fi
+    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       # An explicit TARGET_HOME selects its owner, even when sudo was invoked by another user.
       if [[ -z "$passwd_entry" ]]; then
         if ! target_uid="$(stat -c %u -- "$TARGET_HOME")" || ! passwd_entry="$(getent passwd "$target_uid")"; then
@@ -1654,9 +1713,47 @@ main() {
     fi
   fi
 
+  actor_uid="$(login_actor_uid)" || return 1
+  [[ $keyring_only -eq 0 ]] || target_uid="$actor_uid"
+  inspect_machine_owner
+  if machine_owner_matches "$target_uid" "$actor_uid"; then
+    shared_login=1
+    if [[ $dry_run -eq 0 ]]; then
+      # Ownership may have changed since the initial privilege check.
+      if [[ $EUID -ne 0 ]]; then
+        echo "Please run as root (with sudo)."
+        return 1
+      fi
+      local lock_mode=-x
+      [[ $keyring_only -eq 0 ]] || lock_mode=-s
+      lock_machine_owner "$lock_mode" || return 1
+      machine_owner_matches "$target_uid" "$actor_uid" || shared_login=0
+    fi
+  fi
+  if [[ $shared_login -eq 0 ]]; then
+    if [[ $EUID -eq 0 && $dry_run -eq 0 && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] && shared_login_state_present; then
+      log "Error: Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
+      if [[ "$MACHINE_OWNER_UID" != none ]]; then
+        OWNER_NOTE+=" After correcting the owner record, run sudo $(script_cmd install.sh) --set-owner <user>."
+      fi
+      log "$OWNER_NOTE Then run the uninstall again from the owner's account."
+      return 1
+    fi
+    OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
+  fi
+  if [[ $dry_run -eq 0 ]]; then
+    log "$OWNER_NOTE"
+    if [[ $shared_login -eq 0 ]]; then
+      [[ $keyring_only -eq 0 ]] || return 1
+      uninstall_home || return $?
+      echo "Home uninstall complete."
+      return 0
+    fi
+  fi
+
   local BACKUP_FILE="${LOGIN_FILE}.lightxdm.bak"
   # Installs before 2026-11-03 backed up to .lightxde.bak.<epoch>; the oldest one is the original.
-  if [[ ! -f "$BACKUP_FILE" || -L "$BACKUP_FILE" ]]; then
+  if [[ $shared_login -eq 1 && ( ! -f "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
     local oldest_epoch="" old_backup epoch
     for old_backup in "${LOGIN_FILE}".lightxde.bak.*; do
       epoch="${old_backup##*.lightxde.bak.}"
@@ -1699,9 +1796,15 @@ main() {
     exit 0
   fi
 
+  # Save the owner record path before the autologin subshell re-applies common.sh's default.
+  local owner_file="$MACHINE_OWNER_FILE"
   # Remove the autologin drop-in and any legacy lightXDM-written override.conf (OVERRIDE_DIR
   # selects the getty@tty1 drop-in directory); a failed daemon-reload stops the uninstall.
-  OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --disable
+  (
+    # The full rollback already holds the exclusive machine owner lock.
+    . "$SCRIPT_DIR/enable-autologin.sh"
+    disable_autologin 0
+  )
 
   # Restore the original Polkit rule or remove the installed rule
   if [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
@@ -1730,16 +1833,8 @@ main() {
     echo "No Polkit rule found; skipping."
   fi
 
-  # Drop privileges for the cleanup functions themselves, including their shell redirections.
   local home_cleanup_status=0
-  # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
-  setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env -- \
-    env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" \
-    bash -ec '
-      source "$1"
-      cleanup_home_dotfiles
-      cleanup_home_state_dir
-    ' bash "$SCRIPT_DIR/uninstall.sh" || home_cleanup_status=$?
+  uninstall_home || home_cleanup_status=$?
 
   # Re-enable only display managers disabled by the installer
   local re_enabled=() failed=()
@@ -1816,6 +1911,9 @@ main() {
   # Judged from the units re-enabled: none when the record is a link or missing.
   moved_display_manager_hint "${re_enabled[@]}" >&2 || true
   if [[ ${#failed[@]} -eq 0 ]]; then
+    if [[ $home_cleanup_status -eq 0 ]]; then
+      rm -f -- "$owner_file"
+    fi
     # install.sh creates the state directory even when it disables nothing.
     rmdir --ignore-fail-on-non-empty "$(dirname -- "$DM_STATE_FILE")" 2>/dev/null || true
   fi

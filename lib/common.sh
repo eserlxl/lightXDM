@@ -8,6 +8,92 @@ log() {
   echo "=> $1" >&2
 }
 
+MACHINE_OWNER_FILE="${MACHINE_OWNER_FILE:-/etc/lightxdm/owner-uid}"
+
+# Read only a root-controlled directory and record. A missing or unreadable record
+# never grants access. The installer alone may claim a clean machine.
+root_controls_owner_path() {
+  local attrs
+  [[ ! -L "$1" ]] && attrs="$(stat -c '%u %a' -- "$1")" &&
+    [[ "${attrs% *}" == 0 ]] && (( (8#${attrs#* } & 022) == 0 ))
+}
+
+inspect_machine_owner() {
+  local dir="${MACHINE_OWNER_FILE%/*}" entry name uid lines=()
+  MACHINE_OWNER_UID=""
+  if [[ -L "$dir" || ( -e "$dir" && ! -d "$dir" ) ]] ||
+    { [[ -d "$dir" ]] && ! root_controls_owner_path "$dir"; }; then
+    OWNER_NOTE="Unsafe machine login owner directory $dir. It must be a real directory controlled by root."
+  elif [[ -L "$MACHINE_OWNER_FILE" || ( -e "$MACHINE_OWNER_FILE" && ! -f "$MACHINE_OWNER_FILE" ) ]] ||
+    { [[ -f "$MACHINE_OWNER_FILE" ]] && ! root_controls_owner_path "$MACHINE_OWNER_FILE"; }; then
+    OWNER_NOTE="Unsafe machine login owner record $MACHINE_OWNER_FILE. It must be a regular file controlled by root."
+  elif [[ ( -f "$MACHINE_OWNER_FILE" && ! -r "$MACHINE_OWNER_FILE" ) || ( -d "$dir" && ! -x "$dir" ) ||
+    ( ! -d "$dir" && ! -x "${dir%/*}/" ) ]]; then
+    MACHINE_OWNER_UID=unknown
+    OWNER_NOTE="Machine login owner: unknown (needs root to inspect $MACHINE_OWNER_FILE)."
+  elif [[ -f "$MACHINE_OWNER_FILE" ]]; then
+    if mapfile -t lines <"$MACHINE_OWNER_FILE" &&
+      [[ ${#lines[@]} -eq 1 && ${lines[0]} =~ ^[1-9][0-9]*$ ]]; then
+      MACHINE_OWNER_UID="${lines[0]}"
+      OWNER_NOTE="Machine login owner: UID $MACHINE_OWNER_UID"
+      if entry="$(getent passwd "$MACHINE_OWNER_UID" 2>/dev/null)" &&
+        IFS=: read -r name _ uid _ <<<"$entry" && [[ "$uid" == "$MACHINE_OWNER_UID" && -n "$name" ]]; then
+        OWNER_NOTE+=" ($name)"
+      fi
+      OWNER_NOTE+="."
+    else
+      OWNER_NOTE="Cannot read a single non-root UID from $MACHINE_OWNER_FILE."
+    fi
+  else
+    MACHINE_OWNER_UID=none
+    OWNER_NOTE="Machine login owner: unassigned. To adopt the shared configuration, run sudo $(script_cmd install.sh) --set-owner <user>."
+  fi
+}
+
+# Use the invoking UID under sudo for commands without a target home. Direct root
+# can administer the recorded account. An ordinary user's sudo environment is irrelevant.
+login_actor_uid() {
+  if [[ $EUID -ne 0 ]]; then
+    printf '%s\n' "$EUID"
+  elif [[ -n "${SUDO_UID:-}" ]]; then
+    printf '%s\n' "$SUDO_UID"
+  elif [[ -n "${SUDO_USER:-}" ]]; then
+    id -u -- "$SUDO_USER"
+  else
+    printf '0\n'
+  fi
+}
+
+# Hold the directory lock until the caller exits. Nested login-mode helpers can
+# share it. Ownership changes and full rollback take an exclusive lock.
+lock_machine_owner() {
+  local mode="$1" dir="${MACHINE_OWNER_FILE%/*}"
+  root_controls_owner_path "$dir" && exec {owner_lock_fd}<"$dir" &&
+    flock "$mode" "$owner_lock_fd" && [[ "$dir" -ef "/dev/fd/$owner_lock_fd" ]] || {
+    log "Cannot lock the machine login configuration in $dir. Retry the command."
+    return 1
+  }
+  inspect_machine_owner
+}
+
+machine_owner_matches() {
+  local uid
+  [[ "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] || return 1
+  for uid in "$@"; do
+    [[ "$uid" == "$MACHINE_OWNER_UID" || "$uid" == 0 ]] || return 1
+  done
+}
+
+require_machine_owner() {
+  inspect_machine_owner
+  if machine_owner_matches "$@"; then
+    lock_machine_owner -s || return 1
+    machine_owner_matches "$@" && return 0
+  fi
+  log "$OWNER_NOTE Shared login changes require the owner."
+  return 1
+}
+
 # Set $1 to the TTY1 unit-file state and $2 to a failure detail. Return success for a usable next boot.
 tty1_getty_ready() {
   local unit=getty@tty1.service reply hint="" rc=0

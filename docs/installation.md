@@ -18,9 +18,28 @@ The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs o
 | `sudo lightxdm-uninstall [--keyring-only] [--dry-run [--json]]` | `uninstall.sh` (`--dry-run` previews changes without modifying anything and runs without sudo on readable files) |
 | `sudo lightxdm-autologin <user>`, `sudo lightxdm-autologin --disable`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh` |
 
-A package update replaces only the files in `/usr/share/lightxdm`. Your dotfiles and the PAM lines change when you run `lightxdm-update`, which pacman reminds you of after each update. To remove lightXDM, run `sudo lightxdm-uninstall` first and `sudo pacman -R lightxdm` after it: removing the package alone leaves the setup in place, and reinstalling it brings `lightxdm-uninstall` back.
+A package update replaces the files shipped by lightXDM. Each configured user can run `lightxdm-update` to refresh their home files. The machine login owner also updates PAM. On an older installation without an owner record, first run `sudo lightxdm-install --set-owner <user>` so the owner's uninstall can restore the shared login settings. Before removing the package with `sudo pacman -R lightxdm`, run `sudo lightxdm-uninstall` from each account whose configuration you want to remove. Removing the package alone leaves the setup in place, and reinstalling it brings `lightxdm-uninstall` back.
 
-A util-linux update can leave `/etc/pam.d/login.pacnew`. If you take it over `/etc/pam.d/login` (for example with `pacdiff`), run `lightxdm-update` afterwards so lightXDM's keyring lines (and GNOME's session-type block) come back. The package installs a pacman hook (`/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook`) that prints this reminder after each such update while the `.pacnew` waits; it only reads and changes no file.
+A util-linux update can leave `/etc/pam.d/login.pacnew`. If you take it over `/etc/pam.d/login` (for example with `pacdiff`), run `lightxdm-update` from the machine login owner's account afterwards so lightXDM's keyring lines (and GNOME's session-type block) come back. The package installs a pacman hook (`/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook`) that prints this reminder after each such update while the `.pacnew` waits; it only reads and changes no file.
+
+## Machine login ownership
+
+The first full install on a clean machine records the desktop account's numeric UID in the root-owned `/etc/lightxdm/owner-uid`. That account manages login PAM, the TTY1 getty and autologin, and the record of disabled display managers. Run `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run` to see who owns these settings and which changes your account would make.
+
+Other accounts can configure an already installed desktop and update their home files. Their install and update skip packages and shared login settings. They can run `lightxdm-uninstall` without sudo to remove their own home configuration. The owner runs `sudo lightxdm-uninstall` to roll back the shared settings. A successful full cleanup releases the UID. A failed rollback keeps the UID for a retry. With an explicit `TARGET_HOME`, shared rollback requires that the target home belong to the owner. Direct root can perform that rollback on the owner's behalf.
+
+Explicit PAM and login-mode changes require the owner, including `--pam-only`, `--login-mode`, and standalone `lightxdm-autologin`. GNOME's TTY1 session-type block applies to one account. Transfer ownership before setting up that block for another account.
+
+For an older installation with shared login files and no recorded UID, an administrator chooses the owner explicitly. The same command transfers ownership to a different account. For example, to give `alice` control, preview and apply the assignment, then run the desired install from Alice's account.
+
+```sh
+lightxdm-install --set-owner alice --dry-run
+sudo lightxdm-install --set-owner alice
+# As alice, configure GNOME and switch TTY1 to password login
+lightxdm-install --de gnome --password-login
+```
+
+The assignment changes only the UID. The new owner inherits the original PAM backup, the current autologin setting, and the display-manager rollback record. Select `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
 
 ## Quick Install (Arch Linux)
 ```sh

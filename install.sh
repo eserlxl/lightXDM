@@ -116,6 +116,108 @@ resolve_desktop_user() {
   fi
 }
 
+# Without a UID record, even a saved desktop or a username in PAM does not
+# identify who may roll back the machine. Only a fresh full install claims it.
+machine_login_is_fresh() {
+  local file choices login_dir
+  choices="$(install_choices_file)"
+  [[ ! -e "$choices" && ! -L "$choices" ]] || return 1
+  for file in "$DM_STATE_FILE" "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" \
+    "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"; do
+    [[ ! -e "$file" && ! -L "$file" ]] && ! pam_path_needs_sudo "$file" || return 1
+  done
+  local legacy="$AUTOLOGIN_DROPIN_DIR/override.conf"
+  ! pam_path_needs_sudo "$legacy" && ! is_legacy_autologin_override "$legacy" &&
+    ! pam_path_needs_sudo "$LOGIN_FILE" || return 1
+  login_dir="${LOGIN_FILE%/*}"
+  [[ ! -d "$login_dir" || -r "$login_dir" ]] || return 1
+  if [[ -f "$LOGIN_FILE" ]]; then
+    # A missing backup or backend record does not make existing managed lines safe to adopt.
+    local marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
+    local rc=0
+    grep -Fxq -f <(printf '%s\n' "$marker" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE" || rc=$?
+    [[ $rc -eq 1 ]]
+  fi
+}
+
+plan_install_owner() {
+  local allow_claim="$1"
+  inspect_machine_owner
+  shared_login=0 claim_owner=0
+  if machine_owner_matches "$install_uid"; then
+    shared_login=1
+  elif [[ "$MACHINE_OWNER_UID" == none && "$allow_claim" == 1 && "${UPDATE_RUN:-0}" != 1 && "$install_uid" =~ ^[1-9][0-9]*$ ]] &&
+    machine_login_is_fresh; then
+    shared_login=1 claim_owner=1
+    OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
+  else
+    OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
+  fi
+}
+
+# Publish the UID while holding the exclusive lock. Stage the complete record on
+# the same filesystem so previews can always read either the old or the new UID.
+write_machine_owner() (
+  local uid="$1" staged
+  shift
+  staged="$("$@" mktemp -- "${MACHINE_OWNER_FILE%/*}/.owner-uid.XXXXXX")" || return 1
+  trap '"$@" rm -f -- "$staged"' EXIT
+  printf '%s\n' "$uid" | "$@" tee -- "$staged" >/dev/null &&
+    "$@" chmod 644 -- "$staged" && "$@" mv -Tf -- "$staged" "$MACHINE_OWNER_FILE" || return 1
+  trap - EXIT
+)
+
+assign_machine_owner() {
+  local uid="$1" transfer="$2" dir="${MACHINE_OWNER_FILE%/*}"
+  shift 2
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+    "$@" install -d -m755 -- "$dir" || return 1
+  fi
+  lock_machine_owner -x || return 1
+  if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
+    if [[ -z "$MACHINE_OWNER_UID" || "$MACHINE_OWNER_UID" == unknown || ( "$transfer" != 1 && "$MACHINE_OWNER_UID" != none ) ]]; then
+      log "$OWNER_NOTE"
+      return 1
+    fi
+    if [[ "$transfer" == 0 ]] && ! machine_login_is_fresh; then
+      log "$OWNER_NOTE"
+      return 1
+    fi
+    write_machine_owner "$uid" "$@" || return 1
+  fi
+  log "Machine login owner: UID $uid."
+}
+
+begin_install_login_changes() {
+  if [[ $claim_owner -eq 1 ]]; then
+    assign_machine_owner "$install_uid" 0 sudo || return 1
+    exec {owner_lock_fd}<&-
+  fi
+  require_machine_owner "$install_uid"
+}
+
+set_machine_owner() {
+  local user="$1" preview="$2" entry name uid owner_lock_fd
+  if ! entry="$(getent passwd "$user")" ||
+    ! IFS=: read -r name _ uid _ <<<"$entry" || [[ "$name" != "$user" || ! "$uid" =~ ^[1-9][0-9]*$ ]]; then
+    log "Choose an existing non-root account for --set-owner."
+    return 1
+  fi
+  inspect_machine_owner
+  log "$OWNER_NOTE"
+  [[ -n "$MACHINE_OWNER_UID" && "$MACHINE_OWNER_UID" != unknown ]] || return 1
+  if [[ "$preview" == 1 ]]; then
+    printf 'Would assign machine login configuration to %s (UID %s).\n' "$name" "$uid"
+    return 0
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    log "Run sudo $(script_cmd install.sh) --set-owner $(printf '%q' "$name") to assign the machine login configuration."
+    return 1
+  fi
+  assign_machine_owner "$uid" 1
+}
+
 # Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
 keyring_unlock_removed() {
   [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
@@ -3536,7 +3638,7 @@ record_and_disable_unit() {
 # Disable any installed display managers
 enable_autologin() {
   log "Enabling TTY1 autologin for $1..."
-  sudo bash "$SCRIPT_DIR/enable-autologin.sh" "$1"
+  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$1"
 }
 
 # A non-empty regular file at display-manager.service (a copied sddm.service, a hand-written kiosk unit) is a unit
@@ -3714,6 +3816,7 @@ disable_display_managers() {
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
   local de="$1" no_keyring="$2" keyring="$3" real_user="$4"
+  printf '%s\n' "$OWNER_NOTE"
   printf 'Desktop: %s (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)\n' "$de"
   if [[ $no_keyring -eq 1 ]]; then
     printf 'PAM keyring: skipped (--no-keyring)\n'
@@ -3731,9 +3834,12 @@ preview_install() {
   [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
   template="$(xinitrc_template "$de")" || return 1
   check_template_syntax "$template" || return 1
-  check_tty1_getty "${UPDATE_RUN:-0}" || return 1
-  check_display_manager_unit_file || return 1
+  if [[ $shared_login -eq 1 ]]; then
+    check_tty1_getty "${UPDATE_RUN:-0}" || return 1
+    check_display_manager_unit_file || return 1
+  fi
   check_template_not_self "$de" "$template" || return 1
+  printf '%s\n' "$OWNER_NOTE"
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
   if [[ ! -r "$template" ]]; then
     printf '  template contents: unknown (needs root)\n'
@@ -3742,7 +3848,11 @@ preview_install() {
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     refresh_managed_shell_hooks_on_update 1
   fi
-  if [[ $no_packages -eq 1 ]]; then
+  if [[ $shared_login -eq 0 ]]; then
+    printf 'Packages: skipped (home files only)\n'
+    printf 'Install choices: %s\nDotfile record: %s\n' "$(install_choices_file)" "$(dotfile_record_file)"
+    return 0
+  elif [[ $no_packages -eq 1 ]]; then
     printf 'Packages: skipped (--no-packages)\n'
   elif [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     local pkg_list what pkg
@@ -4076,6 +4186,14 @@ saved_install_args() {
   printf '%s\n' --de "$de"
   if [[ $no_packages -eq 1 ]]; then
     printf '%s\n' --no-packages
+  fi
+  if [[ "${shared_login:-1}" == 0 ]]; then
+    if [[ "$no_keyring" == 1 ]]; then
+      printf '%s\n' --no-keyring
+    elif [[ -n "$SAVED_CHOICES_KEYRING" ]] && ! is_builtin_de_id "$de"; then
+      printf '%s\n' --keyring "$SAVED_CHOICES_KEYRING"
+    fi
+    return 0
   fi
   local record="" backend="" module auth_line session_line builtin_backend=""
   record="$(read_pam_state_file "$PAM_KEYRING_STATE" "$preview" 2>/dev/null)" || record=""
@@ -8516,15 +8634,17 @@ run_fix() {
   local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
   validate_repair_target_de "--fix" "$target_de" || return 1
   target_de="$REPAIR_TARGET_DE"
-  check_display_manager_unit_file || return 1
+  resolve_desktop_user || return 1
+  local real_user="$DESKTOP_USER"
+  install_uid="$(login_actor_uid)" || return 1
+  plan_install_owner 0
+  log "$OWNER_NOTE"
+  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
 
   local template="$REPAIR_TEMPLATE" expected_mode="x11"
   if [[ "${template##*/}" == .wayland-session-* ]]; then
     expected_mode="wayland"
   fi
-
-  resolve_desktop_user || return 1
-  local real_user="$DESKTOP_USER"
 
   local need_home_recover=0 need_shell_hook=""
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
@@ -8670,11 +8790,11 @@ run_fix() {
 
   local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
   local FIX_GNOME_DE="$target_de" FIX_NEED_PAM_PROBE=0
-  inspect_fix_pam_state 1 "$target_de" "$real_user" || return 1
+  [[ $shared_login -eq 0 ]] || inspect_fix_pam_state 1 "$target_de" "$real_user" || return 1
 
   local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0
   local enabled_dms=() extra_dm_units=() dm_unit dm_state_content
-  if command -v systemctl >/dev/null 2>&1; then
+  if [[ $shared_login -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
     mapfile -t enabled_dms < <(detect_enabled_dms)
     if [[ ${#enabled_dms[@]} -gt 0 ]]; then
       need_disable_dms=1
@@ -8835,6 +8955,9 @@ run_fix() {
   if [[ $need_sudo -eq 1 ]]; then
     check_root || return $?
     authenticate_sudo "$non_interactive" "$real_user"
+    if [[ $shared_login -eq 1 ]]; then
+      begin_install_login_changes || return 1
+    fi
     if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
       inspect_fix_pam_state 0 "$target_de" "$real_user" || return 1
     fi
@@ -10273,7 +10396,7 @@ apply_gpg_setup() {
 }
 
 _login_mode_has_custom_env() {
-  [[ "$LOGIN_FILE" != "/etc/pam.d/login" ||
+  [[ "$MACHINE_OWNER_FILE" != "/etc/lightxdm/owner-uid" || "$LOGIN_FILE" != "/etc/pam.d/login" ||
     "$PAM_KEYRING_STATE" != "/etc/lightxdm/pam-keyring" ||
     "$PAM_LOGIN_BASE_STATE" != "/etc/lightxdm/pam-login-base" ||
     "$GNOME_SESSION_TYPE_DEST" != "/etc/lightxdm/gnome-session-type.conf" ||
@@ -10289,7 +10412,7 @@ _login_mode_print_keyring_only_preview() {
   local ko_line=""
   while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
     case "$ko_line" in
-      "" | "Dry run: no files or systemd units will be modified." | \
+      "" | "Machine login owner:"* | "Dry run: no files or systemd units will be modified." | \
         "Dry run complete: no files or systemd units were modified." | \
         "Dry run (--keyring-only):"* | \
         "To log in on TTY1 without a password, run:"*) ;;
@@ -10313,6 +10436,7 @@ _login_mode_keyring_only() {
 _login_mode_sudo_script() {
   if _login_mode_has_custom_env; then
     local -a env_vars=(
+      "MACHINE_OWNER_FILE=$MACHINE_OWNER_FILE"
       "LOGIN_FILE=$LOGIN_FILE"
       "PAM_KEYRING_STATE=$PAM_KEYRING_STATE"
       "PAM_LOGIN_BASE_STATE=$PAM_LOGIN_BASE_STATE"
@@ -10443,6 +10567,10 @@ run_login_mode() {
     log "ERROR: Invalid user name: $real_user"
     return 1
   fi
+  install_uid="$(login_actor_uid)" || return 1
+  plan_install_owner 0
+  log "$OWNER_NOTE"
+  [[ $shared_login -eq 1 ]] || return 1
 
   if [[ "$target_mode" == "autologin" ]]; then
     check_tty1_getty || return 1
@@ -10481,6 +10609,7 @@ run_login_mode() {
       printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
       local ko_preview_out=""
       ko_preview_out="$(env \
+        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
         LOGIN_FILE="$LOGIN_FILE" \
         PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
         PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
@@ -10523,6 +10652,7 @@ run_login_mode() {
     fi
 
     authenticate_sudo "$non_interactive" "$real_user"
+    begin_install_login_changes || return 1
     _login_mode_check_dropin_paths 1 1 || return 1
     if _lm_test_path 1 -d "$PAM_KEYRING_STATE" && ! _lm_test_path 1 -L "$PAM_KEYRING_STATE"; then
       log "ERROR: $PAM_KEYRING_STATE is a directory; expected a regular state file."
@@ -10535,11 +10665,7 @@ run_login_mode() {
       prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
     fi
     _login_mode_keyring_only || return 1
-    if _login_mode_has_custom_env; then
-      _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$real_user" || return 1
-    else
-      enable_autologin "$real_user" || return 1
-    fi
+    enable_autologin "$real_user" || return 1
     update_install_choices_keyring "$prior_keyring" 1 "$target_de"
     log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
     return 0
@@ -10579,6 +10705,7 @@ run_login_mode() {
   if [[ $preview -eq 0 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
     authenticate_sudo "$non_interactive" "$real_user"
+    begin_install_login_changes || return 1
   fi
   local resolved_keyring=""
   if [[ $no_keyring -eq 0 ]]; then
@@ -10677,6 +10804,7 @@ configure_password_login() {
       fi
       local ko_preview_out=""
       ko_preview_out="$(env \
+        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
         LOGIN_FILE="$LOGIN_FILE" \
         PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
         PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
@@ -10981,6 +11109,7 @@ run_dotfile_updates() {
 
 main() {
   local DESKTOP_USER="$DESKTOP_USER"
+  local install_uid="" shared_login=1 claim_owner=0 owner_lock_fd set_owner=""
   local UPDATE_SUDO_READY="${UPDATE_SUDO_READY:-0}"
   local display_manager_disabled=0
   local de=""
@@ -11021,7 +11150,7 @@ main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -11038,6 +11167,8 @@ A default run, as your regular user, asks for your sudo password up front (again
   - disables installed display managers (uninstall.sh re-enables them)
 
 Options:
+  --set-owner <user> as root, assign the machine login configuration to this account (optional --dry-run).
+                    Use it to adopt an older install or transfer ownership before the new owner's install.
   --de <id>         configure this desktop: plasma gnome xfce lxqt lxde mate cinnamon budgie i3, or a custom
                     id with a ~/.config/lightxdm/.xinitrc-<id> or .wayland-session-<id> template
                     (requires --no-packages; defaults to GNOME Keyring; refuses if both templates exist)
@@ -11136,6 +11267,14 @@ EOF
       --list-packages)
         list_only=1
         shift
+        ;;
+      --set-owner)
+        if [[ -z "${2:-}" || "$2" == -* ]]; then
+          log "--set-owner requires an account name."
+          exit 1
+        fi
+        set_owner="$2"
+        shift 2
         ;;
       --list-sessions)
         list_sessions=1
@@ -11366,6 +11505,15 @@ EOF
     esac
   done
 
+  if [[ -n "$set_owner" ]]; then
+    if [[ $argument_count -ne $((2 + dry_run)) ]]; then
+      log "--set-owner takes only the account name and optional --dry-run."
+      return 1
+    fi
+    set_machine_owner "$set_owner" "$dry_run"
+    return
+  fi
+
   if [[ $json_output -eq 1 && $status_only -eq 0 && $preflight_only -eq 0 && $doctor_only -eq 0 && $list_sessions -eq 0 && -z "$check_keyring" && $verify_session -eq 0 ]]; then
     log "--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."
     echo "$usage" >&2
@@ -11531,13 +11679,15 @@ EOF
       log "--update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run $(script_cmd install.sh) with its options."
       exit 1
     fi
-    if [[ $dry_run -eq 0 ]]; then
+    install_uid="$(login_actor_uid)" || return 1
+    plan_install_owner 0
+    if [[ $dry_run -eq 0 && ( $EUID -eq 0 || $shared_login -eq 1 ) ]]; then
       check_root || exit $?
     fi
     check_home_dir_safe || exit 1
     saved_install_de >/dev/null || exit 1
     resolve_desktop_user || return 1
-    if [[ $dry_run -eq 0 ]] && {
+    if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||
         pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
         pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 ||
@@ -11546,7 +11696,11 @@ EOF
       authenticate_sudo "$non_interactive" "$DESKTOP_USER"
       UPDATE_SUDO_READY=1
     fi
-    start_update_run "$dry_run"
+    if [[ $shared_login -eq 1 ]]; then
+      start_update_run "$dry_run"
+    else
+      UPDATE_RUN=1
+    fi
     local saved_output saved_args=()
     saved_output="$(saved_install_args "$dry_run")" || exit 1
     mapfile -t saved_args <<<"$saved_output"
@@ -11927,6 +12081,12 @@ EOF
   fi
   resolve_desktop_user || return 1
   local real_user="$DESKTOP_USER"
+  install_uid="$(login_actor_uid)" || return 1
+  plan_install_owner "$((pam_only == 0))"
+  if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
+    log "$OWNER_NOTE The requested login change requires the machine login owner."
+    return 1
+  fi
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"
@@ -11986,17 +12146,18 @@ EOF
     validate_setup_gpg "$setup_gpg" 0 "$gpg_ssh" "$de" "$keyring" || exit 1
   fi
   # Before sudo: --pam-only disables no display manager.
-  if [[ $pam_only -eq 0 ]]; then
+  if [[ $shared_login -eq 1 && $pam_only -eq 0 ]]; then
     check_display_manager_unit_file || exit 1
   fi
 
-  if [[ $UPDATE_SUDO_READY -ne 1 ]]; then
+  log "$OWNER_NOTE"
+  if [[ $UPDATE_SUDO_READY -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then
     check_root
     authenticate_sudo "$non_interactive" "$real_user"
   fi
 
   if [[ -n "$install_session" ]]; then
-    check_tty1_getty || exit 1
+    [[ $shared_login -eq 0 ]] || check_tty1_getty || exit 1
     if [[ $install_session_template_exists -eq 0 ]]; then
       # quiet: its "then run: --no-packages --de" hint names the install this run is already doing.
       init_xinitrc_template "$de" "$install_session_wayland" "$install_session" "" 1 "$uwsm" || exit 1
@@ -12060,6 +12221,7 @@ EOF
   fi
 
   if [[ $pam_only -eq 1 ]]; then
+    begin_install_login_changes || return 1
     if [[ $no_keyring -eq 1 ]]; then
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
@@ -12078,7 +12240,7 @@ EOF
   install_step="check_template_syntax"
   check_template_syntax "$template" || exit 1
   install_step="check_tty1_getty"
-  check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
+  [[ $shared_login -eq 0 ]] || check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
   if [[ "${template##*/}" == .wayland-session-* ]]; then
     is_wayland=1
     session_dotfile=".wayland-session"
@@ -12108,8 +12270,13 @@ EOF
     exit "$install_status"
   ' EXIT
 
+  if [[ $shared_login -eq 1 ]]; then
+    begin_install_login_changes || exit 1
+  fi
   RECORDED_PACKAGES=()
-  if [[ $no_packages -eq 1 ]]; then
+  if [[ $shared_login -eq 0 ]]; then
+    log "Configuring home files only."
+  elif [[ $no_packages -eq 1 ]]; then
     log "Skipping package installation (--no-packages)."
   else
     install_step="install_packages"
@@ -12200,27 +12367,29 @@ EOF
       fi
     fi
   fi
-  if [[ "$install_login" == --password-login ]]; then
-    install_step="configure_password_login"
-    configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
+  if [[ $shared_login -eq 1 ]]; then
+    if [[ "$install_login" == --password-login ]]; then
+      install_step="configure_password_login"
+      configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
+      completed_steps+=("$install_step")
+    elif [[ $no_keyring -eq 1 ]]; then
+      log "Skipping keyring PAM configuration (--no-keyring)."
+    else
+      install_step="configure_pam"
+      configure_pam "$de" 0 "$keyring"
+      completed_steps+=("$install_step")
+    fi
+    install_step="configure_gnome_session_type"
+    configure_gnome_session_type "$de" "$real_user"
     completed_steps+=("$install_step")
-  elif [[ $no_keyring -eq 1 ]]; then
-    log "Skipping keyring PAM configuration (--no-keyring)."
-  else
-    install_step="configure_pam"
-    configure_pam "$de" 0 "$keyring"
+    install_step="disable_display_managers"
+    disable_display_managers
     completed_steps+=("$install_step")
-  fi
-  install_step="configure_gnome_session_type"
-  configure_gnome_session_type "$de" "$real_user"
-  completed_steps+=("$install_step")
-  install_step="disable_display_managers"
-  disable_display_managers
-  completed_steps+=("$install_step")
-  if [[ "$install_login" == --autologin ]]; then
-    install_step="enable_autologin"
-    enable_autologin "$real_user"
-    completed_steps+=("$install_step")
+    if [[ "$install_login" == --autologin ]]; then
+      install_step="enable_autologin"
+      enable_autologin "$real_user"
+      completed_steps+=("$install_step")
+    fi
   fi
 
   local unlock_summary="Auto-unlock is set"
@@ -12248,6 +12417,9 @@ EOF
     if read_install_choices; then
       saved_keyring="$SAVED_CHOICES_KEYRING"
       saved_no_keyring="$SAVED_CHOICES_NO_KEYRING"
+      if [[ $shared_login -eq 0 ]]; then
+        read -r -a RECORDED_PACKAGES <<<"$SAVED_CHOICES_PACKAGES"
+      fi
     else
       saved_no_keyring=""
     fi
@@ -12255,6 +12427,10 @@ EOF
     saved_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")"
   fi
   save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}"
+  if [[ $shared_login -eq 0 ]]; then
+    printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
+    return 0
+  fi
   if [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
     local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
     pause_marker_remedy
