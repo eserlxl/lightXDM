@@ -2831,6 +2831,46 @@ read_pam_file() {
   fi
 }
 
+# Check the login file (or its readable copy in $2) for authentication independent of the keyring hooks.
+check_login_pam_auth() (
+  local preview="$1" file="${2:-$LOGIN_FILE}" problem
+  set -o pipefail
+  if ! problem="$(read_pam_file "$file" "$preview" | LC_ALL=C awk '
+    found { next }
+    {
+      sub(/#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      $0 = continued $0
+      if (sub(/\\$/, "")) { continued = $0; next }
+      continued = ""
+    }
+    tolower($1) == "@include" && NF >= 2 { found = 1 }
+    tolower($1) ~ /^-?auth$/ {
+      if (tolower($2) == "optional" && $3 ~ /(^|\/)pam_(gnome_keyring|kwallet5)\.so$/) next
+      sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+/, "")
+      if (tolower($0) ~ /^(required|requisite|sufficient|optional|include|substack|\[[^]]+\])[[:blank:]]+[^[:space:]]/) {
+        found = 1
+      }
+    }
+    END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
+  ')"; then
+    if [[ $preview -eq 1 ]]; then
+      printf '  unknown (needs root)\n'
+    else
+      log "ERROR: Could not read $LOGIN_FILE."
+    fi
+    return 1
+  fi
+  [[ -n "$problem" ]] || return 0
+  if [[ $preview -eq 1 ]]; then
+    printf '  %s (installation would stop)\n' "$problem"
+  else
+    log "ERROR: $LOGIN_FILE is $problem; lightXDM will not add lines to it."
+    [[ ! -e "${LOGIN_FILE}.lightxdm.bak" ]] || log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+  fi
+  return 1
+)
+
 # Print regular non-symlink PAM backup or state file $1; use sudo only during a real run ($2 == 0).
 read_pam_state_file() {
   local file="$1" preview="${2:-0}" dir
@@ -3103,14 +3143,9 @@ configure_pam() {
       fi
       return 1
     fi
-  elif [[ ! -s "$LOGIN_FILE" ]]; then
-    # An empty file (a failed rewrite leaves one) plus the optional keyring lines is the same unsafe stack.
-    if [[ $preview -eq 1 ]]; then
-      printf '  empty (installation would stop)\n'
-      return 0
-    fi
-    log "ERROR: $LOGIN_FILE is empty; lightXDM will not add lines to it."
-    [[ ! -e "${LOGIN_FILE}.lightxdm.bak" ]] || log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+  fi
+  if ! check_login_pam_auth "$preview"; then
+    [[ $preview -eq 1 ]] && return 0
     return 1
   fi
   local module auth_line session_line backend builtin_keyring=""
@@ -3410,7 +3445,8 @@ configure_gnome_session_type() (
     fi
     if block_removed_by_user; then
       printf '  left alone: the block is not in %s, which has your own edits (--update); add only the block back with: %s --pam-only --de gnome --no-keyring\n' "$LOGIN_FILE" "$(script_cmd install.sh)"
-    elif [[ "$de" == gnome && ( "${UPDATE_RUN:-0}" != 1 || $login_readable -eq 1 ) ]]; then
+    elif [[ "$de" == gnome && $login_readable -eq 1 ]]; then
+      check_login_pam_auth 1 "$login_src" || return 0
       printf '%s\n' "${block[@]}"
       printf 'Session-type file: %s (from %s)\n' "$GNOME_SESSION_TYPE_DEST" "$SCRIPT_DIR/pam/gnome-session-type.conf"
       if [[ $has_block -eq 0 ]]; then
@@ -3458,6 +3494,9 @@ configure_gnome_session_type() (
   if block_removed_by_user; then
     log "lightXDM's GNOME session-type block is not in $LOGIN_FILE, which has your own edits, so --update leaves it alone; GNOME on TTY1 needs it to start on Wayland. Add only the block back with $(script_cmd install.sh) --pam-only --de gnome --no-keyring."
     return 0
+  fi
+  if [[ "$de" == gnome ]]; then
+    check_login_pam_auth 0 "$login_src" || return 1
   fi
   adopt_legacy_pam_backup || return 1
 
@@ -10829,6 +10868,9 @@ configure_password_login() {
   elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
     log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
     return 1
+  fi
+  if [[ $no_keyring -eq 0 || "$target_de" == gnome ]]; then
+    check_login_pam_auth 0 || return 1
   fi
   if [[ $no_keyring -eq 0 ]]; then
     ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1

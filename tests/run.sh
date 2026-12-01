@@ -419,7 +419,7 @@ else
 fi
 
 write_stock_login() {
-  cat >"$LOGIN_FILE" <<'EOF'
+  cat >"${1:-$LOGIN_FILE}" <<'EOF'
 #%PAM-1.0
 
 auth       requisite    pam_nologin.so
@@ -5786,7 +5786,8 @@ else
   pre_dir="$TMP_DIR/pam_pre"
   mkdir -p "$pre_dir/home"
   rm -f "${LOGIN_FILE}.lightxdm.bak"
-  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\naccount    include      system-local-login\n' >"$LOGIN_FILE"
+  write_stock_login
+  printf '%s\n' "$PAM_KWALLET_AUTH" >>"$LOGIN_FILE"
   configure_pam plasma 2>/dev/null
   set +e
   output="$(env OVERRIDE_DIR="$pre_dir/getty.d" POLKIT_RULE="$pre_dir/p" DM_STATE_FILE="$pre_dir/s" TARGET_HOME="$pre_dir/home" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
@@ -9055,7 +9056,7 @@ for ut_link_de in xfce dwm; do
   printf '# user xinitrc\nexec dwm\n' >"$ut_link_home/.xinitrc"
   ut_link_hash="$(sha256sum < "$ut_link_home/.xinitrc")"
   ln -s ../../.xinitrc "$ut_link_home/.config/lightxdm/.xinitrc-dwm"
-  printf '#%%PAM-1.0\n' >"$ut_link_dir/login"
+  write_stock_login "$ut_link_dir/login"
   set +e
   output="$(
     env -u SHELLOPTS -u SUDO_USER \
@@ -9159,7 +9160,7 @@ for ut_selected_kind in user bundled; do
   fi
   ut_selected_hash="$(sha256sum < "$ut_selected_template")"
   ln -s "$ut_selected_target" "$ut_selected_home/.xinitrc"
-  printf '#%%PAM-1.0\n' >"$ut_selected_dir/login"
+  write_stock_login "$ut_selected_dir/login"
   set +e
   output="$(
     env -u SHELLOPTS -u SUDO_USER \
@@ -9214,7 +9215,7 @@ for ut_copy_de in xfce dwm; do
   printf '#!/bin/sh\nexec dwm\n' >"$ut_copy_home/.xinitrc"
   ut_copy_hash="$(sha256sum < "$ut_copy_home/.xinitrc")"
   cp "$ut_copy_home/.xinitrc" "$ut_copy_home/.config/lightxdm/.xinitrc-dwm"
-  printf '#%%PAM-1.0\n' >"$ut_copy_dir/login"
+  write_stock_login "$ut_copy_dir/login"
   set +e
   output="$(
     env -u SHELLOPTS -u SUDO_USER \
@@ -10987,7 +10988,7 @@ for dr_remove_de in plasma custom-kwallet; do
     printf '#!/bin/bash\nexec i3\n' >"$dr_remove_dir/home/.config/lightxdm/.xinitrc-$dr_remove_de"
     dr_remove_flags=(--no-packages --keyring kwallet)
   fi
-  printf '#%%PAM-1.0\n' >"$dr_remove_dir/system/login.lightxdm.bak"
+  write_stock_login "$dr_remove_dir/system/login.lightxdm.bak"
   {
     cat "$dr_remove_dir/system/login.lightxdm.bak"
     printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" \
@@ -11031,7 +11032,7 @@ done
 # A legacy backup must produce the same removal preview without being adopted yet.
 dr_legacy_dir="$dr_dir/legacy-removals"
 mkdir -p "$dr_legacy_dir/home/.config/lightxdm" "$dr_legacy_dir/system"
-printf '#%%PAM-1.0\n' >"$dr_legacy_dir/system/login.lightxde.bak.1751000000"
+write_stock_login "$dr_legacy_dir/system/login.lightxde.bak.1751000000"
 {
   cat "$dr_legacy_dir/system/login.lightxde.bak.1751000000"
   printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION"
@@ -12702,7 +12703,7 @@ fi
 wl_link_home="$wl_self_dir/home_link_to_tmpl"
 mkdir -p "$wl_link_home"
 ln -s "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_link_home/.wayland-session"
-printf '#%%PAM-1.0\n' >"$wl_self_dir/login"
+write_stock_login "$wl_self_dir/login"
 set +e
 wl_link_out="$(
   env -u SHELLOPTS -u SUDO_USER \
@@ -14390,8 +14391,8 @@ record_ok=1
 record_report=""
 printf 'de=i3\nno_packages=1\n' >"$update_choices"
 printf 'gnome\n' >"$update_record"
-printf '%s\n' "# the login stack before the .pacnew merge" >"$update_backup"
-printf '%s\n' "# stock login stack after a .pacnew merge" >"$update_login"
+printf '%s\n' "# the login stack before the .pacnew merge" 'auth include system-local-login' >"$update_backup"
+write_stock_login "$update_login"
 set +e
 output="$(STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$update_login [unmodified]" \
   update_run "$update_home" --update --dry-run)"
@@ -14411,7 +14412,7 @@ for revert_case in original merged; do
     cp -- "$update_backup" "$update_login"
     rm -f -- "$update_base"
   else
-    printf '%s\n' "# stock login stack after a .pacnew merge" >"$update_login"
+    write_stock_login "$update_login"
     sha256sum <"$update_login" | cut -d' ' -f1 >"$update_base"
   fi
   set +e
@@ -14469,7 +14470,7 @@ if [[ $status -ne 0 || "$output" == *"keyring lines are missing"* ]]; then
 fi
 printf 'de=custom\nno_packages=1\n' >"$update_choices"
 printf 'kwallet\n' >"$update_record"
-printf '%s\n' "# stock login stack after a .pacnew merge" >"$update_login"
+write_stock_login "$update_login"
 set +e
 output="$(STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$update_login [unmodified]" \
   update_run "$update_home" --update --dry-run)"
@@ -14494,7 +14495,7 @@ if [[ $status -ne 0 || $pam_nk_rc -ne 0 ||
   record_report+=" [no_keyring=1 then --pam-only --no-keyring: status=$status/$pam_nk_rc, choices=$(cat "$update_choices" 2>&1), output=$pam_nk_out]"
 fi
 rm -f -- "$update_record" "$update_base"
-printf '%s\n' "# the login stack before the .pacnew merge" >"$update_login"
+printf '%s\n' "# the login stack before the .pacnew merge" 'auth include system-local-login' >"$update_login"
 cp -- "$update_login" "$update_backup"
 set +e
 pam_out="$(PATH="$sudo_pw_dir:$PATH" update_run "$update_home" --pam-only --de i3)"
@@ -14502,7 +14503,7 @@ pam_rc=$?
 pam_nk2_out="$(PATH="$sudo_pw_dir:$PATH" update_run "$update_home" --pam-only --no-keyring --de i3)"
 pam_nk2_rc=$?
 set -e
-printf '%s\n' "# stock login stack after a .pacnew merge" >"$update_login"
+write_stock_login "$update_login"
 set +e
 output="$(STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$update_login [unmodified]" \
   update_run "$update_home" --update --dry-run)"
@@ -14523,10 +14524,11 @@ gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.
 gnome_report=""
 printf 'de=gnome\nno_packages=1\n' >"$update_choices"
 rm -f -- "$update_record" "$update_base"
-printf '%s\n' '#%PAM-1.0' '# the login stack before lightXDM' 'session    include      system-local-login' >"$update_backup"
+write_stock_login "$update_backup"
+printf '%s\n' '# the login stack before lightXDM' >>"$update_backup"
 for gnome_case in "modified|--update" "unmodified|--update" "revert|--update" "modified|--de"; do
   IFS='|' read -r gnome_status gnome_mode <<<"$gnome_case"
-  printf '%s\n' '#%PAM-1.0' 'session    include      system-local-login' >"$update_login"
+  write_stock_login "$update_login"
   if [[ "$gnome_status" == revert ]]; then
     cp -- "$update_backup" "$update_login"
     gnome_status=unmodified
@@ -15834,7 +15836,7 @@ fi
 # explicit install still refuses to touch it.
 ged_dir="$TMP_DIR/update_gnome_edited"
 mkdir -p "$ged_dir"
-printf '%s\n' '#%PAM-1.0' 'session    include      system-local-login' >"$ged_dir/login"
+write_stock_login "$ged_dir/login"
 ged_env=(LOGIN_FILE="$ged_dir/login" GNOME_SESSION_TYPE_DEST="$ged_dir/gnome-session-type.conf")
 ged_report=""
 # shellcheck disable=SC2016  # expand inside the child shell
@@ -15868,9 +15870,10 @@ fi
 # lines, which only the user can have added (an explicit install removes them on a desktop switch).
 ob_dir="$TMP_DIR/update_other_backend"
 mkdir -p "$ob_dir"
-printf '%s\n' '# the original login stack' >"$ob_dir/login.lightxdm.bak"
-printf '%s\n' '# the original login stack' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" \
-  'auth       optional   pam_gnome_keyring.so auto_start' "$PAM_GNOME_KEYRING_SESSION" >"$ob_dir/login"
+write_stock_login "$ob_dir/login.lightxdm.bak"
+cp "$ob_dir/login.lightxdm.bak" "$ob_dir/login"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" \
+  'auth       optional   pam_gnome_keyring.so auto_start' "$PAM_GNOME_KEYRING_SESSION" >>"$ob_dir/login"
 ob_report=""
 for ob_mode in update install; do
   cp -- "$ob_dir/login" "$ob_dir/login.$ob_mode"
@@ -16842,8 +16845,10 @@ fi
 if [[ $EUID -ne 0 ]]; then
   # 2. Unreadable backup does not delete pre-install keyring lines on desktop switch, and unreadable legacy backup previews unknown.
   mkdir -p "$pam_perm_case/priv"
-  printf '%s\n' '#%PAM-1.0' 'auth       optional   pam_gnome_keyring.so' 'session    include      system-local-login' >"$pam_perm_case/priv/login.lightxdm.bak"
-  printf '%s\n' '#%PAM-1.0' 'auth       optional   pam_gnome_keyring.so' 'session    include      system-local-login' 'session    optional   pam_gnome_keyring.so auto_start' >"$pam_perm_case/priv/login"
+  write_stock_login "$pam_perm_case/priv/login.lightxdm.bak"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$pam_perm_case/priv/login.lightxdm.bak"
+  cp "$pam_perm_case/priv/login.lightxdm.bak" "$pam_perm_case/priv/login"
+  printf '%s\n' "$PAM_GNOME_KEYRING_SESSION" >>"$pam_perm_case/priv/login"
   chmod 000 "$pam_perm_case/priv/login.lightxdm.bak"
   # shellcheck disable=SC2016
   env PAM_PRIV_DIR="$pam_perm_case/priv" PATH="$pam_perm_case/bin:$STUB_BIN:$PATH" LOGIN_FILE="$pam_perm_case/priv/login" \
@@ -16858,8 +16863,9 @@ if [[ $EUID -ne 0 ]]; then
   chmod 644 "$pam_perm_case/priv/login.lightxdm.bak"
 
   mkdir -p "$pam_perm_case/leg"
-  printf '%s\n' '#%PAM-1.0' >"$pam_perm_case/leg/login.lightxde.bak.1751000000"
-  printf '%s\n' '#%PAM-1.0' 'auth       optional   pam_gnome_keyring.so' >"$pam_perm_case/leg/login"
+  write_stock_login "$pam_perm_case/leg/login.lightxde.bak.1751000000"
+  cp "$pam_perm_case/leg/login.lightxde.bak.1751000000" "$pam_perm_case/leg/login"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$pam_perm_case/leg/login"
   chmod 000 "$pam_perm_case/leg/login.lightxde.bak.1751000000"
   # shellcheck disable=SC2016
   leg_prev_out="$(env LOGIN_FILE="$pam_perm_case/leg/login" PAM_KEYRING_STATE="$pam_perm_case/etc/pam-keyring" \
@@ -33229,6 +33235,55 @@ chmod +x "$pam_parity_case/bin/sudo"
 pam_parity_ok=1
 pam_parity_report=""
 
+# Both optional PAM writers need an authentication rule in the existing login stack.
+for stack_case in comments keyring-only session-only private-empty include module; do
+  stack_dir="$pam_parity_case/$stack_case"
+  mkdir -p "$stack_dir/pam.d"
+  stack_login="$stack_dir/pam.d/login"
+  stack_priv=""
+  stack_configure=(configure_pam xfce)
+  stack_problem="missing an active authentication rule"
+  case "$stack_case" in
+    comments) printf '%s\n' '#%PAM-1.0' '' '  # auth include system-local-login' >"$stack_login" ;;
+    keyring-only) printf '%s\r\n' "$PAM_KWALLET_AUTH" '  -auth optional pam_gnome_keyring.so auto_start' 'session include system-local-login' >"$stack_login" ;;
+    session-only)
+      printf 'session include system-local-login\n' >"$stack_login"
+      stack_configure=(configure_gnome_session_type gnome tester)
+      ;;
+    private-empty)
+      : >"$stack_login"
+      stack_priv="$stack_dir/pam.d"
+      stack_problem=empty
+      ;;
+    include)
+      printf '  @include system-local-login\n' >"$stack_login"
+      printf 'auth required pam_unix.so\n' >"$stack_dir/pam.d/system-local-login"
+      ;;
+    module) printf '  -auth [success=1 default=ignore] pam_unix.so # local login\n' >"$stack_login" ;;
+  esac
+  cp "$stack_login" "$stack_dir/original"
+  [[ -z "$stack_priv" ]] || chmod 000 "$stack_priv"
+  stack_rc=0
+  # shellcheck disable=SC2016
+  stack_out="$(env PAM_PARITY_PRIV="$stack_priv" PATH="$pam_parity_case/bin:$PATH" LOGIN_FILE="$stack_login" \
+    PAM_KEYRING_STATE="$stack_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$stack_dir/pam-base" GNOME_SESSION_TYPE_DEST="$stack_dir/gnome.conf" \
+    bash -c 'source "$1/install.sh"; shift; "$@"' _ "$REPO_ROOT" "${stack_configure[@]}" 2>&1)" || stack_rc=$?
+  [[ -z "$stack_priv" ]] || chmod 755 "$stack_priv"
+  if [[ "$stack_case" == include || "$stack_case" == module ]]; then
+    if [[ $stack_rc -eq 0 ]] && cmp -s "$stack_dir/original" "${stack_login}.lightxdm.bak" &&
+      grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$stack_login"; then
+      pass "configure_pam accepts the $stack_case authentication rule"
+    else
+      fail "configure_pam $stack_case authentication rule (status=$stack_rc, output=$stack_out)"
+    fi
+  elif [[ $stack_rc -ne 0 && "$stack_out" == *"$stack_login is $stack_problem"* && ! -e "${stack_login}.lightxdm.bak" &&
+    ! -e "$stack_dir/pam-keyring" && ! -e "$stack_dir/pam-base" && ! -e "$stack_dir/gnome.conf" ]] && cmp -s "$stack_dir/original" "$stack_login"; then
+    pass "${stack_configure[0]} rejects the $stack_case stack before backup or state writes"
+  else
+    fail "${stack_configure[0]} $stack_case login file (status=$stack_rc, output=$stack_out)"
+  fi
+done
+
 # 1) Symlinked PAM dir supports login_file_replaced_by_package (.pacnew detection) and backup-based removals.
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/stock_login"
 printf '%s\n' '#%PAM-1.0' '# modified backup' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/real_pamd/login.lightxdm.bak"
@@ -33360,7 +33415,8 @@ assert d["pam"]["gnome_session_type"] == "unknown-needs-root", d
     pam_parity_ok=0
     pam_parity_report+=" [sym->priv_pamd status --json mismatch: $sym_priv_status_json]"
   fi
-  if [[ "$sym_priv_pam_prev" != *"unknown (needs root)"* || "$sym_priv_pam_prev" == *"missing (installation would stop)"* ]]; then
+  if [[ "$sym_priv_pam_prev" != *"unknown (needs root)"* || "$sym_priv_pam_prev" == *"missing (installation would stop)"* ||
+    "$sym_priv_pam_prev" == *"$PAM_GNOME_KEYRING_AUTH"* ]]; then
     pam_parity_ok=0
     pam_parity_report+=" [sym->priv_pamd configure_pam preview mismatch: $sym_priv_pam_prev]"
   fi
@@ -34558,18 +34614,22 @@ if [[ $lm_ni_fail_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
   lm_report+=" [ni-fail rc=$lm_ni_fail_rc out=$lm_ni_fail_out]"
 fi
 
-# Missing LOGIN_FILE aborts --login-mode password before disabling autologin
+# A password switch needs a login authentication stack before disabling autologin.
 mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.saved"
-set +e
-lm_missing_pam_out="$(run_lm_cmd --login-mode password --non-interactive 2>&1)"
-lm_missing_pam_rc=$?
-set -e
+for lm_stack in missing comments; do
+  lm_pam_error='is missing; lightXDM will not create it'
+  if [[ "$lm_stack" == comments ]]; then
+    printf '#%%PAM-1.0\n' >"$lm_case/etc/pam.d/login"
+    lm_pam_error='missing an active authentication rule'
+  fi
+  lm_missing_pam_rc=0
+  lm_missing_pam_out="$(run_lm_cmd --login-mode password --non-interactive 2>&1)" || lm_missing_pam_rc=$?
+  if [[ $lm_missing_pam_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || "$lm_missing_pam_out" != *"$lm_pam_error"* ]]; then
+    lm_ok=0
+    lm_report+=" [$lm_pam_error before disable rc=$lm_missing_pam_rc out=$lm_missing_pam_out]"
+  fi
+done
 mv "$lm_case/etc/pam.d/login.saved" "$lm_case/etc/pam.d/login"
-if [[ $lm_missing_pam_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
-  "$lm_missing_pam_out" != *"is missing; lightXDM will not create it"* ]]; then
-  lm_ok=0
-  lm_report+=" [missing-login-before-disable rc=$lm_missing_pam_rc out=$lm_missing_pam_out]"
-fi
 
 # Symlinked /etc/lightxdm aborts --login-mode password before disabling autologin
 mv "$lm_case/etc/lightxdm" "$lm_case/etc/lightxdm.real"
