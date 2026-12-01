@@ -2866,18 +2866,27 @@ read_pam_backup_file() {
 
 # Back up $LOGIN_FILE to ${LOGIN_FILE}.lightxdm.bak once before editing it, replacing any
 # symlink backup (even inside a root-only or symlinked PAM directory) without clobbering a real backup.
-# A failed copy leaves no backup: the rerun would keep a partial one as the original.
-backup_login_pam_file() {
-  local backup="${LOGIN_FILE}.lightxdm.bak"
+backup_login_pam_file() (
+  local backup="${LOGIN_FILE}.lightxdm.bak" staged
   if [[ -L "$backup" ]] || { pam_path_needs_sudo "$backup" 2 && sudo test -L "$backup"; }; then
     sudo rm -f -- "$backup" || return 1
   fi
-  if [[ ! -e "$backup" ]] &&
-    { ! pam_path_needs_sudo "$backup" 2 || ! sudo test -e "$backup"; }; then
-    log "Backing up $LOGIN_FILE to $backup"
-    sudo cp -p -- "$LOGIN_FILE" "$backup" || { sudo rm -f -- "$backup"; return 1; }
+  if [[ -e "$backup" ]] || { pam_path_needs_sudo "$backup" 2 && sudo test -e "$backup"; }; then
+    read_pam_backup_file "$backup" 0 >/dev/null && return 0
+    log "ERROR: $backup must be a readable regular file before changing $LOGIN_FILE."
+    return 1
   fi
-}
+
+  log "Backing up $LOGIN_FILE to $backup"
+  [[ "$backup" == */* ]] || backup="./$backup"
+  staged="$(sudo mktemp -- "${backup%/*}/.lightxdm-login.XXXXXX")" || return 1
+  trap 'sudo rm -f -- "$staged"' EXIT
+  sudo cp -p -- "$LOGIN_FILE" "$staged" || return 1
+  sudo mv -Tn -- "$staged" "$backup" || return 1
+  # mv -n can report success when another writer has already claimed the backup name.
+  sudo test ! -e "$staged" || { log "ERROR: Could not publish $backup."; return 1; }
+  trap - EXIT
+)
 
 # Create the state directory when requested ($2 == 1), or make an existing one searchable.
 ensure_safe_state_dir() {
@@ -3192,9 +3201,9 @@ configure_pam() {
   additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 0)" || return 1
   if [[ -n "$additions" ]]; then
     prepare_login_base_record 0 || return 1
-    backup_login_pam_file || return 1
   fi
   if [[ -n "$removals" || -n "$additions" ]]; then
+    backup_login_pam_file || return 1
     write_keyring_pam_lines "$removals" "$additions" || { pam_write_failed; return 1; }
     while IFS= read -r stale_line; do
       [[ -z "$stale_line" ]] || log "Removed '$stale_line' from $LOGIN_FILE."

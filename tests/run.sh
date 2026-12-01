@@ -1768,6 +1768,32 @@ fi
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 write_stock_login
 stock_login="$(cat "$LOGIN_FILE")"
+for bad_backup in directory unreadable; do
+  if [[ "$bad_backup" == directory ]]; then
+    mkdir -- "${LOGIN_FILE}.lightxdm.bak"
+  elif [[ $EUID -eq 0 ]]; then
+    skip "configure_pam rejects an unreadable PAM backup (running as root)"
+    continue
+  else
+    # The suite's sudo stub runs as the fixture owner, so even sudo cannot read this backup.
+    cp -- "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
+    chmod 000 -- "${LOGIN_FILE}.lightxdm.bak"
+  fi
+  status=0
+  output="$(configure_pam plasma 2>&1)" || status=$?
+  if [[ $status -ne 0 && "$output" == *"${LOGIN_FILE}.lightxdm.bak"* && -e "${LOGIN_FILE}.lightxdm.bak" ]] &&
+    cmp -s -- "$LOGIN_FILE" <(printf '%s\n' "$stock_login"); then
+    pass "configure_pam leaves LOGIN_FILE intact on backup validation failure ($bad_backup)"
+  else
+    fail "configure_pam backup validation ($bad_backup, status=$status, output=$output)"
+  fi
+  if [[ "$bad_backup" == directory ]]; then
+    rmdir -- "${LOGIN_FILE}.lightxdm.bak"
+  else
+    rm -f -- "${LOGIN_FILE}.lightxdm.bak"
+  fi
+  write_stock_login
+done
 configure_pam "plasma" 2>/dev/null
 configure_pam "plasma" 2>/dev/null
 configure_pam "gnome" 2>/dev/null
@@ -8105,7 +8131,11 @@ fail_cp_hash="$(sha256sum < "$fail_cp_home/.bash_profile")"
 cat >"$fail_cp_bin/cp" <<'EOF'
 #!/usr/bin/env bash
 src="${*: -2:1}" dst="${*: -1}"
-head -c "$(($(wc -c <"$src") / 2))" -- "$src" >"$dst"
+head -c "$(($(wc -c <"$src") / 2))" -- "$src" >"$dst" || exit 1
+if [[ "$src" == "${LOGIN_FILE:-}" && "${dst%/*}" == "${src%/*}" &&
+  ! -e "${src}.lightxdm.bak" && ! -L "${src}.lightxdm.bak" ]]; then
+  echo "Partial PAM copy is still staged" >&2
+fi
 exit 1
 EOF
 chmod +x "$fail_cp_bin/cp"
@@ -8401,7 +8431,10 @@ mkdir -p "$fail_sys_cp_dir"
 fail_pam_login="$fail_sys_cp_dir/login"
 # The user's own keyring line sits in the half that Case 65's cp stub never writes.
 printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\nauth       optional   pam_gnome_keyring.so\n' >"$fail_pam_login"
+chmod 640 -- "$fail_pam_login"
+touch -t 200001010000 -- "$fail_pam_login"
 fail_pam_hash="$(sha256sum < "$fail_pam_login")"
+fail_pam_attrs="$(stat -c '%u %g %a %y' -- "$fail_pam_login")"
 set +e
 # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
 output="$(
@@ -8415,11 +8448,11 @@ output="$(
 )"
 status=$?
 set -e
-if [[ $status -ne 0 ]] &&
+if [[ $status -ne 0 && "$output" == *"Partial PAM copy is still staged"* ]] &&
   [[ -f "$fail_pam_login" && ! -L "$fail_pam_login" ]] &&
   [[ "$(sha256sum < "$fail_pam_login")" == "$fail_pam_hash" ]] &&
   [[ ! -e "${fail_pam_login}.lightxdm.bak" && ! -L "${fail_pam_login}.lightxdm.bak" ]]; then
-  pass "configure_pam aborts on failed backup without modifying LOGIN_FILE or keeping the partial backup"
+  pass "configure_pam keeps a partial backup off the final path and leaves LOGIN_FILE intact"
 else
   fail "configure_pam on failed backup (status=$status, output=$output)"
 fi
@@ -8439,8 +8472,9 @@ output="$(
 status=$?
 set -e
 if [[ $status -eq 0 && -f "${fail_pam_login}.lightxdm.bak" && ! -L "${fail_pam_login}.lightxdm.bak" ]] &&
+  [[ "$(stat -c '%u %g %a %y' -- "${fail_pam_login}.lightxdm.bak")" == "$fail_pam_attrs" ]] &&
   [[ "$(sha256sum < "${fail_pam_login}.lightxdm.bak")" == "$fail_pam_hash" ]]; then
-  pass "configure_pam rerun after a failed backup backs up the intact LOGIN_FILE byte for byte"
+  pass "configure_pam retry backs up the original login bytes, ownership, mode and timestamp"
 else
   fail "configure_pam rerun after failed backup (status=$status, output=$output)"
 fi
