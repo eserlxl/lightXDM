@@ -8240,11 +8240,14 @@ EOF
       mkdir -p "$reload_dir/run"
     fi
     printf 'auth optional pam_gnome_keyring.so\n' >"$reload_dir/login"
+    reload_autologin=(env PATH="$reload_bin:$PATH" SYSTEMD_RUN_DIR="$reload_dir/run"
+      OVERRIDE_DIR="$reload_dir/getty.d" LOGIN_FILE="$reload_dir/login"
+      "${reload_runner[@]}" "$REPO_ROOT/enable-autologin.sh")
     for autologin_action in testuser --disable; do
       printf '[Service]\n' >"$reload_dir/getty.d/lightxdm-autologin.conf"
       : >"$STUB_LOG"
       set +e
-      output="$(env PATH="$reload_bin:$PATH" STUB_SYSTEMCTL_FAIL_RELOAD=1 SYSTEMD_RUN_DIR="$reload_dir/run" OVERRIDE_DIR="$reload_dir/getty.d" LOGIN_FILE="$reload_dir/login" "${reload_runner[@]}" "$REPO_ROOT/enable-autologin.sh" "$autologin_action" 2>&1)"
+      output="$(STUB_SYSTEMCTL_FAIL_RELOAD=1 "${reload_autologin[@]}" "$autologin_action" 2>&1)"
       status=$?
       set -e
       log_content="$(cat "$STUB_LOG")"
@@ -8268,6 +8271,20 @@ EOF
         pass "enable-autologin.sh $autologin_action handles reload failure with systemd $systemd_state"
       else
         fail "enable-autologin.sh reload failure (action=$autologin_action, systemd=$systemd_state, status=$status, output=$output, log=$log_content)"
+      fi
+
+      if [[ "$autologin_action" == --disable && "$systemd_state" == running ]]; then
+        for reload_fails in 1 0; do
+          : >"$STUB_LOG"
+          retry_failed=0
+          output="$(STUB_SYSTEMCTL_FAIL_RELOAD="$reload_fails" "${reload_autologin[@]}" --disable 2>&1)" || retry_failed=1
+          log_content="$(cat "$STUB_LOG")"
+          if [[ $retry_failed -eq $reload_fails && "$log_content" == "systemctl daemon-reload" ]]; then
+            pass "enable-autologin.sh --disable retries the reload after removal (reload failure=$reload_fails)"
+          else
+            fail "enable-autologin.sh --disable retry (reload failure=$reload_fails, retry failure=$retry_failed, output=$output, log=$log_content)"
+          fi
+        done
       fi
     done
 

@@ -430,11 +430,15 @@ main() {
         echo "Warning: $drop_in still enables autologin."
       fi
     done
+    # A failed reload can leave systemd using a drop-in removed by an earlier run.
+    local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
+    if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
+      systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
+    fi
     if [[ $removed -eq 0 ]]; then
       echo "No lightXDM autologin drop-in found; nothing to remove."
       exit 0
     fi
-    systemctl daemon-reload || [[ ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
     echo "Autologin disabled. Change will take effect at the next login or reboot."
     exit 0
   fi
