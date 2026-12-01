@@ -203,7 +203,15 @@ EOF
 
 cat >"$STUB_BIN/id" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-gn" ]]; then
+if [[ "${1:-}" == "-un" ]]; then
+  # Most fixtures set USER to their account. An explicit override models a stale USER or an unmapped UID.
+  name="${STUB_ID_USER-${USER:-testuser}}"
+  if [[ -z "$name" ]]; then
+    echo "$EUID"
+    exit 1
+  fi
+  echo "$name"
+elif [[ "${1:-}" == "-gn" ]]; then
   echo "users"
 elif [[ "${1:-}" == "-nG" ]]; then
   echo "users wheel"
@@ -772,16 +780,28 @@ else
 fi
 : >"$STUB_LOG"
 set +e
-output="$(run_main_with_stubs "$sudo_pw_dir" --de i3 --no-keyring --autologin 2>&1)"
+output="$(USER=otheruser STUB_ID_USER=testuser STUB_RECORD_GNOME_STEP=1 \
+  run_main_with_stubs "$sudo_pw_dir" --de gnome --no-keyring --autologin 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 0 && "$log_content" == *$'disable_display_managers\nenable_autologin '"${USER:-testuser}"* &&
+if [[ $status -eq 0 && "$log_content" == *$'configure_gnome_session_type gnome testuser\ndisable_display_managers\nenable_autologin testuser' &&
   "$output" == *"TTY1 autologin is enabled"* ]]; then
-  pass "install.sh --no-keyring --autologin enables autologin after the display managers"
+  pass "install.sh configures GNOME PAM and enables autologin for the effective user with a different USER"
 else
   fail "install.sh --no-keyring --autologin (status=$status, log=$log_content, output=$output)"
 fi
+for account_args in '--de gnome --no-keyring --autologin' '--login-mode password --de gnome'; do
+  read -r -a args <<<"$account_args"
+  : >"$STUB_LOG"
+  status=0
+  output="$(USER=otheruser STUB_ID_USER='' run_main_with_stubs "$sudo_pw_dir" "${args[@]}" 2>&1)" || status=$?
+  if [[ $status -ne 0 && "$output" == *"effective UID $EUID"* && ! -s "$STUB_LOG" ]]; then
+    pass "install.sh $account_args stops before sudo or install steps when the effective UID has no account"
+  else
+    fail "install.sh $account_args with an unmapped effective UID (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+  fi
+done
 : >"$STUB_LOG"
 output="$(run_main_with_stubs "$sudo_pw_dir" --de i3 --no-keyring 2>&1)"
 if [[ "$(cat "$STUB_LOG")" != *enable_autologin* && "$output" != *"TTY1 autologin is enabled"* ]]; then
@@ -2322,7 +2342,7 @@ else
   fail "main without sudo installed (status=$status, output=$output, log=$log_content)"
 fi
 
-# Case 27: main rejects root via check_root and names USER (not SUDO_USER) in the wheel hint after a failed sudo -v
+# Case 27: main rejects root via check_root and names the effective user in the wheel hint after a failed sudo -v
 if [[ $can_unshare -eq 0 ]]; then
   skip "main rejects running as root via check_root (unshare -r unavailable)"
 else
@@ -2344,7 +2364,9 @@ id_user_check_dir="$TMP_DIR/id_user_check"
 mkdir -p "$id_user_check_dir"
 cat >"$id_user_check_dir/id" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-nG" ]]; then
+if [[ "${1:-}" == "-un" ]]; then
+  echo "plainuser"
+elif [[ "${1:-}" == "-nG" ]]; then
   if [[ "${2:-}" == "wheeluser" ]]; then
     echo "users wheel"
   else
@@ -2361,7 +2383,7 @@ set +e
 output="$(
   exec 2>&1
   export PATH="$id_user_check_dir:$sudo_fail_dir:$STUB_BIN:$PATH"
-  export USER="plainuser"
+  export USER="wheeluser"
   export SUDO_USER="wheeluser"
   main
 )"
@@ -2372,7 +2394,7 @@ if [[ $status -eq 1 && "$output" == *"ERROR: Failed to authenticate with sudo."*
   "$output" == *"User 'plainuser' is not in the 'wheel' group."* && "$output" == *"uncomment %wheel ALL=(ALL:ALL) ALL"* &&
   "$output" == *"su -c 'usermod -aG wheel plainuser'"* && "$output" != *"sudo usermod"* && -z "$log_content" &&
   "$output" != *"Install stopped during"* ]]; then
-  pass "main names USER rather than SUDO_USER in the wheel hint when sudo -v fails"
+  pass "main names the effective user in the wheel hint when sudo -v fails"
 else
   fail "main wheel hint with SUDO_USER set (status=$status, output=$output, log=$log_content)"
 fi
@@ -4959,7 +4981,7 @@ SHIM
   rm -rf "$restore_dir"
 fi
 
-# Case 45: the wheel hint after a failed sudo -v needs exact wheel membership (wheel-dev is not wheel), and main falls back to id -un when USER is unset
+# Case 45: the wheel hint after a failed sudo -v needs exact wheel membership (wheel-dev is not wheel), and main works with USER unset
 id_wheel_dev_dir="$TMP_DIR/id_wheel_dev"
 mkdir -p "$id_wheel_dev_dir"
 cat >"$id_wheel_dev_dir/id" <<'EOF'
@@ -5611,8 +5633,9 @@ fi
 # shellcheck disable=SC2016  # the bash -c bodies expand in the child shell
 if [[ $EUID -eq 0 ]]; then
   skip "desktop_user ignores SUDO_USER when not root (suite runs as root)"
-elif [[ "$(SUDO_USER=bob USER=alice desktop_user)" == alice && "$(env -u SUDO_USER USER=alice bash -c 'source "$1/install.sh"; desktop_user' _ "$REPO_ROOT")" == alice ]]; then
-  pass "desktop_user ignores SUDO_USER when not root"
+elif [[ "$(STUB_ID_USER=alice SUDO_USER=bob USER=bob desktop_user)" == alice &&
+  "$(env -u SUDO_USER STUB_ID_USER=alice USER=bob bash -c 'source "$1/install.sh"; desktop_user' _ "$REPO_ROOT")" == alice ]]; then
+  pass "desktop_user resolves the effective account with either USER or SUDO_USER naming another user"
   if [[ "$(SUDO_USER=bob USER=alice bash -c 'source "$1/uninstall.sh"; autologin_hint_user' _ "$REPO_ROOT")" == alice &&
     "$(USER=root bash -c 'source "$1/uninstall.sh"; autologin_hint_user' _ "$REPO_ROOT")" == "<user>" ]]; then
     pass "uninstall.sh autologin hint names the effective user, never root"
@@ -5620,7 +5643,7 @@ elif [[ "$(SUDO_USER=bob USER=alice desktop_user)" == alice && "$(env -u SUDO_US
     fail "uninstall.sh autologin hint user as a non-root caller"
   fi
 else
-  fail "desktop_user with SUDO_USER as a non-root caller: $(SUDO_USER=bob USER=alice desktop_user)"
+  fail "desktop_user with SUDO_USER as a non-root caller: $(STUB_ID_USER=alice SUDO_USER=bob USER=bob desktop_user)"
 fi
 
 paused_home="$TMP_DIR/paused_home"
@@ -10969,7 +10992,7 @@ fi
 
 : >"$STUB_LOG"
 set +e
-dr_skip_out="$(env HOME="$dr_preview_home" USER=testuser PATH="$dr_bin:$PATH" \
+dr_skip_out="$(env HOME="$dr_preview_home" USER=otheruser STUB_ID_USER=testuser PATH="$dr_bin:$PATH" \
   LOGIN_FILE="$dr_case/preview-system/login" DM_STATE_FILE="$dr_case/preview-system/dm-state" \
   DISPLAY_MANAGER_LINK="$dr_case/preview-system/display-manager.service" \
   GNOME_SESSION_TYPE_DEST="$dr_case/preview-system/gnome-session-type.conf" \
@@ -10978,6 +11001,7 @@ dr_skip_status=$?
 set -e
 if [[ $dr_skip_status -eq 0 && "$dr_skip_out" == *'Packages: skipped (--no-packages)'* &&
   "$dr_skip_out" == *'PAM keyring: skipped (--no-keyring)'* &&
+  "$dr_skip_out" == *'pam_succeed_if.so quiet user != testuser'$'\n'* &&
   "$dr_skip_out" == *'pam_env.so readenv=0 user_readenv=0'* &&
   "$dr_skip_out" == *'TTY1 autologin: enable for testuser'* &&
   "$dr_skip_out" != *pam_gnome_keyring.so* ]] &&
@@ -23499,6 +23523,7 @@ doctor_root="$doctor_dir/sysroot"
 rm -rf "$doctor_dir"
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
 
+cp "$preflight_bin/id" "$doctor_bin/id"
 cat >"$doctor_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DOCTOR_SUDO_LOG:?}"
@@ -33396,7 +33421,10 @@ cat >"$guided_case/bin/id" <<'EOF'
 #!/bin/bash
 case "${1:-}" in
   -u) echo 1000 ;;
-  -un) echo testuser ;;
+  -un)
+    [[ -z "${GUIDED_LOG:-}" ]] || echo 'id -un' >>"$GUIDED_LOG"
+    echo testuser
+    ;;
   -nG) echo "testuser wheel" ;;
   *) echo 1000 ;;
 esac
@@ -33651,7 +33679,7 @@ configure_gnome_session_type() { :; }
 save_install_choices() { printf 'save:%s\n' "$1" >>"$GUIDED_LOG"; }
 main --guided
 EOF
-guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=otheruser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   GUIDED_LOG="$guided_live_log" \
@@ -33670,6 +33698,7 @@ set -e
 guided_live_steps="$(cat "$guided_live_log" 2>/dev/null || true)"
 if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --password-login --setup-shell fish"* ||
   "$guided_live_out" != *"lightXDM install complete!"* ||
+  "$(grep -Fxc 'id -un' "$guided_live_log")" != 1 ||
   "$guided_live_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nhook:fish:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ]]; then
   guided_ok=0
   guided_report+=" [live confirm rc=$guided_live_rc steps=$guided_live_steps out=$guided_live_out]"
@@ -33871,6 +33900,10 @@ if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
   echo "testuser:x:1000:1000:Test User:/home/testuser:/bin/bash"
   exit 0
 fi
+if [[ "${1:-}" == "passwd" && "${2:-}" == "otheruser" ]]; then
+  echo "otheruser:x:1002:1002:Other User:/home/otheruser:/bin/bash"
+  exit 0
+fi
 if [[ "${1:-}" == "passwd" && "${2:-}" == "nologinuser" ]]; then
   echo "nologinuser:x:1001:1001:Locked:/home/nologinuser:/usr/bin/nologin"
   exit 0
@@ -33992,7 +34025,7 @@ EOF
 lm_login_before="$(sha256sum <"$lm_case/etc/pam.d/login")"
 : >"$lm_sudo_log"
 set +e
-lm_dry_auto_out="$(run_lm_cmd --login-mode autologin --dry-run 2>&1)"
+lm_dry_auto_out="$(LM_USER=otheruser run_lm_cmd --login-mode autologin --dry-run 2>&1)"
 lm_dry_auto_rc=$?
 set -e
 if [[ $lm_dry_auto_rc -ne 0 || -s "$lm_sudo_log" ||
@@ -34177,7 +34210,7 @@ chmod +x "$lm_case/sim/install.sh" "$lm_case/sim/uninstall.sh" "$lm_case/sim/ena
 run_lm_sim_cmd() {
   env -u SUDO_USER \
     HOME="$lm_case/home" \
-    USER="testuser" \
+    USER="${LM_USER:-testuser}" \
     XDG_STATE_HOME="$lm_case/home/.local/state" \
     PATH="$lm_case/bin:$PATH" \
     LOGIN_FILE="$lm_case/etc/pam.d/login" \
@@ -34289,7 +34322,7 @@ printf 'custom-edited-wayland\n' >"$lm_case/home/.wayland-session"
 chmod 755 "$lm_case/home/.wayland-session"
 
 set +e
-lm_sim_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_auto_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
 lm_sim_auto_rc=$?
 set -e
 if [[ $lm_sim_auto_rc -ne 0 ||
@@ -34297,6 +34330,7 @@ if [[ $lm_sim_auto_rc -ne 0 ||
   -e "$lm_case/etc/lightxdm/pam-keyring" ||
   ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
   "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+  ! grep -Fq -- '--autologin testuser ' "$lm_case/getty.d/lightxdm-autologin.conf" ||
   grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
   lm_ok=0
@@ -34304,7 +34338,7 @@ if [[ $lm_sim_auto_rc -ne 0 ||
 fi
 
 set +e
-lm_sim_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_pw_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
 lm_sim_pw_rc=$?
 set -e
 if [[ $lm_sim_pw_rc -ne 0 ||
@@ -34312,6 +34346,7 @@ if [[ $lm_sim_pw_rc -ne 0 ||
   "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
   ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
   "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+  ! grep -Fxq 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'auth       optional   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
   lm_ok=0

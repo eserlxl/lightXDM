@@ -94,12 +94,25 @@ check_keyring_unlocked() {
   return "$result"
 }
 
-# The desktop user: SUDO_USER when running as root under sudo, else the effective user (sudo -u keeps the invoker in SUDO_USER).
+# Start empty even if exported. A guided install shares the resolved account between preview and apply.
+DESKTOP_USER=""
 desktop_user() {
-  if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    printf '%s\n' "$SUDO_USER"
-  else
-    printf '%s\n' "${USER:-}"
+  local name="$DESKTOP_USER"
+  if [[ -z "$name" && $EUID -eq 0 ]]; then
+    name="${SUDO_USER:-}"
+  fi
+  if [[ -z "$name" ]]; then
+    # id -un looks up the effective UID and can print the numeric UID on failure.
+    name="$(id -un 2>/dev/null)" || return 1
+    [[ -n "$name" ]] || return 1
+  fi
+  printf '%s\n' "$name"
+}
+
+resolve_desktop_user() {
+  if ! DESKTOP_USER="$(desktop_user)"; then
+    log "Cannot resolve the account name for effective UID $EUID."
+    return 1
   fi
 }
 
@@ -825,7 +838,7 @@ check_dotfile_copyable() {
 # PERM_ADVICE "fix permissions on <path>"), so a remedy never chowns / or /home; for $XDG_STATE_HOME or a
 # directory above it, check_dotfile_dir_writable then points XDG_STATE_HOME elsewhere instead.
 perm_fix() {
-  local home="${HOME:-}" user="${USER:-}" owner=""
+  local home="${HOME:-}" user owner=""
   home="${home%/}"
   PERM_FIX="" PERM_OWNER="" PERM_ADVICE="fix permissions on $2"
   if [[ -O "$2" ]]; then
@@ -833,7 +846,7 @@ perm_fix() {
   else
     owner="$(stat -L -c %U -- "$2" 2>/dev/null)" || owner=""
     PERM_OWNER="${owner:+ (owned by $owner)}"
-    [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
+    user="$(desktop_user)" || user=""
     if [[ -n "$user" && ! -L "$2" && "$2" == "$home"/?* && -O "${home:-/}" ]]; then
       printf -v PERM_FIX 'sudo chown %q: -- %q && chmod %s -- %q' "$user" "$2" "$1" "$2"
     fi
@@ -1854,11 +1867,14 @@ home_link_refusal() {
     printf '%s\n' "$HOME"
     return 0
   fi
-  user="$(desktop_user)"
-  [[ -n "$user" ]] || user="$(id -un 2>/dev/null || true)"
+  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. Fix that, or point HOME at the real directory' \
+    "$HOME" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE"
   # usermod refuses to change the home of a user who still runs processes.
-  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. Fix that, or point HOME at the real directory: with %s logged out, run as root: %s\n' \
-    "$HOME" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE" "$user" "$(printf 'usermod -d %q %q' "$HOME_LINK_REAL" "$user")"
+  if user="$(desktop_user)"; then
+    printf ': with %s logged out, run as root: usermod -d %q %q\n' "$user" "$HOME_LINK_REAL" "$user"
+  else
+    printf '.\n'
+  fi
 }
 
 # Refuse an unset or non-directory $HOME, and a symlinked one that root alone does not control, before
@@ -3720,8 +3736,7 @@ disable_display_managers() {
 
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
-  local de="$1" no_keyring="$2" keyring="${3:-}" real_user
-  real_user="${USER:-$(id -un)}"
+  local de="$1" no_keyring="$2" keyring="$3" real_user="$4"
   printf 'Desktop: %s (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)\n' "$de"
   if [[ $no_keyring -eq 1 ]]; then
     printf 'PAM keyring: skipped (--no-keyring)\n'
@@ -3733,7 +3748,7 @@ preview_pam_only() {
 
 # Resolve the install using the configuration helpers' read-only preview paths.
 preview_install() {
-  local de="$1" no_packages="$2" no_keyring="$3" install_login="$4" keyring="${5:-}" template real_user
+  local de="$1" no_packages="$2" no_keyring="$3" install_login="$4" keyring="$5" real_user="$6" template
   # configure_pam's preview skips its missing-module note when this run installs the desktop packages.
   local PREVIEW_INSTALLS_PACKAGES=0
   [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
@@ -3742,7 +3757,6 @@ preview_install() {
   check_tty1_getty || return 1
   check_display_manager_unit_file || return 1
   check_template_not_self "$de" "$template" || return 1
-  real_user="${USER:-$(id -un)}"
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
   if [[ ! -r "$template" ]]; then
     printf '  template contents: unknown (needs root)\n'
@@ -4047,7 +4061,7 @@ saved_install_de() {
 
 # Request sudo credentials upfront; sudoers may grant sudo without wheel, so sudo -v decides.
 authenticate_sudo() {
-  local non_interactive="$1" real_user="${2:-${USER:-$(id -un)}}"
+  local non_interactive="$1" real_user="$2"
   # Defined after check_root, whose `command -v sudo` must still find the real binary.
   if [[ $non_interactive -eq 1 ]]; then
     sudo() { command sudo -n "$@"; }
@@ -4439,9 +4453,8 @@ shell_file_has_trigger() {
 
 # Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
 inspect_shell_hook_status() {
-  local shell_user="${1:-$(desktop_user)}" passwd_line="" login_shell=""
+  local shell_user="${1-$(desktop_user)}" passwd_line="" login_shell=""
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
-  [[ -n "$shell_user" ]] || shell_user="$(id -un 2>/dev/null || true)"
   if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
     passwd_line="$(getent passwd "$shell_user" 2>/dev/null || true)"
     login_shell="${passwd_line##*:}"
@@ -4784,9 +4797,11 @@ show_install_status() {
   local LC_ALL=C json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
 
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status
+  inspect_shell_hook_status "$real_user"
 
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
@@ -4926,7 +4941,7 @@ show_install_status() {
   dotfile_targets+=("$gpg_dotfile" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop")
   dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
 
-  local real_user="${USER:-$(id -un)}" pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
+  local pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
@@ -5963,12 +5978,9 @@ check_xauthority() {
   [[ $EUID -ne 0 ]] || return 0
   local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
   # Not root here, so the file belongs to the effective user; SUDO_USER is whoever ran sudo -u.
-  local xauth_user="${USER:-}"
-  if [[ -z "$xauth_user" ]]; then
-    xauth_user="$(id -un 2>/dev/null || true)"
-  fi
+  local xauth_user
   # shellcheck disable=SC2016 # literal $USER fallback when username cannot be resolved
-  [[ -n "$xauth_user" ]] || xauth_user='$USER'
+  xauth_user="$(desktop_user)" || xauth_user='$USER'
 
   local xauth_problems=() msg_part=""
   # Commands get %q paths so a pasted path with spaces stays one word; the text keeps the plain path.
@@ -6041,10 +6053,7 @@ run_preflight() {
   local blockers=0 warnings=0 diag_msg="" install_cmd=""
   install_cmd="$(script_cmd install.sh)"
   local current_user
-  current_user="$(desktop_user)"
-  if [[ -z "$current_user" ]]; then
-    current_user="$(id -un 2>/dev/null || true)"
-  fi
+  current_user="$(desktop_user)" || current_user=""
 
   if [[ $EUID -eq 0 ]]; then
     diag_record_check "$json_mode" "User/sudo" "fail" "running as root; run as a regular user, not root or sudo"
@@ -6459,6 +6468,7 @@ run_preflight() {
 # Interactive first-run guided onboarding wizard: preflight -> desktop/custom session -> keyring/autologin -> shell hook -> dry-run preview -> confirm.
 run_guided_wizard() {
   local dry_run="${1:-0}"
+  resolve_desktop_user || return 1
   local preflight_rc=0
   run_preflight || preflight_rc=$?
   if [[ $preflight_rc -ne 0 ]]; then
@@ -6742,12 +6752,10 @@ run_guided_wizard() {
     done
   fi
 
-  local chosen_setup_shell="" current_user="" login_shell="" hook_kind="" hook_display="" hook_action="Configure"
-  current_user="$(desktop_user)"
-  [[ -n "$current_user" ]] || current_user="$(id -un 2>/dev/null || true)"
+  local chosen_setup_shell="" login_shell="" hook_kind="" hook_display="" hook_action="Configure"
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status "$current_user"
+  inspect_shell_hook_status "$DESKTOP_USER"
   login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   case "$SHELL_HOOK_STATUS_KIND" in
     zsh | fish) hook_kind="$SHELL_HOOK_STATUS_KIND" ;;
@@ -6854,10 +6862,7 @@ run_doctor() {
   fi
 
   local real_user
-  real_user="$(desktop_user)"
-  if [[ -z "$real_user" ]]; then
-    real_user="$(id -un 2>/dev/null || true)"
-  fi
+  real_user="$(desktop_user)" || real_user=""
   # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
   local home_reason="" home_wait=""
   if ! home_reason="$(check_home_dir_safe 2>&1)"; then
@@ -8558,9 +8563,8 @@ run_fix() {
     expected_mode="wayland"
   fi
 
-  local real_user
-  real_user="$(desktop_user)"
-  [[ -n "$real_user" ]] || real_user="$(id -un 2>/dev/null || true)"
+  resolve_desktop_user || return 1
+  local real_user="$DESKTOP_USER"
 
   local need_home_recover=0 need_shell_hook=""
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
@@ -9069,8 +9073,7 @@ resolve_setup_shell() {
       return 0
       ;;
     auto)
-      real_user="$(desktop_user)"
-      [[ -n "$real_user" ]] || real_user="$(id -un 2>/dev/null || true)"
+      real_user="$(desktop_user)" || real_user=""
       if [[ -n "$real_user" ]] && command -v getent >/dev/null 2>&1; then
         login_shell="$(getent passwd "$real_user" | cut -d: -f7 || true)"
       fi
@@ -9458,8 +9461,7 @@ refresh_managed_shell_hooks_on_update() {
   }
 
   local login_user="" login_shell="" active_kind="" active_rel=""
-  login_user="$(desktop_user)"
-  [[ -n "$login_user" ]] || login_user="$(id -un 2>/dev/null || true)"
+  login_user="$(desktop_user)" || login_user=""
   if [[ -n "$login_user" ]] && command -v getent >/dev/null 2>&1; then
     login_shell="$(getent passwd "$login_user" 2>/dev/null | cut -d: -f7 || true)"
   fi
@@ -10460,12 +10462,11 @@ _resolve_password_keyring_backend() {
 # without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
   local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}"
-  local real_user=""
-  if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    real_user="$SUDO_USER"
-  else
-    real_user="${USER:-$(id -un)}"
+  if [[ $preview -eq 0 ]]; then
+    check_root || return $?
   fi
+  resolve_desktop_user || return 1
+  local real_user="$DESKTOP_USER"
   if [[ -z "$real_user" || "$real_user" == -* || "$real_user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
     log "ERROR: Invalid user name: $real_user"
     return 1
@@ -10549,7 +10550,6 @@ run_login_mode() {
       return 0
     fi
 
-    check_root || return $?
     authenticate_sudo "$non_interactive" "$real_user"
     _login_mode_check_dropin_paths 1 1 || return 1
     if _lm_test_path 1 -d "$PAM_KEYRING_STATE" && ! _lm_test_path 1 -L "$PAM_KEYRING_STATE"; then
@@ -10606,7 +10606,6 @@ run_login_mode() {
   check_tty1_getty || return 1
   if [[ $preview -eq 0 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
-    check_root || return $?
     authenticate_sudo "$non_interactive" "$real_user"
   fi
   local resolved_keyring=""
@@ -11009,6 +11008,7 @@ run_dotfile_updates() {
 # --- Main ---
 
 main() {
+  local DESKTOP_USER="$DESKTOP_USER"
   local UPDATE_SUDO_READY="${UPDATE_SUDO_READY:-0}"
   local display_manager_disabled=0
   local de=""
@@ -11564,13 +11564,14 @@ EOF
     fi
     check_home_dir_safe || exit 1
     saved_install_de >/dev/null || exit 1
+    resolve_desktop_user || return 1
     if [[ $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||
         pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
         pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 ||
         pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1
     }; then
-      authenticate_sudo "$non_interactive"
+      authenticate_sudo "$non_interactive" "$DESKTOP_USER"
       UPDATE_SUDO_READY=1
     fi
     start_update_run "$dry_run"
@@ -11952,13 +11953,15 @@ EOF
   if [[ $pam_only -eq 0 ]]; then
     check_home_dir_safe || exit 1
   fi
+  resolve_desktop_user || return 1
+  local real_user="$DESKTOP_USER"
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"
       if [[ $no_keyring -eq 0 && -z "$pam_only_keyring" ]]; then
         pam_only_keyring="$(_resolve_password_keyring_backend "$de" "" 1)"
       fi
-      preview_pam_only "$de" "$no_keyring" "$pam_only_keyring"
+      preview_pam_only "$de" "$no_keyring" "$pam_only_keyring" "$real_user"
     elif [[ -n "$install_session" ]]; then
       local mode_label="x11" template_action="create" preview_rc=0 preview_tmpl_dir=""
       local SESSION_PREVIEW_TEMPLATE="" SESSION_PREVIEW_DEST=""
@@ -11979,7 +11982,7 @@ EOF
           return 1
         fi
       fi
-      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" || preview_rc=$?
+      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || preview_rc=$?
       if [[ -n "$preview_tmpl_dir" ]]; then
         SESSION_PREVIEW_TEMPLATE=""
         SESSION_PREVIEW_DEST=""
@@ -11993,7 +11996,7 @@ EOF
         apply_gpg_setup "$setup_gpg" 1 "$gpg_ssh" "$de" "$keyring" || return $?
       fi
     else
-      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" || return $?
+      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
       if [[ -n "$setup_shell" ]]; then
         apply_shell_hook "$setup_shell" 1 || return $?
       fi
@@ -12015,8 +12018,6 @@ EOF
     check_display_manager_unit_file || exit 1
   fi
 
-  local real_user
-  real_user="${USER:-$(id -un)}"
   if [[ $UPDATE_SUDO_READY -ne 1 ]]; then
     check_root
     authenticate_sudo "$non_interactive" "$real_user"
