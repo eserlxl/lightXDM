@@ -5386,7 +5386,7 @@ else
   fail "existing zsh/fish hook reinstall/--update check (zsh=$status_zsh_hook fish=$status_fish_hook upd_zsh=$status_zsh_upd_hook upd_fish=$status_fish_upd_hook upd_nohook=$status_zsh_upd_nohook | $out_zsh_hook | $out_fish_hook | $out_zsh_upd_hook | $out_fish_upd_hook | $out_zsh_upd_nohook)"
 fi
 
-for snippet_shell in zsh fish; do
+for snippet_shell in bash zsh fish; do
   if ! snippet_shell_path="$(command -v "$snippet_shell")"; then
     skip "$snippet_shell TTY1 snippet starts a session from ~/.local/bin (shell missing)"
     continue
@@ -5394,8 +5394,11 @@ for snippet_shell in zsh fish; do
   snippet_dir="$TMP_DIR/snippet_$snippet_shell"
   snippet_home="$snippet_dir/home"
   mkdir -p "$snippet_home/.local/bin" "$snippet_dir/bin"
-  awk -v fence="\`\`\`$snippet_shell" '$0 == fence { in_snippet = 1; next } in_snippet && $0 == "```" { exit } in_snippet { print }' \
-    "$REPO_ROOT/docs/startx-autologin.md" >"$snippet_dir/snippet"
+  if [[ "$snippet_shell" == bash ]]; then
+    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$snippet_dir/snippet"
+  else
+    bash "$REPO_ROOT/install.sh" --shell-snippet "$snippet_shell" >"$snippet_dir/snippet"
+  fi
   cat >"$snippet_home/.local/bin/lightxdm-test-session" <<'EOF'
 #!/bin/sh
 touch "$HOME/session-started"
@@ -5409,9 +5412,26 @@ EOF
 echo /dev/tty1
 EOF
   chmod +x "$snippet_home/.local/bin/lightxdm-test-session" "$snippet_home/.wayland-session" "$snippet_dir/bin/tty"
-  for snippet_case in wayland paused startx_missing startx_nonexecutable; do
+  # Keep timeout's job control off when a tty is attached. Reaching after-source proves the login shell survived.
+  # shellcheck disable=SC2016  # expand inside the child shell
+  case "$snippet_shell" in
+    bash) snippet_args=(--noprofile --norc -i +m -c 'source "$1"; : > "$HOME/after-source"' bash) ;;
+    zsh) snippet_args=(-f -o interactive +m -c 'source "$1"; : > "$HOME/after-source"' zsh) ;;
+    fish) snippet_args=(--no-config -l -i -c 'source $argv[1]; touch $HOME/after-source') ;;
+  esac
+  run_tty1_snippet() {
+    snippet_status=0
+    timeout 5 env -i HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
+      XDG_STATE_HOME="$case_home/state" XDG_RUNTIME_DIR="$case_home/runtime" \
+      "$snippet_shell_path" "${snippet_args[@]}" "$snippet_dir/snippet" </dev/null \
+      >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
+  }
+
+  for snippet_case in wayland paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure; do
     case_home="$snippet_dir/$snippet_case/home"
-    mkdir -p "$case_home/.local/bin"
+    attempts="$case_home/state/lightxdm/startx-attempts"
+    fallback="$case_home/runtime/lightxdm-startx-attempts"
+    mkdir -p "$case_home/.local/bin" "${attempts%/*}"
     cp "$snippet_home/.local/bin/lightxdm-test-session" "$case_home/.local/bin/"
     cat >"$case_home/.local/bin/startx" <<'EOF'
 #!/bin/sh
@@ -5426,22 +5446,46 @@ EOF
         cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
         chmod -x "$case_home/.wayland-session"
         ;;
+      fifo)
+        mkfifo "$attempts"
+        # A shared runtime directory cannot hold a trusted fallback.
+        mkdir -m 777 "$case_home/runtime"
+        ;;
+      symlink|hardlink)
+        printf 'keep\n' >"$case_home/original"
+        if [[ "$snippet_case" == symlink ]]; then
+          ln -s "$case_home/original" "$attempts"
+        else
+          ln "$case_home/original" "$attempts"
+        fi
+        ;;
+      linked-dir)
+        mv "$case_home/state" "$case_home/elsewhere"
+        ln -s "$case_home/elsewhere" "$case_home/state"
+        ;;
+      dangling-link) ln -s "$case_home/absent" "$attempts" ;;
+      read-only)
+        mkdir -m 700 "$case_home/runtime"
+        chmod 555 "${attempts%/*}"
+        if [[ -w "${attempts%/*}" ]]; then
+          chmod 755 "${attempts%/*}"
+          skip "$snippet_shell read-only counter fallback (directory remains writable)"
+          continue
+        fi
+        ;;
+      publish-failure)
+        mkdir -m 700 "$case_home/runtime"
+        printf 'keep\n' >"$attempts"
+        # Both temporary writes can succeed. Neither counter can be published.
+        ln -s /bin/false "$case_home/.local/bin/mv"
+        cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
+        ;;
     esac
     if [[ "$snippet_case" == paused ]]; then
       mkdir -p "$case_home/.config/lightxdm"
       : >"$case_home/.config/lightxdm/no-autostart"
     fi
-    snippet_status=0
-    if [[ "$snippet_shell" == zsh ]]; then
-      # +m keeps job control off so timeout's background process group never stops on SIGTTOU when a tty is attached.
-      # shellcheck disable=SC2016  # expand inside the child shell
-      timeout 20 env -i HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
-        "$snippet_shell_path" -f -o interactive +m -c 'source "$1"; : > "$HOME/after-source"' zsh "$snippet_dir/snippet" </dev/null || snippet_status=$?
-    else
-      # shellcheck disable=SC2016  # expand inside the child shell
-      timeout 20 env -i HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
-        "$snippet_shell_path" --no-config -l -i -c 'source $argv[1]; touch $HOME/after-source' "$snippet_dir/snippet" </dev/null || snippet_status=$?
-    fi
+    run_tty1_snippet
     case "$snippet_case" in
       wayland)
         snippet_title="$snippet_shell TTY1 snippet execs a Wayland session from ~/.local/bin"
@@ -5465,6 +5509,59 @@ EOF
           pass "$snippet_title"
         else
           fail "$snippet_title (status=$snippet_status)"
+        fi
+        ;;
+      hardlink)
+        if [[ $snippet_status -eq 0 && -f "$case_home/startx-started" && ! -e "$case_home/after-source" &&
+          "$(<"$case_home/original")" == keep && ! "$attempts" -ef "$case_home/original" &&
+          "$(<"$attempts")" =~ ^[0-9]+$ ]]; then
+          pass "$snippet_shell publishes a new regular counter without changing its former hard link"
+        else
+          fail "$snippet_shell atomic counter replacement (status=$snippet_status)"
+        fi
+        ;;
+      read-only)
+        if [[ $snippet_status -eq 0 && -f "$case_home/startx-started" && ! -e "$case_home/after-source" &&
+          ! -e "$attempts" && -f "$fallback" && ! -L "$fallback" && "$(<"$fallback")" =~ ^[0-9]+$ ]]; then
+          pass "$snippet_shell records in the private runtime directory before launching with read-only state"
+        else
+          fail "$snippet_shell read-only counter fallback (status=$snippet_status)"
+        fi
+        # Restore persistent storage. The runtime launch still counts toward the same three attempts.
+        chmod 755 "${attempts%/*}"
+        for attempt_num in 1 2; do
+          rm -f "$case_home/startx-started"
+          run_tty1_snippet
+          if [[ $snippet_status -ne 0 || ! -f "$case_home/startx-started" || -e "$case_home/after-source" ||
+            ! -f "$attempts" || "$(wc -l <"$attempts")" -ne $attempt_num ]]; then
+            fail "$snippet_shell launch $attempt_num after restoring writable state (status=$snippet_status)"
+          fi
+        done
+        rm -f "$case_home/startx-started"
+        run_tty1_snippet
+        if [[ $snippet_status -eq 0 && ! -e "$case_home/startx-started" && -f "$case_home/after-source" &&
+          -f "$case_home/.config/lightxdm/no-autostart" && ! -s "$attempts" && ! -s "$fallback" ]] &&
+          grep -Fq '3 times within 30s' "$case_home/out"; then
+          pass "$snippet_shell pauses the fourth launch across runtime and persistent counters"
+        else
+          fail "$snippet_shell pause after changing counter location (status=$snippet_status)"
+        fi
+        ;;
+      fifo|symlink|dangling-link|linked-dir|publish-failure)
+        if [[ $snippet_status -ne 0 || ! -f "$case_home/after-source" || -e "$case_home/startx-started" ||
+          -e "$case_home/session-started" || -e "$fallback" ]] ||
+          ! grep -Fq 'could not record a launch attempt' "$case_home/err" ||
+          compgen -G "${attempts%/*}/.startx-attempts.*" >/dev/null ||
+          compgen -G "$case_home/runtime/.startx-attempts.*" >/dev/null; then
+          fail "$snippet_shell $snippet_case counter failure (status=$snippet_status, err=$(<"$case_home/err"))"
+        elif [[ "$snippet_case" == fifo && ! -p "$attempts" ]] ||
+          [[ "$snippet_case" == symlink && ( ! -L "$attempts" || "$(<"$case_home/original")" != keep ) ]] ||
+          [[ "$snippet_case" == dangling-link && ( ! -L "$attempts" || -e "$case_home/absent" ) ]] ||
+          [[ "$snippet_case" == linked-dir && -e "$case_home/elsewhere/lightxdm/startx-attempts" ]] ||
+          [[ "$snippet_case" == publish-failure && "$(<"$attempts")" != keep ]]; then
+          fail "$snippet_shell changed the $snippet_case counter on recording failure"
+        else
+          pass "$snippet_shell diagnoses $snippet_case counter failure and continues the login shell"
         fi
         ;;
     esac
@@ -5531,7 +5628,7 @@ EOF
     fail "zsh TTY1 snippet pause on three recent attempts (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
 
-  # A $(<file) with a second redirection runs through NULLCMD; these settings would empty or break that read.
+  # A user's redirection options must not change the crash guard's decision.
   for zsh_nullcmd_setup in 'setopt SH_NULLCMD;' 'NULLCMD=:;' 'setopt CSH_NULLCMD;'; do
     rm -f "$zsh_home/.config/lightxdm/no-autostart"
     printf -v zsh_now '%(%s)T' -1
@@ -5601,12 +5698,12 @@ EOF
   chmod 555 "$zsh_ro_state" "$zsh_ro_state/lightxdm"
   if [[ -w "$zsh_ro_state/lightxdm" ]]; then
     chmod 755 "$zsh_ro_state" "$zsh_ro_state/lightxdm"
-    skip "zsh TTY1 snippet stays quiet when state dir is unwritable (dir remains writable)"
+    skip "zsh TTY1 snippet handles read-only state without a runtime directory (dir remains writable)"
   else
     run_zsh_tty1 "$zsh_ro_state"
     chmod 755 "$zsh_ro_state" "$zsh_ro_state/lightxdm"
-    if [[ $zsh_status -eq 0 && "$zsh_log" == "startx|"* && -z "$zsh_out" && -z "$zsh_err" ]]; then
-      pass "zsh TTY1 snippet stays quiet and starts X when state directory is unwritable"
+    if [[ $zsh_status -eq 0 && -z "$zsh_log" && "$zsh_out" == "after|" && "$zsh_err" == *"could not record a launch attempt"* ]]; then
+      pass "zsh TTY1 snippet returns to the shell when state is read-only and no runtime directory is available"
     else
       fail "zsh TTY1 snippet unwritable state directory (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
     fi
@@ -5640,7 +5737,9 @@ EOF
   zsh_nocat_bin="$zsh_suite/bin_nocat"
   mkdir -p "$zsh_nocat_bin"
   ln -sf "$zsh_bin/tty" "$zsh_bin/startx" "$zsh_nocat_bin/"
-  ln -sf "$(command -v mkdir)" "$(command -v date)" "$zsh_nocat_bin/"
+  for utility in mkdir stat flock mktemp mv; do
+    ln -s "$(command -p -v "$utility")" "$zsh_nocat_bin/"
+  done
   rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts" "$zsh_home/.wayland-session"
   run_zsh_tty1 "" "$zsh_nocat_bin"
   rm -f "$zsh_home/.config/lightxdm/session-journal"
@@ -5659,7 +5758,7 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'systemd-cat -t lightxdm' "$fish_snippet_check" &&
   grep -Fq 'XDG_STATE_HOME' "$fish_snippet_check" &&
   grep -Fq 'set -l _lightxdm_launcher' "$fish_snippet_check" &&
-  grep -Fq 'set -l _lightxdm_attempts' "$fish_snippet_check"; then
+  grep -Fq 'XDG_RUNTIME_DIR' "$fish_snippet_check"; then
   pass "fish TTY1 snippet includes crash-loop auto-pause and session-journal wiring"
 else
   fail "fish TTY1 snippet crash-loop/session-journal contract"
@@ -7236,6 +7335,10 @@ shift 2
 exec "$@"
 EOF
 chmod +x "$profile_bin/tty" "$profile_bin/startx" "$profile_bin/systemd-cat"
+# The journal and Wayland cases restrict PATH to exclude host launchers. Keep the counter utilities available.
+for utility in mkdir stat flock mktemp mv; do
+  ln -s "$(command -p -v "$utility")" "$profile_bin/"
+done
 
 for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 missing-startx; do
   profile_flags=(-i)
@@ -7460,19 +7563,19 @@ mkdir -p "$ro_state_home/lightxdm"
 chmod 555 "$ro_state_home" "$ro_state_home/lightxdm"
 if [[ -w "$ro_state_home/lightxdm" ]]; then
   chmod 755 "$ro_state_home" "$ro_state_home/lightxdm"
-  skip ".bash_profile unwritable state directory stays quiet and starts X (directory remains writable)"
+  skip ".bash_profile handles read-only state without a runtime directory (directory remains writable)"
 else
   run_tty1_profile "$ro_state_home"
   ro_existing_ok=0
-  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" && ! -s "$profile_home/profile.err" &&
-    ! -e "$ro_state_home/lightxdm/startx-attempts" ]]; then
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+    ! -e "$ro_state_home/lightxdm/startx-attempts" ]] && grep -Fq 'could not record a launch attempt' "$profile_home/profile.err"; then
     ro_existing_ok=1
   fi
   run_tty1_profile "$ro_state_home/missing"
   chmod 755 "$ro_state_home" "$ro_state_home/lightxdm"
-  if [[ $ro_existing_ok -eq 1 && $status -eq 0 && "$actual_log" == "$profile_expected_startx" &&
-    -z "$output" && ! -s "$profile_home/profile.err" ]]; then
-    pass ".bash_profile stays quiet and starts X when the state directory cannot be written"
+  if [[ $ro_existing_ok -eq 1 && $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" ]] &&
+    grep -Fq 'could not record a launch attempt' "$profile_home/profile.err"; then
+    pass ".bash_profile loads .bashrc when state is read-only and no runtime directory is available"
   else
     fail ".bash_profile unwritable state directory (existing_ok=$ro_existing_ok, status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
   fi

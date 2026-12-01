@@ -4811,7 +4811,7 @@ inspect_shell_hook_status() {
 managed_shell_hook_is_current() {
   local shell_kind="$1" target="$2" expected="" actual="" line="" inside=0 found=0
   [[ -f "$target" && ! -L "$target" && -r "$target" ]] || return 1
-  expected="$(print_shell_snippet "$shell_kind" 2>/dev/null; printf .)" || return 1
+  expected="$(print_shell_snippet "$shell_kind" 2>/dev/null && printf .)" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "$SHELL_HOOK_BEGIN" ]]; then
       inside=1
@@ -9156,7 +9156,7 @@ run_fix() {
 
 # Emit the canonical non-bash TTY1 auto-start block cleanly on stdout
 print_shell_snippet() {
-  local snippet=""
+  local snippet="" guard
   case "$1" in
     zsh)
       IFS= read -r -d '' snippet <<'EOF' || true
@@ -9168,44 +9168,16 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
   elif command -v startx >/dev/null 2>&1; then
     _lightxdm_launcher="startx"
   fi
-  if [[ -n $_lightxdm_launcher ]]; then
-    _lightxdm_attempts="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
-    zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null || :
-    _lightxdm_now=${EPOCHSECONDS:-$(date +%s 2>/dev/null || printf '0')}
-    _lightxdm_lines=()
-    _lightxdm_recent=()
-    if [[ -f $_lightxdm_attempts && -r $_lightxdm_attempts ]]; then
-      { _lightxdm_lines=("${(@f)$(<"$_lightxdm_attempts")}"); } 2>/dev/null
+  if [[ -n $_lightxdm_launcher ]] &&
+    XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" @record_attempt@; then
+    if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
     fi
-    for _lightxdm_ts in "${_lightxdm_lines[@]}"; do
-      if [[ -n $_lightxdm_ts && ${#_lightxdm_ts} -le 18 && $_lightxdm_ts != *[!0123456789]* ]] &&
-        (( _lightxdm_now - 10#$_lightxdm_ts >= 0 && _lightxdm_now - 10#$_lightxdm_ts <= 30 )); then
-        _lightxdm_recent+=("$_lightxdm_ts")
-      fi
-    done
-    if (( ${#_lightxdm_recent[@]} >= 3 )); then
-      if mkdir -p "$HOME/.config/lightxdm" 2>/dev/null &&
-        : 2>/dev/null >| "$HOME/.config/lightxdm/no-autostart"; then
-        : 2>/dev/null >| "$_lightxdm_attempts" || :
-      fi
-      printf '%s\n' "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."
-      unset _lightxdm_launcher _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
-    else
-      if mkdir -p "${_lightxdm_attempts:h}" 2>/dev/null; then
-        { printf '%s\n' "${_lightxdm_recent[@]}" "$_lightxdm_now" >| "$_lightxdm_attempts"; } 2>/dev/null || :
-      fi
-      unset _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
-      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
-      fi
-      exec "$_lightxdm_launcher"
-    fi
-  else
-    unset _lightxdm_launcher
+    exec "$_lightxdm_launcher"
   fi
+  unset _lightxdm_launcher
 fi
 EOF
-      printf '%s' "$snippet"
       ;;
     fish)
       IFS= read -r -d '' snippet <<'EOF' || true
@@ -9217,49 +9189,31 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
   else if command -q startx
     set _lightxdm_launcher startx
   end
-  if test -n "$_lightxdm_launcher"
-    set -l _lightxdm_state_dir "$HOME/.local/state"
-    if set -q XDG_STATE_HOME; and test -n "$XDG_STATE_HOME"
-      set _lightxdm_state_dir "$XDG_STATE_HOME"
+  if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" @record_attempt@
+    if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
     end
-    set -l _lightxdm_attempts "$_lightxdm_state_dir/lightxdm/startx-attempts"
-    set -l _lightxdm_now (date +%s 2>/dev/null; or echo 0)
-    set -l _lightxdm_recent
-    if test -f "$_lightxdm_attempts"; and test -r "$_lightxdm_attempts"
-      for _lightxdm_ts in (command cat -- "$_lightxdm_attempts" 2>/dev/null)
-        if string match -rq '^[0-9]{1,15}$' -- "$_lightxdm_ts"
-          set -l _lightxdm_ts_clean (string replace -r '^0+(.)' '$1' -- "$_lightxdm_ts")
-          set -l _lightxdm_age (math "$_lightxdm_now - $_lightxdm_ts_clean" 2>/dev/null; or echo -1)
-          if test "$_lightxdm_age" -ge 0 2>/dev/null; and test "$_lightxdm_age" -le 30 2>/dev/null
-            set -a _lightxdm_recent $_lightxdm_ts
-          end
-        end
-      end
-    end
-    if test (count $_lightxdm_recent) -ge 3
-      if mkdir -p "$HOME/.config/lightxdm" >/dev/null 2>&1; and begin; printf '' > "$HOME/.config/lightxdm/no-autostart"; end 2>/dev/null
-        begin; printf '' > "$_lightxdm_attempts"; end 2>/dev/null; or true
-      end
-      echo "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."
-    else
-      if mkdir -p (dirname -- "$_lightxdm_attempts") >/dev/null 2>&1
-        begin; printf '%s\n' $_lightxdm_recent $_lightxdm_now > "$_lightxdm_attempts"; end 2>/dev/null; or true
-      end
-      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
-      end
-      exec "$_lightxdm_launcher"
-    end
+    exec "$_lightxdm_launcher"
   end
 end
 EOF
-      printf '%s' "$snippet"
       ;;
     *)
       log "Invalid shell for --shell-snippet: $1 (valid shells: zsh fish)"
       return 1
       ;;
   esac
+  # Embed the shipped guard so a copied hook works without the installer or a managed ~/.bash_profile.
+  if ! guard="$(awk '$0 == "_lightxdm_record_attempt() (" { emit = 1 } emit { print; if ($0 == ")") exit }' "$SCRIPT_DIR/dotfiles/.bash_profile")" ||
+    [[ "$guard" != *$'\n)' ]]; then
+    log "Could not read the TTY1 crash guard from the bundled .bash_profile." >&2
+    return 1
+  fi
+  guard+=$'\n_lightxdm_record_attempt'
+  # Both shells accept single-quoted multiline arguments. Fish also interprets doubled backslashes inside them.
+  [[ "$1" != fish ]] || guard="${guard//\\/\\\\}"
+  guard="${guard//\'/\'\\\'\'}"
+  printf "%sBASH_ENV= /bin/bash -c '%s'%s" "${snippet%%@record_attempt@*}" "$guard" "${snippet#*@record_attempt@}"
 }
 
 SHELL_HOOK_BEGIN="# >>> lightXDM TTY1 auto-start >>>"
@@ -9831,9 +9785,9 @@ refresh_managed_shell_hooks_on_update() {
       continue
     }
     if ! {
-      printf '%s\n' "$SHELL_HOOK_BEGIN"
-      print_shell_snippet "$kind"
-      printf '%s\n' "$SHELL_HOOK_END"
+      printf '%s\n' "$SHELL_HOOK_BEGIN" &&
+        print_shell_snippet "$kind" &&
+        printf '%s\n' "$SHELL_HOOK_END"
     } >"$block_file"; then
       rm -f -- "$block_file" "$tmp"
       log "WARNING: Failed preparing shell hook update for $target."
@@ -9962,9 +9916,9 @@ apply_shell_hook() {
   local block_file tmp="" dest_tmp=""
   block_file="$(mktemp)" || return 1
   if ! {
-    printf '%s\n' "$SHELL_HOOK_BEGIN"
-    print_shell_snippet "$resolved"
-    printf '%s\n' "$SHELL_HOOK_END"
+    printf '%s\n' "$SHELL_HOOK_BEGIN" &&
+      print_shell_snippet "$resolved" &&
+      printf '%s\n' "$SHELL_HOOK_END"
   } >"$block_file"; then
     rm -f -- "$block_file"
     return 1
@@ -11684,7 +11638,7 @@ EOF
       exit 1
     fi
     print_shell_snippet "$shell_snippet"
-    return 0
+    return
   fi
 
   if [[ $preflight_only -eq 1 ]]; then

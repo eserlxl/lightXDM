@@ -41,41 +41,95 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
   elif command -v startx >/dev/null 2>&1; then
     _lightxdm_launcher="startx"
   fi
-  if [[ -n $_lightxdm_launcher ]]; then
-    _lightxdm_attempts="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
-    zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null || :
-    _lightxdm_now=${EPOCHSECONDS:-$(date +%s 2>/dev/null || printf '0')}
-    _lightxdm_lines=()
-    _lightxdm_recent=()
-    if [[ -f $_lightxdm_attempts && -r $_lightxdm_attempts ]]; then
-      { _lightxdm_lines=("${(@f)$(<"$_lightxdm_attempts")}"); } 2>/dev/null
-    fi
-    for _lightxdm_ts in "${_lightxdm_lines[@]}"; do
-      if [[ -n $_lightxdm_ts && ${#_lightxdm_ts} -le 18 && $_lightxdm_ts != *[!0123456789]* ]] &&
-        (( _lightxdm_now - 10#$_lightxdm_ts >= 0 && _lightxdm_now - 10#$_lightxdm_ts <= 30 )); then
-        _lightxdm_recent+=("$_lightxdm_ts")
-      fi
+  if [[ -n $_lightxdm_launcher ]] &&
+    XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" BASH_ENV= /bin/bash -c '_lightxdm_record_attempt() (
+    local persistent="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local marker="$HOME/.config/lightxdm/no-autostart"
+    local file dir parent mode now ts recent count=0 i tmp=""
+    local locked_dir="" lock_fd lock_status
+    local -a candidates=("$persistent") files=() histories=()
+    [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
+    printf -v now "%(%s)T" -1
+
+    # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
+    for file in "${candidates[@]}"; do
+        dir=${file%/*}
+        [[ $dir == /* && ! -L $dir ]] || continue
+        parent=$dir
+        while [[ -n $parent && $parent != "$HOME" ]]; do
+            [[ ! -L $parent ]] || continue 2
+            parent=${parent%/*}
+        done
+        if [[ $file == "$persistent" && ! -d $dir ]]; then
+            mkdir -p -- "${dir%/*}" 2>/dev/null || continue
+            # Another login may create the counter directory first.
+            mkdir -m 700 -- "$dir" 2>/dev/null || [[ -d $dir && ! -L $dir ]] || continue
+        fi
+        [[ -d $dir && -O $dir && -x $dir ]] || continue
+        mode=$(stat -c %a -- "$dir" 2>/dev/null) || continue
+        (( (8#$mode & 022) == 0 )) || continue
+        [[ $file == "$persistent" || $mode == 700 ]] || continue
+        [[ ! -L $file ]] || continue
+        # Lock the directory inode across the read and rename. The subshell releases both locks on return.
+        if [[ ! $dir -ef $locked_dir ]]; then
+            { exec {lock_fd}<"$dir"; } 2>/dev/null || continue
+            lock_status=0
+            flock -n -E 75 "$lock_fd" 2>/dev/null || lock_status=$?
+            if (( lock_status == 75 )); then
+                printf "%s\n" "TTY1 auto-start skipped: another login is recording a launch attempt." >&2
+                return 1
+            fi
+            (( lock_status == 0 )) || continue
+            locked_dir=$dir
+        fi
+        recent=""
+        if [[ -e $file ]]; then
+            [[ -f $file && -r $file ]] || continue
+            while IFS= read -r ts || [[ -n $ts ]]; do
+                if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
+                    (( now - 10#$ts >= 0 && now - 10#$ts <= 30 )); then
+                    recent+="$ts"$'\''\n'\''
+                    if (( ++count >= 3 )); then break; fi
+                fi
+            done 2>/dev/null < "$file" || continue
+        fi
+        files+=("$file")
+        histories+=("$recent")
     done
-    if (( ${#_lightxdm_recent[@]} >= 3 )); then
-      if mkdir -p "$HOME/.config/lightxdm" 2>/dev/null &&
-        : 2>/dev/null >| "$HOME/.config/lightxdm/no-autostart"; then
-        : 2>/dev/null >| "$_lightxdm_attempts" || :
-      fi
-      printf '%s\n' "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."
-      unset _lightxdm_launcher _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
-    else
-      if mkdir -p "${_lightxdm_attempts:h}" 2>/dev/null; then
-        { printf '%s\n' "${_lightxdm_recent[@]}" "$_lightxdm_now" >| "$_lightxdm_attempts"; } 2>/dev/null || :
-      fi
-      unset _lightxdm_attempts _lightxdm_now _lightxdm_lines _lightxdm_recent _lightxdm_ts
-      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
-      fi
-      exec "$_lightxdm_launcher"
+
+    [[ ! -e $marker ]] || return 1
+    if (( count >= 3 )); then
+        if [[ ! -L $HOME/.config && ! -L ${marker%/*} ]] && mkdir -p -- "${marker%/*}" 2>/dev/null &&
+            tmp=$(mktemp -- "${marker%/*}/.no-autostart.XXXXXX" 2>/dev/null) &&
+            mv -Tf -- "$tmp" "$marker" 2>/dev/null; then
+            rm -f -- "${files[@]}" 2>/dev/null || :
+            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within 30s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume."
+        else
+            [[ -z $tmp ]] || rm -f -- "$tmp"
+            printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $marker." >&2
+        fi
+        return 1
     fi
-  else
-    unset _lightxdm_launcher
+
+    for i in "${!files[@]}"; do
+        file=${files[i]}
+        tmp=$(mktemp -- "${file%/*}/.startx-attempts.XXXXXX" 2>/dev/null) || continue
+        if printf "%s%s\n" "${histories[i]}" "$now" 2>/dev/null >| "$tmp" &&
+            mv -Tf -- "$tmp" "$file" 2>/dev/null; then
+            return 0
+        fi
+        rm -f -- "$tmp"
+    done
+    printf "%s\n" "TTY1 auto-start skipped: could not record a launch attempt. Check $persistent and XDG_RUNTIME_DIR." >&2
+    return 1
+)
+_lightxdm_record_attempt'; then
+    if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    fi
+    exec "$_lightxdm_launcher"
   fi
+  unset _lightxdm_launcher
 fi
 ```
 
@@ -89,39 +143,92 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
   else if command -q startx
     set _lightxdm_launcher startx
   end
-  if test -n "$_lightxdm_launcher"
-    set -l _lightxdm_state_dir "$HOME/.local/state"
-    if set -q XDG_STATE_HOME; and test -n "$XDG_STATE_HOME"
-      set _lightxdm_state_dir "$XDG_STATE_HOME"
+  if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" BASH_ENV= /bin/bash -c '_lightxdm_record_attempt() (
+    local persistent="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local marker="$HOME/.config/lightxdm/no-autostart"
+    local file dir parent mode now ts recent count=0 i tmp=""
+    local locked_dir="" lock_fd lock_status
+    local -a candidates=("$persistent") files=() histories=()
+    [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
+    printf -v now "%(%s)T" -1
+
+    # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
+    for file in "${candidates[@]}"; do
+        dir=${file%/*}
+        [[ $dir == /* && ! -L $dir ]] || continue
+        parent=$dir
+        while [[ -n $parent && $parent != "$HOME" ]]; do
+            [[ ! -L $parent ]] || continue 2
+            parent=${parent%/*}
+        done
+        if [[ $file == "$persistent" && ! -d $dir ]]; then
+            mkdir -p -- "${dir%/*}" 2>/dev/null || continue
+            # Another login may create the counter directory first.
+            mkdir -m 700 -- "$dir" 2>/dev/null || [[ -d $dir && ! -L $dir ]] || continue
+        fi
+        [[ -d $dir && -O $dir && -x $dir ]] || continue
+        mode=$(stat -c %a -- "$dir" 2>/dev/null) || continue
+        (( (8#$mode & 022) == 0 )) || continue
+        [[ $file == "$persistent" || $mode == 700 ]] || continue
+        [[ ! -L $file ]] || continue
+        # Lock the directory inode across the read and rename. The subshell releases both locks on return.
+        if [[ ! $dir -ef $locked_dir ]]; then
+            { exec {lock_fd}<"$dir"; } 2>/dev/null || continue
+            lock_status=0
+            flock -n -E 75 "$lock_fd" 2>/dev/null || lock_status=$?
+            if (( lock_status == 75 )); then
+                printf "%s\\n" "TTY1 auto-start skipped: another login is recording a launch attempt." >&2
+                return 1
+            fi
+            (( lock_status == 0 )) || continue
+            locked_dir=$dir
+        fi
+        recent=""
+        if [[ -e $file ]]; then
+            [[ -f $file && -r $file ]] || continue
+            while IFS= read -r ts || [[ -n $ts ]]; do
+                if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
+                    (( now - 10#$ts >= 0 && now - 10#$ts <= 30 )); then
+                    recent+="$ts"$'\''\\n'\''
+                    if (( ++count >= 3 )); then break; fi
+                fi
+            done 2>/dev/null < "$file" || continue
+        fi
+        files+=("$file")
+        histories+=("$recent")
+    done
+
+    [[ ! -e $marker ]] || return 1
+    if (( count >= 3 )); then
+        if [[ ! -L $HOME/.config && ! -L ${marker%/*} ]] && mkdir -p -- "${marker%/*}" 2>/dev/null &&
+            tmp=$(mktemp -- "${marker%/*}/.no-autostart.XXXXXX" 2>/dev/null) &&
+            mv -Tf -- "$tmp" "$marker" 2>/dev/null; then
+            rm -f -- "${files[@]}" 2>/dev/null || :
+            printf "%s\\n" "TTY1 auto-start paused: the session was started 3 times within 30s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume."
+        else
+            [[ -z $tmp ]] || rm -f -- "$tmp"
+            printf "%s\\n" "TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $marker." >&2
+        fi
+        return 1
+    fi
+
+    for i in "${!files[@]}"; do
+        file=${files[i]}
+        tmp=$(mktemp -- "${file%/*}/.startx-attempts.XXXXXX" 2>/dev/null) || continue
+        if printf "%s%s\\n" "${histories[i]}" "$now" 2>/dev/null >| "$tmp" &&
+            mv -Tf -- "$tmp" "$file" 2>/dev/null; then
+            return 0
+        fi
+        rm -f -- "$tmp"
+    done
+    printf "%s\\n" "TTY1 auto-start skipped: could not record a launch attempt. Check $persistent and XDG_RUNTIME_DIR." >&2
+    return 1
+)
+_lightxdm_record_attempt'
+    if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
     end
-    set -l _lightxdm_attempts "$_lightxdm_state_dir/lightxdm/startx-attempts"
-    set -l _lightxdm_now (date +%s 2>/dev/null; or echo 0)
-    set -l _lightxdm_recent
-    if test -f "$_lightxdm_attempts"; and test -r "$_lightxdm_attempts"
-      for _lightxdm_ts in (command cat -- "$_lightxdm_attempts" 2>/dev/null)
-        if string match -rq '^[0-9]{1,15}$' -- "$_lightxdm_ts"
-          set -l _lightxdm_ts_clean (string replace -r '^0+(.)' '$1' -- "$_lightxdm_ts")
-          set -l _lightxdm_age (math "$_lightxdm_now - $_lightxdm_ts_clean" 2>/dev/null; or echo -1)
-          if test "$_lightxdm_age" -ge 0 2>/dev/null; and test "$_lightxdm_age" -le 30 2>/dev/null
-            set -a _lightxdm_recent $_lightxdm_ts
-          end
-        end
-      end
-    end
-    if test (count $_lightxdm_recent) -ge 3
-      if mkdir -p "$HOME/.config/lightxdm" >/dev/null 2>&1; and begin; printf '' > "$HOME/.config/lightxdm/no-autostart"; end 2>/dev/null
-        begin; printf '' > "$_lightxdm_attempts"; end 2>/dev/null; or true
-      end
-      echo "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."
-    else
-      if mkdir -p (dirname -- "$_lightxdm_attempts") >/dev/null 2>&1
-        begin; printf '%s\n' $_lightxdm_recent $_lightxdm_now > "$_lightxdm_attempts"; end 2>/dev/null; or true
-      end
-      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
-      end
-      exec "$_lightxdm_launcher"
-    end
+    exec "$_lightxdm_launcher"
   end
 end
 ```
@@ -177,7 +284,9 @@ This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accept
 
 ## Recovery
 
-If the desktop (`~/.wayland-session` or `startx`) was launched on TTY1 three times within the 30 seconds before a TTY1 login (a desktop that keeps crashing right after it starts), that login automatically pauses auto-start: `.bash_profile` (and the `zsh`/`fish` TTY1 hooks from `--setup-shell` / `--shell-snippet`) creates `~/.config/lightxdm/no-autostart`, clears `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, prints a one-line notice explaining how to resume, and continues to an interactive shell instead of starting the desktop. (Recent launch timestamps are kept in `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, dropping entries older than 30 seconds; `uninstall.sh` removes this file from the default `~/.local/state` location, but not a copy under a custom `XDG_STATE_HOME`.)
+Before starting the desktop, the Bash, zsh, and fish TTY1 hooks record the attempt by atomically renaming a temporary file to `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, falling back to `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` if you own the runtime directory and its mode is `700`. If neither location can record the attempt, the hook prints a diagnostic and leaves you at the interactive TTY1 shell.
+
+When a TTY1 login finds three attempts across both counters within the past 30 seconds, it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. `uninstall.sh` removes the persistent counter only from the default `~/.local/state` location.
 
 You can also create the marker manually as your user from another TTY or SSH:
 ```sh
