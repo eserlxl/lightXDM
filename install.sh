@@ -3733,7 +3733,7 @@ preview_pam_only() {
 
 # Resolve the install using the configuration helpers' read-only preview paths.
 preview_install() {
-  local de="$1" no_packages="$2" no_keyring="$3" autologin="$4" keyring="${5:-}" template real_user
+  local de="$1" no_packages="$2" no_keyring="$3" install_login="$4" keyring="${5:-}" template real_user
   # configure_pam's preview skips its missing-module note when this run installs the desktop packages.
   local PREVIEW_INSTALLS_PACKAGES=0
   [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
@@ -3769,16 +3769,18 @@ preview_install() {
     printf 'Packages:\n'
     list_packages "$de" "$no_keyring" || return 1
   fi
-  if [[ $no_keyring -eq 1 ]]; then
+  if [[ "$install_login" == --password-login ]]; then
+    configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 1 || return 1
+  elif [[ $no_keyring -eq 1 ]]; then
     printf 'PAM keyring: skipped (--no-keyring)\n'
   else
     configure_pam "$de" 1 "$keyring" || return 1
   fi
   configure_gnome_session_type "$de" "$real_user" 1 "$no_keyring" || return 1
   disable_display_managers 1 || return 1
-  if [[ $autologin -eq 1 ]]; then
+  if [[ "$install_login" == --autologin ]]; then
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
-  else
+  elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
   printf 'Install choices: %s\n' "$(install_choices_file)"
@@ -6689,7 +6691,7 @@ run_guided_wizard() {
     fi
   fi
 
-  local chosen_keyring="" chosen_no_keyring=0 chosen_autologin=0
+  local chosen_keyring="" chosen_no_keyring=0 chosen_login=--password-login
   if [[ "$chosen_kind" == custom ]]; then
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_entry"
@@ -6703,10 +6705,10 @@ run_guided_wizard() {
         return 1
       fi
       case "$reply" in
-        "" | 1) chosen_keyring=""; chosen_no_keyring=0; chosen_autologin=0; break ;;
-        2) chosen_keyring="kwallet"; chosen_no_keyring=0; chosen_autologin=0; break ;;
-        3) chosen_keyring=""; chosen_no_keyring=1; chosen_autologin=0; break ;;
-        4) chosen_keyring=""; chosen_no_keyring=1; chosen_autologin=1; break ;;
+        "" | 1) break ;;
+        2) chosen_keyring="kwallet"; break ;;
+        3) chosen_no_keyring=1; break ;;
+        4) chosen_no_keyring=1; chosen_login=--autologin; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
@@ -6728,9 +6730,9 @@ run_guided_wizard() {
         return 1
       fi
       case "$reply" in
-        "" | 1) chosen_no_keyring=0; chosen_autologin=0; break ;;
-        2) chosen_no_keyring=1; chosen_autologin=0; break ;;
-        3) chosen_no_keyring=1; chosen_autologin=1; break ;;
+        "" | 1) break ;;
+        2) chosen_no_keyring=1; break ;;
+        3) chosen_no_keyring=1; chosen_login=--autologin; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
@@ -6798,7 +6800,7 @@ run_guided_wizard() {
     guided_args+=(--de "$chosen_de")
   fi
   [[ $chosen_no_keyring -eq 1 ]] && guided_args+=(--no-keyring)
-  [[ $chosen_autologin -eq 1 ]] && guided_args+=(--autologin)
+  guided_args+=("$chosen_login")
   [[ -n "$chosen_setup_shell" ]] && guided_args+=(--setup-shell "$chosen_setup_shell")
 
   local cmd_preview="" arg=""
@@ -10602,24 +10604,56 @@ run_login_mode() {
   fi
 
   check_tty1_getty || return 1
+  if [[ $preview -eq 0 ]]; then
+    check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
+    check_root || return $?
+    authenticate_sudo "$non_interactive" "$real_user"
+  fi
+  local resolved_keyring=""
+  if [[ $no_keyring -eq 0 ]]; then
+    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" "$preview")"
+  elif [[ $preview -eq 0 ]]; then
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices && [[ "$target_de" == "$SAVED_CHOICES_DE" && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      # Older installs record the backend only in PAM. Read it before removing the keyring lines.
+      resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "" 0)"
+    fi
+  fi
+  if [[ $preview -eq 1 ]]; then
+    printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' \
+      "$target_de" "${resolved_keyring:-none (--no-keyring)}"
+  fi
+  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" || return 1
+  if [[ "$target_de" == gnome ]]; then
+    configure_gnome_session_type "$target_de" "$real_user" "$preview" "$no_keyring" || return 1
+  fi
+  [[ $preview -eq 0 ]] || return 0
+  update_install_choices_keyring "$resolved_keyring" "$no_keyring" "$target_de" || return 1
+  if [[ $no_keyring -eq 1 ]]; then
+    log "Login mode switched to password login without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+  else
+    log "Login mode switched to password login with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+  fi
+}
+
+check_password_login_paths() {
+  local target_de="$1" no_keyring="$2" use_sudo="$3"
   if [[ ! -f "$SCRIPT_DIR/enable-autologin.sh" || ( $no_keyring -eq 1 && ! -f "$SCRIPT_DIR/uninstall.sh" ) ]]; then
     log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
     return 1
   fi
-  _login_mode_check_dropin_paths 0 0 || return 1
-  _login_mode_check_state_target "$PAM_KEYRING_STATE" 0 || return 1
+  _login_mode_check_dropin_paths "$use_sudo" 0 || return 1
+  _login_mode_check_state_target "$PAM_KEYRING_STATE" "$use_sudo" || return 1
   if [[ "$target_de" == "gnome" ]]; then
-    _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" 0 || return 1
+    _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" "$use_sudo" || return 1
   fi
+}
 
-  local resolved_keyring=""
+# Remove managed autologin and verify the loaded getty before changing keyring PAM.
+configure_password_login() {
+  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5"
   if [[ $preview -eq 1 ]]; then
-    if [[ $no_keyring -eq 1 ]]; then
-      printf 'Login mode: password (de=%s, keyring=none (--no-keyring); dry run; no files or systemd units changed)\n' "$target_de"
-    else
-      resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 1)"
-      printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' "$target_de" "$resolved_keyring"
-    fi
+    check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
     local auto_status_out="" auto_line="" auto_file="" auto_needs_root=0
     local -a auto_warnings=() auto_notes=()
     auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
@@ -10682,18 +10716,9 @@ run_login_mode() {
         bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
       _login_mode_print_keyring_only_preview "$ko_preview_out"
     else
-      configure_pam "$target_de" 1 "$resolved_keyring" 0 || return 1
-    fi
-    if [[ "$target_de" == "gnome" ]]; then
-      configure_gnome_session_type "$target_de" "$real_user" 1 "$no_keyring" || return 1
+      configure_pam "$target_de" 1 "$keyring" 0 || return 1
     fi
     return 0
-  fi
-
-  check_root || return $?
-  authenticate_sudo "$non_interactive" "$real_user"
-  if [[ $no_keyring -eq 0 ]]; then
-    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" 0)"
   fi
 
   local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
@@ -10722,35 +10747,13 @@ run_login_mode() {
       return 1
     fi
   fi
-  _login_mode_check_dropin_paths 1 0 || return 1
-  _login_mode_check_state_target "$PAM_KEYRING_STATE" 1 || return 1
-  if [[ "$target_de" == "gnome" ]]; then
-    _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" 1 || return 1
-  fi
-
+  check_password_login_paths "$target_de" "$no_keyring" 1 || return 1
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable --require-password || return 1
   if [[ $no_keyring -eq 1 ]]; then
-    local prior_keyring=""
-    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
-    if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
-      # Read while the record and the keyring lines are still there (installs before the record have only the lines).
-      prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
-    fi
-    _login_mode_keyring_only || return 1
-    if [[ "$target_de" == "gnome" ]]; then
-      configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
-    fi
-    update_install_choices_keyring "$prior_keyring" 1 "$target_de"
-    log "Login mode switched to password login without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
-    return 0
+    _login_mode_keyring_only
+  else
+    configure_pam "$target_de" 0 "$keyring" 0
   fi
-
-  configure_pam "$target_de" 0 "$resolved_keyring" 0 || return 1
-  if [[ "$target_de" == "gnome" ]]; then
-    configure_gnome_session_type "$target_de" "$real_user" 0 0 || return 1
-  fi
-  update_install_choices_keyring "$resolved_keyring" 0 "$target_de"
-  log "Login mode switched to password login with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
 }
 
 # Inspect, adopt, or dismiss pending *.lightxdm-new dotfile updates safely without sudo.
@@ -11020,7 +11023,7 @@ main() {
   local verify_session=0
   local argument_count=$#
   local no_polkit_rule=0
-  local autologin=0
+  local install_login=""
   local update=0
   local status_only=0
   local json_output=0
@@ -11046,7 +11049,7 @@ main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin] [--update] [--pam-only]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only]"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -11076,7 +11079,7 @@ Options:
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
-                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --setup-shell, --setup-gpg, --gpg-ssh)
+                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh)
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
   --wayland         with --init-template --de <custom-id>, create a minimal Wayland template (default command: exec <id>); also accepted with --install-session <path>
@@ -11093,6 +11096,8 @@ Options:
                     keyring on --no-keyring or unconfigured PAM and power-off if pkcheck is missing; 0=ok, 1=mismatch)
   --no-keyring      skip keyring packages and keyring PAM lines (use with autologin)
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
+  --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM
+                    (with --no-keyring, remove lightXDM's keyring PAM setup)
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
@@ -11279,8 +11284,12 @@ EOF
         no_polkit_rule=1
         shift
         ;;
-      --autologin)
-        autologin=1
+      --autologin | --password-login)
+        if [[ -n "$install_login" && "$install_login" != "$1" ]]; then
+          log "--autologin and --password-login cannot be combined."
+          exit 1
+        fi
+        install_login="$1"
         shift
         ;;
       --update)
@@ -11405,7 +11414,7 @@ EOF
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 ||
       -n "$from_session" || $pam_only -eq 1 ]]; then
       log "--status cannot be combined with any other option."
       echo "$usage" >&2
@@ -11423,7 +11432,7 @@ EOF
     if [[ $de_specified -eq 1 || $list_only -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
       $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
-      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || $autologin -eq 1 ||
+      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
       $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
       log "--list-sessions cannot be combined with any other option (except --json)."
@@ -11452,7 +11461,7 @@ EOF
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
       log "--preflight cannot be combined with any other option (except --json)."
       echo "$usage" >&2
@@ -11471,7 +11480,7 @@ EOF
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
       log "--doctor cannot be combined with any other option (except --json)."
       echo "$usage" >&2
@@ -11489,7 +11498,7 @@ EOF
   if [[ $recover -eq 1 ]]; then
     if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" || $preflight_only -eq 1 ||
       $guided -eq 1 || $doctor_only -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
-      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || $autologin -eq 1 ||
+      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
       $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ||
       $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
       log "--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>."
@@ -11520,7 +11529,7 @@ EOF
     if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
       $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $init_template -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
       log "--fix takes only optional --dry-run, --non-interactive, and --de <id>."
       echo "$usage" >&2
@@ -11544,7 +11553,7 @@ EOF
   if [[ $update -eq 1 ]]; then
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ||
       $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" ||
-      -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || $autologin -eq 1 || $init_template -eq 1 ||
+      -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 ||
       $json_output -eq 1 ]]; then
       log "--update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run $(script_cmd install.sh) with its options."
@@ -11633,7 +11642,7 @@ EOF
     if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$dotfile_updates" ||
       $no_packages -eq 1 || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $init_template -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
       log "--login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
       echo "$usage" >&2
@@ -11663,7 +11672,7 @@ EOF
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || $autologin -eq 1 || $update -eq 1 || $init_template -eq 1 ||
+      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
       log "--dotfile-updates takes only optional --dry-run."
       echo "$usage" >&2
@@ -11707,15 +11716,15 @@ EOF
     fi
   fi
 
-  if [[ $autologin -eq 1 && $no_keyring -eq 0 ]]; then
+  if [[ "$install_login" == --autologin && $no_keyring -eq 0 ]]; then
     log "--autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring."
     echo "$usage" >&2
     exit 1
   fi
 
   if [[ $pam_only -eq 1 ]]; then
-    if [[ $autologin -eq 1 || $list_only -eq 1 || $init_template -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
-      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --list-packages, --init-template, --setup-shell, --setup-gpg or --install-session."
+    if [[ -n "$install_login" || $list_only -eq 1 || $init_template -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
+      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg or --install-session."
       echo "$usage" >&2
       exit 1
     fi
@@ -11733,7 +11742,7 @@ EOF
   fi
 
   if [[ $init_template -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || $autologin -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
+    if [[ $list_only -eq 1 || $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
       log "--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing."
       echo "$usage" >&2
       exit 1
@@ -11824,7 +11833,7 @@ EOF
   fi
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$setup_gpg" || $gpg_ssh -eq 1 ]]; then
+    if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_gpg" || $gpg_ssh -eq 1 ]]; then
       log "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
       echo "$usage" >&2
       exit 1
@@ -11846,7 +11855,7 @@ EOF
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || $autologin -eq 1 || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ]]; then
+    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ]]; then
       log "Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
@@ -11887,8 +11896,8 @@ EOF
   fi
 
   if [[ $list_only -eq 1 ]]; then
-    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ]]; then
-      log "--list-packages cannot be combined with --setup-shell or --setup-gpg."
+    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || "$install_login" == --password-login ]]; then
+      log "--list-packages cannot be combined with --setup-shell, --setup-gpg or --password-login."
       echo "$usage" >&2
       exit 1
     fi
@@ -11970,7 +11979,7 @@ EOF
           return 1
         fi
       fi
-      preview_install "$de" "$no_packages" "$no_keyring" "$autologin" "$keyring" || preview_rc=$?
+      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" || preview_rc=$?
       if [[ -n "$preview_tmpl_dir" ]]; then
         SESSION_PREVIEW_TEMPLATE=""
         SESSION_PREVIEW_DEST=""
@@ -11984,7 +11993,7 @@ EOF
         apply_gpg_setup "$setup_gpg" 1 "$gpg_ssh" "$de" "$keyring" || return $?
       fi
     else
-      preview_install "$de" "$no_packages" "$no_keyring" "$autologin" "$keyring" || return $?
+      preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" || return $?
       if [[ -n "$setup_shell" ]]; then
         apply_shell_hook "$setup_shell" 1 || return $?
       fi
@@ -12218,7 +12227,11 @@ EOF
       fi
     fi
   fi
-  if [[ $no_keyring -eq 1 ]]; then
+  if [[ "$install_login" == --password-login ]]; then
+    install_step="configure_password_login"
+    configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
+    completed_steps+=("$install_step")
+  elif [[ $no_keyring -eq 1 ]]; then
     log "Skipping keyring PAM configuration (--no-keyring)."
   else
     install_step="configure_pam"
@@ -12231,7 +12244,7 @@ EOF
   install_step="disable_display_managers"
   disable_display_managers
   completed_steps+=("$install_step")
-  if [[ $autologin -eq 1 ]]; then
+  if [[ "$install_login" == --autologin ]]; then
     install_step="enable_autologin"
     enable_autologin "$real_user"
     completed_steps+=("$install_step")
@@ -12248,8 +12261,11 @@ EOF
     unlock_summary="Keyring setup skipped"
   fi
 
-  if [[ $autologin -eq 1 ]]; then
+  if [[ "$install_login" == --autologin ]]; then
     unlock_summary+="; TTY1 autologin is enabled (sudo $(script_cmd enable-autologin.sh) --disable reverts it)"
+  elif [[ "$install_login" == --password-login ]]; then
+    [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
+    unlock_summary+="; TTY1 requires a password"
   fi
 
   trap - EXIT

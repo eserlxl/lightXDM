@@ -785,7 +785,7 @@ fi
 : >"$STUB_LOG"
 output="$(run_main_with_stubs "$sudo_pw_dir" --de i3 --no-keyring 2>&1)"
 if [[ "$(cat "$STUB_LOG")" != *enable_autologin* && "$output" != *"TTY1 autologin is enabled"* ]]; then
-  pass "install.sh without --autologin leaves autologin alone"
+  pass "install.sh keeps the current login mode when no login option is given"
 else
   fail "install.sh without --autologin ran enable_autologin (log=$(cat "$STUB_LOG"))"
 fi
@@ -33439,7 +33439,7 @@ case "${1:-}" in
 esac
 EOF
 chmod +x "$guided_case/bin"/{id,getent,sudo,pacman,systemctl}
-for guided_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
+for guided_tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk; do
   if guided_tool_path="$(PATH="/usr/bin:/bin" command -v "$guided_tool" 2>/dev/null)"; then
     ln -sf "$guided_tool_path" "$guided_case/bin/$guided_tool"
   fi
@@ -33494,7 +33494,7 @@ guided_custom_rc=$?
 if [[ $guided_custom_rc -ne 0 ||
   "$guided_custom_out" == *"Start the compositor through uwsm"* ||
   "$guided_custom_out" == *"--uwsm"* ||
-  "$guided_custom_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --setup-shell zsh"* ||
+  "$guided_custom_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --password-login --setup-shell zsh"* ||
   "$guided_custom_out" != *"Session entry: $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop (de=hyprland, mode=wayland"* ||
   "$guided_custom_out" != *"Shell hook (zsh): would create $guided_case/home/.zprofile"* ||
   "$guided_custom_out" != *"Guided dry run complete; no changes were made."* ||
@@ -33518,11 +33518,11 @@ guided_uwsm_no_rc=$?
 rm -f "$guided_case/bin/uwsm"
 if [[ $guided_uwsm_yes_rc -ne 0 ||
   "$guided_uwsm_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
-  "$guided_uwsm_yes_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --uwsm --keyring kwallet --setup-shell zsh"* ||
+  "$guided_uwsm_yes_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --uwsm --keyring kwallet --password-login --setup-shell zsh"* ||
   $guided_uwsm_no_rc -ne 0 ||
   "$guided_uwsm_no_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
   "$guided_uwsm_no_out" == *"--uwsm --keyring"* ||
-  "$guided_uwsm_no_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --setup-shell zsh"* ||
+  "$guided_uwsm_no_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --password-login --setup-shell zsh"* ||
   -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
   guided_ok=0
   guided_report+=" [custom wayland uwsm dry yes=$guided_uwsm_yes_rc:$guided_uwsm_yes_out no=$guided_uwsm_no_rc:$guided_uwsm_no_out]"
@@ -33595,9 +33595,13 @@ guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PAT
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided 2>&1)"
 guided_quit_rc=$?
+mkdir -p "$guided_case/getty.d"
+guided_override="$guided_case/getty.d/lightxdm-autologin.conf"
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$guided_override"
+guided_override_before="$(sha256sum <"$guided_override")"
 guided_decline_out="$(printf '4\n1\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
-  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  AUTOLOGIN_DROPIN_DIR="$guided_case/getty.d" DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided 2>&1)"
 guided_decline_rc=$?
 guided_eof_out="$(printf '4\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
@@ -33606,7 +33610,9 @@ guided_eof_out="$(printf '4\n' | env HOME="$guided_case/home" USER=testuser PATH
   bash "$REPO_ROOT/install.sh" --guided 2>&1)"
 guided_eof_rc=$?
 if [[ $guided_quit_rc -ne 0 || "$guided_quit_out" != *"Cancelled by user; no changes were made."* ||
-  $guided_decline_rc -ne 0 || "$guided_decline_out" != *"Equivalent command:"*"--de xfce"* ||
+  $guided_decline_rc -ne 0 || "$guided_decline_out" != *"Equivalent command:"*"--de xfce --password-login"* ||
+  "$guided_decline_out" != *"TTY1 autologin: disable ($guided_override)"* ||
+  "$(sha256sum <"$guided_override")" != "$guided_override_before" ||
   "$guided_decline_out" != *"Cancelled by user; no changes were made."* ||
   $guided_eof_rc -ne 1 || "$guided_eof_out" != *"Input closed (EOF)"* ||
   -s "$guided_case/sudo.log" ]]; then
@@ -33639,6 +33645,7 @@ apply_shell_hook() {
     printf 'hook:%s:%s\n' "$1" "$2" >>"$GUIDED_LOG"
   fi
 }
+_login_mode_sudo_script() { printf 'login:%s\n' "${*:2}" >>"$GUIDED_LOG"; }
 configure_pam() { printf 'pam:%s\n' "$1" >>"$GUIDED_LOG"; }
 configure_gnome_session_type() { :; }
 save_install_choices() { printf 'save:%s\n' "$1" >>"$GUIDED_LOG"; }
@@ -33661,9 +33668,9 @@ guided_pkg_fail_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/pkg_fail_h
 guided_pkg_fail_rc=$?
 set -e
 guided_live_steps="$(cat "$guided_live_log" 2>/dev/null || true)"
-if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --setup-shell fish"* ||
+if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --password-login --setup-shell fish"* ||
   "$guided_live_out" != *"lightXDM install complete!"* ||
-  "$guided_live_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nhook:fish:0\npam:xfce\nsave:xfce'* ]]; then
+  "$guided_live_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nhook:fish:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ]]; then
   guided_ok=0
   guided_report+=" [live confirm rc=$guided_live_rc steps=$guided_live_steps out=$guided_live_out]"
 fi
@@ -33747,7 +33754,7 @@ guided_ovf_out="$(printf '18446744073709551617\n4\n1\nn\n' | env HOME="$guided_c
 guided_ovf_rc=$?
 set -e
 if [[ $guided_ovf_rc -ne 0 || "$guided_ovf_out" != *"Selection out of range (18446744073709551617)"* ||
-  "$guided_ovf_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ]]; then
+  "$guided_ovf_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [step1 overflow rc=$guided_ovf_rc out=$guided_ovf_out]"
 fi
@@ -33765,7 +33772,7 @@ if [[ $guided_sym_rc -ne 0 || "$guided_sym_out" != *"Refusing symlinked shell co
   "$guided_sym_out" != *"--shell-snippet zsh"* ||
   "$guided_sym_out" != *"Guided dry run complete"* ||
   "$guided_sym_out" == *"Configure auto-start hook"* ||
-  "$guided_sym_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma"$'\n'* ]]; then
+  "$guided_sym_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [symlink zprofile fallback rc=$guided_sym_rc out=$guided_sym_out]"
 fi
@@ -33782,7 +33789,7 @@ if [[ $guided_inc_rc -ne 0 || "$guided_inc_out" != *"Found incomplete lightXDM h
   "$guided_inc_out" != *"--shell-snippet zsh"* ||
   "$guided_inc_out" != *"Guided dry run complete"* ||
   "$guided_inc_out" == *"Configure auto-start hook"* ||
-  "$guided_inc_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma"$'\n'* ]]; then
+  "$guided_inc_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [incomplete markers fallback rc=$guided_inc_rc out=$guided_inc_out]"
 fi
@@ -33802,10 +33809,10 @@ guided_ro_steps="$(cat "$guided_ro_log" 2>/dev/null || true)"
 chmod 644 "$guided_case/edge_ro/.zprofile" 2>/dev/null || true
 if [[ $guided_ro_rc -ne 0 || "$guided_ro_out" != *"Cannot write shell configuration file"* ||
   "$guided_ro_out" != *"--shell-snippet zsh"* ||
-  "$guided_ro_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
-  "$guided_ro_out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+  "$guided_ro_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+  "$guided_ro_out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
   "$guided_ro_out" != *"lightXDM install complete!"* ||
-  "$guided_ro_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\npam:xfce\nsave:xfce'* ||
+  "$guided_ro_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ||
   "$guided_ro_steps" == *"hook:"* ]]; then
   guided_ok=0
   guided_report+=" [readonly zprofile live rc=$guided_ro_rc steps=$guided_ro_steps out=$guided_ro_out]"
@@ -33936,6 +33943,9 @@ for bad_lm in \
   "--login-mode autologin --no-keyring" \
   "--login-mode password --keyring gnome --no-keyring" \
   "--login-mode password --autologin" \
+  "--login-mode password --password-login" \
+  "--de xfce --dry-run --no-keyring --password-login --autologin" \
+  "--de xfce --dry-run --no-keyring --autologin --password-login" \
   "--login-mode password --pam-only --de xfce" \
   "--login-mode password --update" \
   "--login-mode password --fix" \
@@ -34834,6 +34844,56 @@ if [[ $lm_ok -eq 1 ]]; then
   pass "install.sh --login-mode <password|autologin> validation, dry-run, preflight guards, and round-trip switching"
 else
   fail "install.sh --login-mode checks:$lm_report"
+fi
+
+# Apply each guided password choice with the real login-mode helpers in the fixture.
+cp "$REPO_ROOT/dotfiles"/{.bash_profile,.xinitrc-xfce,.xinitrc-i3,.gpg-agent-gnome,lightxdm-gpg-agent-tty.desktop} "$lm_case/sim/dotfiles/"
+lm_login="$lm_case/etc/pam.d/login"
+lm_record="$lm_case/etc/lightxdm/pam-keyring"
+lm_override="$lm_case/getty.d/lightxdm-autologin.conf"
+printf 'auth       include      system-local-login\nsession    include      system-local-login\n' >"$lm_case/stock-login"
+cp "$lm_case/stock-login" "$lm_login"
+cp "$lm_case/stock-login" "$lm_login.lightxdm.bak"
+for guided_policy in 'xfce 1 gnome' 'xfce 2 none' 'fakewm 2 kwallet' 'fakewm 1 gnome' 'fakewm 3 none'; do
+  read -r guided_de guided_choice guided_backend <<<"$guided_policy"
+  guided_pick=4 guided_sessions="$guided_case/empty_sess"
+  if [[ "$guided_de" == fakewm ]]; then
+    guided_pick=1 guided_sessions="$guided_case/x11_sess"
+  fi
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$lm_override"
+  cp "$lm_case/stock-login" "$lm_case/expected-login"
+  guided_no_keyring=0
+  case "$guided_backend" in
+    gnome) printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$lm_case/expected-login" ;;
+    kwallet) printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/expected-login" ;;
+    none) guided_no_keyring=1 ;;
+  esac
+  guided_pw_rc=0
+  guided_pw_out="$(printf '%s\n' "$guided_pick" "$guided_choice" y |
+    STUB_PACMAN_EXIT=1 SESSION_ROOT="$guided_sessions" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+  if [[ $guided_pw_rc -eq 0 && "$guided_pw_out" == *"TTY1 autologin: disable ($lm_override)"* && ! -e "$lm_override" &&
+    ( ( $guided_no_keyring -eq 1 && ! -e "$lm_record" ) ||
+      ( $guided_no_keyring -eq 0 && "$(cat "$lm_record" 2>/dev/null)" == "$guided_backend" ) ) ]] &&
+    grep -Eq '^Equivalent command: .* --password-login$' <<<"$guided_pw_out" &&
+    cmp -s "$lm_login" "$lm_case/expected-login" &&
+    grep -Fxq "de=$guided_de" "$lm_choices" && grep -Fxq "no_keyring=$guided_no_keyring" "$lm_choices"; then
+    pass "guided password login for $guided_de previews and removes managed autologin with keyring=$guided_backend"
+  else
+    fail "guided password login for $guided_de with keyring=$guided_backend (rc=$guided_pw_rc, output=$guided_pw_out)"
+  fi
+done
+
+# The managed drop-in can disappear while another effective getty command still bypasses the password prompt.
+cp "$lm_choices" "$lm_case/choices.before"
+cp "$lm_login" "$lm_case/login.before"
+guided_pw_rc=0
+guided_pw_out="$(printf '4\n1\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
+  STUB_PACMAN_EXIT=1 SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
+  cmp -s "$lm_choices" "$lm_case/choices.before" && cmp -s "$lm_login" "$lm_case/login.before"; then
+  pass "guided password login checks the effective getty before changing PAM or saving choices"
+else
+  fail "guided password login with effective autologin (rc=$guided_pw_rc, output=$guided_pw_out)"
 fi
 
 # --dotfile-updates <diff|accept|dismiss|interactive>: option validation, diff, dry-run, accept, dismiss, interactive, and safety checks
