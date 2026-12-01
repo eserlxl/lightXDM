@@ -12,17 +12,18 @@ LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 readonly AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
 
 usage() {
-  echo "Usage: sudo bash $0 <username> | --disable; bash $0 --status [--json] | -h | --help" >&2
+  echo "Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
   exit 1
 }
 
 show_help() {
   cat <<EOF
-Usage: sudo bash $0 <username> | --disable; bash $0 --status [--json] | -h | --help
+Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help
 
 Turn passwordless TTY1 autologin on or off (changes apply at the next login or reboot).
   <username>  log <username> in on TTY1 without a password
   --disable   remove lightXDM's autologin drop-in
+  --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
   --status    show whether autologin is enabled; read-only, no sudo needed
   --json      with --status, print the read-only status as structured JSON on stdout
   -h, --help  show this help
@@ -140,6 +141,68 @@ dropin_enables_autologin() {
     fi
   done < "$file"
   [[ $enabled -eq 1 ]]
+}
+
+verify_tty1_password_login() {
+  local unit=getty@tty1.service properties name value load_state="" fragment="" dropins query_ok=1 LC_ALL=C
+  local -a starts=()
+  properties="$(systemctl show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart "$unit")" || query_ok=0
+  while IFS='=' read -r name value; do
+    case "$name" in
+      LoadState) load_state="$value" ;;
+      FragmentPath) fragment="$value" ;;
+      DropInPaths) dropins="$value" ;;
+      ExecStart) starts+=("$value") ;;
+      *) query_ok=0 ;;
+    esac
+  done <<<"$properties"
+
+  # systemctl show joins argv with spaces, including older getty templates' -o argument.
+  # Confirm a direct console agetty with ordinary login arguments. A wrapper or custom
+  # login program can bypass the password prompt without using --autologin.
+  local exec_re='^\{ path=(/usr)?/s?bin/agetty ; argv\[\]=[^ ;]+ ([^;]+) ; ignore_errors=(yes|no) ; [^{}]* \}$'
+  local option='(--(noclear|noreset|noissue|keep-baud)|-o (-p )?-- \\u)'
+  # shellcheck disable=SC2016  # the term pattern matches a literal $TERM or ${TERM} argument
+  local speed='[0-9]+(,[0-9]+)*' term='(\$TERM|\$\{TERM\}|[[:alnum:]][[:alnum:]_.+-]*)'
+  local port='(-|tty1|%I)' args_re
+  args_re="^($option )*(($speed )?$port|$port $speed)( $term)?$"
+  if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]] &&
+    [[ ${BASH_REMATCH[2]} =~ $args_re ]]; then
+    return 0
+  fi
+
+  if [[ $query_ok -ne 1 ]]; then
+    echo "Error: Cannot verify TTY1 password login because systemctl could not inspect $unit." >&2
+  elif [[ "ExecStart=${starts[*]}" =~ $AUTOLOGIN_EXEC_RE ]]; then
+    echo "Error: The effective ExecStart of $unit still enables autologin." >&2
+  else
+    echo "Error: Cannot verify TTY1 password login from the effective ExecStart of $unit." >&2
+  fi
+  # With a single loaded command, the last [Service] ExecStart in systemctl cat
+  # names its source. Keep the manager's paths for units we cannot attribute.
+  local config source
+  if [[ -n "${dropins:-}" && ${#starts[@]} -eq 1 && -n "${starts[0]}" ]] && config="$(systemctl cat "$unit" 2>/dev/null)"; then
+    source="$(GETTY_FILES=" $fragment $dropins " awk '
+      /^# \// {
+        path = substr($0, 3)
+        sub(/ -> \/.*/, "", path)
+        if (!index(ENVIRON["GETTY_FILES"], " " path " ") && !index(ENVIRON["GETTY_FILES"], " \"" path "\" ")) ambiguous = 1
+        file = path; service = continued = 0
+      }
+      /^[[:space:]]*[#;]/ { next }
+      !continued && /^[[:space:]]*\[/ { service = ($0 ~ /^[[:space:]]*\[Service\][[:space:]]*$/) }
+      !continued && service && /^[[:space:]]*ExecStart[[:space:]]*=/ { source = file }
+      { continued = ($0 ~ /(^|[^\\])(\\\\)*\\$/) }
+      END { if (!ambiguous) print source }
+    ' <<<"$config")"
+    if [[ -n "$source" ]]; then
+      printf 'ExecStart is set in %s\n' "$source" >&2
+      return 1
+    fi
+  fi
+  [[ -z "$fragment" ]] || printf 'Unit file: %s\n' "$fragment" >&2
+  [[ -z "${dropins:-}" ]] || printf 'Applicable drop-ins: %s\n' "$dropins" >&2
+  return 1
 }
 
 show_status() {
@@ -309,7 +372,10 @@ main() {
     exit 0
   fi
 
-  if [[ $# -ne 1 || -z "$1" ]]; then
+  local require_password=0
+  if [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
+    require_password=1
+  elif [[ $# -ne 1 || -z "$1" ]]; then
     usage
   fi
 
@@ -348,6 +414,15 @@ main() {
       else
         echo "Keeping $LEGACY_OVERRIDE_FILE (not written by lightXDM)."
       fi
+    fi
+    if [[ $require_password -eq 1 ]]; then
+      # Also reload on retry when the managed drop-in has already been removed.
+      if ! systemctl daemon-reload; then
+        echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
+        return 1
+      fi
+      verify_tty1_password_login
+      return
     fi
     local drop_in LC_ALL=C
     for drop_in in "$OVERRIDE_DIR"/*.conf; do

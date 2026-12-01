@@ -2931,7 +2931,7 @@ write_keyring_pam_lines() (
 
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 configure_pam() {
-  local de preview="${2:-0}" keyring="${3:-gnome}"
+  local de preview="${2:-0}" keyring="${3:-gnome}" warn_autologin="${4:-1}"
   de=$1
 
   if [[ $preview -eq 1 ]]; then
@@ -2951,7 +2951,7 @@ configure_pam() {
       needs-root)
         printf '  unknown (needs root)\n'
         local autologin_note=""
-        if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
+        if [[ $warn_autologin -eq 1 ]] && check_active_autologin_dropin autologin_note; then
           printf '  note: TTY1 autologin is %s\n' "$autologin_note"
         fi
         return 0
@@ -3032,7 +3032,7 @@ configure_pam() {
       printf '  note: %s is not installed (/usr/lib/security/%s); install %s or the keyring will not unlock at login\n' "$module" "$module" "$module_package"
     fi
     local autologin_note=""
-    if [[ "${LOGIN_MODE_PASSWORD_PREVIEW:-0}" -ne 1 ]] && check_active_autologin_dropin autologin_note; then
+    if [[ $warn_autologin -eq 1 ]] && check_active_autologin_dropin autologin_note; then
       printf '  note: TTY1 autologin is %s\n' "$autologin_note"
     fi
     return 0
@@ -3095,6 +3095,7 @@ configure_pam() {
   fi
 
   # Autologin passes no password, so keyring unlock cannot work alongside it.
+  [[ $warn_autologin -eq 1 ]] || return 0
   local drop_in
   for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
     if dropin_enables_autologin "$drop_in"; then
@@ -10681,8 +10682,7 @@ run_login_mode() {
         bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
       _login_mode_print_keyring_only_preview "$ko_preview_out"
     else
-      local LOGIN_MODE_PASSWORD_PREVIEW=1
-      configure_pam "$target_de" 1 "$resolved_keyring" || return 1
+      configure_pam "$target_de" 1 "$resolved_keyring" 0 || return 1
     fi
     if [[ "$target_de" == "gnome" ]]; then
       configure_gnome_session_type "$target_de" "$real_user" 1 "$no_keyring" || return 1
@@ -10728,6 +10728,7 @@ run_login_mode() {
     _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" 1 || return 1
   fi
 
+  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable --require-password || return 1
   if [[ $no_keyring -eq 1 ]]; then
     local prior_keyring=""
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -10735,7 +10736,6 @@ run_login_mode() {
       # Read while the record and the keyring lines are still there (installs before the record have only the lines).
       prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
     fi
-    _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
     _login_mode_keyring_only || return 1
     if [[ "$target_de" == "gnome" ]]; then
       configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
@@ -10745,8 +10745,7 @@ run_login_mode() {
     return 0
   fi
 
-  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable || return 1
-  configure_pam "$target_de" 0 "$resolved_keyring" || return 1
+  configure_pam "$target_de" 0 "$resolved_keyring" 0 || return 1
   if [[ "$target_de" == "gnome" ]]; then
     configure_gnome_session_type "$target_de" "$real_user" 0 0 || return 1
   fi

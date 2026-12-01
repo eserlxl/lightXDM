@@ -33862,6 +33862,24 @@ if [[ "${1:-}" == "is-enabled" && "${2:-}" == "getty@tty1.service" ]]; then
   [[ "${LM_GETTY_STATE:-enabled}" == "masked" ]] && exit 0
   exit 0
 fi
+if [[ "$1" == daemon-reload ]]; then
+  exit "${LM_GETTY_RELOAD_RC:-0}"
+fi
+if [[ "$1" == show && " $* " == *" getty@tty1.service "* ]]; then
+  printf 'LoadState=%s\nFragmentPath=%s/getty@.service\nDropInPaths=%s\n' \
+    "${LM_GETTY_LOAD_STATE:-loaded}" "$SYSTEMD_RUN_DIR" "${LM_GETTY_DROPINS:-}"
+  exec_start="${LM_GETTY_EXEC-/usr/bin/agetty --noreset --noclear - linux}"
+  if [[ -n "$exec_start" ]]; then
+    printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
+      "${exec_start%% *}" "$exec_start"
+  else
+    echo 'ExecStart='
+  fi
+  exit "${LM_GETTY_SHOW_RC:-0}"
+fi
+if [[ "$1" == cat && "$2" == getty@tty1.service && -n "${LM_GETTY_CAT:-}" ]]; then
+  cat -- "$LM_GETTY_CAT"
+fi
 exit 0
 EOF
 
@@ -34146,6 +34164,84 @@ run_lm_sim_cmd() {
     LM_SUDO_LOG="$lm_sudo_log" \
     bash "$lm_case/sim/install.sh" "$@"
 }
+
+# A password switch must check the loaded command after removing the managed file, including on retry.
+lm_instance="$lm_case/getty.d/10-admin.conf"
+lm_template="$lm_case/getty@.service.d/20-admin login.conf"
+lm_terminal="$lm_case/getty.d/90-terminal.conf"
+lm_choices="$lm_case/home/.local/state/lightxdm/install-choices"
+mkdir -p "${lm_template%/*}"
+cat >"$lm_terminal" <<'EOF'
+[Service]
+Environment=LANG=C \
+  ExecStart=example
+EOF
+cp "$lm_case/etc/pam.d/login" "$lm_case/login.before"
+printf 'de=xfce\nno_packages=1\n' >"$lm_case/choices.before"
+for lm_check in instance template reload-error query-error empty custom login-options bad-unit; do
+  lm_pw_flags=()
+  lm_exec='/usr/bin/agetty --noclear tty1'
+  lm_source="" lm_paths="" lm_reload_rc=0 lm_show_rc=0 lm_load_state=loaded
+  lm_calls=$'systemctl daemon-reload\nsystemctl show'
+  case "$lm_check" in
+    instance) lm_source="$lm_instance"; lm_exec='/usr/bin/agetty --autologin=admin tty1' ;;
+    template) lm_source="$lm_template"; lm_exec='/sbin/agetty -a admin tty1'; lm_pw_flags=(--no-keyring) ;;
+    reload-error) lm_reload_rc=1; lm_calls='systemctl daemon-reload' ;;
+    query-error) lm_show_rc=1 ;;
+    empty) lm_exec=""; lm_pw_flags=(--no-keyring) ;;
+    custom) lm_exec='/usr/local/bin/tty-login tty1' ;;
+    login-options) lm_exec='/usr/bin/agetty -o -f admin tty1' ;;
+    bad-unit) lm_load_state=bad-setting ;;
+  esac
+  if [[ -n "$lm_source" ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-%s\n' "$lm_exec" >"$lm_source"
+    lm_paths="\"$lm_source\" $lm_terminal"
+    for lm_file in "$lm_source" "$lm_terminal"; do
+      printf '# %s\n' "$lm_file"
+      cat -- "$lm_file"
+    done >"$lm_case/getty.cat"
+  fi
+  if [[ "$lm_check" != template ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$lm_case/getty.d/lightxdm-autologin.conf"
+  fi
+  cp "$lm_case/choices.before" "$lm_choices"
+  : >"$lm_case/getty.log"
+  lm_pw_rc=0
+  lm_pw_out="$(LM_GETTY_EXEC="$lm_exec" LM_GETTY_DROPINS="$lm_paths" LM_GETTY_CAT="$lm_case/getty.cat" LM_GETTY_SHOW_RC="$lm_show_rc" \
+    LM_GETTY_LOAD_STATE="$lm_load_state" LM_GETTY_RELOAD_RC="$lm_reload_rc" LM_SYSCTL_LOG="$lm_case/getty.log" \
+    run_lm_sim_cmd --login-mode password "${lm_pw_flags[@]}" --non-interactive 2>&1)" || lm_pw_rc=$?
+  if [[ $lm_pw_rc -eq 0 || "$lm_pw_out" == *"Login mode switched"* || "$lm_pw_out" == *"Autologin disabled."* ||
+    "$lm_pw_out" != *"getty@tty1.service"* || -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    ( -n "$lm_source" && ( ! -f "$lm_source" || "$lm_pw_out" != *"still enables autologin"* ||
+      "$lm_pw_out" != *"$lm_source"* || "$lm_pw_out" == *"$lm_terminal"* ) ) ||
+    ( -z "$lm_source" && "$lm_pw_out" != *"Cannot verify TTY1 password login"* ) ||
+    "$(cat "$lm_case/getty.log")" != *"$lm_calls"* ]] ||
+    ! cmp -s "$lm_choices" "$lm_case/choices.before" || ! cmp -s "$lm_case/etc/pam.d/login" "$lm_case/login.before"; then
+    fail "password switch with $lm_check (rc=$lm_pw_rc, choices=$(cat "$lm_choices"), output=$lm_pw_out)"
+  else
+    pass "password switch verification ($lm_check) stops before changing PAM or saving choices"
+  fi
+  [[ -z "$lm_source" ]] || rm -f "$lm_source"
+done
+
+# A later password command wins even when an applicable file still contains --autologin.
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin admin tty1\n' >"$lm_instance"
+cat >"$lm_template" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear - ${TERM}
+EOF
+lm_pw_rc=0
+# shellcheck disable=SC2016  # systemd's argv contains literal \u and ${TERM}.
+lm_pw_out="$(LM_GETTY_EXEC='/sbin/agetty -o -p -- \u --noclear - ${TERM}' LM_GETTY_DROPINS="$lm_instance $lm_template" \
+  run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || lm_pw_rc=$?
+if [[ $lm_pw_rc -eq 0 && "$lm_pw_out" == *"Login mode switched to password login"* && "$lm_pw_out" != *"$lm_instance"* &&
+  -f "$lm_instance" && -f "$lm_template" ]] && grep -Fxq 'no_keyring=0' "$lm_choices"; then
+  pass "password switch accepts the effective password getty when it overrides autologin"
+else
+  fail "password switch with overridden autologin (rc=$lm_pw_rc, output=$lm_pw_out)"
+fi
+rm -f "$lm_instance" "$lm_template" "$lm_terminal"
 
 rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
 cat >"$lm_case/etc/pam.d/login" <<EOF
