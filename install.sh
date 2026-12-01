@@ -5975,8 +5975,7 @@ run_preflight() {
   if ! home_reason="$(check_home_dir_safe 2>&1)"; then
     diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     blockers=$((blockers + 1))
-    # --update and --setup-shell refuse that same home, so a hint naming one applies only after it is fixed. Set
-    # here, as home_reason also holds bash -x trace lines when the check passes.
+    # --update and --setup-shell refuse that same home, so a hint naming one applies only after it is fixed.
     home_wait=" once the Home directory check passes"
   fi
 
@@ -6761,8 +6760,7 @@ run_doctor() {
   if ! home_reason="$(check_home_dir_safe 2>&1)"; then
     diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
     issues=$((issues + 1))
-    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed. Set here,
-    # as home_reason also holds bash -x trace lines when the check passes.
+    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed.
     home_wait=" once the Home directory check passes"
   fi
   # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
