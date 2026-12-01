@@ -2832,6 +2832,7 @@ read_pam_file() {
 }
 
 # Check the login file (or its readable copy in $2) for authentication independent of the keyring hooks.
+# Return 1 for a missing authentication rule and 2 for a read failure.
 check_login_pam_auth() (
   local preview="$1" file="${2:-$LOGIN_FILE}" problem
   set -o pipefail
@@ -2859,7 +2860,7 @@ check_login_pam_auth() (
     else
       log "ERROR: Could not read $LOGIN_FILE."
     fi
-    return 1
+    return 2
   fi
   [[ -n "$problem" ]] || return 0
   if [[ $preview -eq 1 ]]; then
@@ -2953,7 +2954,7 @@ legacy_pam_backup_candidate() {
   fi
   # Without old keyring lines in the login file, an uninstall already restored the original;
   # a newer leftover backup may hold keyring lines and must not become the original.
-  login_content="$(read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null)" || return 0
+  login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 1
   grep -Fxq -f <(printf '%s\n' "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || return 0
   login_dir="$(dirname -- "$LOGIN_FILE")"
   local candidates=()
@@ -2980,7 +2981,7 @@ legacy_pam_backup_candidate() {
 
 adopt_legacy_pam_backup() {
   local old_backup
-  old_backup="$(legacy_pam_backup_candidate 0)"
+  old_backup="$(legacy_pam_backup_candidate 0)" || return 1
   if [[ -n "$old_backup" ]]; then
     log "Using $old_backup as the original $LOGIN_FILE backup."
     sudo mv -- "$old_backup" "${LOGIN_FILE}.lightxdm.bak" || return 1
@@ -3008,12 +3009,20 @@ pam_lines_to_add() {
 # has, the original backup lacks, and the chosen backend ($1 auth, $2 session line) no longer uses.
 pam_lines_to_remove() {
   local keep_auth="$1" keep_session="$2" preview="${3:-0}" backup_file="${LOGIN_FILE}.lightxdm.bak" line module="" login_content backup_content
-  if [[ ! -e "$backup_file" && ! -L "$backup_file" ]] &&
-    { [[ $preview -ne 0 ]] || ! pam_path_needs_sudo "$backup_file" 2 || { ! sudo test -e "$backup_file" && ! sudo test -L "$backup_file"; }; }; then
-    backup_file="$(legacy_pam_backup_candidate "$preview")"
+  # backup_login_pam_file replaces a symlink before editing, so it supplies no removal history.
+  if [[ -L "$backup_file" ]] ||
+    { [[ $preview -eq 0 && ! -e "$backup_file" ]] && pam_path_needs_sudo "$backup_file" 2 && sudo test -L "$backup_file"; }; then
+    return 0
+  fi
+  if [[ ! -e "$backup_file" ]] &&
+    { [[ $preview -ne 0 ]] || ! pam_path_needs_sudo "$backup_file" 2 || ! sudo test -e "$backup_file"; }; then
+    backup_file="$(legacy_pam_backup_candidate "$preview")" || return 1
   fi
   [[ -n "$backup_file" ]] || return 0
-  backup_content="$(read_pam_backup_file "$backup_file" "$preview" 2>/dev/null)" || return 0
+  if ! backup_content="$(read_pam_backup_file "$backup_file" "$preview" 2>/dev/null)"; then
+    log "ERROR: Could not read $backup_file."
+    return 1
+  fi
   login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 1
   [[ ! "$keep_auth" =~ (pam_[[:alnum:]_]+\.so) ]] || module="${BASH_REMATCH[1]}"
   for line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
@@ -3144,10 +3153,10 @@ configure_pam() {
       return 1
     fi
   fi
-  if ! check_login_pam_auth "$preview"; then
-    [[ $preview -eq 1 ]] && return 0
+  check_login_pam_auth "$preview" || {
+    [[ $? -eq 1 && $preview -eq 1 ]] && return 0
     return 1
-  fi
+  }
   local module auth_line session_line backend builtin_keyring=""
   if builtin_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null)"; then
     keyring="$builtin_keyring"
@@ -3168,20 +3177,20 @@ configure_pam() {
   esac
 
   if [[ $preview -eq 1 ]]; then
-    local additions removals="" removal preview_backup="${LOGIN_FILE}.lightxdm.bak"
+    local additions="" removals removal preview_backup="${LOGIN_FILE}.lightxdm.bak"
     if [[ ! -e "$preview_backup" && ! -L "$preview_backup" ]]; then
-      preview_backup="$(legacy_pam_backup_candidate 1)"
+      preview_backup="$(legacy_pam_backup_candidate 1)" || return 1
     fi
     if [[ -n "$preview_backup" && -f "$preview_backup" && ! -L "$preview_backup" && ! -r "$preview_backup" ]]; then
-      printf '  removals: unknown (needs root)\n'
+      printf '  removals: unknown (needs root)\n  additions: unknown (needs root)\n'
     else
-      removals="$(pam_lines_to_remove "$auth_line" "$session_line" 1)"
+      removals="$(pam_lines_to_remove "$auth_line" "$session_line" 1)" || return 1
+      additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 1)" || return 1
       while IFS= read -r removal; do
         [[ -n "$removal" ]] && printf '  remove: %s\n' "$removal"
       done <<<"$removals"
+      printf '%s\n' "${additions:-  no lines to add (already configured)}"
     fi
-    additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 1)"
-    printf '%s\n' "${additions:-  no lines to add (already configured)}"
     printf '  record: %s (%s)\n' "$PAM_KEYRING_STATE" "$backend"
     if [[ -n "$additions" ]]; then
       prepare_login_base_record 1 || return 1
@@ -3219,8 +3228,6 @@ configure_pam() {
   if [[ -n "${UPDATE_LOGIN_SUM:-}" ]]; then
     ensure_safe_state_dir "$PAM_LOGIN_BASE_STATE" || return 1
   fi
-  adopt_legacy_pam_backup || return 1
-
   local package
   if [[ "$module" == "pam_kwallet5.so" ]]; then
     package="kwallet-pam"
@@ -3234,6 +3241,7 @@ configure_pam() {
   local removals additions stale_line
   removals="$(pam_lines_to_remove "$auth_line" "$session_line" 0)" || return 1
   additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 0)" || return 1
+  adopt_legacy_pam_backup || return 1
   if [[ -n "$additions" ]]; then
     prepare_login_base_record 0 || return 1
   fi

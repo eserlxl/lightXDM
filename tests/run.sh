@@ -464,6 +464,42 @@ else
   fail "configure_pam GNOME Keyring (content=$second_run)"
 fi
 
+# Both KWallet rules exist, but a switch still needs the backup to identify the GNOME rules to remove.
+cp -- "$LOGIN_FILE" "$TMP_DIR/pam-before-read-error"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$TMP_DIR/pam-before-read-error"
+for pam_failed_read in read_pam_backup_file check_login_pam_auth pam_lines_to_remove pam_lines_to_add legacy_pam_backup_candidate; do
+  for pam_preview in 0 1; do
+    pam_read_backup="${LOGIN_FILE}.lightxdm.bak"
+    if [[ "$pam_failed_read" == pam_lines_to_add || "$pam_failed_read" == legacy_pam_backup_candidate ]]; then
+      rm -f -- "$pam_read_backup"
+      pam_read_backup="${LOGIN_FILE}.lightxde.bak.1"
+      write_stock_login "$pam_read_backup"
+    fi
+    cp -- "$TMP_DIR/pam-before-read-error" "$LOGIN_FILE"
+    printf 'gnome\n' >"$PAM_KEYRING_STATE"
+    status=0
+    output="$(
+      # shellcheck disable=SC2317,SC2329  # configure_pam calls these readers indirectly
+      if [[ "$pam_failed_read" == read_pam_backup_file ]]; then
+        read_pam_backup_file() { return 1; }
+      else
+        read_pam_file() {
+          [[ ${FUNCNAME[1]} != "$pam_failed_read" ]] || return 1
+          cat -- "$1"
+        }
+      fi
+      configure_pam plasma "$pam_preview" 2>&1
+    )" || status=$?
+    if [[ $status -ne 0 && -f "$pam_read_backup" && "$output" != *"already exists"* && "$output" != *"already configured"* ]] &&
+      cmp -s -- "$LOGIN_FILE" "$TMP_DIR/pam-before-read-error" && cmp -s -- "$PAM_KEYRING_STATE" <(printf 'gnome\n'); then
+      pass "configure_pam preserves the login stack and backend on a read error in $pam_failed_read (preview=$pam_preview)"
+    else
+      fail "configure_pam $pam_failed_read read error (preview=$pam_preview, status=$status, output=$output)"
+    fi
+  done
+done
+rm -f -- "${LOGIN_FILE}.lightxde.bak.1"
+
 # Case 8: configure_pam appends GNOME Keyring lines for non-Plasma desktops
 for non_plasma_de in xfce lxqt lxde mate cinnamon budgie i3 dwm; do
   write_stock_login
@@ -16865,13 +16901,14 @@ if [[ $EUID -ne 0 ]]; then
   mkdir -p "$pam_perm_case/leg"
   write_stock_login "$pam_perm_case/leg/login.lightxde.bak.1751000000"
   cp "$pam_perm_case/leg/login.lightxde.bak.1751000000" "$pam_perm_case/leg/login"
-  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$pam_perm_case/leg/login"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$pam_perm_case/leg/login"
   chmod 000 "$pam_perm_case/leg/login.lightxde.bak.1751000000"
   # shellcheck disable=SC2016
   leg_prev_out="$(env LOGIN_FILE="$pam_perm_case/leg/login" PAM_KEYRING_STATE="$pam_perm_case/etc/pam-keyring" \
     bash -c 'source "$1/install.sh" && configure_pam plasma 1' _ "$REPO_ROOT" 2>&1)"
   chmod 644 "$pam_perm_case/leg/login.lightxde.bak.1751000000"
-  if [[ "$leg_prev_out" != *'  removals: unknown (needs root)'* || "$leg_prev_out" == *'Permission denied'* ]]; then
+  if [[ "$leg_prev_out" != *'  removals: unknown (needs root)'* || "$leg_prev_out" != *'  additions: unknown (needs root)'* ||
+    "$leg_prev_out" == *'already configured'* || "$leg_prev_out" == *'Permission denied'* ]]; then
     pam_perm_report+=" [unreadable legacy backup preview: $leg_prev_out]"
   fi
 
