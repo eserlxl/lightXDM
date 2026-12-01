@@ -217,6 +217,22 @@ cat >"$STUB_BIN/chown" <<'EOF'
 exit 0
 EOF
 
+# unshare -r maps the fixture owner to root. Report a desktop UID for an explicit
+# uninstall home, then remap the same fixture owner to the requested UID and GID for cleanup.
+cat >"$STUB_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ $EUID -eq 0 && $# -eq 4 && "$1 $2 $3" == "-c %u --" && "$4" == "${TARGET_HOME:-}" ]]; then
+  printf '%s\n' "${STUB_HOME_UID:-1000}"
+else
+  command -p stat "$@"
+fi
+EOF
+cat >"$STUB_BIN/setpriv" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1
+command -p unshare --map-user "$2" --map-group "$4" -- env -i "${@:8}"
+EOF
+
 # No account is systemd-homed unless a test says so: never ask the host's homed.
 cat >"$STUB_BIN/homectl" <<'EOF'
 #!/usr/bin/env bash
@@ -229,6 +245,10 @@ EOF
 # getent, so a check can give the stub a host account whose shell is not bash.
 cat >"$STUB_BIN/getent" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == passwd && "${2:-}" == 1000 && -n "${TARGET_HOME:-}" ]]; then
+  printf 'testuser:x:1000:1001::%s:/bin/bash\n' "$TARGET_HOME"
+  exit 0
+fi
 if [[ $# -eq 2 && "$1" == passwd && -n "${USER:-}" && "$2" == "$USER" ]]; then
   if [[ -n "${STUB_GETENT_HOST:-}" ]]; then
     entry="$("$STUB_GETENT_HOST" "$@")" || exit
@@ -241,7 +261,7 @@ fi
 command -p getent "$@"
 EOF
 
-chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent"
+chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv"
 for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
@@ -2651,7 +2671,7 @@ if [[ $can_unshare -eq 0 ]]; then
 else
   no_cmp_bin="$TMP_DIR/no_cmp_bin"
   mkdir -p "$no_cmp_bin"
-  for tool in bash dirname cp rm mv sha256sum sed tail cat grep mktemp readlink tee; do
+  for tool in bash dirname cp rm mv sha256sum sed tail cat grep mktemp readlink tee stat getent setpriv env rmdir; do
     ln -sf "$(command -v "$tool")" "$no_cmp_bin/$tool"
   done
   ln -sf "$STUB_BIN/systemctl" "$no_cmp_bin/systemctl"
@@ -2802,6 +2822,99 @@ EOF
   else
     fail "uninstall.sh SUDO_USER resolution (status=$status_sudo, output=$output_sudo, log=$log_content)"
   fi
+fi
+
+# Case 34b: record the effective UID and GID of mutations on each side of the uninstall privilege change.
+if [[ $can_unshare -eq 0 ]]; then
+  skip "uninstall.sh runs home cleanup as the target and system restoration as root (unshare -r unavailable)"
+else
+  identity_dir="$TMP_DIR/uninstall_identity"
+  identity_home="$identity_dir/user home"
+  identity_state="$identity_home/.local/state/lightxdm"
+  mkdir -p "$identity_dir/bin" "$identity_dir/etc"
+  cat >"$identity_dir/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == passwd ]] || exit 2
+case "$2" in
+  desktop | 1000) printf 'desktop:x:1000:%s::%s/user home:/bin/bash\n' "${STUB_DESKTOP_GID:-2001}" "${0%/bin/*}" ;;
+  invoker) printf 'invoker:x:3000:3000::%s:/bin/bash\n' "${0%/bin/*}/invoker" ;;
+  0) printf 'root:x:0:0::/root:/bin/bash\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$identity_dir/bin/record" <<'EOF'
+#!/usr/bin/env bash
+dir="${0%/bin/*}"
+tool="${0##*/}"
+scope=system
+for arg do
+  [[ "$arg" != *"$dir/user home/"* ]] || scope=home
+done
+printf '%s %s:%s %s %s\n' "$scope" "$EUID" "$(command -p id -g)" "$tool" "${!#}" >>"$dir/ids"
+[[ "$tool ${!#}" != "$(<"$dir/fail-on")" ]] || exit 42
+PATH="${PATH#"${0%/*}:"}"
+exec "$tool" "$@"
+EOF
+  chmod +x "$identity_dir/bin/"{getent,record}
+  for tool in awk mktemp chmod chown cp mv rm rmdir systemctl; do
+    ln -s record "$identity_dir/bin/$tool"
+  done
+  for identity_case in explicit sudo unknown root root-group hook dotfile state; do
+    rm -rf -- "$identity_home"
+    mkdir -p "$identity_home/zsh" "$identity_state"
+    printf '%s\n' '# keep' '# >>> lightXDM TTY1 auto-start >>>' 'managed' '# <<< lightXDM TTY1 auto-start <<<' >"$identity_home/zsh/.zprofile"
+    printf 'edited\n' >"$identity_home/.bash_profile"
+    printf 'original\n' >"$identity_home/.bash_profile.lightxdm.bak"
+    : >"$identity_home/.bash_profile.lightxdm-new"
+    printf 'zsh/.zprofile\n' >"$identity_state/installed-shell-hooks"
+    printf 'stock PAM\n' >"$identity_dir/etc/login.lightxdm.bak"
+    printf 'stock Polkit\n' >"$identity_dir/etc/polkit.lightxdm.bak"
+    printf 'sddm.service\n' >"$identity_dir/etc/dm"
+    : >"$identity_dir/ids"
+    failed_operation=""
+    identity_target=(TARGET_HOME="$identity_home" SUDO_USER=invoker)
+    case "$identity_case" in
+      sudo) identity_target=(-u TARGET_HOME SUDO_USER=desktop) ;;
+      unknown) identity_target+=(STUB_HOME_UID=98765) ;;
+      root) identity_target+=(STUB_HOME_UID=0) ;;
+      root-group) identity_target+=(STUB_DESKTOP_GID=0) ;;
+      hook) failed_operation="mv $identity_home/zsh/.zprofile" ;;
+      dotfile) failed_operation="rm $identity_home/.bash_profile.lightxdm-new" ;;
+      state) failed_operation="rmdir $identity_state" ;;
+    esac
+    printf '%s\n' "$failed_operation" >"$identity_dir/fail-on"
+    rc=0
+    output="$(env "${identity_target[@]}" PATH="$identity_dir/bin:$PATH" OVERRIDE_DIR="$identity_dir/etc/getty.d" \
+      LOGIN_FILE="$identity_dir/etc/login" POLKIT_RULE="$identity_dir/etc/polkit" DM_STATE_FILE="$identity_dir/etc/dm" \
+      GNOME_SESSION_TYPE_DEST="$identity_dir/etc/gnome" PAM_LOGIN_BASE_STATE="$identity_dir/etc/base" PAM_KEYRING_STATE="$identity_dir/etc/keyring" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || rc=$?
+    ids="$(cat "$identity_dir/ids")"
+    case "$identity_case" in
+      explicit | sudo)
+        if [[ $rc -eq 0 && "$ids" == *"home 1000:2001 mktemp "* && "$ids" == *"home 1000:2001 mv $identity_home/.bash_profile.lightxdm-edited"* &&
+          "$ids" == *"home 1000:2001 rmdir $identity_state"* && "$ids" == *"system 0:0 mv $identity_dir/etc/login"* &&
+          "$ids" == *"system 0:0 mv $identity_dir/etc/polkit"* && "$ids" == *"system 0:0 systemctl sddm.service"* &&
+          "$(<"$identity_home/zsh/.zprofile")" == '# keep' && "$(<"$identity_home/.bash_profile")" == original &&
+          "$(<"$identity_home/.bash_profile.lightxdm-edited")" == edited && ! -e "$identity_state" ]] &&
+          ! grep -Evq '^(home 1000:2001|system 0:0) ' "$identity_dir/ids"; then
+          pass "uninstall.sh uses the $identity_case target UID and primary GID for every home mutation and root for system restoration"
+        else
+          fail "uninstall.sh $identity_case target identity (rc=$rc, ids=$ids, output=$output)"
+        fi ;;
+      unknown | root | root-group)
+        if [[ $rc -ne 0 && -z "$ids" && "$output" == *"Could not resolve"* && -f "$identity_home/.bash_profile.lightxdm.bak" && -f "$identity_state/installed-shell-hooks" ]]; then
+          pass "uninstall.sh refuses the $identity_case account before making changes"
+        else
+          fail "uninstall.sh $identity_case account (rc=$rc, ids=$ids, output=$output)"
+        fi ;;
+      *)
+        if [[ $rc -ne 0 && -e "${failed_operation#* }" && -f "$identity_dir/etc/dm" && "$ids" == *"home 1000:2001 $failed_operation"* ]]; then
+          pass "uninstall.sh propagates a $identity_case cleanup failure"
+        else
+          fail "uninstall.sh $identity_case (rc=$rc, ids=$ids, output=$output)"
+        fi ;;
+    esac
+  done
 fi
 
 # Case 35: install_packages for gnome and lxde installs minimal session packages without gdm, lxdm, or bare group names
@@ -17027,7 +17140,7 @@ exit 0
 EOF
 cat >"$atomic_dir/priv/bin/getent" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
+if [[ "${1:-}" == "passwd" && ( "${2:-}" == "testuser" || "${2:-}" == 1000 ) ]]; then
   printf 'testuser:x:1000:1000::/home/testuser:/bin/bash\n'
   exit 0
 fi
@@ -28882,7 +28995,7 @@ cat >"$setup_shell_bin/i3" <<'EOF'
 exit 0
 EOF
 chmod +x "$setup_shell_bin/"{id,getent,sudo,systemctl,pacman,startx,i3}
-cp "$STUB_BIN/homectl" "$setup_shell_bin/"
+cp "$STUB_BIN/"{homectl,stat,setpriv} "$setup_shell_bin/"
 
 run_setup_shell_cmd() {
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \

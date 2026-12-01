@@ -531,9 +531,8 @@ cleanup_shell_hooks() {
   home_dir_is_safe ".local/state/lightxdm" || rc=$?
   if [[ $rc -eq 3 ]]; then
     dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-    if [[ $dry_run -eq 1 && $EUID -ne 0 ]]; then
-      DRY_NEEDS_ROOT=true
-    fi
+    [[ $dry_run -eq 1 ]] || return 1
+    DRY_NEEDS_ROOT=true
   elif [[ $rc -eq 0 ]]; then
     if [[ -L "$hooks_file" ]]; then
       dry_warn_err "Warning: Refusing symlinked shell hook record $hooks_file."
@@ -544,9 +543,8 @@ cleanup_shell_hooks() {
         done <"$hooks_file"
       else
         dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-        if [[ $dry_run -eq 1 && $EUID -ne 0 ]]; then
-          DRY_NEEDS_ROOT=true
-        fi
+        [[ $dry_run -eq 1 ]] || return 1
+        [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
       fi
     fi
   fi
@@ -570,10 +568,9 @@ cleanup_shell_hooks() {
       continue
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
-      if [[ $dry_run -eq 1 ]]; then
-        [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-        append_dry_shell_hook_json "$target" "unknown-needs-root"
-      fi
+      [[ $dry_run -eq 1 ]] || return 1
+      DRY_NEEDS_ROOT=true
+      append_dry_shell_hook_json "$target" "unknown-needs-root"
       continue
     elif [[ $rc -ne 0 ]]; then
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "absent"
@@ -590,10 +587,9 @@ cleanup_shell_hooks() {
     fi
     if [[ ! -r "$target" ]]; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
-      if [[ $dry_run -eq 1 ]]; then
-        [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-        append_dry_shell_hook_json "$target" "unknown-needs-root"
-      fi
+      [[ $dry_run -eq 1 ]] || return 1
+      [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
+      append_dry_shell_hook_json "$target" "unknown-needs-root"
       continue
     fi
 
@@ -621,7 +617,7 @@ cleanup_shell_hooks() {
 
     tmp="$(mktemp "${target%/*}/.${target##*/}.lightxdm.XXXXXX")" || {
       echo "Warning: Failed to create temp file for $target; leaving untouched." >&2
-      continue
+      return 1
     }
     if ! awk -v b="$SHELL_HOOK_BEGIN" -v e="$SHELL_HOOK_END" '
       $0 == b { skip = 1; next }
@@ -630,23 +626,17 @@ cleanup_shell_hooks() {
     ' "$target" >"$tmp"; then
       rm -f -- "$tmp"
       echo "Warning: Failed stripping managed hook from $target." >&2
-      continue
+      return 1
     fi
 
     if [[ ! -s "$tmp" ]]; then
       rm -f -- "$tmp" "$target"
       echo "Removed managed lightXDM shell hook file $target."
     else
-      if [[ $EUID -eq 0 ]]; then
-        if ! chown --reference="$target" -- "$tmp"; then
-          rm -f -- "$tmp"
-          continue
-        fi
-      fi
       if ! { chmod --reference="$target" -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
         rm -f -- "$tmp"
         echo "Warning: Failed updating $target; leaving untouched." >&2
-        continue
+        return 1
       fi
       echo "Removed managed lightXDM TTY1 auto-start hook from $target."
     fi
@@ -678,6 +668,7 @@ cleanup_home_dotfiles() {
           append_dry_dotfile_json "$dotfile" "$home/$dotfile" "unknown-needs-root" false false false ""
         else
           dry_warn_err "Warning: Cannot access parent directory of $home/$dotfile; skipping dotfile cleanup."
+          return 1
         fi
       else
         [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$home/$dotfile" "absent" false false false ""
@@ -814,13 +805,12 @@ cleanup_home_state_dir() {
       DRY_STATE_DIR_STATUS="refused-symlink-dir"
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $state_dir; skipping state file lookup."
-      if [[ $dry_run -eq 1 ]]; then
-        [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-        DRY_STATE_DIR_STATUS="unknown-needs-root"
-        for state_file in "${state_files[@]}"; do
-          append_dry_state_file_json "$state_file" "$state_dir/$state_file" "unknown-needs-root"
-        done
-      fi
+      [[ $dry_run -eq 1 ]] || return 1
+      DRY_NEEDS_ROOT=true
+      DRY_STATE_DIR_STATUS="unknown-needs-root"
+      for state_file in "${state_files[@]}"; do
+        append_dry_state_file_json "$state_file" "$state_dir/$state_file" "unknown-needs-root"
+      done
     elif [[ $dry_run -eq 1 ]]; then
       for state_file in "${state_files[@]}"; do
         append_dry_state_file_json "$state_file" "$state_dir/$state_file" "absent"
@@ -847,7 +837,7 @@ cleanup_home_state_dir() {
       DRY_STATE_DIR_STATUS="remove"
       DRY_STATE_DIR_REMOVE=true
     else
-      rmdir --ignore-fail-on-non-empty -- "$state_dir" 2>/dev/null || true
+      rmdir --ignore-fail-on-non-empty -- "$state_dir"
     fi
   fi
 }
@@ -1589,7 +1579,7 @@ main() {
 
   # --keyring-only touches only PAM, so it needs no target home.
   if [[ $keyring_only -eq 0 ]]; then
-    local passwd_entry target_uid="" home_user="" home_fix env_name env_value
+    local passwd_entry="" target_uid="" target_gid account_uid home_user="" home_fix env_name env_value
     # Only a root run acts for SUDO_USER; under `sudo -u <user>` SUDO_USER names the invoking user, not the target.
     if [[ -z "${TARGET_HOME:-}" && $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
       if passwd_entry="$(getent passwd "$SUDO_USER")"; then
@@ -1647,6 +1637,20 @@ main() {
     if [[ ! -d "$TARGET_HOME" ]]; then
       echo "Error: Target home directory does not exist: $TARGET_HOME" >&2
       exit 1
+    fi
+    if [[ $dry_run -eq 0 ]]; then
+      # An explicit TARGET_HOME selects its owner, even when sudo was invoked by another user.
+      if [[ -z "$passwd_entry" ]]; then
+        if ! target_uid="$(stat -c %u -- "$TARGET_HOME")" || ! passwd_entry="$(getent passwd "$target_uid")"; then
+          echo "Error: Could not resolve the account owning $TARGET_HOME." >&2
+          return 1
+        fi
+      fi
+      IFS=: read -r _ _ account_uid target_gid _ <<<"$passwd_entry"
+      if [[ "$account_uid" != "$target_uid" || ! "$target_uid" =~ ^[1-9][0-9]*$ || ! "$target_gid" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: Could not resolve a non-root UID and GID for $TARGET_HOME." >&2
+        return 1
+      fi
     fi
   fi
 
@@ -1726,8 +1730,15 @@ main() {
     echo "No Polkit rule found; skipping."
   fi
 
-  cleanup_home_dotfiles
-  cleanup_home_state_dir
+  # Drop privileges for the cleanup functions themselves, including their shell redirections.
+  # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
+  setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env -- \
+    env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" \
+    bash -ec '
+      source "$1"
+      cleanup_home_dotfiles
+      cleanup_home_state_dir
+    ' bash "$SCRIPT_DIR/uninstall.sh" || return $?
 
   # Re-enable only display managers disabled by the installer
   local re_enabled=()
