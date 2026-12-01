@@ -24356,11 +24356,11 @@ fi
 # type file, a block without its user gate, and a type file left without the block. A symlinked state path names
 # --update instead, which does not stop on display-manager.service, so its remedy waits for the Home directory check
 # alone. Every row runs with a safe home, then with a home symlink root alone does not control (a missing home would
-# hide the launcher fixtures from the doctor), where the remedies wait for both checks; the no-desktop row and the
-# five launcher rows run a third time on that home without display-manager.service, where they wait for the Home
-# directory check alone.
-for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,state-ro,state-ro-link,state-ro-no-desktop,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
-  refused-no-unit:{no-desktop,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir}; do
+# hide the launcher fixtures from the doctor), where the remedies wait for both checks; the no-desktop row, the four
+# rows of a state directory lightXDM cannot write and the five launcher rows run a third time on that home without
+# display-manager.service, where they wait for the Home directory check alone.
+for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,state-ro,state-ro-link,state-ro-no-desktop,state-ro-dir,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
+  refused-no-unit:{no-desktop,state-ro,state-ro-link,state-ro-no-desktop,state-ro-dir,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir}; do
   IFS=: read -r doc_dm_home doc_dm_row <<<"$doc_dm_case"
   reset_doctor_gnome_fixture
   [[ "$doc_dm_home" == refused-no-unit ]] ||
@@ -24427,6 +24427,16 @@ for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file
       printf 'no_packages=0\n' >"$doctor_state/lightxdm/install-choices"
       chmod 555 "$doctor_state/lightxdm"
       printf -v doc_dm_want 'Install choices: FAIL (%s/install-choices has no desktop recorded and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-dir)
+      # As a user only too; the mode goes back after the run, as the next reset's rm -rf could not empty the directory.
+      # The re-run's mv -T cannot replace a directory, so the remedy names its removal.
+      [[ $EUID -ne 0 ]] || continue
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then remove %s/install-choices (not a regular file) and re-run %s --de <id>' \
         "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
       ;;
     wl-link)
