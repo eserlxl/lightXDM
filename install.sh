@@ -3398,23 +3398,23 @@ configure_gnome_session_type() (
   fi
 )
 
-# Find unit $1's linked unit file: its first file in the unit path (as display_manager_unit_file finds it) when that is a
-# link whose target, read as systemd reads it (made absolute against the link's directory, the directories on its way
-# resolved, its last component kept), lies outside the unit path (systemctl link, or systemctl enable /path). systemctl
-# disable deletes that link along with the unit's others. Writes the link to $2 and its target, made absolute, to $3,
-# when given; returns 0 when systemctl link can put it back (the target is named after the unit and is not itself a
-# link, as link refuses a linked unit file), 2 when it cannot, and 1 when the unit's file is no linked unit file. A
-# template instance has none of its own: its disable keeps the template's file, which the uninstall's enable reuses.
+# Find unit $1's linked unit file: its entry in the first unit directory (/etc/systemd/system), which systemctl disable
+# deletes along with the unit's other links, when that is a link whose target, read as systemd reads it (made absolute
+# against the link's directory, the directories on its way resolved, its last component kept), lies outside the unit
+# path (systemctl link, or systemctl enable /path). A unit whose first file lies further down the unit path (linked
+# there by hand) keeps it through the disable, so the uninstall's enable finds it: it has none. Writes the link to $2
+# and its target, made absolute, to $3, when given; returns 0 when systemctl link can put it back (the target is named
+# after the unit and is not itself a link, as link refuses a linked unit file), 2 when it cannot, and 1 when the unit
+# has no linked unit file. A template instance has none of its own: its disable keeps the template's file, which the
+# uninstall's enable reuses.
 # shortcut: an instance linked by hand with no template file in the unit path counts too; check for that file if such a
 # layout turns up.
 linked_unit_file() {
-  local unit="$1" link_var="${2:-}" target_var="${3:-}" unit_dir unit_dirs=() link="" target resolved
+  local unit="$1" link_var="${2:-}" target_var="${3:-}" unit_dir unit_dirs=() link target resolved
   [[ "$unit" != *@?*.service ]] || return 1
   IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-$SYSTEMD_DEFAULT_UNIT_DIRS}"
-  for unit_dir in "${unit_dirs[@]}"; do
-    [[ -n "$link" || ! -f "$unit_dir/$unit" || ! -s "$unit_dir/$unit" ]] || link="$unit_dir/$unit"
-  done
-  [[ -L "$link" ]] && target="$(readlink -- "$link" 2>/dev/null)" || return 1
+  link="${unit_dirs[0]}/$unit"
+  [[ -L "$link" && -f "$link" && -s "$link" ]] && target="$(readlink -- "$link" 2>/dev/null)" || return 1
   [[ "$target" == /* ]] || target="${link%/*}/$target"
   # A target right under / has an empty parent, which readlink fails on with no output: '/<name>' then.
   resolved="$(readlink -m -- "${target%/*}")/${target##*/}"
@@ -3457,7 +3457,10 @@ record_and_disable_unit() {
       # disable would delete for good (the install stops on it), or the link-back of the unit's linked unit file.
       local dm_off="run: sudo systemctl disable $unit" dm_fix="" dm_why=""
       if display_manager_unit_file "" dm_fix dm_why && [[ "$dm_why" == "disabling $unit "* ]]; then
-        dm_off="move display-manager.service aside (disabling $unit would delete its link for good): ${dm_fix#move it aside with: }"
+        dm_why="disabling $unit would delete its link for good"
+        [[ "$unit" != display-manager.service || $linked_rc -ne 0 ]] ||
+          dm_why='graphical.target starts it by that name, so a disable and link-back would start it again'
+        dm_off="move display-manager.service aside ($dm_why): ${dm_fix#move it aside with: }"
       elif [[ $linked_rc -eq 0 ]]; then
         printf -v dm_off 'run: sudo systemctl disable %s && sudo systemctl link -- %q' "$unit" "$unit_linked"
       elif [[ $linked_rc -eq 2 ]]; then
@@ -3495,7 +3498,8 @@ record_and_disable_unit() {
     printf '%s\n' "${kept[@]}" | sudo install -TDm644 /dev/stdin "$DM_STATE_FILE" || return
   fi
   sudo systemctl disable "$unit" || return
-  # The disable deleted the unit's linked unit file too: linked back, uninstall.sh's systemctl enable restores the unit.
+  # The disable deleted the unit's link to its linked unit file in /etc/systemd/system too: linked back, uninstall.sh's
+  # systemctl enable restores the unit.
   if [[ $linked_rc -eq 0 ]] && ! sudo systemctl link -- "$unit_linked"; then
     log "WARNING: Could not link $unit's unit file back; uninstall.sh needs it to re-enable $unit. Run: $(printf 'sudo systemctl link -- %q' "$unit_linked")"
   elif [[ $linked_rc -eq 2 ]]; then
@@ -3543,16 +3547,17 @@ check_tty1_getty() {
 # that is not the own file of the unit it resolves to (-ef, as uninstall.sh tests it), where the enable links the unit's
 # own file instead, or nothing; or the unit's own file is a linked unit file (systemctl link, or systemctl enable /path)
 # that systemctl link cannot put back once the disable deletes it (linked_unit_file). One it can put back is no stop:
-# record_and_disable_unit links it back right after the disable, so the enable finds it. systemd reads the link by its
-# own target, made absolute, with the directories on its way resolved (links followed) and its last component kept.
-# Inside the unit path that target is an alias, resolved by its name there: a plain .service name (systemd rejects a
-# template or instance as this alias) that is not masked. A runtime mask ('masked-runtime') is gone at the next boot:
-# when the unit's file declares Alias=display-manager.service (and is no linked unit file systemctl link cannot put
-# back), unmasking it makes the unit enabled, which the install disables and uninstall.sh restores, so that is the
-# remedy; every other target is moved aside. Outside the unit path, the link is a linked unit file that systemd loads as
-# display-manager.service itself, whatever the target is named and however a unit of that name is masked. Writes what
-# is there to $1, the remedy to $2, why disabling display managers does not settle it to $3 and the unit that remedy
-# unmasks to $4 (left as it is for a move), when given, for the messages.
+# record_and_disable_unit links it back right after the disable, so the enable finds it; but display-manager.service
+# itself counts as well, with its own reason: graphical.target wants that name, so linked back it would start again.
+# systemd reads the link by its own target, made absolute, with the directories on its way resolved (links followed) and
+# its last component kept. Inside the unit path that target is an alias, resolved by its name there: a plain .service
+# name (systemd rejects a template or instance as this alias) that is not masked. A runtime mask ('masked-runtime') is
+# gone at the next boot: when the unit's file declares Alias=display-manager.service (and is no linked unit file
+# systemctl link cannot put back), unmasking it makes the unit enabled, which the install disables and uninstall.sh
+# restores, so that is the remedy; every other target is moved aside. Outside the unit path, the link is a linked unit
+# file that systemd loads as display-manager.service itself, whatever the target is named and however a unit of that
+# name is masked. Writes what is there to $1, the remedy to $2, why disabling display managers does not settle it to $3
+# and the unit that remedy unmasks to $4 (left as it is for a move), when given, for the messages.
 display_manager_unit_file() {
   local out_var="${1:-}" fix_var="${2:-}" why_var="${3:-}" unmask_var="${4:-}" unit_target unit_final unit_name unit_dir
   local unit_dirs=() unit_file="" unit_state="" unit_linked="" in_path=0 relink=0 handover=0 linked_rc=0
@@ -3587,6 +3592,7 @@ display_manager_unit_file() {
   done
   linked_unit_file "$unit_name" "" unit_linked || linked_rc=$?
   [[ $linked_rc -ne 2 ]] || relink=1
+  [[ "$unit_name" != display-manager.service ]] || relink=1
   if [[ $in_path -eq 0 ]]; then
     [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
     [[ "$DISPLAY_MANAGER_LINK" -ef "$unit_file" ]] || relink=1
@@ -3609,6 +3615,8 @@ display_manager_unit_file() {
     [[ -z "$out_var" ]] || printf -v "$out_var" "%s links to %s, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1" \
       "$DISPLAY_MANAGER_LINK" "$unit_target"
     [[ -z "$why_var" ]] || printf -v "$why_var" 'disabling %s would delete that link, and uninstall.sh could not link it back' "$unit_name"
+    [[ -z "$why_var" || "$unit_name" != display-manager.service ]] ||
+      printf -v "$why_var" 'disabling display-manager.service cannot hand the display over: graphical.target wants that name, so linked back it would start again'
     return 0
   fi
   [[ $handover -ne 1 ]] || return 1

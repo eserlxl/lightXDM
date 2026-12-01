@@ -14613,6 +14613,33 @@ for dmu_row in a:enabled b:enabled c:enabled d:masked-runtime e:enabled f:enable
     esac || dmu_report+=" [$dmu_row $dmu_args: status=$dmu_status, home=$(ls -A "$dmu_dir/home"), log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
   done
 done
+# A linked unit file named display-manager.service itself (systemctl enable /path/display-manager.service links the
+# first unit directory's etc/display-manager.service to it, and systemd reports display-manager.service enabled) stops
+# them the same way, with the move and its own reason: graphical.target wants that name, so linked back after the
+# disable it would start again. Neither the disable nor a link-back runs. The block's own link lies outside the unit
+# path, where such a link stops them already, so this row uses etc/display-manager.service and restores the block's
+# link and remedy after it.
+dmu_link_default="$dmu_link" dmu_remedy_default="$dmu_remedy"
+dmu_link="$dmu_dir/etc/display-manager.service"
+printf -v dmu_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' "$dmu_link" "$dmu_link.lightxdm-moved"
+printf '[Service]\nExecStart=/usr/bin/kiosk\n[Install]\nWantedBy=graphical.target\n' >"$dmu_dir/opt/display-manager.service"
+ln -s -- "$dmu_dir/opt/display-manager.service" "$dmu_link"
+dmu_what="$dmu_link links to $dmu_dir/opt/display-manager.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1; disabling display-manager.service cannot hand the display over: graphical.target wants that name, so linked back it would start again."
+for dmu_args in "--de xfce --non-interactive" "--fix --non-interactive --de xfce" "--dry-run --de xfce" "--fix --dry-run --de xfce"; do
+  read -r -a dmu_argv <<<"$dmu_args"
+  dmu_reset
+  set +e
+  dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run "${dmu_argv[@]}")"
+  dmu_status=$?
+  set -e
+  if [[ $dmu_status -ne 1 || "$dmu_out" != *"$dmu_what"* || "$dmu_out" != *"$dmu_remedy"* || -n "$(ls -A "$dmu_dir/home")" ||
+    -e "$dmu_dir/dm-state" ]] || ! cmp -s -- "$dmu_dir/login" "$dmu_dir/login.orig" ||
+    grep -qE '^(sudo |pacman -S |systemctl (disable|link))' "$dmu_dir/stub.log"; then
+    dmu_report+=" [display-manager.service linked unit file $dmu_args: status=$dmu_status, log=$(cat "$dmu_dir/stub.log"), output=$dmu_out]"
+  fi
+done
+rm -f -- "$dmu_link" "$dmu_dir/opt/display-manager.service"
+dmu_link="$dmu_link_default" dmu_remedy="$dmu_remedy_default"
 # With no display-manager.service, the install and --fix still disable an enabled sddm.service listed among the unit
 # files and link its linked unit file back, with a WantedBy=graphical.target [Install] section this time:
 # (wanted) etc/sddm.service links to opt/sddm.service; it links there by (relative) ../opt/sddm.service or (dir-link)
@@ -14620,8 +14647,12 @@ done
 # refuses a path under the unit path (the stub too); (in-path) it links by ../units/sddm.service to the stock unit,
 # which is no linked unit file: no link-back. (refused) A link-back systemctl link refuses warns with the command, and
 # the record stays. (chained) A linked unit file whose target is itself a link cannot be linked back: the disable
-# deletes it, with a warning. Their --dry-run names the link-back, or the loss.
+# deletes it, with a warning. Their --dry-run names the link-back, or the loss. (lower) A linked unit file only in the
+# second unit directory, run/sddm.service (linked there by hand, enabled by a hand-made .wants link), outlives the
+# disable, which deletes only links in the first: no link-back, and (lower-chained) no loss when its target is itself a
+# link.
 rm -f -- "$dmu_link"
+mkdir -p "$dmu_dir/run" "$dmu_dir/etc/graphical.target.wants"
 printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$dmu_dir/opt-1.2/sddm.service"
 cat >"$dmu_dir/bin/systemctl" <<EOF
 #!/usr/bin/env bash
@@ -14629,9 +14660,10 @@ cat >"$dmu_dir/bin/systemctl" <<EOF
 exec $(printf '%q' "$STUB_BIN/systemctl") "\$@"
 EOF
 chmod +x "$dmu_dir/bin/systemctl"
-for dmu_layout in wanted relative dir-link in-path refused chained; do
-  rm -f -- "$dmu_dir/etc/sddm.service" "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/custom"
-  if [[ "$dmu_layout" == chained ]]; then
+for dmu_layout in wanted relative dir-link in-path refused chained lower lower-chained; do
+  rm -f -- "$dmu_dir/etc/sddm.service" "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/custom" "$dmu_dir/run/sddm.service" \
+    "$dmu_dir/etc/graphical.target.wants/sddm.service"
+  if [[ "$dmu_layout" == *chained ]]; then
     ln -s -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
   else
     cp -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/opt/sddm.service"
@@ -14641,6 +14673,10 @@ for dmu_layout in wanted relative dir-link in-path refused chained; do
     relative) ln -s -- ../opt/sddm.service "$dmu_dir/etc/sddm.service" ;;
     dir-link) ln -s -- "$dmu_dir/opt" "$dmu_dir/etc/custom" && ln -s -- "$dmu_dir/etc/custom/sddm.service" "$dmu_dir/etc/sddm.service" ;;
     in-path) ln -s -- ../units/sddm.service "$dmu_dir/etc/sddm.service" ;;
+    lower*)
+      ln -s -- "$dmu_dir/opt/sddm.service" "$dmu_dir/run/sddm.service" &&
+        ln -s -- ../../run/sddm.service "$dmu_dir/etc/graphical.target.wants/sddm.service"
+      ;;
     *) ln -s -- "$dmu_dir/opt/sddm.service" "$dmu_dir/etc/sddm.service" ;;
   esac
   for dmu_args in "--de xfce --non-interactive" "--dry-run --de xfce"; do
@@ -14649,21 +14685,21 @@ for dmu_layout in wanted relative dir-link in-path refused chained; do
     dmu_fail_link=0
     [[ "$dmu_layout" != refused ]] || dmu_fail_link=1
     set +e
-    dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled STUB_SYSTEMCTL_FAIL_LINK="$dmu_fail_link" \
-      dmu_run "${dmu_argv[@]}")"
+    dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/run:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled \
+      STUB_SYSTEMCTL_FAIL_LINK="$dmu_fail_link" dmu_run "${dmu_argv[@]}")"
     dmu_status=$?
     set -e
     if [[ "$dmu_args" == --dry-run* ]]; then
       dmu_want_log=""
       case "$dmu_layout" in
-        in-path) dmu_want_out=$'Display manager: sddm.service\n' ;;
+        in-path | lower*) dmu_want_out=$'Display manager: sddm.service\n' ;;
         chained) dmu_want_out="Display manager: sddm.service (the disable deletes $dmu_dir/etc/sddm.service -> $dmu_target, which systemctl link cannot restore)" ;;
         *) dmu_want_out="Display manager: sddm.service (its linked unit file is linked back after the disable: sudo systemctl link -- $dmu_target)" ;;
       esac
     else
       dmu_want_log="systemctl disable sddm.service"$'\n'"systemctl link -- $dmu_target" dmu_want_out="Disabled display manager(s): sddm"
       case "$dmu_layout" in
-        in-path) dmu_want_log="systemctl disable sddm.service" ;;
+        in-path | lower*) dmu_want_log="systemctl disable sddm.service" ;;
         refused) dmu_want_out="=> WARNING: Could not link sddm.service's unit file back; uninstall.sh needs it to re-enable sddm.service. Run: sudo systemctl link -- $dmu_target" ;;
         chained)
           dmu_want_log="systemctl disable sddm.service"
@@ -14678,6 +14714,15 @@ for dmu_layout in wanted relative dir-link in-path refused chained; do
     fi
   done
 done
+# Defensive: a linked unit file whose target is named otherwise cannot be linked back by that name, so linked_unit_file
+# returns 2 for it; systemd 262 reports such a file 'alias', so no enabled unit has one.
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n' >"$dmu_dir/opt/kiosk.service"
+ln -sfn -- "$dmu_dir/opt/kiosk.service" "$dmu_dir/etc/sddm.service"
+dmu_rc=0 dmu_renamed_link="" dmu_renamed_target=""
+SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/run:$dmu_dir/units" linked_unit_file sddm.service dmu_renamed_link dmu_renamed_target ||
+  dmu_rc=$?
+[[ $dmu_rc -eq 2 && "$dmu_renamed_link" == "$dmu_dir/etc/sddm.service" && "$dmu_renamed_target" == "$dmu_dir/opt/kiosk.service" ]] ||
+  dmu_report+=" [renamed linked unit file: rc=$dmu_rc, link=$dmu_renamed_link, target=$dmu_renamed_target]"
 # An instance of a linked template (systemctl enable /path/ly@.service, then systemctl enable ly@tty1.service, which
 # links etc/ly@tty1.service to that file too) has no linked unit file of its own: its disable keeps etc/ly@.service,
 # which uninstall.sh's enable reuses, so --dry-run names no loss for it.
@@ -14691,7 +14736,7 @@ dmu_status=$?
 set -e
 [[ $dmu_status -eq 0 && "$dmu_out" == *$'Display manager: ly@tty1.service\n'* ]] ||
   dmu_report+=" [linked template instance --dry-run: status=$dmu_status, output=$dmu_out]"
-rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/opt" "$dmu_dir/opt-1.2" "$dmu_dir/bin/systemctl"
+rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/run" "$dmu_dir/opt" "$dmu_dir/opt-1.2" "$dmu_dir/bin/systemctl"
 dmu_reset
 # The unit appears after a clean install: --update and its --dry-run go on as before.
 dmu_out="$(dmu_run --de xfce --non-interactive)" || dmu_report+=" [clean install failed: $dmu_out]"
@@ -14720,9 +14765,55 @@ if [[ $dmu_status -ne 0 || "$dmu_sddm_line" != *"move display-manager.service as
   "$dmu_sddm_line" == *"run: sudo systemctl disable sddm.service"* || "$dmu_ly_line" != *"run: sudo systemctl disable ly@tty1.service" ]]; then
   dmu_report+=" [--update with a link out of the unit path to a copy: status=$dmu_status, output=$dmu_out]"
 fi
-rm -rf -- "${dmu_dir:?}/opt"
+# So does it when sddm.service's own file is a linked unit file systemctl link can put back (etc/sddm.service links to
+# opt-1.2/sddm.service): the link to the copy is still deleted for good.
+mkdir -p "$dmu_dir/etc" "$dmu_dir/opt-1.2"
+cp -- "$dmu_dir/opt/sddm.service" "$dmu_dir/opt-1.2/sddm.service"
+ln -s -- "$dmu_dir/opt-1.2/sddm.service" "$dmu_dir/etc/sddm.service"
+set +e
+dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run --update --non-interactive)"
+dmu_status=$?
+set -e
+dmu_sddm_line="$(grep -F '=> sddm.service is enabled, so --update leaves it alone' <<<"$dmu_out" || true)"
+[[ $dmu_status -eq 0 && "$dmu_sddm_line" == *"move display-manager.service aside (disabling sddm.service would delete its link for good): $dmu_remedy" ]] ||
+  dmu_report+=" [--update with a link out of the unit path to a copy, sddm.service linked: status=$dmu_status, output=$dmu_out]"
+rm -f -- "$dmu_dir/etc/sddm.service" "$dmu_dir/opt-1.2/sddm.service"
+# A linked unit file named display-manager.service itself, enabled after the install (etc/display-manager.service, as
+# above): --update names the move, not the disable and link-back that would start it again, and gives that reason, not
+# a link deleted for good: systemctl link can put this one back.
+dmu_link="$dmu_dir/etc/display-manager.service"
+printf -v dmu_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' "$dmu_link" "$dmu_link.lightxdm-moved"
+mkdir -p "$dmu_dir/etc"
+printf '[Service]\nExecStart=/usr/bin/kiosk\n[Install]\nWantedBy=graphical.target\n' >"$dmu_dir/opt/display-manager.service"
+ln -s -- "$dmu_dir/opt/display-manager.service" "$dmu_link"
+set +e
+dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run --update --non-interactive)"
+dmu_status=$?
+set -e
+dmu_dm_line="$(grep -F '=> display-manager.service is enabled, so --update leaves it alone' <<<"$dmu_out" || true)"
+if [[ $dmu_status -ne 0 ||
+  "$dmu_dm_line" != *"move display-manager.service aside (graphical.target starts it by that name, so a disable and link-back would start it again): $dmu_remedy" ||
+  "$dmu_dm_line" == *"systemctl link"* || "$dmu_dm_line" == *"for good"* ]]; then
+  dmu_report+=" [--update with a linked unit file named display-manager.service: status=$dmu_status, output=$dmu_out]"
+fi
+# With its target itself a link (opt/display-manager.service -> opt-1.2/display-manager.service), which systemctl link
+# cannot put back, the disable would delete that link for good: --update gives that reason.
+mkdir -p "$dmu_dir/opt-1.2"
+mv -- "$dmu_dir/opt/display-manager.service" "$dmu_dir/opt-1.2/display-manager.service"
+ln -s -- "$dmu_dir/opt-1.2/display-manager.service" "$dmu_dir/opt/display-manager.service"
+set +e
+dmu_out="$(SYSTEMD_UNIT_DIRS="$dmu_dir/etc:$dmu_dir/units" STUB_SYSTEMCTL_STATE=enabled dmu_run --update --non-interactive)"
+dmu_status=$?
+set -e
+dmu_dm_line="$(grep -F '=> display-manager.service is enabled, so --update leaves it alone' <<<"$dmu_out" || true)"
+if [[ $dmu_status -ne 0 ||
+  "$dmu_dm_line" != *"move display-manager.service aside (disabling display-manager.service would delete its link for good): $dmu_remedy" ]]; then
+  dmu_report+=" [--update with a chained linked unit file named display-manager.service: status=$dmu_status, output=$dmu_out]"
+fi
+dmu_link="$dmu_link_default" dmu_remedy="$dmu_remedy_default"
+rm -rf -- "${dmu_dir:?}/opt" "${dmu_dir:?}/opt-1.2" "${dmu_dir:?}/etc"
 if [[ -z "$dmu_report" ]]; then
-  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only) or a link uninstall.sh could not link back, links a disabled display manager's linked unit file back, keeps a unit moved aside earlier when the move-aside remedy runs, and --update still runs, naming the move that keeps such a link"
+  pass "install.sh stops the install, --dry-run and --fix before any change while display-manager.service is a unit file of its own, a link systemd starts at boot to a unit not enabled as a display manager (unmask for a stock one masked for this boot only), a link uninstall.sh could not link back or a linked unit file named display-manager.service, links a disabled display manager's linked unit file in the first unit directory back, keeps a unit moved aside earlier when the move-aside remedy runs, and --update still runs, naming the move that keeps such a link"
 else
   fail "install.sh with a regular or linked display-manager.service:$dmu_report"
 fi
@@ -20562,10 +20653,27 @@ if [[ $pf_rc -ne 0 || "$pf_dm_link" != *"Preflight: PASS"* ||
   preflight_ok=0
   preflight_report+=" [chained linked unit file rc=$pf_rc out=$pf_dm_link]"
 fi
+# An enabled linked unit file named display-manager.service itself (systemctl enable /path/display-manager.service) is
+# a blocker with the move: graphical.target starts it by that name, so linked back after the disable it would start
+# again.
+mkdir -p "$preflight_dir/kiosk"
+printf '[Service]\nExecStart=/usr/bin/kiosk\n[Install]\nWantedBy=graphical.target\n' >"$preflight_dir/kiosk/display-manager.service"
+ln -s -- "$preflight_dir/kiosk/display-manager.service" "$preflight_dm_dir/display-manager.service"
+set +e
+pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=display-manager.service SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
+  "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_rc=$?
+set -e
+if [[ $pf_rc -ne 1 || "$pf_dm_link" != *"Preflight: FAIL (1 blocker(s)"* ||
+  "$pf_dm_link" != *"Display managers: FAIL ($preflight_dm_dir/display-manager.service links to $preflight_dir/kiosk/display-manager.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1 — move it aside with: $pf_dm_remedy)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [linked unit file named display-manager.service rc=$pf_rc out=$pf_dm_link]"
+fi
 rm -rf -- "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/cage.service" "$preflight_dm_dir/alias.service" \
   "$preflight_dir/units" "$preflight_dir/kiosk.service" "$preflight_dir/kiosk.unit" "$preflight_dir/ly@.service" \
   "$preflight_dir/cage.conf" "$preflight_dm_dir/custom" "$preflight_dir/opt-units" "$preflight_dir/lib-link" "$preflight_dir/sddm.service" \
-  "$preflight_dir/relay" "$preflight_dir/chain" "$preflight_dm_dir/sddm.service"
+  "$preflight_dir/relay" "$preflight_dir/chain" "$preflight_dm_dir/sddm.service" "$preflight_dir/kiosk"
 
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
