@@ -774,10 +774,19 @@ def main(argv=None):
                           and choices_after == choices_before and session_now.strip() == session_sum,
                           out[-400:])
                     break
-                # A pacdiff merge that takes util-linux's login.pacnew drops every lightXDM line, and the version
-                # it brings differs from lightXDM's backup (here, a backup taken from an older util-linux).
+                # A pacdiff merge that takes util-linux's login.pacnew drops every lightXDM line and writes the file
+                # (here, touch), and the version it brings differs from lightXDM's backup (here, a backup taken from
+                # an older util-linux). The upgrade that wrote that .pacnew logged the .pacnew and then the upgrade
+                # after the backup was made (here, both a second after the echo moves the backup's ctime, so the
+                # file's write lies in the minute before them, as an upgrade's own write would); without the .pacnew
+                # line --update reads a silent upgrade instead.
                 rc, out, err = ssh("echo '# a line an older util-linux shipped' >> /etc/pam.d/login.lightxdm.bak && "
-                                   f"{login_stock}")
+                                   "touch /etc/pam.d/login && "
+                                   "stamp=\"[$(date -d @$(( $(stat -c %Z /etc/pam.d/login.lightxdm.bak) + 1 )) +%FT%T%z)]\""
+                                   " && version=\"$(pacman -Q util-linux | cut -d' ' -f2)\" && printf '%s [ALPM] %s\\n'"
+                                   " \"$stamp\" 'warning: /etc/pam.d/login installed as /etc/pam.d/login.pacnew'"
+                                   " \"$stamp\" \"upgraded util-linux ($version -> $version)\""
+                                   f" >> /var/log/pacman.log && {login_stock}")
                 check("a simulated .pacnew merge left /etc/pam.d/login as util-linux ships it", rc == 0,
                       (out + err).strip())
                 rc, out, err = ssh(f"su - {USER} -c 'lightxdm-update' 2>&1", timeout=1800)

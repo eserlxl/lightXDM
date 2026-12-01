@@ -271,6 +271,9 @@ export PAM_LOGIN_BASE_STATE="$TMP_DIR/lightxdm/pam-login-base"
 # --preflight reads the pacman database; keep every run off the host's /var/lib/pacman.
 mkdir -p "$TMP_DIR/pacman_db/sync" && : >"$TMP_DIR/pacman_db/sync/core.db"
 export PACMAN_DB_DIR="$TMP_DIR/pacman_db"
+# --update, --status and --doctor look for a login .pacnew in pacman's log; with none to read they keep the
+# verdict they gave before reading it. Rows that need a log give their own.
+export PACMAN_LOG_FILE="$TMP_DIR/nonexistent-pacman.log"
 # The console keymap check consults systemd's kbd-model-map; use a small fixture copy.
 printf 'uk\tgb\tpc105\t-\tterminate:ctrl_alt_bksp\nsv-latin1\tse\tpc105\t-\tterminate:ctrl_alt_bksp\n' >"$TMP_DIR/kbd-model-map"
 export KBD_MODEL_MAP="$TMP_DIR/kbd-model-map"
@@ -14116,6 +14119,136 @@ if [[ $status -eq 0 && "$merge_log" == *"Configured GNOME session type"* && "$me
 else
   fail "install.sh --update merge restore (status=$status, log=$merge_log, base=$(cat "$merge_dir/pam-login-base" 2>&1), again=$merge_again)"
 fi
+# A changed login file pacman calls unmodified gets lightXDM's lines back unless pacman's log rules a .pacnew merge
+# out: it reaches back to when lightXDM last set them (the backup's ctime, or a later pam-login-base mtime), shows no
+# .pacnew since, and shows a change of the file's package (the stub's util-linux) since then that wrote the file,
+# logged within a minute after the file's ctime (any such change, not only the last). That is a util-linux
+# transaction that replaced a file cleaned by hand, so the removal stays. Each verb libalpm logs for such a change has
+# a keep row: a reinstall rewrites an unmodified file too, so after a silent upgrade the file's ctime can match only
+# the reinstall. A .pacnew logged since, no package change since (an earlier .pacnew, waiting at install time, merged
+# later), package changes the file's ctime does not match (that .pacnew merged after the upgrade the hook's reminder
+# followed, or a file written more than a minute before a logged upgrade) or a log that cannot tell (none, or one
+# that starts later) keeps the restore.
+plog_dir="$TMP_DIR/update_pacman_log"
+mkdir -p "$plog_dir/home/.local/state/lightxdm"
+printf 'de=i3\nno_packages=1\n' >"$plog_dir/home/.local/state/lightxdm/install-choices"
+printf 'gnome\n' >"$plog_dir/pam-keyring"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$plog_dir/login"
+cp -- "$plog_dir/login" "$plog_dir/login.stock"
+plog_run() {
+  env -u SHELLOPTS -u SUDO_USER HOME="$plog_dir/home" PATH="$sudo_pw_dir:$PATH" LOGIN_FILE="$plog_dir/login" \
+    PAM_KEYRING_STATE="$plog_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$plog_dir/pam-login-base" \
+    PACMAN_LOG_FILE="$plog_dir/pacman.log" STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$plog_dir/login [unmodified]" \
+    bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+# Write pacman log $1 for login file $2 and its package $3: a first line from 2000, or at time $4 when that is not
+# 2000, then one line per <time>:<event> in the rest, the event being pacnew or the verb libalpm logs for a change of
+# that package: upgraded, downgraded, reinstalled or installed (the upgrade that writes a .pacnew logs it first). A
+# time is b or c, the ctime of $2.lightxdm.bak or of $2, plus or minus seconds (c+1), so no stamp needs the clock or
+# a timestamp past 2038. The --status and --doctor rows use this and touch_past too.
+write_pacman_log() {
+  local b c event time
+  b="$(stat -c %Z -- "$2.lightxdm.bak")" && c="$(stat -c %Z -- "$2")" && : >"$1" || return 1
+  for event in "$4:start" "${@:5}"; do
+    time="${event%%:*}"
+    time="${time/#b/$b}"
+    time="${time/#c/$c}"
+    if [[ "$time" == 2000 ]]; then
+      time='[2000-01-01T00:00:00+0000]'
+    else
+      time="$(date -d "@$((time))" '+[%FT%T%z]')"
+    fi
+    case "${event#*:}" in
+      start) printf '%s [PACMAN] Running '\''pacman -Syu'\''\n' "$time" ;;
+      pacnew) printf '%s [ALPM] warning: %s installed as %s.pacnew\n' "$time" "$2" "$2" ;;
+      upgraded) printf '%s [ALPM] upgraded %s (1-1 -> 2-1)\n' "$time" "$3" ;;
+      downgraded) printf '%s [ALPM] downgraded %s (2-1 -> 1-1)\n' "$time" "$3" ;;
+      *) printf '%s [ALPM] %s %s (2-1)\n' "$time" "${event#*:}" "$3" ;;
+    esac >>"$1"
+  done
+}
+# Touch file $1 until its ctime lies at least 2 s after time $2 (giving up after about 10 s), so a log stamp can fall
+# at or after $2 and more than a second before the file's last change: a merge written after the logged upgrade.
+touch_past() {
+  local tries=20
+  until touch -- "$1" && (( $(stat -c %Z -- "$1") >= $2 + 2 )); do
+    (( --tries > 0 )) || return 1
+    sleep 0.5
+  done
+}
+plog_report=""
+# <name>|<restore or keep>|<log start: 2000, a time, or nothing for no log>|<events>|<pam-login-base mtime: c plus
+# seconds>|<backup mtime>|<1: the login file changes 2 s or more after the backup>. A silent upgrade logs c+1, or
+# later within the minute when it must follow a pam-login-base.
+for plog_case in "merge|restore|2000|b+50:pacnew b+50:upgraded|||" "silent-upgrade|keep|2000|c+1:upgraded|||" \
+  "silent-upgrade-then-upgrade|keep|2000|c+1:upgraded c+120:upgraded|||" \
+  "silent-upgrade-then-reinstall|keep|2000|c-2:upgraded c+1:reinstalled|||1" \
+  "silent-downgrade|keep|2000|c+1:downgraded|||" "silent-install|keep|2000|c+1:installed|||" \
+  "earlier-pacnew-merged|restore|2000|b-100:pacnew b-100:upgraded|||" \
+  "hook-reminder|restore|2000|b-100:pacnew b-100:upgraded c-2:upgraded|||1" \
+  "merged-before-upgrade|restore|2000|b-100:pacnew b-100:upgraded c+120:upgraded|||" \
+  "earlier-pacnew-then-silent-upgrade|keep|2000|b-100:pacnew b-100:upgraded c+1:upgraded|||" \
+  "pacnew-before-base|keep|2000|c+10:pacnew c+10:upgraded c+30:upgraded|c+20||" \
+  "upgrade-before-base|restore|2000|c+1:upgraded|c+20||" \
+  "old-backup-mtime|keep|2000|b-100:pacnew b-100:upgraded c+1:upgraded||2000-06-01|" \
+  "log-starts-later|restore|b+1|c+1:upgraded|||" "no-log|restore|||||"; do
+  IFS='|' read -r plog_name plog_expect plog_first plog_events plog_base plog_backup_mtime plog_later <<<"$plog_case"
+  # The backup's ctime is now; cp -p gives a real one the original's (older) mtime.
+  printf '%s\n' '#%PAM-1.0' '# the login stack before lightXDM' 'auth       include      system-local-login' \
+    'session    include      system-local-login' >"$plog_dir/login.lightxdm.bak"
+  [[ -z "$plog_backup_mtime" ]] || touch -d "$plog_backup_mtime" "$plog_dir/login.lightxdm.bak"
+  # The login file changed after the backup was made. pacman keeps a package's mtime on the files it writes, so
+  # only the ctime tells when it wrote them.
+  touch -d 2000-06-01 -- "$plog_dir/login"
+  if [[ -n "$plog_later" ]] && ! touch_past "$plog_dir/login" "$(stat -c %Z -- "$plog_dir/login.lightxdm.bak")"; then
+    plog_report+=" [$plog_name: the login file's ctime stayed within 2 s of the backup's]"
+  fi
+  rm -f -- "$plog_dir/pacman.log" "$plog_dir/pam-login-base"
+  if [[ -n "$plog_base" ]]; then
+    # An earlier merge's version, recorded after the log's earlier events.
+    printf '%064d\n' 0 >"$plog_dir/pam-login-base"
+    plog_base="${plog_base/#c/$(stat -c %Z -- "$plog_dir/login")}"
+    touch -d "@$((plog_base))" "$plog_dir/pam-login-base"
+  fi
+  read -r -a plog_event_list <<<"$plog_events"
+  [[ -z "$plog_first" ]] ||
+    write_pacman_log "$plog_dir/pacman.log" "$plog_dir/login" util-linux "$plog_first" "${plog_event_list[@]}"
+  plog_rc=0
+  plog_out="$(plog_run --update --dry-run)" || plog_rc=$?
+  if [[ "$plog_expect" == restore ]]; then
+    [[ $plog_rc -eq 0 && "$plog_out" == *"Updating with the saved choices: --de i3 --no-packages --dry-run"* &&
+      "$plog_out" == *"lightXDM's gnome keyring lines are missing from $plog_dir/login, which a .pacnew merge replaced"* &&
+      "$plog_out" == *"record: $plog_dir/pam-login-base (the version the .pacnew merge brought)"* ]] ||
+      plog_report+=" [$plog_name: rc=$plog_rc, output=$plog_out]"
+  else
+    [[ $plog_rc -eq 0 && "$plog_out" == *"Updating with the saved choices: --de i3 --no-packages --no-keyring --dry-run"* &&
+      "$plog_out" == *"of lightXDM's gnome keyring lines are not in $plog_dir/login (removed or commented out), which has your own edits"* &&
+      "$plog_out" == *"PAM keyring: skipped (--no-keyring)"* && "$plog_out" != *"(the version the .pacnew merge brought)"* ]] ||
+      plog_report+=" [$plog_name: rc=$plog_rc, output=$plog_out]"
+  fi
+done
+# The real --update leaves the file as the silent upgrade left it and records nothing.
+write_pacman_log "$plog_dir/pacman.log" "$plog_dir/login" util-linux 2000 c+1:upgraded
+plog_rc=0
+plog_out="$(plog_run --update)" || plog_rc=$?
+if [[ $plog_rc -ne 0 || -e "$plog_dir/pam-login-base" || "$plog_out" != *"which has your own edits, so --update leaves it alone"* ]] ||
+  ! cmp -s "$plog_dir/login" "$plog_dir/login.stock"; then
+  plog_report+=" [silent upgrade, real run: rc=$plog_rc, base=$(cat "$plog_dir/pam-login-base" 2>&1), login=$(cat "$plog_dir/login"), output=$plog_out]"
+fi
+# Outside --update the log is not read: an explicit --pam-only after that silent upgrade puts the lines back and
+# records the version they went into, so a later removal by hand is told apart by that record.
+plog_rc=0
+plog_out="$(plog_run --pam-only)" || plog_rc=$?
+plog_sum="$(sha256sum <"$plog_dir/login.stock")"
+if [[ $plog_rc -ne 0 || "$(cat "$plog_dir/pam-login-base" 2>/dev/null)" != "${plog_sum%% *}" ]] ||
+  ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$plog_dir/login" || ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$plog_dir/login"; then
+  plog_report+=" [silent upgrade, --pam-only: rc=$plog_rc, base=$(cat "$plog_dir/pam-login-base" 2>&1), login=$(cat "$plog_dir/login"), output=$plog_out]"
+fi
+if [[ -z "$plog_report" ]]; then
+  pass "install.sh --update restores lightXDM's lines into a replaced login file unless pacman's log shows no .pacnew and a package change since they were set that wrote the file; --pam-only records the replaced version either way"
+else
+  fail "install.sh --update and pacman's log:$plog_report"
+fi
 # --update refreshes only lightXDM's unchanged dotfiles: an edited file or a symlink stays (the template
 # goes beside it as *.lightxdm-new), a removed one stays removed, an executable ~/.wayland-session on an
 # X11 desktop stays; a copy an older lightXDM wrote (the recorded hash) is refreshed.
@@ -17504,7 +17637,11 @@ done
 # 2d) A login file a .pacnew merge replaced: Reproduce line and reproduce_args match what --update
 # would run (no --no-keyring), and --status / --status --json report the package replacement even
 # after the .pacnew file was moved over the login file; a hand removal without a merge still prints
-# --no-keyring and no PAM pacnew notice.
+# --no-keyring and no PAM pacnew notice. So does a replaced file whose pacman log reaches back past the
+# backup and shows no .pacnew since but a util-linux upgrade logged within a minute after the file's ctime
+# (a silent upgrade after a hand removal), as --update leaves it; a .pacnew logged since, an earlier one
+# with no package change since, or an earlier one merged after the upgrade the hook's reminder followed
+# keeps the replacement.
 mkdir -p "$status_cmd_dir/pacnew_home/.local/state/lightxdm" \
   "$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm"
 printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/pacnew_home/.local/state/lightxdm/install-choices"
@@ -17514,12 +17651,26 @@ printf 'kwallet\n' >"$status_cmd_dir/state/pam-keyring-kwallet"
 chmod 644 "$status_cmd_dir/state/pam-keyring-kwallet"
 printf '%s\n' '#%PAM-1.0' '# stock login stack after a .pacnew merge' 'auth       include      system-local-login' 'session    include      system-local-login' >"$status_cmd_dir/pacnew_login"
 rm -f "$status_cmd_dir/pacnew_login.pacnew"
+# The login file changes 2 s or more after the backup, so the hook-reminder log can put an upgrade between them.
+if ! touch_past "$status_cmd_dir/pacnew_login" "$(stat -c %Z -- "$status_cmd_dir/pacnew_login.lightxdm.bak")"; then
+  status_cmd_report+=" [pacnew-merge: the login file's ctime stayed within 2 s of the backup's]"
+fi
+for status_log_case in "silent|c+1:upgraded" "merge|b+50:pacnew b+50:upgraded" "earlier|b-100:pacnew b-100:upgraded" \
+  "hook|b-100:pacnew b-100:upgraded c-2:upgraded"; do
+  read -r -a status_log_events <<<"${status_log_case#*|}"
+  write_pacman_log "$status_cmd_dir/pacman-${status_log_case%%|*}.log" "$status_cmd_dir/pacnew_login" util-linux 2000 \
+    "${status_log_events[@]}"
+done
 for status_pac_case in \
   "gnome-merge|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1" \
+  "gnome-logged-merge|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1|$status_cmd_dir/pacman-merge.log" \
+  "gnome-earlier-pacnew|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1|$status_cmd_dir/pacman-earlier.log" \
+  "gnome-hook-reminder|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1|$status_cmd_dir/pacman-hook.log" \
+  "gnome-silent-upgrade|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0|$status_cmd_dir/pacman-silent.log" \
   "gnome-hand|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [modified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
   "kwallet-merge|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [unmodified]|--de plasma --no-packages|--de plasma --no-packages|1" \
   "kwallet-hand|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [modified]|--de plasma --no-packages --no-keyring|--de plasma --no-packages --no-keyring|0"; do
-  IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args status_pac_replaced <<<"$status_pac_case"
+  IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args status_pac_replaced status_pac_log <<<"$status_pac_case"
   status_pac_out=""
   status_pac_json=""
   : >"$status_sudo_log"
@@ -17536,6 +17687,7 @@ for status_pac_case in \
         GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
         PAM_KEYRING_STATE="$status_pac_pam" \
         PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+        PACMAN_LOG_FILE="${status_pac_log:-$PACMAN_LOG_FILE}" \
         DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
         AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
         STUB_PACMAN_OWNER=util-linux \
@@ -23689,6 +23841,34 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PA
   doctor_ok=0
   doctor_report+=" pacnew-replaced rc=$doc_rc out=[$doc_out];"
 fi
+# As --update decides: a pacman log that reaches back past the backup and pam-login-base, shows no .pacnew since and
+# shows an upgrade of the login file's package (the stub's pambase) logged within a minute after the file's ctime (a
+# silent upgrade of a file cleaned by hand) leaves only the waiting .pacnew; a .pacnew logged since, an earlier one
+# with no package change since, or an earlier one merged after the upgrade the hook's reminder followed keeps the
+# failure. The login file changes 2 s or more after the backup (reset_doctor_gnome_fixture writes pam-login-base
+# before it), so the hook-reminder log can put an upgrade between them.
+if ! touch_past "$doctor_etc/pam.d/login" "$(stat -c %Z -- "$doctor_etc/pam.d/login.lightxdm.bak")"; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced: the login file's ctime stayed within 2 s of the backup's;"
+fi
+for doc_log_case in "silent-upgrade|c+1:upgraded" "logged-merge|b+50:pacnew b+50:upgraded" \
+  "earlier-pacnew|b-100:pacnew b-100:upgraded" "hook-reminder|b-100:pacnew b-100:upgraded c-2:upgraded"; do
+  read -r -a doc_log_events <<<"${doc_log_case#*|}"
+  write_pacman_log "$doctor_dir/pacman.log" "$doctor_etc/pam.d/login" pambase 2000 "${doc_log_events[@]}"
+  doc_rc=0
+  doc_out="$(PACMAN_LOG_FILE="$doctor_dir/pacman.log" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$doc_log_case" == silent-upgrade\|* ]]; then
+    if [[ $doc_rc -ne 1 || "$doc_out" == *"appears replaced by package upgrade"* ||
+      "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ]]; then
+      doctor_ok=0
+      doctor_report+=" pacnew-replaced-${doc_log_case%%|*} rc=$doc_rc out=[$doc_out];"
+    fi
+  elif [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade"* ]]; then
+    doctor_ok=0
+    doctor_report+=" pacnew-replaced-${doc_log_case%%|*} rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -f "$doctor_dir/pacman.log"
 
 # PAM login.pacnew package replacement without PAM keyring record (--no-keyring GNOME)
 reset_doctor_gnome_fixture

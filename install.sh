@@ -3850,8 +3850,10 @@ update_install_choices_keyring() {
 # True when a .pacnew merge replaced $LOGIN_FILE: pacman sees the version its package ships (an
 # unmodified backup file), and that version is neither lightXDM's backup of the original nor the
 # packaged version lightXDM already put its lines back into after an earlier merge. Removing only
-# lightXDM's lines by hand brings back one of those two, so the user's removal stays. Without a
-# backup there is no proof either way, so the answer is no.
+# lightXDM's lines by hand brings back one of those two, which this check leaves alone; but a later
+# package upgrade replaces that unmodified file without a .pacnew, and this check cannot tell that from
+# a merge (login_pacnew_logged can, from pacman's log). Without a backup there is no proof either way,
+# so the answer is no.
 login_file_replaced_by_package() {
   local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" sum backup_sum base="" owner
   sum="$(set -o pipefail; read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null | sha256sum)" || return 1
@@ -3868,6 +3870,74 @@ login_file_replaced_by_package() {
   fi
 }
 
+# Print the epoch seconds of the [stamp] that starts pacman log line $1; fail without one GNU date reads.
+pacman_log_time() {
+  local stamp="${1#\[}"
+  [[ "$1" == \[*\]* ]] || return 1
+  stamp="${stamp%%\]*}"
+  # date reads an empty string as today's midnight.
+  [[ -n "$stamp" ]] && stamp="$(date -d "$stamp" +%s 2>/dev/null)" && [[ "$stamp" =~ ^-?[0-9]+$ ]] || return 1
+  printf '%s\n' "$stamp"
+}
+
+# Tell whether pacman's log shows a .pacnew of $LOGIN_FILE since lightXDM last set its lines there: 0 yes, 1 the
+# log reaches back to that time and shows none, but an upgrade, reinstall, downgrade or install of the file's
+# package since then that wrote the file, 2 it cannot tell (no regular readable log, no such package change, a
+# stamp, time or owner it cannot read, an odd pam-login-base). libalpm logs "warning: <file> installed as
+# <file>.pacnew" for each .pacnew it writes, so a merge leaves that line, while an upgrade that replaced an
+# unmodified login file (one the user cleaned by hand) leaves none. That upgrade wrote the file just before libalpm
+# logged the package change (stamps are whole seconds), so the file's ctime (pacman keeps the package's mtime) lies
+# within [stamp - 60, stamp + 1]; a file written at another time came from merging a .pacnew (such as one waiting at
+# install time, which lightXDM's pacman hook brings up after the next util-linux transaction) or a hand copy. That
+# time is the later of the backup's ctime (cp -p kept the original's mtime) and the mtime of the pam-login-base
+# record_login_base writes after each merge it handles. Uses sudo only in a live run ($1 == 0) where that record
+# needs root; the backup's and the login file's ctimes need no read access, only a PAM directory the user can search
+# (one the user cannot search answers 2).
+login_pacnew_logged() {
+  local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" base="$PAM_LOGIN_BASE_STATE" log_file since
+  local base_time log_time login_time line lines owner rc=0 as_root=()
+  log_file="${PACMAN_LOG_FILE:-$(pacman-conf LogFile 2>/dev/null || true)}"
+  [[ -n "$log_file" ]] || log_file=/var/log/pacman.log
+  # A FIFO would block --status and --doctor.
+  [[ -f "$log_file" && -r "$log_file" ]] || return 2
+  # A PAM directory the user cannot search hides the login file's ctime below as well: no answer there.
+  [[ -f "$backup" && ! -L "$backup" ]] && since="$(stat -c %Z -- "$backup" 2>/dev/null)" || return 2
+  if pam_path_needs_sudo "$base" 1; then
+    [[ $preview -eq 0 ]] || return 2
+    as_root=(sudo)
+  fi
+  if "${as_root[@]}" test -L "$(dirname -- "$base")" || "${as_root[@]}" test -L "$base"; then
+    return 2
+  elif "${as_root[@]}" test -f "$base"; then
+    base_time="$("${as_root[@]}" stat -c %Y -- "$base" 2>/dev/null)" || return 2
+    (( base_time <= since )) || since="$base_time"
+  elif "${as_root[@]}" test -e "$base"; then
+    return 2
+  fi
+  # The full path keeps out lines such as "installed asciidoc"; -a reads a log with stray binary bytes.
+  lines="$(LC_ALL=C grep -aF -- "$LOGIN_FILE installed as $LOGIN_FILE.pacnew" "$log_file")" || rc=$?
+  [[ $rc -le 1 ]] || return 2
+  if [[ -n "$lines" ]]; then
+    log_time="$(pacman_log_time "${lines##*$'\n'}")" || return 2
+    (( log_time < since )) || return 0
+  fi
+  log_time="$(pacman_log_time "$(head -n 1 -- "$log_file")")" || return 2
+  (( log_time <= since )) || return 2
+  owner="$(pacman -Qqo -- "$LOGIN_FILE" 2>/dev/null)" && [[ -n "$owner" ]] || return 2
+  login_time="$(stat -c %Z -- "$LOGIN_FILE" 2>/dev/null)" || return 2
+  rc=0
+  lines="$(LC_ALL=C grep -aF -e "] [ALPM] upgraded $owner (" -e "] [ALPM] reinstalled $owner (" \
+    -e "] [ALPM] downgraded $owner (" -e "] [ALPM] installed $owner (" -- "$log_file")" || rc=$?
+  [[ $rc -le 1 && -n "$lines" ]] || return 2
+  # Every such change counts, not only the last: a later one may have left the file alone.
+  rc=2
+  while IFS= read -r line; do
+    log_time="$(pacman_log_time "$line")" || return 2
+    (( log_time < since || login_time < log_time - 60 || login_time > log_time + 1 )) || rc=1
+  done <<<"$lines"
+  return "$rc"
+}
+
 # Set UPDATE_LOGIN_SUM to the checksum of $LOGIN_FILE when a .pacnew merge replaced it
 # (login_file_replaced_by_package), else clear it; fail only when that file cannot be read again.
 capture_replaced_login_sum() {
@@ -3880,21 +3950,27 @@ capture_replaced_login_sum() {
 
 # --update decides once, before any step changes $LOGIN_FILE, whether a .pacnew merge replaced it;
 # only then do lightXDM's missing PAM lines go back in (saved_install_args, configure_gnome_session_type).
+# A package change that replaced the file without a .pacnew since lightXDM last set its lines (pacman's
+# log reaches back to then, shows no .pacnew, and shows that change logged within a minute after the
+# file's ctime) replaced a file the user had cleaned by hand: that stays (login_pacnew_logged).
 start_update_run() {
   local preview="${1:-0}"
   UPDATE_RUN=1
   UPDATE_RESTORE_PAM=0
   capture_replaced_login_sum "$preview" || return 1
-  if [[ -n "$UPDATE_LOGIN_SUM" ]]; then
+  if [[ -n "$UPDATE_LOGIN_SUM" ]] && { login_pacnew_logged "$preview" || [[ $? -ne 1 ]]; }; then
     UPDATE_RESTORE_PAM=1
+  else
+    UPDATE_LOGIN_SUM=""
   fi
 }
 
 # Outside --update (install, --pam-only, --fix, --login-mode password), lightXDM's lines can go back
 # into a login file a .pacnew merge replaced too, for example when the user follows --update's own
 # --pam-only hint. Just before they go in, take that packaged version's checksum for
-# record_login_base, and check its state directory while $LOGIN_FILE is still unchanged. --update
-# decided this already (start_update_run), and a checksum taken earlier in this run is kept.
+# record_login_base, and check its state directory while $LOGIN_FILE is still unchanged. pacman's log
+# is not read here: the lines go in on request either way, and the record tells a later hand removal
+# apart. --update decided this already (start_update_run), and a checksum taken earlier in this run is kept.
 prepare_login_base_record() {
   local preview="${1:-0}"
   [[ "${UPDATE_RUN:-0}" != 1 && -z "${UPDATE_LOGIN_SUM:-}" ]] || return 0
@@ -4912,8 +4988,9 @@ show_install_status() {
   if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
     pacnew_waiting=1
   fi
+  # As --update decides (start_update_run): pacman's log can rule out a merge.
   if [[ ( ( "$pam_record_kind" == gnome || "$pam_record_kind" == kwallet ) && "$keyring_status_id" == none ) ||
-    $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1; then
+    $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
     pacnew_replaced=1
   fi
 
@@ -7581,7 +7658,8 @@ run_doctor() {
     if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]] &&
       { [[ -n "$pam_expected" || $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 || $has_gnome_session_line -eq 1 ||
         -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
-      if login_file_replaced_by_package 1; then
+      # As --update decides (start_update_run): pacman's log can rule out a merge.
+      if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
         if [[ -n "$de" ]]; then
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
             "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
