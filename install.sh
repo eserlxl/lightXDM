@@ -259,6 +259,8 @@ run_verify_session() {
     expected_type="x11"
   fi
 
+  local needs_gnome=0
+  needs_gnome_session_type "$de" && needs_gnome=1
   local session_id="${XDG_SESSION_ID:-}" session_id_source="" session_resolved=0
   if [[ -n "$session_id" ]]; then
     session_id_source="env"
@@ -320,7 +322,7 @@ run_verify_session() {
         esac
       done <<<"$loginctl_out"
       logind_type="$session_type"
-      if [[ "$session_type" == "tty" && "$de" != "gnome" ]]; then
+      if [[ "$session_type" == "tty" && $needs_gnome -eq 0 ]]; then
         if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
           session_type="wayland"
           type_source="WAYLAND_DISPLAY"
@@ -357,8 +359,8 @@ run_verify_session() {
       else
         type_status="fail"
         type_detail="got ${session_type:-none}, expected ${expected_type}${de_note}"
-        if [[ "$de" == "gnome" && "$expected_type" == "wayland" ]]; then
-          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd $(gnome_pam_restore_cmd) (or: $install_cmd --fix), then log in on TTY1 again"
+        if [[ $needs_gnome -eq 1 && "$expected_type" == "wayland" ]]; then
+          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd $(gnome_pam_restore_cmd "$de") (or: $install_cmd --fix), then log in on TTY1 again"
         elif [[ "$expected_type" == "wayland" ]]; then
           type_fix="check ~/.wayland-session and TTY1 launcher with: $install_cmd --doctor (or restore with: $install_cmd --recover)"
         else
@@ -1234,6 +1236,20 @@ is_builtin_de_id() {
   return 1
 }
 
+# Print a matching built-in id. A Wayland entry named gnome.desktop may launch a custom variant.
+builtin_session_entry_id() {
+  local LC_ALL=C name="${1##*/}"
+  [[ "$name" == *.desktop ]] || return 1
+  name="${name%.desktop}"
+  name="${name,,}"
+  is_builtin_de_id "$name" || return 1
+  if [[ "$2:$name" == wayland:gnome ]]; then
+    [[ ( "$SESSION_ENTRY_EXEC_LINE" == 'exec gnome-session' || "$SESSION_ENTRY_EXEC_LINE" == 'exec /usr/bin/gnome-session' ) &&
+      ( -z "$SESSION_ENTRY_DESKTOP" || "$SESSION_ENTRY_DESKTOP" == GNOME ) ]] || return 1
+  fi
+  printf '%s\n' "$name"
+}
+
 # Normalize a .desktop filename into a valid custom session id under LC_ALL=C.
 suggest_custom_session_id() {
   local LC_ALL=C stem="${1##*/}"
@@ -1686,7 +1702,12 @@ list_desktop_sessions() {
         entry_valid="true"
         exec_value="${SESSION_ENTRY_EXEC_LINE#exec }"
         label="${SESSION_ENTRY_NAME:-${entry##*/}}"
-        suggested_id="$(suggest_custom_session_id "$entry")"
+        builtin_id="$(builtin_session_entry_id "$entry" "$session_type")" || builtin_id=""
+        if [[ "$session_type:$builtin_id" == wayland:gnome ]]; then
+          suggested_id=gnome
+        else
+          suggested_id="$(suggest_custom_session_id "$entry")"
+        fi
         if [[ "$session_type" == wayland ]]; then
           existing_tmpl="$HOME/.config/lightxdm/.wayland-session-$suggested_id"
           other_tmpl="$HOME/.config/lightxdm/.xinitrc-$suggested_id"
@@ -1698,7 +1719,7 @@ list_desktop_sessions() {
         desktop_session_missing_reason "$session_type" "$existing_tmpl" || miss_rc=$?
         # The built-in --de install ignores the custom template and the gate's ~/.config checks, so a failing
         # template or template directory (2) drops only the custom commands.
-        if [[ $miss_rc -eq 0 ]] || { [[ $miss_rc -eq 2 ]] && is_builtin_de_id "$raw_stem"; }; then
+        if [[ $miss_rc -eq 0 || ( $miss_rc -eq 2 && -n "$builtin_id" && "$builtin_id" != "$suggested_id" ) ]]; then
           entry_ready="true"
           entry_status="ready"
           ready_count=$((ready_count + 1))
@@ -1710,28 +1731,8 @@ list_desktop_sessions() {
           entry_error="$_SESSION_MISSING_REASON"
           status_note="unavailable ($entry_error)"
         fi
-        if [[ "$session_type" == wayland ]]; then
-          if [[ "$entry_ready" == true ]]; then
-            printf -v init_cmd '%s --init-template --wayland --de %q --from-session %q' \
-              "$install_cmd" "$suggested_id" "$entry"
-            printf -v install_session_cmd '%s --install-session %q --wayland' \
-              "$install_cmd" "$entry"
-          fi
-        else
-          if [[ "$entry_ready" == true ]]; then
-            printf -v init_cmd '%s --init-template --de %q --from-session %q' \
-              "$install_cmd" "$suggested_id" "$entry"
-            printf -v install_session_cmd '%s --install-session %q' \
-              "$install_cmd" "$entry"
-          fi
-        fi
-        if [[ $miss_rc -eq 2 ]]; then
-          init_cmd=""
-          install_session_cmd=""
-        fi
-        if is_builtin_de_id "$raw_stem"; then
-          builtin_id="$raw_stem"
-          status_note+="; built-in: --de $raw_stem"
+        if [[ -n "$builtin_id" ]]; then
+          status_note+="; built-in: --de $builtin_id"
         fi
         if [[ -n "$SESSION_ENTRY_DESKTOP" ]]; then
           status_note+="; desktop: $SESSION_ENTRY_DESKTOP"
@@ -1742,16 +1743,24 @@ list_desktop_sessions() {
         if [[ -e "$existing_tmpl" || -L "$existing_tmpl" ]]; then
           tmpl_exists_json="true"
           status_note+="; template exists: $existing_tmpl"
-          # --init-template refuses an existing template; --install-session reuses it.
-          init_cmd=""
         fi
-        if [[ -e "$other_tmpl" || -L "$other_tmpl" ]]; then
+        if [[ "$suggested_id" == gnome ]]; then
+          other_tmpl=""
+          [[ "$entry_ready" != true ]] || install_session_cmd="$install_cmd --de gnome"
+        elif [[ -e "$other_tmpl" || -L "$other_tmpl" ]]; then
           # A custom id uses one session template, so --init-template and --install-session refuse this entry.
           status_note+="; other template exists: $other_tmpl"
-          init_cmd=""
-          install_session_cmd=""
         else
           other_tmpl=""
+          if [[ $miss_rc -eq 0 ]]; then
+            local wayland_flag=""
+            [[ "$session_type" != wayland ]] || wayland_flag=" --wayland"
+            printf -v install_session_cmd '%s --install-session %q%s' "$install_cmd" "$entry" "$wayland_flag"
+            if [[ "$tmpl_exists_json" == false ]]; then
+              printf -v init_cmd '%s --init-template%s --de %q --from-session %q' \
+                "$install_cmd" "$wayland_flag" "$suggested_id" "$entry"
+            fi
+          fi
         fi
         if [[ $json_mode -eq 0 ]]; then
           printf '[%s] %s (%s) — %s\n' "$session_type" "$label" "$entry" "$status_note"
@@ -1759,7 +1768,7 @@ list_desktop_sessions() {
             if [[ -n "$init_cmd" ]]; then
               printf '  init: %s\n' "$init_cmd"
             fi
-            if [[ -n "$builtin_id" && -n "$install_session_cmd" ]]; then
+            if [[ -n "$builtin_id" && "$builtin_id" != "$suggested_id" && -n "$install_session_cmd" ]]; then
               printf '  install: %s --de %s   (or custom: %s --de %s)\n' \
                 "$install_cmd" "$builtin_id" "$install_session_cmd" "$suggested_id"
             elif [[ -n "$builtin_id" ]]; then
@@ -2023,20 +2032,11 @@ check_user_template_dirs() {
 # Create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id>) to edit: a copy of the
 # built-in template, or a custom X11 (from i3) or minimal Wayland template.
 init_xinitrc_template() {
-  local id="$1" wayland="${2:-0}" dest="$HOME/.config/lightxdm/.xinitrc-$1"
+  local id="$1" wayland="${2:-0}" dest
   local from_session="${3:-}" dest_override="${4:-}" quiet="${5:-0}" uwsm="${6:-0}"
-  local exec_line="exec $1" current_desktop="$1"
   local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
   local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
   local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
-  case "$id" in
-    plasma | gnome | budgie) dest="$HOME/.config/lightxdm/.wayland-session-$id" ;;
-  esac
-  # Explicit character list: [a-z] ranges miss "i" under some locales (for example tr_TR).
-  if [[ -z "$id" || "$id" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
-    log "Invalid desktop id: $id (use lowercase letters, digits, _ and -)"
-    return 1
-  fi
   if [[ -n "$from_session" ]]; then
     case "$id" in
       plasma | gnome | budgie | xfce | lxqt | lxde | mate | cinnamon | i3)
@@ -2047,7 +2047,30 @@ init_xinitrc_template() {
     if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
       wayland=1
     fi
+    if ! parse_desktop_session_entry "$from_session"; then
+      log "$SESSION_ENTRY_ERROR"
+      return 1
+    fi
+    if [[ -z "$id" ]]; then
+      if [[ $wayland -eq 1 && $uwsm -eq 0 && "$(builtin_session_entry_id "$from_session" wayland)" == gnome ]]; then
+        id=gnome
+        # The built-in id selects its own Wayland template.
+        wayland=0
+      else
+        id="$(suggest_custom_session_id "$from_session")"
+      fi
+    fi
   fi
+  # Explicit character list: [a-z] ranges miss "i" under some locales (for example tr_TR).
+  if [[ -z "$id" || "$id" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+    log "Invalid desktop id: $id (use lowercase letters, digits, _ and -)"
+    return 1
+  fi
+  local exec_line="${SESSION_ENTRY_EXEC_LINE:-exec $id}" current_desktop="${SESSION_ENTRY_DESKTOP:-$id}"
+  dest="$HOME/.config/lightxdm/.xinitrc-$id"
+  case "$id" in
+    plasma | gnome | budgie) dest="$HOME/.config/lightxdm/.wayland-session-$id" ;;
+  esac
   if [[ $wayland -eq 1 ]]; then
     case "$id" in
       plasma | gnome | budgie)
@@ -2085,19 +2108,9 @@ init_xinitrc_template() {
         ;;
     esac
   fi
-  if [[ -n "$from_session" ]]; then
-    if ! parse_desktop_session_entry "$from_session"; then
-      log "$SESSION_ENTRY_ERROR"
-      return 1
-    fi
-    if [[ $uwsm -eq 1 && ( "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ) ]]; then
-      log "Session entry already starts uwsm: $from_session (rerun with --wayland instead of --uwsm)."
-      return 1
-    fi
-    exec_line="$SESSION_ENTRY_EXEC_LINE"
-    if [[ -n "$SESSION_ENTRY_DESKTOP" ]]; then
-      current_desktop="$SESSION_ENTRY_DESKTOP"
-    fi
+  if [[ $uwsm -eq 1 && ( "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ) ]]; then
+    log "Session entry already starts uwsm: $from_session (rerun with --wayland instead of --uwsm)."
+    return 1
   fi
   if [[ -n "$dest_override" ]]; then
     mkdir -p -- "${dest%/*}" || return 1
@@ -2236,6 +2249,7 @@ check_reused_session_template() {
 
 prepare_install_session() {
   local entry="$1" requested_de="$2" de_specified="$3" explicit_wayland="${4:-0}" uwsm="${5:-0}"
+  local keyring="${6:-}"
   local target_de="$requested_de" is_wl=0 dest sibling resolved_entry_check=0
   local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
   local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
@@ -2267,11 +2281,17 @@ prepare_install_session() {
     return 1
   fi
 
-  if [[ -z "$target_de" ]]; then
-    target_de="$(suggest_custom_session_id "$entry")"
-  fi
   if session_entry_is_wayland "$entry" "$explicit_wayland"; then
     is_wl=1
+  fi
+  if [[ -z "$target_de" ]]; then
+    if [[ $is_wl -eq 1 && $uwsm -eq 0 && -z "$keyring" && "$(builtin_session_entry_id "$entry" wayland)" == gnome ]]; then
+      INSTALL_SESSION_DE=gnome
+      return 0
+    fi
+    target_de="$(suggest_custom_session_id "$entry")"
+  fi
+  if [[ $is_wl -eq 1 ]]; then
     dest="$HOME/.config/lightxdm/.wayland-session-$target_de"
     sibling="$HOME/.config/lightxdm/.xinitrc-$target_de"
   else
@@ -2379,19 +2399,24 @@ check_template_not_self() {
   fi
 }
 
+# Print the last literal exec line's command and arguments without running the template.
+template_session_exec() {
+  local line session_line=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != "exec "* ]] || session_line="${line#exec }"
+  done < "$1" || return 1
+  printf '%s\n' "$session_line"
+}
+
 # Check startup commands before changing the user's session configuration
 check_session_commands() {
-  local template="$1" base="${1##*/}" line session_line="" session_command package
+  local template="$1" base="${1##*/}" session_line session_command package
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
     return 1
   fi
   if [[ "$base" == .wayland-session || "$base" == .wayland-session-* ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      case "$line" in
-        "exec "*) session_line="${line#exec }" ;;
-      esac
-    done < "$template"
+    session_line="$(template_session_exec "$template")" || return 1
     # A template from --uwsm or a uwsm session entry wraps the session target: check uwsm, then unwrap the target.
     local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
     local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
@@ -2455,11 +2480,7 @@ check_session_commands() {
     return 1
   fi
 
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    case "$line" in
-      "exec "*) session_line="${line#exec }" ;;
-    esac
-  done < "$template"
+  session_line="$(template_session_exec "$template")" || return 1
   read -r session_command _ <<< "$session_line"
   # Only inspect a literal command name; custom templates may use shell expressions or paths.
   if [[ "$session_command" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]] &&
@@ -3090,9 +3111,9 @@ pam_restore_hint() {
   printf '%s\n' "$hint"
 }
 
-# Format `--pam-only --de gnome [--no-keyring]` for GNOME session-type repair hints.
+# Keep the desktop id and its keyring policy in GNOME session-type repair hints.
 gnome_pam_restore_cmd() {
-  local hint="--pam-only --de gnome"
+  local hint="--pam-only --de ${1:-gnome}"
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   read_install_choices || true
   if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed; then
@@ -3368,9 +3389,49 @@ gnome_session_type_block() {
     "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
 }
 
+# A fresh install uses its selected launcher. Maintenance uses the saved requirement for that
+# custom id, falling back to the launcher for templates imported before the choice was recorded.
+needs_gnome_session_type() (
+  local LC_ALL=C id="$1" template="${installing_template:-}" session_line
+  [[ "$id" != gnome ]] || return 0
+  [[ -n "$id" && "$id" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]] && ! is_builtin_de_id "$id" || return 1
+  if [[ -z "$template" || "${UPDATE_RUN:-0}" == 1 ]]; then
+    if read_install_choices && [[ "$SAVED_CHOICES_DE" == "$id" && "$SAVED_CHOICES_GNOME_SESSION_TYPE" == 1 ]]; then
+      return 0
+    fi
+    template="$(xinitrc_template "$id" 2>/dev/null)" || return 1
+  fi
+  [[ "${template##*/}" == .wayland-session-* && -f "$template" && -r "$template" ]] || return 1
+  # An imported DesktopNames value can identify GNOME even when Exec names a session wrapper.
+  if grep -Eq '^export XDG_CURRENT_DESKTOP=(GNOME|GNOME-Classic)$' "$template"; then
+    return 0
+  fi
+  session_line="$(template_session_exec "$template")" || return 1
+  local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
+  local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+  if unwrap_uwsm_start_exec "$session_line"; then
+    session_line="$_UWSM_WRAPPED_EXEC_LINE"
+  fi
+  local args=()
+  # Read the literal words emitted by the importer, including env NAME=value before gnome-session.
+  # shellcheck disable=SC2162
+  read -a args <<< "$session_line"
+  set -- "${args[@]}"
+  case "${1:-}" in
+    env | */env)
+      shift
+      [[ "${1:-}" != -- ]] || shift
+      while [[ "${1:-}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*= ]]; do shift; done
+      ;;
+  esac
+  [[ "${1:-}" == gnome-session || "${1:-}" == */gnome-session ]]
+)
+
 # Register GNOME's TTY1 login as Wayland before the session stack runs pam_systemd.
 configure_gnome_session_type() (
   local de="$1" user="$2" preview="${3:-0}" no_keyring="${4:-0}"
+  local needs_gnome=0
+  needs_gnome_session_type "$de" && needs_gnome=1
   if [[ -z "$user" || "$user" == -* || "$user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
     log "ERROR: Invalid user name: $user (use letters, digits, ., _ and -; do not start with -)"
     return 1
@@ -3411,7 +3472,7 @@ configure_gnome_session_type() (
   # An update must not undo a hand edit: it puts a missing block back only into a login file a
   # .pacnew merge replaced (start_update_run decided that before configure_pam ran).
   block_removed_by_user() {
-    [[ $login_readable -eq 1 && "$de" == gnome && $has_block -eq 0 && "${UPDATE_RUN:-0}" == 1 && "${UPDATE_RESTORE_PAM:-0}" != 1 ]]
+    [[ $login_readable -eq 1 && $needs_gnome -eq 1 && $has_block -eq 0 && "${UPDATE_RUN:-0}" == 1 && "${UPDATE_RESTORE_PAM:-0}" != 1 ]]
   }
   # An update leaves a block the user edited (a line removed or commented out) as it is; an explicit
   # install refuses to touch it (validate_gnome_block).
@@ -3440,7 +3501,7 @@ configure_gnome_session_type() (
       return 0
     fi
     validate_gnome_block || return 1
-    if [[ "$de" == gnome && $no_keyring -eq 1 && $login_readable -eq 1 ]] &&
+    if [[ $needs_gnome -eq 1 && $no_keyring -eq 1 && $login_readable -eq 1 ]] &&
       ! grep -Eq '^[[:space:]]*-?session[[:space:]]' "$login_src"; then
       log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."
       return 1
@@ -3450,7 +3511,7 @@ configure_gnome_session_type() (
       local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
       inspect_login_pam_path 1
       preview_login_state="$LOGIN_PATH_STATE"
-      if [[ "$de" == gnome ]]; then
+      if [[ $needs_gnome -eq 1 ]]; then
         case "$preview_login_state" in
           invalid)
             log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
@@ -3472,8 +3533,8 @@ configure_gnome_session_type() (
       printf '  existing block: none (%s)\n' "$LOGIN_PATH_REASON"
     fi
     if block_removed_by_user; then
-      printf '  left alone: the block is not in %s, which has your own edits (--update); add only the block back with: %s --pam-only --de gnome --no-keyring\n' "$LOGIN_FILE" "$(script_cmd install.sh)"
-    elif [[ "$de" == gnome && $login_readable -eq 1 ]]; then
+      printf '  left alone: the block is not in %s, which has your own edits (--update); add only the block back with: %s --pam-only --de %s --no-keyring\n' "$LOGIN_FILE" "$(script_cmd install.sh)" "$de"
+    elif [[ $needs_gnome -eq 1 && $login_readable -eq 1 ]]; then
       check_login_pam_auth 1 "$login_src" || return 0
       printf '%s\n' "${block[@]}"
       printf 'Session-type file: %s (from %s)\n' "$GNOME_SESSION_TYPE_DEST" "$SCRIPT_DIR/pam/gnome-session-type.conf"
@@ -3483,7 +3544,7 @@ configure_gnome_session_type() (
           printf '  record: %s (the version the .pacnew merge brought)\n' "$PAM_LOGIN_BASE_STATE"
         fi
       fi
-    elif [[ "$de" != gnome ]]; then
+    elif [[ $needs_gnome -eq 0 ]]; then
       if [[ $has_block -eq 1 ]]; then
         printf '  remove the lightXDM GNOME block\n'
       fi
@@ -3496,7 +3557,7 @@ configure_gnome_session_type() (
     fi
     return 0
   fi
-  if [[ "$de" != gnome && $has_block -eq 0 ]]; then
+  if [[ $needs_gnome -eq 0 && $has_block -eq 0 ]]; then
     if [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
       ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" || return 1
       sudo rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
@@ -3520,10 +3581,10 @@ configure_gnome_session_type() (
   fi
   validate_gnome_block || return 1
   if block_removed_by_user; then
-    log "lightXDM's GNOME session-type block is not in $LOGIN_FILE, which has your own edits, so --update leaves it alone; GNOME on TTY1 needs it to start on Wayland. Add only the block back with $(script_cmd install.sh) --pam-only --de gnome --no-keyring."
+    log "lightXDM's GNOME session-type block is not in $LOGIN_FILE, which has your own edits, so --update leaves it alone; GNOME on TTY1 needs it to start on Wayland. Add only the block back with $(script_cmd install.sh) --pam-only --de $de --no-keyring."
     return 0
   fi
-  if [[ "$de" == gnome ]]; then
+  if [[ $needs_gnome -eq 1 ]]; then
     check_login_pam_auth 0 "$login_src" || return 1
   fi
   adopt_legacy_pam_backup || return 1
@@ -3555,24 +3616,24 @@ configure_gnome_session_type() (
       fi
       block_line=0
     fi
-    if [[ "$de" == gnome && $inserted -eq 0 && "$line" =~ ^[[:space:]]*-?session[[:space:]] ]]; then
+    if [[ $needs_gnome -eq 1 && $inserted -eq 0 && "$line" =~ ^[[:space:]]*-?session[[:space:]] ]]; then
       printf '%s\n' "${block[@]}" || return 1
       inserted=1
     fi
     printf '%s%s' "$line" "$newline" || return 1
   done < "$login_src" > "$tmp" || return 1
 
-  if [[ "$de" == gnome && $inserted -eq 0 ]]; then
+  if [[ $needs_gnome -eq 1 && $inserted -eq 0 ]]; then
     log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."
     return 1
   fi
-  if [[ "$de" == gnome || -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+  if [[ $needs_gnome -eq 1 || -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
     ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" || return 1
   fi
-  if [[ "$de" == gnome && -n "${UPDATE_LOGIN_SUM:-}" ]]; then
+  if [[ $needs_gnome -eq 1 && -n "${UPDATE_LOGIN_SUM:-}" ]]; then
     ensure_safe_state_dir "$PAM_LOGIN_BASE_STATE" || return 1
   fi
-  if [[ "$de" == gnome && $has_block -eq 0 ]]; then
+  if [[ $needs_gnome -eq 1 && $has_block -eq 0 ]]; then
     prepare_login_base_record 0 || return 1
   fi
   local changed=0
@@ -3580,7 +3641,7 @@ configure_gnome_session_type() (
     changed=1
     backup_login_pam_file || return 1
   fi
-  if [[ "$de" == gnome ]]; then
+  if [[ $needs_gnome -eq 1 ]]; then
     local src="$SCRIPT_DIR/pam/gnome-session-type.conf"
     if [[ ! -f "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" || ! -r "$GNOME_SESSION_TYPE_DEST" ]] ||
       [[ "$(sha256sum < "$src")" != "$(sha256sum < "$GNOME_SESSION_TYPE_DEST")" || "$(stat -c %a "$GNOME_SESSION_TYPE_DEST")" != 644 ]]; then
@@ -3590,11 +3651,11 @@ configure_gnome_session_type() (
   if [[ $changed -eq 1 ]]; then
     publish_login_pam_file edit "$tmp" sudo || { pam_write_failed; return 1; }
     log "Configured GNOME session type in $LOGIN_FILE for $de."
-    if [[ "$de" == gnome ]]; then
+    if [[ $needs_gnome -eq 1 ]]; then
       record_login_base || return 1
     fi
   fi
-  if [[ "$de" != gnome && ( -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ) ]]; then
+  if [[ $needs_gnome -eq 0 && ( -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ) ]]; then
     sudo rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
   fi
 )
@@ -3957,6 +4018,7 @@ preview_install() {
   local PREVIEW_INSTALLS_PACKAGES=0
   [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
   template="$(xinitrc_template "$de")" || return 1
+  local installing_template="$template"
   check_template_syntax "$template" || return 1
   if [[ $shared_login -eq 1 ]]; then
     check_tty1_getty "${UPDATE_RUN:-0}" || return 1
@@ -4026,6 +4088,7 @@ read_install_choices() {
   SAVED_CHOICES_PACKAGES=""
   SAVED_CHOICES_KEYRING=""
   SAVED_CHOICES_NO_KEYRING=""
+  SAVED_CHOICES_GNOME_SESSION_TYPE=0
   install_choices_readable "$file" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
@@ -4038,12 +4101,13 @@ read_install_choices() {
       no_keyring=1) SAVED_CHOICES_NO_KEYRING=1 ;;
       no_keyring=0) SAVED_CHOICES_NO_KEYRING=0 ;;
       no_keyring=*) SAVED_CHOICES_NO_KEYRING="" ;;
+      gnome_session_type=1) SAVED_CHOICES_GNOME_SESSION_TYPE=1 ;;
+      gnome_session_type=*) SAVED_CHOICES_GNOME_SESSION_TYPE=0 ;;
     esac
   done <"$file"
 }
-# Save the desktop id ($1), the --no-packages choice ($2), the resolved keyring backend ($3),
-# the --no-keyring choice ($4) and the packages the run asked for (the rest; --update installs
-# only ones missing from this list) of a finished install for --update
+# Save the desktop id ($1), --no-packages ($2), keyring backend ($3), --no-keyring ($4),
+# requested packages (the rest), and any custom GNOME session-type requirement for --update.
 save_install_choices() {
   local file dir content tmp=""
   file="$(install_choices_file)"
@@ -4054,6 +4118,9 @@ save_install_choices() {
   fi
   [[ -z "${3:-}" ]] || content+="keyring=$3"$'\n'
   [[ -z "${4:-}" ]] || content+="no_keyring=$4"$'\n'
+  if ! is_builtin_de_id "$1" && needs_gnome_session_type "$1"; then
+    content+=$'gnome_session_type=1\n'
+  fi
   if ! { state_path_is_safe "$file" && mkdir -p -- "$dir" && state_path_is_safe "$file" &&
     tmp="$(mktemp "$dir/.install-choices.XXXXXX")" &&
     printf '%s' "$content" >"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
@@ -4568,6 +4635,8 @@ dotfile_status_line() {
 # Inspect GNOME TTY1 pam_env status against $LOGIN_FILE ($1), desktop user ($2), and optional DE ($3) into GNOME_PAM_STATUS_*.
 inspect_gnome_pam_status() {
   local login_content="$1" real_user="$2" target_de="${3:-}"
+  GNOME_PAM_REQUIRED=0
+  needs_gnome_session_type "$target_de" && GNOME_PAM_REQUIRED=1
   local gnome_marker gnome_tty_gate gnome_env_line has_gnome_block=0 gnome_dest_dir=""
   local gnome_block=()
   mapfile -t gnome_block < <(gnome_session_type_block "$real_user")
@@ -4615,10 +4684,10 @@ inspect_gnome_pam_status() {
     done <<<"$login_content"
     if [[ $block_valid -eq 1 ]]; then
       if [[ -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
-        if [[ ( -z "$target_de" || "$target_de" == gnome ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
+        if [[ ( -z "$target_de" || $GNOME_PAM_REQUIRED -eq 1 ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
-          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd)"
-        elif [[ -n "$target_de" && "$target_de" != gnome && ( -z "$real_user" || "$gated_user" == "$real_user" ) ]]; then
+          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd "$target_de")"
+        elif [[ -n "$target_de" && $GNOME_PAM_REQUIRED -eq 0 && ( -z "$real_user" || "$gated_user" == "$real_user" ) ]]; then
           GNOME_PAM_STATUS_ID="stale-non-gnome"
           GNOME_PAM_STATUS_MSG="configured for $gated_user on de=$target_de ($GNOME_SESSION_TYPE_DEST) — fix with: $(script_cmd install.sh) --fix"
         else
@@ -5202,7 +5271,7 @@ show_install_status() {
       keyring_status="partial (missing auth or session line)"
     fi
 
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
     inspect_gnome_pam_status "$login_content" "$real_user" "$de"
     gnome_status_id="$GNOME_PAM_STATUS_ID"
     gnome_status="$GNOME_PAM_STATUS_MSG"
@@ -5733,7 +5802,7 @@ collect_ready_custom_sessions() {
   local _SESSION_XSESSIONS_DIR="" _SESSION_WAYLAND_DIR="" _SESSION_USER_XSESSIONS_DIR="" _SESSION_USER_WAYLAND_DIR=""
   local _SESSION_SCAN_TYPES=() _SESSION_SCAN_SCOPES=() _SESSION_SCAN_DIRS=()
   local _SESSION_MISSING_CMD="" _SESSION_MISSING_REASON=""
-  local s_idx=0 s_type="" s_dir="" s_entry="" s_stem="" s_label="" s_id="" s_tmpl="" s_other=""
+  local s_idx=0 s_type="" s_dir="" s_entry="" s_label="" s_id="" s_tmpl="" s_other=""
   local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
   local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
   local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
@@ -5758,12 +5827,9 @@ collect_ready_custom_sessions() {
       SESSION_ENTRY_HIDDEN=0
       SESSION_ENTRY_NO_DISPLAY=0
       SESSION_ENTRY_ERROR=""
-      s_stem="${s_entry##*/}"
-      s_stem="${s_stem%.desktop}"
-      s_stem="${s_stem,,}"
       if parse_desktop_session_entry "$s_entry"; then
         [[ $SESSION_ENTRY_HIDDEN -eq 0 && $SESSION_ENTRY_NO_DISPLAY -eq 0 ]] || continue
-        is_builtin_de_id "$s_stem" && continue
+        builtin_session_entry_id "$s_entry" "$s_type" >/dev/null && continue
         s_id="$(suggest_custom_session_id "$s_entry")"
         if [[ "$s_type" == wayland ]]; then
           s_tmpl="$HOME/.config/lightxdm/.wayland-session-$s_id"
@@ -8094,7 +8160,7 @@ run_doctor() {
       fi
     fi
 
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
     inspect_gnome_pam_status "$login_content" "$real_user" "$de"
     case "$GNOME_PAM_STATUS_ID" in
       configured)
@@ -8106,7 +8172,7 @@ run_doctor() {
         warnings=$((warnings + 1))
         ;;
       other-user)
-        if [[ -z "$de" || "$de" == gnome ]]; then
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
           warnings=$((warnings + 1))
         else
@@ -8127,8 +8193,8 @@ run_doctor() {
         warnings=$((warnings + 1))
         ;;
       block-present-missing-file)
-        if [[ -z "$de" || "$de" == gnome ]]; then
-          printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
         else
           printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
         fi
@@ -8136,9 +8202,9 @@ run_doctor() {
         issues=$((issues + 1))
         ;;
       edited-block)
-        if [[ -z "$de" || "$de" == gnome ]]; then
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
           printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then restore with: %s %s" \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
         else
           printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s" \
             "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
@@ -8147,12 +8213,12 @@ run_doctor() {
         issues=$((issues + 1))
         ;;
       file-without-block)
-        if [[ "$de" == gnome ]]; then
-          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         elif [[ -z "$de" ]]; then
-          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         else
@@ -8162,9 +8228,9 @@ run_doctor() {
         fi
         ;;
       unknown-needs-root)
-        if [[ "$de" == gnome ]]; then
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
           printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — fix with: %s %s' \
-            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd)"
+            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         else
@@ -8174,8 +8240,8 @@ run_doctor() {
         fi
         ;;
       not-configured)
-        if [[ "$de" == gnome ]]; then
-          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd)"
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         fi
@@ -8607,7 +8673,6 @@ inspect_fix_pam_state() {
   FIX_NEED_PAM_KEYRING=0
   FIX_PAM_BACKEND=""
   FIX_NEED_GNOME_PAM=0
-  FIX_GNOME_DE="$target_de"
   FIX_NEED_PAM_PROBE=0
 
   if [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
@@ -8668,13 +8733,12 @@ inspect_fix_pam_state() {
       fi
     fi
 
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
     inspect_gnome_pam_status "$login_content" "$real_user" "$target_de"
     case "$GNOME_PAM_STATUS_ID" in
       configured | other-user) ;;
       stale-non-gnome)
         FIX_NEED_GNOME_PAM=1
-        FIX_GNOME_DE="$target_de"
         ;;
       block-present-needs-root)
         if [[ $probe_preview -eq 1 ]]; then
@@ -8684,12 +8748,10 @@ inspect_fix_pam_state() {
           return 1
         elif ! sudo test -f "$GNOME_SESSION_TYPE_DEST"; then
           FIX_NEED_GNOME_PAM=1
-          FIX_GNOME_DE="$target_de"
         fi
         ;;
       block-present-missing-file)
         FIX_NEED_GNOME_PAM=1
-        FIX_GNOME_DE="$target_de"
         ;;
       edited-block)
         log "ERROR: Edited lightXDM GNOME block in $LOGIN_FILE; remove lightXDM's GNOME lines by hand or restore ${LOGIN_FILE}.lightxdm.bak."
@@ -8701,12 +8763,10 @@ inspect_fix_pam_state() {
         ;;
       file-without-block)
         FIX_NEED_GNOME_PAM=1
-        FIX_GNOME_DE="$target_de"
         ;;
       unknown-needs-root)
-        if [[ "$target_de" == gnome ]]; then
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
           FIX_NEED_GNOME_PAM=1
-          FIX_GNOME_DE="gnome"
         elif [[ $probe_preview -eq 1 ]]; then
           FIX_NEED_PAM_PROBE=1
         elif sudo test -L "$GNOME_SESSION_TYPE_DEST"; then
@@ -8714,13 +8774,11 @@ inspect_fix_pam_state() {
           return 1
         elif sudo test -e "$GNOME_SESSION_TYPE_DEST"; then
           FIX_NEED_GNOME_PAM=1
-          FIX_GNOME_DE="$target_de"
         fi
         ;;
       not-configured)
-        if [[ "$target_de" == gnome ]]; then
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
           FIX_NEED_GNOME_PAM=1
-          FIX_GNOME_DE="gnome"
         fi
         ;;
     esac
@@ -8895,7 +8953,7 @@ run_fix() {
   fi
 
   local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
-  local FIX_GNOME_DE="$target_de" FIX_NEED_PAM_PROBE=0
+  local FIX_NEED_PAM_PROBE=0
   [[ $shared_login -eq 0 ]] || inspect_fix_pam_state 1 "$target_de" "$real_user" || return 1
 
   local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0
@@ -9024,7 +9082,7 @@ run_fix() {
         configure_pam "$target_de" 1 "${FIX_PAM_BACKEND:-gnome}" || return 1
       fi
       if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
-        configure_gnome_session_type "$FIX_GNOME_DE" "$real_user" 1 1 || return 1
+        configure_gnome_session_type "$target_de" "$real_user" 1 1 || return 1
       fi
     fi
     if [[ $need_getty_unmask -eq 1 ]]; then
@@ -9119,7 +9177,7 @@ run_fix() {
     configure_pam "$target_de" 0 "${FIX_PAM_BACKEND:-gnome}" || return 1
   fi
   if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
-    configure_gnome_session_type "$FIX_GNOME_DE" "$real_user" 0 1 || return 1
+    configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
   fi
   if [[ $need_getty_unmask -eq 1 ]]; then
     log "Unmasking getty@tty1.service..."
@@ -10777,7 +10835,7 @@ run_login_mode() {
       "$target_de" "${resolved_keyring:-none (--no-keyring)}"
   fi
   configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" || return 1
-  if [[ "$target_de" == gnome ]]; then
+  if needs_gnome_session_type "$target_de"; then
     configure_gnome_session_type "$target_de" "$real_user" "$preview" "$no_keyring" || return 1
   fi
   [[ $preview -eq 0 ]] || return 0
@@ -10797,7 +10855,7 @@ check_password_login_paths() {
   fi
   _login_mode_check_dropin_paths "$use_sudo" 0 || return 1
   _login_mode_check_state_target "$PAM_KEYRING_STATE" "$use_sudo" || return 1
-  if [[ "$target_de" == "gnome" ]]; then
+  if needs_gnome_session_type "$target_de"; then
     _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" "$use_sudo" || return 1
   fi
 }
@@ -10884,17 +10942,17 @@ configure_password_login() {
     log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
     return 1
   fi
-  if [[ $no_keyring -eq 0 || "$target_de" == gnome ]]; then
+  if [[ $no_keyring -eq 0 ]] || needs_gnome_session_type "$target_de"; then
     check_login_pam_auth 0 || return 1
   fi
   if [[ $no_keyring -eq 0 ]]; then
     ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1
   fi
-  if [[ "$target_de" == "gnome" ]]; then
+  if needs_gnome_session_type "$target_de"; then
     ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" 0 || return 1
     local login_check_txt=""
     login_check_txt="$(read_pam_file "$LOGIN_FILE" 0)" || return 1
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG=""
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
     inspect_gnome_pam_status "$login_check_txt" "$real_user" "$target_de"
     if [[ "$GNOME_PAM_STATUS_ID" == "edited-block" ]]; then
       log "ERROR: Edited lightXDM GNOME block in $LOGIN_FILE; remove lightXDM's GNOME lines by hand or restore ${LOGIN_FILE}.lightxdm.bak."
@@ -11175,6 +11233,7 @@ main() {
 
 install_main() {
   local DESKTOP_USER="$DESKTOP_USER" set_owner=""
+  local installing_template=""
   local display_manager_disabled=0
   local de=""
   local de_specified=0
@@ -11247,6 +11306,7 @@ Options:
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
                     optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh)
+                    the stock GNOME Wayland entry defaults to the built-in gnome launcher
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
   --wayland         with --init-template --de <custom-id>, create a minimal Wayland template (default command: exec <id>); also accepted with --install-session <path>
@@ -11951,9 +12011,6 @@ EOF
       local RESOLVED_SESSION_ENTRY=""
       resolve_session_name_arg "$from_session" --from-session "$((wayland || uwsm))" || exit 1
       from_session="$RESOLVED_SESSION_ENTRY"
-      if [[ $de_specified -eq 0 ]]; then
-        de="$(suggest_custom_session_id "$from_session")"
-      fi
       if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
         wayland=1
       fi
@@ -11986,8 +12043,11 @@ EOF
     resolve_session_name_arg "$install_session" --install-session "$((wayland || uwsm))" || exit 1
     install_session="$RESOLVED_SESSION_ENTRY"
     local INSTALL_SESSION_DE="" INSTALL_SESSION_WAYLAND=0 INSTALL_SESSION_DEST="" INSTALL_SESSION_TEMPLATE_EXISTS=0
-    prepare_install_session "$install_session" "$de" "$de_specified" "$wayland" "$uwsm" || exit 1
+    prepare_install_session "$install_session" "$de" "$de_specified" "$wayland" "$uwsm" "$keyring" || exit 1
     de="$INSTALL_SESSION_DE"
+    if [[ "$de" == gnome ]]; then
+      install_session=""
+    fi
     de_specified=1
     no_packages=1
     install_session_wayland="$INSTALL_SESSION_WAYLAND"
@@ -12297,6 +12357,7 @@ EOF
 
   local template is_wayland=0 session_dotfile=".xinitrc" manual_start="startx"
   template="$(xinitrc_template "$de")"
+  installing_template="$template"
   install_step="check_template_syntax"
   check_template_syntax "$template" || exit 1
   install_step="check_tty1_getty"

@@ -20174,8 +20174,8 @@ if [[ $full_ls_rc -ne 0 || -s "$STUB_LOG" || -e "$ls_dir/home/.config" ]] ||
     "$full_ls_out" == *"No Display Session"* ||
     "$full_ls_out" != *"[wayland] Hypr Custom ($ls_dir/root/usr/share/wayland-sessions/-My Hypr.desktop) — ready; desktop: Hyprland"* ||
     "$full_ls_out" != *"--init-template --wayland --de my-hypr --from-session "* ||
-    "$full_ls_out" != *"[wayland] GNOME ($ls_dir/root/usr/share/wayland-sessions/gnome.desktop) — ready; built-in: --de gnome; desktop: GNOME"* ||
-    "$full_ls_out" != *"--init-template --wayland --de gnome-custom --from-session $ls_dir/root/usr/share/wayland-sessions/gnome.desktop"* ||
+    "$full_ls_out" != *"[wayland] GNOME ($ls_dir/root/usr/share/wayland-sessions/gnome.desktop) — ready; built-in: --de gnome; desktop: GNOME"$'\n'"  install: $CMD_INSTALL --de gnome"$'\n'* ||
+    "$full_ls_out" == *"gnome-custom"* ||
     "$full_ls_out" != *"[wayland] Missing Cmd ($ls_dir/root/usr/share/wayland-sessions/missingcmd.desktop) — unavailable (missing command: missing-wayland-wm-bin)"* ]]; then
   ls_report+=" [discovery mismatch: rc=$full_ls_rc, out=$full_ls_out]"
 fi
@@ -20203,6 +20203,7 @@ set -e
 nx_ob_lines="$(grep -A1 -F -- "[x11] Openbox (" <<<"$nx_ls_out" || true)"
 nx_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$nx_ls_out" || true)"
 nx_ob_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.desktop\"" <<<"$nx_ls_json" || true)"
+nx_gnome_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/gnome.desktop\"" <<<"$nx_ls_json" || true)"
 nx_sway_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$nx_ls_json" || true)"
 if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_ob_lines" != *"— unavailable (missing command: startx (xorg-xinit)); desktop: OPENBOX"* ||
@@ -20210,6 +20211,8 @@ if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_i3_lines" != *"— unavailable (missing command: startx (xorg-xinit)); built-in: --de i3"$'\n'"  install: "*"install.sh --de i3" ||
   "$nx_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — unavailable (missing command: /usr/bin/missing-helper)"* ||
   "$nx_ob_json" != *'"ready": false'* || "$nx_ob_json" != *'"missing_command": "startx"'* ||
+  "$nx_gnome_json" != *'"suggested_id": "gnome"'* || "$nx_gnome_json" != *'"suggested_init_command": null'* ||
+  "$nx_gnome_json" != *"\"suggested_install_command\": \"$CMD_INSTALL --de gnome\""* ||
   "$nx_sway_json" != *'"ready": false'* || "$nx_sway_json" != *'"missing_command": "/usr/bin/missing-helper"'* ]]; then
   ls_report+=" [no startx or missing absolute Exec word: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
 fi
@@ -31057,6 +31060,72 @@ reset_isess_fixture() {
   printf '#%%PAM-1.0\nauth include system-local-login\n' >"$isess_etc/pam.d/login"
   : >"$isess_sudo_log"
 }
+
+check_gnome_session_import() (
+  local isess_wl="$isess_dir/gnome/wayland-sessions" login="$isess_etc/pam.d/login"
+  local conf="$isess_etc/lightxdm/gnome-session-type.conf" choices="$isess_state/lightxdm/install-choices"
+  local entry="$isess_wl/gnome.desktop" expected="$isess_dir/gnome-login" template="$isess_home/.config/lightxdm/.wayland-session-work"
+  local launch='env GNOME_SHELL_SESSION_MODE=classic /usr/bin/gnome-session --session=gnome-classic'
+  reset_isess_fixture
+  mkdir -p "$isess_wl"
+  printf 'session include system-local-login\n' >>"$login"
+  printf '[Desktop Entry]\nExec=/usr/bin/gnome-session\nDesktopNames=GNOME\n' >"$entry"
+  run_isess_cmd --install-session gnome --no-keyring || return 1
+  grep -Fxq 'de=gnome' "$choices" && grep -Fxq "$gnome_marker" "$login" &&
+    grep -Fq 'pam_succeed_if.so quiet user != testuser' "$login" &&
+    ! grep -Fq 'pam_gnome_keyring.so' "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+  cp "$login" "$expected"
+
+  # Even a variant named gnome.desktop needs its own Exec. Both import routes accept an unrelated custom id.
+  printf '[Desktop Entry]\nExec=%s\nDesktopNames=GNOME-Classic;GNOME;\n' "$launch" >"$entry"
+  local listing preview
+  listing="$(run_isess_cmd --list-sessions)" && [[ "$listing" == *"--install-session $entry --wayland"* ]] || return 1
+  run_isess_cmd --install-session gnome || return 1
+  grep -Fxq 'de=gnome-custom' "$choices" && grep -Fxq "exec $launch" "$isess_home/.wayland-session" &&
+    grep -Fxq "$gnome_marker" "$login" && grep -Fxq "$PAM_GNOME_KEYRING_SESSION" "$login" || return 1
+
+  reset_isess_fixture
+  printf 'session include system-local-login\n' >>"$login"
+  preview="$(run_isess_cmd --install-session gnome --de work --no-keyring --dry-run)" &&
+    [[ "$preview" == *"$gnome_marker"* && ! -e "$template" ]] || return 1
+  run_isess_cmd --init-template --from-session gnome --de work || return 1
+  run_isess_cmd --de work --no-packages --no-keyring || return 1
+  grep -Fxq "exec $launch" "$isess_home/.wayland-session" && grep -Fxq 'de=work' "$choices" &&
+    grep -Fxq 'no_keyring=1' "$choices" && cmp -s "$expected" "$login" || return 1
+
+  # A local wrapper now starts the same desktop. Maintenance must remember the import without its entry.
+  rm "$entry"
+  printf '#!/bin/bash\nexec waybox\n' >"$template"
+  run_isess_cmd --update || return 1
+  cmp -s "$expected" "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+  cp "$login.lightxdm.bak" "$login"
+  rm "$conf"
+  run_isess_cmd --fix || return 1
+  cmp -s "$expected" "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+
+  # A fresh install of the same id uses the current template, clearing its former requirement.
+  run_isess_cmd --de work --no-packages --no-keyring || return 1
+  cmp -s "$login" "$login.lightxdm.bak" && [[ ! -e "$conf" ]] || return 1
+
+  # A different machine login owner makes the variant a home-only import, including on update.
+  reset_isess_fixture
+  printf 'session include system-local-login\n' >>"$login"
+  cp "$login" "$expected"
+  printf '[Desktop Entry]\nExec=%s\n' "$launch" >"$entry"
+  local MACHINE_OWNER_FILE="$isess_etc/lightxdm/owner-uid"
+  export MACHINE_OWNER_FILE
+  printf '%s\n' "$((EUID + 1))" >"$MACHINE_OWNER_FILE"
+  run_isess_cmd --install-session gnome --de work --no-keyring && run_isess_cmd --update || return 1
+  preview="$(run_isess_cmd --fix --dry-run)" && [[ "$preview" != *"$gnome_marker"* ]] || return 1
+  grep -Fxq "exec $launch" "$isess_home/.wayland-session" && grep -Fxq 'gnome_session_type=1' "$choices" &&
+    cmp -s "$expected" "$login" &&
+    [[ ! -e "$conf" && ! -s "$isess_sudo_log" ]]
+)
+if is_gnome_out="$(check_gnome_session_import 2>&1)"; then
+  pass "GNOME imports preserve the variant command and owner-only Wayland PAM registration across update and repair without a keyring"
+else
+  fail "GNOME session import: $is_gnome_out"
+fi
 
 is_ok=1
 is_report=""
