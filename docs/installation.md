@@ -24,22 +24,30 @@ A util-linux update can leave `/etc/pam.d/login.pacnew`. If you take it over `/e
 
 ## Machine login ownership
 
+### Upgrading an existing installation
+
+Installations made before lightXDM tracked ownership still have no `/etc/lightxdm/owner-uid` after a package upgrade. lightXDM never guesses which account set it up because several accounts may use the same machine.
+
+- `lightxdm-update` refreshes only your home files. It skips the PAM keyring lines, GNOME's PAM session-type block, and all other shared login settings.
+- `sudo lightxdm-uninstall` stops before changing anything and asks you to assign an owner with `--set-owner`.
+- lightXDM refuses `--pam-only`, `--login-mode`, and requests to enable or disable autologin with standalone `lightxdm-autologin`.
+
+Replace `<user>` with the username of the account that set up lightXDM. From that account, you can preview the change with the first command. Run the second command once per machine to record the owner.
+
+```sh
+lightxdm-install --set-owner <user> --dry-run
+sudo lightxdm-install --set-owner <user>
+```
+
+To transfer ownership later, run the same `sudo` command with the new owner's username. The assignment changes only the UID. The new owner inherits the original PAM backup, the current autologin setting, and the display-manager rollback record. Select `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
+
+### Shared login settings
+
 The first full install on a clean machine records the desktop account's numeric UID in the root-owned `/etc/lightxdm/owner-uid`. That account manages login PAM, the TTY1 getty and autologin, and the record of disabled display managers. Run `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run` to see who owns these settings and which changes your account would make.
 
 Other accounts can configure an already installed desktop and update their home files. Their install and update skip packages and shared login settings. They can run `lightxdm-uninstall` without sudo to remove their own home configuration. The owner runs `sudo lightxdm-uninstall` to roll back the shared settings. A successful full cleanup releases the UID. A failed rollback keeps the UID for a retry. With an explicit `TARGET_HOME`, shared rollback requires that the target home belong to the owner. Direct root can perform that rollback on the owner's behalf.
 
 Explicit PAM and login-mode changes require the owner, including `--pam-only`, `--login-mode`, and standalone `lightxdm-autologin`. GNOME's TTY1 session-type block applies to one account. Transfer ownership before setting up that block for another account.
-
-For an older installation with shared login files and no recorded UID, an administrator chooses the owner explicitly. The same command transfers ownership to a different account. For example, to give `alice` control, preview and apply the assignment, then run the desired install from Alice's account.
-
-```sh
-lightxdm-install --set-owner alice --dry-run
-sudo lightxdm-install --set-owner alice
-# As alice, configure GNOME and switch TTY1 to password login
-lightxdm-install --de gnome --password-login
-```
-
-The assignment changes only the UID. The new owner inherits the original PAM backup, the current autologin setting, and the display-manager rollback record. Select `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
 
 ## Quick Install (Arch Linux)
 ```sh

@@ -20,10 +20,12 @@ package:
       - "lightXDM is installed, but nothing is set up yet. As your regular user, run: lightxdm-install"
       - "The first install on a clean machine records your account as the TTY1 login owner. Preview with lightxdm-install --de <id> --dry-run."
     post_upgrade:
+      - "If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once from the account you used. Until then, lightxdm-update leaves PAM unchanged and sudo lightxdm-uninstall stops."
       - "Each configured user can run lightxdm-update to refresh their home files. Only the machine login owner updates shared login settings."
-      - "lightxdm-update --dry-run shows the owner and planned changes. To assign an older installation or transfer ownership, run sudo lightxdm-install --set-owner <user>."
+      - "lightxdm-update --dry-run shows the owner and planned changes. To transfer ownership later, use --set-owner with the new owner's username."
     pre_remove:
-      - "Before removing the package, run sudo lightxdm-uninstall from each account you want to clean up. The owner's uninstall also restores the machine login configuration."
+      - "If an older installation has no owner record, first run sudo lightxdm-install --set-owner <user> for the account that set up lightXDM."
+      - "Before removing the package, run sudo lightxdm-uninstall as the owner to restore shared login settings. Other users can run lightxdm-uninstall to clean up their home files."
       - "If the package is already removed, reinstall it to get lightxdm-uninstall back."
   # The scripts live at the repository root, which a copy section cannot use as its source.
   post_package:
