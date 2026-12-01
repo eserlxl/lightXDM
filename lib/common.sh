@@ -8,6 +8,22 @@ log() {
   echo "=> $1" >&2
 }
 
+# Refuse links in the directories leading to a system state file. The installer
+# can use sudo to inspect a link hidden inside an unsearchable directory.
+check_state_file_parents() {
+  local dir="$1" use_sudo="${2:-0}" parent
+  [[ "$dir" == /* ]] || dir="./$dir"
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    [[ -n "$dir" ]] || break
+    parent="${dir%/*}"
+    if [[ -L "$dir" ]] || { [[ $use_sudo -eq 1 && ! -x "${parent:-/}" ]] && sudo test -L "$dir"; }; then
+      log "ERROR: $dir is a symlink; lightXDM ignores symlinked state directories."
+      return 1
+    fi
+  done
+}
+
 MACHINE_OWNER_FILE="${MACHINE_OWNER_FILE:-/etc/lightxdm/owner-uid}"
 
 # Read only a root-controlled directory and record. A missing or unreadable record

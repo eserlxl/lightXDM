@@ -16647,6 +16647,67 @@ else
   fail "symlinked state parent dir check:$state_dir_sym_report"
 fi
 
+# Put one configured record at a time behind a directory link. Include a nested
+# display-manager record so checking only its immediate directory cannot pass.
+uninstall_state_dir_case() (
+  local run="$1" dir="$TMP_DIR/uninstall-state-$1" mode setting out before
+  local link="$dir/linked" target="$dir/target" uid=$((EUID == 0 ? 1000 : EUID))
+  local runner=() flags=() args settings
+  case "$run" in
+    live) runner=(unshare -r); uid=1000 ;;
+    text) flags=(--dry-run) ;;
+    json) flags=(--dry-run --json) ;;
+  esac
+  mkdir -p "$dir/home" "$dir/state" "$target/services"
+  ln -s "$target" "$link"
+  printf '%s\n' "$uid" >"$dir/state/owner-uid"
+  cp "$dir/state/owner-uid" "$target/owner-uid"
+  printf '#%%PAM-1.0\n' >"$dir/login.lightxdm.bak"
+  cp "$dir/login.lightxdm.bak" "$dir/login"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$dir/login"
+  printf 'gnome\n' >"$target/pam-keyring"
+  printf 'base\n' >"$target/pam-login-base"
+  printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$target/gnome.conf"
+  printf 'sddm.service\n' >"$target/services/disabled-display-managers"
+  local files=("$dir/login" "$dir/login.lightxdm.bak" "$dir/state/owner-uid" "$target/owner-uid"
+    "$target/pam-keyring" "$target/pam-login-base" "$target/gnome.conf" "$target/services/disabled-display-managers")
+  before="$(sha256sum -- "${files[@]}")" || return 1
+  local fixture=(env HOME="$dir/home" TARGET_HOME="$dir/home" MACHINE_OWNER_FILE="$dir/state/owner-uid"
+    LOGIN_FILE="$dir/login" PAM_KEYRING_STATE="$dir/state/pam-keyring" PAM_LOGIN_BASE_STATE="$dir/state/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$dir/state/gnome.conf" DM_STATE_FILE="$dir/state/disabled-display-managers"
+    OVERRIDE_DIR="$dir/getty.d" POLKIT_RULE="$dir/polkit" DISPLAY_MANAGER_LINK="$dir/display-manager.service" STUB_LOG="$dir/ops")
+  for mode in full keyring-only; do
+    args=("${flags[@]}")
+    settings=("PAM_KEYRING_STATE=$link/pam-keyring" "MACHINE_OWNER_FILE=$link/owner-uid")
+    if [[ "$mode" == full ]]; then
+      settings+=("DM_STATE_FILE=$link/services/disabled-display-managers" "GNOME_SESSION_TYPE_DEST=$link/gnome.conf"
+        "PAM_LOGIN_BASE_STATE=$link/pam-login-base")
+    else
+      args+=(--keyring-only)
+    fi
+    for setting in "${settings[@]}"; do
+      if out="$("${fixture[@]}" "$setting" "${runner[@]}" bash "$REPO_ROOT/uninstall.sh" "${args[@]}" 2>&1)" ||
+        [[ "$out" != *"$link is a symlink"* || "$out" == *"sddm.service"* || -s "$dir/ops" ||
+          "$(sha256sum -- "${files[@]}" 2>/dev/null)" != "$before" ]]; then
+        echo "$mode with $setting: $out"
+        return 1
+      fi
+    done
+  done
+  # A separately configured display-manager record does not participate in keyring-only removal.
+  "${fixture[@]}" "DM_STATE_FILE=$link/services/disabled-display-managers" "${runner[@]}" bash "$REPO_ROOT/uninstall.sh" --keyring-only "${flags[@]}" &&
+    [[ "$(<"$target/services/disabled-display-managers")" == sddm.service && ! -s "$dir/ops" ]]
+)
+for uninstall_state_run in text json live; do
+  if [[ "$uninstall_state_run" == live && $can_unshare -eq 0 ]]; then
+    skip "live uninstall with linked system state directories (unshare -r unavailable)"
+  elif output="$(uninstall_state_dir_case "$uninstall_state_run" 2>&1)"; then
+    pass "uninstall refuses linked system state directories before PAM and service rollback ($uninstall_state_run)"
+  else
+    fail "uninstall with linked system state directories ($uninstall_state_run, output=$output)"
+  fi
+done
+
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh ignores symlinked PAM backups and restores Polkit backup with mv -T (unshare -r unavailable)"
 else

@@ -1648,8 +1648,7 @@ uninstall_home() {
 
 shared_login_state_present() {
   local file
-  for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$DM_STATE_FILE" \
-    "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" "$OVERRIDE_DIR/lightxdm-autologin.conf"; do
+  for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$@" "$OVERRIDE_DIR/lightxdm-autologin.conf"; do
     [[ -f "$file" || -L "$file" ]] && return 0
   done
   return 1
@@ -1713,6 +1712,7 @@ main() {
     exit 1
   fi
 
+  check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
   if [[ $EUID -ne 0 && $dry_run -eq 0 ]]; then
     inspect_machine_owner
     if [[ $keyring_only -eq 1 ]] || machine_owner_matches "$EUID"; then
@@ -1825,8 +1825,22 @@ main() {
       machine_owner_matches "$target_uid" "$actor_uid" || shared_login=0
     fi
   fi
+  # A root uninstall without a valid owner probes all shared records for a legacy install.
+  local probe_unowned=0 state_file state_files=()
+  if [[ $EUID -eq 0 && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]]; then
+    probe_unowned=1
+  fi
+  if [[ $shared_login -eq 1 || $probe_unowned -eq 1 ]]; then
+    state_files=("$PAM_KEYRING_STATE")
+    if [[ $keyring_only -eq 0 || $probe_unowned -eq 1 ]]; then
+      state_files+=("$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" "$DM_STATE_FILE")
+    fi
+    for state_file in "${state_files[@]}"; do
+      check_state_file_parents "$state_file" || return 1
+    done
+  fi
   if [[ $shared_login -eq 0 ]]; then
-    if [[ $EUID -eq 0 && $dry_run -eq 0 && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] && shared_login_state_present; then
+    if [[ $probe_unowned -eq 1 && $dry_run -eq 0 ]] && shared_login_state_present "${state_files[@]}"; then
       log "Error: Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
       if [[ "$MACHINE_OWNER_UID" != none ]]; then
         OWNER_NOTE+=" After correcting the owner record, run sudo $(script_cmd install.sh) --set-owner <user>."
@@ -1923,7 +1937,8 @@ main() {
   uninstall_home || home_cleanup_status=$?
 
   # Re-enable only display managers disabled by the installer
-  local re_enabled=() failed=()
+  local re_enabled=() failed=() dm_dir
+  IFS= read -r -d '' dm_dir < <(dirname -z -- "$DM_STATE_FILE") || return 1
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
@@ -1981,8 +1996,7 @@ main() {
           break
         fi
       done
-      local dm_dir dm_tmp=""
-      dm_dir="$(dirname -- "$DM_STATE_FILE")"
+      local dm_tmp=""
       if dm_tmp="$(mktemp "$dm_dir/.disabled-display-managers.XXXXXX")" &&
         printf '%s\n' "${failed[@]}" >"$dm_tmp" &&
         chmod 644 -- "$dm_tmp" &&
@@ -2001,10 +2015,8 @@ main() {
       rm -f -- "$owner_file"
     fi
     # Keep the directory used for flock, including between uninstall and a fresh install.
-    local state_dir
-    state_dir="$(dirname -- "$DM_STATE_FILE")"
-    if [[ ! "$state_dir" -ef "/dev/fd/$lock_fd" ]]; then
-      rmdir --ignore-fail-on-non-empty "$state_dir" 2>/dev/null || true
+    if [[ ! "$dm_dir" -ef "/dev/fd/$lock_fd" ]]; then
+      rmdir --ignore-fail-on-non-empty "$dm_dir" 2>/dev/null || true
     fi
   fi
 

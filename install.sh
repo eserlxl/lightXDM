@@ -2879,16 +2879,12 @@ backup_login_pam_file() {
   fi
 }
 
-# Refuse symlinked state/config parent directories (matching read_pam_state_file and --status/--doctor/--fix);
-# create ($2 == 1) or chmod 755 when an existing directory is non-searchable without following symlinks.
+# Create the state directory when requested ($2 == 1), or make an existing one searchable.
 ensure_safe_state_dir() {
   local target="$1" create="${2:-0}" dir parent_dir
-  dir="$(dirname -- "$target")"
-  parent_dir="$(dirname -- "$dir")"
-  if [[ -L "$dir" ]] || { [[ ! -x "$parent_dir" ]] && sudo test -L "$dir"; }; then
-    log "ERROR: $dir is a symlink; lightXDM ignores symlinked state directories."
-    return 1
-  fi
+  check_state_file_parents "$target" 1 || return 1
+  IFS= read -r -d '' dir < <(dirname -z -- "$target") || return 1
+  IFS= read -r -d '' parent_dir < <(dirname -z -- "$dir") || return 1
   if [[ -d "$dir" ]] || { [[ ! -x "$parent_dir" ]] && sudo test -d "$dir"; }; then
     if [[ ! -x "$dir" ]] && { [[ -x "$parent_dir" ]] || ! sudo test -x "$dir"; }; then
       sudo chmod 755 -- "$dir" || return 1
