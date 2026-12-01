@@ -5883,12 +5883,18 @@ resolve_x11_target() {
   return 1
 }
 
+# True when light-locker's note applies to target $1: an X11 target other than Cinnamon, whose cinnamon-screensaver (a
+# dependency of the cinnamon package) locks without a display manager.
+light_locker_target() { [[ ${1:-} != cinnamon ]] && is_x11_target "${1:-}"; }
+
 # light-locker locks the screen only under LightDM (it exits at session start without LightDM's XDG_SESSION_PATH), and
-# XFCE's lock action falls back to it: for an X11 desktop, write the note naming a locker that works without a display
-# manager to $1 when light-locker is installed; return 1 when it is not. Wayland desktops use their own lockers.
+# XFCE's lock action falls back to it; a lock command set in XFCE's session settings (/general/LockCommand) runs alone,
+# so one that runs light-locker keeps the lock broken even with xfce4-screensaver installed. For a light_locker_target,
+# write the note naming a locker that works without a display manager to $1 when light-locker is installed; return 1
+# when it is not. Wayland desktops use their own lockers.
 light_locker_note() {
   command -v "${LIGHT_LOCKER_BIN:-light-locker}" >/dev/null 2>&1 || return 1
-  printf -v "$1" 'light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE, mate-screensaver on MATE, xscreensaver elsewhere (see %s)' \
+  printf -v "$1" 'light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE (and clear an XFCE lock command that runs light-locker: xfconf-query -c xfce4-session -p /general/LockCommand -r), mate-screensaver on MATE, xscreensaver elsewhere (see %s)' \
     "$(doc_path installation.md)"
 }
 
@@ -6342,7 +6348,18 @@ run_preflight() {
       diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
-    if [[ $pf_x11_target -eq 1 ]] && light_locker_note diag_msg; then
+    # The light-locker note needs an X11 target other than Cinnamon: the recorded one, else any detected one, else the
+    # custom session or template above.
+    local pf_lock_target=$pf_x11_target pf_de
+    if [[ -n "$existing_de" ]]; then
+      light_locker_target "$existing_de" || pf_lock_target=0
+    elif [[ ${#detected_des[@]} -gt 0 ]]; then
+      pf_lock_target=0
+      for pf_de in "${detected_des[@]}"; do
+        light_locker_target "$pf_de" && pf_lock_target=1
+      done
+    fi
+    if [[ $pf_lock_target -eq 1 ]] && light_locker_note diag_msg; then
       diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
     fi
     if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
@@ -6370,7 +6387,8 @@ run_preflight() {
       diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
-    if [[ $pf_x11_target -eq 1 ]] && light_locker_note diag_msg; then
+    if [[ $pf_x11_target -eq 1 ]] && { [[ -z "$existing_de" ]] || light_locker_target "$existing_de"; } &&
+      light_locker_note diag_msg; then
       diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
     fi
   fi
@@ -6631,7 +6649,7 @@ run_guided_wizard() {
     break
   done
   local lock_note=""
-  if { [[ "$chosen_type" == x11 ]] || is_x11_target "$chosen_de"; } && light_locker_note lock_note; then
+  if { [[ "$chosen_type" == x11 ]] || light_locker_target "$chosen_de"; } && light_locker_note lock_note; then
     printf '\nNote: %s.\n' "$lock_note"
   fi
 
@@ -12293,7 +12311,7 @@ EOF
   local lock_note=""
   if [[ "$de" == gnome ]]; then
     log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
-  elif is_x11_target "$de" && light_locker_note lock_note; then
+  elif light_locker_target "$de" && light_locker_note lock_note; then
     log "WARNING: $lock_note."
   fi
 }
