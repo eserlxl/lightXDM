@@ -6253,7 +6253,82 @@ xauthority_file_is_owned() {
   [[ -O "$1" ]]
 }
 
-# Check whether ~/.Xauthority is usable by the target user and has no stale xauth lock files.
+xauthority_lock_stat() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    LC_ALL=C stat -c '%F|%d:%i:%w:%y|%Y|%Z:%z' -- "$1" 2>/dev/null || printf 'unknown\n'
+  fi
+}
+
+# Inspect both names without acquiring the lock (even a read-only xauth command can remove locks).
+# xauth expires the create file by ctime after ten minutes. A recent change to either name
+# defers the whole repair. Keep the device, inode and timestamps for the check at cleanup.
+inspect_xauthority_locks() {
+  local file="$1" lock attrs kind mtime changed ctime note
+  XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
+  for lock in "${file}-c" "${file}-l"; do
+    attrs="$(xauthority_lock_stat "$lock")"
+    XAUTH_LOCK_STAMPS+=("$attrs")
+    [[ -n "$attrs" ]] || continue
+    IFS='|' read -r kind _ mtime changed <<<"$attrs"
+    ctime="${changed%%:*}"
+    case "$kind" in
+      'regular file' | 'regular empty file')
+        if [[ "$mtime" =~ ^[0-9]+$ && "$ctime" =~ ^[0-9]+$ ]] &&
+          (( EPOCHSECONDS - mtime > 600 && EPOCHSECONDS - ctime > 600 )); then
+          XAUTH_STALE_LOCKS+=("$lock")
+        else
+          XAUTH_LOCK_BUSY=1
+        fi
+        continue
+        ;;
+      unknown) XAUTH_LOCK_BUSY=1; continue ;;
+      directory) printf -v note 'xauth lock directory %s — remove with: rm -r %q' "$lock" "$lock" ;;
+      *) printf -v note 'non-regular xauth lock %s — inspect with: ls -ld %q' "$lock" "$lock" ;;
+    esac
+    XAUTH_LOCK_ADVICE+="${XAUTH_LOCK_ADVICE:+; }$note"
+  done
+  if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
+    XAUTH_LOCK_ADVICE="$file is busy — retry after the Xauthority writer finishes"
+  fi
+  if [[ -n "$XAUTH_LOCK_ADVICE" ]]; then
+    XAUTH_STALE_LOCKS=()
+  fi
+}
+
+# Called immediately before changing Xauthority, after any sudo prompt. Return 2 if a writer
+# may be active. A normal xauth quit acquires and releases the lock without saving credentials.
+clear_xauthority_locks() {
+  local file="$1" create_stamp="$2" link_stamp="$3" current
+  inspect_xauthority_locks "$file"
+  [[ $XAUTH_LOCK_BUSY -eq 0 && "${XAUTH_LOCK_STAMPS[0]}" == "$create_stamp" &&
+    "${XAUTH_LOCK_STAMPS[1]}" == "$link_stamp" ]] || return 2
+  [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]] || return 0
+  if [[ -n "$create_stamp" && ! -L "$file" && ( ! -e "$file" || ( -f "$file" && -r "$file" ) ) ]] &&
+    command -v xauth >/dev/null 2>&1; then
+    xauth -f "$file" quit </dev/null >/dev/null 2>&1 || return 2
+  else
+    # xauth cannot expire a lone -l, and opening an unusable credential file can fail after
+    # locking it. Keep -c in place until last so a writer cannot acquire it between unlinks.
+    if [[ -n "$link_stamp" ]]; then
+      [[ "$(xauthority_lock_stat "$file-c")" == "$create_stamp" &&
+        "$(xauthority_lock_stat "$file-l")" == "$link_stamp" ]] || return 2
+      rm -f -- "$file-l" || return 1
+    fi
+    if [[ -n "$create_stamp" ]]; then
+      [[ ! -e "$file-l" && ! -L "$file-l" ]] || return 2
+      current="$(xauthority_lock_stat "$file-c")"
+      if [[ "$create_stamp" == "$link_stamp" ]]; then
+        # Unlinking the other hard link just changed ctime on this inode.
+        create_stamp="${create_stamp%|*}" current="${current%|*}"
+      fi
+      [[ "$current" == "$create_stamp" ]] || return 2
+      rm -f -- "$file-c" || return 1
+    fi
+  fi
+  [[ ! -e "$file-c" && ! -L "$file-c" && ! -e "$file-l" && ! -L "$file-l" ]] || return 2
+}
+
+# Check whether ~/.Xauthority is usable by the target user and has no xauth lock files.
 # Sets $1 (or prints) the warning message and returns 1 when unusable or locked; returns 0 otherwise.
 check_xauthority() {
   # -O, -r and -w test the effective user; as root they say nothing about the desktop user's file.
@@ -6265,9 +6340,13 @@ check_xauthority() {
   xauth_user="$(desktop_user)" || xauth_user='$USER'
 
   local xauth_problems=() msg_part=""
+  local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
+  inspect_xauthority_locks "$xauth_file"
   # Commands get %q paths so a pasted path with spaces stays one word; the text keeps the plain path.
   # A symlink to a regular file is fine; -f, -O, -r and -w follow it. Anything else is removed, not chowned.
-  if [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+  if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
+    xauth_problems+=("$XAUTH_LOCK_ADVICE")
+  elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
     printf -v msg_part '%s is a broken symlink — remove it with: rm -f %q' "$xauth_file" "$xauth_file"
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
@@ -6294,23 +6373,10 @@ check_xauthority() {
     fi
   fi
 
-  local lock_file="" locks=() dir_locks=() q_locks=""
-  for lock_file in "${xauth_file}-c" "${xauth_file}-l"; do
-    if [[ -d "$lock_file" && ! -L "$lock_file" ]]; then
-      dir_locks+=("$lock_file")
-    elif [[ -e "$lock_file" || -L "$lock_file" ]]; then
-      locks+=("$lock_file")
-    fi
-  done
-  if [[ ${#locks[@]} -gt 0 ]]; then
-    printf -v q_locks ' %q' "${locks[@]}"
-    printf -v msg_part 'stale xauth lock %s — remove with: rm -f%s' "${locks[*]}" "$q_locks"
-    xauth_problems+=("$msg_part")
-  fi
-  if [[ ${#dir_locks[@]} -gt 0 ]]; then
-    printf -v q_locks ' %q' "${dir_locks[@]}"
-    printf -v msg_part 'stale xauth lock directory %s — remove with: rm -r%s' "${dir_locks[*]}" "$q_locks"
-    xauth_problems+=("$msg_part")
+  if [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
+    xauth_problems+=("possibly stale xauth lock ${XAUTH_STALE_LOCKS[*]} — run $(script_cmd install.sh) --fix to recheck before removal")
+  elif [[ $XAUTH_LOCK_BUSY -eq 0 && -n "$XAUTH_LOCK_ADVICE" ]]; then
+    xauth_problems+=("$XAUTH_LOCK_ADVICE")
   fi
 
   [[ ${#xauth_problems[@]} -eq 0 ]] && return 0
@@ -8998,9 +9064,12 @@ run_fix() {
 
   local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
   local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0
-  local xauth_rm_locks=()
+  local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
   if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
-    if [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+    inspect_xauthority_locks "$xauth_file"
+    if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
+      xauth_has_unrepairable=1
+    elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
       xauth_rm_broken=1
     elif [[ -L "$xauth_file" ]]; then
       # Existing symlink target: never follow, modify, or remove it; only flag advice if unusable.
@@ -9023,16 +9092,9 @@ run_fix() {
       fi
     fi
 
-    local xauth_lock=""
-    for xauth_lock in "${xauth_file}-c" "${xauth_file}-l"; do
-      if [[ -f "$xauth_lock" && ! -L "$xauth_lock" ]]; then
-        xauth_rm_locks+=("$xauth_lock")
-      elif [[ -e "$xauth_lock" || -L "$xauth_lock" ]]; then
-        xauth_has_unrepairable=1
-      fi
-    done
+    [[ -z "$XAUTH_LOCK_ADVICE" ]] || xauth_has_unrepairable=1
 
-    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#xauth_rm_locks[@]} -gt 0 ]]; then
+    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
       need_xauth_fix=1
     fi
   fi
@@ -9058,10 +9120,10 @@ run_fix() {
     elif [[ $xauth_chown -eq 1 ]]; then
       printf 'Xauthority: fix ownership (sudo chown %s: %q)\n' "$real_user" "$xauth_file"
     fi
-    if [[ ${#xauth_rm_locks[@]} -gt 0 ]]; then
+    if [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
       local q_locks=""
-      printf -v q_locks ' %q' "${xauth_rm_locks[@]}"
-      printf 'Xauthority: remove stale lock(s) (rm -f%s)\n' "$q_locks"
+      printf -v q_locks ' %q' "${XAUTH_STALE_LOCKS[@]}"
+      printf 'Xauthority: recheck stale lock(s) before removal:%s\n' "$q_locks"
     fi
     if [[ $xauth_has_unrepairable -eq 1 ]]; then
       local xauth_advice=""
@@ -9143,7 +9205,15 @@ run_fix() {
     fi
   fi
 
-  if [[ $xauth_rm_broken -eq 1 ]]; then
+  local xauth_lock_rc=0
+  if [[ $need_xauth_fix -eq 1 ]]; then
+    clear_xauthority_locks "$xauth_file" "${XAUTH_LOCK_STAMPS[@]}" || xauth_lock_rc=$?
+  fi
+  if [[ $xauth_lock_rc -eq 2 ]]; then
+    log "Xauthority: $xauth_file is busy or its locks changed — retry after the writer finishes"
+  elif [[ $xauth_lock_rc -ne 0 ]]; then
+    return "$xauth_lock_rc"
+  elif [[ $xauth_rm_broken -eq 1 ]]; then
     log "Removing broken Xauthority symlink $xauth_file..."
     rm -f -- "$xauth_file" || return 1
   elif [[ $xauth_chmod -eq 1 ]]; then
@@ -9156,10 +9226,6 @@ run_fix() {
       log "Fixing permissions on $xauth_file..."
       chmod 600 -- "$xauth_file" || return 1
     fi
-  fi
-  if [[ ${#xauth_rm_locks[@]} -gt 0 ]]; then
-    log "Removing stale Xauthority lock file(s): ${xauth_rm_locks[*]}..."
-    rm -f -- "${xauth_rm_locks[@]}" || return 1
   fi
   if [[ $xauth_has_unrepairable -eq 1 ]]; then
     local xauth_advice=""

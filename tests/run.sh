@@ -235,10 +235,21 @@ elif [[ $# -eq 4 && "$1 $2 $3" == "-c %u %a --" && ( "$4" == "${MACHINE_OWNER_FI
   # sudo is stubbed: the fixture owner stands in for root on these two paths.
   printf '%s ' "${STUB_OWNER_PATH_UID:-0}"
   command -p stat -c %a -- "$4"
+elif [[ $# -eq 4 && "$2" == *%Z* && ( "$4" == *-c || "$4" == *-l ) ]] &&
+  [[ "$(command -p stat -c %Y -- "$4")" == 1000000000 ]]; then
+  # touch can backdate mtime but only the kernel sets ctime. Report the same age for locks
+  # explicitly aged to this fixture timestamp, retaining their real inode and full timestamps.
+  command -p stat -c "${2//%Z/%Y}" -- "$4"
 else
   command -p stat "$@"
 fi
 EOF
+
+# The stat stub uses this mtime to model a lock whose ctime has also aged.
+age_xauthority_lock() {
+  touch -d @1000000000 -- "$@"
+}
+
 cat >"$STUB_BIN/setpriv" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1
@@ -23507,7 +23518,7 @@ mkdir -p "$preflight_xauth_dir" "$preflight_xauth_dir/nonregular_xauth"
 chmod 600 "$preflight_xauth_dir/valid_xauth"
 : >"$preflight_xauth_dir/locked_xauth"
 chmod 600 "$preflight_xauth_dir/locked_xauth"
-: >"$preflight_xauth_dir/locked_xauth-c"
+age_xauthority_lock "$preflight_xauth_dir/locked_xauth-c"
 : >"$preflight_xauth_dir/locked_l_xauth-l"
 
 set +e
@@ -23569,11 +23580,11 @@ pf_xauth_wayland="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
 pf_xauth_wayland_rc=$?
 set -e
 if [[ $pf_xauth_lock_rc -ne 0 || "$pf_xauth_lock" != *"Xauthority: WARN"* ||
-  "$pf_xauth_lock" != *"rm -f $preflight_xauth_dir/locked_xauth-c"* ||
+  "$pf_xauth_lock" != *"stale xauth lock $preflight_xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix"* ||
   "$pf_xauth_lock" != *"Preflight: PASS"* ||
   $pf_xauth_lock_js_rc -ne 0 || -s "$preflight_dir/js_xauth_lock.err" ||
   $pf_xauth_lock_l_rc -ne 0 || "$pf_xauth_lock_l" != *"Xauthority: WARN"* ||
-  "$pf_xauth_lock_l" != *"rm -f $preflight_xauth_dir/locked_l_xauth-l"* ||
+  "$pf_xauth_lock_l" != *"$preflight_xauth_dir/locked_l_xauth is busy — retry"* || "$pf_xauth_lock_l" == *"rm -f"* ||
   $pf_xauth_nonreg_rc -ne 0 || "$pf_xauth_nonreg" != *"Xauthority: WARN"* ||
   "$pf_xauth_nonreg" != *"is a directory, not a file — remove it with: sudo rm -r $preflight_xauth_dir/nonregular_xauth"* ||
   $pf_xauth_broken_rc -ne 0 || "$pf_xauth_broken" != *"$preflight_xauth_dir/broken_xauth is a broken symlink — remove it with: rm -f $preflight_xauth_dir/broken_xauth"* ||
@@ -23591,7 +23602,7 @@ assert d["blockers"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Xauthority"]["status"] == "warn"
-assert f"rm -f {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
+assert f"stale xauth lock {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
 PY
 then
   preflight_ok=0
@@ -23621,7 +23632,7 @@ fi
 # A HOME with a space: each printed command keeps the path as one shell word
 pf_xauth_sp_home="$preflight_xauth_dir/home sp"
 mkdir -p "$pf_xauth_sp_home/.Xauthority"
-: >"$pf_xauth_sp_home/.Xauthority-c"
+age_xauthority_lock "$pf_xauth_sp_home/.Xauthority-c"
 printf -v pf_xauth_sp_q '%q' "$pf_xauth_sp_home/.Xauthority"
 set +e
 pf_xauth_sp="$(env -i HOME="$pf_xauth_sp_home" USER=testuser PATH="$preflight_bin" \
@@ -23632,7 +23643,7 @@ pf_xauth_sp_rc=$?
 set -e
 if [[ $pf_xauth_sp_rc -ne 0 || "$pf_xauth_sp" != *"Xauthority: WARN"* ||
   "$pf_xauth_sp" != *"$pf_xauth_sp_home/.Xauthority is a directory, not a file — remove it with: sudo rm -r $pf_xauth_sp_q;"* ||
-  "$pf_xauth_sp" != *"remove with: rm -f $pf_xauth_sp_q-c"* ||
+  "$pf_xauth_sp" != *"stale xauth lock $pf_xauth_sp_home/.Xauthority-c — run $CMD_INSTALL --fix"* ||
   "$pf_xauth_sp" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [x11 xauthority path with space preflight rc=$pf_xauth_sp_rc out=$pf_xauth_sp]"
@@ -26552,7 +26563,7 @@ mkdir -p "$doctor_xauth_dir" "$doctor_xauth_dir/nonregular_xauth"
 chmod 600 "$doctor_xauth_dir/valid_xauth"
 : >"$doctor_xauth_dir/locked_xauth"
 chmod 600 "$doctor_xauth_dir/locked_xauth"
-: >"$doctor_xauth_dir/locked_xauth-c"
+age_xauthority_lock "$doctor_xauth_dir/locked_xauth-c"
 : >"$doctor_xauth_dir/locked_l_xauth-l"
 
 # Wayland desktop (gnome) with locked or unusable Xauthority is silent
@@ -26592,7 +26603,7 @@ fi
 doc_rc=0
 doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
-  "$doc_out" != *"rm -f $doctor_xauth_dir/locked_xauth-c"* ||
+  "$doc_out" != *"stale xauth lock $doctor_xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-xauth-lock-c rc=$doc_rc out=[$doc_out];"
@@ -26601,7 +26612,7 @@ fi
 doc_rc=0
 doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_l_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
-  "$doc_out" != *"rm -f $doctor_xauth_dir/locked_l_xauth-l"* ||
+  "$doc_out" != *"$doctor_xauth_dir/locked_l_xauth is busy — retry"* || "$doc_out" == *"rm -f $doctor_xauth_dir/locked_l_xauth-l"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-xauth-lock-l rc=$doc_rc out=[$doc_out];"
@@ -26620,7 +26631,7 @@ assert d["issues"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Xauthority"]["status"] == "warn"
-assert f"rm -f {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
+assert f"stale xauth lock {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
 PY
 then
   doctor_ok=0
@@ -32306,6 +32317,10 @@ EOF
 cat >"$fix_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FIX_SUDO_LOG:?}"
+case "${1:-}:${FIX_XAUTH_UPDATE:-}" in
+  -v:replace) mv -T -- "$HOME/next-lock" "$HOME/.Xauthority-l" || exit 1 ;;
+  -v:refresh) touch -- "$HOME/.Xauthority-l" || exit 1 ;;
+esac
 has_n=0
 for a in "$@"; do
   [[ "$a" == "-n" ]] && has_n=1
@@ -33247,26 +33262,100 @@ if [[ $EUID -ne 0 ]]; then
     fix_report+=" xauth-broken-live rc=$fx_rc out=[$fx_out];"
   fi
 
-  # 11b. Stale regular -c and -l lock files: --dry-run leaves them, live --fix removes both without sudo and keeps ~/.Xauthority
+  # 11b. xauth creates -c and hard links it to -l. Only a live repair of the aged pair may ask xauth to lock it.
   reset_fix_fixture i3
-  : >"$fix_home/.Xauthority"
+  printf 'fixture credentials\n' >"$fix_home/.Xauthority"
   chmod 600 "$fix_home/.Xauthority"
-  : >"$fix_home/.Xauthority-c"
-  : >"$fix_home/.Xauthority-l"
+  age_xauthority_lock "$fix_home/.Xauthority-c"
+  ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
+  fix_lock_bin="$fix_dir/lock_bin"
+  mkdir -p "$fix_lock_bin"
+  cat >"$fix_lock_bin/xauth" <<'EOF'
+#!/usr/bin/env bash
+: >"$HOME/xauth-called"
+[[ $# -eq 3 && "$1" == -f && "$2" == "$HOME/.Xauthority" && "$3" == quit ]] || exit 1
+[[ "${FIX_XAUTH_BUSY:-0}" == 0 && "$(stat -c %Y -- "$2-c")" == 1000000000 ]] || exit 1
+# Model xauth expiring the old create file and releasing the lock after quit.
+rm -f -- "$2-l" "$2-c"
+EOF
+  chmod +x "$fix_lock_bin/xauth"
   fx_rc=0
-  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
-  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.Xauthority-c" || ! -f "$fix_home/.Xauthority-l" ||
-    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_home/.Xauthority-c $fix_home/.Xauthority-l)"* ]]; then
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -e "$fix_home/xauth-called" ||
+    ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_home/.Xauthority-c $fix_home/.Xauthority-l"* ]]; then
     fix_ok=0
     fix_report+=" xauth-locks-dry rc=$fx_rc out=[$fx_out];"
   fi
   fx_rc=0
-  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
-  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.Xauthority" ||
+  fx_out="$(FIX_XAUTH_BUSY=1 FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || ! -e "$fix_home/xauth-called" || ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"retry after the writer finishes"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-lock-refused rc=$fx_rc out=[$fx_out];"
+  fi
+  rm -f "$fix_home/xauth-called"
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -e "$fix_home/xauth-called" ||
+    "$(<"$fix_home/.Xauthority")" != 'fixture credentials' ||
     -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" ||
     "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
     fix_ok=0
     fix_report+=" xauth-locks-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # A fresh writer, or a recently changed sibling beside an old -c, defers every repair to the credential file.
+  for fx_lock_pair in fresh mixed; do
+    reset_fix_fixture i3
+    : >"$fix_home/.Xauthority"
+    chmod 400 "$fix_home/.Xauthority"
+    if [[ "$fx_lock_pair" == fresh ]]; then
+      : >"$fix_home/.Xauthority-c"
+      ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
+    else
+      age_xauthority_lock "$fix_home/.Xauthority-c"
+      # An old mtime alone is insufficient: this lock's ctime is current.
+      touch -d '1 hour ago' "$fix_home/.Xauthority-l"
+    fi
+    for fx_preview in --dry-run ''; do
+      fx_rc=0
+      fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix ${fx_preview:+"$fx_preview"} 2>&1)" || fx_rc=$?
+      if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -e "$fix_home/xauth-called" || -w "$fix_home/.Xauthority" ||
+        ! -f "$fix_home/.Xauthority-c" || ! -f "$fix_home/.Xauthority-l" ||
+        "$fx_out" != *"$fix_home/.Xauthority is busy — retry"* || "$fx_out" == *"stale lock"* ]]; then
+        fix_ok=0
+        fix_report+=" xauth-$fx_lock_pair-${fx_preview:-live} rc=$fx_rc out=[$fx_out];"
+      fi
+    done
+  done
+
+  # While repair authenticates sudo, refresh a lone -l in place or replace it with an inode of the same age.
+  for fx_lock_update in refresh replace; do
+    reset_fix_fixture i3
+    printf 'disabled\n' >"$fix_getty_file"
+    age_xauthority_lock "$fix_home/.Xauthority-l"
+    fx_keep_lock="$fix_home/.Xauthority-l"
+    if [[ "$fx_lock_update" == replace ]]; then
+      fx_keep_lock="$fix_home/next-lock"
+      touch -r "$fix_home/.Xauthority-l" "$fx_keep_lock"
+    fi
+    fx_keep_inode="$(stat -c %i -- "$fx_keep_lock")"
+    fx_rc=0
+    fx_out="$(FIX_XAUTH_UPDATE="$fx_lock_update" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -e "$fix_home/next-lock" || ! -f "$fix_home/.Xauthority-l" ||
+      "$(stat -c %i -- "$fix_home/.Xauthority-l")" != "$fx_keep_inode" || "$fx_out" != *"locks changed — retry"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-lock-$fx_lock_update rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+  # The replacement is now a verified old orphan. xauth itself cannot expire a lone -l.
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -e "$fix_home/xauth-called" || -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Doctor: PASS"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-orphan-retry rc=$fx_rc out=[$fx_out];"
   fi
 
   # 11c. Owned regular file lacking u+rw (000, 400, 200): --dry-run leaves perms, live --fix chmods 600 without sudo
@@ -33308,7 +33397,8 @@ EOF
   chmod +x "$fix_xauth_bin/chown"
   : >"$fix_home/.Xauthority"
   chmod 000 "$fix_home/.Xauthority"
-  : >"$fix_home/.Xauthority-c"
+  age_xauthority_lock "$fix_home/.Xauthority-c"
+  ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
   : >"$fix_home/.config/lightxdm/no-autostart"
   : >"$fix_xauth_unowned_marker"
   : >"$fix_xauth_chown_log"
@@ -33346,7 +33436,7 @@ EOF
     ! -e "$fix_xauth_unowned_marker" || ! -f "$fix_home/.Xauthority-c" ||
     ! -e "$fix_home/.config/lightxdm/no-autostart" ||
     "$fx_out" != *"Xauthority: fix ownership (sudo chown testuser: $fix_home/.Xauthority)"* ||
-    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_home/.Xauthority-c)"* ]]; then
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_home/.Xauthority-c $fix_home/.Xauthority-l"* ]]; then
     fix_ok=0
     fix_report+=" xauth-chown-dry rc=$fx_rc out=[$fx_out];"
   fi
@@ -33354,7 +33444,7 @@ EOF
   fx_rc=0
   fx_out="$(FAKE_SUDO_FAIL_N=1 run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
   if [[ $fx_rc -eq 0 || -s "$fix_xauth_chown_log" || ! -e "$fix_xauth_unowned_marker" ||
-    ! -f "$fix_home/.Xauthority-c" || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
     -r "$fix_home/.Xauthority" || -w "$fix_home/.Xauthority" ]]; then
     fix_ok=0
     fix_report+=" xauth-chown-sudo-fail rc=$fx_rc out=[$fx_out];"
@@ -33365,7 +33455,7 @@ EOF
   fx_rc=0
   fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" || -e "$fix_xauth_unowned_marker" ||
-    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.config/lightxdm/no-autostart" ||
+    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" || -e "$fix_home/.config/lightxdm/no-autostart" ||
     ! -r "$fix_home/.Xauthority" || ! -w "$fix_home/.Xauthority" ||
     "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]] ||
     ! grep -Fq -- "testuser: $fix_home/.Xauthority" "$fix_xauth_chown_log"; then
@@ -33396,14 +33486,14 @@ EOF
   reset_fix_fixture i3
   mkdir -p "$fix_dir/xauth sp"
   ln -sfn "$fix_dir/no-such-xauth-target" "$fix_dir/xauth sp/.Xauthority"
-  : >"$fix_dir/xauth sp/.Xauthority-c"
+  age_xauthority_lock "$fix_dir/xauth sp/.Xauthority-c"
   printf -v fix_xauth_sp_q '%q' "$fix_dir/xauth sp/.Xauthority"
   fx_rc=0
   fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/.Xauthority" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   rm -rf "$fix_dir/xauth sp"
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
     "$fx_out" != *"Xauthority: remove broken symlink (rm -f $fix_xauth_sp_q)"* ||
-    "$fx_out" != *"Xauthority: remove stale lock(s) (rm -f $fix_xauth_sp_q-c)"* ]]; then
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_xauth_sp_q-c"* ]]; then
     fix_ok=0
     fix_report+=" xauth-space-dry rc=$fx_rc out=[$fx_out];"
   fi
@@ -33516,7 +33606,7 @@ EOF
   fx_rc=0
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" || ! -L "$fix_home/.Xauthority-l" ||
-    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"stale xauth lock directory $fix_home/.Xauthority-c — remove with: rm -r $fix_home/.Xauthority-c"* ]]; then
+    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"xauth lock directory $fix_home/.Xauthority-c — remove with: rm -r $fix_home/.Xauthority-c"* ]]; then
     fix_ok=0
     fix_report+=" xauth-nonreg-locks-dry rc=$fx_rc out=[$fx_out];"
   fi
@@ -33524,7 +33614,7 @@ EOF
   fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" ||
     ! -L "$fix_home/.Xauthority-l" || ! -f "$fix_dir/xauth_targets/lock_target" ||
-    "$fx_out" != *"stale xauth lock"* ]]; then
+    "$fx_out" != *"non-regular xauth lock $fix_home/.Xauthority-l"* ]]; then
     fix_ok=0
     fix_report+=" xauth-nonreg-locks-live rc=$fx_rc out=[$fx_out];"
   fi
