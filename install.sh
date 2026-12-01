@@ -3595,10 +3595,11 @@ linked_unit_file() {
   [[ "$unit" != *@?*.service ]] || return 1
   IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-$SYSTEMD_DEFAULT_UNIT_DIRS}"
   link="${unit_dirs[0]}/$unit"
-  [[ -L "$link" && -f "$link" && -s "$link" ]] && target="$(readlink -- "$link" 2>/dev/null)" || return 1
+  [[ -L "$link" ]] || return 1
+  IFS= read -r -d '' target < <(readlink -z -- "$link") || return 2
   [[ "$target" == /* ]] || target="${link%/*}/$target"
-  # A target right under / has an empty parent, which readlink fails on with no output: '/<name>' then.
-  resolved="$(readlink -m -- "${target%/*}")/${target##*/}"
+  IFS= read -r -d '' resolved < <(readlink -mz -- "${target%/*}/") || return 2
+  resolved="${resolved%/}/${target##*/}"
   for unit_dir in "${unit_dirs[@]}"; do
     [[ "$resolved" != "$unit_dir"/* ]] || return 1
     # systemctl link refuses a path under the unit path, as a relative target joined to the link's directory always is:
@@ -3607,10 +3608,28 @@ linked_unit_file() {
   done
   [[ -z "$link_var" ]] || printf -v "$link_var" '%s' "$link"
   [[ -z "$target_var" ]] || printf -v "$target_var" '%s' "$target"
-  [[ "${target##*/}" == "$unit" && ! -L "$target" ]] || return 2
+  # The rollback record is one line per unit, with a tab before an optional absolute target.
+  [[ "$target" == /* && "$target" != *[[:cntrl:]]* && "${target##*/}" == "$unit" &&
+    -f "$target" && -s "$target" && ! -L "$target" ]] || return 2
 }
 
-# What disabling the display managers $2... deletes for good, for --preflight and --doctor: each linked unit file that
+# Only service names from the record are passed to systemctl. Keep this check in sync with uninstall.sh.
+valid_dm_unit() {
+  local LC_ALL=C
+  [[ "$1" == ?*.service && "$1" != -* && "$1" != *[!a-zA-Z0-9:_.@\\-]* ]]
+}
+
+recorded_dm_units() {
+  local record unit
+  while IFS= read -r record; do
+    unit="${record%%$'\t'*}"
+    if valid_dm_unit "$unit"; then
+      printf '%s\n' "$unit"
+    fi
+  done <<<"$1"
+}
+
+# What disabling the enabled display managers among $2... deletes for good: each linked unit file that
 # systemctl link cannot put back (linked_unit_file), written to $1 as 'disabling <unit> deletes <link> -> <target> for
 # good, which systemctl link cannot restore', joined by '; '; empty when there is none.
 display_manager_losses() {
@@ -3619,15 +3638,57 @@ display_manager_losses() {
   for lost_dm in "$@"; do
     lost_rc=0
     linked_unit_file "$lost_dm.service" lost_link lost_target || lost_rc=$?
-    [[ $lost_rc -ne 2 ]] ||
+    if [[ $lost_rc -eq 2 && "$(systemctl is-enabled "$lost_dm.service" 2>/dev/null || true)" == enabled ]]; then
       lost+="${lost:+; }disabling $lost_dm.service deletes $lost_link -> $lost_target for good, which systemctl link cannot restore"
+    fi
   done
   printf -v "$losses_var" '%s' "$lost"
 }
 
+check_display_manager_losses() {
+  local dm_lost=""
+  display_manager_losses dm_lost "$@"
+  if [[ -n "$dm_lost" ]]; then
+    log "Refusing display-manager handover: $dm_lost."
+    return 1
+  fi
+}
+
+# Upgrade a name-only record in place when disabling a linked unit. Publish the complete file
+# before the disable so a failed write also preserves any earlier rollback entries.
+record_disabled_unit() (
+  local unit="$1" target="$2" record="$1" existing="" line found=0 kept=() content dir staged
+  ensure_safe_state_dir "$DM_STATE_FILE" 1 || return 1
+  [[ -z "$target" ]] || record+=$'\t'"$target"
+  if ! sudo test -L "$DM_STATE_FILE" && sudo test -f "$DM_STATE_FILE"; then
+    existing="$(sudo cat -- "$DM_STATE_FILE")" || return 1
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      if [[ "${line%%$'\t'*}" == "$unit" ]]; then
+        found=1
+        [[ -z "$target" ]] || line="$record"
+      fi
+      kept+=("$line")
+    done <<<"$existing"
+  fi
+  [[ $found -eq 1 ]] || kept+=("$record")
+  printf -v content '%s\n' "${kept[@]}"
+  content="${content%$'\n'}"
+  if [[ "$content" == "$existing" && -r "$DM_STATE_FILE" && "$(stat -c %a -- "$DM_STATE_FILE")" == 644 ]]; then
+    return 0
+  fi
+  IFS= read -r -d '' dir < <(dirname -z -- "$DM_STATE_FILE") || return 1
+  staged="$(sudo mktemp -- "$dir/.disabled-display-managers.XXXXXX")" || return 1
+  trap 'sudo rm -f -- "$staged"' EXIT
+  sudo install -Tm644 /dev/stdin "$staged" <<<"$content" || return 1
+  sudo mv -Tf -- "$staged" "$DM_STATE_FILE" || return 1
+  trap - EXIT
+)
+
 # Record a display manager before disabling it
 record_and_disable_unit() {
   local unit="$1" unit_link="" unit_linked="" linked_rc=0
+  valid_dm_unit "$unit" || { log "ERROR: Invalid display manager unit name: $unit"; return 1; }
   linked_unit_file "$unit" unit_link unit_linked || linked_rc=$?
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     # --update never undoes the user's choice: a display manager enabled again stays enabled.
@@ -3636,9 +3697,8 @@ record_and_disable_unit() {
     else
       # The command that turns the unit off, as the install would: the move of a display-manager.service link this
       # disable would delete for good or that is display-manager.service itself (the install stops on both); else the
-      # disable, followed by the link-back of the unit's linked unit file when systemctl link can put it back, or with a
-      # note naming the link it deletes for good. Run by hand, it records nothing: uninstall.sh re-enables only units the
-      # install or --fix recorded.
+      # disable, followed by the link-back of the unit's linked unit file when systemctl link can put it back.
+      # Uninstall can re-enable the unit only if the install or --fix recorded it.
       local dm_off="run: sudo systemctl disable $unit" dm_fix="" dm_why=""
       if display_manager_unit_file "" dm_fix dm_why && [[ "$dm_why" == "disabling $unit "* ]]; then
         dm_why="disabling $unit would delete its link for good"
@@ -3648,46 +3708,31 @@ record_and_disable_unit() {
       elif [[ $linked_rc -eq 0 ]]; then
         printf -v dm_off 'run: sudo systemctl disable %s && sudo systemctl link -- %q' "$unit" "$unit_linked"
       elif [[ $linked_rc -eq 2 ]]; then
-        dm_off+=" (it deletes $unit_link -> $unit_linked for good, which systemctl link cannot restore)"
+        dm_off="first point $unit_link directly at a regular unit file named $unit. systemctl link cannot restore $unit_link -> $unit_linked"
       fi
       log "$unit is enabled, so --update leaves it alone; while it is enabled, its login screen takes the display at boot instead of lightXDM's TTY1 login. To use lightXDM's login again, $dm_off"
     fi
     return 0
   fi
+  if [[ $linked_rc -eq 2 ]]; then
+    log "Refusing to disable $unit because systemctl link cannot restore $unit_link -> $unit_linked."
+    return 1
+  fi
   if [[ "${2:-0}" == 1 ]]; then
     if [[ $linked_rc -eq 0 ]]; then
       printf 'Display manager: %s (its linked unit file is linked back after the disable: sudo systemctl link -- %q)\n' "$unit" "$unit_linked"
-    elif [[ $linked_rc -eq 2 ]]; then
-      printf 'Display manager: %s (the disable deletes %s -> %s, which systemctl link cannot restore)\n' "$unit" "$unit_link" "$unit_linked"
     else
       printf 'Display manager: %s\n' "$unit"
     fi
     return 0
   fi
-  ensure_safe_state_dir "$DM_STATE_FILE" || return 1
-  local existing_raw="" line has_unit=0 kept=()
-  if ! sudo test -L "$DM_STATE_FILE" && sudo test -f "$DM_STATE_FILE"; then
-    existing_raw="$(sudo cat -- "$DM_STATE_FILE")" || return
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ -n "$line" ]] || continue
-      kept+=("$line")
-      [[ "$line" == "$unit" ]] && has_unit=1
-    done <<<"$existing_raw"
-  fi
-  if [[ $has_unit -eq 0 ]]; then
-    kept+=("$unit")
-  fi
-  if [[ $has_unit -eq 0 ]] || sudo test -L "$DM_STATE_FILE" ||
-    [[ ! -r "$DM_STATE_FILE" || "$(stat -c %a -- "$DM_STATE_FILE" 2>/dev/null)" != 644 ]]; then
-    printf '%s\n' "${kept[@]}" | sudo install -TDm644 /dev/stdin "$DM_STATE_FILE" || return
-  fi
+  record_disabled_unit "$unit" "$unit_linked" || return 1
   sudo systemctl disable "$unit" || return
   # The disable deleted the unit's link to its linked unit file in /etc/systemd/system too: linked back, uninstall.sh's
   # systemctl enable restores the unit.
   if [[ $linked_rc -eq 0 ]] && ! sudo systemctl link -- "$unit_linked"; then
-    log "WARNING: Could not link $unit's unit file back; uninstall.sh needs it to re-enable $unit. Run: $(printf 'sudo systemctl link -- %q' "$unit_linked")"
-  elif [[ $linked_rc -eq 2 ]]; then
-    log "WARNING: Disabling $unit deleted $unit_link -> $unit_linked, which systemctl link cannot restore."
+    log "ERROR: Could not link $unit_linked back for $unit. Run sudo $(script_cmd uninstall.sh) to retry using $DM_STATE_FILE."
+    return 1
   fi
   return 0
 }
@@ -3799,10 +3844,12 @@ display_manager_unit_file() {
 check_display_manager_unit_file() {
   local dm_unit_what="" dm_unit_fix="" dm_unit_why=""
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
-  display_manager_unit_file dm_unit_what dm_unit_fix dm_unit_why || return 0
-  log "$dm_unit_what; $dm_unit_why."
-  log "Re-run the installer once you $dm_unit_fix"
-  return 1
+  if display_manager_unit_file dm_unit_what dm_unit_fix dm_unit_why; then
+    log "$dm_unit_what; $dm_unit_why."
+    log "Re-run the installer once you $dm_unit_fix"
+    return 1
+  fi
+  check_display_manager_losses "${DM_LIST[@]}"
 }
 
 disable_display_managers() {
@@ -3867,7 +3914,7 @@ disable_display_managers() {
       display_manager_disabled=1
       break
     fi
-  done <<<"$recorded_units"
+  done < <(recorded_dm_units "$recorded_units")
 }
 
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
@@ -5201,7 +5248,7 @@ show_install_status() {
       else
         dm_list+=("$dm_unit")
       fi
-    done <<<"$dm_state_content"
+    done < <(recorded_dm_units "$dm_state_content")
     if [[ ${#dm_units[@]} -gt 0 ]]; then
       dm_mode="recorded"
     fi
@@ -6322,10 +6369,8 @@ run_preflight() {
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       blockers=$((blockers + 1))
     elif [[ -n "$dm_lost" ]]; then
-      # The install disables it all the same, and warns as it deletes that link.
-      printf -v diag_msg '%s enabled — %s' "${enabled_dms[*]}" "$dm_lost"
-      diag_record_check "$json_mode" "Display managers" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
+      diag_record_check "$json_mode" "Display managers" "fail" "$dm_lost"
+      blockers=$((blockers + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"
       diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
@@ -7029,7 +7074,35 @@ run_doctor() {
   # that check's remedy unmasks a display manager masked for this boot only, they run once it is unmasked: the unit is
   # then enabled, which they disable (and the check fails until they do).
   local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait=""
-  if command -v systemctl >/dev/null 2>&1 && display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
+  if command -v systemctl >/dev/null 2>&1; then
+    local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
+    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
+    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
+      dm_state_bad="$dm_state_dir is not a directory"
+    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE is not a regular file"
+    elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+      dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+        [[ -n "$dm_unit" ]] || continue
+        local dm_short="${dm_unit%.service}"
+        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+          enabled_dms+=("$dm_short")
+        fi
+      done < <(recorded_dm_units "$dm_state_content")
+    elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
+      dm_state_unreadable=1
+    fi
+    if ! display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
+      display_manager_losses dm_unit_what "${enabled_dms[@]}"
+      dm_unit_fix="point the unit link directly at a regular file with the same unit name before retrying"
+    fi
+  fi
+  if [[ -n "$dm_unit_what" ]]; then
     dm_wait=" once the Display managers check passes"
     [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
     [[ -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
@@ -8138,28 +8211,6 @@ run_doctor() {
   if command -v systemctl >/dev/null 2>&1; then
     diag_tty1_getty "$json_mode" || issues=$((issues + 1))
 
-    local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
-    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
-    mapfile -t enabled_dms < <(detect_enabled_dms)
-    if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
-      dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
-    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
-      dm_state_bad="$dm_state_dir is not a directory"
-    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
-      dm_state_bad="$DM_STATE_FILE is not a regular file"
-    elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
-      dm_state_content="$(cat -- "$DM_STATE_FILE")"
-      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
-        [[ -n "$dm_unit" ]] || continue
-        local dm_short="${dm_unit%.service}"
-        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
-          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
-          enabled_dms+=("$dm_short")
-        fi
-      done <<<"$dm_state_content"
-    elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
-      dm_state_unreadable=1
-    fi
     if [[ -n "$dm_state_bad" ]]; then
       if [[ ${#enabled_dms[@]} -gt 0 ]]; then
         printf -v diag_msg '%s enabled (%s)' "${enabled_dms[*]}" "$dm_state_bad"
@@ -8169,17 +8220,15 @@ run_doctor() {
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -n "$dm_unit_what" ]]; then
-      # display_manager_unit_file held above. --fix stops while that unit file or link is there, so the remedy is its
-      # own alone: the move, or the unmask of a display manager masked for this boot only.
+      # --fix stops until the unit file, mask or unrestorable link has been dealt with.
       printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
-      # The disable deletes the unit's link in /etc/systemd/system to its linked unit file: linked back, as --fix does,
-      # when systemctl link can put it back (display_manager_losses names one it cannot, below). The hand command records
-      # nothing, so uninstall.sh re-enables the unit only once the install or --fix has recorded it.
+      # Like --fix, the manual command links external unit files back after disabling them.
+      # Only the install and --fix record the units for uninstall.
       for dm_relink_unit in "${enabled_dms[@]}"; do
         ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
       done
@@ -8190,10 +8239,6 @@ run_doctor() {
       else
         printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
       fi
-      # Either way, the disable deletes a linked unit file systemctl link cannot put back: named, as --preflight does.
-      local dm_lost=""
-      display_manager_losses dm_lost "${enabled_dms[@]}"
-      [[ -z "$dm_lost" ]] || diag_msg+="; $dm_lost"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ $dm_state_unreadable -eq 1 ]]; then
@@ -8864,11 +8909,12 @@ run_fix() {
           [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
           extra_dm_units+=("$dm_unit")
         fi
-      done <<<"$dm_state_content"
+      done < <(recorded_dm_units "$dm_state_content")
     elif { [[ ! -e "$DM_STATE_FILE" || -f "$DM_STATE_FILE" ]] && pam_path_needs_sudo "$DM_STATE_FILE" 1; }; then
       need_dm_state_probe=1
     fi
     if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
+      check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
       need_disable_dms=1
     fi
     local getty_state="" getty_detail=""
@@ -9024,8 +9070,9 @@ run_fix() {
             [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
             extra_dm_units+=("$dm_unit")
           fi
-        done <<<"$dm_state_content"
+        done < <(recorded_dm_units "$dm_state_content")
         if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
+          check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
           need_disable_dms=1
         fi
       fi
