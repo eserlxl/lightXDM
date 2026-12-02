@@ -522,41 +522,54 @@ resolve_home_subpath() {
   printf '%s\n' "$base"
 }
 
+# Set hook_record_status for state directory cleanup. A recorded path stays pending until its
+# managed block is removed or inspection confirms there is no hook.
 cleanup_shell_hooks() {
   local dry_run="${1:-0}" home rc rel target marker_info bc ec bl el tmp
-  local hooks_file line env_sub env_rel existing
-  local -a hook_rels=(.zprofile .config/fish/config.fish)
+  local hooks_file contents current_contents line env_sub env_rel existing failed=0
+  local -a hook_rels=(.zprofile .config/fish/config.fish) kept=()
+  local -A pending=()
+  hook_record_status=absent
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
 
   _add_shell_hook_rel() {
     local candidate="$1"
     is_safe_rel_hook_path "$candidate" || return 0
+    if [[ "${2:-}" == recorded ]]; then
+      pending["$candidate"]=1
+    fi
     for existing in "${hook_rels[@]}"; do
       [[ "$existing" == "$candidate" ]] && return 0
     done
     hook_rels+=("$candidate")
   }
 
-  [[ "$home" == "/" ]] && hooks_file="/.local/state/lightxdm/installed-shell-hooks" || hooks_file="$home/.local/state/lightxdm/installed-shell-hooks"
+  hooks_file="${home%/}/.local/state/lightxdm/installed-shell-hooks"
   rc=0
   home_dir_is_safe ".local/state/lightxdm" || rc=$?
-  if [[ $rc -eq 3 ]]; then
+  if [[ $rc -eq 2 ]]; then
+    hook_record_status=refused-symlink-dir
+  elif [[ $rc -eq 3 ]]; then
     dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-    [[ $dry_run -eq 1 ]] || return 1
     DRY_NEEDS_ROOT=true
+    hook_record_status=unknown-needs-root
+    failed=1
   elif [[ $rc -eq 0 ]]; then
     if [[ -L "$hooks_file" ]]; then
       dry_warn_err "Warning: Refusing symlinked shell hook record $hooks_file."
+      hook_record_status=refused-symlink-file
     elif [[ -f "$hooks_file" ]]; then
-      if [[ -r "$hooks_file" ]]; then
-        while IFS= read -r line || [[ -n "$line" ]]; do
-          _add_shell_hook_rel "$line"
-        done <"$hooks_file"
+      if contents="$(cat -- "$hooks_file" 2>/dev/null)"; then
+        hook_record_status=remove
+        while IFS= read -r line; do
+          _add_shell_hook_rel "$line" recorded
+        done <<<"$contents"
       else
         dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-        [[ $dry_run -eq 1 ]] || return 1
         [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
+        hook_record_status=unknown-needs-root
+        failed=1
       fi
     fi
   fi
@@ -573,45 +586,45 @@ cleanup_shell_hooks() {
   for rel in "${hook_rels[@]}"; do
     rc=0
     home_parent_is_safe "$rel" || rc=$?
-    [[ "$home" == "/" ]] && target="/$rel" || target="$home/$rel"
+    target="${home%/}/$rel"
     if [[ $rc -eq 2 ]]; then
       dry_warn_err "Warning: Refusing symlinked directory along $target."
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "refused-symlink-dir"
       continue
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
-      [[ $dry_run -eq 1 ]] || return 1
+      failed=1
       DRY_NEEDS_ROOT=true
-      append_dry_shell_hook_json "$target" "unknown-needs-root"
+      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "unknown-needs-root"
       continue
-    elif [[ $rc -ne 0 ]]; then
-      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "absent"
-      continue
-    fi
-    if [[ -L "$target" ]]; then
+    elif [[ $rc -eq 0 && -L "$target" ]]; then
       dry_warn_err "Warning: Refusing symlinked shell config $target."
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "refused-symlink-file"
       continue
-    fi
-    if [[ ! -f "$target" ]]; then
+    elif [[ $rc -ne 0 || ! -e "$target" ]]; then
+      unset 'pending[$rel]'
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "absent"
       continue
-    fi
-    if [[ ! -r "$target" ]]; then
-      dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
-      [[ $dry_run -eq 1 ]] || return 1
-      [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-      append_dry_shell_hook_json "$target" "unknown-needs-root"
+    elif [[ ! -f "$target" ]]; then
+      dry_warn_err "Warning: Refusing non-regular shell config $target."
+      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "refused-non-regular"
       continue
     fi
 
-    marker_info="$(awk -v b="$SHELL_HOOK_BEGIN" -v e="$SHELL_HOOK_END" '
+    if ! marker_info="$(awk -v b="$SHELL_HOOK_BEGIN" -v e="$SHELL_HOOK_END" '
       $0 == b { bc++; if (!bl) bl = NR }
       $0 == e { ec++; if (!el) el = NR }
       END { printf "%d %d %d %d\n", bc+0, ec+0, bl+0, el+0 }
-    ' "$target")"
+    ' "$target" 2>/dev/null)"; then
+      dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
+      failed=1
+      [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
+      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "unknown-needs-root"
+      continue
+    fi
     read -r bc ec bl el <<<"$marker_info"
     if [[ $bc -eq 0 && $ec -eq 0 ]]; then
+      unset 'pending[$rel]'
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "no-hook"
       continue
     fi
@@ -622,6 +635,13 @@ cleanup_shell_hooks() {
     fi
 
     if [[ $dry_run -eq 1 ]]; then
+      if [[ ! -w "${target%/*}/" ]]; then
+        dry_warn_err "Warning: Cannot write directory for shell hook $target; leaving untouched."
+        append_dry_shell_hook_json "$target" "unwritable-directory"
+        failed=1
+        continue
+      fi
+      unset 'pending[$rel]'
       dry_action "Would remove managed lightXDM TTY1 auto-start hook from $target"
       append_dry_shell_hook_json "$target" "remove"
       continue
@@ -629,7 +649,8 @@ cleanup_shell_hooks() {
 
     tmp="$(mktemp "${target%/*}/.${target##*/}.lightxdm.XXXXXX")" || {
       echo "Warning: Failed to create temp file for $target; leaving untouched." >&2
-      return 1
+      failed=1
+      continue
     }
     if ! awk -v b="$SHELL_HOOK_BEGIN" -v e="$SHELL_HOOK_END" '
       $0 == b { skip = 1; next }
@@ -638,25 +659,78 @@ cleanup_shell_hooks() {
     ' "$target" >"$tmp"; then
       rm -f -- "$tmp"
       echo "Warning: Failed stripping managed hook from $target." >&2
-      return 1
+      failed=1
+      continue
     fi
 
     if [[ ! -s "$tmp" ]]; then
-      rm -f -- "$tmp" "$target"
+      if ! rm -f -- "$tmp" "$target"; then
+        echo "Warning: Failed removing managed shell hook file $target." >&2
+        failed=1
+        continue
+      fi
       echo "Removed managed lightXDM shell hook file $target."
     else
       if ! { chmod --reference="$target" -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
         rm -f -- "$tmp"
         echo "Warning: Failed updating $target; leaving untouched." >&2
-        return 1
+        failed=1
+        continue
       fi
       echo "Removed managed lightXDM TTY1 auto-start hook from $target."
     fi
+    unset 'pending[$rel]'
   done
+
+  # A concurrent setup may have recorded another path while uninstall was cleaning the profiles.
+  if [[ $dry_run -eq 0 && "$hook_record_status" == remove ]] &&
+    { ! home_dir_is_safe ".local/state/lightxdm" || [[ -L "$hooks_file" || ! -f "$hooks_file" ]] ||
+      ! current_contents="$(cat -- "$hooks_file" 2>/dev/null)" || [[ "$current_contents" != "$contents" ]]; }; then
+    echo "Warning: Could not verify the original shell hook record at $hooks_file. Run the uninstall again." >&2
+    hook_record_status=keep
+    return 1
+  fi
+  if [[ $dry_run -eq 1 && "$hook_record_status" == remove && ! -w "${hooks_file%/*}" ]]; then
+    hook_record_status=keep
+    failed=1
+    dry_warn_err "Warning: Cannot write the directory for $hooks_file. Uninstall would keep the existing record."
+  elif [[ ${#pending[@]} -gt 0 ]]; then
+    hook_record_status=keep
+    failed=1
+    while IFS= read -r rel; do
+      [[ -n "$rel" && -n "${pending[$rel]-}" ]] || continue
+      kept+=("$rel")
+      unset 'pending[$rel]'
+      [[ $dry_run -eq 0 ]] || dry_action "Would keep $rel recorded in $hooks_file for retry."
+    done <<<"$contents"
+    if [[ $dry_run -eq 0 ]]; then
+      if tmp="$(mktemp "${hooks_file%/*}/.installed-shell-hooks.XXXXXX")" &&
+        printf '%s\n' "${kept[@]}" >"$tmp" &&
+        chmod --reference="$hooks_file" -- "$tmp" && mv -Tf -- "$tmp" "$hooks_file"; then
+        echo "Kept unresolved shell hook paths in $hooks_file for retry."
+      else
+        [[ -z "$tmp" ]] || rm -f -- "$tmp"
+        echo "Warning: Could not update $hooks_file." >&2
+      fi
+    fi
+  elif [[ "$hook_record_status" == remove ]]; then
+    if [[ $dry_run -eq 1 ]]; then
+      dry_action "Would remove $hooks_file."
+    elif ! rm -f -- "$hooks_file"; then
+      echo "Warning: Could not remove $hooks_file." >&2
+      hook_record_status=keep
+      failed=1
+    fi
+  fi
+  if [[ $dry_run -eq 1 ]]; then
+    append_dry_state_file_json installed-shell-hooks "$hooks_file" "$hook_record_status"
+  fi
+  return "$failed"
 }
 
 cleanup_home_dotfiles() {
   local dry_run="${1:-0}" home dotfile path past_backup rc
+  local hook_status=0 hook_record_status=absent
   local df_action df_rm_new df_rm_past df_rm_absent df_edited_backup
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
@@ -703,7 +777,7 @@ cleanup_home_dotfiles() {
       autostart_sums[$key]="${line:0:64}"
     done <<<"$contents"
   done
-  cleanup_shell_hooks "$dry_run"
+  cleanup_shell_hooks "$dry_run" || hook_status=$?
   for dotfile in "${dotfiles[@]}"; do
     df_action="absent"
     df_rm_new=false
@@ -841,13 +915,17 @@ cleanup_home_dotfiles() {
       append_dry_dotfile_json "$dotfile" "$path" "$df_action" "$df_rm_new" "$df_rm_past" "$df_rm_absent" "$df_edited_backup"
     fi
   done
+  if [[ "${2:-}" == --with-state ]]; then
+    cleanup_home_state_dir "$dry_run" "$hook_record_status"
+  fi
+  return "$hook_status"
 }
 
-# The .bash_profile respawn guard keeps launch timestamps here, and install.sh the choices --update
-# reuses, what it wrote into each dotfile, and custom shell hook paths; copies under a custom XDG_STATE_HOME are not removed.
+# Remove launch timestamps, install choices and dotfile hashes from the default state directory.
+# cleanup_shell_hooks handles the hook record so unresolved paths survive for retry.
 cleanup_home_state_dir() {
-  local dry_run="${1:-0}" home state_dir state_file state_removed=0 rc=0
-  local -a state_files=(startx-attempts install-choices installed-dotfiles installed-shell-hooks)
+  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir state_file state_removed=0 rc=0
+  local -a state_files=(startx-attempts install-choices installed-dotfiles)
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   state_dir="$home/.local/state/lightxdm"
   DRY_STATE_DIR="$state_dir"
@@ -886,7 +964,9 @@ cleanup_home_state_dir() {
       append_dry_state_file_json "$state_file" "$state_dir/$state_file" "absent"
     fi
   done
-  if [[ $state_removed -eq 1 ]]; then
+  if [[ "$hook_record_status" != absent && "$hook_record_status" != remove ]]; then
+    DRY_STATE_DIR_STATUS="keep"
+  elif [[ $state_removed -eq 1 || "$hook_record_status" == remove ]]; then
     if [[ $dry_run -eq 1 ]]; then
       dry_action "Would remove $state_dir if empty."
       DRY_STATE_DIR_STATUS="remove"
@@ -1572,9 +1652,9 @@ preview_uninstall() {
     [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   fi
   if [[ $keyring_only -eq 0 && "$pam_status" != needs-review ]]; then
-    cleanup_home_dotfiles 1
-    cleanup_home_state_dir 1
-    if [[ $shared_login -eq 1 && ${#dm_fail[@]} -eq 0 ]]; then
+    local home_cleanup_status=0
+    cleanup_home_dotfiles 1 --with-state || home_cleanup_status=$?
+    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 ]]; then
       dry_action "Would release machine login ownership after a successful uninstall."
     fi
   fi
@@ -1781,8 +1861,7 @@ uninstall_home() {
   "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" XDG_STATE_HOME="${XDG_STATE_HOME:-}" \
     bash -ec '
       source "$1"
-      cleanup_home_dotfiles
-      cleanup_home_state_dir
+      cleanup_home_dotfiles 0 --with-state
     ' bash "$SCRIPT_DIR/uninstall.sh"
 }
 

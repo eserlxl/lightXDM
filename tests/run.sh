@@ -31109,7 +31109,7 @@ else
   # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
   un_xdg_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
     TARGET_HOME="$xdg_ss_home" \
-    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles && cleanup_home_state_dir' _ "$REPO_ROOT" 2>&1)" || un_xdg_rc=$?
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)" || un_xdg_rc=$?
 fi
 if [[ $un_xdg_rc -ne 0 || -e "$xdg_ss_home/.xdg-cfg/fish/config.fish" || ! -f "$xdg_ss_home/.config/zsh/.zprofile" ||
   -e "$hooks_rec" || ! -f "$xdg_ss_dir/escape" ]] ||
@@ -31128,6 +31128,66 @@ if [[ $xdg_ss_ok -eq 1 ]]; then
   pass "install.sh and uninstall.sh honor in-home \$ZDOTDIR and \$XDG_CONFIG_HOME shell hooks safely"
 else
   fail "custom ZDOTDIR/XDG_CONFIG_HOME shell hook integration:$xdg_ss_report"
+fi
+
+# A failed rename and an unmatched marker leave only those two custom paths for the next uninstall.
+if (
+  export HOME="$xdg_ss_dir/retry-home" TARGET_HOME="$xdg_ss_dir/retry-home"
+  export MACHINE_OWNER_FILE="$xdg_ss_dir/other-owner" PATH="$setup_shell_bin:/usr/bin:/bin"
+  export ZDOTDIR="$HOME/custom zsh" XDG_CONFIG_HOME="$HOME/custom fish"
+  record="$HOME/.local/state/lightxdm/installed-shell-hooks"
+  zsh="$ZDOTDIR/.zprofile" fish="$XDG_CONFIG_HOME/fish/config.fish"
+  begin='# >>> lightXDM TTY1 auto-start >>>' end='# <<< lightXDM TTY1 auto-start <<<'
+  mkdir -p "${record%/*}" "$ZDOTDIR" "${fish%/*}" "$xdg_ss_dir/retry-bin"
+  printf '%s\n' "$((EUID + 2000))" >"$MACHINE_OWNER_FILE"
+  printf '%s\n' '# keep zsh' "$begin" managed "$end" >"$zsh"
+  printf '%s\n' '# keep fish' "$begin" managed >"$fish"
+  cp -- "$fish" "$xdg_ss_dir/malformed.orig"
+  printf '%s\n' "$begin" managed "$end" >"$HOME/old.zsh"
+  printf '# user profile\n' >"$HOME/user.zsh"
+  printf '%s\n' 'custom zsh/.zprofile' 'custom fish/fish/config.fish' >"$xdg_ss_dir/pending"
+  cp -- "$xdg_ss_dir/pending" "$record"
+  : >"${record%/*}/install-choices"
+  printf '%s\n' old.zsh missing/.zprofile user.zsh ../escape 'custom zsh/.zprofile' >>"$record"
+  ln -- "$record" "$xdg_ss_dir/original-record"
+  cat >"$xdg_ss_dir/retry-bin/mv" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" != "$HOME/custom zsh/.zprofile" ]] || exit 1
+exec /usr/bin/mv "$@"
+EOF
+  chmod +x "$xdg_ss_dir/retry-bin/mv"
+
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --json >"$xdg_ss_dir/retry-preview" || exit 1
+  python3 - "$xdg_ss_dir/retry-preview" "$record" "$fish" <<'PY' || exit 1
+import json, sys
+with open(sys.argv[1]) as preview:
+    plan = json.load(preview)
+state = plan["state_files"]
+assert any(f["path"] == sys.argv[2] and f["status"] == "keep" for f in state["files"]), state
+assert not state["remove_dir_if_empty"] and f"Would remove {sys.argv[2]}." not in plan["actions"], state
+assert any(h["path"] == sys.argv[3] and h["status"] == "malformed-markers" for h in plan["shell_hooks"])
+assert any("custom fish/fish/config.fish" in a and sys.argv[2] in a for a in plan["actions"])
+PY
+  [[ "$record" -ef "$xdg_ss_dir/original-record" && -f "$HOME/old.zsh" ]] || exit 1
+  rc=0
+  PATH="$xdg_ss_dir/retry-bin:$PATH" bash "$REPO_ROOT/uninstall.sh" >"$xdg_ss_dir/retry.log" 2>&1 || rc=$?
+  grep -Fq "Failed updating $zsh" "$xdg_ss_dir/retry.log" || exit 1
+  [[ $rc -eq 1 && ! -e "${record%/*}/install-choices" && ! -e "$HOME/old.zsh" && "$(<"$HOME/user.zsh")" == '# user profile' &&
+    ! "$record" -ef "$xdg_ss_dir/original-record" ]] && cmp -s "$record" "$xdg_ss_dir/pending" &&
+    cmp -s "$fish" "$xdg_ss_dir/malformed.orig" && grep -Fxq "$begin" "$zsh" || exit 1
+
+  rc=0
+  unset ZDOTDIR XDG_CONFIG_HOME
+  bash "$REPO_ROOT/uninstall.sh" >>"$xdg_ss_dir/retry.log" 2>&1 || rc=$?
+  [[ $rc -eq 1 && "$(<"$zsh")" == '# keep zsh' && "$(<"$record")" == 'custom fish/fish/config.fish' ]] &&
+    cmp -s "$fish" "$xdg_ss_dir/malformed.orig" || exit 1
+  printf '%s\n' "$end" >>"$fish"
+  bash "$REPO_ROOT/uninstall.sh" >>"$xdg_ss_dir/retry.log" 2>&1 &&
+    [[ "$(<"$zsh")" == '# keep zsh' && "$(<"$fish")" == '# keep fish' && ! -e "${record%/*}" ]]
+); then
+  pass "uninstall.sh retains unresolved custom hooks and cleans them on retry without shell overrides"
+else
+  fail "uninstall.sh partial custom hook cleanup ($(cat "$xdg_ss_dir/retry.log" 2>/dev/null || true))"
 fi
 
 # --update (dry-run & live) refreshes outdated managed zsh/fish shell hooks including installed-shell-hooks
