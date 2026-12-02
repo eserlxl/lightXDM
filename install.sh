@@ -4870,17 +4870,135 @@ autologin_note_needs_root() {
   return 1
 }
 
-# Return 0 when shell profile file $1 has a .wayland-session or startx trigger line; comment,
-# alias and abbr lines are ignored, since defining a shortcut starts nothing.
+# Return 0 for a launcher in command position, 1 for none, or 2 for a profile that needs inspection.
+# An alias or abbr definition starts nothing.
+# shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
-  local file="$1"
-  grep -Ev '^[[:space:]]*(#|alias[[:space:]]|abbr[[:space:]])' "$file" 2>/dev/null | grep -Eq '\.wayland-session|startx'
+  local file="$1" profile bundled=""
+  profile=$'\n'"$(<"$file")"$'\n' || return 2
+  # The shipped hooks dispatch through a variable. Treat a complete copy as a launch at its
+  # original position so a copy inside a string, function or here-document still has that context.
+  if [[ "$profile" == *'exec "$_lightxdm_launcher"'* ]]; then
+    case "${file##*/}" in
+      .bash_profile) bundled="$(<"$SCRIPT_DIR/dotfiles/.bash_profile")" || return 2 ;;
+      .zprofile) bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled="" ;;
+      config.fish) bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled="" ;;
+    esac
+    if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
+      profile="${profile//$'\n'"$bundled"$'\n'/$'\n'startx$'\n'}"
+    elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
+      return 0
+    fi
+  fi
+
+  local LC_ALL=C line rest word head brackets=0 compound=0 found=1
+  local launcher='^(/([[:alnum:]_.+-]+/)*)?(startx|xinit|\.wayland-session)$'
+  local home_var='\$(HOME|\{HOME\})'
+  local wayland="^(([.~]|${home_var}|\"${home_var}\")/\\.wayland-session|\"${home_var}/\\.wayland-session\")$"
+  local mention='(^|[^[:alnum:]_.-])(startx|xinit|\.wayland-session)([^[:alnum:]_.-]|$)'
+  local single="'[^']*'" escaped_single="'([^'\\\\]|\\\\.)*'" double='"([^"\\]|\\.)*"'
+  [[ "${file##*/}" != config.fish ]] || single="$escaped_single"
+  # Keep quoted and escaped characters in their word. Simple parenthesized words such as
+  # $(tty) stay together too. Anything outside this grammar needs inspection.
+  local bare="[^[:space:];&|<>()'\"\`\\\\]" group="\\([^()'\"\`\\\\#]*\\)"
+  local separator='[[:space:]]+|&&|\|\||<<|[;&|<>]'
+  local token="^($separator)|^(($bare|$double|$single|\\\$$escaped_single|\\\\.|$group)+)([[:space:];&|<>]|$)"
+  local launch_in_group='\([^()]*(startx|xinit|\.wayland-session)([^[:alnum:]_.-]|$)'
+  while IFS= read -r line; do
+    head=""
+    while [[ -n "$line" ]]; do
+      if [[ "$line" == '#'* ]]; then
+        [[ "$line" == *$'\n'* ]] || break
+        line="${line#*$'\n'}"
+        head=""
+        continue
+      fi
+      if ! [[ "$line" =~ $token ]]; then
+        # A quoted or backslash-continued word can extend onto the next line.
+        IFS= read -r -d '' rest || :
+        line+=$'\n'"$rest"
+        [[ "$line" =~ $token ]] || return 2
+      fi
+      word="${BASH_REMATCH[1]:-${BASH_REMATCH[2]}}"
+      line="${line:${#word}}"
+      word="${word//\\$'\n'/}"
+      if [[ $brackets -eq 1 ]]; then
+        [[ "$word" != ']]' ]] || brackets=0
+        continue
+      fi
+      case "$word" in
+        '' | [[:space:]]*) [[ "$word" != *$'\n'* ]] || head=""; continue ;;
+        '&&' | '||' | ';') head=""; continue ;;
+        '<<') return 2 ;;
+        '&' | '|' | '<' | '>') head="$word"; continue ;;
+      esac
+      if [[ "$word" != "'"* && "$word" == *'$('* &&
+        ( "$word" != *'$('*')'* || "$word" =~ $launch_in_group ) ]]; then
+        return 2
+      fi
+      if [[ "$head" =~ ^(if|elif|while|until)$ ]]; then
+        [[ ! "$word" =~ $mention ]] || return 2
+        head=""
+      fi
+      if [[ -z "$head" && ( "$word" =~ ^(then|do)$ || "$word" =~ ^[a-zA-Z_][a-zA-Z_0-9]*= ) ]]; then
+        continue
+      elif [[ -z "$head" || "$head" == exec ]]; then
+        head="$word"
+        if [[ "$word" =~ $launcher || "$word" =~ $wayland ]]; then
+          [[ $compound -eq 0 ]] || return 2
+          found=0
+          head=: # remaining words are launcher arguments
+        elif [[ "$word" == eval || "$word" == '$'* || "$word" == '"$'* || "$word" =~ $mention ]]; then
+          return 2
+        else
+          case "$word" in
+            '[[') brackets=1 ;;
+            # Function bodies and case patterns can look like commands on later lines.
+            function | case | switch | *'()'*) compound=1 ;;
+          esac
+        fi
+      elif [[ "$head" == command && "$word" =~ ^-[vVq]$ ]]; then
+        head='test'
+      elif [[ "$head" =~ ^(command|builtin)$ && "${word##*/}" =~ ^(echo|printf)$ ]]; then
+        head="$word"
+      else
+        case "${head##*/}" in
+          : | echo | printf | alias | abbr | test | '[' | export | set | for) ;;
+          *) [[ ! "$word" =~ $mention ]] || return 2 ;;
+        esac
+        [[ "$word" != '()' ]] || compound=1
+      fi
+    done
+  done <<<"$profile"
+  [[ $brackets -eq 0 ]] || return 2
+  return "$found"
+}
+
+# Print the state of a readable regular profile. Setup also needs the reason it cannot edit one.
+shell_hook_file_state() {
+  local file="$1" kind="$2" quiet="${3:-0}" rc=0
+  if [[ "$kind" != bash ]]; then
+    check_shell_hook_markers "$file" "$quiet" || rc=$?
+    case "$rc" in
+      1) echo malformed; return ;;
+      2) echo managed; return ;;
+    esac
+  fi
+  shell_file_has_trigger "$file" || rc=$?
+  case "$rc" in
+    0) [[ "$kind" == bash ]] && echo configured || echo custom ;;
+    1) echo missing-trigger ;;
+    *)
+      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. Please inspect the profile before running --setup-shell."
+      echo ambiguous
+      ;;
+  esac
 }
 
 # Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
 inspect_shell_hook_status() {
   local shell_user="${1-$(desktop_user)}" passwd_line="" login_shell=""
-  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
+  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" detail=""
   if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
     passwd_line="$(getent passwd "$shell_user" 2>/dev/null || true)"
     login_shell="${passwd_line##*:}"
@@ -4991,29 +5109,15 @@ inspect_shell_hook_status() {
   elif [[ ! -r "$target" ]]; then
     SHELL_HOOK_STATUS_STATE="unreadable"
     SHELL_HOOK_STATUS_TEXT="$login_shell — unreadable ($target)"
-  elif [[ "$SHELL_HOOK_STATUS_KIND" == "bash" ]]; then
-    if shell_file_has_trigger "$target"; then
-      SHELL_HOOK_STATUS_STATE="configured"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — configured ($SHELL_HOOK_STATUS_DISPLAY)"
-    else
-      SHELL_HOOK_STATUS_STATE="missing-trigger"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — missing TTY1 trigger ($SHELL_HOOK_STATUS_DISPLAY)"
-    fi
   else
-    check_shell_hook_markers "$target" 1 || marker_rc=$?
-    if [[ $marker_rc -eq 2 ]]; then
-      SHELL_HOOK_STATUS_STATE="managed"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — managed ($SHELL_HOOK_STATUS_DISPLAY)"
-    elif [[ $marker_rc -eq 1 ]]; then
-      SHELL_HOOK_STATUS_STATE="malformed"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — malformed markers ($SHELL_HOOK_STATUS_DISPLAY)"
-    elif shell_file_has_trigger "$target"; then
-      SHELL_HOOK_STATUS_STATE="custom"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — custom ($SHELL_HOOK_STATUS_DISPLAY)"
-    else
-      SHELL_HOOK_STATUS_STATE="missing-trigger"
-      SHELL_HOOK_STATUS_TEXT="$login_shell — missing TTY1 trigger ($SHELL_HOOK_STATUS_DISPLAY)"
-    fi
+    SHELL_HOOK_STATUS_STATE="$(shell_hook_file_state "$target" "$SHELL_HOOK_STATUS_KIND" 1)"
+    case "$SHELL_HOOK_STATUS_STATE" in
+      malformed) detail="malformed markers" ;;
+      missing-trigger) detail="missing TTY1 trigger" ;;
+      ambiguous) detail="ambiguous TTY1 trigger — inspect the profile" ;;
+      *) detail="$SHELL_HOOK_STATUS_STATE" ;;
+    esac
+    SHELL_HOOK_STATUS_TEXT="$login_shell — $detail ($SHELL_HOOK_STATUS_DISPLAY)"
   fi
 }
 
@@ -7745,10 +7849,16 @@ run_doctor() {
     # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
     if [[ -n "$home_wait" ]]; then
       doc_hook_kind="refused-home"
+    elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+      doc_hook_kind="ambiguous"
     fi
     case "$doc_hook_kind" in
       refused-home)
         diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
+        ;;
+      ambiguous)
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$SHELL_HOOK_STATUS_TEXT"
+        issues=$((issues + 1))
         ;;
       bash)
         case "$SHELL_HOOK_STATUS_STATE" in
@@ -8871,6 +8981,7 @@ run_recover() {
         log "Note: Login shell is $login_shell with configured shell directory outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually ($(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND)."
         ;;
       custom) ;;
+      ambiguous) log "Note: $SHELL_HOOK_STATUS_TEXT" ;;
       managed)
         if ! managed_shell_hook_is_current "$SHELL_HOOK_STATUS_KIND" "$SHELL_HOOK_STATUS_PATH"; then
           log "Note: Login shell is $login_shell with an older managed TTY1 hook in $SHELL_HOOK_STATUS_DISPLAY; update it with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
@@ -9062,11 +9173,23 @@ run_fix() {
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status
+  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+    log "ERROR: $SHELL_HOOK_STATUS_TEXT"
+    return 1
+  fi
   case "$SHELL_HOOK_STATUS_KIND" in
-    bash | unknown)
-      if [[ "$SHELL_HOOK_STATUS_STATE" != "configured" ]] &&
-        { [[ "$SHELL_HOOK_STATUS_KIND" == "bash" ]] || [[ -L "$HOME/.bash_profile" ]] || ! shell_has_tty1_hook bash; }; then
+    bash) [[ "$SHELL_HOOK_STATUS_STATE" == configured ]] || need_home_recover=1 ;;
+    unknown)
+      local trigger_rc=0
+      if [[ -L "$HOME/.bash_profile" ]]; then
         need_home_recover=1
+      else
+        shell_has_tty1_hook bash || trigger_rc=$?
+        if [[ $trigger_rc -gt 1 ]]; then
+          log "ERROR: Ambiguous TTY1 trigger in $HOME/.bash_profile. Please inspect the profile before running --fix."
+          return 1
+        fi
+        [[ $trigger_rc -eq 0 ]] || need_home_recover=1
       fi
       ;;
     zsh | fish)
@@ -9812,11 +9935,9 @@ validate_setup_shell() {
   check_shell_hook_path_safe "$rel" "$preview" || return 1
   [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
   if [[ -f "$target" ]]; then
-    local marker_rc=0
-    check_shell_hook_markers "$target" || marker_rc=$?
-    if [[ $marker_rc -eq 1 ]]; then
-      return 1
-    fi
+    case "$(shell_hook_file_state "$target" "$resolved")" in
+      malformed | ambiguous) return 1 ;;
+    esac
   fi
   return 0
 }
@@ -10120,9 +10241,9 @@ apply_shell_hook() {
   resolved="$(resolve_setup_shell "$spec")" || return 1
   if [[ "$resolved" == "bash" ]]; then
     if [[ $preview -eq 1 ]]; then
-      printf 'Shell hook (auto): login shell is bash; ~/.bash_profile handles TTY1 auto-start (no extra hook needed)\n'
+      printf 'Shell hook (auto): bash reads ~/.bash_profile for TTY1 setup.\n'
     else
-      log "Login shell is bash; ~/.bash_profile already handles TTY1 auto-start (no extra shell hook needed)."
+      log "Bash reads ~/.bash_profile for TTY1 setup."
     fi
     return 0
   fi
@@ -10231,13 +10352,13 @@ apply_shell_hook() {
   fi
 
   if [[ -f "$target" ]]; then
-    local marker_rc=0
-    check_shell_hook_markers "$target" || marker_rc=$?
-    if [[ $marker_rc -eq 1 ]]; then
+    local hook_state
+    hook_state="$(shell_hook_file_state "$target" "$resolved")"
+    if [[ "$hook_state" == malformed || "$hook_state" == ambiguous ]]; then
       rm -f -- "$block_file"
       return 1
     fi
-    if [[ $marker_rc -eq 2 ]]; then
+    if [[ "$hook_state" == managed ]]; then
       tmp="$(mktemp)" || {
         rm -f -- "$block_file"
         return 1
@@ -10277,7 +10398,7 @@ apply_shell_hook() {
       return 0
     fi
 
-    if shell_file_has_trigger "$target"; then
+    if [[ "$hook_state" == custom ]]; then
       rm -f -- "$block_file"
       if [[ $preview -eq 1 ]]; then
         printf 'Shell hook (%s): existing TTY1 trigger found in %s (leaving untouched)\n' "$resolved" "$target"
@@ -12744,7 +12865,7 @@ EOF
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status "$real_user"
   login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
-  if [[ -n "$login_shell" && "$login_shell" != *bash ]]; then
+  if [[ -n "$login_shell" && "$login_shell" != *bash && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
     local main_hook_kind="" main_env_outside=0 main_hook_problem=0
     case "$login_shell" in
       *zsh) main_hook_kind="zsh" ;;
@@ -12862,7 +12983,10 @@ EOF
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
     return 0
   fi
-  if [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+    printf '\nlightXDM install complete!\n- %s is configured in ~/%s for %s\n- %s\n- %s\n' \
+      "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT"
+  elif [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
     local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
     pause_marker_remedy
     pause_run="Run '$PAUSE_RESUME'"

@@ -21520,6 +21520,27 @@ js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js
 check_js_shell "bash-configured" $? "$js_sh_out" "$js_dir/sh_bash.err" \
   "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "configured"
 
+while IFS='|' read -r js_trigger_state js_profile_line; do
+  printf '%s\n' "$js_profile_line" >"$js_dir/sh_bash_home/.bash_profile"
+  js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
+  check_js_shell "bash-$js_profile_line" $? "$js_sh_out" "$js_dir/sh_bash.err" \
+    "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "$js_trigger_state"
+done <<'EOF'
+configured|if test -t 0; then exec "$HOME/.wayland-session"; fi
+configured|while test -t 0; do A=1 B=two xinit; done
+configured|test -n "$DISPLAY" || exec startx
+missing-trigger|printf '%s\n' 'then exec startx; do xinit' # && ~/.wayland-session
+missing-trigger|/usr/bin/printf '%s\n' startx
+missing-trigger|command echo 'run xinit from TTY1'
+missing-trigger|command -v startx || echo try xinit
+missing-trigger|startxfce4
+missing-trigger|alias sx=startx
+ambiguous|eval "$launcher"; exec startx
+ambiguous|/bin/sh -c 'exec xinit'
+ambiguous|command=$(echo ready; startx)
+ambiguous|case "$TERM" in startx ) echo ready ;; esac
+EOF
+
 js_sh_out="$(run_js_shell "$js_dir/sh_zsh_default" jsuser /usr/bin/zsh "" "" "$js_dir/sh_zsh_def.err")"
 check_js_shell "zsh-missing-trigger" $? "$js_sh_out" "$js_dir/sh_zsh_def.err" \
   "/usr/bin/zsh" "zsh" "$js_dir/sh_zsh_default/.zprofile" ".zprofile" "missing-trigger"
@@ -30176,43 +30197,69 @@ if [[ $ss_rc -ne 0 || "$ss_out" != *"already up to date"* || "$ss_out" == *"Upda
   ss_report+=" zsh-nocmp-idem rc=$ss_rc out=[$ss_out];"
 fi
 
-# Existing unfenced snippet stays untouched (no duplicate block)
+# A conditional, unfenced launcher stays untouched (no duplicate block).
 cat >"$setup_shell_home/.zprofile" <<'EOF'
 # manual snippet
-exec startx
+[[ -z $DISPLAY ]] && XDG_SESSION_TYPE=x11 exec xinit -- :1
 EOF
 zprof_manual_before="$(cat "$setup_shell_home/.zprofile")"
 ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
-if [[ $ss_rc -ne 0 || "$ss_out" != *"leaving untouched"* || "$(cat "$setup_shell_home/.zprofile")" != "$zprof_manual_before" ]]; then
+if [[ $ss_rc -ne 0 || "$ss_status" != *"custom (~/.zprofile)"* || "$ss_out" != *"leaving untouched"* ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$zprof_manual_before" ]]; then
   ss_ok=0
   ss_report+=" zsh-unmanaged rc=$ss_rc out=[$ss_out];"
 fi
 
-# Commented startx mention does not count as an existing trigger; managed block is inserted
+# Printed instructions and comments leave room for the managed hook. Never source the profile.
 cat >"$setup_shell_home/.zprofile" <<'EOF'
 # I sometimes run startx
+echo "Type startx to launch your desktop"
+printf '%s\n' 'On TTY1: test -x ~/.wayland-session && exec ~/.wayland-session; otherwise try xinit'
+echo then startx # or exec xinit
+touch "$HOME/profile-was-sourced"
 EOF
+ss_instructions="$(cat "$setup_shell_home/.zprofile")"
 ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
-if [[ $ss_rc -ne 0 ]] || ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile"; then
+if [[ $ss_rc -ne 0 || -e "$setup_shell_home/profile-was-sourced" ||
+  "$ss_status" != *"missing TTY1 trigger (~/.zprofile)"* ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$ss_instructions"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
   ss_ok=0
-  ss_report+=" zsh-commented-startx rc=$ss_rc out=[$ss_out];"
+  ss_report+=" zsh-printed-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
 fi
 
-# An alias or abbr naming startx only defines a shortcut, so it is no trigger either
-cat >"$setup_shell_home/.zprofile" <<'EOF'
-alias sx=startx
-EOF
+# Indirect launchers and here-documents need inspection before setup can change the file.
+for ss_ambiguous in 'eval "exec startx"' \
+  $'launch_desktop() {\n  exec xinit\n}' $'cat <<EOF\nexec startx\nEOF'; do
+  printf '%s\n' "$ss_ambiguous" >"$setup_shell_home/.zprofile"
+  ss_rc=0
+  ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status)" || ss_ok=0
+  ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"inspect"* ||
+    "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
+    ss_ok=0
+    ss_report+=" zsh-ambiguous ($ss_ambiguous) rc=$ss_rc out=[$ss_out];"
+  fi
+done
+
 ss_rc=0
-ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
-if [[ $ss_rc -ne 0 ]] || ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile"; then
+ss_out="$(run_setup_shell_cmd --de i3 --no-packages --setup-shell zsh --non-interactive 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"inspect the profile"* || -s "$setup_shell_sudo_log" ||
+  -e "$setup_shell_home/.bash_profile" || "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
   ss_ok=0
-  ss_report+=" zsh-alias-startx rc=$ss_rc out=[$ss_out];"
+  ss_report+=" zsh-ambiguous combined install rc=$ss_rc out=[$ss_out];"
 fi
+
+# A fish abbreviation only expands at an interactive prompt.
 reset_setup_shell_fixture
 mkdir -p "$setup_shell_home/.config/fish"
-printf 'abbr -a sx startx\n' >"$setup_shell_home/.config/fish/config.fish"
+cat >"$setup_shell_home/.config/fish/config.fish" <<'EOF'
+abbr -a sx startx
+printf '%s\n' 'Try this from a TTY: \'test -t 0; exec startx\''
+EOF
 ss_rc=0
 ss_status="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
 ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
@@ -33378,6 +33425,17 @@ if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || -e "$fix_etc/pam.d/login" ||
   "$fx_out" == *"pambase"* ]]; then
   fix_ok=0
   fix_report+=" login-missing-dry rc=$fx_rc out=[$fx_out];"
+fi
+
+# An ambiguous Bash profile also needs inspection before --fix can restore home dotfiles.
+reset_fix_fixture i3
+printf '%s\n' 'eval "exec startx"' >"$fix_home/.bash_profile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"ambiguous TTY1 trigger"* ||
+  "$(cat "$fix_home/.bash_profile")" != 'eval "exec startx"' ]]; then
+  fix_ok=0
+  fix_report+=" bash-ambiguous-fix rc=$fx_rc out=[$fx_out];"
 fi
 
 # 8. Outdated managed zsh hook refreshes cleanly via --fix without sudo; malformed/symlinked/outside-home hooks fail before sudo
