@@ -403,6 +403,15 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("SSH port out of range", proc.stderr)
 
+    def test_main_rejects_the_checkout_as_vm_dir_before_writing(self):
+        repo_link = os.path.join(self.tmpdir.name, "repo-link")
+        os.symlink(self.repo_dir, repo_link)
+        for repo, vm_dir in ((self.repo_dir, self.repo_dir), (self.repo_dir, repo_link), (repo_link, self.repo_dir)):
+            with self.subTest(repo=repo, vm_dir=vm_dir), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(vmtest.main(["xfce", repo, vm_dir, self.port]), 1)
+                self.assertIn("vm-dir must differ from the checkout root", err.getvalue())
+                self.assertEqual(os.listdir(self.repo_dir), [])
+
     def test_main_exception_writes_done_and_kills_unresponsive_qemu(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
@@ -573,26 +582,37 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         os.symlink(self.repo_dir, repo_link)
         with open(os.path.join(vm_inside, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
-        for repo, vm_dir in ((self.repo_dir, vm_inside), (self.repo_dir, vm_link), (repo_link, vm_inside)):
-            with self.subTest(repo=repo, vm_dir=vm_dir):
-                tar_inputs = []
-
-                def fake_run(cmd, **kwargs):
-                    if cmd[:2] == ["git", "-C"]:
-                        return SimpleNamespace(returncode=0, stderr=b"",
-                                               stdout=b"install.sh\0vm/root.img\0vm/run-xfce/driver.log\0vmx/a.sh\0")
-                    tar_inputs.append(kwargs["input"])
-                    return SimpleNamespace(returncode=0, stdout=b"tarbytes", stderr=b"")
-
+        # The tar stub sends its pipe identity ahead of the file list. SSH must read that same pipe.
+        bin_dir = self._stub_bin({
+            "git": r"printf '%s\0' install.sh vm/root.img vm/id_vm vm/id_vm.pub vm/host_key.pub vm/run-xfce/driver.log vmx/a.sh",
+            "tar": 'readlink /proc/self/fd/1\ncat\nexit "$VMTEST_TAR_RC"',
+            "ssh": '''[[ "${!#}" == *"tar -x"* ]] || exit 0
+read -r pipe && [[ -p /dev/stdin && "$pipe" == "$(readlink /proc/self/fd/0)" ]] || exit 99
+cat > "$VMTEST_RECEIVED"
+exit "$VMTEST_SSH_RC"''',
+        })
+        for repo, vm_dir, tar_rc, ssh_rc in ((self.repo_dir, vm_inside, 0, 0), (self.repo_dir, vm_link, 2, 0),
+                                             (repo_link, vm_inside, 0, 255)):
+            with self.subTest(repo=repo, vm_dir=vm_dir, tar_rc=tar_rc, ssh_rc=ssh_rc):
+                received = os.path.join(self.tmpdir.name, f"received-{tar_rc}-{ssh_rc}")
+                env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "VMTEST_RECEIVED": received,
+                       "VMTEST_TAR_RC": str(tar_rc), "VMTEST_SSH_RC": str(ssh_rc)}
                 with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
                         mock.patch("vmtest.Qmp"), \
                         mock.patch("vmtest.wait_ssh", return_value=True), \
-                        mock.patch("vmtest.subprocess.run", side_effect=fake_run), \
                         mock.patch("vmtest.os.path.lexists", return_value=True), \
-                        mock.patch("vmtest.ssh", return_value=(1, "", "")):
+                        mock.patch("vmtest.install_as_user", return_value=False) as install, \
+                        mock.patch.dict(os.environ, env):
                     vmtest.main(["xfce", repo, vm_dir, self.port])
 
-                self.assertEqual(tar_inputs, [b"install.sh\0vmx/a.sh\0"])
+                with open(received, "rb") as f:
+                    self.assertEqual(f.read(), b"install.sh\0vmx/a.sh\0")
+                copied = tar_rc == ssh_rc == 0
+                self.assertEqual(install.called, copied)
+                result = f"{'PASS' if copied else 'FAIL'}: xfce: working tree copied into the VM"
+                if not copied:
+                    result += f" (tar exited {tar_rc}, ssh exited {ssh_rc})"
+                self.assertIn(result, vmtest.results)
 
     def test_main_starts_each_driver_log_fresh(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
@@ -764,13 +784,6 @@ esac"""
             f.write("ssh-ed25519 AAAATESTKEY\n")
         fake_proc = mock.MagicMock(pid=9999, **{"poll.return_value": None})
 
-        def fake_subprocess_run(cmd, **kwargs):
-            if cmd[:2] == ["git", "-C"]:
-                return SimpleNamespace(returncode=0, stdout=b"install.sh\0", stderr=b"")
-            if cmd[0] == "tar":
-                return SimpleNamespace(returncode=0, stdout=b"tarbytes", stderr=b"")
-            raise AssertionError(f"unexpected subprocess.run: {cmd}")
-
         def fake_ssh(cmd, timeout=600, stdin=None):
             if "journalctl" in cmd:
                 return (0, "", "")
@@ -779,9 +792,8 @@ esac"""
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=fake_subprocess_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", side_effect=fake_ssh), \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.reboot_and_login", return_value=True), \
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[123]"]), \
@@ -798,9 +810,8 @@ esac"""
         with mock.patch("vmtest.boot", return_value=kept_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=fake_subprocess_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", return_value=(0, f"enabled for {vmtest.USER}", "")) as keep_ssh, \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.recovery_checks"), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "1"}):
             rc_keep = vmtest.main(["xfce+recovery", self.repo_dir, self.vm_dir, self.port])
@@ -1189,14 +1200,6 @@ class MainModeOrchestrationTests(unittest.TestCase):
             f.write("ssh-ed25519 AAAATESTKEY\n")
         self.port = _free_port()
 
-    @staticmethod
-    def _fake_tree_copy_run(cmd, **kwargs):
-        if cmd[:2] == ["git", "-C"]:
-            return SimpleNamespace(returncode=0, stdout=b"install.sh\0", stderr=b"")
-        if cmd[0] == "tar":
-            return SimpleNamespace(returncode=0, stdout=b"tarbytes", stderr=b"")
-        raise AssertionError(f"unexpected subprocess.run: {cmd}")
-
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
         cmds_abort = []
@@ -1210,9 +1213,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", side_effect=abort_ssh), \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
             rc = vmtest.main(["xfce:plasma", self.repo_dir, self.vm_dir, self.port])
 
@@ -1234,9 +1236,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with mock.patch("vmtest.boot", return_value=kept_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", side_effect=ok_ssh), \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.reboot_and_login", return_value=True), \
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
@@ -1310,7 +1311,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
                         mock.patch("vmtest.Qmp", return_value=qmp), \
                         mock.patch("vmtest.wait_ssh", return_value=True), \
-                        mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                        mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                         mock.patch("vmtest.ssh", side_effect=guest_ssh), \
                         mock.patch("vmtest.wait_proc", return_value=True), \
                         mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
@@ -1360,9 +1361,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", side_effect=lightdm_ssh), \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.reboot_and_login", return_value=True), \
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[456]"]), \
@@ -1388,9 +1388,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
                 mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", side_effect=relogin_ssh), \
-                mock.patch("vmtest.os.path.lexists", return_value=True), \
                 mock.patch("vmtest.reboot_and_login", return_value=True), \
                 mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
                 mock.patch("vmtest.lock_keyring", side_effect=lambda tag: call_order.append(("lock", tag))), \

@@ -4,7 +4,7 @@
 # tests/qemu-arch.sh: real TTY1 login tests in QEMU VMs (needs Docker, QEMU with KVM, python3, ssh)
 set -euo pipefail
 
-REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VM_DIR="${LIGHTXDM_VM_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/lightxdm-vm}"
 JOBS="${LIGHTXDM_VM_JOBS:-2}"
 
@@ -101,6 +101,11 @@ if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   echo "LIGHTXDM_VM_JOBS must be a positive integer" >&2
   exit 1
 fi
+VM_DIR="$(realpath -m -- "$VM_DIR")"
+if [[ "$VM_DIR" == "$REPO_ROOT" ]]; then
+  echo "LIGHTXDM_VM_DIR must differ from the checkout root" >&2
+  exit 1
+fi
 
 for tool in docker qemu-system-x86_64 python3 ssh ssh-keygen git tar; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -128,7 +133,6 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
 fi
 
 mkdir -p "$VM_DIR/pkgcache"
-VM_DIR="$(CDPATH='' cd -- "$VM_DIR" && pwd)"
 # pacman inside the container downloads as its own unprivileged user.
 chmod 0777 "$VM_DIR/pkgcache"
 [[ -f "$VM_DIR/id_vm" && -f "$VM_DIR/id_vm.pub" ]] || { rm -f -- "$VM_DIR/id_vm" "$VM_DIR/id_vm.pub"; ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_vm"; }

@@ -14063,6 +14063,22 @@ else
   fail "qemu-arch.sh duplicate desktop (status=$status, stdout=$output, stderr=$(cat "$TMP_DIR/qemu-duplicate-stderr"))"
 fi
 
+# Keep the checkout disposable so a missed VM-dir check cannot write into the source tree.
+qemu_checkout="$TMP_DIR/qemu_dup/checkout"
+mkdir -p "$qemu_checkout/tests"
+cp -- "$REPO_ROOT/tests/qemu-arch.sh" "$qemu_checkout/tests/"
+ln -s "$qemu_checkout" "$qemu_checkout-link"
+for qemu_storage in "$qemu_checkout" "$qemu_checkout-link"; do
+  if ! output="$(PATH="$qemu_dup_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_storage" \
+    bash "$qemu_checkout/tests/qemu-arch.sh" xfce 2>&1)" &&
+    [[ "$output" == *"LIGHTXDM_VM_DIR must differ from the checkout root"* &&
+      ! -e "$qemu_checkout/pkgcache" && ! -e "$qemu_checkout/id_vm" && ! -e "$qemu_checkout/pkgs.txt" ]]; then
+    pass "qemu-arch.sh rejects ${qemu_storage##*/} as VM storage before writing"
+  else
+    fail "qemu-arch.sh checkout as VM storage ($qemu_storage, output=$output)"
+  fi
+done
+
 # Missing integration prerequisites skip by default and fail in strict mode.
 strict_int_dir="$TMP_DIR/strict_int"
 mkdir -p "$strict_int_dir/bin"

@@ -26,6 +26,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 
@@ -100,6 +101,10 @@ def parse_args(argv=None):
         raise ValueError(f"Invalid repo path: {repo!r}")
     if not isinstance(vm_dir, str) or not vm_dir:
         raise ValueError(f"Invalid vm-dir path: {vm_dir!r}")
+    repo = os.path.realpath(repo)
+    vm_dir = os.path.realpath(vm_dir)
+    if vm_dir == repo:
+        raise ValueError("vm-dir must differ from the checkout root")
     if isinstance(raw_port, bool) or not isinstance(raw_port, (int, str)):
         raise ValueError(f"Invalid SSH port: {raw_port!r}")
     if isinstance(raw_port, str):
@@ -167,15 +172,48 @@ def pin_host_key():
         f.write(f"[127.0.0.1]:{PORT} {key}\n")
 
 
+def ssh_command(cmd):
+    # -F /dev/null and IdentitiesOnly keep the host's ~/.ssh/config and agent keys out of VM logins.
+    return ["ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes",
+            "-i", os.path.join(VM_DIR, "id_vm"), "-p", str(PORT), "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", "HostKeyAlgorithms=ssh-ed25519",
+            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "root@127.0.0.1", cmd]
+
+
 def ssh(cmd, timeout=600, stdin=None):
-    p = subprocess.run(
-        # -F /dev/null and IdentitiesOnly keep the host's ~/.ssh/config and agent keys out of VM logins.
-        ["ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes",
-         "-i", os.path.join(VM_DIR, "id_vm"), "-p", str(PORT), "-o", "StrictHostKeyChecking=yes",
-         "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", "HostKeyAlgorithms=ssh-ed25519",
-         "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "root@127.0.0.1", cmd],
-        input=stdin, capture_output=True, timeout=timeout)
+    p = subprocess.run(ssh_command(cmd), input=stdin, capture_output=True, timeout=timeout)
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+
+
+def copy_working_tree():
+    """Stream tracked files and unignored untracked files into the guest."""
+    files = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard"],
+                           capture_output=True, check=True).stdout
+    # A VM dir inside the checkout holds the image and keys. A VM dir outside matches no Git path.
+    vm_rel = os.fsencode(os.path.relpath(VM_DIR, REPO))
+    dest = f"/home/{USER}/lightXDM"
+    unpack = f"mkdir -p {dest} && tar -xf - -C {dest} && chown -R {USER}: {dest}"
+    with tempfile.TemporaryFile() as names:
+        # A tracked file deleted but not staged is still listed, and tar cannot read it.
+        for path in files.split(b"\0"):
+            if (path and path != vm_rel and not path.startswith(vm_rel + b"/")
+                    and os.path.lexists(os.path.join(os.fsencode(REPO), path))):
+                names.write(path + b"\0")
+        names.seek(0)
+        with subprocess.Popen(["tar", "-C", REPO, "-cf", "-", "--null", "-T", "-"], stdin=names,
+                              stdout=subprocess.PIPE) as tar, \
+                subprocess.Popen(ssh_command(unpack), stdin=tar.stdout, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE) as remote:
+            tar.stdout.close()  # Let tar see SIGPIPE if SSH stops reading.
+            try:
+                _, err = remote.communicate(timeout=600)
+                tar.wait(timeout=600)
+            except BaseException:
+                remote.kill()
+                tar.kill()
+                raise
+    detail = f"tar exited {tar.returncode}, ssh exited {remote.returncode}"
+    return tar.returncode == remote.returncode == 0, f"{detail} {err.decode(errors='replace')}".rstrip()
 
 
 def wait_ssh(limit=300):
@@ -647,21 +685,10 @@ def main(argv=None):
             check("reinstalling lightxdm prints the post_upgrade note",
                   rc == 0 and "--set-owner <user>" in out and "run lightxdm-update" in out, out[-400:])
         else:
-            # Copy the working tree (tracked and untracked, not ignored) so uncommitted changes are tested.
-            files = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard"],
-                                   capture_output=True, check=True).stdout
-            # A VM dir inside the checkout that git does not ignore holds root.img and the VM's keys: copy none of
-            # it. git lists no path above the checkout, so a VM dir outside it matches nothing here.
-            vm_rel = os.fsencode(os.path.relpath(os.path.realpath(VM_DIR), os.path.realpath(REPO)))
-            # A tracked file deleted but not staged is still listed, and tar cannot read it.
-            files = b"".join(p + b"\0" for p in files.split(b"\0")
-                             if p and os.path.lexists(os.path.join(os.fsencode(REPO), p))
-                             and p != vm_rel and not p.startswith(vm_rel + b"/"))
-            tar = subprocess.run(["tar", "-C", REPO, "--null", "-T", "-", "-c"], input=files,
-                                 capture_output=True, check=True).stdout
-            rc, _, err = ssh(f"mkdir -p /home/{USER}/lightXDM && tar -x -C /home/{USER}/lightXDM && "
-                             f"chown -R {USER}: /home/{USER}/lightXDM", stdin=tar)
-            check("working tree copied into the VM", rc == 0, err)
+            copied, detail = copy_working_tree()
+            check("working tree copied into the VM", copied, detail)
+            if not copied:
+                return 0
         if MODE == "lightdm":
             rc, out, err = ssh("systemctl enable lightdm.service")
             check("lightdm.service enabled before install", rc == 0, (out + err).strip())
