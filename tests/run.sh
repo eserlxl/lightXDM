@@ -2229,7 +2229,7 @@ else
   fi
 fi
 
-# Case 22: gpg-agent dotfiles respect SSH_AUTH_SOCK priority, fall back to GCR, and never export GPG_TTY
+# Case 22: gpg-agent dotfiles respect SSH_AUTH_SOCK priority and never export GPG_TTY
 cat >"$STUB_BIN/gpg-connect-agent" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_LOG"
@@ -2239,85 +2239,72 @@ EOF
 cat >"$STUB_BIN/gpgconf" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--list-dirs" && "${2:-}" == "agent-ssh-socket" ]]; then
-  echo "/run/user/1000/gnupg/S.gpg-agent.ssh"
+  printf '%s\n' "$XDG_RUNTIME_DIR/S.gpg-agent.ssh"
+  exit "${STUB_GPGCONF_EXIT:-0}"
 fi
 EOF
 chmod +x "$STUB_BIN/gpg-connect-agent" "$STUB_BIN/gpgconf"
+
+run_gpg_session() {
+  printf '%s\n' /bye 'updatestartuptty /bye' >>"$gpg_home/expected-calls"
+  # shellcheck disable=SC2016  # Expand $1 in the child shell.
+  env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_home" XDG_RUNTIME_DIR="$gpg_runtime" \
+    PATH="$STUB_BIN:$PATH" "$@" bash -c '
+      source "$1"
+      printf "%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
+    ' _ "$REPO_ROOT/dotfiles/$gpg_dotfile"
+}
 
 # shellcheck disable=SC2043  # one helper ships; the loop keeps the body unchanged
 for gpg_dotfile in .gpg-agent-gnome; do
   gpg_home="$TMP_DIR/gpg_home_${gpg_dotfile#.}"
   rm -rf "$gpg_home"
   gpg_runtime="$gpg_home/runtime"
+  gpg_conf="$gpg_home/.gnupg/gpg-agent.conf"
+  gpg_socket="$gpg_runtime/S.gpg-agent.ssh"
+  existing_socket="$gpg_runtime/existing.sock"
   mkdir -p "$gpg_home/.gnupg" "$gpg_runtime/gcr"
-  python3 - "$gpg_runtime/gcr/ssh" <<'PY'
+  python3 - "$gpg_runtime/gcr/ssh" "$gpg_socket" "$existing_socket" <<'PY'
 import socket
 import sys
 
-with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
-    agent.bind(sys.argv[1])
+for path in sys.argv[1:]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
+        agent.bind(path)
 PY
   : >"$STUB_LOG"
 
-  gcr_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    unset SSH_AUTH_SOCK GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
-  )"
+  gcr_out="$(run_gpg_session)"
+  without_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
 
-  without_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    export SSH_AUTH_SOCK="/tmp/sentinel-ssh.sock"
-    unset GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "$SSH_AUTH_SOCK" "${GPG_TTY-<unset>}"
-  )"
+  echo "enable-ssh-support" >"$gpg_conf"
+  with_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
+  failed_lookup_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket" STUB_GPGCONF_EXIT=1)"
 
-  echo "enable-ssh-support" >"$gpg_home/.gnupg/gpg-agent.conf"
-  with_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    export SSH_AUTH_SOCK="/tmp/sentinel-ssh.sock"
-    unset GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "$SSH_AUTH_SOCK" "${GPG_TTY-<unset>}"
-  )"
+  printf '  enable-ssh-support\t\r\n' >"$gpg_conf"
+  indented_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
 
-  echo "  enable-ssh-support" >"$gpg_home/.gnupg/gpg-agent.conf"
-  indented_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    export SSH_AUTH_SOCK="/tmp/sentinel-ssh.sock"
-    unset GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "$SSH_AUTH_SOCK" "${GPG_TTY-<unset>}"
-  )"
+  for malformed in 'enable-ssh-support extra' 'enable-ssh-support # comment' 'enable-ssh-support#comment'; do
+    printf '%s\n' enable-ssh-support "$malformed" >"$gpg_conf"
+    malformed_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
+    if [[ "$malformed_out" == "$existing_socket|<unset>" ]]; then
+      pass "$gpg_dotfile preserves the existing agent when '$malformed' accompanies a valid option"
+    else
+      fail "$gpg_dotfile selected $malformed_out with '$malformed' in gpg-agent.conf"
+    fi
+  done
 
-  rm -f "$gpg_home/.gnupg/gpg-agent.conf"
+  rm -f "$gpg_conf"
   mkdir -p "$gpg_home/custom-gnupg"
   echo "enable-ssh-support" >"$gpg_home/custom-gnupg/gpg-agent.conf"
-  gnupghome_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export GNUPGHOME="$gpg_home/custom-gnupg"
-    export PATH="$STUB_BIN:$PATH"
-    export SSH_AUTH_SOCK="/tmp/sentinel-ssh.sock"
-    unset GPG_TTY
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "$SSH_AUTH_SOCK" "${GPG_TTY-<unset>}"
-  )"
+  gnupghome_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket" GNUPGHOME="$gpg_home/custom-gnupg")"
+
+  echo "enable-ssh-support" >"$gpg_conf"
+  rm -f "$gpg_socket"
+  missing_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
+  : >"$gpg_socket"
+  regular_file_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
+  rm -f "$gpg_socket"
 
   python3 - "$gpg_runtime/ssh-agent.socket" <<'PY'
 import socket
@@ -2326,57 +2313,31 @@ import sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
     agent.bind(sys.argv[1])
 PY
-  both_sockets_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    unset SSH_AUTH_SOCK GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
-  )"
-
-  preset_openssh_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    export SSH_AUTH_SOCK="/tmp/sentinel-ssh.sock"
-    unset GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "$SSH_AUTH_SOCK" "${GPG_TTY-<unset>}"
-  )"
+  both_sockets_out="$(run_gpg_session)"
+  preset_openssh_out="$(run_gpg_session SSH_AUTH_SOCK="$existing_socket")"
 
   rm -f "$gpg_runtime/gcr/ssh"
-  openssh_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    unset SSH_AUTH_SOCK GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
-  )"
+  openssh_out="$(run_gpg_session)"
 
-  rm -f "$gpg_runtime/ssh-agent.socket"
-  no_socket_out="$(
-    export HOME="$gpg_home"
-    export XDG_RUNTIME_DIR="$gpg_runtime"
-    export PATH="$STUB_BIN:$PATH"
-    unset SSH_AUTH_SOCK GPG_TTY GNUPGHOME
-    # shellcheck disable=SC1090
-    source "$REPO_ROOT/dotfiles/$gpg_dotfile"
-    printf '%s|%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
-  )"
+  rm -f "$gpg_runtime/ssh-agent.socket" "$existing_socket"
+  no_socket_out="$(run_gpg_session)"
 
-  expected_gpg_out="/run/user/1000/gnupg/S.gpg-agent.ssh|<unset>"
-  if [[ "$without_out" == "/tmp/sentinel-ssh.sock|<unset>" &&
+  expected_gpg_out="$gpg_socket|<unset>"
+  expected_preset_out="$existing_socket|<unset>"
+  if [[ "$without_out" == "$expected_preset_out" &&
     "$with_out" == "$expected_gpg_out" &&
     "$indented_out" == "$expected_gpg_out" &&
     "$gnupghome_out" == "$expected_gpg_out" ]]; then
     pass "$gpg_dotfile respects enable-ssh-support (including indented and custom GNUPGHOME) and does not export GPG_TTY"
   else
     fail "$gpg_dotfile (without=$without_out, with=$with_out, indented=$indented_out, gnupghome=$gnupghome_out)"
+  fi
+
+  if [[ "$failed_lookup_out" == "$expected_preset_out" && "$missing_out" == "$expected_preset_out" &&
+    "$regular_file_out" == "$expected_preset_out" ]]; then
+    pass "$gpg_dotfile preserves the existing agent after a failed lookup or when the GPG path is missing or a regular file"
+  else
+    fail "$gpg_dotfile replaced the existing agent (failed lookup=$failed_lookup_out, missing=$missing_out, regular file=$regular_file_out)"
   fi
 
   if [[ "$gcr_out" == "$gpg_runtime/gcr/ssh|<unset>" && "$no_socket_out" == "<unset>|<unset>" ]]; then
@@ -2386,20 +2347,16 @@ PY
   fi
 
   if [[ "$both_sockets_out" == "$gpg_runtime/ssh-agent.socket|<unset>" && "$openssh_out" == "$gpg_runtime/ssh-agent.socket|<unset>" &&
-    "$preset_openssh_out" == "/tmp/sentinel-ssh.sock|<unset>" ]]; then
+    "$preset_openssh_out" == "$expected_preset_out" ]]; then
     pass "$gpg_dotfile prefers the OpenSSH agent socket over the GCR socket when SSH_AUTH_SOCK is unset"
   else
     fail "$gpg_dotfile OpenSSH fallback (both=$both_sockets_out, openssh=$openssh_out, preset=$preset_openssh_out)"
   fi
 
-  # Each of the nine configurations must start the agent, then refresh its tty.
-  expected_gpg_calls=$'/bye\nupdatestartuptty /bye'
-  expected_gpg_log="$(printf '%s\n' "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls" "$expected_gpg_calls")"
-  gpg_log="$(cat "$STUB_LOG")"
-  if [[ "$gpg_log" == "$expected_gpg_log" ]]; then
+  if cmp -s "$STUB_LOG" "$gpg_home/expected-calls"; then
     pass "$gpg_dotfile starts the agent and refreshes its tty in order for all configurations"
   else
-    fail "$gpg_dotfile gpg-connect-agent calls (log=$gpg_log)"
+    fail "$gpg_dotfile gpg-connect-agent calls (log=$(cat "$STUB_LOG"))"
   fi
 done
 

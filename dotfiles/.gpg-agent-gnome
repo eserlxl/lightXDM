@@ -10,10 +10,17 @@
 # Start the GPG agent
 gpg-connect-agent /bye
 
-# Point SSH_AUTH_SOCK at gpg-agent when enable-ssh-support is set and refresh its tty
-if grep -Eqs '^[[:space:]]*enable-ssh-support([[:space:]#]|$)' "${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"; then
-  export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)
+# gpg-agent rejects the whole file if any enable-ssh-support line has trailing text.
+if awk '
+  /^[[:space:]]*enable-ssh-support[[:space:]]*$/ { enabled = 1; next }
+  /^[[:space:]]*enable-ssh-support[[:space:]#]/ { malformed = 1 }
+  END { exit !(enabled && !malformed) }
+' 2>/dev/null <"${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf" &&
+  _lightxdm_gpg_socket="$(gpgconf --list-dirs agent-ssh-socket)" &&
+  [[ -S "$_lightxdm_gpg_socket" ]]; then
+  export SSH_AUTH_SOCK="$_lightxdm_gpg_socket"
 fi
+unset _lightxdm_gpg_socket
 
 # Fall back to an available OpenSSH or GCR agent socket when no agent is configured.
 if [[ -z "${SSH_AUTH_SOCK:-}" && -S "${XDG_RUNTIME_DIR:-}/ssh-agent.socket" ]]; then
