@@ -16674,6 +16674,53 @@ else
   fail "record_dotfile symlink guard (target=$(cat "$rec_dir/symlink_target"))"
 fi
 
+# A writable directory permits replacing even a mode-000 record. Also exercise a reader that fails mid-file.
+for rec_error in unreadable partial; do
+  if [[ "$rec_error" == unreadable && $EUID -eq 0 ]]; then
+    skip "permission-denied reads of dotfile and shell hook records (running as root)"
+    continue
+  fi
+  rec_home="$rec_dir/read_$rec_error"
+  rec_dots="$rec_home/state/lightxdm/installed-dotfiles"
+  rec_hooks="$rec_home/state/lightxdm/installed-shell-hooks"
+  mkdir -p -- "$rec_home"
+  status=0
+  output="$(
+    exec 2>&1
+    export HOME="$rec_home" XDG_STATE_HOME="$rec_home/state" ZDOTDIR="$rec_home/zsh"
+    for entry in first second; do
+      printf 'saved\n' >"$HOME/.$entry"
+      record_dotfile "$HOME/.$entry" || exit 1
+      record_shell_hook "$entry/.zprofile" || exit 1
+    done
+    if [[ "$rec_error" == unreadable ]]; then
+      chmod 000 -- "$rec_dots" "$rec_hooks" || exit 1
+    else
+      # shellcheck disable=SC2317,SC2329  # called by the record readers
+      cat() {
+        if [[ "${!#}" == "$rec_dots" || "${!#}" == "$rec_hooks" ]]; then
+          head -n 1 -- "${!#}"
+          return 1
+        fi
+        command cat "$@"
+      }
+    fi
+    copy_dotfile 0 644 "$REPO_ROOT/dotfiles/.bash_profile" "$HOME/.bash_profile" || exit 1
+    apply_shell_hook zsh || exit 1
+    ! record_dotfile "$HOME/.bash_profile" 2>/dev/null && ! record_shell_hook first/.zprofile 2>/dev/null
+  )" || status=$?
+  rec_sum="$(printf 'saved\n' | sha256sum)"
+  if chmod u+r -- "$rec_dots" "$rec_hooks" && [[ $status -eq 0 &&
+    "$output" == *"WARNING: Could not record $rec_home/.bash_profile in $rec_dots"* &&
+    "$output" == *"WARNING: Could not save custom shell hook path in $rec_hooks"* ]] &&
+    cmp -s -- "$rec_dots" <(printf '%s  .first\n%s  .second\n' "${rec_sum%% *}" "${rec_sum%% *}") &&
+    cmp -s -- "$rec_hooks" <(printf 'first/.zprofile\nsecond/.zprofile\n'); then
+    pass "dotfile and shell hook recording preserves both prior entries and warns on read failure ($rec_error)"
+  else
+    fail "dotfile and shell hook recording on read failure ($rec_error, status=$status, output=$output)"
+  fi
+done
+
 # A HOME with a trailing slash records the same keys as a plain HOME, so later lookups still match.
 rec_slash_report=""
 for rec_slash_case in "/h/ /h//.xinitrc .xinitrc" "/ //.xinitrc .xinitrc" "/h /h/.xinitrc .xinitrc" "/h/ /other/.xinitrc /other/.xinitrc"; do

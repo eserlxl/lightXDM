@@ -2526,19 +2526,25 @@ recorded_dotfile_sum() {
   [[ -z "$sum" ]] || printf '%s\n' "$sum"
 }
 
+# Load a regular record into the caller's empty array $2. Check cat's status because mapfile treats read errors as EOF.
+read_record_lines() {
+  [[ ! -L "$1" && -f "$1" ]] || return 0
+  mapfile -t "$2" < <(cat -- "$1" 2>/dev/null) || return 1
+  wait "$!"
+}
+
 # Record what lightXDM just wrote into home dotfile $1 ("<sha256>  <path under HOME>" per line).
 record_dotfile() {
-  local target="$1" file dir rel sum line kept=() tmp="" LC_ALL=C
+  local target="$1" file dir rel sum line lines=() kept=() tmp="" LC_ALL=C
   file="$(dotfile_record_file)"
   dir="${file%/*}"
   state_path_is_safe "$file" || return 1
   rel="$(_home_relpath "$target")"
   sum="$(sha256sum <"$target")" || return 1
-  if [[ -f "$file" && ! -L "$file" && -r "$file" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ "${line:66}" == "$rel" ]] || kept+=("$line")
-    done <"$file"
-  fi
+  read_record_lines "$file" lines || return 1
+  for line in "${lines[@]}"; do
+    [[ "${line:66}" == "$rel" ]] || kept+=("$line")
+  done
   mkdir -p -- "$dir" || return 1
   state_path_is_safe "$file" || return 1
   if ! { tmp="$(mktemp "$dir/.installed-dotfiles.XXXXXX")" &&
@@ -5741,8 +5747,8 @@ shell_hook_record_file() {
 }
 
 record_shell_hook() {
-  local rel="$1" file dir line seen=0 tmp="" parent_rc=0 LC_ALL=C
-  local -a kept=()
+  local rel="$1" file dir line tmp="" parent_rc=0 LC_ALL=C
+  local -a lines=() kept=()
   [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
   file="$(shell_hook_record_file)"
   dir="${file%/*}"
@@ -5754,21 +5760,23 @@ record_shell_hook() {
     log "WARNING: Refusing non-directory state path for shell hook record: $dir"
     return 0
   fi
-  if [[ -f "$file" && ! -L "$file" && -r "$file" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ -n "$line" ]] || continue
-      [[ "$line" == "$rel" ]] && seen=1
-      kept+=("$line")
-    done <"$file"
-  fi
-  [[ $seen -eq 1 ]] && return 0
+  read_record_lines "$file" lines || return 1
+  for line in "${lines[@]}"; do
+    [[ -n "$line" ]] || continue
+    [[ "$line" != "$rel" ]] || return 0
+    kept+=("$line")
+  done
   if ! { mkdir -p -- "$dir" && state_path_is_safe "$file" &&
     tmp="$(mktemp "$dir/.installed-shell-hooks.XXXXXX")" &&
     { if [[ ${#kept[@]} -gt 0 ]]; then printf '%s\n' "${kept[@]}" "$rel"; else printf '%s\n' "$rel"; fi; } >"$tmp" &&
     chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
     [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
-    log "WARNING: Could not save custom shell hook path in $file."
+    return 1
   fi
+}
+
+record_shell_hook_or_warn() {
+  record_shell_hook "$1" || log "WARNING: Could not save custom shell hook path in $(shell_hook_record_file)."
 }
 
 unrecord_shell_hooks() {
@@ -9970,7 +9978,7 @@ refresh_managed_shell_hooks_on_update() {
       continue
     fi
     rm -f -- "$block_file" "$tmp"
-    record_shell_hook "$rel"
+    record_shell_hook_or_warn "$rel"
     log "Updated lightXDM shell hook ($kind) in $target."
   done
 }
@@ -10112,7 +10120,7 @@ apply_shell_hook() {
         if [[ $preview -eq 1 ]]; then
           printf 'Shell hook (%s): already up to date in %s\n' "$resolved" "$target"
         else
-          record_shell_hook "$rel"
+          record_shell_hook_or_warn "$rel"
           log "Shell hook ($resolved) is already up to date in $target."
         fi
         return 0
@@ -10132,7 +10140,7 @@ apply_shell_hook() {
         return 1
       fi
       rm -f -- "$block_file" "$tmp"
-      record_shell_hook "$rel"
+      record_shell_hook_or_warn "$rel"
       log "Updated lightXDM shell hook ($resolved) in $target."
       return 0
     fi
@@ -10169,7 +10177,7 @@ apply_shell_hook() {
       return 1
     fi
     rm -f -- "$block_file"
-    record_shell_hook "$rel"
+    record_shell_hook_or_warn "$rel"
     log "Installed lightXDM shell hook ($resolved) in $target."
     return 0
   fi
@@ -10196,7 +10204,7 @@ apply_shell_hook() {
     return 1
   fi
   rm -f -- "$block_file"
-  record_shell_hook "$rel"
+  record_shell_hook_or_warn "$rel"
   log "Installed lightXDM shell hook ($resolved) in $target."
   return 0
 }
