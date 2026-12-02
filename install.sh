@@ -2511,10 +2511,35 @@ check_session_commands() {
   return 0
 }
 
+# Keep state independent of the working directory. The standalone login guard uses the same rule.
+user_state_file() {
+  local root="${XDG_STATE_HOME:-}"
+  if [[ "$root" != /* || "$root" == *$'\n'* || "$root/" == */../* ]]; then
+    root="${HOME%/}/.local/state"
+  fi
+  printf '%s/lightxdm/%s\n' "$root" "$1"
+}
+
+# sudo can clear XDG_STATE_HOME. Keep the location with the target user, independently of the
+# machine owner and of whether the default state directory is writable.
+remember_state_home() {
+  local root="${1%/lightxdm}" record="${HOME%/}/.lightxdm-state-home" tmp="" saved_root=()
+  if [[ "$root" == "${HOME%/}/.local/state" ]]; then
+    [[ ! -f "$record" || -L "$record" ]] || rm -f -- "$record"
+  elif [[ ! -L "$record" && -f "$record" && -r "$record" ]] && mapfile -t -n 2 saved_root <"$record" &&
+    [[ ${#saved_root[@]} -eq 1 && "${saved_root[0]}" == "$root" ]]; then
+    return 0
+  elif ! { tmp="$(mktemp -- "$record.XXXXXX")" &&
+    printf '%s\n' "$root" >"$tmp" && mv -Tf -- "$tmp" "$record"; }; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp"
+    log "WARNING: Could not save the state location in $record. Supply XDG_STATE_HOME when uninstalling."
+  fi
+}
+
 # Where lightXDM keeps the hash of what it last wrote into each home dotfile, so --update can tell
 # its own unchanged copy from the user's edit.
 dotfile_record_file() {
-  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/installed-dotfiles"
+  user_state_file installed-dotfiles
 }
 
 # Print the recorded hash of what lightXDM last wrote into home dotfile $1, if there is one.
@@ -2560,6 +2585,7 @@ record_dotfile() {
     [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
     return 1
   fi
+  remember_state_home "$dir"
 }
 
 # True when lightXDM put home dotfile $1 there before: it recorded what it wrote, or it backed up the
@@ -4158,7 +4184,7 @@ preview_install() {
 }
 # Where a finished install keeps the choices that --update reuses
 install_choices_file() {
-  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/install-choices"
+  user_state_file install-choices
 }
 install_choices_readable() {
   local file="$1"
@@ -4211,6 +4237,7 @@ save_install_choices() {
     log "ERROR: Could not save the install choices for --update in $file."
     return 1
   fi
+  remember_state_home "$dir"
 }
 # Update keyring= ($1 when non-empty, else keep existing) and no_keyring= ($2) in install-choices in place.
 # When target_de ($3) is given and differs from the saved de=, leave install-choices unchanged with a note.
@@ -5435,7 +5462,8 @@ show_install_status() {
     fi
   fi
 
-  local attempts_file="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+  local attempts_file
+  attempts_file="$(user_state_file startx-attempts)"
   local recent_count=0
   if state_path_is_safe "$attempts_file" && [[ -f "$attempts_file" && ! -L "$attempts_file" && -r "$attempts_file" ]]; then
     local now attempt_lines=() attempt_ts
@@ -5941,15 +5969,17 @@ shell_hook_display_path() {
 }
 
 shell_hook_record_file() {
-  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/installed-shell-hooks"
+  user_state_file installed-shell-hooks
 }
 
 record_shell_hook() {
   local rel="$1" file dir line tmp="" parent_rc=0 LC_ALL=C
   local -a lines=() kept=()
-  [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
   file="$(shell_hook_record_file)"
   dir="${file%/*}"
+  # Even a default or already recorded hook writes its launch counter under this root.
+  remember_state_home "$dir"
+  [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
   state_path_is_safe "$file" || parent_rc=$?
   if [[ $parent_rc -eq 1 ]]; then
     log "WARNING: Refusing symlinked state directory for shell hook record: $dir"
@@ -8036,7 +8066,8 @@ run_doctor() {
     fi
     issues=$((issues + 1))
   else
-    local attempts_file="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local attempts_file
+    attempts_file="$(user_state_file startx-attempts)"
     local recent_count=0
     if state_path_is_safe "$attempts_file" && [[ -f "$attempts_file" && ! -L "$attempts_file" && -r "$attempts_file" ]]; then
       local now attempt_lines=() attempt_ts
@@ -8953,7 +8984,8 @@ run_recover() {
     fi
   fi
 
-  local attempts_file="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts" attempts_parent_rc=0
+  local attempts_file attempts_parent_rc=0
+  attempts_file="$(user_state_file startx-attempts)"
   if [[ -e "$attempts_file" || -L "$attempts_file" ]]; then
     state_path_is_safe "$attempts_file" || attempts_parent_rc=$?
     if [[ $attempts_parent_rc -eq 1 ]]; then

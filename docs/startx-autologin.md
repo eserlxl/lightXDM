@@ -43,7 +43,11 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
   fi
   if [[ -n $_lightxdm_launcher ]] &&
     XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" BASH_ENV= /bin/bash -c '_lightxdm_record_attempt() (
-    local persistent="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local root="${XDG_STATE_HOME:-}"
+    if [[ "$root" != /* || "$root" == *$'\''\n'\''* || "$root/" == */../* ]]; then
+        root="${HOME%/}/.local/state"
+    fi
+    local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
     local file dir parent mode now ts recent count=0 i tmp=""
     local locked_dir="" lock_fd lock_status
@@ -144,7 +148,11 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     set _lightxdm_launcher startx
   end
   if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" BASH_ENV= /bin/bash -c '_lightxdm_record_attempt() (
-    local persistent="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local root="${XDG_STATE_HOME:-}"
+    if [[ "$root" != /* || "$root" == *$'\''\\n'\''* || "$root/" == */../* ]]; then
+        root="${HOME%/}/.local/state"
+    fi
+    local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
     local file dir parent mode now ts recent count=0 i tmp=""
     local locked_dir="" lock_fd lock_status

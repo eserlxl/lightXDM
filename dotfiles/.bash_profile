@@ -5,7 +5,11 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # print_shell_snippet embeds this function in the standalone zsh and fish hooks.
 _lightxdm_record_attempt() (
-    local persistent="${XDG_STATE_HOME:-$HOME/.local/state}/lightxdm/startx-attempts"
+    local root="${XDG_STATE_HOME:-}"
+    if [[ "$root" != /* || "$root" == *$'\n'* || "$root/" == */../* ]]; then
+        root="${HOME%/}/.local/state"
+    fi
+    local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
     local file dir parent mode now ts recent count=0 i tmp=""
     local locked_dir="" lock_fd lock_status

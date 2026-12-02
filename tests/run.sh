@@ -5490,14 +5490,15 @@ EOF
   esac
   run_tty1_snippet() {
     snippet_status=0
-    timeout 5 env -i HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
-      XDG_STATE_HOME="$case_home/state" XDG_RUNTIME_DIR="$case_home/runtime" \
+    timeout 5 env -i -C "$case_home" HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
+      XDG_STATE_HOME="$snippet_state" XDG_RUNTIME_DIR="$case_home/runtime" \
       "$snippet_shell_path" "${snippet_args[@]}" "$snippet_dir/snippet" </dev/null \
       >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
   }
 
-  for snippet_case in wayland paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure; do
+  for snippet_case in wayland relative-state paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure; do
     case_home="$snippet_dir/$snippet_case/home"
+    snippet_state="$case_home/state"
     attempts="$case_home/state/lightxdm/startx-attempts"
     fallback="$case_home/runtime/lightxdm-startx-attempts"
     mkdir -p "$case_home/.local/bin" "${attempts%/*}"
@@ -5511,6 +5512,7 @@ EOF
       wayland|paused)
         cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
         ;;
+      relative-state) snippet_state=relative ;;
       startx_nonexecutable)
         cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
         chmod -x "$case_home/.wayland-session"
@@ -5562,6 +5564,14 @@ EOF
           pass "$snippet_title"
         else
           fail "$snippet_title (status=$snippet_status)"
+        fi
+        ;;
+      relative-state)
+        if [[ $snippet_status -eq 0 && -f "$case_home/startx-started" &&
+          -s "$case_home/.local/state/lightxdm/startx-attempts" && ! -e "$case_home/relative" ]]; then
+          pass "$snippet_shell TTY1 hook records in the home default with a relative XDG_STATE_HOME"
+        else
+          fail "$snippet_shell TTY1 hook with a relative XDG_STATE_HOME (status=$snippet_status)"
         fi
         ;;
       paused)
@@ -12422,7 +12432,7 @@ if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh removes startx-attempts state (unshare -r unavailable)"
 else
   sa_dir="$TMP_DIR/startx_attempts_cleanup"
-  for sa_case in plain symlink nonempty; do
+  for sa_case in plain empty symlink nonempty; do
     sa_home="$sa_dir/$sa_case/home"
     mkdir -p "$sa_home/.local/state/lightxdm"
     sa_state="$sa_home/.local/state/lightxdm/startx-attempts"
@@ -12442,7 +12452,7 @@ else
     status=$?
     set -e
     case "$sa_case" in
-      plain) [[ $status -eq 0 && ! -e "$sa_state" && ! -e "$sa_home/.local/state/lightxdm" ]] ;;
+      plain | empty) [[ $status -eq 0 && ! -e "$sa_state" && ! -e "$sa_home/.local/state/lightxdm" ]] ;;
       symlink) [[ $status -eq 0 && -L "$sa_state" && "$(cat "$sa_dir/$sa_case/target")" == keep ]] ;;
       nonempty) [[ $status -eq 0 && ! -e "$sa_state" && -f "$sa_home/.local/state/lightxdm/other" ]] ;;
     esac && sa_ok=1 || sa_ok=0
@@ -16633,6 +16643,66 @@ fi
 # archive lightXDM's unedited dotfiles, while pre-existing ~/.wayland-session is still backed up.
 rec_dir="$TMP_DIR/recorded_dotfiles_case"
 mkdir -p "$rec_dir"
+
+# Write as the desktop user, then preview and run home cleanup from a different directory and login environment.
+for state_case in relative remembered supplied; do
+  if (
+    state_fixture="$rec_dir/state_$state_case"
+    export HOME="$state_fixture/home" TARGET_HOME="$state_fixture/home" MACHINE_OWNER_FILE="$state_fixture/no-owner"
+    export ZDOTDIR="$HOME/custom zsh" XDG_STATE_HOME="$state_fixture/custom state"
+    state="$XDG_STATE_HOME/lightxdm"
+    if [[ "$state_case" == relative ]]; then
+      XDG_STATE_HOME=relative
+      state="$HOME/.local/state/lightxdm"
+    fi
+    mkdir -p "$ZDOTDIR" "$state_fixture/write" "$state_fixture/read" "$state_fixture/caller"
+    cd "$state_fixture/write" || exit 1
+    printf '# installed custom launcher\n' >"$HOME/.xinitrc"
+    : >"$HOME/.xinitrc.lightxdm.absent"
+    printf '# keep my profile\n' >"$ZDOTDIR/.zprofile"
+    save_install_choices i3 1 && record_dotfile "$HOME/.xinitrc" && apply_shell_hook zsh >/dev/null || exit 1
+    [[ ! -e relative && -f "$state/installed-dotfiles" && -f "$state/installed-shell-hooks" ]] || exit 1
+    printf '1\n' >"$state/startx-attempts"
+    cd "$state_fixture/read" || exit 1
+    read_install_choices && [[ "$SAVED_CHOICES_DE" == i3 ]] || exit 1
+    case "$state_case" in
+      remembered)
+        mkdir "$state/unrelated"
+        printf 'keep\n' >"$state/unrelated/file"
+        unset XDG_STATE_HOME
+        ;;
+      supplied) rm -f -- "$HOME/.lightxdm-state-home" ;; # Installations predating the locator.
+    esac
+    unset ZDOTDIR
+    HOME="$state_fixture/caller" bash "$REPO_ROOT/uninstall.sh" --dry-run --json >"$state_fixture/preview" || exit 1
+    python3 - "$state_fixture/preview" "$state" <<'PY' || exit 1
+import json, sys
+with open(sys.argv[1]) as stream:
+    plan = json.load(stream)
+state = plan["state_files"]
+assert state["dir"] == sys.argv[2], state
+removed = {f["path"] for f in state["files"] if f["status"] == "remove"}
+for name in ("installed-dotfiles", "install-choices", "startx-attempts", "installed-shell-hooks"):
+    assert f"{sys.argv[2]}/{name}" in removed, removed
+PY
+    [[ -f "$state/startx-attempts" && -f "$HOME/.xinitrc" ]] || exit 1
+    # shellcheck disable=SC2016  # The child shell runs the same target-user cleanup as the live uninstall.
+    HOME="$state_fixture/caller" bash -ec 'source "$1/uninstall.sh"; target_uid=$EUID; target_gid=$(id -g); uninstall_home' \
+      _ "$REPO_ROOT" >/dev/null || exit 1
+    [[ ! -e "$HOME/.xinitrc" && ! -e "$HOME/.xinitrc.lightxdm-edited" && ! -e "$HOME/.lightxdm-state-home" &&
+      "$(<"$HOME/custom zsh/.zprofile")" == '# keep my profile' && ! -e relative ]] || exit 1
+    if [[ "$state_case" == remembered ]]; then
+      [[ "$(<"$state/unrelated/file")" == keep && ! -e "$state/installed-dotfiles" && ! -e "$state/install-choices" &&
+        ! -e "$state/startx-attempts" && ! -e "$state/installed-shell-hooks" ]]
+    else
+      [[ ! -e "$state" ]]
+    fi
+  ); then
+    pass "install and uninstall resolve $state_case user state across working directories"
+  else
+    fail "install and uninstall with $state_case user state"
+  fi
+done
 
 rec_home1="$rec_dir/home_reinstall"
 mkdir -p "$rec_home1/.config/lightxdm"
@@ -28570,17 +28640,18 @@ if [[ $fx_x_rc -ne 1 || $'\n'"$fx_x_out"$'\n' != *$'\n'"=> ERROR: $state_fault_m
   state_fault_report+=" file-above-state [traced --fix --de gnome] rc=$fx_x_rc messages=[$(grep -e '^=> ' <<<"$fx_x_out" || true)];"
 fi
 
-# A relative XDG_STATE_HOME whose first component is missing (a literal ~, as a quoted assignment leaves it) lies in
-# the current directory: its record is missing, not behind a directory lightXDM cannot search.
+# A quoted tilde makes XDG_STATE_HOME relative. Even a valid record there must be ignored.
 reset_doctor_gnome_fixture
 # shellcheck disable=SC2088 # the literal tilde is the case under test
 state_fault_rel='~/.local/state'
+mkdir -p "$doctor_dir/$state_fault_rel/lightxdm"
+cp -- "$doctor_state/lightxdm/install-choices" "$doctor_dir/$state_fault_rel/lightxdm/install-choices"
 for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
   up_rc=0
   # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
   up_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
   if [[ $up_rc -ne 1 ||
-    "$up_out" != *"=> No saved install choices in $state_fault_rel/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
+    "$up_out" != *"=> No saved install choices in $home_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
     state_fault_ok=0
     state_fault_report+=" relative-state [$state_fault_args] rc=$up_rc out=[$up_out];"
   fi
@@ -28590,7 +28661,7 @@ doc_rc=0
 doc_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 fx_rc=0
 fx_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
-if [[ $'\n'"$st_out" != *$'\n'"Install choices: not recorded ($state_fault_rel/lightxdm/install-choices)"$'\n'* ||
+if [[ $'\n'"$st_out" != *$'\n'"Install choices: not recorded ($home_state/lightxdm/install-choices)"$'\n'* ||
   "$doc_out" == *"Dotfile record: FAIL"* || $fx_rc -ne 0 || -e "$doctor_dir/sudo.log" ]]; then
   state_fault_ok=0
   state_fault_report+=" relative-state [--status, --doctor, --fix --de gnome] rc=$doc_rc/$fx_rc status=[$st_out] out=[$doc_out] fix=[$fx_out];"
@@ -28859,7 +28930,7 @@ done
 rmdir "$doctor_dir/choices-dir"
 
 if [[ $state_fault_ok -eq 1 ]]; then
-  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status, also with a symlinked or desktop-less install-choices there and under the home); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a missing relative XDG_STATE_HOME stays a missing record, and a symlinked install-choices, even to a directory, an ask for an install"
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status, also with a symlinked or desktop-less install-choices there and under the home); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a relative XDG_STATE_HOME uses the home default, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
 fi
@@ -31134,8 +31205,8 @@ fi
 if (
   export HOME="$xdg_ss_dir/retry-home" TARGET_HOME="$xdg_ss_dir/retry-home"
   export MACHINE_OWNER_FILE="$xdg_ss_dir/other-owner" PATH="$setup_shell_bin:/usr/bin:/bin"
-  export ZDOTDIR="$HOME/custom zsh" XDG_CONFIG_HOME="$HOME/custom fish"
-  record="$HOME/.local/state/lightxdm/installed-shell-hooks"
+  export ZDOTDIR="$HOME/custom zsh" XDG_CONFIG_HOME="$HOME/custom fish" XDG_STATE_HOME="$xdg_ss_dir/retry state"
+  record="$XDG_STATE_HOME/lightxdm/installed-shell-hooks"
   zsh="$ZDOTDIR/.zprofile" fish="$XDG_CONFIG_HOME/fish/config.fish"
   begin='# >>> lightXDM TTY1 auto-start >>>' end='# <<< lightXDM TTY1 auto-start <<<'
   mkdir -p "${record%/*}" "$ZDOTDIR" "${fish%/*}" "$xdg_ss_dir/retry-bin"
@@ -31147,7 +31218,8 @@ if (
   printf '# user profile\n' >"$HOME/user.zsh"
   printf '%s\n' 'custom zsh/.zprofile' 'custom fish/fish/config.fish' >"$xdg_ss_dir/pending"
   cp -- "$xdg_ss_dir/pending" "$record"
-  : >"${record%/*}/install-choices"
+  save_install_choices i3 1 || exit 1
+  unset XDG_STATE_HOME
   printf '%s\n' old.zsh missing/.zprofile user.zsh ../escape 'custom zsh/.zprofile' >>"$record"
   ln -- "$record" "$xdg_ss_dir/original-record"
   cat >"$xdg_ss_dir/retry-bin/mv" <<'EOF'
@@ -31185,7 +31257,7 @@ PY
   bash "$REPO_ROOT/uninstall.sh" >>"$xdg_ss_dir/retry.log" 2>&1 &&
     [[ "$(<"$zsh")" == '# keep zsh' && "$(<"$fish")" == '# keep fish' && ! -e "${record%/*}" ]]
 ); then
-  pass "uninstall.sh retains unresolved custom hooks and cleans them on retry without shell overrides"
+  pass "uninstall.sh retains unresolved custom hooks and their state location for retry without shell or state overrides"
 else
   fail "uninstall.sh partial custom hook cleanup ($(cat "$xdg_ss_dir/retry.log" 2>/dev/null || true))"
 fi

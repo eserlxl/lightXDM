@@ -406,11 +406,11 @@ is_past_lightxdm_template() {
 
 # Print the recorded hash of what lightXDM last wrote into home dotfile $1, if there is one.
 recorded_dotfile_sum() {
-  local rel="$1" home state_dir file line sum="" LC_ALL=C
-  home_dir_is_safe ".local/state/lightxdm" || return 0
+  local rel="$1" home state_dir="${2:-}" saved_state_home file line sum="" LC_ALL=C
   home="$(normalize_home_path "${TARGET_HOME:-}")"
-  state_dir="$home/.local/state/lightxdm"
-  file="$state_dir/installed-dotfiles"
+  target_home_is_safe "$home" || return 0
+  [[ -n "$state_dir" ]] || resolve_uninstall_state_dir "$home"
+  resolve_uninstall_dotfile "${state_dir#"${home%/}/"}/installed-dotfiles" "$home" file || return 0
   [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "${line:66}" == "$rel" && "${line:64:2}" == "  " && "${line:0:64}" =~ ^[0-9a-f]{64}$ ]]; then
@@ -474,7 +474,7 @@ matches_lightxdm_template() {
     fi
   done
   if [[ "$mode" != "--bundled-only" ]]; then
-    recorded_sum="${3:-$(recorded_dotfile_sum "$dotfile")}"
+    recorded_sum="${3:-$(recorded_dotfile_sum "$dotfile" "${4:-}")}"
     if [[ -n "$recorded_sum" ]]; then
       path_sum="$(sha256sum < "$path")"
       if [[ "${path_sum%% *}" == "$recorded_sum" ]]; then
@@ -522,6 +522,26 @@ resolve_home_subpath() {
   printf '%s\n' "$base"
 }
 
+# Set state_dir for this target home. Prefer its saved root when sudo drops the user's
+# environment. Older installations can supply XDG_STATE_HOME to the same path lookup.
+resolve_uninstall_state_dir() {
+  local home="${1%/}" record="${1%/}/.lightxdm-state-home" root state_rel saved_root=()
+  state_dir="$home/.local/state/lightxdm"
+  saved_state_home=""
+  if [[ ! -L "$record" && -f "$record" && -r "$record" ]]; then
+    if ! mapfile -t -n 2 saved_root <"$record" || [[ ${#saved_root[@]} -ne 1 ]]; then
+      saved_root=()
+    fi
+  fi
+  for root in "${saved_root[@]}" "${XDG_STATE_HOME:-}"; do
+    if [[ "$root" == /* && "$root" != *$'\n'* ]] && state_rel="$(resolve_home_subpath / "$root")"; then
+      state_dir="/${state_rel:+$state_rel/}lightxdm"
+      [[ "$root" != "${saved_root[0]-}" ]] || saved_state_home="$root"
+      break
+    fi
+  done
+}
+
 # Set hook_record_status for state directory cleanup. A recorded path stays pending until its
 # managed block is removed or inspection confirms there is no hook.
 cleanup_shell_hooks() {
@@ -545,9 +565,9 @@ cleanup_shell_hooks() {
     hook_rels+=("$candidate")
   }
 
-  hooks_file="${home%/}/.local/state/lightxdm/installed-shell-hooks"
+  local record="${2#"${home%/}/"}/installed-shell-hooks"
   rc=0
-  home_dir_is_safe ".local/state/lightxdm" || rc=$?
+  resolve_uninstall_dotfile "$record" "$home" hooks_file || rc=$?
   if [[ $rc -eq 2 ]]; then
     hook_record_status=refused-symlink-dir
   elif [[ $rc -eq 3 ]]; then
@@ -684,7 +704,7 @@ cleanup_shell_hooks() {
 
   # A concurrent setup may have recorded another path while uninstall was cleaning the profiles.
   if [[ $dry_run -eq 0 && "$hook_record_status" == remove ]] &&
-    { ! home_dir_is_safe ".local/state/lightxdm" || [[ -L "$hooks_file" || ! -f "$hooks_file" ]] ||
+    { ! resolve_uninstall_dotfile "$record" "$home" hooks_file || [[ -L "$hooks_file" || ! -f "$hooks_file" ]] ||
       ! current_contents="$(cat -- "$hooks_file" 2>/dev/null)" || [[ "$current_contents" != "$contents" ]]; }; then
     echo "Warning: Could not verify the original shell hook record at $hooks_file. Run the uninstall again." >&2
     hook_record_status=keep
@@ -730,10 +750,11 @@ cleanup_shell_hooks() {
 
 cleanup_home_dotfiles() {
   local dry_run="${1:-0}" home dotfile path past_backup rc
-  local hook_status=0 hook_record_status=absent
+  local hook_status=0 hook_record_status=absent state_dir saved_state_home
   local df_action df_rm_new df_rm_past df_rm_absent df_edited_backup
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
+  resolve_uninstall_state_dir "$home"
   local entry=autostart/lightxdm-gpg-agent-tty.desktop line key config_rel LC_ALL=C
   local dotfiles=(.bash_profile .xinitrc .wayland-session .gpg-agent-kwallet .gpg-agent-gnome ".config/$entry")
   local -A autostart_sums=([".config/$entry"]="")
@@ -747,13 +768,9 @@ cleanup_home_dotfiles() {
       autostart_sums[$key]=""
     fi
   fi
-  local records=(.local/state/lightxdm/installed-dotfiles) record contents state_rel
-  if [[ "${XDG_STATE_HOME:-}" == /* && "$XDG_STATE_HOME" != *$'\n'* ]] &&
-    state_rel="$(resolve_home_subpath / "$XDG_STATE_HOME")"; then
-    record="/${state_rel:+$state_rel/}lightxdm/installed-dotfiles"
-    record="${record#"${home%/}/"}"
-    [[ "$record" == "${records[0]}" ]] || records+=("$record")
-  fi
+  local records=(.local/state/lightxdm/installed-dotfiles) record contents
+  record="${state_dir#"${home%/}/"}/installed-dotfiles"
+  [[ "$record" == "${records[0]}" ]] || records+=("$record")
   for record in "${records[@]}"; do
     rc=0
     resolve_uninstall_dotfile "$record" "$home" path || rc=$?
@@ -777,7 +794,7 @@ cleanup_home_dotfiles() {
       autostart_sums[$key]="${line:0:64}"
     done <<<"$contents"
   done
-  cleanup_shell_hooks "$dry_run" || hook_status=$?
+  cleanup_shell_hooks "$dry_run" "$state_dir" || hook_status=$?
   for dotfile in "${dotfiles[@]}"; do
     df_action="absent"
     df_rm_new=false
@@ -835,7 +852,7 @@ cleanup_home_dotfiles() {
           backup_msg="Would restore $path from backup (existing file unreadable without root to check edits)."
           DRY_NEEDS_ROOT=true
           df_action="restore-from-backup-unreadable"
-        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}"; then
+        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir"; then
           if [[ $dry_run -eq 0 ]]; then
             rm -f -- "$path"
           fi
@@ -864,7 +881,7 @@ cleanup_home_dotfiles() {
           dry_action "Skipped check on $path (unreadable without root)."
           DRY_NEEDS_ROOT=true
           df_action="unknown-needs-root"
-        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}"; then
+        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir"; then
           df_action="remove"
           if [[ $dry_run -eq 1 ]]; then
             dry_action "Would remove $path."
@@ -916,25 +933,38 @@ cleanup_home_dotfiles() {
     fi
   done
   if [[ "${2:-}" == --with-state ]]; then
-    cleanup_home_state_dir "$dry_run" "$hook_record_status"
+    cleanup_home_state_dir "$dry_run" "$hook_record_status" "$state_dir" || return $?
+    # An unresolved hook needs the locator again on the next uninstall.
+    local locator="${home%/}/.lightxdm-state-home" current=()
+    if [[ $hook_status -eq 0 && ( "$hook_record_status" == absent || "$hook_record_status" == remove ) &&
+      -n "$saved_state_home" && ! -L "$locator" && -f "$locator" && -r "$locator" ]] &&
+      mapfile -t -n 2 current <"$locator" && [[ ${#current[@]} -eq 1 && "${current[0]}" == "$saved_state_home" ]]; then
+      if [[ $dry_run -eq 1 ]]; then
+        dry_action "Would remove $locator."
+        append_dry_state_file_json "${locator##*/}" "$locator" remove
+      else
+        rm -f -- "$locator" || return $?
+      fi
+    fi
   fi
   return "$hook_status"
 }
 
-# Remove launch timestamps, install choices and dotfile hashes from the default state directory.
+# Remove launch timestamps, install choices and dotfile hashes from the selected state directory.
 # cleanup_shell_hooks handles the hook record so unresolved paths survive for retry.
 cleanup_home_state_dir() {
-  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir state_file state_removed=0 rc=0
+  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" saved_state_home state_file rc=0
   local -a state_files=(startx-attempts install-choices installed-dotfiles)
   home="$(normalize_home_path "${TARGET_HOME:-}")"
-  state_dir="$home/.local/state/lightxdm"
+  target_home_is_safe "$home" || return $?
+  [[ -n "$state_dir" ]] || resolve_uninstall_state_dir "$home"
   DRY_STATE_DIR="$state_dir"
   DRY_STATE_DIR_STATUS="absent"
   DRY_STATE_DIR_REMOVE=false
-  home_dir_is_safe ".local/state/lightxdm" || rc=$?
+  resolve_uninstall_dotfile "${state_dir#"${home%/}/"}/install-choices" "$home" state_file || rc=$?
   if [[ $rc -ne 0 ]]; then
     if [[ $rc -eq 2 ]]; then
-      dry_warn_err "Warning: Refusing symlinked directory along $home/.local/state/lightxdm."
+      dry_warn_err "Warning: Refusing symlinked directory along $state_dir."
       DRY_STATE_DIR_STATUS="refused-symlink-dir"
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $state_dir; skipping state file lookup."
@@ -957,23 +987,20 @@ cleanup_home_state_dir() {
         dry_action "Would remove $state_dir/$state_file."
         append_dry_state_file_json "$state_file" "$state_dir/$state_file" "remove"
       else
-        rm -f -- "$state_dir/$state_file"
+        rm -f -- "$state_dir/$state_file" || return $?
       fi
-      state_removed=1
     elif [[ $dry_run -eq 1 ]]; then
       append_dry_state_file_json "$state_file" "$state_dir/$state_file" "absent"
     fi
   done
   if [[ "$hook_record_status" != absent && "$hook_record_status" != remove ]]; then
     DRY_STATE_DIR_STATUS="keep"
-  elif [[ $state_removed -eq 1 || "$hook_record_status" == remove ]]; then
-    if [[ $dry_run -eq 1 ]]; then
-      dry_action "Would remove $state_dir if empty."
-      DRY_STATE_DIR_STATUS="remove"
-      DRY_STATE_DIR_REMOVE=true
-    else
-      rmdir --ignore-fail-on-non-empty -- "$state_dir"
-    fi
+  elif [[ $dry_run -eq 1 ]]; then
+    dry_action "Would remove $state_dir if empty."
+    DRY_STATE_DIR_STATUS="remove"
+    DRY_STATE_DIR_REMOVE=true
+  else
+    rmdir --ignore-fail-on-non-empty -- "$state_dir"
   fi
 }
 
@@ -1310,7 +1337,9 @@ preview_shared_uninstall() {
       [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
       gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
       polkit_status=kept autologin_status=kept dm_status=kept
-      DRY_STATE_DIR="$TARGET_HOME/.local/state/lightxdm"
+      local state_dir saved_state_home
+      resolve_uninstall_state_dir "$TARGET_HOME"
+      DRY_STATE_DIR="$state_dir"
       DRY_STATE_DIR_STATUS=kept
       dry_warn_err "Warning: $gnome_pam_issue"
       return 0
@@ -1890,6 +1919,7 @@ main() {
         echo "  --dry-run       preview the changes uninstall would make without modifying files or systemd units (no sudo needed for readable files)"
         echo "  --json          emit machine-readable JSON on stdout (requires --dry-run; implies no writes or prompts)"
         echo "Run it with sudo from your user account; as root without sudo, set TARGET_HOME=/home/<user>."
+        echo "For an older installation with a custom state directory, supply the target user's absolute XDG_STATE_HOME."
         echo "The machine login owner also rolls back shared settings. Other accounts can remove their own home configuration without sudo."
         exit 0
         ;;
