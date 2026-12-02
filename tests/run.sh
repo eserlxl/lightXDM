@@ -20870,6 +20870,7 @@ Exec=no-such-wl-cmd
 EOF
   printf '#!/bin/bash\nexec my-way\n' >"$ls_json_home/.config/lightxdm/.wayland-session-my-way"
   chmod 755 "$ls_json_home/.config/lightxdm/.wayland-session-my-way"
+  ln -s missing "$ls_json_home/.config/lightxdm/.wayland-session-i3-custom"
 
   cat >"$ls_json_dir/xdg_data/wayland-sessions/xdg-sway.desktop" <<'EOF'
 [Desktop Entry]
@@ -20926,7 +20927,9 @@ PY
   rich_ls_js_out="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/sys_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/sys_w" USER_XSESSIONS_DIR="$ls_json_dir/user_x" USER_WAYLAND_SESSIONS_DIR="$ls_json_dir/user_w" env "${tr_locale_env[@]}" bash "$REPO_ROOT/install.sh" --list-sessions --json 2>"$ls_json_dir/rich.err")"
   rich_ls_js_rc=$?
   set -e
-  if [[ $rich_ls_prose_rc -ne 0 || -s "$ls_json_dir/prose.err" || "$rich_ls_prose" != *"; built-in: --de i3; desktop: i3; scope: user"* || "$rich_ls_prose" != *"; scope: user; template exists: $ls_json_home/.config/lightxdm/.wayland-session-my-way"* || "$rich_ls_prose" == *"Hidden Entry"* || "$rich_ls_prose" == *"NoDisplay Entry"* ]]; then
+  if [[ $rich_ls_prose_rc -ne 0 || -s "$ls_json_dir/prose.err" ||
+    "$rich_ls_prose" != *"— ready; built-in: --de i3; desktop: i3; scope: user; other template exists: $ls_json_home/.config/lightxdm/.wayland-session-i3-custom"$'\n'"  install: $CMD_INSTALL --de i3"$'\n'* ||
+    "$rich_ls_prose" != *"; scope: user; template exists: $ls_json_home/.config/lightxdm/.wayland-session-my-way"* || "$rich_ls_prose" == *"Hidden Entry"* || "$rich_ls_prose" == *"NoDisplay Entry"* ]]; then
     ls_json_ok=0
     ls_json_report+=" [rich user prose: rc=$rich_ls_prose_rc err=$(cat "$ls_json_dir/prose.err") out=$rich_ls_prose]"
   fi
@@ -20954,6 +20957,8 @@ assert "--install-session" in ob["suggested_install_command"]
 i3u = by_file[os.path.join(ls_dir, "user_x/I3.desktop")]
 assert i3u["session_type"] == "x11" and i3u["scope"] == "user"
 assert i3u["ready"] is True and i3u["builtin_id"] == "i3" and i3u["suggested_id"] == "i3-custom"
+assert i3u["other_template_path"] == os.path.join(ls_home, ".config/lightxdm/.wayland-session-i3-custom")
+assert i3u["suggested_init_command"] is None and i3u["suggested_install_command"] is None
 
 badf = by_file[os.path.join(ls_dir, "user_x/bad-field.desktop")]
 assert badf["valid"] is False and badf["ready"] is False and badf["status"] == "unsupported"
@@ -32164,8 +32169,7 @@ if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dual" 
   is_ok=0
   is_report+=" name-dual-uwsm-init rc=$is_rc out=[$is_out];"
 fi
-# A custom id uses one template: with ~/.config/lightxdm/.xinitrc-dual in place, --list-sessions names it on the
-# Wayland dual entry and prints neither command, and the X11 entry keeps only install:, which reuses the template.
+# The X11 entry can reuse its template. That same template blocks the Wayland entry from the ready count.
 reset_isess_fixture
 mkdir -p "$isess_home/.config/lightxdm"
 printf '#!/bin/bash\nexec openbox\n' >"$isess_home/.config/lightxdm/.xinitrc-dual"
@@ -32176,10 +32180,13 @@ is_js="$(run_isess_cmd --list-sessions --json 2>&1)" || is_js_rc=$?
 is_dual_wl="$(grep -A1 -F -- "[wayland] Dual Wayland ($isess_wl/dual.desktop)" <<<"$is_out" || true)"
 is_dual_x11="$(grep -A1 -F -- "[x11] Dual X11 ($isess_xsess/dual.desktop)" <<<"$is_out" || true)"
 is_dual_wl_js="$(grep -F -- "\"file\": \"$isess_wl/dual.desktop\"" <<<"$is_js" || true)"
+is_ready_entries="$(grep -Fc '"ready": true' <<<"$is_js" || true)"
 if [[ $is_rc -ne 0 || $is_js_rc -ne 0 ||
-  "$is_dual_wl" != *"— ready; other template exists: $isess_home/.config/lightxdm/.xinitrc-dual"* ||
+  "$is_dual_wl" != *"— unavailable (other template exists: $isess_home/.config/lightxdm/.xinitrc-dual)"* ||
   "$is_dual_wl" == *"  init: "* || "$is_dual_wl" == *"  install: "* ||
   "$is_dual_x11" != *"— ready; template exists: $isess_home/.config/lightxdm/.xinitrc-dual"$'\n'"  install: "*"--install-session $isess_xsess/dual.desktop" ||
+  "$is_js" != *"\"ready_count\": $is_ready_entries,"* ||
+  "$is_dual_wl_js" != *"\"ready\": false, \"status\": \"unavailable\", \"error\": \"other template exists: $isess_home/.config/lightxdm/.xinitrc-dual\""* ||
   "$is_dual_wl_js" != *"\"other_template_path\": \"$isess_home/.config/lightxdm/.xinitrc-dual\""* ||
   "$is_dual_wl_js" != *'"suggested_init_command": null, "suggested_install_command": null'* ]]; then
   is_ok=0

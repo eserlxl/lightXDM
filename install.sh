@@ -1753,8 +1753,14 @@ list_desktop_sessions() {
         fi
         miss_rc=0
         desktop_session_missing_reason "$session_type" "$existing_tmpl" "$entry" || miss_rc=$?
-        # The built-in --de install ignores the custom template and the gate's ~/.config checks, so a failing
-        # template or template directory (2) drops only the custom commands.
+        local conflict_reason=""
+        if [[ "$suggested_id" != gnome && ( -e "$other_tmpl" || -L "$other_tmpl" ) ]]; then
+          conflict_reason="other template exists: $other_tmpl"
+          [[ $miss_rc -ne 0 ]] || miss_rc=2
+        else
+          other_tmpl=""
+        fi
+        # A template conflict or a failing custom template or directory (2) still permits an independent --de install.
         if [[ $miss_rc -eq 0 || ( $miss_rc -eq 2 && -n "$builtin_id" && "$builtin_id" != "$suggested_id" ) ]]; then
           entry_ready="true"
           entry_status="ready"
@@ -1764,7 +1770,7 @@ list_desktop_sessions() {
           entry_ready="false"
           entry_status="unavailable"
           missing_cmd="$_SESSION_MISSING_CMD"
-          entry_error="$_SESSION_MISSING_REASON"
+          entry_error="${_SESSION_MISSING_REASON:-$conflict_reason}"
           status_note="unavailable ($entry_error)"
         fi
         if [[ -n "$builtin_id" ]]; then
@@ -1780,22 +1786,18 @@ list_desktop_sessions() {
           tmpl_exists_json="true"
           status_note+="; template exists: $existing_tmpl"
         fi
+        if [[ -n "$conflict_reason" && "$conflict_reason" != "$entry_error" ]]; then
+          status_note+="; $conflict_reason"
+        fi
         if [[ "$suggested_id" == gnome ]]; then
-          other_tmpl=""
           [[ "$entry_ready" != true ]] || install_session_cmd="$install_cmd --de gnome"
-        elif [[ -e "$other_tmpl" || -L "$other_tmpl" ]]; then
-          # A custom id uses one session template, so --init-template and --install-session refuse this entry.
-          status_note+="; other template exists: $other_tmpl"
-        else
-          other_tmpl=""
-          if [[ $miss_rc -eq 0 ]]; then
-            local wayland_flag=""
-            [[ "$session_type" != wayland ]] || wayland_flag=" --wayland"
-            printf -v install_session_cmd '%s --install-session %q%s' "$install_cmd" "$entry" "$wayland_flag"
-            if [[ "$tmpl_exists_json" == false ]]; then
-              printf -v init_cmd '%s --init-template%s --de %q --from-session %q' \
-                "$install_cmd" "$wayland_flag" "$suggested_id" "$entry"
-            fi
+        elif [[ $miss_rc -eq 0 ]]; then
+          local wayland_flag=""
+          [[ "$session_type" != wayland ]] || wayland_flag=" --wayland"
+          printf -v install_session_cmd '%s --install-session %q%s' "$install_cmd" "$entry" "$wayland_flag"
+          if [[ "$tmpl_exists_json" == false ]]; then
+            printf -v init_cmd '%s --init-template%s --de %q --from-session %q' \
+              "$install_cmd" "$wayland_flag" "$suggested_id" "$entry"
           fi
         fi
         if [[ $json_mode -eq 0 ]]; then
