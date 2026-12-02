@@ -7710,6 +7710,8 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
+  # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
+  de="${2:-$de}"
   local template="" expected_mode="" active_launcher=""
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
@@ -9576,7 +9578,7 @@ run_fix() {
     fi
     log "Nothing to fix for $target_de; verifying with doctor..."
     local healthy_status=0
-    run_doctor || healthy_status=$?
+    run_doctor "" "$target_de" || healthy_status=$?
     return "$healthy_status"
   fi
 
@@ -9683,7 +9685,7 @@ run_fix() {
   fi
 
   local doctor_status=0
-  run_doctor || doctor_status=$?
+  run_doctor "" "$target_de" || doctor_status=$?
   return "$doctor_status"
 }
 

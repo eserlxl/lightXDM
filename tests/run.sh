@@ -33567,6 +33567,20 @@ if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
   fix_report+=" xfce-stale-gnome-pam-live rc=$fx_rc out=[$fx_out];"
 fi
 
+# Verify the explicit repair target both after restoring its launcher and when it is already healthy.
+reset_fix_fixture xfce
+for fx_step in "Home recovery complete for plasma" "Nothing to fix for plasma"; do
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --de plasma 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != *"$fx_step"* ||
+    "$fx_out" != *"Session launcher: ok ($fix_home/.wayland-session, Wayland for de=plasma)"* ]] ||
+    ! cmp -s "$fix_home/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma" ||
+    ! grep -Fxq 'de=xfce' "$fix_state/lightxdm/install-choices"; then
+    fix_ok=0
+    fix_report+=" explicit-target ($fx_step) rc=$fx_rc out=[$fx_out];"
+  fi
+done
+
 # 7. Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs work in --fix --dry-run and live --fix; broken/non-regular symlinks fail cleanly
 reset_fix_fixture gnome
 printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/real_login"
