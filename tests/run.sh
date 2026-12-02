@@ -1385,6 +1385,7 @@ for status_case in disabled missing enabled enabled-equals enabled-short legacy 
       ;;
     commented)
       printf '# auth optional pam_kwallet5.so\nsession optional pam_other.so # pam_gnome_keyring.so\n' >"$status_dir/login"
+      printf '%s\n' 'auth optional pam_kwallet5.so.disabled' 'session optional pam_exec.so /bin/check pam_gnome_keyring.so' >>"$status_dir/login"
       printf '[Service]\nExecStart=/usr/bin/agetty tty1\n' >"$status_dir/getty.d/00-earlier.conf"
       printf '# ExecStart=/usr/bin/agetty --autologin ignored tty1\n' >"$status_dir/getty.d/zz-commented.conf"
       ;;
@@ -3307,12 +3308,13 @@ else
   fail "configure_pam session-only file (content=$session_only_after)"
 fi
 
-# Case 39: configure_pam treats -auth and -session lines as configured and adds nothing
+# Case 39: configure_pam recognizes prefixed rules with bracketed controls, continuations and absolute paths
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 write_stock_login
 cat >>"$LOGIN_FILE" <<'EOF'
--auth      optional     pam_gnome_keyring.so
--session   optional     pam_gnome_keyring.so auto_start
+-auth      [success=ok default=ignore] \
+           /usr/lib/security/pam_gnome_keyring.so
+-session   optional     /usr/lib/security/pam_gnome_keyring.so auto_start
 EOF
 dash_before="$(cat "$LOGIN_FILE")"
 configure_pam "gnome" 2>/dev/null
@@ -3323,24 +3325,26 @@ else
   fail "configure_pam -auth/-session file (content=$dash_after)"
 fi
 
-# Case 40: configure_pam adds both lines when module is only mentioned in trailing # comments
+# Case 40: only an exact module field can satisfy either keyring rule
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 cat >"$LOGIN_FILE" <<'EOF'
 #%PAM-1.0
 
 auth       requisite    pam_nologin.so
 auth       include      system-local-login # pam_gnome_keyring.so
+auth       optional     /usr/lib/security/pam_gnome_keyring.so.disabled
 account    include      system-local-login
 session    include      system-local-login # pam_gnome_keyring.so auto_start
+session    optional     pam_exec.so /bin/check pam_gnome_keyring.so
+session    substack     pam_gnome_keyring.so
 password   include      system-local-login
 EOF
 configure_pam "gnome" 2>/dev/null
-trailing_comment_after="$(cat "$LOGIN_FILE")"
-if grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
-  grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$LOGIN_FILE"; then
-  pass "configure_pam adds both lines when module appears only in trailing # comments"
+if grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$LOGIN_FILE" &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$LOGIN_FILE"; then
+  pass "configure_pam adds both rules despite a filename suffix and keyring names in arguments, includes and comments"
 else
-  fail "configure_pam trailing # comment mention (content=$trailing_comment_after)"
+  fail "configure_pam matched outside the module field (content=$(cat "$LOGIN_FILE"))"
 fi
 
 # Case 41: record enabled DMs from the known list and display-manager.service
@@ -17456,6 +17460,7 @@ if [[ $norec_rc -ne 0 || "$norec_out" != *"Updating with the saved choices: --de
 fi
 
 printf '%s\n' '#%PAM-1.0' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >"$norec_login"
+printf '%s\n' 'auth optional pam_kwallet5.so.disabled' >>"$norec_login"
 set +e
 norec_out="$(norec_run)"
 norec_rc=$?
@@ -19468,13 +19473,15 @@ fi
 # 2) --keyring-only --dry-run (both orders) keeps backup when later PAM edits exist and warns on residual keyring lines.
 mkdir -p "$dry_un_dir/ko"
 printf '%s\n' '#%PAM-1.0' 'auth include system-local-login' >"$dry_un_dir/ko/login.lightxdm.bak"
-printf '%s\n' \
-  '#%PAM-1.0' \
-  'auth include system-local-login' \
-  'auth optional pam_kwallet5.so custom=1' \
-  '# user later comment' \
-  'auth       optional   pam_gnome_keyring.so' \
-  'session    optional   pam_gnome_keyring.so auto_start' >"$dry_un_dir/ko/login"
+cat >"$dry_un_dir/ko/login" <<'EOF'
+#%PAM-1.0
+auth include system-local-login
+-auth [success=ok default=ignore] \
+  /usr/lib/security/pam_kwallet5.so custom=1
+# user later comment
+auth       optional   pam_gnome_keyring.so
+session    optional   pam_gnome_keyring.so auto_start
+EOF
 cp "$dry_un_dir/ko/login" "$dry_un_dir/ko/login.snapshot"
 printf 'gnome\n' >"$dry_un_dir/ko/pam-keyring"
 for ko_flags in "--keyring-only --dry-run" "--dry-run --keyring-only"; do
@@ -33119,6 +33126,7 @@ fi
 reset_fix_fixture plasma
 rm -f "$fix_etc/lightxdm/pam-keyring"
 printf '#%%PAM-1.0\nauth include system-local-login\n%s\nsession include system-local-login\n' "$PAM_GNOME_KEYRING_AUTH" >"$fix_etc/pam.d/login"
+printf '%s\n' 'session optional pam_exec.so /bin/check pam_kwallet5.so' >>"$fix_etc/pam.d/login"
 fx_rc=0
 fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
 if [[ $fx_rc -ne 0 || "$fx_out" != *"Nothing to fix"* ]]; then

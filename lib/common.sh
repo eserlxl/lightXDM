@@ -191,6 +191,52 @@ check_root() {
   fi
 }
 
+# Run awk checks on a pam.d stream. parse_rule() joins continuations and sets type, control
+# and the module basename for auth/session rules. Include directives have no module.
+pam_rules_awk() {
+  local rules="$1"
+  shift
+  LC_ALL=C awk "$@" '
+    function parse_rule() {
+      sub(/#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      $0 = continued $0
+      if (sub(/\\$/, "")) { continued = $0; return 0 }
+      continued = ""
+
+      type = tolower($1)
+      control = module = ""
+      if (type == "@include") return NF >= 2
+      sub(/^-/, "", type)
+      if ((type != "auth" && type != "session") || NF < 3) return 0
+      if ($2 ~ /^\[/) {
+        if (!sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+\[[^]]+\][[:blank:]]+/, "")) return 0
+        control = "[]"
+        module = $1
+      } else {
+        control = tolower($2)
+        if (control == "include" || control == "substack") return 1
+        if (control !~ /^(required|requisite|sufficient|optional)$/) return 0
+        module = $3
+      }
+      sub(/^.*\//, "", module)
+      return 1
+    }
+    function is_keyring(name) {
+      return name == "pam_gnome_keyring.so" || name == "pam_kwallet5.so"
+    }
+  '"$rules"
+}
+
+# Match either keyring by default, or restrict the match to module $1 and rule type $2.
+pam_has_keyring_rule() {
+  pam_rules_awk '
+    !found && parse_rule() && (want_type == "" || type == want_type) &&
+      (want_module == "" ? is_keyring(module) : module == want_module) { found = 1 }
+    END { exit !found }
+  ' -v want_module="${1:-}" -v want_type="${2:-}"
+}
+
 # Publish a complete edit or restore a backup at LOGIN_FILE. The installer passes sudo for
 # access to the PAM directory. Uninstall also restores missing files and replaces dangling links.
 publish_login_pam_file() (

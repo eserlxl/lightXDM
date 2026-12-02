@@ -1244,7 +1244,7 @@ preview_shared_uninstall() {
         fi
         if [[ $keyring_only -eq 1 ]] &&
           (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) |
-          grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)'; then
+          pam_has_keyring_rule; then
           pam_residual_warning=true
           dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
         fi
@@ -1253,7 +1253,7 @@ preview_shared_uninstall() {
       pam_status="skip-no-backup"
       dry_action "No $backup_file found; would skip PAM restore."
       if [[ $keyring_only -eq 1 && -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-        grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then
+        pam_has_keyring_rule <"$LOGIN_FILE"; then
         pam_residual_warning=true
         dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
       fi
@@ -1712,7 +1712,7 @@ uninstall_login_pam() {
 }
 
 warn_remaining_keyring_pam() {
-  if [[ -f "$LOGIN_FILE" ]] && grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then
+  if [[ -f "$LOGIN_FILE" ]] && pam_has_keyring_rule <"$LOGIN_FILE"; then
     echo "Warning: $LOGIN_FILE still configures PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin." >&2
   fi
 }

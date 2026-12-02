@@ -226,7 +226,7 @@ set_machine_owner() {
 # Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
 keyring_unlock_removed() {
   [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE" &&
+    ! pam_has_keyring_rule <"$LOGIN_FILE" &&
     ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
 }
 
@@ -2903,22 +2903,9 @@ read_pam_file() {
 check_login_pam_auth() (
   local preview="$1" file="${2:-$LOGIN_FILE}" problem
   set -o pipefail
-  if ! problem="$(read_pam_file "$file" "$preview" | LC_ALL=C awk '
-    found { next }
-    {
-      sub(/#.*/, "")
-      sub(/[[:space:]]+$/, "")
-      $0 = continued $0
-      if (sub(/\\$/, "")) { continued = $0; next }
-      continued = ""
-    }
-    tolower($1) == "@include" && NF >= 2 { found = 1 }
-    tolower($1) ~ /^-?auth$/ {
-      if (tolower($2) == "optional" && $3 ~ /(^|\/)pam_(gnome_keyring|kwallet5)\.so$/) next
-      sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+/, "")
-      if (tolower($0) ~ /^(required|requisite|sufficient|optional|include|substack|\[[^]]+\])[[:blank:]]+[^[:space:]]/) {
-        found = 1
-      }
+  if ! problem="$(read_pam_file "$file" "$preview" | pam_rules_awk '
+    !found && parse_rule() {
+      if (type == "@include" || (type == "auth" && !(control == "optional" && is_keyring(module)))) found = 1
     }
     END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
   ')"; then
@@ -3069,13 +3056,13 @@ adopt_legacy_pam_backup() {
 # Print only the keyring rules missing from the current login stack; the lines in $4 (one per line)
 # do not count, because configure_pam removes them first.
 pam_lines_to_add() {
-  local module_re="${1//./\\.}" auth_line="$2" session_line="$3" removed="${4:-}" preview="${5:-0}" login_content stack
+  local module="$1" auth_line="$2" session_line="$3" removed="${4:-}" preview="${5:-0}" login_content stack
   login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 1
   stack="$(grep -Fvx -f <(grep -v '^$' <<<"$removed") <<<"$login_content" || true)"
-  if ! grep -Eq "^[[:space:]]*-?auth[[:space:]][^#]*${module_re}" <<<"$stack"; then
+  if ! pam_has_keyring_rule "$module" auth <<<"$stack"; then
     printf '%s\n' "$auth_line"
   fi
-  if ! grep -Eq "^[[:space:]]*-?session[[:space:]][^#]*${module_re}" <<<"$stack"; then
+  if ! pam_has_keyring_rule "$module" session <<<"$stack"; then
     printf '%s\n' "$session_line"
   fi
 }
@@ -3280,7 +3267,7 @@ configure_pam() {
     if [[ -n "$deferred_missing" ]]; then
       deferred_login="$(read_pam_file "$LOGIN_FILE" 0)" || return 1
       if [[ "$deferred_record" == gnome || "$deferred_record" == kwallet ]] ||
-        grep -Eq "^[[:space:]]*-?(auth|session)[[:space:]][^#]*${module//./\\.}" <<<"$deferred_login"; then
+        pam_has_keyring_rule "$module" <<<"$deferred_login"; then
         local deferred_hint
         deferred_hint="$(pam_restore_hint "$de" "$backend")"
         log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $deferred_hint, or turn keyring unlock off with sudo $(script_cmd uninstall.sh) --keyring-only."
@@ -4452,10 +4439,10 @@ saved_install_args() {
   fi
   if login_content="$(read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null)"; then
     login_readable=1
-    if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$login_content"; then
+    if pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content"; then
       has_gnome=1
     fi
-    if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$login_content"; then
+    if pam_has_keyring_rule pam_kwallet5.so <<<"$login_content"; then
       has_kwallet=1
     fi
   else
@@ -4688,22 +4675,15 @@ dotfile_status_line() {
 
 # A session include or substack can run pam_systemd even when login does not name it directly.
 gnome_pam_precedes_registration() {
-  LC_ALL=C awk -v marker="$1" '
+  # shellcheck disable=SC2016  # $0 is the original line in awk.
+  pam_rules_awk '
     $0 == marker { late = registered; next }
-    {
-      sub(/#.*/, "")
-      sub(/[[:space:]]+$/, "")
-      $0 = continued $0
-      if (sub(/\\$/, "")) { continued = $0; next }
-      continued = ""
-    }
-    tolower($1) == "@include" && NF >= 2 { registered = 1 }
-    tolower($1) ~ /^-?session$/ {
-      sub(/\[[^]]+\]/, "control")
-      if (tolower($2) ~ /^(include|substack)$/ || $3 ~ /(^|\/)pam_systemd\.so$/) registered = 1
+    parse_rule() && (type == "@include" || (type == "session" &&
+        (control == "include" || control == "substack" || module == "pam_systemd.so"))) {
+      registered = 1
     }
     END { exit late }
-  '
+  ' -v marker="$1"
 }
 
 # Report whether pam_env assigns Wayland, propagating read errors so doctor can report an unreadable file.
@@ -5366,8 +5346,8 @@ show_install_status() {
     local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0
     missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$login_content" && has_gnome_line=1
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$login_content" && has_kwallet_line=1
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
     if [[ -z "$missing_gnome" && -z "$missing_kwallet" ]]; then
       keyring_status_id="configured-both"
       keyring_status="configured (gnome and kwallet)"
@@ -8177,8 +8157,8 @@ run_doctor() {
     local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0 has_gnome_session_line=0
     missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$login_content" && has_gnome_line=1
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$login_content" && has_kwallet_line=1
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
     if grep -Fxq -- '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' <<<"$login_content" ||
       grep -Fxq -- 'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' <<<"$login_content" ||
       grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST" <<<"$login_content"; then
@@ -8912,8 +8892,8 @@ inspect_fix_pam_state() {
     local missing_gnome="" missing_kwallet="" has_gnome_line=0 has_kwallet_line=0
     missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" "$probe_preview" || true)"
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" "$probe_preview" || true)"
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$login_content" && has_gnome_line=1
-    grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$login_content" && has_kwallet_line=1
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
     if [[ -n "$builtin_backend" ]]; then
       if [[ $pam_mismatch -eq 1 ]] ||
         { [[ "$builtin_backend" == gnome ]] && { [[ "$pam_expected" == gnome && -n "$missing_gnome" ]] || [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; }; } ||
@@ -10355,11 +10335,11 @@ resolve_setup_gpg() {
       local pam_txt="" pam_login_backend=""
       if [[ -f "$LOGIN_FILE" && ! -L "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
         pam_txt="$(cat "$LOGIN_FILE" 2>/dev/null || true)"
-        if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$pam_txt" &&
-          ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$pam_txt"; then
+        if pam_has_keyring_rule pam_kwallet5.so <<<"$pam_txt" &&
+          ! pam_has_keyring_rule pam_gnome_keyring.so <<<"$pam_txt"; then
           pam_login_backend="kwallet"
-        elif grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$pam_txt" &&
-          ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$pam_txt"; then
+        elif pam_has_keyring_rule pam_gnome_keyring.so <<<"$pam_txt" &&
+          ! pam_has_keyring_rule pam_kwallet5.so <<<"$pam_txt"; then
           pam_login_backend="gnome"
         fi
       fi
@@ -10904,8 +10884,8 @@ _resolve_password_keyring_backend() {
     return 0
   fi
   pam_txt="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null || true)"
-  if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_kwallet5\.so' <<<"$pam_txt" &&
-    ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*pam_gnome_keyring\.so' <<<"$pam_txt"; then
+  if pam_has_keyring_rule pam_kwallet5.so <<<"$pam_txt" &&
+    ! pam_has_keyring_rule pam_gnome_keyring.so <<<"$pam_txt"; then
     printf 'kwallet\n'
     return 0
   fi

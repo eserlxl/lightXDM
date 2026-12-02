@@ -105,7 +105,7 @@ inspect_login_keyring() {
       LOGIN_KEYRING_NOTE="Note: cannot read $LOGIN_FILE; run --status with sudo for an exact result."
       return 0
     fi
-    if grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then
+    if pam_has_keyring_rule <"$LOGIN_FILE"; then
       LOGIN_KEYRING_STATE="true"
       LOGIN_KEYRING_WARNING="Warning: PAM keyring unlock is configured in $LOGIN_FILE; the keyring will not unlock automatically with autologin and will ask for its password in the desktop, unless its password is empty. To remove the keyring lines lightXDM added, run 'sudo $(printf 'bash %q' "$SCRIPT_DIR/uninstall.sh") --keyring-only'."
     fi
