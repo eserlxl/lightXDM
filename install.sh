@@ -1110,9 +1110,30 @@ xinitrc_template() {
   fi
 }
 
-# Parse [Desktop Entry] metadata and validate Exec/DesktopNames rules for --from-session and --list-sessions.
+# Match a Desktop Action group against whole IDs in the semicolon-separated Actions value.
+desktop_action_group_declared() {
+  local list="$1;" group="$2" action="" valid=1 part='^([^;\\]*)(\\.|;)'
+  while [[ "$list" =~ $part ]]; do
+    action+="${BASH_REMATCH[1]}"
+    list="${list:${#BASH_REMATCH[0]}}"
+    # shellcheck disable=SC1003  # Literal escape sequences, not a quote escape.
+    case "${BASH_REMATCH[2]}" in
+      ';')
+        [[ $valid -eq 1 && -n "$action" && "$group" == "[Desktop Action $action]" ]] && return 0
+        action="" valid=1
+        ;;
+      '\;' | '\\') action+="${BASH_REMATCH[2]:1}" ;;
+      '\s') action+=' ' ;;
+      *) valid=0 ;; # Control characters and invalid escapes cannot name a group.
+    esac
+  done
+  return 1
+}
+
+# Read metadata from [Desktop Entry] and Exec from that group or a requested [Desktop Action ...] group.
 parse_desktop_session_entry() {
-  local entry="$1" line key value in_desktop=0 exec_seen=0 desktop_seen=0 exec_value=""
+  local entry="$1" exec_group="${2:-[Desktop Entry]}" group="" line key value
+  local exec_seen=0 desktop_seen=0 exec_value="" actions=""
   SESSION_ENTRY_NAME=""
   SESSION_ENTRY_EXEC_LINE=""
   SESSION_ENTRY_EXEC_CMD=""
@@ -1132,40 +1153,42 @@ parse_desktop_session_entry() {
     line="${line%"${line##*[![:space:]]}"}"
     case "$line" in
       '' | \#*) continue ;;
-      '[Desktop Entry]') in_desktop=1; continue ;;
-      \[*\]) in_desktop=0; continue ;;
+      \[*\]) group="$line"; continue ;;
     esac
-    [[ $in_desktop -eq 1 && "$line" == *=* ]] || continue
+    [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
     key="${key%"${key##*[![:space:]]}"}"
     value="${line#*=}"
     value="${value#"${value%%[![:space:]]*}"}"
-    case "$key" in
-      Name)
+    case "$group:$key" in
+      '[Desktop Entry]:Name')
         [[ -n "$SESSION_ENTRY_NAME" ]] || SESSION_ENTRY_NAME="$value"
         ;;
-      Hidden)
+      '[Desktop Entry]:Hidden')
         case "$value" in
           true | 1 | True | TRUE) SESSION_ENTRY_HIDDEN=1 ;;
         esac
         ;;
-      NoDisplay)
+      '[Desktop Entry]:NoDisplay')
         case "$value" in
           true | 1 | True | TRUE) SESSION_ENTRY_NO_DISPLAY=1 ;;
         esac
         ;;
-      TryExec)
+      '[Desktop Entry]:TryExec')
         [[ -n "$SESSION_ENTRY_TRY_EXEC" ]] || SESSION_ENTRY_TRY_EXEC="$value"
         ;;
-      Exec)
+      '[Desktop Entry]:Actions')
+        actions="$value"
+        ;;
+      "$exec_group:Exec")
         if [[ $exec_seen -eq 1 ]]; then
-          [[ -n "$SESSION_ENTRY_ERROR" ]] || SESSION_ENTRY_ERROR="Duplicate Exec in [Desktop Entry]: $entry"
+          [[ -n "$SESSION_ENTRY_ERROR" ]] || SESSION_ENTRY_ERROR="Duplicate Exec in $exec_group: $entry"
         else
           exec_seen=1
           exec_value="$value"
         fi
         ;;
-      DesktopNames)
+      '[Desktop Entry]:DesktopNames')
         if [[ $desktop_seen -eq 1 || -z "${value%%;*}" ]]; then
           [[ -n "$SESSION_ENTRY_ERROR" ]] || SESSION_ENTRY_ERROR="Invalid DesktopNames in [Desktop Entry]: $entry"
         else
@@ -1177,11 +1200,15 @@ parse_desktop_session_entry() {
   done <"$entry"
 
   [[ -z "$SESSION_ENTRY_ERROR" ]] || return 1
+  if [[ "$exec_group" != '[Desktop Entry]' ]] && ! desktop_action_group_declared "$actions" "$exec_group"; then
+    SESSION_ENTRY_ERROR="$exec_group is not declared in [Desktop Entry]: $entry"
+    return 1
+  fi
 
   # This deliberately supports only literal words and whole double-quoted words.
   # Never interpret desktop entries as shell code or expand desktop field codes.
   if [[ $exec_seen -eq 0 || "$exec_value" == *%* || "$exec_value" == *\\* ]]; then
-    SESSION_ENTRY_ERROR="Missing or unsupported Exec in [Desktop Entry] (field codes and backslash escapes are refused): $entry"
+    SESSION_ENTRY_ERROR="Missing or unsupported Exec in $exec_group (field codes and backslash escapes are refused): $entry"
     return 1
   fi
   local remaining="$exec_value" word quoted_word='^"([^"]*)"([[:space:]]|$)'
@@ -1207,7 +1234,7 @@ parse_desktop_session_entry() {
     exec_args+=("$word")
   done
   if [[ ${#exec_args[@]} -eq 0 || -z "${exec_args[0]}" ]]; then
-    SESSION_ENTRY_ERROR="Empty Exec in [Desktop Entry]: $entry"
+    SESSION_ENTRY_ERROR="Empty Exec in $exec_group: $entry"
     return 1
   fi
   SESSION_ENTRY_EXEC_CMD="${exec_args[0]}"
@@ -1513,9 +1540,11 @@ unwrap_uwsm_start_exec() {
   [[ "$target" != default && "$target" != select ]] || return 1
 
   if [[ "$target" == *.desktop || "$target" == *.desktop:* ]]; then
-    local desktop_id="$target" resolved=""
+    local desktop_id="$target" resolved="" exec_group='[Desktop Entry]'
     if [[ "$target" == *.desktop:* ]]; then
-      desktop_id="${target%:"${target##*.desktop:}"}"
+      local action_id="${target##*.desktop:}"
+      desktop_id="${target%:"$action_id"}"
+      exec_group="[Desktop Action $action_id]"
     fi
     if [[ "$desktop_id" == /* ]]; then
       local abs_cand="${SESSION_ROOT:-}$desktop_id"
@@ -1554,9 +1583,10 @@ unwrap_uwsm_start_exec() {
     local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
     local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
     local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
-    if ! parse_desktop_session_entry "$resolved"; then
-      _UWSM_WRAPPED_MISSING_CMD="$desktop_id"
+    if ! parse_desktop_session_entry "$resolved" "$exec_group"; then
+      _UWSM_WRAPPED_MISSING_CMD="$target"
       _UWSM_WRAPPED_MISSING_REASON="invalid session entry: $desktop_id"
+      [[ "$target" == "$desktop_id" ]] || _UWSM_WRAPPED_MISSING_REASON="$SESSION_ENTRY_ERROR"
       return 0
     fi
     _UWSM_WRAPPED_TRY_EXEC="$SESSION_ENTRY_TRY_EXEC"
@@ -1564,8 +1594,17 @@ unwrap_uwsm_start_exec() {
     _UWSM_WRAPPED_EXEC_LINE="${SESSION_ENTRY_EXEC_LINE#exec }"
     # A target that starts uwsm again (itself, or a user entry shadowing the system one) never reaches a compositor.
     if [[ "$_UWSM_WRAPPED_CMD" == uwsm || "$_UWSM_WRAPPED_CMD" == */uwsm ]]; then
-      _UWSM_WRAPPED_MISSING_CMD="$desktop_id"
-      _UWSM_WRAPPED_MISSING_REASON="uwsm start target $desktop_id starts uwsm again: $resolved"
+      _UWSM_WRAPPED_MISSING_CMD="$target"
+      _UWSM_WRAPPED_MISSING_REASON="uwsm start target $target starts uwsm again: $resolved"
+    elif [[ "$target" != "$desktop_id" ]]; then
+      # shellcheck disable=SC2034  # read_session_program fills it by name; only the program is needed.
+      local action_args
+      if ! read_session_program "$_UWSM_WRAPPED_EXEC_LINE" _UWSM_WRAPPED_CMD action_args; then
+        _UWSM_WRAPPED_MISSING_CMD="$SESSION_ENTRY_EXEC_CMD"
+        _UWSM_WRAPPED_MISSING_REASON="invalid command in $exec_group: $SESSION_ENTRY_EXEC_CMD"
+      elif _UWSM_WRAPPED_MISSING_CMD="$(missing_session_program "$_UWSM_WRAPPED_EXEC_LINE")"; then
+        _UWSM_WRAPPED_MISSING_REASON="missing command: $_UWSM_WRAPPED_MISSING_CMD"
+      fi
     fi
     return 0
   fi

@@ -32576,24 +32576,33 @@ else
   pass "install.sh --preflight and --guided leave out custom sessions whose other-type template exists, whose template fails the --install-session checks, or whose template directory the gate refuses"
 fi
 
-# 2. Wrapped .desktop entry exists, but its Exec command is missing
+# 2. The default command is missing, but the declared safe action has its own executable.
+cp "$uw_wrap_bin/uwsm" "$uw_wrap_root/usr/bin/safe compositor"
 cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
 [Desktop Entry]
 Name=Hyprland
 Exec=fake-hyprland-unwrap
 DesktopNames=Hyprland
 Type=Application
+Actions=other;safe;
+[Desktop Action safe]
+Name=Safe mode
+Exec="/usr/bin/safe compositor" --safe
+[Desktop Action other]
+Exec=fake-hyprland-unwrap
 EOF
 uw_rc=0
 uw_ls_exec_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
 uw_is_exec_rc=0
 uw_is_exec="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_exec_rc=$?
+uw_is_action="$(run_uw_wrap_cmd --install-session hyprland-action-uwsm --dry-run 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 0 ||
   "$uw_ls_exec_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing command: fake-hyprland-unwrap)"* ||
-  "$uw_ls_exec_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable (missing command: fake-hyprland-unwrap)"* ||
+  "$uw_ls_exec_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_is_action" != *"de=hyprland-action-uwsm, mode=wayland, template=create"* ||
   $uw_is_exec_rc -ne 1 || "$uw_is_exec" != *"not found: fake-hyprland-unwrap"* ]]; then
   uw_wrap_ok=0
-  uw_wrap_report+=" missing-wrapped-exec(rc=$uw_rc is=$uw_is_exec_rc ls=$uw_ls_exec_miss out=$uw_is_exec);"
+  uw_wrap_report+=" missing-wrapped-exec(rc=$uw_rc is=$uw_is_exec_rc ls=$uw_ls_exec_miss out=$uw_is_exec action=$uw_is_action);"
 fi
 
 # 3. Wrapped .desktop entry's Exec exists, but its TryExec is missing
@@ -32626,7 +32635,20 @@ TryExec=fake-hyprland-unwrap
 Exec=fake-hyprland-unwrap
 DesktopNames=Hyprland
 Type=Application
+Actions=safer;other\;safe;empty;missing;broken;relative;
+[Desktop Action safe]
+Name=Safe mode
+Exec="/usr/bin/safe compositor" --safe
+[Desktop Action empty]
+Name=No command
+[Desktop Action missing]
+Exec="/usr/bin/missing action compositor" --safe
+[Desktop Action broken]
+Exec=plasma-dbus-run-session-if-needed "/usr/bin/missing action compositor"
+[Desktop Action relative]
+Exec=./relative-action
 EOF
+cp "$uw_wrap_bin/uwsm" "$uw_wrap_bin/plasma-dbus-run-session-if-needed"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_root/usr/bin/fake-direct-wm"
 chmod +x "$uw_wrap_root/usr/bin/fake-direct-wm"
 cat >"$uw_wrap_wl/abs-uwsm.desktop" <<'EOF'
@@ -32646,16 +32668,41 @@ uw_is_dir_ok_rc=0
 uw_is_dir_ok="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_is_dir_ok_rc=$?
 if [[ $uw_rc -ne 0 ||
   "$uw_ls_ok" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — ready; desktop: Hyprland"* ||
-  "$uw_ls_ok" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_ls_ok" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable ("* ||
   "$uw_ls_ok" != *"[wayland] Direct (uwsm) ($uw_wrap_wl/direct-uwsm.desktop) — ready; desktop: Direct"* ||
   "$uw_ls_ok" != *"[wayland] Hyprland (abs uwsm) ($uw_wrap_wl/abs-uwsm.desktop) — ready; desktop: Hyprland"* ||
   "$uw_pf_ok" != *"hyprland-uwsm.desktop"* ||
+  "$uw_pf_ok" == *"hyprland-action-uwsm.desktop"* ||
   "$uw_pf_ok" != *"direct-uwsm.desktop"* ||
   $uw_is_ok_rc -ne 0 || "$uw_is_ok" != *"de=hyprland-uwsm, mode=wayland, template=create"* ||
   $uw_is_dir_ok_rc -ne 0 || "$uw_is_dir_ok" != *"de=direct-uwsm, mode=wayland, template=create"* ]]; then
   uw_wrap_ok=0
   uw_wrap_report+=" ready-installed(rc=$uw_rc is=$uw_is_ok_rc dir=$uw_is_dir_ok_rc ls=$uw_ls_ok);"
 fi
+
+# A working default cannot satisfy a broken action in discovery, a new import, or a repair template.
+uw_action_entry="$uw_wrap_wl/hyprland-action-uwsm.desktop"
+uw_action_template="$uw_wrap_home/.config/lightxdm/.wayland-session-action-repair"
+mkdir -p "${uw_action_template%/*}"
+for uw_action in safe safer empty missing broken relative; do
+  case "$uw_action" in
+    safe | safer | empty) uw_reason="[Desktop Action $uw_action]" ;;
+    missing | broken) uw_reason="/usr/bin/missing action compositor" ;;
+    relative) uw_reason="./relative-action" ;;
+  esac
+  uw_action_exec="uwsm start -- hyprland.desktop:$uw_action"
+  printf '[Desktop Entry]\nExec=%s\n' "$uw_action_exec" >"$uw_action_entry"
+  printf '#!/bin/bash\nexec %s\n' "$uw_action_exec" >"$uw_action_template"
+  uw_rc=0 uw_is_rc=0 uw_fix_rc=0
+  uw_ls="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+  uw_is="$(run_uw_wrap_cmd --install-session hyprland-action-uwsm --dry-run 2>&1)" || uw_is_rc=$?
+  uw_fix="$(run_uw_wrap_cmd --fix --dry-run --de action-repair 2>&1)" || uw_fix_rc=$?
+  if [[ $uw_rc -ne 0 || "$uw_ls" != *"($uw_action_entry) — unavailable ("* ||
+    $uw_is_rc -ne 1 || "$uw_is" != *"$uw_reason"* || $uw_fix_rc -ne 1 || "$uw_fix" != *"$uw_reason"* ]]; then
+    uw_wrap_ok=0
+    uw_wrap_report+=" action=$uw_action(list=$uw_rc:$uw_ls import=$uw_is_rc:$uw_is repair=$uw_fix_rc:$uw_fix);"
+  fi
+done
 
 # 5. Generated templates for native uwsm entries omit 30-systemd-environment-d-generator and run one uwsm
 uw_tmpl_native="$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
