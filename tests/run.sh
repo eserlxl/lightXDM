@@ -6442,6 +6442,63 @@ else
   fi
 fi
 
+# The record locates custom entries even after sudo clears the config root.
+for gpg_location in home external; do
+  if (
+    export HOME="$gpg_tty_dir/$gpg_location/home"
+    export XDG_CONFIG_HOME="$HOME/nested/custom config"
+    [[ "$gpg_location" == home ]] || export XDG_CONFIG_HOME="$gpg_tty_dir/external/config"
+    key="autostart/lightxdm-gpg-agent-tty.desktop"
+    entry="$XDG_CONFIG_HOME/$key"
+    record_key="${entry#"$HOME/"}"
+    export XDG_STATE_HOME="$HOME/.local/state"
+    [[ "$gpg_location" == home ]] || export XDG_STATE_HOME="$gpg_tty_dir/external/state"
+    mkdir -p "$HOME" "${entry%/*}"
+    printf '# original\n' >"$entry"
+    copy_dotfiles xfce >/dev/null 2>&1 || exit 1
+    sum="$(sha256sum <"$REPO_ROOT/dotfiles/${key##*/}")"
+    grep -Fqx -- "${sum%% *}  $record_key" "$XDG_STATE_HOME/lightxdm/installed-dotfiles" &&
+      cmp -s "$entry" "$REPO_ROOT/dotfiles/${key##*/}" && [[ ! -e "$HOME/$gpg_tty_entry" ]] || exit 1
+    printf '# user edit\n' >>"$entry"
+    UPDATE_RUN=1 copy_dotfiles xfce >/dev/null 2>&1 || exit 1
+    # Keep a pre-XDG installation with its own pending update.
+    install -Dm644 "$REPO_ROOT/dotfiles/${key##*/}" "$HOME/$gpg_tty_entry"
+    cp "$HOME/$gpg_tty_entry" "$HOME/$gpg_tty_entry.lightxdm-new"
+    pending="$(run_dotfile_updates diff)" || exit 1
+    [[ "$pending" == *"$entry.lightxdm-new"* && "$pending" == *"$HOME/$gpg_tty_entry.lightxdm-new"* ]] || exit 1
+    if [[ "$gpg_location" == external && $EUID -ne 0 ]]; then
+      # Uninstall must also recognize an accepted version by its recorded hash.
+      printf '# accepted template version\n' >>"$entry.lightxdm-new"
+      run_dotfile_updates accept >/dev/null 2>&1 && grep -Fxq '# accepted template version' "$entry" || exit 1
+    fi
+    unset XDG_CONFIG_HOME
+    TARGET_HOME="$HOME" bash -c 'source "$1/uninstall.sh"; target_uid=$EUID; target_gid=$(id -g); uninstall_home' _ "$REPO_ROOT" >/dev/null || exit 1
+    [[ "$(cat "$entry")" == '# original' && ! -e "$entry.lightxdm-new" && ! -e "$entry.lightxdm.bak" &&
+      ! -e "$entry.lightxdm-edited.1" && ! -e "$HOME/$gpg_tty_entry" && ! -e "$HOME/$gpg_tty_entry.lightxdm-new" ]] &&
+      grep -Fxq '# user edit' "$entry.lightxdm-edited"
+  ); then
+    pass "GPG autostart installs and queues updates in a custom $gpg_location config directory and uninstalls from its record"
+  else
+    fail "GPG autostart install, pending update and recorded uninstall ($gpg_location config)"
+  fi
+done
+
+# The external config root has a symlink above it. Copy and pending updates must skip that path.
+if (
+  export HOME="$gpg_tty_dir/linked-home" XDG_CONFIG_HOME="$gpg_tty_dir/linked-parent/config"
+  mkdir -p "$HOME" "$gpg_tty_dir/real-parent/config/autostart"
+  ln -s "$gpg_tty_dir/real-parent" "$gpg_tty_dir/linked-parent"
+  entry="$gpg_tty_dir/real-parent/config/autostart/lightxdm-gpg-agent-tty.desktop"
+  : >"$entry.lightxdm-new"
+  copy_dotfiles xfce >/dev/null 2>&1 && ! run_dotfile_updates dismiss 1 >/dev/null 2>&1 &&
+    [[ ! -e "$entry" && ! -e "$entry.lightxdm.absent" && -f "$entry.lightxdm-new" ]] || exit 1
+  XDG_CONFIG_HOME=relative copy_dotfiles xfce >/dev/null 2>&1 && [[ -f "$HOME/$gpg_tty_entry" ]]
+); then
+  pass "GPG autostart skips symlinked custom config parents and uses the default for a relative config root"
+else
+  fail "GPG autostart custom config path checks"
+fi
+
 # Case 53: fresh home -> install -> edit -> reinstall -> uninstall leaves no dotfiles and saves edits
 absent_dir="$TMP_DIR/absent_dotfile"
 absent_home1="$absent_dir/home_reinstall"
@@ -24566,6 +24623,8 @@ no_packages=1
 EOF
   cp "$REPO_ROOT/dotfiles/.bash_profile" "$doctor_home/.bash_profile"
   cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
+  install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$doctor_home/.gpg-agent-gnome"
+  install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$doctor_home/$gpg_tty_entry"
   chmod 755 "$doctor_home/.wayland-session"
   printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
   cp "$REPO_ROOT/pam/gnome-session-type.conf" "$doctor_etc/lightxdm/gnome-session-type.conf"
@@ -24948,6 +25007,7 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
       doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
     elif [[ $doc_pause_branch == plasma ]]; then
       printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      mv "$doc_pause_home/.gpg-agent-gnome" "$doc_pause_home/.gpg-agent-kwallet"
     fi
     if [[ $doc_pause_branch == *journal ]]; then
       : >"${doc_pause_marker%/*}/session-journal"
@@ -27070,6 +27130,7 @@ rec_pause_marker="$doctor_home/.config/lightxdm/no-autostart"
 for rec_pause_case in dir read-only; do
   [[ $rec_pause_case == dir || $EUID -ne 0 ]] || continue
   reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.gpg-agent-gnome"
   if [[ $rec_pause_case == dir ]]; then
     mkdir "$rec_pause_marker"
     printf -v rec_pause_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
@@ -27474,6 +27535,7 @@ fi
 
 # 3) Built-in plasma missing kwallet PAM lines emits --pam-only --de plasma without --keyring
 printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
 printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
@@ -27523,6 +27585,7 @@ fi
 
 # 5) Built-in desktops with mismatched pam-keyring or partial foreign PAM lines warn accurately without contradictory --pam-only hints
 reset_doctor_gnome_fixture
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
 rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
 printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
 cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
@@ -27655,7 +27718,7 @@ if [[ $EUID -ne 0 ]]; then
 
   # 1c) A dotfile directory lightXDM cannot search (600) or write (500), or with no ~/.config/autostart
   # such a ~/.config, stops the dry runs and the live --recover with one message naming it, before the
-  # live run writes there (no raw shell error). The fixture makes no ~/.config/autostart, and the mode
+  # live run writes there (no raw shell error). Start with no ~/.config/autostart; the mode
   # goes back before each reset (rm -rf).
   dot_dir="$doctor_home/.config/autostart"
   printf -v dot_dir_msg 'Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
@@ -27665,6 +27728,7 @@ if [[ $EUID -ne 0 ]]; then
       "$dot_dir_at" "$dot_dir" "$dot_dir_at" "$dot_dir_at"
     for dot_dir_mode in 600 500; do
       reset_doctor_gnome_fixture
+      rm -rf "$dot_dir"
       mkdir -p "$dot_dir_at"
       chmod "$dot_dir_mode" "$dot_dir_at"
       for dot_dir_args in "--recover --dry-run" "--dry-run --de xfce --no-packages" "--recover"; do
@@ -28283,7 +28347,7 @@ fi
 # --recover refuses a ~/.bash_profile or GPG helper that is not a regular file, so --doctor says to move it
 # aside first; the symlinked ~/.bash_profile above keeps its restore advice.
 reset_doctor_gnome_fixture
-rm -f "$doctor_home/.bash_profile"
+rm -f "$doctor_home/.bash_profile" "$doctor_home/.gpg-agent-gnome"
 mkdir "$doctor_home/.bash_profile" "$doctor_home/.gpg-agent-gnome"
 nonreg_doc_rc=0
 nonreg_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || nonreg_doc_rc=$?
@@ -29010,6 +29074,7 @@ fi
 
 # Helper to set up clean KWallet fixture
 reset_doctor_gnome_fixture
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
 rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
 printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
 cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
@@ -29117,7 +29182,8 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
 fi
 
 # 10) KWallet backend with custom XDG_CONFIG_HOME: mismatched wallet respects XDG_CONFIG_HOME
-mkdir -p "$doctor_dir/custom_conf"
+mkdir -p "$doctor_dir/custom_conf/autostart"
+cp "$doctor_home/$gpg_tty_entry" "$doctor_dir/custom_conf/autostart/"
 cat >"$doctor_dir/custom_conf/kwalletrc" <<'EOF'
 [Wallet]
 Default Wallet=otherwallet
@@ -29308,6 +29374,7 @@ if [[ $EUID -ne 0 ]]; then
 
   # 7) A helper that is not a regular file next to an unreadable one gets both remedies on one line
   reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.gpg-agent-gnome"
   mkdir "$doctor_home/.gpg-agent-gnome"
   printf '# kwallet helper\n' >"$doctor_home/.gpg-agent-kwallet"
   chmod 000 "$doctor_home/.gpg-agent-kwallet"
@@ -29397,6 +29464,7 @@ if [[ $EUID -ne 0 ]]; then
   printf '# gnome helper\n' >"$doctor_home/.gpg-agent-gnome"
   chmod 000 "$doctor_home/.gpg-agent-gnome"
   mkdir -p "$doctor_dir/dir_link_target"
+  rm -rf "$doctor_home/.config/autostart"
   ln -s "$doctor_dir/dir_link_target" "$doctor_home/.config/autostart"
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -29421,6 +29489,7 @@ fi
 if [[ $EUID -ne 0 ]]; then
   own_report=""
   reset_doctor_gnome_fixture
+  rm -rf "$doctor_home/.config/autostart"
   ln -s /usr/share "$doctor_home/.config/autostart"
   # A foreign home, a directory below it, and paths inside and outside this user's home.
   # The owner shown by stat can be nobody on a rootless mount.
@@ -29716,10 +29785,6 @@ doc_outdated_report=""
 
 # 1) Up-to-date bundled dotfiles (~/.bash_profile, active launcher, GPG helper, autostart entry) give no Outdated dotfiles warning
 reset_doctor_gnome_fixture
-mkdir -p "$doctor_home/.config/autostart"
-cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$doctor_home/.gpg-agent-gnome"
-chmod 744 "$doctor_home/.gpg-agent-gnome"
-cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"Outdated dotfiles"* || "$doc_out" == *"WARN"* ]]; then
@@ -33414,6 +33479,51 @@ if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"outside HOME"* ]]; th
   fix_report+=" zsh-outside-home-fix rc=$fx_rc out=[$fx_out];"
 fi
 
+# Remove each GPG file separately. A valid edited launcher and the other GPG file must survive --fix.
+for fx_gpg_de in i3 plasma; do
+  if (
+    export XDG_CONFIG_HOME="$fix_home/config root"
+    reset_fix_fixture "$fx_gpg_de" || exit 1
+    launcher="$fix_home/.xinitrc" helper="$fix_home/.gpg-agent-gnome" inactive="$fix_home/.gpg-agent-kwallet"
+    if [[ "$fx_gpg_de" == plasma ]]; then
+      launcher="$fix_home/.wayland-session" helper="$fix_home/.gpg-agent-kwallet" inactive="$fix_home/.gpg-agent-gnome"
+    fi
+    entry="$XDG_CONFIG_HOME/autostart/lightxdm-gpg-agent-tty.desktop"
+    [[ ! -e "$inactive" && -f "$entry" && -f "$helper" ]] || exit 1
+    printf '\n# my launcher\n' >>"$launcher"
+    cp -- "$launcher" "$fix_dir/edited-launcher"
+    for missing in "$entry" "$helper"; do
+      other="$entry" template="$REPO_ROOT/dotfiles/.gpg-agent-gnome" mode=744
+      if [[ "$missing" == "$entry" ]]; then
+        other="$helper" template="$REPO_ROOT/dotfiles/${entry##*/}" mode=644
+        install -Dm644 "$template" "$fix_home/$gpg_tty_entry"
+      else
+        printf '# inactive desktop helper\n' >"$inactive"
+      fi
+      printf '\n# keep this edit\n' >>"$other"
+      rm -- "$missing"
+      rc=0
+      diagnosis="$(run_fix_cmd --doctor 2>&1)" || rc=$?
+      [[ $rc -eq 1 && "$diagnosis" == *"Helper dotfiles: FAIL ($missing is missing"*'--fix)'* ]] || exit 1
+      preview="$(run_fix_cmd --fix --dry-run 2>&1)" || exit 1
+      [[ ! -e "$missing" && "$preview" == *"Dotfile: $missing"* && "$preview" != *"Dotfile: $other"* &&
+        "$preview" != *"Dotfile: $launcher"* ]] || exit 1
+      run_fix_cmd --fix >/dev/null 2>&1 && cmp -s "$missing" "$template" && [[ "$(stat -c %a "$missing")" == "$mode" ]] &&
+        cmp -s "$launcher" "$fix_dir/edited-launcher" && grep -Fxq '# keep this edit' "$other" &&
+        [[ ! -s "$fix_sudo_log" ]] || exit 1
+      if [[ "$missing" == "$entry" ]]; then
+        [[ ! -e "$inactive" ]] || exit 1
+      else
+        grep -Fxq '# inactive desktop helper' "$inactive" || exit 1
+      fi
+    done
+  ); then
+    pass "--doctor identifies each missing $fx_gpg_de GPG file and --fix restores only that file"
+  else
+    fail "diagnosis and individual GPG autostart/helper repair ($fx_gpg_de)"
+  fi
+done
+
 # 9. Broken helper/.bash_profile symlinks trigger home recovery cleanly and pass --doctor;
 # unsafe ~/.config*, installed-dotfiles, and unreadable/non-regular dotfile targets fail before sudo
 reset_fix_fixture i3
@@ -36852,13 +36962,16 @@ if [[ $du_empty_hdr_rc -eq 0 || "$du_empty_hdr_out" == *"Dotfile updates (accept
 fi
 
 printf '#!/bin/bash\nexec xfce4-session\n' >"$du_case/home/.xinitrc.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$du_case/home/$gpg_tty_entry.lightxdm-new"
 : >"$du_rec_file"
 set +e
-du_slash_out="$(HOME="$du_case/home/" USER="testuser" XDG_STATE_HOME="$du_case/home/.local/state" \
+du_slash_out="$(HOME="$du_case/home///" USER="testuser" XDG_STATE_HOME="$du_case/home/.local/state" \
   bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1)"
 du_slash_rc=$?
 set -e
-if [[ $du_slash_rc -ne 0 ]] || ! grep -Fqx "$(sha256sum <"$du_case/home/.xinitrc" | awk '{print $1}')  .xinitrc" "$du_rec_file"; then
+if [[ $du_slash_rc -ne 0 || -e "$du_case/home/$gpg_tty_entry.lightxdm-new" ]] ||
+  ! grep -Fqx "$(sha256sum <"$du_case/home/.xinitrc" | awk '{print $1}')  .xinitrc" "$du_rec_file" ||
+  ! grep -Fqx "$(sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" | awk '{print $1}')  $gpg_tty_entry" "$du_rec_file"; then
   du_ok=0
   du_report+=" [trailing-slash-home rc=$du_slash_rc rec=$(cat "$du_rec_file") out=$du_slash_out]"
 fi

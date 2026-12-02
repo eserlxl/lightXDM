@@ -10,10 +10,14 @@ When you log in, your session script (`~/.xinitrc` on X11 desktops, `~/.wayland-
 2. Points `SSH_AUTH_SOCK` at the `gpg-agent` SSH socket when `enable-ssh-support` is present in `~/.gnupg/gpg-agent.conf` (`$GNUPGHOME/gpg-agent.conf` when `GNUPGHOME` is set).
 3. If `SSH_AUTH_SOCK` is still empty, exports the first agent socket found: OpenSSH's `$XDG_RUNTIME_DIR/ssh-agent.socket` (`ssh-agent.socket`), then the GCR SSH agent's `$XDG_RUNTIME_DIR/gcr/ssh` (`gcr-ssh-agent.socket`).
 4. Refreshes the agent's startup tty with `gpg-connect-agent updatestartuptty /bye`.
-5. On every desktop, `~/.config/autostart/lightxdm-gpg-agent-tty.desktop` re-runs that refresh inside the session, so SSH passphrase prompts reach the desktop on Wayland, where the helper runs before the compositor starts.
+5. On every desktop, `autostart/lightxdm-gpg-agent-tty.desktop` re-runs that refresh inside the session, so SSH passphrase prompts reach the desktop on Wayland, where the helper runs before the compositor starts. lightXDM installs the entry under an absolute `$XDG_CONFIG_HOME` and uses `~/.config` when the variable is unset, empty, or relative.
    The entry runs once at login and exits, so Plasma's System Settings Autostart page lists it as "Not running", which is expected. To confirm it ran, `gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye | tr '\0' '\n' | grep DISPLAY` prints data lines such as `D WAYLAND_DISPLAY=wayland-1` and, with Xwayland, `D DISPLAY=:0` on a Wayland session; the leading `D` marks a `gpg-connect-agent` data line. On X11 the session script's own refresh (step 4) already records `DISPLAY`, so this check confirms the autostart entry only on a Wayland session.
 
 A custom compositor without XDG autostart support needs `gpg-connect-agent updatestartuptty /bye` in its own startup.
+
+Run `bash install.sh --doctor` to check for a missing autostart entry or GPG helper for the installed desktop. If those files are all that need repair, `bash install.sh --fix` restores them individually and preserves edits to the launcher. Use `bash install.sh --fix --dry-run` to preview the repair.
+
+Uninstall reads the recorded autostart paths and also checks the old `~/.config/autostart` location. If you set a custom `XDG_STATE_HOME`, pass it through sudo so uninstall can read the record there, for example with `sudo XDG_STATE_HOME="$XDG_STATE_HOME" bash uninstall.sh`.
 
 These scripts do not enable a `pinentry-program` or desktop keyring integration by default; run `bash install.sh --setup-gpg auto` (with optional `--gpg-ssh` and `--dry-run`) to configure them automatically, or edit `~/.gnupg/gpg-agent.conf` manually.
 

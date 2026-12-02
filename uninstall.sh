@@ -395,8 +395,8 @@ is_past_lightxdm_template() {
     .bash_profile) pathspec='dotfiles/.bash_profile' ;;
     .xinitrc) pathspec='dotfiles/.xinitrc*' ;;
     .wayland-session) pathspec='dotfiles/.wayland-session-*' ;;
+    autostart/lightxdm-gpg-agent-tty.desktop | */autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
     .gpg-agent-*) pathspec='dotfiles/.gpg-agent-*' ;;
-    .config/autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
     *) return 1 ;;
   esac
   [[ -f "$file" && ! -L "$file" ]] || return 1
@@ -420,14 +420,25 @@ recorded_dotfile_sum() {
   [[ -z "$sum" ]] || printf '%s\n' "$sum"
 }
 
+# Set the path in $3 and check its parents. In-home paths are relative to $2. An external GPG
+# autostart entry or a custom state record can be absolute.
+resolve_uninstall_dotfile() {
+  if [[ "$1" == /* ]]; then
+    printf -v "$3" '%s' "$1"
+    TARGET_HOME=/ home_parent_is_safe "${1#/}"
+  else
+    printf -v "$3" '%s/%s' "${2%/}" "$1"
+    home_parent_is_safe "$1"
+  fi
+}
+
 # Restore or remove user dotfiles
 matches_lightxdm_template() {
   local dotfile="$1"
   local mode="${2:-}"
   local home path
-  home_parent_is_safe "$dotfile" || return 1
   home="$(normalize_home_path "${TARGET_HOME:-}")"
-  path="$home/$dotfile"
+  resolve_uninstall_dotfile "$dotfile" "$home" path || return 1
   if [[ ! -f "$path" || -L "$path" || ! -r "$path" ]]; then
     return 1
   fi
@@ -439,7 +450,7 @@ matches_lightxdm_template() {
     .gpg-agent-gnome | .gpg-agent-kwallet)
       templates=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
       ;;
-    .config/autostart/lightxdm-gpg-agent-tty.desktop)
+    autostart/lightxdm-gpg-agent-tty.desktop | */autostart/lightxdm-gpg-agent-tty.desktop)
       templates=("$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
       ;;
     .wayland-session)
@@ -463,7 +474,7 @@ matches_lightxdm_template() {
     fi
   done
   if [[ "$mode" != "--bundled-only" ]]; then
-    recorded_sum="$(recorded_dotfile_sum "$dotfile")"
+    recorded_sum="${3:-$(recorded_dotfile_sum "$dotfile")}"
     if [[ -n "$recorded_sum" ]]; then
       path_sum="$(sha256sum < "$path")"
       if [[ "${path_sum%% *}" == "$recorded_sum" ]]; then
@@ -645,146 +656,189 @@ cleanup_shell_hooks() {
 }
 
 cleanup_home_dotfiles() {
-  local dry_run="${1:-0}" home dotfile past_backup rc
+  local dry_run="${1:-0}" home dotfile path past_backup rc
   local df_action df_rm_new df_rm_past df_rm_absent df_edited_backup
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
-  cleanup_shell_hooks "${1:-0}"
-  for dotfile in .bash_profile .xinitrc .wayland-session .gpg-agent-kwallet .gpg-agent-gnome .config/autostart/lightxdm-gpg-agent-tty.desktop; do
+  local entry=autostart/lightxdm-gpg-agent-tty.desktop line key config_rel LC_ALL=C
+  local dotfiles=(.bash_profile .xinitrc .wayland-session .gpg-agent-kwallet .gpg-agent-gnome ".config/$entry")
+  local -A autostart_sums=([".config/$entry"]="")
+  # sudo can clear XDG_CONFIG_HOME. Include every installed location and the pre-XDG default.
+  if [[ "${XDG_CONFIG_HOME:-}" == /* && "$XDG_CONFIG_HOME" != *$'\n'* ]] &&
+    config_rel="$(resolve_home_subpath / "$XDG_CONFIG_HOME")"; then
+    key="/${config_rel:+$config_rel/}$entry"
+    key="${key#"${home%/}/"}"
+    if [[ -z "${autostart_sums[$key]+x}" ]]; then
+      dotfiles+=("$key")
+      autostart_sums[$key]=""
+    fi
+  fi
+  local records=(.local/state/lightxdm/installed-dotfiles) record contents state_rel
+  if [[ "${XDG_STATE_HOME:-}" == /* && "$XDG_STATE_HOME" != *$'\n'* ]] &&
+    state_rel="$(resolve_home_subpath / "$XDG_STATE_HOME")"; then
+    record="/${state_rel:+$state_rel/}lightxdm/installed-dotfiles"
+    record="${record#"${home%/}/"}"
+    [[ "$record" == "${records[0]}" ]] || records+=("$record")
+  fi
+  for record in "${records[@]}"; do
+    rc=0
+    resolve_uninstall_dotfile "$record" "$home" path || rc=$?
+    if [[ $rc -ne 3 ]]; then
+      [[ $rc -eq 0 && ! -L "$path" && -f "$path" ]] || continue
+    fi
+    if [[ $rc -eq 3 ]] || ! contents="$(cat -- "$path" 2>/dev/null)"; then
+      dry_warn_err "Warning: Cannot read $path to locate installed GPG autostart entries."
+      [[ $dry_run -eq 1 ]] || return 1
+      DRY_NEEDS_ROOT=true
+      continue
+    fi
+    while IFS= read -r line; do
+      [[ "${line:64:2}" == "  " && "${line:0:64}" =~ ^[0-9a-f]{64}$ ]] || continue
+      key="${line:66}"
+      if [[ "$key" != "$entry" && "$key" != */"$entry" ]] || ! is_safe_rel_hook_path "${key#/}"; then
+        continue
+      fi
+      key="${key#"${home%/}/"}"
+      [[ -n "${autostart_sums[$key]+x}" ]] || dotfiles+=("$key")
+      autostart_sums[$key]="${line:0:64}"
+    done <<<"$contents"
+  done
+  cleanup_shell_hooks "$dry_run"
+  for dotfile in "${dotfiles[@]}"; do
     df_action="absent"
     df_rm_new=false
     df_rm_past=false
     df_rm_absent=false
     df_edited_backup=""
     rc=0
-    home_parent_is_safe "$dotfile" || rc=$?
+    resolve_uninstall_dotfile "$dotfile" "$home" path || rc=$?
     if [[ $rc -ne 0 ]]; then
       if [[ $rc -eq 2 ]]; then
-        dry_warn_err "Warning: Refusing symlinked directory along $home/$dotfile."
-        [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$home/$dotfile" "refused-symlink-dir" false false false ""
+        dry_warn_err "Warning: Refusing symlinked directory along $path."
+        [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$path" "refused-symlink-dir" false false false ""
       elif [[ $rc -eq 3 ]]; then
         if [[ $dry_run -eq 1 ]]; then
-          dry_action "Skipped check on $home/$dotfile (parent directory unsearchable without root)."
+          dry_action "Skipped check on $path (parent directory unsearchable without root)."
           DRY_NEEDS_ROOT=true
-          append_dry_dotfile_json "$dotfile" "$home/$dotfile" "unknown-needs-root" false false false ""
+          append_dry_dotfile_json "$dotfile" "$path" "unknown-needs-root" false false false ""
         else
-          dry_warn_err "Warning: Cannot access parent directory of $home/$dotfile; skipping dotfile cleanup."
+          dry_warn_err "Warning: Cannot access parent directory of $path; skipping dotfile cleanup."
           return 1
         fi
       else
-        [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$home/$dotfile" "absent" false false false ""
+        [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$path" "absent" false false false ""
       fi
       continue
     fi
     # The current template install.sh --update put beside a dotfile the user edited.
-    if [[ -f "$home/${dotfile}.lightxdm-new" && ! -L "$home/${dotfile}.lightxdm-new" ]]; then
+    if [[ -f "$path.lightxdm-new" && ! -L "$path.lightxdm-new" ]]; then
       df_rm_new=true
       if [[ $dry_run -eq 1 ]]; then
-        dry_action "Would remove $home/${dotfile}.lightxdm-new."
+        dry_action "Would remove $path.lightxdm-new."
       else
-        echo "Removing $home/${dotfile}.lightxdm-new..."
-        rm -f -- "$home/${dotfile}.lightxdm-new"
+        echo "Removing $path.lightxdm-new..."
+        rm -f -- "$path.lightxdm-new"
       fi
     fi
     past_backup=0
     # A backup equal to an older bundled template is a lightXDM file an earlier install backed up
     # as the user's original: drop it and treat the dotfile as one lightXDM created.
-    if [[ -r "$home/${dotfile}.lightxdm.bak" ]] && is_past_lightxdm_template "$home/${dotfile}.lightxdm.bak" "$dotfile"; then
+    if [[ -r "$path.lightxdm.bak" ]] && is_past_lightxdm_template "$path.lightxdm.bak" "$dotfile"; then
       df_rm_past=true
       if [[ $dry_run -eq 1 ]]; then
-        dry_action "Would remove $home/${dotfile}.lightxdm.bak (a file from an earlier lightXDM version)."
+        dry_action "Would remove $path.lightxdm.bak (a file from an earlier lightXDM version)."
       else
-        echo "Removing $home/${dotfile}.lightxdm.bak (a file from an earlier lightXDM version)..."
-        rm -f -- "$home/${dotfile}.lightxdm.bak"
+        echo "Removing $path.lightxdm.bak (a file from an earlier lightXDM version)..."
+        rm -f -- "$path.lightxdm.bak"
       fi
       past_backup=1
     fi
-    if [[ $past_backup -eq 0 ]] && [[ -e "$home/${dotfile}.lightxdm.bak" || -L "$home/${dotfile}.lightxdm.bak" ]]; then
-      local backup_msg="Would restore $home/$dotfile from backup."
+    if [[ $past_backup -eq 0 ]] && [[ -e "$path.lightxdm.bak" || -L "$path.lightxdm.bak" ]]; then
+      local backup_msg="Would restore $path from backup."
       df_action="restore-from-backup"
-      if [[ -e "$home/$dotfile" || -L "$home/$dotfile" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$home/$dotfile" && ! -r "$home/$dotfile" ]]; then
-          backup_msg="Would restore $home/$dotfile from backup (existing file unreadable without root to check edits)."
+      if [[ -e "$path" || -L "$path" ]]; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
+          backup_msg="Would restore $path from backup (existing file unreadable without root to check edits)."
           DRY_NEEDS_ROOT=true
           df_action="restore-from-backup-unreadable"
-        elif matches_lightxdm_template "$dotfile"; then
+        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}"; then
           if [[ $dry_run -eq 0 ]]; then
-            rm -f -- "$home/$dotfile"
+            rm -f -- "$path"
           fi
         else
           DRY_LAST_EDITED_DEST=""
-          save_edited_dotfile "$home/$dotfile" "$dry_run"
+          save_edited_dotfile "$path" "$dry_run"
           df_edited_backup="$DRY_LAST_EDITED_DEST"
           df_action="save-edited-and-restore-from-backup"
         fi
       fi
       if [[ $dry_run -eq 1 ]]; then
         dry_action "$backup_msg"
-        if [[ -e "$home/${dotfile}.lightxdm.absent" || -L "$home/${dotfile}.lightxdm.absent" ]]; then
-          dry_action "Would remove $home/${dotfile}.lightxdm.absent."
+        if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
+          dry_action "Would remove $path.lightxdm.absent."
           df_rm_absent=true
         fi
       else
-        echo "Restoring $home/$dotfile from backup..."
-        mv -T -- "$home/${dotfile}.lightxdm.bak" "$home/$dotfile"
-        rm -f -- "$home/${dotfile}.lightxdm.absent"
+        echo "Restoring $path from backup..."
+        mv -T -- "$path.lightxdm.bak" "$path"
+        rm -f -- "$path.lightxdm.absent"
       fi
-    elif [[ $past_backup -eq 1 || -e "$home/${dotfile}.lightxdm.absent" || -L "$home/${dotfile}.lightxdm.absent" ]]; then
+    elif [[ $past_backup -eq 1 || -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
       df_action="remove-markers"
-      if [[ -e "$home/$dotfile" || -L "$home/$dotfile" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$home/$dotfile" && ! -r "$home/$dotfile" ]]; then
-          dry_action "Skipped check on $home/$dotfile (unreadable without root)."
+      if [[ -e "$path" || -L "$path" ]]; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
+          dry_action "Skipped check on $path (unreadable without root)."
           DRY_NEEDS_ROOT=true
           df_action="unknown-needs-root"
-        elif matches_lightxdm_template "$dotfile"; then
+        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}"; then
           df_action="remove"
           if [[ $dry_run -eq 1 ]]; then
-            dry_action "Would remove $home/$dotfile."
+            dry_action "Would remove $path."
           else
-            echo "Removing $home/$dotfile..."
-            rm -f -- "$home/$dotfile"
+            echo "Removing $path..."
+            rm -f -- "$path"
           fi
         else
           DRY_LAST_EDITED_DEST=""
-          save_edited_dotfile "$home/$dotfile" "$dry_run"
+          save_edited_dotfile "$path" "$dry_run"
           df_edited_backup="$DRY_LAST_EDITED_DEST"
           df_action="save-edited"
         fi
       fi
       if [[ $dry_run -eq 1 ]]; then
-        if [[ -e "$home/${dotfile}.lightxdm.absent" || -L "$home/${dotfile}.lightxdm.absent" ]]; then
-          dry_action "Would remove $home/${dotfile}.lightxdm.absent."
+        if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
+          dry_action "Would remove $path.lightxdm.absent."
           df_rm_absent=true
         fi
       else
-        rm -f -- "$home/${dotfile}.lightxdm.absent"
+        rm -f -- "$path.lightxdm.absent"
       fi
-    elif [[ -e "$home/$dotfile" || -L "$home/$dotfile" ]]; then
-      if [[ $dry_run -eq 1 && ! -L "$home/$dotfile" && ! -r "$home/$dotfile" ]]; then
-        dry_action "Skipped check on $home/$dotfile (unreadable without root)."
+    elif [[ -e "$path" || -L "$path" ]]; then
+      if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
+        dry_action "Skipped check on $path (unreadable without root)."
         DRY_NEEDS_ROOT=true
         df_action="unknown-needs-root"
       elif matches_lightxdm_template "$dotfile" --bundled-only; then
         df_action="remove"
         if [[ $dry_run -eq 1 ]]; then
-          dry_action "Would remove $home/$dotfile."
+          dry_action "Would remove $path."
         else
-          echo "Removing $home/$dotfile..."
-          rm -f -- "$home/$dotfile"
+          echo "Removing $path..."
+          rm -f -- "$path"
         fi
       else
         df_action="keep"
         if [[ $dry_run -eq 1 ]]; then
-          dry_action "Would keep $home/$dotfile (not an unmodified lightXDM template)."
+          dry_action "Would keep $path (not an unmodified lightXDM template)."
         else
-          echo "Keeping $home/$dotfile (not an unmodified lightXDM template)."
+          echo "Keeping $path (not an unmodified lightXDM template)."
         fi
       fi
     elif [[ "$df_rm_new" == true ]]; then
       df_action="remove-pending-update"
     fi
     if [[ $dry_run -eq 1 ]]; then
-      append_dry_dotfile_json "$dotfile" "$home/$dotfile" "$df_action" "$df_rm_new" "$df_rm_past" "$df_rm_absent" "$df_edited_backup"
+      append_dry_dotfile_json "$dotfile" "$path" "$df_action" "$df_rm_new" "$df_rm_past" "$df_rm_absent" "$df_edited_backup"
     fi
   done
 }
@@ -1724,7 +1778,7 @@ uninstall_home() {
     as_target=(setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env --)
   fi
   # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
-  "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" \
+  "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" XDG_STATE_HOME="${XDG_STATE_HOME:-}" \
     bash -ec '
       source "$1"
       cleanup_home_dotfiles
@@ -1864,8 +1918,8 @@ main() {
         echo "Error: Refusing symlinked target home directory: $TARGET_HOME is a symlink to $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. $home_fix." >&2
         exit 1
       fi
-      # The shell hook cleanup reads ZDOTDIR and XDG_CONFIG_HOME under the target home.
-      for env_name in ZDOTDIR XDG_CONFIG_HOME; do
+      # Home cleanup reads shell hook and GPG autostart paths and the dotfile record.
+      for env_name in ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME; do
         env_value="${!env_name-}"
         if [[ "$env_value" == "$TARGET_HOME" || "$env_value" == "$TARGET_HOME/"* ]]; then
           printf -v "$env_name" '%s' "$HOME_LINK_REAL${env_value#"$TARGET_HOME"}"

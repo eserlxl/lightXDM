@@ -815,8 +815,8 @@ is_past_lightxdm_template() {
     .bash_profile) pathspec='dotfiles/.bash_profile' ;;
     .xinitrc) pathspec='dotfiles/.xinitrc*' ;;
     .wayland-session) pathspec='dotfiles/.wayland-session-*' ;;
+    autostart/lightxdm-gpg-agent-tty.desktop | */autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
     .gpg-agent-*) pathspec='dotfiles/.gpg-agent-*' ;;
-    .config/autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
     *) return 1 ;;
   esac
   [[ -f "$file" && ! -L "$file" ]] || return 1
@@ -898,6 +898,11 @@ _path_parent_issue() {
 }
 
 home_target_parent_is_safe() {
+  # An absolute XDG config directory can live outside HOME. Walk its parents from / in that case.
+  if [[ "$1" == /* && "$1" == */autostart/lightxdm-gpg-agent-tty.desktop && "$1" != "${HOME%/}/"* ]]; then
+    HOME=/ _path_parent_issue "$1" home
+    return
+  fi
   _path_parent_issue "$1" home
 }
 
@@ -2533,7 +2538,8 @@ read_record_lines() {
   wait "$!"
 }
 
-# Record what lightXDM just wrote into home dotfile $1 ("<sha256>  <path under HOME>" per line).
+# Record "<sha256>  <path>" per line. Paths under HOME stay relative, including the legacy
+# .config/autostart entry. An XDG autostart entry outside HOME keeps its absolute path.
 record_dotfile() {
   local target="$1" file dir rel sum line lines=() kept=() tmp="" LC_ALL=C
   file="$(dotfile_record_file)"
@@ -2689,25 +2695,69 @@ copy_dotfile() {
   record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file); --update will treat it as edited."
 }
 
+# XDG ignores relative config roots. An empty argument selects the legacy default explicitly.
+# Keep the path lexical so the dotfile guards can see symlinks.
+gpg_autostart_file() {
+  local dir="${1-${XDG_CONFIG_HOME:-}}"
+  [[ "$dir" == /* ]] || dir="${HOME%/}/.config"
+  if [[ "$dir" == /* ]] && { [[ "$dir" == *$'\n'* ]] || ! dir="$(_normalize_abs_dir_path "$dir")"; }; then
+    log "Cannot resolve the GPG autostart directory: use a configuration path without newlines or '..' components."
+    return 1
+  fi
+  printf '%s/autostart/lightxdm-gpg-agent-tty.desktop\n' "${dir%/}"
+}
+
+# A pending update from before XDG_CONFIG_HOME support can still be waiting in ~/.config.
+dotfile_update_targets() {
+  local -n result="$1"
+  local home="$2" entry="$3" legacy
+  result=("$home/.bash_profile" "$home/.wayland-session" "$home/.xinitrc" "$home/.gpg-agent-gnome" "$home/.gpg-agent-kwallet")
+  [[ -z "$entry" ]] || result+=("$entry")
+  if [[ "${XDG_CONFIG_HOME:-}" == /* ]] && legacy="$(gpg_autostart_file '' 2>/dev/null)" &&
+    [[ "$entry" != "$legacy" ]] && home_target_parent_is_safe "$legacy" &&
+    [[ -e "$legacy.lightxdm-new" || -L "$legacy.lightxdm-new" ]]; then
+    result+=("$legacy")
+  fi
+}
+
+# The launcher sources the helper for its installed desktop. With no saved desktop, status can
+# still recognize a Plasma installation by its helper.
+gpg_helper_file() {
+  if [[ "$1" == plasma ]] || { [[ -z "$1" && ( -e "$HOME/.gpg-agent-kwallet" || -L "$HOME/.gpg-agent-kwallet" ) ]] &&
+    [[ ! -e "$HOME/.gpg-agent-gnome" && ! -L "$HOME/.gpg-agent-gnome" ]]; }; then
+    printf '%s\n' "$HOME/.gpg-agent-kwallet"
+  else
+    printf '%s\n' "$HOME/.gpg-agent-gnome"
+  fi
+}
+
+# Install or preview just the GPG files requested by the caller.
+copy_gpg_dotfiles() {
+  local preview="$1" target
+  shift
+  for target do
+    case "${target##*/}" in
+      lightxdm-gpg-agent-tty.desktop) copy_dotfile "$preview" 644 "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop" "$target" || return ;;
+      .gpg-agent-*) copy_dotfile "$preview" 744 "$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$target" || return ;;
+    esac
+  done
+}
+
 # Copy dotfiles to the user's home directory (or print destinations with preview=1).
 copy_dotfiles() {
   local de preview="${2:-0}"
   de=$1
-  local user_home
+  local user_home gpg_entry
   user_home=$HOME
+  gpg_entry="$(gpg_autostart_file)" || return
 
   if [[ $preview -eq 0 ]]; then
     log "Copying dotfiles to $user_home..."
   fi
   copy_dotfile "$preview" 644 "$SCRIPT_DIR/dotfiles/.bash_profile" "$user_home/.bash_profile" || return
 
-  if [[ "$de" == "plasma" ]]; then
-    copy_dotfile "$preview" 744 "$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$user_home/.gpg-agent-kwallet" || return
-  else
-    copy_dotfile "$preview" 744 "$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$user_home/.gpg-agent-gnome" || return
-  fi
   # The helper runs before a Wayland compositor starts; this re-runs its refresh inside the session.
-  copy_dotfile "$preview" 644 "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop" "$user_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" || return
+  copy_gpg_dotfiles "$preview" "$(gpg_helper_file "$de")" "$gpg_entry" || return
 
   local template base
   template="$(xinitrc_template "$de")" || return
@@ -5228,7 +5278,7 @@ show_install_status() {
     choices_state="not recorded; $PATH_ISSUE_AT cannot be written"
   fi
 
-  local template="" template_source="" template_text="" session_dotfile="" session_source="" gpg_dotfile="$HOME/.gpg-agent-gnome"
+  local template="" template_source="" template_text="" session_dotfile="" session_source=""
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
       if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
@@ -5252,7 +5302,6 @@ show_install_status() {
       template_source="error"
       template_text="error resolving template for $de (check ~/.config/lightxdm/)"
     fi
-    [[ "$de" == plasma ]] && gpg_dotfile="$HOME/.gpg-agent-kwallet"
   fi
 
   local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
@@ -5311,11 +5360,13 @@ show_install_status() {
       dotfile_sources+=("")
     fi
   fi
-  if [[ -z "$de" && ( -e "$HOME/.gpg-agent-kwallet" || -L "$HOME/.gpg-agent-kwallet" ) && ! ( -e "$HOME/.gpg-agent-gnome" || -L "$HOME/.gpg-agent-gnome" ) ]]; then
-    gpg_dotfile="$HOME/.gpg-agent-kwallet"
+  dotfile_targets+=("$(gpg_helper_file "$de")")
+  dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
+  local gpg_entry
+  if gpg_entry="$(gpg_autostart_file 2>/dev/null)"; then
+    dotfile_targets+=("$gpg_entry")
+    dotfile_sources+=("$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
   fi
-  dotfile_targets+=("$gpg_dotfile" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop")
-  dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
 
   local pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
@@ -7897,11 +7948,10 @@ run_doctor() {
     fi
   fi
 
-  local pending_files=() candidate_dot
-  for candidate_dot in \
-    "$HOME/.bash_profile" "$HOME/.wayland-session" "$HOME/.xinitrc" \
-    "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" \
-    "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
+  local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
+  gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
+  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
+  for candidate_dot in "${candidates[@]}"; do
     home_target_parent_is_safe "$candidate_dot" || continue
     if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
       pending_files+=("${candidate_dot}.lightxdm-new")
@@ -7913,18 +7963,15 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  local outdated_files=() doc_gpg_helper="$HOME/.gpg-agent-gnome"
+  local outdated_files=() doc_gpg_helper
+  doc_gpg_helper="$(gpg_helper_file "$de")"
   local doc_dot_targets=("$HOME/.bash_profile")
   local doc_dot_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
   if [[ -n "$active_launcher" && -n "$template" && -f "$template" && "$template" != "$HOME/.config/lightxdm/"* ]]; then
     doc_dot_targets+=("$active_launcher")
     doc_dot_sources+=("$template")
   fi
-  if [[ "$de" == plasma ]] || { [[ -z "$de" ]] && [[ -e "$HOME/.gpg-agent-kwallet" || -L "$HOME/.gpg-agent-kwallet" ]] &&
-    ! [[ -e "$HOME/.gpg-agent-gnome" || -L "$HOME/.gpg-agent-gnome" ]]; }; then
-    doc_gpg_helper="$HOME/.gpg-agent-kwallet"
-  fi
-  doc_dot_targets+=("$doc_gpg_helper" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop")
+  doc_dot_targets+=("$doc_gpg_helper" ${gpg_entry:+"$gpg_entry"})
   doc_dot_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
   local doc_dot_idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
   local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
@@ -7946,36 +7993,28 @@ run_doctor() {
   fi
 
   local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
+  local helper_restore_cmd="$recover_cmd"
   if [[ $installed_any -eq 1 ]]; then
     # --recover installs the autostart entry only into a real directory there, and --fix refuses to run until then.
-    if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
+    if [[ -n "$entry_error" ]]; then
+      diag_record_check "$json_mode" "GPG autostart directory" "fail" "$entry_error"
+      issues=$((issues + 1))
+    elif ! home_target_parent_is_safe "$gpg_entry"; then
       helper_bad_dir=1
-      helper_warns+=("$HOME/.config is not a real directory; lightXDM skips symlinks there")
-      helper_steps+=("make $HOME/.config a real directory (--fix refuses it until then)")
-    elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
+      helper_warns+=("$PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there")
+      helper_steps+=("make $PATH_ISSUE_AT a real directory (--fix refuses it until then)")
+    elif [[ -z "$home_wait" ]] && ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
       helper_bad_dir=1
-      helper_dir="$HOME/.config"
-    elif [[ -L "$HOME/.config/autostart" || ( -e "$HOME/.config/autostart" && ! -d "$HOME/.config/autostart" ) ]]; then
-      helper_bad_dir=1
-      helper_warns+=("$HOME/.config/autostart is not a real directory; lightXDM skips symlinks there")
-      helper_steps+=("make $HOME/.config/autostart a real directory (--fix refuses it until then)")
-    elif [[ -d "$HOME/.config/autostart" && ! -x "$HOME/.config/autostart" ]]; then
-      helper_bad_dir=1
-      helper_dir="$HOME/.config/autostart"
+      helper_dir="$PATH_ISSUE_AT"
     fi
   fi
   if [[ -n "$helper_dir" ]]; then
-    perm_fix u+rwx "$helper_dir"
     helper_issues+=("$helper_dir is unsearchable$PERM_OWNER")
     helper_steps+=("fix permissions on $helper_dir${PERM_FIX:+ ($PERM_FIX)}")
     [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
   fi
-  for helper_dot in \
-    "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" \
-    "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
-    # With no install recorded the directory checks above do not run, and a remedy through a symlinked
-    # ~/.config or ~/.config/autostart would act on a file outside the home.
-    if [[ "$helper_dot" == "$HOME/.config/"* ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
+  for helper_dot in "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" ${gpg_entry:+"$gpg_entry"}; do
+    if [[ "$helper_dot" == "$gpg_entry" ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
       continue
     fi
     if [[ -L "$helper_dot" ]]; then
@@ -7994,6 +8033,12 @@ run_doctor() {
       helper_issues+=("$helper_dot is unreadable$PERM_OWNER")
       helper_steps+=("fix permissions on $helper_dot${PERM_FIX:+ ($PERM_FIX)}")
       [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
+    elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
+      ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
+      helper_issues+=("$helper_dot is missing")
+      helper_restore_cmd="$install_cmd --fix"
+      [[ -n "$de" ]] || helper_restore_cmd+=" --de <id>"
+      helper_restore_cmd+="$dm_wait"
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
@@ -8008,10 +8053,10 @@ run_doctor() {
       printf -v helper_advice '%s && ' "${helper_fixes[@]}"
       helper_advice="fix with: ${helper_advice% && }"
     elif [[ ${#helper_steps[@]} -eq 0 ]]; then
-      helper_advice="inspect or restore with: $recover_cmd"
+      helper_advice="inspect or restore with: $helper_restore_cmd"
     else
       printf -v helper_advice '%s and ' "${helper_steps[@]}"
-      helper_advice="${helper_advice% and }, then run: $recover_cmd"
+      helper_advice="${helper_advice% and }, then run: $helper_restore_cmd"
     fi
     printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
     diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
@@ -8769,18 +8814,15 @@ run_recover() {
   fi
   copy_dotfiles "$target_de" "$preview" || return 1
 
-  local candidate_dot candidate_parent
-  for candidate_dot in \
-    "$HOME/.bash_profile" "$HOME/.wayland-session" "$HOME/.xinitrc" \
-    "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" \
-    "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
+  local candidates=() candidate_dot gpg_entry
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
+  for candidate_dot in "${candidates[@]}"; do
+    if ! home_target_parent_is_safe "$candidate_dot"; then
+      log "WARNING: Refusing to modify ${candidate_dot}.lightxdm-new inside unsafe directory $PATH_ISSUE_AT."
+      continue
+    fi
     if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
-      candidate_parent="${candidate_dot%/*}"
-      if [[ -L "$candidate_parent" ]] ||
-        { [[ "$candidate_dot" == "$HOME/.config/"* ]] && [[ -L "$HOME/.config" ]]; }; then
-        log "WARNING: Refusing to modify ${candidate_dot}.lightxdm-new inside symlinked directory $candidate_parent."
-        continue
-      fi
       if [[ $preview -eq 1 ]]; then
         printf 'Remove pending update: %s.lightxdm-new\n' "$candidate_dot"
       else
@@ -9055,8 +9097,9 @@ run_fix() {
     validate_setup_shell "$need_shell_hook" "$preview" || return 1
   fi
 
-  local fix_dir=""
-  for fix_dir in "$HOME/.config" "$HOME/.config/lightxdm" "$HOME/.config/autostart"; do
+  local fix_dir="" gpg_entry
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  for fix_dir in "$HOME/.config" "$HOME/.config/lightxdm"; do
     if [[ -L "$fix_dir" || ( -e "$fix_dir" && ! -d "$fix_dir" ) ]]; then
       log "ERROR: $fix_dir is not a real directory; lightXDM skips symlinks there."
       return 1
@@ -9065,6 +9108,13 @@ run_fix() {
       return 1
     fi
   done
+  if ! home_target_parent_is_safe "$gpg_entry"; then
+    log "ERROR: $PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there."
+    return 1
+  elif ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
+    log "ERROR: $PATH_ISSUE_AT is unsearchable; fix permissions before running --fix."
+    return 1
+  fi
 
   local fix_record="" fix_record_dir="" fix_record_parent_rc=0 fix_msg=""
   fix_record="$(dotfile_record_file)"
@@ -9092,9 +9142,9 @@ run_fix() {
     return 1
   fi
 
-  local active_gpg_helper="$HOME/.gpg-agent-gnome" inactive_gpg_helper="$HOME/.gpg-agent-kwallet"
+  local active_gpg_helper inactive_gpg_helper="$HOME/.gpg-agent-kwallet" missing_gpg=()
+  active_gpg_helper="$(gpg_helper_file "$target_de")"
   if [[ "$target_de" == plasma ]]; then
-    active_gpg_helper="$HOME/.gpg-agent-kwallet"
     inactive_gpg_helper="$HOME/.gpg-agent-gnome"
   fi
   # Only X11 mode reads ~/.xinitrc; both modes read an existing ~/.wayland-session (X11 moves it aside).
@@ -9102,8 +9152,7 @@ run_fix() {
   [[ "$expected_mode" == wayland ]] || fix_launchers+=("$xi")
   for fix_dot in \
     "${fix_launchers[@]}" "$HOME/.bash_profile" \
-    "$active_gpg_helper" "$inactive_gpg_helper" \
-    "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
+    "$active_gpg_helper" "$inactive_gpg_helper" "$gpg_entry"; do
     if [[ -f "$fix_dot" && ! -L "$fix_dot" && ! -r "$fix_dot" ]]; then
       perm_fix u+r "$fix_dot"
       log "ERROR: $fix_dot is unreadable$PERM_OWNER; fix permissions on $fix_dot${PERM_FIX:+ ($PERM_FIX)} before running --fix."
@@ -9121,12 +9170,12 @@ run_fix() {
     log "ERROR: Invalid Bash syntax in $inactive_gpg_helper; inspect or remove it before running --fix."
     return 1
   fi
-  for fix_dot in \
-    "$HOME/.bash_profile" \
-    "$active_gpg_helper" \
-    "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"; do
+  for fix_dot in "$HOME/.bash_profile" "$active_gpg_helper" "$gpg_entry"; do
     if [[ -L "$fix_dot" && ( ! -e "$fix_dot" || ! -f "$fix_dot" ) ]]; then
       need_home_recover=1
+    elif [[ "$fix_dot" != "$HOME/.bash_profile" && ! -e "$fix_dot" ]]; then
+      check_dotfile_copyable "$fix_dot" || return 1
+      missing_gpg+=("$fix_dot")
     fi
   done
   for fix_dot in "$HOME/.bash_profile" "$active_gpg_helper"; do
@@ -9229,7 +9278,7 @@ run_fix() {
   fi
 
   if [[ $preview -eq 1 ]]; then
-    if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
+    if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
       $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
       printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
       return 0
@@ -9256,8 +9305,11 @@ run_fix() {
     fi
     if [[ $need_home_recover -eq 1 ]]; then
       run_recover "$target_de" 1 "$need_shell_hook" || return 1
-    elif [[ -n "$need_shell_hook" ]]; then
-      apply_shell_hook "$need_shell_hook" 1 || return 1
+    else
+      copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
+      if [[ -n "$need_shell_hook" ]]; then
+        apply_shell_hook "$need_shell_hook" 1 || return 1
+      fi
     fi
     if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
       printf 'PAM probe: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$LOGIN_FILE"
@@ -9289,7 +9341,7 @@ run_fix() {
     return 0
   fi
 
-  if [[ $need_home_recover -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
+  if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
     if [[ $xauth_has_unrepairable -eq 1 ]]; then
       local xauth_advice=""
       check_xauthority xauth_advice || true
@@ -9357,8 +9409,16 @@ run_fix() {
 
   if [[ $need_home_recover -eq 1 ]]; then
     run_recover "$target_de" 0 "$need_shell_hook" || return 1
-  elif [[ -n "$need_shell_hook" ]]; then
-    apply_shell_hook "$need_shell_hook" 0 || return 1
+  else
+    for fix_dot in "${missing_gpg[@]}"; do
+      if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
+        log "Restoring missing $fix_dot"
+        copy_gpg_dotfiles 0 "$fix_dot" || return 1
+      fi
+    done
+    if [[ -n "$need_shell_hook" ]]; then
+      apply_shell_hook "$need_shell_hook" 0 || return 1
+    fi
   fi
 
   if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
@@ -11248,31 +11308,9 @@ run_dotfile_updates() {
     return 1
   fi
 
-  local -a targets=(
-    "$home/.bash_profile"
-    "$home/.wayland-session"
-    "$home/.xinitrc"
-    "$home/.gpg-agent-gnome"
-    "$home/.gpg-agent-kwallet"
-    "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
-  )
-  local -a modes=(644 755 755 744 744 644)
-
-  _dotfile_update_parent_safe() {
-    local target="$1"
-    if ! home_target_parent_is_safe "$target"; then
-      return 1
-    fi
-    if [[ "$target" == "$home/.config/"* ]]; then
-      if [[ -d "$home/.config" && ! -x "$home/.config" ]]; then
-        return 2
-      fi
-      if [[ -d "$home/.config/autostart" && ! -x "$home/.config/autostart" ]]; then
-        return 2
-      fi
-    fi
-    return 0
-  }
+  local targets=() gpg_entry
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  dotfile_update_targets targets "$home" "$gpg_entry"
 
   _print_dotfile_update_diff() {
     local target="$1" new_file="$2"
@@ -11371,14 +11409,10 @@ run_dotfile_updates() {
   }
 
   local -a pending_targets=() pending_news=() pending_modes=()
-  local idx=0 target="" new_file="" mode="" p_rc=0
-  for ((idx = 0; idx < ${#targets[@]}; idx++)); do
-    target="${targets[$idx]}"
+  local idx=0 target="" new_file="" mode=""
+  for target in "${targets[@]}"; do
     new_file="${target}.lightxdm-new"
-    mode="${modes[$idx]}"
-    p_rc=0
-    _dotfile_update_parent_safe "$target" || p_rc=$?
-    if [[ $p_rc -ne 0 ]]; then
+    if ! home_target_parent_is_safe "$target" || ! check_dotfile_dir_writable "$target" search 2>/dev/null; then
       log "WARNING: Skipping pending update check for $target (unsafe or unsearchable parent directory)."
       had_error=1
       continue
@@ -11400,6 +11434,11 @@ run_dotfile_updates() {
       had_error=1
       continue
     fi
+    case "${target##*/}" in
+      .xinitrc | .wayland-session) mode=755 ;;
+      .gpg-agent-*) mode=744 ;;
+      *) mode=644 ;;
+    esac
     pending_targets+=("$target")
     pending_news+=("$new_file")
     pending_modes+=("$mode")
