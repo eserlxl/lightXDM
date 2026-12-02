@@ -36958,6 +36958,7 @@ EOF
 cat <<'EOF' >"$sg_case/bin/sudo"
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${SG_SUDO_LOG:-/dev/null}"
+[[ -z "${SG_SUDO_APPEND:-}" ]] || printf '# edited during install\n' >>"$SG_SUDO_APPEND"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v | -k | -K | -n | -S) shift ;;
@@ -37196,14 +37197,15 @@ if [[ $sg_rm_full_rc -ne 0 || -e "$sg_conf" || "$(wc -l <"$sg_case/gpgconf.log")
   sg_report+=" [remove-full rc=$sg_rm_full_rc out=$sg_rm_full_out]"
 fi
 
-# Unmanaged pinentry-program stays untouched; malformed markers refused
-printf 'pinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+# An unmanaged pinentry stays untouched even when the proposed replacement is missing.
+printf 'pinentry-program %s/bin/pinentry-qt\n' "$sg_case" >"$sg_conf"
+sg_unm_sha="$(sha256sum <"$sg_conf")"
 set +e
-sg_unm_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_unm_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome 2>&1)"
 sg_unm_rc=$?
 set -e
 if [[ $sg_unm_rc -ne 0 || "$sg_unm_out" != *"Existing unmanaged pinentry-program already configured"* ||
-  "$(cat "$sg_conf")" != "pinentry-program /usr/bin/pinentry-curses" ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_sha" ||
   "$(wc -l <"$sg_case/gpgconf.log")" -ne 7 ]]; then
   sg_ok=0
   sg_report+=" [unmanaged rc=$sg_unm_rc out=$sg_unm_out]"
@@ -37214,12 +37216,12 @@ sg_unm_reloads="$(wc -l <"$sg_case/gpgconf.log")"
 set +e
 sg_unm_gssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
 sg_unm_gssh_rc=$?
-sg_unm_gssh_dry_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh --dry-run 2>&1)"
+sg_unm_gssh_dry_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome --gpg-ssh --dry-run 2>&1)"
 sg_unm_gssh_dry_rc=$?
 set -e
 if [[ $sg_unm_gssh_rc -ne 0 || "$sg_unm_gssh_out" != *"leaving untouched; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
   $sg_unm_gssh_dry_rc -ne 0 || "$sg_unm_gssh_dry_out" != *"(leaving untouched); --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
-  "$(cat "$sg_conf")" != "pinentry-program /usr/bin/pinentry-curses" ||
+  "$sg_unm_gssh_dry_out" == *"Pinentry executable not found"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_sha" ||
   "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_reloads" ]]; then
   sg_ok=0
   sg_report+=" [unmanaged-gpg-ssh rc=$sg_unm_gssh_rc out=$sg_unm_gssh_out dry_rc=$sg_unm_gssh_dry_rc dry=$sg_unm_gssh_dry_out]"
@@ -37457,12 +37459,12 @@ rm -rf "$sg_case/home/.gnupg" "$sg_case/home/.wayland-session" "$sg_case/home/.b
 printf '%s\n%s\n%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$sg_case/etc/pam.d/login"
 : >"$sg_case/sudo.log"
 set +e
-sg_comb_presudo_out="$(SG_SUDO_LOG="$sg_case/sudo.log" PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" \
+sg_comb_presudo_out="$(MACHINE_OWNER_FILE="$sg_case/etc/new-owner/owner-uid" SG_SUDO_LOG="$sg_case/sudo.log" PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" \
   run_sg_cmd --de plasma --no-packages --setup-gpg auto --gpg-ssh 2>&1)"
 sg_comb_presudo_rc=$?
 set -e
 if [[ $sg_comb_presudo_rc -eq 0 || "$sg_comb_presudo_out" != *"Pinentry executable not found"* ||
-  -s "$sg_case/sudo.log" || -e "$sg_case/home/.gnupg" || -e "$sg_case/home/.wayland-session" ]]; then
+  -s "$sg_case/sudo.log" || -e "$sg_case/etc/new-owner" || -e "$sg_case/home/.gnupg" || -e "$sg_case/home/.wayland-session" ]]; then
   sg_ok=0
   sg_report+=" [combined-presudo rc=$sg_comb_presudo_rc sudo=$(cat "$sg_case/sudo.log") out=$sg_comb_presudo_out]"
 fi
@@ -37470,10 +37472,11 @@ fi
 # A line outside the block that gpg-agent refuses also aborts it before sudo, not at the --setup-gpg step after the
 # install steps
 mkdir -p "$sg_case/home/.gnupg"
-printf 'enable-ssh-support # for ssh keys\n' >"$sg_conf"
+printf 'pinentry-program %s/bin/pinentry-gnome3\nenable-ssh-support # for ssh keys\n' "$sg_case" >"$sg_conf"
 : >"$sg_case/sudo.log"
 set +e
-sg_comb_ref_out="$(SG_SUDO_LOG="$sg_case/sudo.log" run_sg_cmd --de plasma --no-packages --setup-gpg kwallet 2>&1)"
+sg_comb_ref_out="$(SG_SUDO_LOG="$sg_case/sudo.log" PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" \
+  run_sg_cmd --de plasma --no-packages --setup-gpg kwallet 2>&1)"
 sg_comb_ref_rc=$?
 set -e
 if [[ $sg_comb_ref_rc -eq 0 || -s "$sg_case/sudo.log" || -e "$sg_case/home/.wayland-session" ||
@@ -37494,6 +37497,35 @@ if [[ $sg_comb_live_rc -ne 0 || ! -s "$sg_case/sudo.log" || ! -f "$sg_conf" ]] |
   ! grep -Fq "pam_kwallet5.so" "$sg_case/etc/pam.d/login"; then
   sg_ok=0
   sg_report+=" [combined-live rc=$sg_comb_live_rc out=$sg_comb_live_out]"
+fi
+
+# The desktop launcher is installed even when an unmanaged pinentry needs no Qt replacement.
+rm -f "$sg_case/home/.wayland-session"
+printf 'pinentry-program %s/bin/pinentry-gnome3\n' "$sg_case" >"$sg_conf"
+sg_comb_unm_sha="$(sha256sum <"$sg_conf")"
+sg_comb_unm_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_comb_unm_out="$(PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" run_sg_cmd --de plasma --no-packages --setup-gpg auto 2>&1)"
+sg_comb_unm_rc=$?
+set -e
+if [[ $sg_comb_unm_rc -ne 0 || "$sg_comb_unm_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  ! -f "$sg_case/home/.wayland-session" || "$(sha256sum <"$sg_conf")" != "$sg_comb_unm_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_comb_unm_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [combined-unmanaged rc=$sg_comb_unm_rc out=$sg_comb_unm_out]"
+fi
+
+# A GPG config edited after validation, while the install runs, is left as the user wrote it.
+rm -f "$sg_case/home/.wayland-session"
+printf 'default-cache-ttl 600\n' >"$sg_conf"
+set +e
+sg_comb_stale_out="$(SG_SUDO_APPEND="$sg_conf" run_sg_cmd --de plasma --no-packages --setup-gpg auto 2>&1)"
+sg_comb_stale_rc=$?
+set -e
+if [[ $sg_comb_stale_rc -eq 0 || "$sg_comb_stale_out" != *"GPG configuration changed since validation"* ]] ||
+  grep -q 'pinentry-program' "$sg_conf" || ! grep -Fxq '# edited during install' "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [combined-stale rc=$sg_comb_stale_rc out=$sg_comb_stale_out]"
 fi
 
 # Combined live --install-session --keyring kwallet --setup-gpg auto resolves context_keyring over default gnome

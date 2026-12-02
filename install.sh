@@ -5142,7 +5142,7 @@ inspect_gpg_setup_status() {
     elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
       GPG_SETUP_STATUS_SSH_BAD=1
     fi
-    # apply_gpg_setup's condition for leaving the file untouched.
+    # An outside pinentry-program is never replaced by --setup-gpg.
     if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
       GPG_SETUP_STATUS_PIN_OUTSIDE=1
     fi
@@ -10361,6 +10361,17 @@ _gpg_pinentry_bin() {
   esac
 }
 
+_check_gpg_pinentry_bin() {
+  local pinentry_bin="$1" preview="$2"
+  if [[ ! -f "$pinentry_bin" || ! -x "$pinentry_bin" ]]; then
+    if [[ $preview -eq 0 ]]; then
+      log "ERROR: Pinentry executable not found or not executable: $pinentry_bin. Install 'pinentry' (for example: sudo pacman -S pinentry) and re-run."
+      return 1
+    fi
+    log "WARNING: Pinentry executable not found: $pinentry_bin (install 'pinentry' before applying)."
+  fi
+}
+
 resolve_setup_gpg() {
   local spec="$1" context_de="${2:-}" context_keyring="${3:-}"
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -10463,9 +10474,13 @@ _reload_gpg_agent() {
   fi
 }
 
+# Store the edit in the caller's associative array before a combined install can write or use sudo.
 validate_setup_gpg() {
-  local spec="$1" preview="${2:-0}" gpg_ssh="${3:-0}" context_de="${4:-}" context_keyring="${5:-}"
-  local resolved="" pinentry_bin="" rel="" home="${HOME%/}" target="" marker_rc=0 line="" inside=0 refused_line=""
+  local -n edit="$1"
+  local spec="$2" preview="$3" gpg_ssh="$4" context_de="${5:-}" context_keyring="${6:-}"
+  local pinentry_bin="" rel="" home="${HOME%/}" target="" marker_rc=0 line="" inside=0
+  # Index findings by whether the line is outside (0) or inside (1) the managed block.
+  local -a refused_line=("" "") ssh_support=(0 0)
   case "$spec" in
     gnome | kwallet | auto | remove) ;;
     *)
@@ -10481,57 +10496,96 @@ validate_setup_gpg() {
   _check_home_relpath_safe "$rel" "$preview" "GPG configuration" "GPG agent config" || return 1
   [[ -n "$home" ]] || home="/"
   [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+  edit=([kind]=managed [rel]="$rel" [target]="$target" ["checked_sum"]="" [note]="" [include_ssh]=0)
   if [[ -f "$target" ]]; then
+    edit["checked_sum"]="$(sha256sum <"$target")" || return 1
     _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
       "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
-    [[ $marker_rc -ne 1 ]] || return 1
-    # gpg-agent refuses the whole file for a value-less pinentry-program line or an enable-ssh-support line with
-    # trailing text, and lines outside the block are not lightXDM's to change: like malformed markers, stop here,
-    # before a combined install's sudo and install steps.
-    if [[ "$spec" != "remove" ]]; then
-      while IFS= read -r line || [[ -n "$line" ]]; do
-        if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
-          inside=1
-        elif [[ "$line" == "$GPG_CONF_END" ]]; then
-          inside=0
-        elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
-          refused_line="a pinentry-program line without a value"
-        elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] &&
-          ! "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
-          refused_line="an enable-ssh-support line with trailing text"
-        fi
-      done <"$target"
-      if [[ -n "$refused_line" ]]; then
-        log "$target has $refused_line — fix or remove that line (gpg-agent does not start with it)."
-        return 1
+    [[ $marker_rc -eq 0 || $marker_rc -eq 2 ]] || return 1
+  fi
+  edit[marker_rc]="$marker_rc"
+  if [[ "$spec" == "remove" ]]; then
+    edit[kind]=remove
+    return 0
+  fi
+
+  if [[ -f "$target" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
+        inside=1
+      elif [[ "$line" == "$GPG_CONF_END" ]]; then
+        inside=0
+      elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+        refused_line[inside]="a pinentry-program line without a value"
+      elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
+        edit[kind]=unmanaged
+      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
+        ssh_support[inside]=1
+      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
+        refused_line[inside]="an enable-ssh-support line with trailing text"
       fi
+    done <"$target" || return 1
+    if [[ -n "${refused_line[0]}" ]]; then
+      log "$target has ${refused_line[0]} — fix or remove that line (gpg-agent does not start with it)."
+      return 1
     fi
   fi
-  if [[ "$spec" != "remove" ]]; then
-    resolved="$(resolve_setup_gpg "$spec" "$context_de" "$context_keyring")" || return 1
-    pinentry_bin="$(_gpg_pinentry_bin "$resolved")" || return 1
-    if [[ -z "$pinentry_bin" || "$pinentry_bin" == *$'\n'* || "$pinentry_bin" == *[[:space:]]* ]]; then
-      log "ERROR: Invalid pinentry executable path: $pinentry_bin"
-      return 1
+  edit[backend]="$(resolve_setup_gpg "$spec" "$context_de" "$context_keyring")" || return 1
+  if [[ "${edit[kind]}" == unmanaged ]]; then
+    if [[ -n "${refused_line[1]}" ]]; then
+      edit[note]="; $target has ${refused_line[1]} in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
     fi
-    if [[ $preview -eq 0 && ( ! -f "$pinentry_bin" || ! -x "$pinentry_bin" ) ]]; then
-      log "ERROR: Pinentry executable not found or not executable: $pinentry_bin. Install 'pinentry' (for example: sudo pacman -S pinentry) and re-run."
-      return 1
+    if [[ $gpg_ssh -eq 1 && ${ssh_support[0]} -eq 0 && ${ssh_support[1]} -eq 0 ]]; then
+      edit[note]+="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
+    fi
+    return 0
+  fi
+
+  pinentry_bin="$(_gpg_pinentry_bin "${edit[backend]}")" || return 1
+  if [[ -z "$pinentry_bin" || "$pinentry_bin" == *$'\n'* || "$pinentry_bin" == *[[:space:]]* ]]; then
+    log "ERROR: Invalid pinentry executable path: $pinentry_bin"
+    return 1
+  fi
+  if [[ $preview -eq 0 ]]; then
+    _check_gpg_pinentry_bin "$pinentry_bin" 0 || return 1
+  fi
+  edit[pinentry_bin]="$pinentry_bin"
+  if [[ $gpg_ssh -eq 1 ]]; then
+    if [[ ${ssh_support[0]} -eq 1 ]]; then
+      edit[note]=" (enable-ssh-support already configured outside managed block)"
+    else
+      edit[include_ssh]=1
+      edit[note]=" + enable-ssh-support"
     fi
   fi
   return 0
 }
 
 apply_gpg_setup() {
-  local spec="$1" preview="${2:-0}" gpg_ssh="${3:-0}" context_de="${4:-}" context_keyring="${5:-}"
-  local resolved="" pinentry_bin="" rel="" home="${HOME%/}" target="" parent_dir="" marker_rc=0
-  validate_setup_gpg "$spec" "$preview" "$gpg_ssh" "$context_de" "$context_keyring" || return 1
-  rel="$(_gpg_conf_relpath)" || return 1
-  [[ -n "$home" ]] || home="/"
-  [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
-  parent_dir="${target%/*}"
+  local -n gpg_plan="$1"
+  local preview="$2" target="${gpg_plan[target]}" marker_rc="${gpg_plan[marker_rc]}" ssh_note="${gpg_plan[note]}"
+  local parent_dir="${target%/*}"
+  if [[ "${gpg_plan[kind]}" == unmanaged ]]; then
+    if [[ $preview -eq 1 ]]; then
+      printf 'GPG configuration (%s): existing unmanaged pinentry-program found in %s (leaving untouched)%s\n' "${gpg_plan[backend]}" "$target" "$ssh_note"
+    else
+      log "Existing unmanaged pinentry-program already configured in $target; leaving untouched${ssh_note}."
+    fi
+    return 0
+  fi
 
-  if [[ "$spec" == "remove" ]]; then
+  # Package installation can take time. Only write to the safe path and contents we inspected.
+  _check_home_relpath_safe "${gpg_plan[rel]}" "$preview" "GPG configuration" "GPG agent config" || return 1
+  local current_sum=""
+  if [[ -f "$target" ]]; then
+    current_sum="$(sha256sum <"$target")" || return 1
+  fi
+  if [[ "$current_sum" != "${gpg_plan[checked_sum]}" ]]; then
+    log "GPG configuration changed since validation: $target. Re-run --setup-gpg."
+    return 1
+  fi
+
+  if [[ "${gpg_plan[kind]}" == remove ]]; then
     if [[ ! -f "$target" ]]; then
       if [[ $preview -eq 1 ]]; then
         printf 'GPG configuration: no %s found (nothing to remove)\n' "$target"
@@ -10540,8 +10594,6 @@ apply_gpg_setup() {
       fi
       return 0
     fi
-    _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
-      "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
     if [[ $marker_rc -eq 0 ]]; then
       if [[ $preview -eq 1 ]]; then
         printf 'GPG configuration: no managed lightXDM block in %s (leaving untouched)\n' "$target"
@@ -10550,7 +10602,6 @@ apply_gpg_setup() {
       fi
       return 0
     fi
-    [[ $marker_rc -eq 2 ]] || return 1
     local rm_tmp="" dest_tmp=""
     rm_tmp="$(mktemp)" || return 1
     if ! _write_managed_fenced_block "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "" "$rm_tmp"; then
@@ -10588,65 +10639,8 @@ apply_gpg_setup() {
     return 0
   fi
 
-  resolved="$(resolve_setup_gpg "$spec" "$context_de" "$context_keyring")" || return 1
-  pinentry_bin="$(_gpg_pinentry_bin "$resolved")" || return 1
-  if [[ $preview -eq 1 && ( ! -f "$pinentry_bin" || ! -x "$pinentry_bin" ) ]]; then
-    log "WARNING: Pinentry executable not found: $pinentry_bin (install 'pinentry' before applying)."
-  fi
-
-  local unmanaged_pinentry=0 unmanaged_ssh=0 managed_ssh=0 line="" inside=0 block_refused=""
-  if [[ -f "$target" ]]; then
-    _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 0 \
-      "Found incomplete lightXDM GPG markers in $target; remove them before rerunning --setup-gpg." || marker_rc=$?
-    [[ $marker_rc -ne 1 ]] || return 1
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
-        inside=1
-        continue
-      elif [[ "$line" == "$GPG_CONF_END" ]]; then
-        inside=0
-        continue
-      fi
-      if [[ $inside -eq 0 ]]; then
-        if [[ "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
-          unmanaged_pinentry=1
-        fi
-        if [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
-          unmanaged_ssh=1
-        fi
-      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
-        managed_ssh=1
-      elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
-        block_refused="an enable-ssh-support line with trailing text"
-      elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
-        block_refused="a pinentry-program line without a value"
-      fi
-    done <"$target"
-    if [[ $unmanaged_pinentry -eq 1 ]]; then
-      local ssh_skip=""
-      # validate_setup_gpg stops on these gpg-agent-refused lines only outside the block; here the block stays as it
-      # is too, so name such a line in it.
-      [[ -z "$block_refused" ]] ||
-        ssh_skip="; $target has $block_refused in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
-      [[ $gpg_ssh -eq 1 && $unmanaged_ssh -eq 0 && $managed_ssh -eq 0 ]] && ssh_skip+="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
-      if [[ $preview -eq 1 ]]; then
-        printf 'GPG configuration (%s): existing unmanaged pinentry-program found in %s (leaving untouched)%s\n' "$resolved" "$target" "$ssh_skip"
-      else
-        log "Existing unmanaged pinentry-program already configured in $target; leaving untouched${ssh_skip}."
-      fi
-      return 0
-    fi
-  fi
-
-  local include_ssh=0 ssh_note=""
-  if [[ $gpg_ssh -eq 1 ]]; then
-    if [[ $unmanaged_ssh -eq 1 ]]; then
-      ssh_note=" (enable-ssh-support already configured outside managed block)"
-    else
-      include_ssh=1
-      ssh_note=" + enable-ssh-support"
-    fi
-  fi
+  local resolved="${gpg_plan[backend]}" pinentry_bin="${gpg_plan[pinentry_bin]}" include_ssh="${gpg_plan[include_ssh]}"
+  _check_gpg_pinentry_bin "$pinentry_bin" "$preview" || return 1
 
   local block_file="" tmp="" dest_tmp=""
   block_file="$(mktemp)" || return 1
@@ -11548,6 +11542,8 @@ install_main() {
   local setup_shell=""
   local setup_gpg=""
   local gpg_ssh=0
+  # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
+  local -A gpg_edit
   local preflight_only=0
   local guided=0
   local doctor_only=0
@@ -12417,8 +12413,9 @@ EOF
       exit 1
     fi
     check_home_dir_safe || exit 1
+    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" || return 1
     local setup_gpg_status=0
-    apply_gpg_setup "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" || setup_gpg_status=$?
+    apply_gpg_setup gpg_edit "$dry_run" || setup_gpg_status=$?
     return "$setup_gpg_status"
   fi
 
@@ -12507,6 +12504,9 @@ EOF
   elif [[ $no_keyring -eq 0 ]]; then
     check_install_choices_path "$(install_choices_file)" "$de" || exit 1
   fi
+  if [[ -n "$setup_gpg" ]]; then
+    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" || return 1
+  fi
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
   if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
@@ -12551,7 +12551,7 @@ EOF
         apply_shell_hook "$setup_shell" 1 || return $?
       fi
       if [[ -n "$setup_gpg" ]]; then
-        apply_gpg_setup "$setup_gpg" 1 "$gpg_ssh" "$de" "$keyring" || return $?
+        apply_gpg_setup gpg_edit 1 || return $?
       fi
     else
       preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
@@ -12559,7 +12559,7 @@ EOF
         apply_shell_hook "$setup_shell" 1 || return $?
       fi
       if [[ -n "$setup_gpg" ]]; then
-        apply_gpg_setup "$setup_gpg" 1 "$gpg_ssh" "$de" "$keyring" || return $?
+        apply_gpg_setup gpg_edit 1 || return $?
       fi
     fi
     return $?
@@ -12567,9 +12567,6 @@ EOF
 
   if [[ -n "$setup_shell" ]]; then
     validate_setup_shell "$setup_shell" || exit 1
-  fi
-  if [[ -n "$setup_gpg" ]]; then
-    validate_setup_gpg "$setup_gpg" 0 "$gpg_ssh" "$de" "$keyring" || exit 1
   fi
   # Before sudo: --pam-only disables no display manager.
   if [[ $shared_login -eq 1 && $pam_only -eq 0 ]]; then
@@ -12739,7 +12736,7 @@ EOF
   fi
   if [[ -n "$setup_gpg" ]]; then
     install_step="apply_gpg_setup"
-    apply_gpg_setup "$setup_gpg" 0 "$gpg_ssh" "$de" "$keyring" || exit 1
+    apply_gpg_setup gpg_edit 0 || exit 1
     completed_steps+=("$install_step")
   fi
   local login_shell shell_profile="" shell_hint="" shell_hook_configured=0
