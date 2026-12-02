@@ -10911,8 +10911,12 @@ run_login_mode() {
       # Read while the record and the keyring lines are still there (installs before the record have only the lines).
       prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
     fi
-    _login_mode_keyring_only || return 1
-    enable_autologin "$real_user" || return 1
+    # Run the owner-checked writer and PAM cleanup together under the inherited machine lock.
+    # shellcheck disable=SC2016  # Expand the arguments in the privileged shell.
+    _login_mode_sudo_script -c '
+      source "$1/uninstall.sh" && source "$1/enable-autologin.sh" &&
+        change_autologin "$2" --remove-keyring
+    ' bash "$SCRIPT_DIR" "$real_user" || return 1
     update_install_choices_keyring "$prior_keyring" 1 "$target_de"
     log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
     return 0

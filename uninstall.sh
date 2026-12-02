@@ -1633,6 +1633,21 @@ preview_uninstall() {
   printf '\n}\n'
 }
 
+# Installs before 2026-11-03 used .lightxde.bak.<epoch>. The oldest one is the original.
+login_pam_backup() {
+  local backup="${LOGIN_FILE}.lightxdm.bak" oldest_epoch="" old_backup epoch
+  if [[ ! -f "$backup" || -L "$backup" ]]; then
+    for old_backup in "${LOGIN_FILE}".lightxde.bak.*; do
+      epoch="${old_backup##*.lightxde.bak.}"
+      if [[ -f "$old_backup" && ! -L "$old_backup" && "$epoch" =~ ^[0-9]+$ ]] && { [[ -z "$oldest_epoch" ]] || ((10#$epoch < 10#$oldest_epoch)); }; then
+        oldest_epoch="$epoch"
+        backup="$old_backup"
+      fi
+    done
+  fi
+  printf '%s\n' "$backup"
+}
+
 # Strip managed lines from a private copy and choose between that edit and the exact backup
 # before publishing either. A backup without its last newline may match after keyring removal.
 restore_login_pam() (
@@ -1694,6 +1709,12 @@ uninstall_login_pam() {
   fi
   # The keyring backend install.sh recorded for --update goes with its lines.
   rm -f -- "$PAM_KEYRING_STATE"
+}
+
+warn_remaining_keyring_pam() {
+  if [[ -f "$LOGIN_FILE" ]] && grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then
+    echo "Warning: $LOGIN_FILE still configures PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin." >&2
+  fi
 }
 
 uninstall_home() {
@@ -1930,18 +1951,8 @@ main() {
   fi
 
   local BACKUP_FILE="${LOGIN_FILE}.lightxdm.bak"
-  # Installs before 2026-11-03 backed up to .lightxde.bak.<epoch>; the oldest one is the original.
-  if [[ $shared_login -eq 1 && ( ! -f "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
-    local oldest_epoch="" old_backup epoch
-    for old_backup in "${LOGIN_FILE}".lightxde.bak.*; do
-      epoch="${old_backup##*.lightxde.bak.}"
-      if [[ -f "$old_backup" && ! -L "$old_backup" && "$epoch" =~ ^[0-9]+$ ]] && { [[ -z "$oldest_epoch" ]] || ((10#$epoch < 10#$oldest_epoch)); }; then
-        oldest_epoch="$epoch"
-      fi
-    done
-    if [[ -n "$oldest_epoch" ]]; then
-      BACKUP_FILE="${LOGIN_FILE}.lightxde.bak.${oldest_epoch}"
-    fi
+  if [[ $shared_login -eq 1 ]]; then
+    BACKUP_FILE="$(login_pam_backup)" || return 1
   fi
 
   if [[ $dry_run -eq 1 ]]; then
@@ -1953,9 +1964,7 @@ main() {
   uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
 
   if [[ $keyring_only -eq 1 ]]; then
-    if [[ -f "$LOGIN_FILE" ]] && grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]][^#]*(pam_kwallet5\.so|pam_gnome_keyring\.so)([[:space:]]|$)' "$LOGIN_FILE"; then
-      echo "Warning: $LOGIN_FILE still configures PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin." >&2
-    fi
+    warn_remaining_keyring_pam
     echo "Done (--keyring-only): dotfiles, autologin, the Polkit rule and display managers are unchanged."
     local autologin_status
     autologin_status="$(OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"

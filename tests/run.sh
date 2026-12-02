@@ -8512,20 +8512,25 @@ EOF
       status=$?
       set -e
       log_content="$(cat "$STUB_LOG")"
+      expected_log="systemctl daemon-reload"
+      autologin_state_ok=0
       if [[ "$autologin_action" == testuser ]]; then
         completion_message="Autologin enabled for user testuser"
-        autologin_changed=0
-        if grep -Fq -- '--autologin testuser ' "$reload_dir/getty.d/lightxdm-autologin.conf"; then
-          autologin_changed=1
+        if [[ "$systemd_state" == running ]]; then
+          expected_log+=$'\nsystemctl daemon-reload'
+          if [[ "$(<"$reload_dir/getty.d/lightxdm-autologin.conf")" == '[Service]' ]]; then
+            autologin_state_ok=1
+          fi
+        elif grep -Fq -- '--autologin testuser ' "$reload_dir/getty.d/lightxdm-autologin.conf"; then
+          autologin_state_ok=1
         fi
       else
         completion_message="Autologin disabled."
-        autologin_changed=0
         if [[ ! -e "$reload_dir/getty.d/lightxdm-autologin.conf" ]]; then
-          autologin_changed=1
+          autologin_state_ok=1
         fi
       fi
-      if [[ $autologin_changed -eq 1 && "$log_content" == "systemctl daemon-reload" ]] &&
+      if [[ $autologin_state_ok -eq 1 && "$log_content" == "$expected_log" ]] &&
         { { [[ "$systemd_state" == missing && $status -eq 0 && "$output" == *"$completion_message"* ]] &&
             [[ "$autologin_action" == --disable || "$output" == *"Warning: PAM keyring unlock"* ]]; } ||
           [[ "$systemd_state" == running && $status -ne 0 && "$output" != *"$completion_message"* && "$output" != *"Warning: PAM keyring unlock"* ]]; }; then
@@ -17943,6 +17948,9 @@ check_enable_autologin_atomic() {
   mkdir -p "$work_dir/getty.d" "$work_dir/pam.d"
   printf '%s\n' '#%PAM-1.0' >"$work_dir/pam.d/login"
   printf 'existing-dropin\n' >"$work_dir/getty.d/lightxdm-autologin.conf"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin olduser --noclear %I $TERM' >"$work_dir/legacy"
+  cp "$work_dir/legacy" "$work_dir/getty.d/override.conf"
   set +e
   auto_fail_out="$(
     env PATH="$atomic_dir/fail_bin:$atomic_dir/priv/bin:$PATH" \
@@ -17956,7 +17964,7 @@ check_enable_autologin_atomic() {
   auto_temps="$(find "$work_dir/getty.d" -maxdepth 1 -name '.lightxdm-autologin.conf.*' | tr '\n' ' ')"
   if [[ $auto_fail_rc -ne 1 || "$auto_fail_out" == *"Usage:"* || "$auto_fail_out" == *"does not exist"* ||
     "$(cat "$work_dir/getty.d/lightxdm-autologin.conf")" != "existing-dropin" ||
-    -n "$auto_temps" ]]; then
+    -n "$auto_temps" ]] || ! cmp -s "$work_dir/legacy" "$work_dir/getty.d/override.conf"; then
     atomic_autologin_report+=" [$label mv-fail: rc=$auto_fail_rc, temps=$auto_temps, out=$auto_fail_out]"
   fi
 
@@ -35374,6 +35382,109 @@ run_lm_sim_cmd() {
     LM_SUDO_LOG="$lm_sudo_log" \
     bash "$lm_case/sim/install.sh" "$@"
 }
+
+# Fail real switch operations in the simulated-root fixture, including cleanup after
+# PAM was published and its original backup consumed. Compare the entire prior setup.
+autologin_switch_failure_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/autologin-switch-$1" fault="$1" output
+  local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "$lm_case/bin"
+  [[ "$fault" == offline-reload ]] || mkdir "$lm_case/systemd_run"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin/"{sudo,id,getent} "$lm_case/bin/"
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+  cp -- "$choices" "$lm_case/choices.before"
+  printf 'auth include system-local-login\nsession include system-local-login\n' >"$pam/stack"
+  ln -s stack "$pam/login"
+  local backup="$pam/login.lightxdm.bak"
+  if [[ "$fault" == pam ]]; then
+    backup="$pam/login.lightxde.bak.100"
+    printf 'later backup\n' >"$pam/login.lightxde.bak.200"
+  fi
+  cp -- "$pam/stack" "$backup"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam/stack"
+  chmod 640 "$pam/stack"
+  ln "$pam/stack" "$lm_case/original-stack"
+  printf 'gnome\n' >"$record_dir/pam-keyring"
+  if [[ "$fault" == pam* || "$fault" == *reload ]]; then
+    printf '[Service]\nEnvironment=LANG=C\n' >"$dropins/override.conf"
+  else
+    printf '[Service]\nExecStart=/usr/bin/agetty --autologin olduser tty1\n' >"$lm_case/etc/old-getty"
+    ln -s ../etc/old-getty "$dropins/lightxdm-autologin.conf"
+    # shellcheck disable=SC2016  # systemd expands $TERM.
+    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM' >"$dropins/override.conf"
+  fi
+  cp -a -- "$lm_case/etc" "$lm_case/etc.before"
+  cp -a -- "$dropins" "$lm_case/getty.before"
+
+  cat >"$lm_case/bin/fault" <<'EOF'
+#!/usr/bin/env bash
+cmd="${0##*/}"
+fail=0
+case "$cmd:$LM_FAULT" in
+  chmod:stage) [[ "$1" != 644 || "${!#}" != "$OVERRIDE_DIR/"* ]] || fail=1 ;;
+  mv:rename) [[ "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
+  mv:pam-rename) [[ "${!#}" != "${LOGIN_FILE%/*}/stack" ]] || fail=1 ;;
+  mv:restore) [[ ! -e "$LM_INJECTED" || "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
+  rm:pam) [[ "${!#}" != "$PAM_KEYRING_STATE" ]] || fail=1 ;;
+  systemctl:*reload | systemctl:rollback | systemctl:restore)
+    if [[ "$1" == daemon-reload ]]; then
+      echo reload >>"$LM_RELOADS"
+      [[ "$LM_FAULT" == rollback || ! -e "$LM_INJECTED" ]] && fail=1
+    fi
+    ;;
+esac
+if [[ "$fail" == 1 ]]; then
+  echo "Injected $LM_FAULT failure" >&2
+  touch "$LM_INJECTED"
+  exit 1
+fi
+if [[ "$cmd" == systemctl ]]; then exec "$LM_SYSTEMCTL" "$@"; fi
+exec "/usr/bin/$cmd" "$@"
+EOF
+  chmod +x "$lm_case/bin/fault"
+  local cmd
+  for cmd in chmod mv rm systemctl; do ln -s fault "$lm_case/bin/$cmd"; done
+  export LM_FAULT="$fault" LM_INJECTED="$lm_case/injected" LM_RELOADS="$lm_case/reloads" LM_SYSTEMCTL="$original/bin/systemctl"
+  if output="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" ||
+    [[ ! -f "$LM_INJECTED" || "$output" == *"Login mode switched"* || "$output" == *"Autologin enabled for"* ]]; then
+    echo "$output"
+    return 1
+  fi
+  if [[ "$fault" == *reload || "$fault" == rollback ]]; then
+    [[ "$(<"$LM_RELOADS")" == $'reload\nreload' ]] || { echo "$output"; return 1; }
+    if [[ "$fault" == rollback && "$output" != *"rollback failed to reload"* ]]; then
+      echo "$output"
+      return 1
+    fi
+  fi
+  if [[ "$fault" == restore ]]; then
+    local originals=("$dropins"/.lightxdm-rollback.*)
+    if [[ ${#originals[@]} -ne 1 || ! -L "${originals[0]}" || "$output" != *"rollback failed restoring $dropins/lightxdm-autologin.conf"* ||
+      "$output" != *"${originals[0]}"* || "$(<"$LM_RELOADS")" != reload ]]; then
+      echo "$output"
+      return 1
+    fi
+    # The reported snapshot must recover the exact previous override.
+    mv -Tf -- "${originals[0]}" "$dropins/lightxdm-autologin.conf" || return 1
+  fi
+  diff -r --no-dereference -- "$lm_case/etc.before" "$lm_case/etc" &&
+    diff -r --no-dereference -- "$lm_case/getty.before" "$dropins" &&
+    [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
+    cmp -- "$choices" "$lm_case/choices.before"
+)
+for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore; do
+  if output="$(autologin_switch_failure_case "$lm_fault" 2>&1)"; then
+    if [[ "$lm_fault" == restore ]]; then
+      pass "autologin rollback reports the saved original when it cannot restore the drop-in"
+    else
+      pass "autologin switch preserves the previous login files and saved choices on $lm_fault failure"
+    fi
+  else
+    fail "autologin switch with $lm_fault failure (output=$output)"
+  fi
+done
 
 # A password switch must check the loaded command after removing the managed file, including on retry.
 lm_instance="$lm_case/getty.d/10-admin.conf"

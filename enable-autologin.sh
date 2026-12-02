@@ -389,6 +389,120 @@ disable_autologin() {
   return 0
 }
 
+reload_autologin() {
+  # Standalone enable also supports preparing an offline system.
+  systemctl daemon-reload || [[ "$1" != --remove-keyring && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
+}
+
+restore_autologin_file() {
+  local file="$1" saved="$2"
+  # The switch only unlinks entries or publishes regular files. A surviving symlink is still the original.
+  if [[ -z "$saved" ]]; then
+    [[ ! -e "$file" && ! -L "$file" ]] || rm -f -- "$file" || {
+      echo "Error: Autologin rollback failed removing $file." >&2
+      return 1
+    }
+  elif [[ ! "$file" -ef "$saved" && ! ( -L "$file" && -L "$saved" ) ]]; then
+    mv -Tf -- "$saved" "$file" || {
+      echo "Error: Autologin rollback failed restoring $file. Its original is at $saved." >&2
+      return 1
+    }
+  fi
+}
+
+# The snapshots sit beside their destinations so a rollback can restore each one by rename.
+finish_autologin_switch() {
+  local rc="$1" i file saved getty_restored=1
+  # A same-directory rename consumes the staged file, even if interrupted as mv finishes.
+  if [[ -e "$staged_override" ]]; then
+    restore_count=0
+    rm -f -- "$staged_override" || echo "Error: Could not remove staged override $staged_override." >&2
+  fi
+  for ((i = ${#snapshots[@]} - 1; i >= 0; i--)); do
+    file="${paths[i]}"
+    saved="${snapshots[i]}"
+    if [[ $rc -ne 0 && $i -lt $restore_count ]] && ! restore_autologin_file "$file" "$saved"; then
+      if [[ "$file" == "$OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
+        getty_restored=0
+      fi
+    elif [[ -e "$saved" || -L "$saved" ]]; then
+      rm -f -- "$saved" || echo "Error: Could not remove autologin snapshot $saved." >&2
+    fi
+  done
+  if [[ $rc -ne 0 && $created_dir -eq 1 && -d "$OVERRIDE_DIR" ]]; then
+    rmdir -- "$OVERRIDE_DIR" || echo "Error: Autologin rollback failed removing $OVERRIDE_DIR." >&2
+  fi
+  if [[ $rc -ne 0 && $restore_count -gt 0 && $getty_restored -eq 1 ]]; then
+    reload_autologin "$cleanup" || echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
+  fi
+}
+
+publish_autologin() (
+  local user="$1" cleanup="${2:-}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local remove_legacy=0 restore_count=0 created_dir=0
+  local paths=("$OVERRIDE_FILE") snapshots=()
+  umask 022
+  trap 'finish_autologin_switch "$?"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [[ ! -d "$OVERRIDE_DIR" ]]; then
+    created_dir=1
+    mkdir -p -- "$OVERRIDE_DIR" || return 1
+  fi
+  staged_override="$(mktemp "$OVERRIDE_DIR/.lightxdm-autologin.conf.XXXXXX")" || return 1
+  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$user" >"$staged_override" || return 1
+  chmod 644 -- "$staged_override" || return 1
+
+  if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
+    paths+=("$LEGACY_OVERRIDE_FILE")
+    remove_legacy=1
+  fi
+  if [[ "$cleanup" == --remove-keyring ]]; then
+    # The installer loads the uninstall helpers for this switch.
+    check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
+    check_state_file_parents "$PAM_KEYRING_STATE" || return 1
+    pam_backup="$(login_pam_backup)" || return 1
+    if [[ -f "$pam_backup" && ! -L "$pam_backup" ]]; then
+      # PAM edits follow a live login symlink. Restoring a missing login replaces a dangling link.
+      if [[ -e "$LOGIN_FILE" ]]; then
+        IFS= read -r -d '' pam_target < <(readlink -ez -- "$LOGIN_FILE") || return 1
+      fi
+      paths+=("$pam_target" "$pam_backup")
+    fi
+    paths+=("$PAM_KEYRING_STATE")
+  fi
+  for file in "${paths[@]}"; do
+    if [[ -e "$file" || -L "$file" ]]; then
+      dir="${file%/*}"
+      [[ "$dir" != "$file" ]] || dir=.
+      saved="$(mktemp -- "$dir/.lightxdm-rollback.XXXXXX")" || return 1
+      snapshots+=("$saved")
+      # Keep the inode across atomic PAM edits and removals. Some filesystems only allow a copy.
+      ln -fPT -- "$file" "$saved" 2>/dev/null || cp -aT -- "$file" "$saved" || return 1
+    else
+      snapshots+=("")
+    fi
+  done
+
+  restore_count=1
+  mv -Tf -- "$staged_override" "$OVERRIDE_FILE" || return 1
+  if [[ $remove_legacy -eq 1 ]]; then
+    restore_count=2
+    echo "Removing legacy autologin override..."
+    rm -f -- "$LEGACY_OVERRIDE_FILE" || return 1
+  fi
+  if [[ "$cleanup" == --remove-keyring ]]; then
+    restore_count=${#paths[@]}
+    uninstall_login_pam 1 "$pam_backup" || return 1
+    warn_remaining_keyring_pam
+  fi
+  if ! reload_autologin "$cleanup"; then
+    echo "Error: Could not reload the TTY1 autologin configuration." >&2
+    return 1
+  fi
+  # A strict umask on an existing directory must still allow an unprivileged --status.
+  chmod 755 -- "$OVERRIDE_DIR"
+)
+
 main() {
   if [[ $# -eq 1 ]] && [[ "$1" == "-h" || "$1" == "--help" ]]; then
     show_help
@@ -422,13 +536,14 @@ main() {
     exit 0
   fi
 
-  local require_password=0
-  if [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
-    require_password=1
-  elif [[ $# -ne 1 || -z "$1" ]]; then
+  if [[ $# -eq 1 && -n "$1" ]] || [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
+    change_autologin "$@"
+  else
     usage
   fi
+}
 
+change_autologin() {
   if [[ "$1" == -* && "$1" != "--disable" ]]; then
     echo "Invalid username: '$1'." >&2
     usage
@@ -450,6 +565,8 @@ main() {
   local actor_uid owner_lock_fd
   actor_uid="$(login_actor_uid)" || return 1
   if [[ "$1" == "--disable" ]]; then
+    local require_password=0
+    [[ "${2:-}" != --require-password ]] || require_password=1
     require_machine_owner "$actor_uid" || return 1
     disable_autologin "$require_password"
     return
@@ -493,25 +610,7 @@ main() {
   fi
 
   validate_override_paths 1 || exit 1
-  # --status reads the drop-in without sudo, so never inherit a stricter root umask.
-  umask 022
-  mkdir -p "$OVERRIDE_DIR"
-  # A directory left 0700 by an earlier strict umask would still hide the drop-in from --status.
-  chmod 755 "$OVERRIDE_DIR"
-  # An older lightXDM override.conf sorts after our drop-in and would keep the previous user.
-  if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
-    echo "Removing legacy autologin override..."
-    rm -f "$LEGACY_OVERRIDE_FILE"
-  fi
-  # Atomically write a temp unit and replace any symlink at the drop-in path instead of writing through it.
-  tmp_override=""
-  if ! { tmp_override="$(mktemp "$OVERRIDE_DIR/.lightxdm-autologin.conf.XXXXXX")" &&
-    printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$target_user" >"$tmp_override" &&
-    chmod 644 -- "$tmp_override" &&
-    mv -Tf -- "$tmp_override" "$OVERRIDE_FILE"; }; then
-    [[ -z "$tmp_override" ]] || rm -f -- "$tmp_override" 2>/dev/null || true
-    exit 1
-  fi
+  publish_autologin "$target_user" "${2:-}" || return 1
   local drop_in LC_ALL=C
   for drop_in in "$OVERRIDE_DIR"/*.conf; do
     if [[ -f "$drop_in" && "$drop_in" > "$OVERRIDE_FILE" ]] &&
@@ -519,8 +618,6 @@ main() {
       echo "Warning: $drop_in overrides autologin with a later ExecStart= setting."
     fi
   done
-  systemctl daemon-reload || [[ ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
-
   echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
   warn_keyring_unlock
 }
