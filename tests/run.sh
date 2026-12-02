@@ -13912,8 +13912,15 @@ else
   skip "qemu-arch.sh +package build (/dev/kvm is not accessible)"
 fi
 
-# qemu-arch.sh reuses a matching image, and rebuilds it for a new SSH key or when given --rebuild-image.
-if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+# Exercise the wrapper on hosts without KVM. The copied wrapper checks a fixture device and all guests are stubs.
+test_qemu_image_cache() {
+  local qemu_fixture="$TMP_DIR/qemu_rebuild/repo"
+  mkdir -p "$qemu_fixture/tests"
+  touch "$qemu_fixture/kvm"
+  # shellcheck disable=SC2016  # The fixture script expands its own $REPO_ROOT.
+  sed 's|/dev/kvm|$REPO_ROOT/kvm|g' "$REPO_ROOT/tests/qemu-arch.sh" >"$qemu_fixture/tests/qemu-arch.sh"
+  ln -s "$REPO_ROOT/install.sh" "$REPO_ROOT/lib" "$qemu_fixture/"
+  ln -s "$REPO_ROOT/tests/qemu" "$qemu_fixture/tests/"
   qemu_rebuild_bin="$TMP_DIR/qemu_rebuild/bin"
   qemu_rebuild_vm="$TMP_DIR/qemu_rebuild/vm"
   qemu_rebuild_log="$TMP_DIR/qemu_rebuild/docker-runs.log"
@@ -13955,6 +13962,9 @@ elif [[ "\$1" == run ]]; then
     touch "$TMP_DIR/qemu_rebuild/invalid-token"
     exit 1
   fi
+  for file in root.img vmlinuz initramfs.img host_key.pub; do
+    echo "stub \$file" >"\$LIGHTXDM_VM_DIR/\$file"
+  done
   touch "\$LIGHTXDM_VM_DIR/BUILD_DONE"
   exit 0
 fi
@@ -13980,35 +13990,42 @@ exit 0
 EOF
   cat >"$qemu_rebuild_bin/python3" <<'EOF'
 #!/usr/bin/env bash
-exit 1
+printf 'PASS: %s: stub guest\nDONE pass=1 fail=0\n' "$3" >"$5/run-$3/result"
 EOF
   chmod +x "$qemu_rebuild_bin/docker" "$qemu_rebuild_bin/qemu-system-x86_64" \
     "$qemu_rebuild_bin/ssh" "$qemu_rebuild_bin/ssh-keygen" "$qemu_rebuild_bin/python3"
 
+  local -a wrapper=(env PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm"
+    bash "$qemu_fixture/tests/qemu-arch.sh")
   set +e
-  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
-    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
-  touch "$qemu_rebuild_vm/root.img"
+  "${wrapper[@]}" xfce >/dev/null 2>&1
   rm -f "$qemu_rebuild_log"
-  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
-    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+  "${wrapper[@]}" xfce >/dev/null 2>&1
   reused_without_docker=0
   [[ ! -e "$qemu_rebuild_log" ]] && reused_without_docker=1
+  local file damage missed=""
+  for file in root.img vmlinuz initramfs.img host_key.pub; do
+    for damage in missing empty; do
+      rm -f "$qemu_rebuild_log" "$qemu_rebuild_vm/$file"
+      [[ "$damage" != empty ]] || : >"$qemu_rebuild_vm/$file"
+      if ! "${wrapper[@]}" xfce >/dev/null 2>&1 || [[ ! -s "$qemu_rebuild_vm/$file" || ! -s "$qemu_rebuild_log" ]]; then
+        missed+=" $damage $file"
+      fi
+    done
+  done
+  rm -f "$qemu_rebuild_log"
   # The image holds the old public key: a lost key pair, or a lost id_vm.pub alone, must rebuild it.
   rm -f "$qemu_rebuild_vm/id_vm" "$qemu_rebuild_vm/id_vm.pub"
-  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
-    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+  "${wrapper[@]}" xfce >/dev/null 2>&1
   rebuilt_for_lost_key=0
   [[ -f "$qemu_rebuild_log" ]] && grep -Fxq "run" "$qemu_rebuild_log" && rebuilt_for_lost_key=1
   rm -f "$qemu_rebuild_log" "$qemu_rebuild_vm/id_vm.pub"
-  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
-    bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+  "${wrapper[@]}" xfce >/dev/null 2>&1
   rebuilt_for_lost_pub=0
   [[ -f "$qemu_rebuild_log" && -s "$qemu_rebuild_vm/id_vm.pub" ]] && grep -Fxq "run" "$qemu_rebuild_log" &&
     rebuilt_for_lost_pub=1
   rm -f "$qemu_rebuild_log"
-  PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm" \
-    bash "$REPO_ROOT/tests/qemu-arch.sh" --rebuild-image xfce >/dev/null 2>&1
+  "${wrapper[@]}" --rebuild-image xfce >/dev/null 2>&1
   rebuilt_with_docker=0
   if [[ -f "$qemu_rebuild_log" && ! -e "$TMP_DIR/qemu_rebuild/invalid-token" ]] &&
     grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log"; then
@@ -14018,7 +14035,7 @@ EOF
   (
     cd "$TMP_DIR/qemu_rebuild" || exit 1
     PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR=relative-vm \
-      bash "$REPO_ROOT/tests/qemu-arch.sh" xfce >/dev/null 2>&1
+      bash "$qemu_fixture/tests/qemu-arch.sh" xfce >/dev/null 2>&1
   )
   relative_mounts_ok=0
   if [[ -f "$qemu_rebuild_log" && -f "$TMP_DIR/qemu_rebuild/relative-vm/build-image.sh" ]] &&
@@ -14027,6 +14044,11 @@ EOF
     relative_mounts_ok=1
   fi
   set -e
+  if [[ -z "$missed" ]]; then
+    pass "qemu-arch.sh rebuilds a stamped image for each missing or empty boot file"
+  else
+    fail "qemu-arch.sh reused an incomplete image ($missed)"
+  fi
   if [[ $reused_without_docker -eq 1 && $rebuilt_with_docker -eq 1 ]]; then
     pass "qemu-arch.sh --rebuild-image forces image rebuild while a plain run reuses it"
   else
@@ -14042,9 +14064,27 @@ EOF
   else
     fail "qemu-arch.sh resolves relative VM directory mounts"
   fi
-else
-  skip "qemu-arch.sh --rebuild-image (/dev/kvm is not accessible)"
+
+  # Start a second wrapper at the first one's final result read, after its VM jobs have exited.
+  cat >"$qemu_rebuild_bin/grep" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n ${COMPETING_WRAPPER:-} && ${2:-} == '^DONE' ]]; then
+  COMPETING_WRAPPER= timeout 5 bash "$COMPETING_WRAPPER" --rebuild-image xfce >"$LIGHTXDM_VM_DIR/contender.out" 2>&1
+  echo "$?" >"$LIGHTXDM_VM_DIR/contender.status"
 fi
+command -p grep "$@"
+EOF
+  chmod +x "$qemu_rebuild_bin/grep"
+  rm -f "$qemu_rebuild_log"
+  if output="$(COMPETING_WRAPPER="$qemu_fixture/tests/qemu-arch.sh" "${wrapper[@]}" xfce 2>&1)" &&
+    [[ "$output" == *"PASS: xfce: stub guest"* && ! -e "$qemu_rebuild_log" &&
+      "$(<"$qemu_rebuild_vm/contender.status")" == 1 ]] && grep -Fq 'VM directory is in use' "$qemu_rebuild_vm/contender.out"; then
+    pass "qemu-arch.sh excludes another wrapper through result collection"
+  else
+    fail "qemu-arch.sh contention during result collection (output=$output)"
+  fi
+}
+test_qemu_image_cache
 
 # A failing docker stub and a temporary VM dir keep a missed duplicate check from reaching real VMs.
 qemu_dup_bin="$TMP_DIR/qemu_dup/bin"

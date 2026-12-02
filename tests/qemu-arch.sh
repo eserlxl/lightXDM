@@ -58,6 +58,13 @@ is_target_spec() {
   esac
 }
 
+cached_boot_files_ready() {
+  local file
+  for file in "$VM_DIR"/{root.img,vmlinuz,initramfs.img,host_key.pub}; do
+    [[ -f "$file" && -r "$file" && -s "$file" ]] || return 1
+  done
+}
+
 strict=0
 rebuild_image=0
 if [[ "${LIGHTXDM_STRICT_TESTS:-0}" == "1" ]]; then
@@ -107,7 +114,7 @@ if [[ "$VM_DIR" == "$REPO_ROOT" ]]; then
   exit 1
 fi
 
-for tool in docker qemu-system-x86_64 python3 ssh ssh-keygen git tar; do
+for tool in docker qemu-system-x86_64 python3 ssh ssh-keygen git tar flock; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "SKIP: $tool is unavailable"
     exit "$strict"
@@ -132,6 +139,13 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   exit "$strict"
 fi
 
+mkdir -p -- "$VM_DIR"
+# Keep the lock through the last result read. All wrappers for this directory open the same inode.
+exec {vm_lock}>>"$VM_DIR/.run.lock"
+if ! flock -n "$vm_lock"; then
+  echo "FAIL: VM directory is in use: $VM_DIR" >&2
+  exit 1
+fi
 mkdir -p "$VM_DIR/pkgcache"
 # pacman inside the container downloads as its own unprivileged user.
 chmod 0777 "$VM_DIR/pkgcache"
@@ -151,7 +165,7 @@ pkgs="$(
 )"
 # root.img holds id_vm.pub as root's authorized_keys, so a new key needs a new image.
 stamp="$(printf '%s\n' "$pkgs" | cat - "$REPO_ROOT/tests/qemu/build-image.sh" "$VM_DIR/id_vm.pub" | sha256sum | cut -d' ' -f1)"
-if [[ "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)" != "$stamp" || ! -f "$VM_DIR/root.img" || $rebuild_image -eq 1 ]]; then
+if [[ $rebuild_image -eq 1 || "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)" != "$stamp" ]] || ! cached_boot_files_ready; then
   echo "Building the VM image for: ${desktops[*]} (a few minutes; packages are cached in $VM_DIR/pkgcache)"
   printf '%s\n' "$pkgs" >"$VM_DIR/pkgs.txt"
   cp "$REPO_ROOT/tests/qemu/build-image.sh" "$VM_DIR/build-image.sh"
@@ -199,19 +213,17 @@ fi
 # Background jobs start with SIGINT ignored, so forward an interrupt to the VM jobs and wait for
 # them to stop QEMU. errexit applies inside the trap: without '|| true' a failed kill skips the wait.
 trap 'kill $(jobs -p) 2>/dev/null || true; wait; exit 130' INT TERM HUP
-port=2230
 running=0
 for de in "${desktops[@]}"; do
   if [[ $running -ge $JOBS ]]; then
     wait -n || true
     running=$((running - 1))
   fi
-  port=$((port + 1))
   run_dir="$VM_DIR/run-${de//[:+]/-}"
   mkdir -p "$run_dir"
   rm -f -- "$run_dir/result"
   echo "Testing $de (log: $run_dir/driver.log)"
-  PYTHONDONTWRITEBYTECODE=1 python3 -B "$REPO_ROOT/tests/qemu/vmtest.py" "$de" "$REPO_ROOT" "$VM_DIR" "$port" >"$run_dir/vmtest.out" 2>&1 &
+  PYTHONDONTWRITEBYTECODE=1 python3 -B "$REPO_ROOT/tests/qemu/vmtest.py" "$de" "$REPO_ROOT" "$VM_DIR" auto >"$run_dir/vmtest.out" 2>&1 &
   running=$((running + 1))
 done
 wait || true

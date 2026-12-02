@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+package> <repo> <vm-dir> <ssh-port>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+package> <repo> <vm-dir> <ssh-port|auto>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
@@ -15,19 +15,23 @@ with lightxdm-install, and after the two logins runs lightxdm-update, a third lo
 sudo lightxdm-uninstall and pacman -R.
 Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass=N fail=M'.
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
-root@127.0.0.1 with <vm-dir>/id_vm). Outside +recovery the checks after that login never run,
-so such a run records a failing 'scenario finished' check. A later run on the port such a VM
-holds, or of its spec on any port (both use run-<spec>), records a failing check and stops before
-touching the VM or its files.
+root@127.0.0.1 with <vm-dir>/id_vm and the port in driver.log). Outside +recovery the checks
+after that login never run, so such a run records a failing 'scenario finished' check. A later run
+requesting the kept VM's port or sharing its run-<spec> directory records a failing check and stops
+before touching the VM or its files.
 """
+import errno
+import fcntl
 import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 USER, PASSWORD = "tester", "lightxdm-test"  # throwaway account inside the disposable VM
@@ -94,7 +98,7 @@ def parse_spec(desktop):
 def parse_args(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) != 4:
-        raise ValueError(f"Expected 4 arguments (<spec> <repo> <vm-dir> <ssh-port>), got {len(args)}")
+        raise ValueError(f"Expected 4 arguments (<spec> <repo> <vm-dir> <ssh-port|auto>), got {len(args)}")
     desktop, repo, vm_dir, raw_port = args
     from_de, target, mode = parse_spec(desktop)
     if not isinstance(repo, str) or not repo:
@@ -105,16 +109,15 @@ def parse_args(argv=None):
     vm_dir = os.path.realpath(vm_dir)
     if vm_dir == repo:
         raise ValueError("vm-dir must differ from the checkout root")
-    if isinstance(raw_port, bool) or not isinstance(raw_port, (int, str)):
-        raise ValueError(f"Invalid SSH port: {raw_port!r}")
-    if isinstance(raw_port, str):
-        port_text = raw_port.strip()
-        if not port_text.isdigit():
-            raise ValueError(f"Invalid SSH port: {raw_port!r}")
-        port = int(port_text)
-    else:
+    if raw_port == "auto":
+        port = None
+    elif isinstance(raw_port, str) and raw_port.strip().isdigit():
+        port = int(raw_port)
+    elif isinstance(raw_port, int) and not isinstance(raw_port, bool):
         port = raw_port
-    if not (1 <= port <= 65535):
+    else:
+        raise ValueError(f"Invalid SSH port: {raw_port!r}")
+    if port is not None and not (1 <= port <= 65535):
         raise ValueError(f"SSH port out of range (1-65535): {port}")
     return SimpleNamespace(
         desktop=desktop,
@@ -233,6 +236,10 @@ class Qmp:
         self.s = socket.socket(socket.AF_UNIX)
         # A monitor that stops answering must raise into main's handler, not hang the run.
         self.s.settimeout(60)
+        for _ in range(50):
+            if os.path.exists(path):
+                break
+            time.sleep(0.2)
         self.s.connect(path)
         self.f = self.s.makefile("rwb")
         self.f.readline()
@@ -253,7 +260,7 @@ class Qmp:
             time.sleep(0.08)
 
 
-def boot():
+def boot(port_lock):
     if os.path.exists(QMP_SOCK):
         os.remove(QMP_SOCK)
     args = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "4096", "-smp", "4",
@@ -267,13 +274,10 @@ def boot():
             "-qmp", f"unix:{QMP_SOCK},server=on,wait=off",
             "-serial", f"file:{os.path.join(RUN, 'serial.log')}"]
     with open(os.path.join(RUN, "qemu.log"), "w") as out:
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                start_new_session=True, env={**os.environ, "TMPDIR": RUN})
-    for _ in range(50):
-        if os.path.exists(QMP_SOCK):
-            break
-        time.sleep(0.2)
-    return proc
+        # QEMU keeps its reservation even if the driver exits during startup or leaves it running for debugging.
+        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                pass_fds=(port_lock.fileno(),), start_new_session=True,
+                                env={**os.environ, "TMPDIR": RUN})
 
 
 def reboot_and_login(qmp, tag, *, autologin=False):
@@ -617,11 +621,38 @@ def loginmode_checks(qmp):
 
 
 def stop(signum, _frame):
-    # QEMU runs in its own session, so only main's finally can stop it: turn the signal into an error.
+    # QEMU runs in its own session. Raise into the driver's shutdown handler.
     raise RuntimeError(f"stopped by signal {signum}")
 
 
+@contextmanager
+def reserve_port(requested):
+    lock_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", f"lightxdm-vm-{os.getuid()}")
+    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+    info = os.lstat(lock_dir)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError(f"Expected a private port lock directory owned by the current user: {lock_dir}")
+
+    candidates = (requested,) if requested is not None else range(2231, 65536)
+    for port in candidates:
+        # Keep one lock per port through shutdown, including the gap between the probe and QEMU's bind.
+        with open(os.path.join(lock_dir, f"{port}.lock"), "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with socket.socket() as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # like QEMU, allow TIME_WAIT
+                    probe.bind(("127.0.0.1", port))
+            except OSError as exc:
+                if exc.errno in (errno.EWOULDBLOCK, errno.EADDRINUSE):
+                    continue
+                raise
+            yield port, lock
+            return
+    yield None, None
+
+
 def main(argv=None):
+    global PORT
     try:
         args = parse_args(argv)
     except ValueError as exc:
@@ -629,19 +660,18 @@ def main(argv=None):
         return 1
     configure(args)
     os.makedirs(RUN, exist_ok=True)
-    # A VM kept with LIGHTXDM_VM_KEEP=1 holds its port, and its run-<spec> whatever port the next run of its spec
-    # gets: stop before boot() removes its qmp.sock and the run files are truncated, and never send it the poweroff.
-    # SO_REUSEADDR binds as QEMU's hostfwd does, so the TIME_WAIT an earlier VM leaves on the port does not count
-    # as in use.
-    try:
-        with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(("127.0.0.1", PORT))
-    except OSError:
-        with open(RESULT, "w") as f:
-            f.write(f"FAIL: {DESKTOP}: port {PORT} is in use (a VM kept with LIGHTXDM_VM_KEEP=1?)\n"
-                    "DONE pass=0 fail=1\n")
-        return 0
+    with reserve_port(args.port) as (port, port_lock):
+        if port is None:
+            detail = (f"port {args.port} is in use (a VM kept with LIGHTXDM_VM_KEEP=1?)"
+                      if args.port is not None else "no free SSH port")
+            with open(RESULT, "w") as f:
+                f.write(f"FAIL: {DESKTOP}: {detail}\nDONE pass=0 fail=1\n")
+            return 0
+        PORT = port
+        return run_vm(port_lock)
+
+
+def run_vm(port_lock):
     # A running QEMU takes the connect on qmp.sock, or answers EAGAIN while its one-client QMP queue is full (a
     # blocking connect would wait there forever). A stale socket refuses the connect and an absent one is not found;
     # any other error leaves the run to report what fails, as before.
@@ -660,17 +690,17 @@ def main(argv=None):
     with open(RESULT, "w"), open(os.path.join(RUN, "driver.log"), "w"):
         pass
     pin_host_key()
-    proc = boot()
+    proc = None
+    qmp = None
     kept = False
-    # shortcut: a signal during boot()'s socket poll (up to 10 s) still leaves QEMU running; install
-    # these before boot() and guard proc for None in finally if that window matters.
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
     for sig, old in saved.items():
         if old is not signal.SIG_IGN:  # a run under nohup keeps ignoring SIGHUP
             signal.signal(sig, stop)
     try:
+        proc = boot(port_lock)
         qmp = Qmp(QMP_SOCK)
-        booted = wait_ssh()
+        booted = proc.poll() is None and wait_ssh()
         check("VM boots and answers SSH", booted)
         if not booted:
             return 0
@@ -730,7 +760,7 @@ def main(argv=None):
             recovery_checks(qmp)
             if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
                 kept = True
-                log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid})")
+                log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid}, SSH port {PORT})")
             return 0
         login1_ok = reboot_and_login(qmp, "login1", autologin=autologin)
         if login1_ok:
@@ -742,7 +772,7 @@ def main(argv=None):
             check("login1: the default session launcher writes to /dev/tty1", stdout == "/dev/tty1", stdout)
         if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
             kept = True
-            log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid})")
+            log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid}, SSH port {PORT})")
             check("scenario finished", False, "LIGHTXDM_VM_KEEP=1 left the VM running after login1")
             return 0
         if MODE == "loginmode" and login1_ok:
@@ -904,7 +934,7 @@ def main(argv=None):
     finally:
         for sig in saved:  # a second signal must not cut the shutdown short
             signal.signal(sig, signal.SIG_IGN)
-        if not kept:
+        if proc is not None and not kept:
             if proc.poll() is not None:
                 # QEMU has exited (the port was taken after the check above, a crash): a poweroff would reach
                 # whatever answers on the port now, such as a VM kept there.
@@ -916,13 +946,18 @@ def main(argv=None):
                 check("QEMU ran until the shutdown", False, tail)
             else:
                 try:
-                    ssh("systemctl poweroff", timeout=20)
+                    if qmp is None:
+                        # Startup may have lost the port to an unrelated listener before QMP became ready.
+                        proc.terminate()
+                    else:
+                        ssh("systemctl poweroff", timeout=20)
                 except Exception:
                     pass
                 try:
                     proc.wait(timeout=60)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
         passed = sum(r.startswith("PASS") for r in results)
         failed = sum(r.startswith("FAIL") for r in results)
         with open(RESULT, "a") as f:
