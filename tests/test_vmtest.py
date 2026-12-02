@@ -326,6 +326,21 @@ class QmpTests(unittest.TestCase):
         self.assertEqual(qcodes, ["a", "minus", "b", "ret", "c", "spc", "d", "slash", "1"])
         self.assertEqual(sleep_mock.call_args_list, [mock.call(0.2)] + [mock.call(0.08)] * 9)
 
+    def test_rejected_input_and_screenshot_report_the_command_and_error(self):
+        fake_sock, _ = _make_fake_qmp_socket([
+            '{"QMP": {}}',
+            '{"return": {}}',
+            '{"error": {"class": "GenericError", "desc": "keyboard unavailable"}}',
+            '{"error": {"class": "GenericError", "desc": "could not write image"}}',
+        ])
+        with mock.patch("vmtest.socket.socket", return_value=fake_sock), \
+                mock.patch("vmtest.os.path.exists", return_value=True):
+            qmp = vmtest.Qmp("/tmp/fake-qmp.sock")
+            with self.assertRaisesRegex(RuntimeError, "send-key.*keyboard unavailable"):
+                qmp.type("x")
+            with self.assertRaisesRegex(RuntimeError, "screendump.*could not write image"):
+                qmp.checked_cmd("screendump", filename="login1.png", format="png")
+
 
 class HelpersAndMainBoundaryTests(unittest.TestCase):
     def setUp(self):
@@ -1150,7 +1165,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                     self.assertFalse(vmtest.wait_proc("plasmashell", limit=limit))
                 self.assertEqual(clock.now, limit)
 
-    def test_session_checks_covers_wayland_lxqt_and_autologin_modes(self):
+    def test_session_checks_covers_wayland_and_lxqt(self):
         self._use_spec("plasma")
         qmp = mock.MagicMock()
         gpg_calls = 0
@@ -1187,7 +1202,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
 
         self.assertTrue(all(r.startswith("PASS: plasma: ") for r in vmtest.results), vmtest.results)
         self.assertEqual(len(vmtest.results), 10)
-        qmp.cmd.assert_called_once_with(
+        qmp.checked_cmd.assert_called_once_with(
             "screendump", filename=os.path.join(vmtest.RUN, "login1.png"), format="png"
         )
 
@@ -1227,14 +1242,15 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(waited_procs, ["lxqt-session", "lxqt-panel", "openbox"])
         self.assertTrue(all(r.startswith("PASS: lxqt: ") for r in vmtest.results), vmtest.results)
 
+    def test_autologin_requires_an_active_tty1_login_in_one_session(self):
         self._use_spec("xfce+autologin")
-        qmp.reset_mock()
+        qmp = mock.Mock()
 
         def autologin_ssh(cmd, timeout=600, stdin=None):
             if "Secret" in cmd or "--check-keyring" in cmd or "ksecretd" in cmd:
                 raise AssertionError(f"autologin must skip keyring checks: {cmd}")
             if "loginctl list-sessions" in cmd:
-                return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
+                return (0, sessions, "")
             if "XDG_SESSION_TYPE=x11" in cmd or cmd == "pgrep -x Xorg":
                 return (0, "", "")
             if "pkcheck" in cmd:
@@ -1246,10 +1262,17 @@ class VmPhaseHelpersTests(unittest.TestCase):
         with mock.patch("vmtest.wait_proc", return_value=True), \
                 mock.patch("vmtest.ssh", side_effect=autologin_ssh), \
                 mock.patch("vmtest.time.sleep"):
+            sessions = ("Active=yes\nTTY=pts/0\nService=sshd\n\n"
+                        "Service=login\nActive=yes\nTTY=tty1\n\n"
+                        "TTY=tty2\nService=login\nActive=no\n")
             vmtest.session_checks("login1", qmp, autologin=True)
+            self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
+            self.assertEqual(len(vmtest.results), 6)
 
-        self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
-        self.assertEqual(len(vmtest.results), 6)
+            sessions = "TTY=tty1\nService=login\nActive=no\n\nService=login\nActive=yes\n"
+            vmtest.session_checks("login2", qmp, autologin=True)
+        self.assertIn(f"FAIL: xfce+autologin: login2: {vmtest.USER} has an active TTY1 login session "
+                      f"without typing a password ({sessions.strip()})", vmtest.results)
 
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")

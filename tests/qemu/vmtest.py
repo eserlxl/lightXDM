@@ -253,7 +253,7 @@ class Qmp:
         self.s.connect(path)
         self.f = self.s.makefile("rwb")
         self.f.readline()
-        self.cmd("qmp_capabilities")
+        self.checked_cmd("qmp_capabilities")
 
     def cmd(self, name, **args):
         self.f.write(json.dumps({"execute": name, "arguments": args}).encode() + b"\n")
@@ -263,10 +263,16 @@ class Qmp:
             if "return" in reply or "error" in reply:
                 return reply
 
+    def checked_cmd(self, name, **args):
+        reply = self.cmd(name, **args)
+        if "error" in reply:
+            raise RuntimeError(f"QMP {name} failed: {reply['error']}")
+        return reply
+
     def type(self, text):
         names = {"-": "minus", "\n": "ret", " ": "spc", "/": "slash"}
         for ch in text:
-            self.cmd("send-key", keys=[{"type": "qcode", "data": names.get(ch, ch)}])
+            self.checked_cmd("send-key", keys=[{"type": "qcode", "data": names.get(ch, ch)}])
             time.sleep(0.08)
 
 
@@ -522,9 +528,10 @@ def session_checks(tag, qmp, *, autologin=False):
     _, sessions, _ = ssh(f"for s in $(loginctl list-sessions --no-legend | awk '$3==\"{USER}\"{{print $1}}'); do "
                          "loginctl show-session $s -p TTY -p Service -p Active; echo; done")
     log(f"{tag}: sessions\n{sessions}")
+    required = {"TTY=tty1", "Service=login", "Active=yes"}
+    active_tty1 = any(required.issubset(session.splitlines()) for session in sessions.split("\n\n"))
     login_note = " without typing a password" if autologin else ""
-    check(f"{tag}: {USER} has an active TTY1 login session{login_note}",
-          "TTY=tty1\nService=login\nActive=yes" in sessions, sessions.strip())
+    check(f"{tag}: {USER} has an active TTY1 login session{login_note}", active_tty1, sessions.strip())
     rc, _, _ = ssh(f"tr '\\0' '\\n' < /proc/$(pgrep -u {USER} -x {PROCS[-1]} | head -1)/environ"
                    f" | grep -x XDG_SESSION_TYPE={SESSION_TYPE}")
     check(f"{tag}: {PROCS[-1]} runs with XDG_SESSION_TYPE={SESSION_TYPE}", rc == 0)
@@ -575,7 +582,7 @@ def session_checks(tag, qmp, *, autologin=False):
     check(f"{tag}: a polkit authentication agent answers in the session ({agent})", probe.strip() == "rc=124",
           probe.strip())
     time.sleep(2)
-    qmp.cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
+    qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
 
 def install_as_user(args, log_name, timeout=1800):
