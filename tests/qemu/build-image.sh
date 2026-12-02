@@ -42,6 +42,78 @@ check_confinement() {
   return 0
 }
 
+image_tmpfiles_hooks() {
+  local archive members member action
+  local tmpfiles='(^|[/[:space:]])(systemd-tmpfiles|systemd-hook[[:space:]]+tmpfiles)([[:space:]]|$)'
+  for archive in "$@"; do
+    if ! members=$(tar -tf "$archive" | sed -nE '\|^(\./)*usr/share/libalpm/hooks/[^/]*\.hook$|p'); then
+      echo "Error: cannot inspect the systemd-tmpfiles hooks in $archive" >&2
+      return 1
+    fi
+    while IFS= read -r member; do
+      [[ -n "$member" ]] || continue
+      if ! action=$(tar -xOf "$archive" -- "$member" | awk '
+        { sub(/#.*/, "") }
+        /^[[:space:]]*\[/ { in_action = ($0 ~ /^[[:space:]]*\[Action\][[:space:]]*$/) }
+        in_action && /^[[:space:]]*Exec[[:space:]]*=/ {
+          sub(/^[^=]*=[[:space:]]*/, "")
+          gsub(/["\047]/, "")
+          command = $0
+        }
+        END { print command }
+      ') || [[ -z "$action" ]]; then
+        echo "Error: cannot inspect the action of ${member##*/} in $archive" >&2
+        return 1
+      fi
+      if [[ "$action" =~ $tmpfiles ]]; then
+        printf '%s\n' "${member##*/}"
+      fi
+    done <<< "$members"
+  done
+}
+
+install_image_packages() {
+  local root=$1 config=$2 cache=$3 hookdir=$4
+  shift 4
+  local -a query=(pacman --root "$root" --config "$config" --cachedir "$cache" --noconfirm) archives
+  local files hooks hook ran
+  local -A masked=()
+  if ! "${query[@]}" -Sw -- "$@" ||
+    ! files=$("${query[@]}" -Sp --print-format "$cache/%f" -- "$@") || [[ -z "$files" ]]; then
+    echo "Error: cannot resolve the image packages to inspect their systemd-tmpfiles hooks" >&2
+    return 1
+  fi
+  mapfile -t archives <<< "$files"
+  hooks=$(image_tmpfiles_hooks "${archives[@]}") || return 1
+  if [[ -z "$hooks" ]]; then
+    echo "Error: cannot identify systemd's tmpfiles hook in the image packages" >&2
+    return 1
+  fi
+  # pacstrap mounts the host's devtmpfs at $root/dev. Its container-side HookDir overrides
+  # the package hooks by basename. The VM runs tmpfiles itself at boot.
+  while IFS= read -r hook; do
+    if ! install -d "$hookdir" || ! ln -sfT /dev/null "$hookdir/$hook" ||
+      [[ ! "$hookdir/$hook" -ef /dev/null ]]; then
+      echo "Error: cannot mask tmpfiles hook $hook in $hookdir" >&2
+      return 1
+    fi
+    masked["$hook"]=1
+  done <<< "$hooks"
+  pacstrap -C "$config" -c -K "$root" "$@" || return 1
+
+  if ! ran=$(sed -n "s/.*running '\(.*\.hook\)'.*/\1/p" "$root/var/log/pacman.log"); then
+    echo "Error: cannot check the image log for masked tmpfiles hooks $hooks" >&2
+    return 1
+  fi
+  while IFS= read -r hook; do
+    [[ -n "$hook" ]] || continue
+    if [[ "$hook" == *systemd-tmpfiles.hook || -n "${masked[$hook]:-}" ]]; then
+      echo "Error: tmpfiles hook $hook ran in the image root" >&2
+      return 1
+    fi
+  done <<< "$ran"
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -78,22 +150,19 @@ fi
 trap 'echo "rc=$?" > /out/BUILD_FAILED' ERR
 pacman -Sy --noconfirm --needed arch-install-scripts e2fsprogs >/dev/null
 root=/build/root
-mkdir -p "$root"
+mkdir -p "$root/var/lib/pacman" "$root/var/log"
+# Resolve against the freshly synced repositories and the image's empty local database.
+# Disabling repository refresh keeps pacstrap's -Sy on the same snapshot we inspect.
+cp -a /var/lib/pacman/sync "$root/var/lib/pacman/"
 # The container's pacman.conf has NoExtract rules (pacman.conf, mirrorlist, locales, man pages)
 # that pacstrap would apply to the VM too; use a copy without them.
-grep -v '^NoExtract' /etc/pacman.conf > /build/pacman.conf
+pacman-conf --rootdir "$root" | sed -e '/^NoExtract = /d' -e 's/^Usage = All$/Usage = Search Install Upgrade/' \
+  -e 's/^Usage = Sync$/Usage = Search/' > /build/pacman.conf
 mapfile -t pkgs < <(tr -s ' ' '\n' < /out/pkgs.txt | grep -v '^$')
-# pacstrap mounts the kernel's only devtmpfs (the host's /dev) at $root/dev, so systemd's tmpfiles
-# hook would re-group host device nodes with the image's gids; the VM's boot runs tmpfiles itself.
-# HookDir is not prefixed with the -r root, so this container-side mask overrides the image's hook.
-install -d /etc/pacman.d/hooks
-ln -sf /dev/null /etc/pacman.d/hooks/21-systemd-tmpfiles.hook
-pacstrap -C /build/pacman.conf -c -K "$root" base linux mkinitcpio openssh sudo "${pkgs[@]}"
-# The hook was renamed before (30- became 21- in systemd 259-2), and a stale mask fails silently.
-if grep -q "running '.*systemd-tmpfiles\.hook'" "$root/var/log/pacman.log"; then
-  echo "Error: systemd's tmpfiles hook ran in the image root; update its mask in build-image.sh" >&2
-  false
-fi
+# Pacman gives the last configured HookDir precedence.
+hookdir=$(pacman-conf --config /build/pacman.conf HookDir | tail -n 1)
+install_image_packages "$root" /build/pacman.conf /var/cache/pacman/pkg "$hookdir" \
+  base linux mkinitcpio openssh sudo "${pkgs[@]}"
 cp /etc/pacman.d/mirrorlist "$root/etc/pacman.d/mirrorlist"
 test -f "$root/etc/pacman.conf"
 

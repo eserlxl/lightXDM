@@ -13944,6 +13944,80 @@ else
   fail "Integration strict mode (default=$strict_default_status: $strict_default_output; flag=$strict_flag_status: $strict_flag_output; env=$strict_env_status: $strict_env_output; help=$strict_help_status, no Docker=$strict_help_no_docker: $strict_help_output; unknown=$strict_unknown_status, no Docker=$strict_unknown_no_docker: $strict_unknown_output; qemu=$strict_qemu_status: $strict_qemu_output)"
 fi
 
+# Inspect the hooks from the resolved packages, including a dependency and an unrelated hook
+# whose trigger mentions tmpfiles. The pacstrap stub observes the masks at installation time.
+image_fixture="$TMP_DIR/image_hooks"
+image_members=usr/share/libalpm/hooks
+mkdir -p "$image_fixture/pkg/$image_members"
+write_image_hook() {
+  printf '%s\n' '[Trigger]' 'Type = Path' 'Operation = Install' 'Target = usr/lib/tmpfiles.d/*.conf' \
+    '[Action]' 'When = PostTransaction' '# Exec = /usr/bin/systemd-tmpfiles --create' "Exec = $2" \
+    > "$image_fixture/pkg/$image_members/$1"
+}
+write_image_hook 72-prepare-devices.hook '/usr/share/libalpm/scripts/systemd-hook tmpfiles'
+write_image_hook 81-create-runtime.hook '"/usr/bin/systemd-tmpfiles" --create'
+write_image_hook 40-refresh-cache.hook '/usr/share/libalpm/scripts/systemd-hook hwdb'
+printf '[Action]\n' > "$image_fixture/pkg/$image_members/99-unreadable-action.hook"
+tar -cf "$image_fixture/base.pkg.tar" -C "$image_fixture/pkg" "$image_members/40-refresh-cache.hook"
+tar -cf "$image_fixture/dependency.pkg.tar" -C "$image_fixture/pkg" \
+  "$image_members/72-prepare-devices.hook" "$image_members/81-create-runtime.hook"
+tar -cf "$image_fixture/bad.pkg.tar" -C "$image_fixture/pkg" "$image_members/99-unreadable-action.hook"
+
+run_image_hook_fixture() (
+  # shellcheck source=tests/qemu/build-image.sh disable=SC1091
+  source "$REPO_ROOT/tests/qemu/build-image.sh"
+  local scenario=$1 dir="$image_fixture/$1"
+  mkdir -p "$dir/root/var/log"
+  if [[ "$scenario" == mask-failure ]]; then
+    mkdir -p "$dir/masks/81-create-runtime.hook"
+  fi
+  # shellcheck disable=SC2317,SC2329  # called by the sourced image builder
+  pacman() {
+    [[ " $* " == *" --root $dir/root "* && " $* " == *" --config $dir/pacman.conf "* ]] || return 1
+    case " $* " in
+      *" -Sw -- base fixture-desktop ") return 0 ;;
+      *" -Sp "*" -- base fixture-desktop ")
+        printf '%s\n' "$image_fixture/base.pkg.tar"
+        [[ "$scenario" != no-tmpfiles ]] || return 0
+        printf '%s\n' "$image_fixture/dependency.pkg.tar"
+        if [[ "$scenario" == bad-action ]]; then printf '%s\n' "$image_fixture/bad.pkg.tar"; fi
+        if [[ "$scenario" == missing-archive ]]; then printf '%s\n' "$image_fixture/missing.pkg.tar"; fi
+        ;;
+      *) return 1 ;;
+    esac
+  }
+  # shellcheck disable=SC2317,SC2329  # called by the sourced image builder
+  pacstrap() {
+    : > "$dir/pacstrap-called"
+    [[ "$*" == "-C $dir/pacman.conf -c -K $dir/root base fixture-desktop" &&
+      "$dir/masks/72-prepare-devices.hook" -ef /dev/null &&
+      "$dir/masks/81-create-runtime.hook" -ef /dev/null &&
+      ! -e "$dir/masks/40-refresh-cache.hook" ]] || return 1
+    local logged=40-refresh-cache.hook
+    [[ "$scenario" != logged ]] || logged=72-prepare-devices.hook
+    echo "[ALPM] running '$logged'..." > "$dir/root/var/log/pacman.log"
+  }
+  install_image_packages "$dir/root" "$dir/pacman.conf" "$image_fixture" "$dir/masks" base fixture-desktop
+)
+
+for hook_case in protected bad-action missing-archive no-tmpfiles mask-failure logged; do
+  status=0
+  output=$(run_image_hook_fixture "$hook_case" 2>&1) || status=$?
+  called="$image_fixture/$hook_case/pacstrap-called"
+  case "$hook_case" in
+    protected) [[ $status -eq 0 && -f "$called" ]] ;;
+    bad-action) [[ $status -ne 0 && ! -e "$called" && "$output" == *99-unreadable-action.hook* ]] ;;
+    missing-archive) [[ $status -ne 0 && ! -e "$called" && "$output" == *missing.pkg.tar* ]] ;;
+    no-tmpfiles) [[ $status -ne 0 && ! -e "$called" && "$output" == *tmpfiles* ]] ;;
+    mask-failure) [[ $status -ne 0 && ! -e "$called" && "$output" == *81-create-runtime.hook* ]] ;;
+    logged) [[ $status -ne 0 && -f "$called" && "$output" == *72-prepare-devices.hook* ]] ;;
+  esac || {
+    fail "build-image.sh tmpfiles hook protection ($hook_case, status=$status, output=$output)"
+    continue
+  }
+  pass "build-image.sh tmpfiles hook protection ($hook_case)"
+done
+
 # Hermetic guest-entrypoint refusal, 3-of-3 confinement probe, and wrapper token handoff checks.
 guest_conf_dir="$TMP_DIR/guest_confinement"
 guest_conf_bin="$guest_conf_dir/bin"
