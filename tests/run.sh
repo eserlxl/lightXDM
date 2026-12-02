@@ -4523,7 +4523,8 @@ done
 
 # Missing startup commands stop before any configuration, even after package installation.
 startup_bin="$TMP_DIR/startup_bin"
-mkdir -p "$startup_bin"
+startup_preview_home="$TMP_DIR/startup_preview_home"
+mkdir -p "$startup_bin" "$startup_preview_home"
 for startup_tool in bash id tr grep getent cut cat stat flock awk dirname; do
   ln -s "$(command -v "$startup_tool")" "$startup_bin/$startup_tool"
 done
@@ -4535,19 +4536,34 @@ for missing_startup_command in startx startxfce4; do
       ln -s "$STUB_BIN/$startup_command" "$startup_bin/$startup_command"
     fi
   done
+  expected_startup_package="xorg-xinit"
+  if [[ "$missing_startup_command" == "startxfce4" ]]; then
+    expected_startup_package="xfce4-session"
+  fi
+  startup_blocker="Missing command: $missing_startup_command (normally provided by $expected_startup_package)."
   for startup_mode in no-packages packages; do
     startup_args=(--de xfce)
     expected_startup_log="sudo -v"
     expected_startup_done="none"
     if [[ "$startup_mode" == "no-packages" ]]; then
       startup_args+=(--no-packages)
+      expected_preview_status=1
+      expected_preview_text="$startup_blocker"
     else
       expected_startup_log+=$'\ninstall_packages xfce'
       expected_startup_done="install_packages"
+      expected_preview_status=0
+      expected_preview_text=$'\n'"$expected_startup_package"$'\n'
     fi
-    expected_startup_package="xorg-xinit"
-    if [[ "$missing_startup_command" == "startxfce4" ]]; then
-      expected_startup_package="xfce4-session"
+    : >"$STUB_LOG"
+    status=0
+    output="$(HOME="$startup_preview_home" PATH="$startup_bin" STUB_REAL_COPY_DOTFILES=1 \
+      run_main_with_stubs "$sudo_hard_fail_dir" --dry-run "${startup_args[@]}" 2>&1)" || status=$?
+    if [[ $status -eq $expected_preview_status && "$output" == *"$expected_preview_text"* &&
+      -z "$(find "$startup_preview_home" -mindepth 1 -print -quit)" ]] && ! grep -q '^unexpected sudo ' "$STUB_LOG"; then
+      pass "XFCE preview without $missing_startup_command respects $startup_mode without sudo or home writes"
+    else
+      fail "XFCE preview without $missing_startup_command ($startup_mode, status=$status, log=$(cat "$STUB_LOG"), output=$output)"
     fi
     : >"$STUB_LOG"
     set +e
@@ -4560,7 +4576,7 @@ for missing_startup_command in startx startxfce4; do
     set -e
     log_content="$(cat "$STUB_LOG")"
     if [[ $status -eq 1 && "$log_content" == "$expected_startup_log" &&
-      "$output" == *"Missing command: $missing_startup_command (normally provided by $expected_startup_package)."* &&
+      "$output" == *"$startup_blocker"* &&
       "$output" == *"Install stopped during check_session_commands; already done: $expected_startup_done"* &&
       "$output" != *"lightXDM install complete!"* ]]; then
       pass "main stops before configuration when $missing_startup_command is missing ($startup_mode)"

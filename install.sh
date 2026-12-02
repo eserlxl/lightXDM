@@ -4124,8 +4124,7 @@ preview_pam_only() {
 preview_install() {
   local de="$1" no_packages="$2" no_keyring="$3" install_login="$4" keyring="$5" real_user="$6" template
   # configure_pam's preview skips its missing-module note when this run installs the desktop packages.
-  local PREVIEW_INSTALLS_PACKAGES=0
-  [[ $no_packages -eq 0 && "${UPDATE_RUN:-0}" != 1 ]] && PREVIEW_INSTALLS_PACKAGES=1
+  local PREVIEW_INSTALLS_PACKAGES=0 update_plan=""
   template="$(xinitrc_template "$de")" || return 1
   local installing_template="$template"
   check_template_syntax "$template" || return 1
@@ -4134,6 +4133,21 @@ preview_install() {
     check_display_manager_unit_file || return 1
   fi
   check_template_not_self "$de" "$template" || return 1
+  if [[ $shared_login -eq 1 && $no_packages -eq 0 ]]; then
+    if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+      local pkg_list
+      local -a pkgs=()
+      pkg_list="$(list_packages "$de" "$no_keyring")" || return 1
+      mapfile -t pkgs <<<"$pkg_list"
+      update_plan="$(update_package_plan "${pkgs[@]}")" || return 1
+    else
+      PREVIEW_INSTALLS_PACKAGES=1
+    fi
+  fi
+  # An update can list missing packages that it will leave uninstalled.
+  if [[ $PREVIEW_INSTALLS_PACKAGES -eq 0 ]] && ! grep -q '^install ' <<<"$update_plan"; then
+    check_session_commands "$template" || return 1
+  fi
   printf '%s\n' "$OWNER_NOTE"
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
   if [[ ! -r "$template" ]]; then
@@ -4150,17 +4164,14 @@ preview_install() {
   elif [[ $no_packages -eq 1 ]]; then
     printf 'Packages: skipped (--no-packages)\n'
   elif [[ "${UPDATE_RUN:-0}" == 1 ]]; then
-    local pkg_list what pkg
-    local -a pkgs=()
-    pkg_list="$(list_packages "$de" "$no_keyring")" || return 1
-    mapfile -t pkgs <<<"$pkg_list"
+    local what pkg
     printf 'Packages (--update installs only the ones this lightXDM version adds):\n'
     while read -r what pkg; do
       case "$what" in
         install) printf '  install: %s\n' "$pkg" ;;
         missing) printf '  left out, not installed: %s\n' "$pkg" ;;
       esac
-    done < <(update_package_plan "${pkgs[@]}")
+    done <<<"$update_plan"
   else
     printf 'Packages:\n'
     list_packages "$de" "$no_keyring" || return 1
