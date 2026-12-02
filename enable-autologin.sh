@@ -446,7 +446,8 @@ publish_autologin() (
   trap 'exit 1' HUP INT TERM
   if [[ ! -d "$OVERRIDE_DIR" ]]; then
     created_dir=1
-    mkdir -p -- "$OVERRIDE_DIR" || return 1
+    # shellcheck disable=SC2174  # Only the drop-in directory needs the explicit mode.
+    mkdir -p -m 755 -- "$OVERRIDE_DIR" || return 1
   fi
   staged_override="$(mktemp "$OVERRIDE_DIR/.lightxdm-autologin.conf.XXXXXX")" || return 1
   printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$user" >"$staged_override" || return 1
@@ -499,8 +500,6 @@ publish_autologin() (
     echo "Error: Could not reload the TTY1 autologin configuration." >&2
     return 1
   fi
-  # A strict umask on an existing directory must still allow an unprivileged --status.
-  chmod 755 -- "$OVERRIDE_DIR"
 )
 
 main() {

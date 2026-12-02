@@ -1568,18 +1568,19 @@ else
   rm -rf "$autologin_dir"
   : >"$STUB_LOG"
   set +e
-  output="$(OVERRIDE_DIR="$autologin_dir" TERM="xterm-kitty" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" 2>&1)"
+  output="$(umask 077; OVERRIDE_DIR="$autologin_dir" TERM="xterm-kitty" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
   expected_exec="ExecStart=-/usr/bin/agetty --autologin $real_test_user --noclear %I \$TERM"
   if [[ $status -eq 0 && -f "$autologin_dir/lightxdm-autologin.conf" && ! -e "$autologin_dir/override.conf" ]] &&
+    [[ "$(stat -c '%a' "$autologin_dir")" == 755 && "$(stat -c '%a' "$autologin_dir/lightxdm-autologin.conf")" == 644 ]] &&
     grep -Fqx -- "[Service]" "$autologin_dir/lightxdm-autologin.conf" &&
     grep -Fqx -- "ExecStart=" "$autologin_dir/lightxdm-autologin.conf" &&
     grep -Fqx -- "$expected_exec" "$autologin_dir/lightxdm-autologin.conf" &&
     ! grep -Fq -- "xterm-kitty" "$autologin_dir/lightxdm-autologin.conf" &&
     [[ "$log_content" == *"systemctl daemon-reload"* ]]; then
-    pass "enable-autologin.sh writes literal \$TERM for $real_test_user"
+    pass "enable-autologin.sh creates a 0755 directory and a 0644 drop-in with literal \$TERM for $real_test_user"
   else
     override_content=""
     if [[ -f "$autologin_dir/lightxdm-autologin.conf" ]]; then
@@ -1605,11 +1606,11 @@ else
   set -e
   perm_dropin="$perm_dir/getty.d/lightxdm-autologin.conf"
   if [[ $status -eq 0 && -f "$perm_dropin" && ! -L "$perm_dropin" && ! -s "$perm_target" ]] &&
-    [[ "$(stat -c '%a' "$perm_dropin")" == 644 && "$(stat -c '%a' "$perm_dir/getty.d")" == 755 ]] &&
+    [[ "$(stat -c '%a' "$perm_dropin")" == 644 && "$(stat -c '%a' "$perm_dir/getty.d")" == 700 ]] &&
     grep -q -- "--autologin $real_test_user" "$perm_dropin"; then
-    pass "enable-autologin.sh replaces a symlinked drop-in with a 0644 regular file under umask 077"
+    pass "enable-autologin.sh preserves a 0700 directory and replaces a symlinked drop-in with a 0644 regular file under umask 077"
   else
-    fail "enable-autologin.sh drop-in mode/symlink (status=$status, mode=$(stat -c '%a' "$perm_dropin" 2>/dev/null), link=$([[ -L "$perm_dropin" ]] && echo yes || echo no), output=$output)"
+    fail "enable-autologin.sh drop-in mode/symlink (status=$status, dir_mode=$(stat -c '%a' "$perm_dir/getty.d"), mode=$(stat -c '%a' "$perm_dropin" 2>/dev/null), link=$([[ -L "$perm_dropin" ]] && echo yes || echo no), output=$output)"
   fi
 fi
 
