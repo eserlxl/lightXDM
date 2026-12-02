@@ -899,6 +899,67 @@ else
   fail "install.sh without --autologin ran enable_autologin (log=$(cat "$STUB_LOG"))"
 fi
 
+# Exercise the final rename through each command that saves choices.
+choices_state="$TMP_DIR/install_completion/state"
+choices_file="$choices_state/lightxdm/install-choices"
+mkdir -p "$choices_state/lightxdm"
+printf 'de=i3\nno_packages=1\npackages=i3 xterm\n' >"$choices_state/before"
+# shellcheck disable=SC2317,SC2329  # overrides are called through main
+run_choices_failure() (
+  export HOME="${choices_state%/*}" XDG_STATE_HOME="$choices_state"
+  mv() { [[ "${!#}" != "$XDG_STATE_HOME/lightxdm/install-choices" ]] && command mv "$@"; }
+  _login_mode_sudo_script() { :; }
+  run_main_with_stubs "$tty1_bin:$sudo_pw_dir" "$@"
+)
+for choices_command in '--de xfce' '--update' '--pam-only --de i3' '--login-mode password --de i3' '--login-mode autologin'; do
+  read -r -a choices_args <<<"$choices_command"
+  mkdir "$choices_file"
+  : >"$STUB_LOG"
+  status=0
+  output="$(run_choices_failure "${choices_args[@]}" 2>&1)" || status=$?
+  if [[ $status -ne 0 && "$output" == *"$choices_file is not a regular file"* && ! -s "$STUB_LOG" ]]; then
+    pass "$choices_command refuses an unusable install-choices path before making changes"
+  else
+    fail "$choices_command with a directory at install-choices (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+  fi
+  rmdir "$choices_file"
+  cp -- "$choices_state/before" "$choices_file"
+  status=0
+  output="$(run_choices_failure "${choices_args[@]}" 2>&1)" || status=$?
+  if [[ $status -ne 0 && "$output" == *"ERROR: Could not save the install choices for --update in $choices_file"* &&
+    "$output" != *"lightXDM install complete!"* && "$output" != *"Done (--pam-only)"* && "$output" != *"Login mode switched"* ]] &&
+    cmp -s -- "$choices_state/before" "$choices_file"; then
+    pass "$choices_command preserves the prior choices and reports failure when the final rename fails"
+  else
+    fail "$choices_command after a failed install-choices rename (status=$status, output=$output)"
+  fi
+  rm -- "$choices_file"
+done
+
+if [[ $EUID -ne 0 ]]; then
+  cp -- "$choices_state/before" "$choices_file"
+  chmod 555 "$choices_state/lightxdm"
+  for choices_command in '--update' '--pam-only --de i3'; do
+    read -r -a choices_args <<<"$choices_command"
+    : >"$STUB_LOG"
+    status=0
+    output="$(run_choices_failure "${choices_args[@]}" 2>&1)" || status=$?
+    if [[ $status -ne 0 && "$output" == *"Cannot search or write $choices_state/lightxdm"* &&
+      "$output" != *"Updating with the saved choices"* && ! -s "$STUB_LOG" ]]; then
+      pass "$choices_command detects a read-only choices directory before setup"
+    else
+      fail "$choices_command with read-only choices directory (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+    fi
+  done
+  if output="$(run_choices_failure --pam-only --de xfce 2>&1)" && [[ "$output" == *"leaving saved install choices"* ]] &&
+    cmp -s -- "$choices_state/before" "$choices_file"; then
+    pass "--pam-only for another desktop works with a read-only choices directory"
+  else
+    fail "--pam-only for another desktop with read-only choices directory (output=$output)"
+  fi
+  chmod 755 "$choices_state/lightxdm"
+fi
+
 # A failed enable_autologin step reports the steps already done and keeps its status
 : >"$STUB_LOG"
 set +e
@@ -16787,9 +16848,10 @@ env HOME="$choices_safe_dir/home1" bash -c 'source "$1/install.sh" && save_insta
   choices_safe_report+=" [install-choices symlink not replaced]"
 [[ "$(cat "$choices_safe_dir/victim_choices")" == $'de=gnome\nno_packages=1\npackages=keepme' ]] ||
   choices_safe_report+=" [victim_choices modified: $(cat "$choices_safe_dir/victim_choices")]"
+choices_dir_save_rc=0
 # shellcheck disable=SC2016
-choices_dir_warn="$(env HOME="$choices_safe_dir/home2" bash -c 'source "$1/install.sh" && save_install_choices i3 1' _ "$REPO_ROOT" 2>&1)"
-[[ "$choices_dir_warn" == *"WARNING: Could not save the install choices"* &&
+choices_dir_warn="$(env HOME="$choices_safe_dir/home2" bash -c 'source "$1/install.sh" && save_install_choices i3 1' _ "$REPO_ROOT" 2>&1)" || choices_dir_save_rc=$?
+[[ $choices_dir_save_rc -ne 0 && "$choices_dir_warn" == *"Could not save the install choices"* &&
   "$(cat "$choices_safe_dir/real_state/install-choices")" == $'de=plasma\nno_packages=1\npackages=oldpkg' ]] ||
   choices_safe_report+=" [symlink dir write was not refused: $choices_dir_warn]"
 mkdir -p "$choices_safe_dir/home3/.local_target/state/lightxdm" "$choices_safe_dir/home3_cfg_target/autostart" \
@@ -16807,12 +16869,14 @@ choices_anc_read="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" LOGIN_F
 choices_anc_rc=$?
 # shellcheck disable=SC2016
 choices_anc_warn="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" bash -c 'source "$1/install.sh" && save_install_choices i3 1' _ "$REPO_ROOT" 2>&1)"
+choices_anc_save_rc=$?
 dot_anc_rc=0
 # shellcheck disable=SC2016
 env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" bash -c 'source "$1/install.sh" && record_dotfile "$HOME/.xinitrc"' _ "$REPO_ROOT" >/dev/null 2>&1 || dot_anc_rc=$?
 # shellcheck disable=SC2016
 xdg_sym_warn="$(env HOME="$choices_safe_dir/home4" XDG_STATE_HOME="$choices_safe_dir/home4_xdg_sym" \
   bash -c 'source "$1/install.sh" && save_install_choices i3 1' _ "$REPO_ROOT" 2>&1)"
+xdg_sym_save_rc=$?
 # shellcheck disable=SC2016
 cfg_copy_warn="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" \
   bash -c 'source "$1/install.sh" && copy_dotfile 0 644 "$1/dotfiles/lightxdm-gpg-agent-tty.desktop" "$HOME/.config/autostart/lightxdm-gpg-agent-tty.desktop"' _ "$REPO_ROOT" 2>&1)"
@@ -16822,11 +16886,11 @@ cfg_upd_warn="$(env -u XDG_STATE_HOME HOME="$choices_safe_dir/home3" \
 set -e
 [[ $choices_anc_rc -eq 1 && "$choices_anc_read" == "=> $choices_safe_dir/home3/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run." ]] ||
   choices_safe_report+=" [symlink ~/.local install-choices was read or not named: rc=$choices_anc_rc out=$choices_anc_read]"
-[[ "$choices_anc_warn" == *"WARNING: Could not save the install choices"* &&
+[[ $choices_anc_save_rc -ne 0 && "$choices_anc_warn" == *"Could not save the install choices"* &&
   "$(cat "$choices_safe_dir/home3/.local_target/state/lightxdm/install-choices")" == $'de=plasma\nno_packages=1\npackages=oldpkg' ]] ||
   choices_safe_report+=" [symlink ~/.local write not refused: $choices_anc_warn]"
 [[ $dot_anc_rc -ne 0 ]] || choices_safe_report+=" [record_dotfile followed symlink ~/.local]"
-[[ "$xdg_sym_warn" == *"WARNING: Could not save the install choices"* && ! -e "$choices_safe_dir/xdg_target/lightxdm/install-choices" ]] ||
+[[ $xdg_sym_save_rc -ne 0 && "$xdg_sym_warn" == *"Could not save the install choices"* && ! -e "$choices_safe_dir/xdg_target/lightxdm/install-choices" ]] ||
   choices_safe_report+=" [symlink XDG_STATE_HOME write not refused: $xdg_sym_warn]"
 [[ "$cfg_copy_warn" == *"Refusing to modify"* && "$cfg_upd_warn" == *"Refusing to modify"* &&
   ! -e "$choices_safe_dir/home3_cfg_target/autostart/lightxdm-gpg-agent-tty.desktop" &&
@@ -17862,8 +17926,8 @@ atomic_fail_out="$(
 atomic_fail_rc=$?
 set -e
 leftover_temps="$(find "$atomic_dir/home/.local/state/lightxdm" -maxdepth 1 -name '.*' | tr '\n' ' ')"
-if [[ $atomic_fail_rc -ne 0 || "$atomic_fail_out" != *"rd=1 sc=0"* ||
-  "$atomic_fail_out" != *"WARNING: Could not save the install choices"* ||
+if [[ $atomic_fail_rc -ne 0 || "$atomic_fail_out" != *"rd=1 sc=1"* ||
+  "$atomic_fail_out" != *"Could not save the install choices"* ||
   "$(cat "$atomic_dir/home/.local/state/lightxdm/installed-dotfiles")" != "saved_entry" ||
   "$(cat "$atomic_dir/home/.local/state/lightxdm/install-choices")" != $'de=gnome\nno_packages=1' ||
   -n "$leftover_temps" ]]; then

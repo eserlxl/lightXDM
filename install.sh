@@ -4159,7 +4159,8 @@ save_install_choices() {
     tmp="$(mktemp "$dir/.install-choices.XXXXXX")" &&
     printf '%s' "$content" >"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
     [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
-    log "WARNING: Could not save the install choices for --update in $file."
+    log "ERROR: Could not save the install choices for --update in $file."
+    return 1
   fi
 }
 # Update keyring= ($1 when non-empty, else keep existing) and no_keyring= ($2) in install-choices in place.
@@ -4333,7 +4334,8 @@ record_login_base() {
 # state directory can be written, as removing the file needs that) or an unreadable one, and last a state directory
 # lightXDM cannot write, where the install the caller asks for could not save the choices either. A missing file, or
 # a symlinked one (an install with options replaces it, and a chmod would follow the link), in a writable state
-# directory passes, so the caller asks for that install.
+# directory passes, so the caller asks for that install. For a keyring update ($2 supplied), only a record for
+# the requested desktop needs a writable directory. An empty desktop matches any saved desktop.
 check_install_choices_path() {
   local file="$1" rc=0
   state_path_is_safe "$file" || rc=$?
@@ -4354,6 +4356,12 @@ check_install_choices_path() {
     perm_fix u+r "$file"
     log "Cannot read $file$PERM_OWNER; fix permissions on $file${PERM_FIX:+ ($PERM_FIX)} and re-run."
     return 1
+  fi
+  if [[ $# -gt 1 ]]; then
+    (
+      read_install_choices "$file" &&
+        [[ -n "$SAVED_CHOICES_DE" && ( -z "$2" || "$2" == "$SAVED_CHOICES_DE" ) ]]
+    ) || return 0
   fi
   check_dotfile_dir_writable "$file"
 }
@@ -10819,6 +10827,7 @@ run_login_mode() {
   fi
   log "$OWNER_NOTE"
   [[ $shared_login -eq 1 ]] || return 1
+  check_install_choices_path "$(install_choices_file)" "$target_de" || return 1
 
   if [[ "$target_mode" == "autologin" ]]; then
     check_tty1_getty || return 1
@@ -10917,7 +10926,7 @@ run_login_mode() {
       source "$1/uninstall.sh" && source "$1/enable-autologin.sh" &&
         change_autologin "$2" --remove-keyring
     ' bash "$SCRIPT_DIR" "$real_user" || return 1
-    update_install_choices_keyring "$prior_keyring" 1 "$target_de"
+    update_install_choices_keyring "$prior_keyring" 1 "$target_de" || return 1
     log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
     return 0
   fi
@@ -11974,6 +11983,7 @@ EOF
     fi
     check_home_dir_safe || exit 1
     saved_install_de >/dev/null || exit 1
+    check_install_choices_path "$(install_choices_file)" || exit 1
     if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||
         pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
@@ -12366,6 +12376,9 @@ EOF
   # The install writes dotfiles under $HOME: refuse an unsafe one before the preview and before sudo.
   if [[ $pam_only -eq 0 ]]; then
     check_home_dir_safe || exit 1
+    check_install_choices_path "$(install_choices_file)" || exit 1
+  elif [[ $no_keyring -eq 0 ]]; then
+    check_install_choices_path "$(install_choices_file)" "$de" || exit 1
   fi
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
@@ -12513,7 +12526,7 @@ EOF
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
       configure_pam "$de" 0 "$keyring"
-      update_install_choices_keyring "$keyring" 0 "$de"
+      update_install_choices_keyring "$keyring" 0 "$de" || return 1
     fi
     configure_gnome_session_type "$de" "$real_user"
     log "Done (--pam-only): only $LOGIN_FILE and GNOME's session-type file were set up; packages, dotfiles and display managers are unchanged, and the saved choices change only to record the keyring now in use."
@@ -12703,7 +12716,7 @@ EOF
     unlock_summary+="; TTY1 requires a password"
   fi
 
-  trap - EXIT
+  install_step="save_install_choices"
   local saved_keyring="" saved_no_keyring="$no_keyring"
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -12719,7 +12732,8 @@ EOF
   elif [[ $no_keyring -eq 0 ]]; then
     saved_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")"
   fi
-  save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}"
+  save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}" || exit $?
+  trap - EXIT
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
     return 0
