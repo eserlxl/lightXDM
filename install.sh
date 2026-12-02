@@ -6813,6 +6813,13 @@ check_xauthority() {
 
 # Run pre-install onboarding readiness checks cleanly without sudo or side effects
 run_preflight() {
+  local detected_des=()
+  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  run_preflight_checks "$@"
+}
+
+# Fill the caller's detected_des and _CUSTOM_SESSION_* arrays during preflight for reuse by the guided menu.
+run_preflight_checks() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
   _DIAG_CHECKS=()
@@ -7042,7 +7049,6 @@ run_preflight() {
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   fi
 
-  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
   collect_ready_custom_sessions
   local custom_session_entries=() custom_session_labels=() first_custom_type="" first_custom_entry=""
   if [[ ${#_CUSTOM_SESSION_ENTRIES[@]} -gt 0 ]]; then
@@ -7058,7 +7064,7 @@ run_preflight() {
     custom_summary+="${custom_session_labels[$ci]}"
   done
 
-  local detected_raw="" detected_des=() first_de="" next_step="" hook_flag=""
+  local detected_raw="" first_de="" next_step="" hook_flag=""
   [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
   if [[ $have_pacman -eq 1 ]]; then
     detected_raw="$(detect_de 2>/dev/null || true)"
@@ -7233,9 +7239,9 @@ run_preflight() {
 run_guided_wizard() {
   local dry_run="${1:-0}"
   resolve_desktop_user || return 1
-  local preflight_rc=0
-  run_preflight || preflight_rc=$?
-  if [[ $preflight_rc -ne 0 ]]; then
+  local detected_des=()
+  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  if ! run_preflight_checks; then
     log "Preflight checks failed; resolve the blocker(s) above before running --guided."
     return 1
   fi
@@ -7245,18 +7251,6 @@ run_guided_wizard() {
   if read_install_choices; then
     existing_de="$SAVED_CHOICES_DE"
   fi
-
-  local detected_raw="" detected_des=() cand=""
-  detected_raw="$(detect_de 2>/dev/null || true)"
-  if [[ -n "$detected_raw" && "$detected_raw" != "unknown" ]]; then
-    while IFS= read -r cand || [[ -n "$cand" ]]; do
-      [[ -n "$cand" && "$cand" != "unknown" ]] || continue
-      detected_des+=("$cand")
-    done <<<"$detected_raw"
-  fi
-
-  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
-  collect_ready_custom_sessions
 
   local -a builtin_ids=(plasma gnome budgie xfce lxqt lxde mate cinnamon i3)
   local -a builtin_descs=(
@@ -7278,10 +7272,9 @@ run_guided_wizard() {
 
   local chosen_kind="" chosen_de="" chosen_entry="" chosen_type=""
   local -a menu_kinds=() menu_values=() menu_types=() menu_labels=()
-  local idx=0
+  local idx=0 cand
 
-  for ((idx = 0; idx < ${#detected_des[@]}; idx++)); do
-    cand="${detected_des[$idx]}"
+  for cand in "${detected_des[@]}"; do
     menu_kinds+=(builtin)
     menu_values+=("$cand")
     menu_types+=("")

@@ -35497,11 +35497,28 @@ if [[ $guided_ll_x11_rc -ne 0 ||
 fi
 unset -f guided_ll_run
 
-guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
-  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+# Quit at the first menu so the trace counts only discovery, before any selected-session checks.
+guided_quit_trace="$guided_case/quit.trace"
+guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="xfce4-session i3-wm" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
-  bash "$REPO_ROOT/install.sh" --guided 2>&1)"
+  PS4='+ ' bash -x "$REPO_ROOT/install.sh" --guided 2>"$guided_quit_trace")"
 guided_quit_rc=$?
+guided_pkg_queries="$(grep -Ec '^[+]+ pacman -T -- xfce4-session$' "$guided_quit_trace")"
+guided_session_scans="$(grep -Ec '^[+]+ resolve_session_scan_dirs$' "$guided_quit_trace")"
+guided_entry="$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop"
+guided_quit_menu="  1) xfce (detected built-in desktop)
+  2) i3 (detected built-in desktop)
+  3) Hyprland ($guided_entry — ready custom wayland session)
+  4) Choose another built-in desktop to install packages for"
+if [[ $guided_pkg_queries == 1 && $guided_session_scans == 1 &&
+  "$guided_quit_out" == *"Detected desktop(s): xfce i3"* &&
+  "$guided_quit_out" == *"Detected custom session(s): Hyprland ($guided_entry)"* &&
+  "$guided_quit_out" == *"$guided_quit_menu"* ]]; then
+  pass "--guided discovers desktops and custom sessions once for preflight and the selection menu"
+else
+  fail "--guided discovery (package queries=$guided_pkg_queries session scans=$guided_session_scans output=$guided_quit_out)"
+fi
 mkdir -p "$guided_case/getty.d"
 guided_override="$guided_case/getty.d/lightxdm-autologin.conf"
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$guided_override"
@@ -35516,15 +35533,41 @@ guided_eof_out="$(printf '4\n' | env HOME="$guided_case/home" USER=testuser PATH
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided 2>&1)"
 guided_eof_rc=$?
-if [[ $guided_quit_rc -ne 0 || "$guided_quit_out" != *"Cancelled by user; no changes were made."* ||
+if [[ $guided_quit_rc -ne 0 ||
   $guided_decline_rc -ne 0 || "$guided_decline_out" != *"Equivalent command:"*"--de xfce --password-login"* ||
   "$guided_decline_out" != *"TTY1 autologin: disable ($guided_override)"* ||
   "$(sha256sum <"$guided_override")" != "$guided_override_before" ||
   "$guided_decline_out" != *"Cancelled by user; no changes were made."* ||
   $guided_eof_rc -ne 1 || "$guided_eof_out" != *"Input closed (EOF)"* ||
-  -s "$guided_case/sudo.log" ]]; then
+  -s "$guided_case/sudo.log" ]] || ! grep -Fxq '=> Cancelled by user; no changes were made.' "$guided_quit_trace"; then
   guided_ok=0
   guided_report+=" [cancel/eof quit=$guided_quit_rc:$guided_quit_out decline=$guided_decline_rc:$guided_decline_out eof=$guided_eof_rc:$guided_eof_out]"
+fi
+
+# Change the selected entry after the preview succeeds and the user confirms the live install.
+cp -R "$guided_case/sess" "$guided_case/changed_sess"
+guided_changed_entry="$guided_case/changed_sess/usr/share/wayland-sessions/hyprland.desktop"
+# shellcheck disable=SC2016  # Expand the entry path in the child shell at confirmation.
+guided_changed_out="$(printf '1\n1\ny\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/changed_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" GUIDED_ENTRY="$guided_changed_entry" \
+  bash -c '
+    source "$1"
+    log() {
+      echo "=> $1" >&2
+      if [[ $1 == "Running: "* ]]; then
+        printf "%s\n" "[Desktop Entry]" "Exec=/usr/bin/missing-after-preview" >"$GUIDED_ENTRY"
+      fi
+    }
+    main --guided
+  ' _ "$REPO_ROOT/install.sh" 2>&1)"
+guided_changed_rc=$?
+if [[ $guided_changed_rc -eq 1 && "$guided_changed_out" == *"Apply these changes now? [y/N]:"* &&
+  "$guided_changed_out" == *"Session entry command not found: /usr/bin/missing-after-preview ($guided_changed_entry)"* &&
+  ! -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" && ! -s "$guided_case/sudo.log" ]]; then
+  pass "--guided revalidates the selected session before applying changes"
+else
+  fail "--guided changed session (status=$guided_changed_rc output=$guided_changed_out)"
 fi
 
 guided_live_log="$guided_case/live.log"
