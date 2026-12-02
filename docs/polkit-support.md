@@ -2,6 +2,8 @@
 
 This document explains how `lightXDM` integrates with Polkit to provide support for USB auto-mounting, power management, and session actions (like reboot, suspend, logout) without needing a display manager.
 
+For desktop power controls, see [systemd's default policy](#-power-actions-use-systemds-defaults) and [how to verify power-off authorization in your session](#-verifying-that-it-works).
+
 ---
 
 ## ✨ What is Polkit?
@@ -33,22 +35,6 @@ Older versions installed `/etc/polkit-1/rules.d/49-nopasswd.rules`. The newest v
 > - GNOME and Cinnamon: built into the shell; Budgie: budgie-polkit-dialog; LXDE: lxpolkit (lxsession); MATE: mate-polkit — each desktop starts its own, so lightXDM installs nothing extra
 >
 > Each of these was checked in a VM: an authorization request that needs a password opens the agent's dialog in a TTY1 session (`bash tests/qemu-arch.sh`).
-
----
-
-## ⚠️ Optional: Less Secure (Full Access)
-
-If you're the **only user** and want to allow all polkit actions for `wheel`, use this rule instead:
-
-```js
-polkit.addRule(function(action, subject) {
-    if (subject.isInGroup("wheel")) {
-        return polkit.Result.YES;
-    }
-});
-```
-
-> Warning: This allows any GUI app running as your user to elevate privileges automatically without a password.
 
 ---
 
