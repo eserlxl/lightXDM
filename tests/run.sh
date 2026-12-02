@@ -7504,7 +7504,7 @@ for utility in mkdir stat flock mktemp mv; do
   ln -s "$(command -p -v "$utility")" "$profile_bin/"
 done
 
-for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 missing-startx; do
+for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path missing-startx; do
   profile_flags=(-i)
   profile_display=''
   profile_tty=/dev/tty1
@@ -7520,8 +7520,8 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
       profile_path="$profile_bin"
       ;;
     no-autostart) touch "$profile_home/.config/lightxdm/no-autostart" ;;
-    non-interactive) profile_flags=() ;;
-    display) profile_display=:0 ;;
+    non-interactive | unset-home) profile_flags=() ;;
+    display | unset-path) profile_display=:0 ;;
     tty2) profile_tty=/dev/tty2 ;;
     missing-startx)
       mv "$profile_bin/startx" "$profile_bin/startx.off"
@@ -7532,14 +7532,18 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
   printf '%s\n' "$profile_tty" >"$profile_home/tty"
   # shellcheck disable=SC2016  # expanded by the isolated child shell
   output="$(env -i HOME="$profile_home" PATH="$profile_bin:/usr/bin:/bin" TERM=dumb \
-    DISPLAY="$profile_display" bash "${profile_flags[@]}" -c '
+    DISPLAY="$profile_display" bash -u "${profile_flags[@]}" -c '
       exec 2>"$HOME/profile.err"
       PATH=$2
       # Discard the automatic interactive .bashrc read before this command.
       : >"$HOME/profile.log"
+      case "$3" in
+        unset-home) unset HOME ;;
+        unset-path) unset PATH ;;
+      esac
       source "$1"
       echo after
-    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_path" 2>/dev/null)" && status=0 || status=$?
+    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_path" "$profile_case" 2>/dev/null)" && status=0 || status=$?
   actual_log="$(cat "$profile_home/profile.log")"
   expected_log="bashrc|$profile_home/.local/bin:$profile_path"
   expected_output=after
@@ -7547,6 +7551,10 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
     "$profile_case" == journal || "$profile_case" == journal-no-systemd-cat ]]; then
     expected_log="startx|$profile_home/.local/bin:$profile_path"
     expected_output=''
+  elif [[ "$profile_case" == unset-home ]]; then
+    expected_log=''
+  elif [[ "$profile_case" == unset-path ]]; then
+    expected_log="bashrc|$profile_home/.local/bin"
   fi
   if [[ "$profile_case" == journal ]]; then
     expected_log=$'systemd-cat|-t lightxdm startx\n'"$expected_log"
@@ -7569,14 +7577,13 @@ run_tty1_profile() {
     HOME="$profile_home"
     PATH="$profile_bin:/usr/bin:/bin"
     TERM=dumb
-    DISPLAY=''
   )
   if [[ -n "$state_home" ]]; then
     env_args+=(XDG_STATE_HOME="$state_home")
   fi
   printf '/dev/tty1\n' >"$profile_home/tty"
   # shellcheck disable=SC2016  # expanded by the isolated child shell
-  output="$(env -i "${env_args[@]}" bash -i -c '
+  output="$(env -i "${env_args[@]}" bash -iu -c '
     exec 2>"$HOME/profile.err"
     PATH=$2
     # Discard the automatic interactive .bashrc read before this command.
@@ -7619,7 +7626,7 @@ if [[ -f "$profile_attempts" ]]; then
 fi
 if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" && ! -s "$profile_home/profile.err" ]] &&
   [[ ! -e "$profile_home/.config/lightxdm/no-autostart" && ${#recorded_lines[@]} -eq 1 ]]; then
-  pass ".bash_profile resumes exec startx after removing no-autostart"
+  pass ".bash_profile resumes exec startx under nounset with both display variables unset after removing no-autostart"
 else
   fail ".bash_profile resume after removing no-autostart (status=$status, log=$actual_log, count=${#recorded_lines[@]}, output=$output, stderr=$(cat "$profile_home/profile.err"))"
 fi
@@ -7830,7 +7837,7 @@ for wl_disp_mode in with-wayland-session startx-only; do
   printf '/dev/tty1\n' >"$profile_home/tty"
   # shellcheck disable=SC2016
   output="$(env -i HOME="$profile_home" PATH="$profile_bin:/usr/bin:/bin" TERM=dumb \
-    DISPLAY='' WAYLAND_DISPLAY=wayland-0 bash -i -c '
+    WAYLAND_DISPLAY=wayland-0 bash -iu -c '
       exec 2>"$HOME/profile.err"
       PATH=$2
       : >"$HOME/profile.log"

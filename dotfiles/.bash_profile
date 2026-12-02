@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC1090
 # ~/.bash_profile
 
-export PATH="$HOME/.local/bin:$PATH"
+[[ -n ${HOME:-} ]] || return 0
+export PATH="$HOME/.local/bin${PATH+:$PATH}"
 
 # print_shell_snippet embeds this function in the standalone zsh and fish hooks.
 _lightxdm_record_attempt() (
