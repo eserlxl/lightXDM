@@ -4367,15 +4367,15 @@ login_file_replaced_by_package() {
   fi
 }
 
-# Print the epoch seconds of the [stamp] that starts pacman log line $1; fail without one GNU date reads.
-pacman_log_time() {
-  local stamp="${1#\[}"
-  [[ "$1" == \[*\]* ]] || return 1
-  stamp="${stamp%%\]*}"
-  # date reads an empty string as today's midnight.
-  [[ -n "$stamp" ]] && stamp="$(date -d "$stamp" +%s 2>/dev/null)" && [[ "$stamp" =~ ^-?[0-9]+$ ]] || return 1
-  printf '%s\n' "$stamp"
-}
+# Convert the leading [stamp] of every log line in $1 to epoch seconds. GNU date reads an empty stamp as midnight.
+pacman_log_times() (
+  set -o pipefail
+  export LC_ALL=C
+  awk '
+    !match($0, /^\[[^]]+\]/) { exit 1 }
+    { print substr($0, 2, RLENGTH - 2) }
+  ' <<<"$1" | date -f - +%s 2>/dev/null
+)
 
 # Tell whether pacman's log shows a .pacnew of $LOGIN_FILE since lightXDM last set its lines there: 0 yes, 1 the
 # log reaches back to that time and shows none, but an upgrade, reinstall, downgrade or install of the file's
@@ -4392,7 +4392,7 @@ pacman_log_time() {
 # (one the user cannot search answers 2).
 login_pacnew_logged() {
   local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" base="$PAM_LOGIN_BASE_STATE" log_file since
-  local base_time log_time login_time line lines owner rc=0 as_root=()
+  local base_time log_time log_times login_time lines owner rc=0 as_root=()
   log_file="${PACMAN_LOG_FILE:-$(pacman-conf LogFile 2>/dev/null || true)}"
   [[ -n "$log_file" ]] || log_file=/var/log/pacman.log
   # A FIFO would block --status and --doctor.
@@ -4415,10 +4415,10 @@ login_pacnew_logged() {
   lines="$(LC_ALL=C grep -aF -- "$LOGIN_FILE installed as $LOGIN_FILE.pacnew" "$log_file")" || rc=$?
   [[ $rc -le 1 ]] || return 2
   if [[ -n "$lines" ]]; then
-    log_time="$(pacman_log_time "${lines##*$'\n'}")" || return 2
+    log_time="$(pacman_log_times "${lines##*$'\n'}")" || return 2
     (( log_time < since )) || return 0
   fi
-  log_time="$(pacman_log_time "$(head -n 1 -- "$log_file")")" || return 2
+  log_time="$(pacman_log_times "$(head -n 1 -- "$log_file")")" || return 2
   (( log_time <= since )) || return 2
   owner="$(pacman -Qqo -- "$LOGIN_FILE" 2>/dev/null)" && [[ -n "$owner" ]] || return 2
   login_time="$(stat -c %Z -- "$LOGIN_FILE" 2>/dev/null)" || return 2
@@ -4426,13 +4426,12 @@ login_pacnew_logged() {
   lines="$(LC_ALL=C grep -aF -e "] [ALPM] upgraded $owner (" -e "] [ALPM] reinstalled $owner (" \
     -e "] [ALPM] downgraded $owner (" -e "] [ALPM] installed $owner (" -- "$log_file")" || rc=$?
   [[ $rc -le 1 && -n "$lines" ]] || return 2
-  # Every such change counts, not only the last: a later one may have left the file alone.
-  rc=2
-  while IFS= read -r line; do
-    log_time="$(pacman_log_time "$line")" || return 2
-    (( log_time < since || login_time < log_time - 60 || login_time > log_time + 1 )) || rc=1
-  done <<<"$lines"
-  return "$rc"
+  # One unreadable stamp makes the answer unknown even if another transaction matches the window.
+  log_times="$(pacman_log_times "$lines")" || return 2
+  while IFS= read -r log_time; do
+    (( log_time < since || login_time < log_time - 60 || login_time > log_time + 1 )) || return 1
+  done <<<"$log_times"
+  return 2
 }
 
 # Set UPDATE_LOGIN_SUM to the checksum of $LOGIN_FILE when a .pacnew merge replaced it

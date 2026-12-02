@@ -15148,7 +15148,7 @@ write_pacman_log() {
     if [[ "$time" == 2000 ]]; then
       time='[2000-01-01T00:00:00+0000]'
     else
-      time="$(date -d "@$((time))" '+[%FT%T%z]')"
+      printf -v time '[%(%FT%T%z)T]' "$((time))"
     fi
     case "${event#*:}" in
       start) printf '%s [PACMAN] Running '\''pacman -Syu'\''\n' "$time" ;;
@@ -15240,6 +15240,46 @@ if [[ -z "$plog_report" ]]; then
   pass "install.sh --update restores lightXDM's lines into a replaced login file unless pacman's log shows no .pacnew and a package change since they were set that wrote the file; --pam-only records the replaced version either way"
 else
   fail "install.sh --update and pacman's log:$plog_report"
+fi
+
+# --update treats yes and unknown alike, so check the three log verdicts directly. Count date calls
+# with an old .pacnew warning, a log start and 300 distinct package transaction stamps to convert.
+mkdir -p "$plog_dir/bin"
+cat >"$plog_dir/bin/date" <<'EOF'
+#!/bin/sh
+echo date >>"$0.calls"
+command -p date "$@"
+EOF
+chmod +x "$plog_dir/bin/date"
+plog_history=()
+for ((plog_i=300; plog_i>0; plog_i--)); do
+  plog_history+=("b-$plog_i:upgraded")
+done
+plog_batch_report=""
+touch_past "$plog_dir/login" "$(stat -c %Z -- "$plog_dir/login.lightxdm.bak")" ||
+  plog_batch_report+=" [could not separate the login and backup ctimes]"
+# Expected verdict | final event | extra log line. Both ends of the file's ctime window are inclusive.
+for plog_case in '2|c-2:upgraded|' '1|c-1:upgraded|' '2|c+61:upgraded|' \
+  '1|c+60:upgraded|[bad] [ALPM] reinstalled another-package (2-1)' \
+  '2|c+60:upgraded|[2025-02-30] [ALPM] reinstalled util-linux (2-1)' \
+  '2|c+60:upgraded|[] [ALPM] reinstalled util-linux (2-1)' \
+  '0|b:pacnew|[bad] [ALPM] reinstalled util-linux (2-1)'; do
+  IFS='|' read -r plog_expect plog_event plog_extra <<<"$plog_case"
+  write_pacman_log "$plog_dir/history.log" "$plog_dir/login" util-linux 2000 b-301:pacnew "${plog_history[@]}" "$plog_event"
+  [[ -z "$plog_extra" ]] || printf '%s\n' "$plog_extra" >>"$plog_dir/history.log"
+  : >"$plog_dir/bin/date.calls"
+  plog_rc=0
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env PATH="$plog_dir/bin:$PATH" PACMAN_LOG_FILE="$plog_dir/history.log" STUB_PACMAN_OWNER=util-linux \
+    LOGIN_FILE="$plog_dir/login" PAM_LOGIN_BASE_STATE="$plog_dir/history-base" \
+    bash -c 'source "$1/install.sh" && login_pacnew_logged 1' _ "$REPO_ROOT" || plog_rc=$?
+  plog_calls="$(wc -l <"$plog_dir/bin/date.calls")"
+  (( plog_rc == plog_expect && plog_calls <= 3 )) || plog_batch_report+=" [$plog_case: rc=$plog_rc, date calls=$plog_calls]"
+done
+if [[ -z "$plog_batch_report" ]]; then
+  pass "pacman history checks keep yes, no and unknown at the time-window boundaries with at most three date calls"
+else
+  fail "pacman history batch conversion:$plog_batch_report"
 fi
 # --update refreshes only lightXDM's unchanged dotfiles: an edited file or a symlink stays (the template
 # goes beside it as *.lightxdm-new), a removed one stays removed, an executable ~/.wayland-session on an
