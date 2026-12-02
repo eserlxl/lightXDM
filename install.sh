@@ -1216,13 +1216,48 @@ parse_desktop_session_entry() {
 
 # True when command $1 (absolute path under SESSION_ROOT or command name on PATH) is executable.
 session_command_exists() {
-  local cmd="$1"
-  [[ -n "$cmd" ]] || return 1
-  if [[ "$cmd" == /* ]]; then
-    [[ -f "${SESSION_ROOT:-}$cmd" && -x "${SESSION_ROOT:-}$cmd" ]]
+  local cmd="$1" path
+  case "$cmd" in
+    /*) path="${SESSION_ROOT:-}$cmd" ;;
+    '' | */*) return 1 ;;
+    *) path="$(PATH="$HOME/.local/bin:$PATH" type -P -- "$cmd")" || return 1 ;;
+  esac
+  [[ -f "$path" && -x "$path" ]]
+}
+
+# Read the literal program in $1 into $2 and leave its arguments in $3 without expanding shell text.
+read_session_program() {
+  local line="$1"
+  local -n program_word="$2" program_args="$3"
+  local single_quoted="^'([^']*)'([[:blank:]]|$)" double_quoted='^"([^"$`\\]*)"([[:blank:]]|$)'
+  # In an unquoted word, allow backslash escapes (as emitted by printf %q) and ordinary filename characters.
+  local shell_syntax=$'\'"$`;&|<>()*?[{}'
+  local unquoted="^((\\\\.|[^[:blank:]\\\\${shell_syntax}])+)([[:blank:]]|$)"
+  line="${line#"${line%%[![:blank:]]*}"}"
+  if [[ "$line" =~ $single_quoted || "$line" =~ $double_quoted ]]; then
+    program_word="${BASH_REMATCH[1]}"
+  elif [[ "$line" != \#* && "$line" != \~* && "$line" =~ $unquoted ]]; then
+    # shellcheck disable=SC2162
+    IFS= read program_word <<< "${BASH_REMATCH[1]}"
   else
-    PATH="$HOME/.local/bin:$PATH" command -v "$cmd" >/dev/null 2>&1
+    return 1
   fi
+  # shellcheck disable=SC2034  # A nameref to the caller's argument variable.
+  program_args="${line:${#BASH_REMATCH[0]}}"
+  [[ -n "$program_word" && "$program_word" != -* && ( "$program_word" == /* || "$program_word" != */* ) ]]
+}
+
+# Print the first missing program in a simple exec line. Plasma's helper runs its first argument.
+missing_session_program() {
+  local cmd args="$1"
+  while read_session_program "$args" cmd args; do
+    if ! session_command_exists "$cmd"; then
+      printf '%s\n' "$cmd"
+      return 0
+    fi
+    [[ "${cmd##*/}" == plasma-dbus-run-session-if-needed ]] || break
+  done
+  return 1
 }
 
 # Lowercase ASCII letters cleanly in pure Bash without external tr dependencies.
@@ -1542,10 +1577,8 @@ unwrap_uwsm_start_exec() {
 
 # Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON};
 # an unsafe $HOME (check_home_dir_safe) also returns 1.
-# Session type $1 (x11 or wayland) adds the --install-session gate's startx check for X11 (with no template
-# $2 of that type, a Wayland entry needs its absolute Exec words), then the gate's template directory check
-# (check_user_template_dirs) and its checks of the existing template, which it reuses
-# (check_reused_session_template). Returns 2 when only that directory or template fails.
+# X11 entries ($1) also need startx. Check the program a new template would launch or, when template $2
+# already exists, the template that --install-session reuses. Return 2 when only the directory or template fails.
 desktop_session_missing_reason() {
   local session_type="${1:-}" template="${2:-}"
   _SESSION_MISSING_CMD=""
@@ -1586,24 +1619,15 @@ desktop_session_missing_reason() {
     _SESSION_MISSING_REASON="${dirs_reason#=> }"
     return 1
   fi
-  if [[ "$session_type" == x11 ]] && ! command -v startx >/dev/null 2>&1; then
+  if [[ "$session_type" == x11 ]] && ! session_command_exists startx; then
     _SESSION_MISSING_CMD="startx"
     _SESSION_MISSING_REASON="missing command: startx (xorg-xinit)"
     return 1
   fi
-  if [[ "$session_type" == wayland && ! -e "$template" && ! -L "$template" ]]; then
-    local wl_tokens=() wl_token
-    # shellcheck disable=SC2162
-    read -a wl_tokens <<< "${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
-    for wl_token in "${wl_tokens[@]}"; do
-      [[ "$wl_token" == -* ]] && break
-      [[ "$wl_token" == /* ]] || continue
-      if [[ ! -f "${SESSION_ROOT:-}$wl_token" || ! -x "${SESSION_ROOT:-}$wl_token" ]]; then
-        _SESSION_MISSING_CMD="$wl_token"
-        _SESSION_MISSING_REASON="missing command: $wl_token"
-        return 1
-      fi
-    done
+  if [[ ! -e "$template" && ! -L "$template" ]] &&
+    _SESSION_MISSING_CMD="$(missing_session_program "${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}")"; then
+    _SESSION_MISSING_REASON="missing command: $_SESSION_MISSING_CMD"
+    return 1
   fi
   # After the checks above, so an unsafe directory never makes an unavailable built-in entry ready (2);
   # before the template checks, as the gate refuses the directory first.
@@ -2341,29 +2365,21 @@ prepare_install_session() {
     check_reused_session_template "$dest" || return 1
     resolved_entry_check=1
   else
+    local exec_line="${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}" missing
+    if missing="$(missing_session_program "$exec_line")"; then
+      log "Missing command: $missing. Install your session and ensure $missing exists and is executable, then re-run."
+      return 1
+    fi
     if [[ $is_wl -eq 1 ]]; then
-      local wl_tokens=() wl_token wl_check_path wl_exec_line="${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
-      if [[ "$SESSION_ENTRY_DESKTOP" == GNOME || "$SESSION_ENTRY_DESKTOP" == GNOME-Classic ]] || starts_gnome_session "$wl_exec_line"; then
+      if [[ "$SESSION_ENTRY_DESKTOP" == GNOME || "$SESSION_ENTRY_DESKTOP" == GNOME-Classic ]] || starts_gnome_session "$exec_line"; then
         INSTALL_SESSION_GNOME_TEMPLATE="$dest"
       fi
-      # Keep fresh-template Exec validation aligned with check_session_commands before sudo/home writes.
-      # shellcheck disable=SC2162
-      read -a wl_tokens <<< "$wl_exec_line"
-      for wl_token in "${wl_tokens[@]}"; do
-        [[ "$wl_token" == -* ]] && break
-        [[ "$wl_token" == /* ]] || continue
-        wl_check_path="${SESSION_ROOT:-}$wl_token"
-        if [[ ! -f "$wl_check_path" || ! -x "$wl_check_path" ]]; then
-          log "Missing command: $wl_token. Install your session and ensure $wl_token exists and is executable, then re-run."
-          return 1
-        fi
-      done
       # The install refuses a template whose uwsm is missing, so refuse before writing anything.
       if [[ $uwsm -eq 1 ]] && ! session_command_exists uwsm; then
         log "Missing command: uwsm. Install uwsm and re-run, or rerun with --wayland instead of --uwsm."
         return 1
       fi
-    elif ! command -v startx >/dev/null 2>&1; then
+    elif ! session_command_exists startx; then
       log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
       return 1
     fi
@@ -2417,98 +2433,56 @@ template_session_exec() {
 
 # Check startup commands before changing the user's session configuration
 check_session_commands() {
-  local template="$1" base="${1##*/}" session_line session_command package
+  local template="$1" base="${1##*/}" session_line session_command package="" install_package=""
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
     return 1
   fi
-  if [[ "$base" == .wayland-session || "$base" == .wayland-session-* ]]; then
-    session_line="$(template_session_exec "$template")" || return 1
-    # A template from --uwsm or a uwsm session entry wraps the session target: check uwsm, then unwrap the target.
-    local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
-    local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
-    if unwrap_uwsm_start_exec "$session_line"; then
-      local uwsm_tokens=() uwsm_cmd="uwsm"
-      # shellcheck disable=SC2162
-      read -a uwsm_tokens <<< "$session_line"
-      [[ -n "${uwsm_tokens[0]:-}" ]] && uwsm_cmd="${uwsm_tokens[0]}"
-      if ! session_command_exists "$uwsm_cmd"; then
-        log "Missing command: $uwsm_cmd. Install uwsm (or remove the uwsm start wrapper from $template), then re-run."
-        return 1
-      fi
-      if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
-        log "uwsm start target unavailable in $template ($_UWSM_WRAPPED_MISSING_REASON). Install your session or fix $template, then re-run."
-        return 1
-      fi
-      if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
-        log "Missing command: $_UWSM_WRAPPED_TRY_EXEC (missing TryExec: $_UWSM_WRAPPED_TRY_EXEC in $_UWSM_WRAPPED_ENTRY). Install your session and ensure $_UWSM_WRAPPED_TRY_EXEC is available, then re-run."
-        return 1
-      fi
-      session_line="$_UWSM_WRAPPED_EXEC_LINE"
-    fi
-    local tokens=() token check_path
-    # Escapes written by printf %q for imported paths must join words as the shell does when running the template.
-    # shellcheck disable=SC2162
-    read -a tokens <<< "$session_line"
-    for token in "${tokens[@]}"; do
-      [[ "$token" == -* ]] && break
-      [[ "$token" == /* ]] || continue
-      check_path="${SESSION_ROOT:-}$token"
-      if [[ ! -f "$check_path" || ! -x "$check_path" ]]; then
-        case "$base" in
-          .wayland-session-plasma)
-            log "Missing command: $token (normally provided by plasma-workspace). Install plasma-desktop and re-run."
-            ;;
-          .wayland-session-gnome)
-            log "Missing command: $token (normally provided by gnome-session). Install gnome-session and re-run."
-            ;;
-          .wayland-session-budgie)
-            log "Missing command: $token (normally provided by budgie-desktop). Install budgie-desktop and re-run."
-            ;;
-          *)
-            log "Missing command: $token. Install your session and ensure $token exists and is executable, then re-run."
-            ;;
-        esac
-        return 1
-      fi
-    done
-    read -r session_command _ <<< "$session_line"
-    # As with X11 templates, inspect only a literal command name.
-    if [[ "$session_command" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]] &&
-      ! PATH="$HOME/.local/bin:$PATH" command -v "$session_command" >/dev/null 2>&1; then
-      log "Missing command: $session_command. Install your session and ensure its command is on PATH, then re-run."
-      return 1
-    fi
-    return 0
-  fi
-
-  if ! command -v startx >/dev/null 2>&1; then
+  if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]] && ! session_command_exists startx; then
     log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
     return 1
   fi
 
   session_line="$(template_session_exec "$template")" || return 1
-  read -r session_command _ <<< "$session_line"
-  # Only inspect a literal command name; custom templates may use shell expressions or paths.
-  if [[ "$session_command" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]] &&
-    ! PATH="$HOME/.local/bin:$PATH" command -v "$session_command" >/dev/null 2>&1; then
-    case "$session_command" in
-      startxfce4) package="xfce4-session" ;;
-      startlxqt) package="lxqt-session" ;;
-      startlxde) package="lxde-common" ;;
-      mate-session) package="mate-session-manager" ;;
-      cinnamon-session) package="cinnamon-session" ;;
-      i3) package="i3-wm" ;;
-      *) package="" ;;
-    esac
-    if [[ -n "$package" ]]; then
-      log "Missing command: $session_command (normally provided by $package). Install $package and re-run."
-    else
-      log "Missing command: $session_command. Install your session and ensure its command is on PATH, then re-run."
+  local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD=""
+  local _UWSM_WRAPPED_EXEC_LINE="" _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+  local uwsm_cmd uwsm_args
+  if read_session_program "$session_line" uwsm_cmd uwsm_args && [[ "${uwsm_cmd##*/}" == uwsm ]] &&
+    unwrap_uwsm_start_exec "uwsm $uwsm_args"; then
+    if ! session_command_exists "$uwsm_cmd"; then
+      log "Missing command: $uwsm_cmd. Install uwsm (or remove the uwsm start wrapper from $template), then re-run."
+      return 1
     fi
-    return 1
+    if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
+      log "uwsm start target unavailable in $template ($_UWSM_WRAPPED_MISSING_REASON). Install your session or fix $template, then re-run."
+      return 1
+    fi
+    if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
+      log "Missing command: $_UWSM_WRAPPED_TRY_EXEC (missing TryExec: $_UWSM_WRAPPED_TRY_EXEC in $_UWSM_WRAPPED_ENTRY). Install your session and ensure $_UWSM_WRAPPED_TRY_EXEC is available, then re-run."
+      return 1
+    fi
+    session_line="$_UWSM_WRAPPED_EXEC_LINE"
   fi
-  return 0
+  session_command="$(missing_session_program "$session_line")" || return 0
+  case "$base:$session_command" in
+    .wayland-session-plasma:/*) package="plasma-workspace"; install_package="plasma-desktop" ;;
+    .wayland-session-gnome:/*) package="gnome-session" ;;
+    .wayland-session-budgie:/*) package="budgie-desktop" ;;
+    .xinitrc*:startxfce4) package="xfce4-session" ;;
+    .xinitrc*:startlxqt) package="lxqt-session" ;;
+    .xinitrc*:startlxde) package="lxde-common" ;;
+    .xinitrc*:mate-session) package="mate-session-manager" ;;
+    .xinitrc*:cinnamon-session) package="cinnamon-session" ;;
+    .xinitrc*:i3) package="i3-wm" ;;
+  esac
+  if [[ -n "$package" ]]; then
+    log "Missing command: $session_command (normally provided by $package). Install ${install_package:-$package} and re-run."
+  elif [[ "$session_command" == /* ]]; then
+    log "Missing command: $session_command. Install your session and ensure $session_command exists and is executable, then re-run."
+  else
+    log "Missing command: $session_command. Install your session and ensure its command is on PATH, then re-run."
+  fi
+  return 1
 }
 
 # Keep state independent of the working directory. The standalone login guard uses the same rule.
@@ -5451,7 +5425,7 @@ show_install_status() {
     launcher_type="wayland"
     launcher_path="$HOME/.wayland-session"
     launcher="$HOME/.wayland-session (Wayland)"
-  elif command -v startx >/dev/null 2>&1; then
+  elif session_command_exists startx; then
     launcher_type="x11"
     launcher_path="$HOME/.xinitrc"
     launcher="startx ($HOME/.xinitrc)"
@@ -7745,7 +7719,7 @@ run_doctor() {
     else
       active_launcher="$xi"
     fi
-    if ! command -v startx >/dev/null 2>&1; then
+    if ! session_command_exists startx; then
       diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
       issues=$((issues + 1))
     elif [[ -n "$active_launcher" && ! -L "$xi" ]]; then
@@ -7792,7 +7766,7 @@ run_doctor() {
       diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -f "$xi" ]]; then
-      if ! command -v startx >/dev/null 2>&1; then
+      if ! session_command_exists startx; then
         diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
         issues=$((issues + 1))
       else

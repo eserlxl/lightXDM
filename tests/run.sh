@@ -4589,26 +4589,40 @@ done
 # Check the selected user template's last exec line without evaluating shell expressions.
 startup_home="$TMP_DIR/startup_home"
 mkdir -p "$startup_home/.config/lightxdm"
-for startup_template_case in last-exec missing-session no-exec expression path local-bin; do
-  expected_startup_status=0
+for startup_template_case in last-exec missing-session no-exec expression path missing-path builtin nonexec local-bin; do
+  missing_command=""
   case "$startup_template_case" in
     last-exec) startup_template=$'exec lightxdm-missing-session\nexec startxfce4 --example' ;;
     missing-session)
       startup_template=$'exec startxfce4\nexec lightxdm-missing-session --example'
-      expected_startup_status=1
+      missing_command=lightxdm-missing-session
       ;;
     no-exec) startup_template='# No exec line' ;;
     expression)
       # shellcheck disable=SC2016  # a literal shell expression in the template, not expanded here
       startup_template='exec "$SESSION"'
       ;;
-    path) startup_template='exec /custom/session' ;;
-    local-bin)
-      # .bash_profile puts ~/.local/bin on PATH before startx, so a session there is valid.
+    path) startup_template='exec /usr/bin/gnome-session --example' ;;
+    missing-path)
+      startup_template='exec /custom/missing,session\ launcher --example'
+      missing_command='/custom/missing,session launcher'
+      ;;
+    builtin)
+      startup_template='exec mapfile'
+      missing_command=mapfile
+      ;;
+    nonexec)
       mkdir -p "$startup_home/.local/bin"
-      printf '#!/bin/sh\n' >"$startup_home/.local/bin/lightxdm-local-session"
-      chmod +x "$startup_home/.local/bin/lightxdm-local-session"
-      startup_template='exec lightxdm-local-session'
+      touch "$startup_home/.local/bin/lightxdm-data"
+      chmod 644 "$startup_home/.local/bin/lightxdm-data"
+      startup_template='exec lightxdm-data'
+      missing_command=lightxdm-data
+      ;;
+    local-bin)
+      # The login PATH supplies an external program even when its name is also a builtin.
+      mkdir -p "$startup_home/.local/bin"
+      cp "$STUB_BIN/dwm" "$startup_home/.local/bin/mapfile"
+      startup_template='exec mapfile'
       ;;
   esac
   printf '%s' "$startup_template" >"$startup_home/.config/lightxdm/.xinitrc-xfce"
@@ -4621,13 +4635,11 @@ for startup_template_case in last-exec missing-session no-exec expression path l
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  if [[ $status -eq $expected_startup_status ]] && {
-    [[ $status -eq 0 && "$log_content" == $'sudo -v\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers' &&
+  if [[ -z "$missing_command" && $status -eq 0 && "$log_content" == $'sudo -v\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers' &&
       "$output" == *"lightXDM install complete!"* ]] ||
-    [[ $status -eq 1 && "$log_content" == "sudo -v" &&
-      "$output" == *"Missing command: lightxdm-missing-session. Install your session"* &&
-      "$output" == *"Install stopped during check_session_commands; already done: none"* ]];
-  }; then
+    [[ -n "$missing_command" && $status -eq 1 && "$log_content" == "sudo -v" &&
+      "$output" == *"Missing command: $missing_command. Install your session"* &&
+      "$output" == *"Install stopped during check_session_commands; already done: none"* ]]; then
     pass "main checks the selected template's session command ($startup_template_case)"
   else
     fail "main selected template ($startup_template_case, status=$status, log=$log_content, output=$output)"
@@ -12498,15 +12510,15 @@ for wl_tool in bash grep tail; do
   ln -sf "$(command -v "$wl_tool")" "$wl_chk_nostartx_bin/$wl_tool"
 done
 
-printf '#!/bin/bash\nexit 0\n' >"$wl_chk_dir/bin/wrapper"
-cp "$wl_chk_dir/bin/wrapper" "$wl_chk_dir/bin/compositor"
-chmod 755 "$wl_chk_dir/bin/wrapper" "$wl_chk_dir/bin/compositor"
+printf '#!/bin/bash\nexit 0\n' >"$wl_chk_dir/bin/plasma-dbus-run-session-if-needed"
+cp "$wl_chk_dir/bin/plasma-dbus-run-session-if-needed" "$wl_chk_dir/bin/compositor"
+chmod 755 "$wl_chk_dir/bin/plasma-dbus-run-session-if-needed" "$wl_chk_dir/bin/compositor"
 printf '#!/bin/bash\nexit 0\n' >"$wl_chk_dir/bin/nonexec"
 chmod 644 "$wl_chk_dir/bin/nonexec"
 mkdir -p "$wl_chk_dir/bin/adir" "$wl_chk_dir/missing_dir" "$wl_chk_dir/nonexec_dir" "$wl_chk_dir/isdir_dir"
 
-printf '#!/bin/bash\nexec %s --flag %s\n' "$wl_chk_dir/bin/wrapper" "$wl_chk_dir/bin/compositor" >"$wl_chk_dir/.wayland-session-plasma"
-printf '#!/bin/bash\nexec %s %s\n' "$wl_chk_dir/bin/wrapper" "$wl_chk_dir/bin/missing-plasma" >"$wl_chk_dir/missing_dir/.wayland-session-plasma"
+printf '#!/bin/bash\nexec %s %s\n' "$wl_chk_dir/bin/plasma-dbus-run-session-if-needed" "$wl_chk_dir/bin/compositor" >"$wl_chk_dir/.wayland-session-plasma"
+printf '#!/bin/bash\nexec %s %s\n' "$wl_chk_dir/bin/plasma-dbus-run-session-if-needed" "$wl_chk_dir/bin/missing-plasma" >"$wl_chk_dir/missing_dir/.wayland-session-plasma"
 printf '#!/bin/bash\nexec %s\n' "$wl_chk_dir/bin/nonexec" >"$wl_chk_dir/nonexec_dir/.wayland-session-plasma"
 printf '#!/bin/bash\nexec %s\n' "$wl_chk_dir/bin/adir" >"$wl_chk_dir/isdir_dir/.wayland-session-plasma"
 printf '#!/bin/bash\nexec %s --arg\n' "$wl_chk_dir/bin/compositor" >"$wl_chk_dir/.wayland-session-sway"
@@ -12566,7 +12578,7 @@ else
 fi
 
 printf '#!/bin/bash\nexec compositor -C %s\n' "$wl_chk_dir/bin/adir" >"$wl_chk_dir/.wayland-session-labwc"
-printf '#!/bin/bash\nexec %s --config %s\n' "$wl_chk_dir/bin/compositor" "$wl_chk_dir/bin/nonexec" >"$wl_chk_dir/.wayland-session-sway-cfg"
+printf '#!/bin/bash\nexec %s %s\n' "$wl_chk_nostartx_bin/bash" "$wl_chk_dir/bin/nonexec" >"$wl_chk_dir/.wayland-session-script"
 printf '#!/bin/bash\nexec %s -c x\n' "$wl_chk_dir/bin/missing-sway" >"$wl_chk_dir/.wayland-session-sway-opt-bad"
 
 set +e
@@ -12575,7 +12587,7 @@ wl_opt_dir_out="$(
 )"
 wl_opt_dir_st=$?
 wl_opt_file_out="$(
-  SESSION_ROOT="" PATH="$wl_chk_nostartx_bin" check_session_commands "$wl_chk_dir/.wayland-session-sway-cfg" 2>&1
+  SESSION_ROOT="" PATH="$wl_chk_nostartx_bin" check_session_commands "$wl_chk_dir/.wayland-session-script" 2>&1
 )"
 wl_opt_file_st=$?
 wl_opt_miss_out="$(
@@ -12588,7 +12600,7 @@ if [[ $wl_opt_dir_st -eq 0 && -z "$wl_opt_dir_out" &&
   $wl_opt_file_st -eq 0 && -z "$wl_opt_file_out" &&
   $wl_opt_miss_st -eq 1 &&
   "$wl_opt_miss_out" == *"Missing command: $wl_chk_dir/bin/missing-sway"* ]]; then
-  pass "check_session_commands stops checking Wayland absolute paths at the first option argument"
+  pass "check_session_commands accepts a readable non-executable script passed to an interpreter and checks the Wayland program"
 else
   fail "check_session_commands Wayland option arguments (dir=$wl_opt_dir_st:$wl_opt_dir_out | file=$wl_opt_file_st:$wl_opt_file_out | miss=$wl_opt_miss_st:$wl_opt_miss_out)"
 fi
@@ -20417,7 +20429,8 @@ fi
 ls_dir="$TMP_DIR/list_sessions"
 rm -rf "$ls_dir"
 mkdir -p "$ls_dir/home" "$ls_dir/bin" "$ls_dir/empty_x" "$ls_dir/empty_w" \
-  "$ls_dir/root/usr/bin" "$ls_dir/root/usr/share/xsessions" "$ls_dir/root/usr/share/wayland-sessions"
+  "$ls_dir/root/usr/bin" "$ls_dir/root/usr/lib" "$ls_dir/root/usr/share/xsessions" "$ls_dir/root/usr/share/wayland-sessions"
+cp "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed" "$ls_dir/root/usr/lib/"
 cat >"$ls_dir/bin/openbox" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -20506,7 +20519,7 @@ EOF
 cat >"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop" <<'EOF'
 [Desktop Entry]
 Name=Sway Helper
-Exec=sway /usr/bin/missing-helper --flag
+Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/missing-helper --flag
 EOF
 
 : >"$STUB_LOG"
@@ -20537,7 +20550,7 @@ if grep -A1 -E 'Missing Try|Bad Field|Missing Cmd' <<<"$full_ls_out" | grep -q '
 fi
 
 # 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one
-# keeps its --de hint) and a missing absolute Exec word makes a Wayland entry unavailable
+# keeps its --de hint) and a missing Plasma wrapper target makes a Wayland entry unavailable
 ls_nostartx_bin="$ls_dir/nostartx_bin"
 mkdir -p "$ls_nostartx_bin"
 cp "$ls_dir/bin/"{openbox,hyprland,gnome-session,sway} "$ls_nostartx_bin/"
@@ -20565,7 +20578,7 @@ if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_gnome_json" != *'"suggested_id": "gnome"'* || "$nx_gnome_json" != *'"suggested_init_command": null'* ||
   "$nx_gnome_json" != *"\"suggested_install_command\": \"$CMD_INSTALL --de gnome\""* ||
   "$nx_sway_json" != *'"ready": false'* || "$nx_sway_json" != *'"missing_command": "/usr/bin/missing-helper"'* ]]; then
-  ls_report+=" [no startx or missing absolute Exec word: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
+  ls_report+=" [no startx or missing wrapped command: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
 fi
 # The gate reuses an existing Wayland template and checks only that (check_reused_session_template), so
 # Sway Helper is ready with one that passes (a separate HOME: 2b asserts that no ~/.config exists)
@@ -20588,7 +20601,7 @@ ls_bad_home="$ls_dir/bad_tmpl_home"
 ls_bad_tmpl="$ls_bad_home/.config/lightxdm"
 ls_syntax_home="$ls_dir/syntax_tmpl_home"
 mkdir -p "$ls_bad_tmpl" "$ls_syntax_home/.config/lightxdm"
-printf '#!/bin/bash\nexec sway /usr/bin/missing-helper --flag\n' >"$ls_bad_tmpl/.wayland-session-sway-helper"
+printf '#!/bin/bash\nexec /usr/bin/missing-helper --flag\n' >"$ls_bad_tmpl/.wayland-session-sway-helper"
 printf '#!/bin/bash\nexec hyprland\n' >"$ls_dir/my-hypr-template"
 ln -s "$ls_dir/my-hypr-template" "$ls_bad_tmpl/.wayland-session-my-hypr"
 printf '#!/bin/bash\nexec missing-x11-wm\n' >"$ls_bad_tmpl/.xinitrc-openbox"
@@ -20678,7 +20691,7 @@ if [[ $lk_ls_rc -ne 0 || $lk_ls_json_rc -ne 0 ||
   ls_report+=" [symlinked template directory: rc=$lk_ls_rc/$lk_ls_json_rc/$lk_is_rc, out=$lk_ls_out, json=$lk_ls_json, gate=$lk_is_out]"
 fi
 # With ~/.config/lightxdm linked to an empty directory and no startx, Sway Helper (no template) stays unavailable
-# for its missing absolute Exec word and the built-in i3 for startx: an unsafe directory makes neither ready.
+# for its missing wrapped command and the built-in i3 for startx: an unsafe directory makes neither ready.
 ls_elink_home="$ls_dir/empty_link_home"
 mkdir -p "$ls_elink_home/.config" "$ls_dir/stow_empty"
 ln -s "$ls_dir/stow_empty" "$ls_elink_home/.config/lightxdm"
@@ -24159,12 +24172,14 @@ Name=Decoy User WM
 Exec=id
 Type=Application
 EOF
-# A Wayland entry missing an absolute Exec word is ready only when its template exists and passes the gate's
+# A Wayland entry missing the Plasma wrapper's target is ready only when its template exists and passes the gate's
 # checks of a reused template (check_reused_session_template).
+mkdir -p "$preflight_decoy_root/usr/lib"
+cp "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed" "$preflight_decoy_root/usr/lib/"
 cat >"$preflight_decoy_root/usr/share/wayland-sessions/decoy-wl.desktop" <<'EOF'
 [Desktop Entry]
 Name=Decoy Wayland
-Exec=/usr/bin/decoy-wm /usr/bin/decoy-missing-helper
+Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/decoy-missing-helper
 Type=Application
 EOF
 preflight_decoy_tmpl_home="$preflight_dir/decoy_tmpl_home"
@@ -31543,13 +31558,13 @@ EOF
 cat >"$isess_wl/bad-cmd.desktop" <<'EOF'
 [Desktop Entry]
 Name=BadCmd
-Exec=definitely-missing-wm-binary
+Exec=mapfile
 Type=Application
 EOF
 cat >"$isess_wl/bad-try.desktop" <<'EOF'
 [Desktop Entry]
 Name=BadTry
-TryExec=definitely-missing-tryexec
+TryExec=mapfile
 Exec=sway
 Type=Application
 EOF
@@ -31872,7 +31887,7 @@ if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_dir/elsewhere" ]]; then
   is_report+=" sym-template rc=$is_rc;"
 fi
 
-# Missing startx (X11) and missing secondary Wayland /* Exec paths must stop before sudo and $HOME writes
+# A missing X11 starter or wrapped Wayland program must stop before sudo and home writes.
 reset_isess_fixture
 isess_nostartx_bin="$isess_dir/nostartx_bin"
 mkdir -p "$isess_nostartx_bin"
@@ -31904,34 +31919,40 @@ if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
   is_report+=" missing-startx rc=$is_rc out=[$is_out];"
 fi
 
-cat >"$isess_wl/wrapped-sway.desktop" <<EOF
+cat >"$isess_wl/scripted.desktop" <<EOF
+[Desktop Entry]
+Name=Scripted Session
+Exec=bash "$isess_dir/session script" --flag /missing-argument
+EOF
+printf 'touch %q\n' "$isess_home/script-ran" >"$isess_dir/session script"
+chmod 644 "$isess_dir/session script"
+reset_isess_fixture
+mkdir -p "$isess_home/.local/bin"
+cp "$isess_bin/startx" "$isess_home/.local/bin/"
+is_rc=0
+is_list="$(ISESS_PATH="$isess_nostartx_bin" run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
+is_out="$(SESSION_ROOT="" run_isess_cmd --install-session "$isess_wl/scripted.desktop" --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" || -e "$isess_home/script-ran" ||
+  "$is_list" != *"($isess_wl/scripted.desktop) — ready"* ||
+  "$is_list" != *"($isess_xsess/openbox.desktop) — ready"* ||
+  "$is_list" != *"($isess_wl/bad-cmd.desktop) — unavailable (missing command: mapfile)"* ||
+  "$is_list" != *"($isess_wl/bad-try.desktop) — unavailable (missing TryExec: mapfile)"* ||
+  "$is_out" != *"mode=wayland, template=create"* ]]; then
+  is_ok=0
+  is_report+=" interpreter-or-builtin rc=$is_rc list=[$is_list] out=[$is_out];"
+fi
+cat >"$isess_wl/wrapped-sway.desktop" <<'EOF'
 [Desktop Entry]
 Name=Wrapped Sway
-Exec=sway $isess_bin/missing-helper --flag
-DesktopNames=sway
-Type=Application
+Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/missing-helper --flag
 EOF
 reset_isess_fixture
 is_rc=0
-is_out="$(SESSION_ROOT="" run_isess_cmd --install-session "$isess_wl/wrapped-sway.desktop" 2>&1)" || is_rc=$?
+is_out="$(run_isess_cmd --install-session "$isess_wl/wrapped-sway.desktop" 2>&1)" || is_rc=$?
 if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
-  "$is_out" != *"Missing command: $isess_bin/missing-helper"* ]]; then
+  "$is_out" != *"Missing command: /usr/bin/missing-helper"* ]]; then
   is_ok=0
-  is_report+=" missing-wl-helper rc=$is_rc out=[$is_out];"
-fi
-cat >"$isess_wl/wrapped-sway-ok.desktop" <<EOF
-[Desktop Entry]
-Name=Wrapped Sway OK
-Exec=sway $isess_bin/waybox --flag $isess_bin/missing-flag-arg
-DesktopNames=sway
-Type=Application
-EOF
-reset_isess_fixture
-is_rc=0
-is_out="$(SESSION_ROOT="" run_isess_cmd --install-session "$isess_wl/wrapped-sway-ok.desktop" --dry-run 2>&1)" || is_rc=$?
-if [[ $is_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
-  is_ok=0
-  is_report+=" wl-helper-flag-stop rc=$is_rc out=[$is_out];"
+  is_report+=" missing-plasma-target rc=$is_rc out=[$is_out];"
 fi
 
 # 4. Session names without a slash resolve through the --list-sessions directories.
@@ -32718,7 +32739,7 @@ mkdir -p "$uw_wrap_dir/tmpl"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start default' >"$uw_wrap_dir/tmpl/.wayland-session-uwdefault"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -G Compositor -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwgeneric"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-quoted.desktop"' >"$uw_wrap_dir/tmpl/.wayland-session-uwquoted"
-printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-compositor"' >"$uw_wrap_dir/tmpl/.wayland-session-uwqcmd"
+printf '%s\n' '#!/bin/bash' 'exec "/usr/bin/uwsm" start -- "missing-compositor"' >"$uw_wrap_dir/tmpl/.wayland-session-uwqcmd"
 # A quoted option value stays one word, and a quote closed inside a word opens nothing.
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqname"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start --name="My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqlong"
