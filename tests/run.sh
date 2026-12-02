@@ -2360,20 +2360,25 @@ PY
   fi
 done
 
-# Case 23: detect_de matches exact installed package via pacman -Qq and ignores description substrings
+# Case 23: budgie-desktop-git provides Budgie, i3-wm is installed by name, and nemo only mentions Cinnamon.
 detect_stub_dir="$TMP_DIR/pacman_i3_nemo"
 mkdir -p "$detect_stub_dir"
 cat >"$detect_stub_dir/pacman" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-Qq" ]]; then
   case "${2:-}" in
-    i3-wm | nemo)
+    budgie-desktop-git | i3-wm | nemo)
       echo "$2"
       exit 0
       ;;
     *)
       exit 1
       ;;
+  esac
+elif [[ "${1:-}" == "-T" ]]; then
+  case "${3:-}" in
+    budgie-desktop | i3-wm | nemo) exit 0 ;;
+    *) echo "$3"; exit 127 ;;
   esac
 elif [[ "${1:-}" == "-Qs" ]]; then
   case "${2:-}" in
@@ -2399,10 +2404,10 @@ output="$(
 )"
 status=$?
 set -e
-if [[ $status -eq 0 && "$output" == "i3" ]]; then
-  pass "detect_de detects i3 with i3-wm and nemo installed"
+if [[ $status -eq 0 && "$output" == $'budgie\ni3' ]]; then
+  pass "detect_de detects Budgie from budgie-desktop-git and i3 from i3-wm with nemo installed"
 else
-  fail "detect_de with i3-wm and nemo (status=$status, output=$output)"
+  fail "detect_de with budgie-desktop-git, i3-wm and nemo (status=$status, output=$output)"
 fi
 
 # Case 24: detect_de returns unknown when only unrelated packages (nemo) are installed
@@ -2410,15 +2415,10 @@ nemo_stub_dir="$TMP_DIR/pacman_nemo_only"
 mkdir -p "$nemo_stub_dir"
 cat >"$nemo_stub_dir/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-Qq" ]]; then
-  case "${2:-}" in
-    nemo)
-      echo "$2"
-      exit 0
-      ;;
-    *)
-      exit 1
-      ;;
+if [[ "${1:-}" == "-T" ]]; then
+  case "${3:-}" in
+    nemo) exit 0 ;;
+    *) echo "$3"; exit 127 ;;
   esac
 elif [[ "${1:-}" == "-Qs" ]]; then
   case "${2:-}" in
@@ -7995,8 +7995,7 @@ detect_pair_bin="$TMP_DIR/pacman_detect_pair"
 mkdir -p "$detect_pair_bin"
 cat >"$detect_pair_bin/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-Qq" && $# -eq 2 && "$2" == "${STUB_DETECT_PKG:-}" ]]; then
-  echo "$2"
+if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${STUB_DETECT_PKG:-}" ]]; then
   exit 0
 fi
 exit 1
@@ -11469,10 +11468,9 @@ multi_detect_bin="$TMP_DIR/pacman_multi_detect"
 mkdir -p "$multi_detect_bin"
 cat >"$multi_detect_bin/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-Qq" && $# -eq 2 ]]; then
-  case "$2" in
+if [[ "${1:-}" == "-T" && $# -eq 3 ]]; then
+  case "$3" in
     xfce4-session | i3-wm)
-      echo "$2"
       exit 0
       ;;
   esac
@@ -15392,6 +15390,15 @@ fi
 [[ "$pkg_log" == *"Not installed, so --update leaves them out: gvfs-afc (lightXDM lists them for xfce). Install them again with: sudo pacman -S --needed gvfs-afc"* &&
   "$pkg_log" != *"xfce4 (lightXDM"* ]] || pkg_report+=" [missing-package note: $pkg_log]"
 grep -Fqx -- "packages=$pkg_all" "$pkg_choices" || pkg_report+=" [update did not save the new list: $(cat "$pkg_choices")]"
+# xfwm4 has a provider, xfce4-panel is new, and the user removed the previously listed xfce4-session.
+printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ xfce4 / }" >"$pkg_choices"
+if pkg_log="$(STUB_PACMAN_GROUP_MEMBERS="xfce4=xfwm4,xfce4-panel,xfce4-session" pkg_run update "xfce4 xfce4-panel xfce4-session")" &&
+  [[ "$(grep '^pacman -S ' "$pkg_stub_log")" == "pacman -S --needed --noconfirm xfce4-panel" ]] &&
+  grep -Fqx -- "packages=$pkg_all" "$pkg_choices"; then
+  pass "--update installs only the new group's unsatisfied, unrecorded member and saves the group name"
+else
+  fail "--update with a new xfce4 group (log=$(cat "$pkg_stub_log"), choices=$(cat "$pkg_choices"), output=$pkg_log)"
+fi
 # An added package an installed provider already satisfies (pacman -T leaves it out) is not installed.
 printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
 pkg_log="$(pkg_run update "gvfs-afc xfce4")" || pkg_report+=" [update with a provider: $pkg_log]"
@@ -21818,7 +21825,7 @@ exit 99
 EOF
 cat >"$preflight_bin/pacman" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "-Qq" ] && [ -n "${PREFLIGHT_PKG:-}" ] && [ "${2:-}" = "$PREFLIGHT_PKG" ]; then
+if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKG:-}" ] && [ "${3:-}" = "$PREFLIGHT_PKG" ]; then
   exit 0
 fi
 exit 1
@@ -34905,7 +34912,7 @@ exit 99
 EOF
 cat >"$onb_case/bin/pacman" <<'EOF'
 #!/bin/bash
-if [[ "${1:-}" == "-Qq" && -n "${ONB_PKGS:-}" && " ${ONB_PKGS} " == *" ${2:-} "* ]]; then
+if [[ "${1:-}" == "-T" && $# -eq 3 && " ${ONB_PKGS:-} " == *" $3 "* ]]; then
   exit 0
 fi
 exit 1
@@ -35213,7 +35220,7 @@ exit 99
 EOF
 cat >"$guided_case/bin/pacman" <<'EOF'
 #!/bin/bash
-if [[ "${1:-}" == "-Qq" && -n "${GUIDED_PKGS:-}" && " ${GUIDED_PKGS} " == *" ${2:-} "* ]]; then
+if [[ "${1:-}" == "-T" && $# -eq 3 && " ${GUIDED_PKGS:-} " == *" $3 "* ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "-S" && -n "${GUIDED_LOG:-}" ]]; then
@@ -36885,6 +36892,7 @@ lm_override="$lm_case/getty.d/lightxdm-autologin.conf"
 printf 'auth       include      system-local-login\nsession    include      system-local-login\n' >"$lm_case/stock-login"
 cp "$lm_case/stock-login" "$lm_login"
 cp "$lm_case/stock-login" "$lm_login.lightxdm.bak"
+guided_missing_desktops="$(printf '%s\n' "${de_pkg_specs[@]}" | cut -d'|' -f2 | paste -sd ' ')"
 for guided_policy in 'xfce 1 gnome' 'xfce 2 none' 'fakewm 2 kwallet' 'fakewm 1 gnome' 'fakewm 3 none'; do
   read -r guided_de guided_choice guided_backend <<<"$guided_policy"
   guided_pick=4 guided_sessions="$guided_case/empty_sess"
@@ -36901,7 +36909,7 @@ for guided_policy in 'xfce 1 gnome' 'xfce 2 none' 'fakewm 2 kwallet' 'fakewm 1 g
   esac
   guided_pw_rc=0
   guided_pw_out="$(printf '%s\n' "$guided_pick" "$guided_choice" y |
-    STUB_PACMAN_EXIT=1 SESSION_ROOT="$guided_sessions" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+    STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_sessions" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
   if [[ $guided_pw_rc -eq 0 && "$guided_pw_out" == *"TTY1 autologin: disable ($lm_override)"* && ! -e "$lm_override" &&
     ( ( $guided_no_keyring -eq 1 && ! -e "$lm_record" ) ||
       ( $guided_no_keyring -eq 0 && "$(cat "$lm_record" 2>/dev/null)" == "$guided_backend" ) ) ]] &&
@@ -36919,7 +36927,7 @@ cp "$lm_choices" "$lm_case/choices.before"
 cp "$lm_login" "$lm_case/login.before"
 guided_pw_rc=0
 guided_pw_out="$(printf '4\n1\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
-  STUB_PACMAN_EXIT=1 SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+  STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
 if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
   cmp -s "$lm_choices" "$lm_case/choices.before" && cmp -s "$lm_login" "$lm_case/login.before"; then
   pass "guided password login checks the effective getty before changing PAM or saving choices"
@@ -37295,7 +37303,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/bin/pinentry-qt"
 printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$*\" >>\"$sg_case/gpgconf.log\"" 'exit 0' >"$sg_case/bin/gpgconf"
 cat <<'EOF' >"$sg_case/bin/pacman"
 #!/usr/bin/env bash
-if [[ "$1" == "-Qq" && "$2" == "${FAKE_PACMAN_PKG:-}" ]]; then
+if [[ "$1" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
   exit 0
 fi
 exit 1
