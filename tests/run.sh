@@ -20589,7 +20589,8 @@ set +e
 tm_ls_out="$(HOME="$ls_tmpl_home" PATH="$ls_nostartx_bin" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C "$ls_bash" "$REPO_ROOT/install.sh" --list-sessions 2>&1)"
 tm_ls_rc=$?
 set -e
-if [[ $tm_ls_rc -ne 0 || "$tm_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — ready; template exists: $ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"* ]]; then
+if [[ $tm_ls_rc -ne 0 || "$tm_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — ready; template exists: $ls_tmpl_home/.config/lightxdm/.wayland-session-sway-helper"* ||
+  "$tm_ls_out" != *"possible session ID collision for sway-helper"* ]]; then
   ls_report+=" [existing Wayland template: rc=$tm_ls_rc, out=$tm_ls_out]"
 fi
 # A template that fails those checks leaves a custom entry unavailable, with no install: line and a null JSON
@@ -20937,7 +20938,7 @@ d = json.loads(os.environ["JSON_OUT"])
 assert d["mode"] == "list-sessions"
 assert d["count"] == 5, d
 assert d["ready_count"] == 3, d
-assert d["warnings"] == []
+assert len(d["warnings"]) == 1 and "possible session ID collision for my-way" in d["warnings"][0], d["warnings"]
 by_file = {item["file"]: item for item in d["sessions"]}
 assert len(by_file) == 5
 
@@ -31594,6 +31595,48 @@ reset_isess_fixture() {
   printf '#%%PAM-1.0\nauth include system-local-login\n' >"$isess_etc/pam.d/login"
   : >"$isess_sudo_log"
 }
+
+check_session_import_collision() (
+  local isess_xsess="$isess_dir/collision/xsessions" isess_wl="$isess_dir/collision/wayland-sessions"
+  local first="$isess_xsess/lab.wm.desktop" second="$isess_xsess/lab+wm.desktop"
+  local template="$isess_home/.config/lightxdm/.xinitrc-lab-wm" launcher="$isess_home/.xinitrc" message listing
+  reset_isess_fixture
+  mkdir -p "$isess_xsess"
+  cd "$isess_xsess" || return 1
+  printf '[Desktop Entry]\nExec=openbox\n' >"$first"
+  printf '[Desktop Entry]\nExec=waybox\n' >"$second"
+  run_isess_cmd --install-session ./lab.wm.desktop --no-keyring || return 1
+  sed -i 's/^exec openbox$/exec openbox --edited/' "$template" || return 1
+
+  : >"$isess_sudo_log"
+  if message="$(run_isess_cmd --install-session "$second" --no-keyring 2>&1)" ||
+    [[ "$message" != *"$first"* || "$message" != *"$second"* || "$message" != *"--de"* || -s "$isess_sudo_log" ]]; then
+    printf 'Conflicting import: %s\n' "$message"
+    return 1
+  fi
+  grep -Fxq "# lightXDM source entry: $(LC_ALL=C printf '%q' "$first")" "$template" || return 1
+  listing="$(run_isess_cmd --list-sessions)" || return 1
+  [[ "$listing" == *"($first) — ready"* && "$listing" == *"($second) — unavailable"* &&
+    "$listing" != *"--install-session $second"* ]] || { echo "$listing"; return 1; }
+  listing="$(run_isess_cmd --preflight --json)" || return 1
+  [[ "$listing" == *"\"detected_custom_sessions\": [\"$first\"]"* ]] || { echo "$listing"; return 1; }
+
+  run_isess_cmd --install-session "$second" --de lab-plus --no-keyring || return 1
+  grep -Fxq 'exec waybox' "$launcher" && cmp -s "$isess_home/.config/lightxdm/.xinitrc-lab-plus" "$launcher" || return 1
+  run_isess_cmd --install-session "$first" --no-keyring || return 1
+  grep -Fxq 'exec openbox --edited' "$launcher" && cmp -s "$template" "$launcher" || return 1
+
+  # Older templates have no source comment. Reuse the user's launcher and explain the ambiguity.
+  printf '#!/bin/bash\nexec openbox --legacy\n' >"$template"
+  message="$(run_isess_cmd --install-session "$second" --no-keyring 2>&1)" || { echo "$message"; return 1; }
+  [[ "$message" == *"collision"* && "$message" == *"$template"* ]] &&
+    cmp -s "$template" <(printf '#!/bin/bash\nexec openbox --legacy\n') && cmp -s "$template" "$launcher"
+)
+if is_collision_out="$(check_session_import_collision 2>&1)"; then
+  pass "session imports detect ID collisions, accept a distinct --de, preserve edits and warn on legacy reuse"
+else
+  fail "session import collision: $is_collision_out"
+fi
 
 # A live install must detect unusable system destinations before its first home write.
 for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state autologin password-login; do

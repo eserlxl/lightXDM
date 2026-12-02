@@ -31,6 +31,7 @@ readonly LIGHTXDM_KEYRING_LINES=(
   "auth       optional   pam_gnome_keyring.so auto_start"
   "session    optional   pam_gnome_keyring.so auto_start"
 )
+readonly SESSION_SOURCE_PREFIX='# lightXDM source entry: '
 
 # --- Functions ---
 
@@ -1578,11 +1579,13 @@ unwrap_uwsm_start_exec() {
 # Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON};
 # an unsafe $HOME (check_home_dir_safe) also returns 1.
 # X11 entries ($1) also need startx. Check the program a new template would launch or, when template $2
-# already exists, the template that --install-session reuses. Return 2 when only the directory or template fails.
+# already exists, the template that --install-session reuses for entry $3. Keep any legacy reuse warning
+# in _SESSION_REUSE_WARNING. Return 2 when only the directory or template fails.
 desktop_session_missing_reason() {
-  local session_type="${1:-}" template="${2:-}"
+  local session_type="${1:-}" template="${2:-}" entry="${3:-}"
   _SESSION_MISSING_CMD=""
   _SESSION_MISSING_REASON=""
+  _SESSION_REUSE_WARNING=""
   if [[ -n "$SESSION_ENTRY_TRY_EXEC" ]] && ! session_command_exists "$SESSION_ENTRY_TRY_EXEC"; then
     _SESSION_MISSING_CMD="$SESSION_ENTRY_TRY_EXEC"
     _SESSION_MISSING_REASON="missing TryExec: $SESSION_ENTRY_TRY_EXEC"
@@ -1639,10 +1642,14 @@ desktop_session_missing_reason() {
     _SESSION_MISSING_REASON="non-regular or symlinked session template: $template"
     return 2
   elif [[ -f "$template" ]]; then
-    if ! check_reused_session_template "$template" >/dev/null 2>&1; then
+    local template_reason template_rc=0
+    template_reason="$(check_reused_session_template "$template" "$entry" 2>&1)" || template_rc=$?
+    if [[ $template_rc -ne 0 ]]; then
       _SESSION_MISSING_REASON="session template fails the --install-session checks: $template"
+      [[ $template_rc -ne 2 ]] || _SESSION_MISSING_REASON="${template_reason#=> }"
       return 2
     fi
+    _SESSION_REUSE_WARNING="${template_reason#=> }"
   fi
   return 0
 }
@@ -1654,7 +1661,7 @@ list_desktop_sessions() {
 
   local _SESSION_XSESSIONS_DIR="" _SESSION_WAYLAND_DIR="" _SESSION_USER_XSESSIONS_DIR="" _SESSION_USER_WAYLAND_DIR=""
   local _SESSION_SCAN_TYPES=() _SESSION_SCAN_SCOPES=() _SESSION_SCAN_DIRS=()
-  local _SESSION_MISSING_CMD="" _SESSION_MISSING_REASON=""
+  local _SESSION_MISSING_CMD="" _SESSION_MISSING_REASON="" _SESSION_REUSE_WARNING=""
   resolve_session_scan_dirs
   local xsessions_dir="$_SESSION_XSESSIONS_DIR" wayland_dir="$_SESSION_WAYLAND_DIR"
   local user_xsessions_dir="$_SESSION_USER_XSESSIONS_DIR" user_wayland_dir="$_SESSION_USER_WAYLAND_DIR"
@@ -1745,7 +1752,7 @@ list_desktop_sessions() {
           other_tmpl="$HOME/.config/lightxdm/.wayland-session-$suggested_id"
         fi
         miss_rc=0
-        desktop_session_missing_reason "$session_type" "$existing_tmpl" || miss_rc=$?
+        desktop_session_missing_reason "$session_type" "$existing_tmpl" "$entry" || miss_rc=$?
         # The built-in --de install ignores the custom template and the gate's ~/.config checks, so a failing
         # template or template directory (2) drops only the custom commands.
         if [[ $miss_rc -eq 0 || ( $miss_rc -eq 2 && -n "$builtin_id" && "$builtin_id" != "$suggested_id" ) ]]; then
@@ -1808,6 +1815,13 @@ list_desktop_sessions() {
           elif [[ -n "$builtin_id" && "$missing_cmd" == startx ]]; then
             # The built-in install adds xorg-xinit before it checks startx.
             printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
+          fi
+        fi
+        if [[ -n "$install_session_cmd" && -n "$_SESSION_REUSE_WARNING" ]]; then
+          if [[ $json_mode -eq 1 ]]; then
+            warnings_list+=("$_SESSION_REUSE_WARNING")
+          else
+            printf '  %s\n' "$_SESSION_REUSE_WARNING"
           fi
         fi
       else
@@ -2057,6 +2071,16 @@ check_user_template_dirs() {
   fi
 }
 
+# Quote the resolved path in a fixed locale so any filename fits on one comment line.
+session_entry_source() {
+  local LC_ALL=C path
+  if ! IFS= read -r -d '' path < <(readlink -ez -- "$1"); then
+    log "Cannot resolve session entry: $1"
+    return 1
+  fi
+  printf '%q\n' "$path"
+}
+
 # Create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id>) to edit: a copy of the
 # built-in template, or a custom X11 (from i3) or minimal Wayland template.
 init_xinitrc_template() {
@@ -2157,6 +2181,11 @@ init_xinitrc_template() {
       [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $(script_cmd install.sh) --de $id"
       ;;
     *)
+      local source_comment=""
+      if [[ -n "$from_session" ]]; then
+        source_comment="$(session_entry_source "$from_session")" || return 1
+        source_comment="$SESSION_SOURCE_PREFIX$source_comment"$'\n'
+      fi
       if [[ $wayland -eq 1 ]]; then
         local quoted_desktop entry_uses_uwsm=0
         printf -v quoted_desktop '%q' "$current_desktop"
@@ -2173,7 +2202,7 @@ init_xinitrc_template() {
           fi
           cat >"$dest" <<EOF || { rm -f -- "$dest"; return 1; }
 #!/bin/bash
-# Wayland session for lightXDM: start $id
+${source_comment}# Wayland session for lightXDM: start $id
 
 export DESKTOP_SESSION=$id
 export XDG_CURRENT_DESKTOP=$quoted_desktop
@@ -2188,7 +2217,7 @@ EOF
         else
           cat >"$dest" <<EOF || { rm -f -- "$dest"; return 1; }
 #!/bin/bash
-# Wayland session for lightXDM: start $id
+${source_comment}# Wayland session for lightXDM: start $id
 
 # Session variables from ~/.config/environment.d, like a display manager session; lightXDM's own
 # exports below win.
@@ -2215,7 +2244,7 @@ EOF
         while IFS= read -r template_line || [[ -n "$template_line" ]]; do
           case "$template_line" in
             '# .xinitrc for lightXDM: start i3 '*)
-              printf '# .xinitrc for lightXDM: start %s%s\n' "$id" "${template_line#'# .xinitrc for lightXDM: start i3'}" ;;
+              printf '%s# .xinitrc for lightXDM: start %s%s\n' "$source_comment" "$id" "${template_line#'# .xinitrc for lightXDM: start i3'}" ;;
             'export XDG_CURRENT_DESKTOP=i3') printf 'export XDG_CURRENT_DESKTOP=%q\n' "$current_desktop" ;;
             # Like the earlier sed rule: every other `export NAME=i3` names the session after the id.
             'export '*'=i3') printf '%s=%s\n' "${template_line%=i3}" "$id" ;;
@@ -2255,11 +2284,25 @@ session_entry_is_wayland() {
   return 1
 }
 
+# Compare the stored path as text so an edited launcher can still be reused for its original entry.
+check_session_template_source() {
+  local template="$1" entry="$2" id="$3" line source
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == "$SESSION_SOURCE_PREFIX"* ]] || continue
+    source="$(session_entry_source "$entry")" || return 1
+    [[ "${line#"$SESSION_SOURCE_PREFIX"}" == "$source" ]] && return 0
+    log "Session ID collision for $id. $template was imported from ${line#"$SESSION_SOURCE_PREFIX"}. Use a different --de <id> to import $source."
+    return 1
+  done <"$template" || return 1
+  log "Warning: possible session ID collision for $id. $template has no recorded source entry and may launch a different session. Use a different --de <id> to import $entry separately."
+}
+
 # The --install-session gate's checks of the existing template it reuses ($1, ~/.config/lightxdm/.xinitrc-<id>
 # or .wayland-session-<id>): a readable regular file, not a symlink, with valid Bash syntax, not the target
 # dotfile itself, whose session commands exist. Readiness (desktop_session_missing_reason) runs them too.
+# Return 2 when the recorded source prevents reuse for entry $2.
 check_reused_session_template() {
-  local template="$1" de="${1##*/}"
+  local template="$1" entry="${2:-}" de="${1##*/}"
   de="${de#.xinitrc-}"
   de="${de#.wayland-session-}"
   if [[ -L "$template" || ! -f "$template" ]]; then
@@ -2272,7 +2315,10 @@ check_reused_session_template() {
   fi
   check_template_syntax "$template" || return 1
   check_template_not_self "$de" "$template" || return 1
-  check_session_commands "$template"
+  check_session_commands "$template" || return 1
+  if [[ -n "$entry" ]] && ! is_builtin_de_id "$de"; then
+    check_session_template_source "$template" "$entry" "$de" || return 2
+  fi
 }
 
 prepare_install_session() {
@@ -2362,7 +2408,7 @@ prepare_install_session() {
     return 1
   fi
   if [[ -e "$dest" || -L "$dest" ]]; then
-    check_reused_session_template "$dest" || return 1
+    check_reused_session_template "$dest" "$entry" || return 1
     resolved_entry_check=1
   else
     local exec_line="${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}" missing
@@ -6064,7 +6110,7 @@ collect_ready_custom_sessions() {
   local LC_ALL=C
   local _SESSION_XSESSIONS_DIR="" _SESSION_WAYLAND_DIR="" _SESSION_USER_XSESSIONS_DIR="" _SESSION_USER_WAYLAND_DIR=""
   local _SESSION_SCAN_TYPES=() _SESSION_SCAN_SCOPES=() _SESSION_SCAN_DIRS=()
-  local _SESSION_MISSING_CMD="" _SESSION_MISSING_REASON=""
+  local _SESSION_MISSING_CMD="" _SESSION_MISSING_REASON="" _SESSION_REUSE_WARNING=""
   local s_idx=0 s_type="" s_dir="" s_entry="" s_label="" s_id="" s_tmpl="" s_other=""
   local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
   local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
@@ -6103,7 +6149,7 @@ collect_ready_custom_sessions() {
         fi
         # A custom id uses one session template, so --install-session refuses an entry whose other-type one exists.
         [[ -e "$s_other" || -L "$s_other" ]] && continue
-        desktop_session_missing_reason "$s_type" "$s_tmpl" || continue
+        desktop_session_missing_reason "$s_type" "$s_tmpl" "$s_entry" || continue
         s_label="${SESSION_ENTRY_NAME:-${s_entry##*/}}"
         _CUSTOM_SESSION_ENTRIES+=("$s_entry")
         _CUSTOM_SESSION_TYPES+=("$s_type")
