@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import subprocess
 import sys
 
 FROZEN_POLKIT_PATH = "polkit/49-nopasswd.rules"
@@ -88,10 +90,10 @@ def _strip_yaml_comment(raw: str) -> str:
     return cleaned
 
 
-def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[str, list[str]]]:
-    """Parse top-level sections (key/value scalars) and package block-list entries by key."""
+def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, list[str]]]]:
+    """Parse scalar fields and flow or block lists by section and key."""
     sections: dict[str, dict[str, str]] = {}
-    package_lists: dict[str, list[str]] = {}
+    section_lists: dict[str, dict[str, list[str]]] = {}
 
     current_section: str | None = None
     section_child_indent: int | None = None
@@ -109,6 +111,7 @@ def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[
             if match:
                 current_section = match.group(1)
                 sections.setdefault(current_section, {})
+                section_lists.setdefault(current_section, {})
                 section_child_indent = None
                 active_list_key = None
                 active_list_indent = None
@@ -123,8 +126,7 @@ def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[
         if active_list_key is not None and active_list_indent is not None and indent > active_list_indent:
             list_match = LIST_ITEM_RE.match(stripped)
             if list_match:
-                if current_section == "package":
-                    package_lists[active_list_key].append(_strip_yaml_comment(list_match.group(1)))
+                section_lists[current_section][active_list_key].append(_strip_yaml_comment(list_match.group(1)))
                 continue
 
         if indent == section_child_indent:
@@ -137,12 +139,13 @@ def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[
                 if cleaned_val == "":
                     active_list_key = key
                     active_list_indent = indent
-                    if current_section == "package":
-                        package_lists.setdefault(key, [])
+                    section_lists[current_section].setdefault(key, [])
+                elif (items := _parse_flow_list(cleaned_val)) is not None:
+                    section_lists[current_section][key] = items
                 else:
                     sections[current_section][key] = cleaned_val
 
-    return sections, package_lists
+    return sections, section_lists
 
 
 def _parse_flow_list(raw: str) -> list[str] | None:
@@ -200,6 +203,16 @@ def _is_safe_rel_path(rel_path: str) -> bool:
     return bool(parts) and all(part not in ("", ".", "..") for part in parts)
 
 
+def _package_source_files(root: Path) -> set[Path]:
+    """List tracked files still present in a checkout, or the files supplied in a release tree."""
+    if (root / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
+        paths = (root / name for name in os.fsdecode(tracked).split("\0") if name)
+    else:
+        paths = root.rglob("*")
+    return {path.relative_to(root) for path in paths if path.is_file()}
+
+
 def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | None, str | None]:
     """Validate aur/aurgen.install.yaml sections and return (pkgname, pam_source, pam_dest)."""
     yaml_path = root / "aur" / "aurgen.install.yaml"
@@ -207,7 +220,8 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
         errors.append("Missing packaging manifest: aur/aurgen.install.yaml")
         return "lightxdm", None, None
 
-    sections, package_lists = parse_aurgen_yaml(yaml_path)
+    sections, section_lists = parse_aurgen_yaml(yaml_path)
+    package_lists = section_lists.get("package", {})
     post_package = package_lists.get("post_package", [])
     pkgname = sections.get("package", {}).get("name", "lightxdm")
 
@@ -218,7 +232,7 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
         if "source" in fields and "destination" in fields
     }
 
-    source_to_dest: dict[str, str] = {}
+    copy_rules: dict[str, tuple[str, list[str]]] = {}
     for sec_name, fields in copy_sections.items():
         src_rel = fields["source"].rstrip("/")
         dest_rel = fields["destination"].rstrip("/")
@@ -230,57 +244,59 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
             continue
         if not (root / src_rel).is_dir():
             errors.append(f"aur/aurgen.install.yaml section '{sec_name}' source directory missing: {src_rel}")
-        if src_rel in source_to_dest:
+        if src_rel in copy_rules:
             errors.append(f"aur/aurgen.install.yaml has duplicate copy source: {src_rel}")
-        source_to_dest[src_rel] = dest_rel
+        if "exclude" in fields:
+            errors.append(f"aur/aurgen.install.yaml section '{sec_name}' exclude is not a list: {fields['exclude']!r}")
+        copy_rules[src_rel] = dest_rel, section_lists[sec_name].get("exclude", [])
 
     for req_src, expected_dest in MANDATORY_COPY_SOURCES.items():
-        actual_dest = source_to_dest.get(req_src)
-        if actual_dest is None:
+        if req_src not in copy_rules:
             errors.append(f"aur/aurgen.install.yaml missing mandatory copy section for source: {req_src}")
-        elif actual_dest != expected_dest:
+        elif (actual_dest := copy_rules[req_src][0]) != expected_dest:
             errors.append(f"aur/aurgen.install.yaml maps '{req_src}' to '{actual_dest}', expected '{expected_dest}'")
 
     for opt_src, expected_dest in CONDITIONAL_MAPPINGS.items():
         if (root / opt_src).is_dir():
-            actual_dest = source_to_dest.get(opt_src)
-            if actual_dest is None:
+            if opt_src not in copy_rules:
                 errors.append(
                     f"Optional directory '{opt_src}' exists on disk but has no copy section in aur/aurgen.install.yaml"
                 )
-            elif actual_dest != expected_dest:
+            elif (actual_dest := copy_rules[opt_src][0]) != expected_dest:
                 errors.append(
                     f"aur/aurgen.install.yaml maps '{opt_src}' to '{actual_dest}', expected '{expected_dest}'"
                 )
+
+    try:
+        package_files = _package_source_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        errors.append(f"Cannot list package source files: {exc}")
+        return pkgname, None, None
 
     post_sources = _extract_post_package_sources(post_package)
     for req_file in sorted(MANDATORY_POST_PACKAGE_FILES):
         if req_file not in post_sources:
             errors.append(f"aur/aurgen.install.yaml package.post_package missing target: {req_file}")
     for src_file in post_sources:
-        if not _is_safe_rel_path(src_file) or not (root / src_file).is_file():
+        if Path(src_file) not in package_files:
             errors.append(f"aur/aurgen.install.yaml package.post_package references missing file: {src_file}")
 
-    keep_raw = sections.get("package", {}).get("keep")
-    if keep_raw is not None:
-        keep_entries = _parse_flow_list(keep_raw)
-        if keep_entries is None:
+    keep_entries = package_lists.get("keep")
+    if keep_entries is None:
+        keep_raw = sections.get("package", {}).get("keep")
+        if keep_raw is not None:
             errors.append(f"aur/aurgen.install.yaml package.keep is not a list: {keep_raw!r}")
-            keep_entries = []
-    else:
-        keep_entries = package_lists.get("keep")
-        if keep_entries is None:
+        else:
             errors.append(
                 "aur/aurgen.install.yaml package.keep is missing; aurgen's source filter would drop "
                 + ", ".join(MANDATORY_KEEP_ENTRIES)
             )
-            keep_entries = []
-    if keep_raw is not None or "keep" in package_lists:
+    else:
         for req_entry in MANDATORY_KEEP_ENTRIES:
             if req_entry not in keep_entries:
                 errors.append(f"aur/aurgen.install.yaml package.keep missing entry: {req_entry}")
 
-    check_installed_paths(root, pkgname, source_to_dest, post_package, errors)
+    check_installed_paths(root, pkgname, package_files, copy_rules, post_package, errors)
 
     pam_fields = next((f for f in copy_sections.values() if f.get("source", "").rstrip("/") == "pam"), None)
     pam_source = pam_fields["source"].rstrip("/") if pam_fields else None
@@ -306,7 +322,12 @@ def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]
 
 
 def check_installed_paths(
-    root: Path, pkgname: str, source_to_dest: dict[str, str], post_package: list[str], errors: list[str]
+    root: Path,
+    pkgname: str,
+    package_files: set[Path],
+    copy_rules: dict[str, tuple[str, list[str]]],
+    post_package: list[str],
+    errors: list[str],
 ) -> None:
     """Verify that launcher targets and relative Markdown links resolve in the installed package."""
 
@@ -315,13 +336,16 @@ def check_installed_paths(
         return os.path.normpath(os.path.join("/", dest_dir, rel))
 
     # Installed path -> repo-relative source, as the PKGBUILD's copy_tree and post_package lay them out.
-    # shortcut: copy-section excludes are not applied (all are empty); apply them once a section has one.
     installs: dict[str, str] = {}
-    for src_rel, dest_rel in source_to_dest.items():
-        for path in (root / src_rel).rglob("*"):
-            if path.is_file():
-                rel = path.relative_to(root / src_rel).as_posix()
-                installs[installed_path(dest_rel, rel)] = f"{src_rel}/{rel}"
+    for src_rel, (dest_rel, excludes) in copy_rules.items():
+        for path in package_files:
+            if not path.is_relative_to(src_rel):
+                continue
+            rel = path.relative_to(src_rel).as_posix()
+            # copy_tree excludes descendants matching find -path "$abs_src/$exclude/*".
+            if any(fnmatchcase(rel, f"{pattern}/*") for pattern in excludes):
+                continue
+            installs[installed_path(dest_rel, rel)] = path.as_posix()
     for cmd in post_package:
         try:
             tokens = shlex.split(cmd)
@@ -333,8 +357,9 @@ def check_installed_paths(
             continue
         target_dir = tokens[target_idx].removeprefix("${pkgdir}").removeprefix("$pkgdir")
         for src_file in _extract_post_package_sources([cmd]):
-            if _is_safe_rel_path(src_file) and (root / src_file).is_file():
-                installs[installed_path(target_dir, PurePosixPath(src_file).name)] = src_file
+            path = Path(src_file)
+            if path in package_files:
+                installs[installed_path(target_dir, path.name)] = path.as_posix()
 
     check_launcher_paths(root, installs, errors)
     for inst, rel in sorted(installs.items()):

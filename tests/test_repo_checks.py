@@ -116,11 +116,29 @@ def _create_valid_fixture(root: Path) -> None:
     )
 
 
+def _fixture_env(root: Path) -> dict[str, str]:
+    return {
+        "HOME": str(root),
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def _init_fixture_git(root: Path) -> None:
+    for args in (
+        ("init", "--quiet"),
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@example.com"),
+        ("add", "--intent-to-add", "--", "."),
+    ):
+        subprocess.run(["git", *args], cwd=root, env=_fixture_env(root), check=True)
+
+
 def _run_integrity(root: Path) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run(
         [sys.executable, "-B", str(CHECK_SCRIPT), "--root", str(root)],
-        env=env,
+        env=_fixture_env(root),
         capture_output=True,
         text=True,
         check=False,
@@ -353,6 +371,51 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(proc_missing.returncode, 0)
             self.assertIn("docs/guide.md links to missing.md", proc_missing.stderr)
 
+    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
+    def test_ignored_markdown_is_neither_checked_nor_installed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            (root / ".gitignore").write_text("/docs/drafts/\n", encoding="utf-8")
+            guide = root / "docs" / "guide.md"
+            guide.write_text("See [the README](../README.md).\n", encoding="utf-8")
+            _init_fixture_git(root)
+
+            drafts = root / "docs" / "drafts"
+            drafts.mkdir()
+            (drafts / "local.md").write_text("See [missing notes](missing.md).\n", encoding="utf-8")
+            clean = _run_integrity(root)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+
+            guide.write_text("See [the draft](drafts/local.md).\n", encoding="utf-8")
+            broken = _run_integrity(root)
+            self.assertNotEqual(broken.returncode, 0)
+            self.assertIn("docs/guide.md links to drafts/local.md", broken.stderr)
+
+            yaml = BASE_YAML.replace(" README.md'", " README.md docs/drafts/local.md'")
+            (root / "aur" / "aurgen.install.yaml").write_text(yaml, encoding="utf-8")
+            guide.write_text("See [the draft](../local.md).\n", encoding="utf-8")
+            explicit_install = _run_integrity(root)
+            self.assertNotEqual(explicit_install.returncode, 0)
+            self.assertIn("post_package references missing file: docs/drafts/local.md", explicit_install.stderr)
+            self.assertIn("docs/guide.md links to ../local.md", explicit_install.stderr)
+
+    def test_copy_exclusions_remove_markdown_from_the_release_layout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            drafts = root / "docs" / "drafts"
+            drafts.mkdir()
+            (drafts / "local.md").write_text("See [missing notes](missing.md).\n", encoding="utf-8")
+            (root / "docs" / "guide.md").write_text("See [the draft](drafts/local.md).\n", encoding="utf-8")
+            for exclude in ("  exclude: [drafts]\n", "  exclude:\n    - drafts\n"):
+                with self.subTest(exclude=exclude):
+                    (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML + exclude, encoding="utf-8")
+                    broken = _run_integrity(root)
+                    self.assertNotEqual(broken.returncode, 0)
+                    self.assertIn("docs/guide.md links to drafts/local.md", broken.stderr)
+                    self.assertNotIn("docs/drafts/local.md links to missing.md", broken.stderr)
+
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -502,10 +565,12 @@ class RepoIntegrityTests(unittest.TestCase):
             proc_ok = _run_integrity(root)
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
 
+    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _create_valid_fixture(root)
+            _init_fixture_git(root)
             (root / ".git" / "__pycache__").mkdir(parents=True)
             (root / ".planwright" / "__pycache__").mkdir(parents=True)
             (root / ".qb" / "__pycache__").mkdir(parents=True)
