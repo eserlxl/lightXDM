@@ -6215,71 +6215,71 @@ collect_ready_custom_sessions() {
   done
 }
 
-# The TTY1 password is typed with the console keymap: compare it with the desktop layout.
-# Sets $1 (or prints) the warning message and returns 1 when they differ; returns 0 when matching or absent.
-check_console_keymap() {
-  local vconsole_file="${VCONSOLE_CONF:-/etc/vconsole.conf}"
-  local x11_file="${X11_KEYBOARD_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}"
-  local kxkb_file="${KXKB_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/kxkbrc}"
-  local console_keymap="" x11_layout="" kb_line
-  if [[ -f "$vconsole_file" && -r "$vconsole_file" ]]; then
-    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
-      [[ "$kb_line" =~ ^[[:space:]]*KEYMAP=[\"\']?([^\"\'[:space:]#]+) ]] && console_keymap="${BASH_REMATCH[1]}"
-    done <"$vconsole_file"
-  fi
-  if [[ -f "$x11_file" && -r "$x11_file" ]]; then
-    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
-      [[ "$kb_line" =~ ^[[:space:]]*Option[[:space:]]+\"XkbLayout\"[[:space:]]+\"([^\",]+) ]] && x11_layout="${BASH_REMATCH[1]}"
-    done <"$x11_file"
-  fi
-  if [[ -z "$x11_layout" && -f "$kxkb_file" && -r "$kxkb_file" ]]; then
-    local in_layout=0 kxkb_layout="" kxkb_use=""
-    while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
-      kb_line="${kb_line%$'\r'}"
-      case "$kb_line" in
-        "[Layout]"* | "[layout]"*) in_layout=1 ;;
-        "["*"]"*) in_layout=0 ;;
-        "LayoutList="* | "LayoutList ="* | "layoutlist="* | "layoutlist ="*)
-          if [[ $in_layout -eq 1 ]]; then
-            kxkb_layout="${kb_line#*=}"
-            kxkb_layout="${kxkb_layout%%,*}"
-            kxkb_layout="${kxkb_layout#"${kxkb_layout%%[![:space:]]*}"}"
-            kxkb_layout="${kxkb_layout%"${kxkb_layout##*[![:space:]]}"}"
-          fi
-          ;;
-        "Use="* | "Use ="* | "use="* | "use ="*)
-          if [[ $in_layout -eq 1 ]]; then
-            kxkb_use="${kb_line#*=}"
-            kxkb_use="${kxkb_use#"${kxkb_use%%[![:space:]]*}"}"
-            kxkb_use="${kxkb_use%"${kxkb_use##*[![:space:]]}"}"
-          fi
+# Read the first configured layout from source $1 into $2. An unavailable or disabled source leaves it empty.
+# shellcheck disable=SC2034  # parsed_layout is a nameref to the caller's variable.
+read_desktop_keyboard_layout() {
+  local -n parsed_layout="$2"
+  local kb_line
+  parsed_layout=""
+  case "$1" in
+    X11)
+      local x11_file="${X11_KEYBOARD_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}"
+      [[ -f "$x11_file" && -r "$x11_file" ]] || return 0
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        [[ "$kb_line" =~ ^[[:space:]]*Option[[:space:]]+\"XkbLayout\"[[:space:]]+\"([^\",]+) ]] && parsed_layout="${BASH_REMATCH[1]}"
+      done <"$x11_file"
+      ;;
+    Plasma)
+      local kxkb_file="${KXKB_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/kxkbrc}"
+      [[ -f "$kxkb_file" && -r "$kxkb_file" ]] || return 0
+      local in_layout=0 kxkb_layout="" kxkb_use=""
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        kb_line="${kb_line%$'\r'}"
+        case "$kb_line" in
+          "[Layout]"* | "[layout]"*) in_layout=1 ;;
+          "["*"]"*) in_layout=0 ;;
+          "LayoutList="* | "LayoutList ="* | "layoutlist="* | "layoutlist ="*)
+            if [[ $in_layout -eq 1 ]]; then
+              kxkb_layout="${kb_line#*=}"
+              kxkb_layout="${kxkb_layout%%,*}"
+              kxkb_layout="${kxkb_layout#"${kxkb_layout%%[![:space:]]*}"}"
+              kxkb_layout="${kxkb_layout%"${kxkb_layout##*[![:space:]]}"}"
+            fi
+            ;;
+          "Use="* | "Use ="* | "use="* | "use ="*)
+            if [[ $in_layout -eq 1 ]]; then
+              kxkb_use="${kb_line#*=}"
+              kxkb_use="${kxkb_use#"${kxkb_use%%[![:space:]]*}"}"
+              kxkb_use="${kxkb_use%"${kxkb_use##*[![:space:]]}"}"
+            fi
+            ;;
+        esac
+      done <"$kxkb_file"
+      case "$kxkb_use" in
+        false | False | FALSE) ;;
+        *) parsed_layout="$kxkb_layout" ;;
+      esac
+      ;;
+    GNOME | Cinnamon | MATE)
+      # gsettings as root would read root's dconf, or leave root-owned dconf files in a preserved $HOME.
+      local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_schema gs_key=sources gs_out
+      local gs_re="\\('xkb',[[:space:]]*'([^'+]+)"
+      [[ $EUID -ne 0 ]] && command -v "$gsettings_bin" >/dev/null 2>&1 || return 0
+      case "$1" in
+        GNOME) gs_schema=org.gnome.desktop.input-sources ;;
+        Cinnamon) gs_schema=org.cinnamon.desktop.input-sources ;;
+        MATE)
+          gs_schema=org.mate.peripherals-keyboard-xkb.kbd
+          gs_key=layouts
+          gs_re="\\[[[:space:]]*'([^'+[:space:],\\\\]+)"
           ;;
       esac
-    done <"$kxkb_file"
-    case "$kxkb_use" in
-      false | False | FALSE) ;;
-      *) x11_layout="$kxkb_layout" ;;
-    esac
-  fi
-  # Not as root: gsettings would read root's dconf, or leave root-owned dconf files in a preserved $HOME.
-  if [[ -z "$x11_layout" && $EUID -ne 0 ]]; then
-    local gsettings_bin="${GSETTINGS_BIN:-gsettings}" gs_out="" gs_re="\\('xkb',[[:space:]]*'([^'+]+)" gs_mate_re="\\[[[:space:]]*'([^'+[:space:],\\\\]+)"
-    if command -v "$gsettings_bin" >/dev/null 2>&1; then
-      gs_out="$("$gsettings_bin" get org.gnome.desktop.input-sources sources 2>/dev/null)" || gs_out=""
-      [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
-      if [[ -z "$x11_layout" ]]; then
-        gs_out="$("$gsettings_bin" get org.cinnamon.desktop.input-sources sources 2>/dev/null)" || gs_out=""
-        [[ "$gs_out" =~ $gs_re ]] && x11_layout="${BASH_REMATCH[1]}"
-      fi
-      if [[ -z "$x11_layout" ]]; then
-        gs_out="$("$gsettings_bin" get org.mate.peripherals-keyboard-xkb.kbd layouts 2>/dev/null)" || gs_out=""
-        [[ "$gs_out" =~ $gs_mate_re ]] && x11_layout="${BASH_REMATCH[1]}"
-      fi
-    fi
-  fi
-  if [[ -z "$x11_layout" ]]; then
-    local xfce_file="${XFCE_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xfconf/xfce-perchannel-xml/keyboard-layout.xml}"
-    if [[ -f "$xfce_file" && -r "$xfce_file" ]]; then
+      gs_out="$("$gsettings_bin" get "$gs_schema" "$gs_key" 2>/dev/null)" || return 0
+      [[ "$gs_out" =~ $gs_re ]] && parsed_layout="${BASH_REMATCH[1]}"
+      ;;
+    XFCE)
+      local xfce_file="${XFCE_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xfconf/xfce-perchannel-xml/keyboard-layout.xml}"
+      [[ -f "$xfce_file" && -r "$xfce_file" ]] || return 0
       local xfce_layout="" xfce_disable=0 xfce_re='name="XkbLayout"[^>]*value="([^",]*)'
       while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
         kb_line="${kb_line%$'\r'}"
@@ -6290,12 +6290,11 @@ check_console_keymap() {
           xfce_layout="${xfce_layout%"${xfce_layout##*[![:space:]]}"}"
         fi
       done <"$xfce_file"
-      [[ $xfce_disable -eq 0 && -n "$xfce_layout" ]] && x11_layout="$xfce_layout"
-    fi
-  fi
-  if [[ -z "$x11_layout" ]]; then
-    local lxqt_file="${LXQT_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/lxqt/session.conf}"
-    if [[ -f "$lxqt_file" && -r "$lxqt_file" ]]; then
+      [[ $xfce_disable -eq 0 ]] && parsed_layout="$xfce_layout"
+      ;;
+    LXQt)
+      local lxqt_file="${LXQT_KEYBOARD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/lxqt/session.conf}"
+      [[ -f "$lxqt_file" && -r "$lxqt_file" ]] || return 0
       local in_keyboard=0 lxqt_layout=""
       while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
         kb_line="${kb_line%$'\r'}"
@@ -6313,13 +6312,12 @@ check_console_keymap() {
             ;;
         esac
       done <"$lxqt_file"
-      [[ -n "$lxqt_layout" ]] && x11_layout="$lxqt_layout"
-    fi
-  fi
-  if [[ -z "$x11_layout" ]]; then
-    local sway_file="${SWAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/sway/config}"
-    if [[ -f "$sway_file" && -r "$sway_file" ]]; then
-      local in_input=0 sway_layout="" sway_val=""
+      parsed_layout="$lxqt_layout"
+      ;;
+    Sway)
+      local sway_file="${SWAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/sway/config}"
+      [[ -f "$sway_file" && -r "$sway_file" ]] || return 0
+      local in_input=0 sway_val=""
       local sway_inline_re="^input[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]\\{]+)([[:space:]]+|[[:space:]]*\\{[[:space:]]*)xkb_layout[[:space:]]+(.+)$"
       local sway_block_re="^input[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]\\{]+)[[:space:]]*\\{(.*)$"
       local sway_key_re="^xkb_layout[[:space:]]+(.+)$"
@@ -6349,19 +6347,17 @@ check_console_keymap() {
           # A $variable layout (set $kbl de) is not resolved: skip it rather than name it.
           [[ "$sway_val" != \$* ]] || sway_val=""
           if [[ -n "$sway_val" ]]; then
-            sway_layout="$sway_val"
+            parsed_layout="$sway_val"
             break
           fi
         fi
         [[ $in_input -eq 1 && "$kb_line" == *"}"* ]] && in_input=0
       done <"$sway_file"
-      [[ -n "$sway_layout" ]] && x11_layout="$sway_layout"
-    fi
-  fi
-  if [[ -z "$x11_layout" ]]; then
-    local hypr_file="${HYPRLAND_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.conf}"
-    if [[ -f "$hypr_file" && -r "$hypr_file" ]]; then
-      local in_input=0 hypr_layout="" hypr_val=""
+      ;;
+    Hyprland)
+      local hypr_file="${HYPRLAND_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.conf}"
+      [[ -f "$hypr_file" && -r "$hypr_file" ]] || return 0
+      local in_input=0 hypr_val=""
       local hypr_block_re="^input[[:space:]]*\\{(.*)$"
       local hypr_key_re="^kb_layout[[:space:]]*=(.*)$"
       while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
@@ -6391,7 +6387,7 @@ check_console_keymap() {
           # A $variable layout ($kbl = de) is not resolved: skip it rather than name it.
           [[ "$hypr_val" != \$* ]] || hypr_val=""
           if [[ -n "$hypr_val" ]]; then
-            hypr_layout="$hypr_val"
+            parsed_layout="$hypr_val"
             break
           fi
         fi
@@ -6400,30 +6396,67 @@ check_console_keymap() {
           ((in_input < 0)) && in_input=0
         fi
       done <"$hypr_file"
-      [[ -n "$hypr_layout" ]] && x11_layout="$hypr_layout"
-    fi
-  fi
+      ;;
+  esac
+  return 0
+}
 
-  [[ -n "$x11_layout" ]] || return 0
+# Compare the TTY1 keymap with the target desktop ($2, optional session type $3).
+# Set $1 (or print) a warning on a mismatch or conflicting sources for an unknown target.
+check_console_keymap() {
+  local target_de="${2:-}" sources=()
+  case "$target_de" in
+    "") sources=(X11 Plasma GNOME Cinnamon MATE XFCE LXQt Sway Hyprland) ;;
+    plasma) sources=(Plasma) ;;
+    gnome | budgie) sources=(GNOME) ;;
+    sway) sources=(Sway) ;;
+    hyprland) sources=(Hyprland) ;;
+    cinnamon) sources=(Cinnamon X11) ;;
+    mate) sources=(MATE X11) ;;
+    xfce) sources=(XFCE X11) ;;
+    lxqt) sources=(LXQt X11) ;;
+    *)
+      if [[ "${3:-}" == x11 ]] || { [[ -z "${3:-}" ]] && is_x11_target "$target_de"; }; then
+        sources=(X11)
+      fi
+      ;;
+  esac
 
-  local effective_keymap="${console_keymap:-us}" suggest_keymap="$x11_layout" km_match=0 km_console km_layouts _
-  # Console keymaps extend the layout name (trq for tr, de-latin1 for de): compare by prefix, and
-  # accept the pairs systemd's kbd-model-map lists (uk for gb, sv-latin1 for se).
-  if [[ "$effective_keymap" == "$x11_layout"* ]]; then
-    km_match=1
-  elif [[ -r "${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}" ]]; then
-    while read -r km_console km_layouts _; do
-      [[ -n "$km_console" && "$km_console" != "#"* && "${km_layouts%%,*}" == "$x11_layout" ]] || continue
-      [[ "$km_console" == "$effective_keymap" ]] && km_match=1
-      [[ "$suggest_keymap" != "$x11_layout" ]] || suggest_keymap="$km_console"
-    done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
-  fi
-  [[ $km_match -eq 0 ]] || return 0
+  local source layout desktop_layout="" details="" conflict=0
+  for source in "${sources[@]}"; do
+    read_desktop_keyboard_layout "$source" layout
+    [[ -n "$layout" ]] || continue
+    [[ -z "$desktop_layout" || "$desktop_layout" == "$layout" ]] || conflict=1
+    desktop_layout="$layout"
+    [[ -z "$target_de" ]] || break
+    details+="${details:+, }$source '$layout'"
+  done
+  [[ -n "$desktop_layout" ]] || return 0
 
   local km_msg=""
-  # Without --no-convert, set-keymap also rewrites the X11 keyboard config from kbd-model-map.
-  printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl --no-convert set-keymap %s" \
-    "$effective_keymap" "$x11_layout" "$suggest_keymap"
+  if [[ $conflict -eq 1 ]]; then
+    km_msg="desktop keyboard layouts disagree ($details) — confirm the intended desktop layout"
+  else
+    local vconsole_file="${VCONSOLE_CONF:-/etc/vconsole.conf}" effective_keymap=us kb_line
+    if [[ -f "$vconsole_file" && -r "$vconsole_file" ]]; then
+      while IFS= read -r kb_line || [[ -n "$kb_line" ]]; do
+        [[ "$kb_line" =~ ^[[:space:]]*KEYMAP=[\"\']?([^\"\'[:space:]#]+) ]] && effective_keymap="${BASH_REMATCH[1]}"
+      done <"$vconsole_file"
+    fi
+    # Console keymaps extend layout names (trq for tr) or use a name from systemd's kbd-model-map (uk for gb).
+    [[ "$effective_keymap" != "$desktop_layout"* ]] || return 0
+    local suggest_keymap="$desktop_layout" km_console km_layouts _
+    if [[ -r "${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}" ]]; then
+      while read -r km_console km_layouts _; do
+        [[ -n "$km_console" && "$km_console" != "#"* && "${km_layouts%%,*}" == "$desktop_layout" ]] || continue
+        [[ "$km_console" != "$effective_keymap" ]] || return 0
+        [[ "$suggest_keymap" != "$desktop_layout" ]] || suggest_keymap="$km_console"
+      done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
+    fi
+    # Without --no-convert, set-keymap also rewrites the X11 keyboard config from kbd-model-map.
+    printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl --no-convert set-keymap %s" \
+      "$effective_keymap" "$desktop_layout" "$suggest_keymap"
+  fi
   if [[ -n "${1:-}" ]]; then
     printf -v "$1" '%s' "$km_msg"
   else
@@ -6905,11 +6938,6 @@ run_preflight() {
     diag_record_check "$json_mode" "getty@tty1.service" "skipped" "systemctl unavailable"
   fi
 
-  if ! check_console_keymap diag_msg; then
-    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
   local missing_locale=""
   if ! check_system_locale missing_locale; then
     printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
@@ -7101,9 +7129,6 @@ run_preflight() {
     if [[ $pf_lock_target -eq 1 ]] && light_locker_note diag_msg; then
       diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
     fi
-    if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
-      printf 'Next step: %s\n' "$next_step"
-    fi
   else
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
     diag_record_check "$json_mode" "Detected desktop(s)" "skipped" "pacman unavailable"
@@ -7130,6 +7155,23 @@ run_preflight() {
       light_locker_note diag_msg; then
       diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
     fi
+  fi
+
+  local keymap_de="$existing_de" keymap_session_type=""
+  if [[ -z "$keymap_de" && $have_pacman -eq 1 ]]; then
+    if [[ ${#detected_des[@]} -eq 1 && ${#custom_session_entries[@]} -eq 0 ]]; then
+      keymap_de="$first_de"
+    elif [[ ${#detected_des[@]} -eq 0 && ${#custom_session_entries[@]} -eq 1 ]]; then
+      keymap_de="$(suggest_custom_session_id "$first_custom_entry")"
+      keymap_session_type="$first_custom_type"
+    fi
+  fi
+  if ! check_console_keymap diag_msg "$keymap_de" "$keymap_session_type"; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+  if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
+    printf 'Next step: %s\n' "$next_step"
   fi
 
   local summary_msg=""
@@ -8869,7 +8911,7 @@ run_doctor() {
     fi
   fi
 
-  if ! check_console_keymap diag_msg; then
+  if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
     diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi

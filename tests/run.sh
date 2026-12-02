@@ -22858,7 +22858,7 @@ pf_km_gs_empty_rc=$?
 set -e
 if [[ $pf_km_gs_empty_rc -ne 0 || "$pf_km_gs_empty" == *"Console keymap"* ||
   "$pf_km_gs_empty" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings empty preflight rc=$pf_km_gs_empty_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_empty]"
 fi
@@ -22892,7 +22892,7 @@ set -e
 if [[ $pf_km_gs_cinn_de_rc -ne 0 || "$pf_km_gs_cinn_de" != *"Console keymap: WARN"* ||
   "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_gs_cinn_de" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.cinnamon.desktop.input-sources sources" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings cinnamon de preflight rc=$pf_km_gs_cinn_de_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_cinn_de]"
 fi
@@ -22908,7 +22908,7 @@ pf_km_gs_cinn_us_rc=$?
 set -e
 if [[ $pf_km_gs_cinn_us_rc -ne 0 || "$pf_km_gs_cinn_us" == *"Console keymap"* ||
   "$pf_km_gs_cinn_us" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.cinnamon.desktop.input-sources sources" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings cinnamon us preflight rc=$pf_km_gs_cinn_us_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_cinn_us]"
 fi
@@ -22925,7 +22925,7 @@ set -e
 if [[ $pf_km_gs_mate_de_rc -ne 0 || "$pf_km_gs_mate_de" != *"Console keymap: WARN"* ||
   "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$pf_km_gs_mate_de" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.mate.peripherals-keyboard-xkb.kbd layouts" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate de preflight rc=$pf_km_gs_mate_de_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_de]"
 fi
@@ -22941,7 +22941,7 @@ pf_km_gs_mate_us_rc=$?
 set -e
 if [[ $pf_km_gs_mate_us_rc -ne 0 || "$pf_km_gs_mate_us" == *"Console keymap"* ||
   "$pf_km_gs_mate_us" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.mate.peripherals-keyboard-xkb.kbd layouts" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate us preflight rc=$pf_km_gs_mate_us_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_us]"
 fi
@@ -22973,7 +22973,7 @@ pf_km_gs_mate_empty_rc=$?
 set -e
 if [[ $pf_km_gs_mate_empty_rc -ne 0 || "$pf_km_gs_mate_empty" == *"Console keymap"* ||
   "$pf_km_gs_mate_empty" != *"Preflight: PASS"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.mate.peripherals-keyboard-xkb.kbd layouts" ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate empty preflight rc=$pf_km_gs_mate_empty_rc log=$(cat "$gsettings_stub_log") out=$pf_km_gs_mate_empty]"
 fi
@@ -23024,6 +23024,7 @@ set +e
 pf_km_xfce_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
+  X11_KEYBOARD_CONF="$preflight_km_dir/x11_us.conf" \
   XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_de.xml" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_km_xfce_de_rc=$?
@@ -23168,6 +23169,7 @@ set +e
 pf_km_sway_inline="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
   "${preflight_env[@]}" \
+  KXKB_CONF="$preflight_km_dir/kxkb_de.conf" \
   SWAY_CONF="" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_km_sway_inline_rc=$?
@@ -23177,6 +23179,42 @@ if [[ $pf_km_sway_inline_rc -ne 0 || "$pf_km_sway_inline" != *"Console keymap: W
   "$pf_km_sway_inline" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [sway inline de preflight rc=$pf_km_sway_inline_rc out=$pf_km_sway_inline]"
+fi
+
+# Both sessions are available. A saved choice takes precedence, and an unselected session is ambiguous.
+mkdir -p "$preflight_km_dir/state/lightxdm" "$preflight_km_dir/wayland-sessions" "$pf_sway_home/.local/bin"
+ln -s "$preflight_bash" "$pf_sway_home/.local/bin/sway"
+printf '[Desktop Entry]\nName=Sway\nExec=sway\n' >"$preflight_km_dir/wayland-sessions/sway.desktop"
+printf 'de=sway\n' >"$preflight_km_dir/state/lightxdm/install-choices"
+pf_km_env=(HOME="$pf_sway_home" USER=testuser PATH="$preflight_bin" PREFLIGHT_SHELL=/bin/bash
+  "${preflight_env[@]}" WAYLAND_SESSIONS_DIR="$preflight_km_dir/wayland-sessions" VCONSOLE_CONF="$preflight_km_dir/vconsole_de.conf"
+  X11_KEYBOARD_CONF="$preflight_km_dir/x11_us.conf" SWAY_CONF="$pf_sway_home/.config/sway/config")
+pf_km_rc=0
+pf_km_out="$(env -i "${pf_km_env[@]}" XDG_STATE_HOME="$preflight_km_dir/state" PREFLIGHT_PKG=xfce4-session \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_km_rc=$?
+if [[ $pf_km_rc -eq 0 && "$pf_km_out" == *"Existing setup: recorded for sway"* && "$pf_km_out" != *"Console keymap"* ]]; then
+  pass "preflight uses the saved German Sway layout despite an old US X11 setting"
+else
+  fail "saved Sway console keymap (rc=$pf_km_rc out=$pf_km_out)"
+fi
+
+pf_km_rc=0
+pf_km_out="$(env -i "${pf_km_env[@]}" PREFLIGHT_PKG=xfce4-session "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_km_rc=$?
+if [[ $pf_km_rc -eq 0 && "$pf_km_out" == *"Console keymap: WARN"* && "$pf_km_out" == *"X11 'us'"* &&
+  "$pf_km_out" == *"Sway 'de'"* && "$pf_km_out" != *"localectl"* ]]; then
+  pass "preflight identifies conflicting X11 and Sway layouts when the target is unknown"
+else
+  fail "ambiguous desktop console keymap (rc=$pf_km_rc out=$pf_km_out)"
+fi
+
+pf_km_rc=0
+pf_km_out="$(env -i "${pf_km_env[@]}" VCONSOLE_CONF="$preflight_km_dir/vconsole_us.conf" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_km_rc=$?
+if [[ $pf_km_rc -eq 0 && "$pf_km_out" == *"Detected custom session(s): Sway"* &&
+  "$pf_km_out" == *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ]]; then
+  pass "preflight compares the console with the only detected session, Sway"
+else
+  fail "detected Sway console keymap (rc=$pf_km_rc out=$pf_km_out)"
 fi
 
 cat >"$pf_sway_home/.config/sway/config" <<'EOF'
@@ -26442,7 +26480,8 @@ fi
 
 reset_doctor_gnome_fixture
 
-# Doctor warns when console keymap differs from X11 desktop layout and is quiet when they match
+# With no recorded desktop, a single configured layout is enough to compare with the console.
+rm -f "$doctor_state/lightxdm/install-choices"
 doctor_km_dir="$doctor_dir/km_fixtures"
 mkdir -p "$doctor_km_dir"
 printf 'KEYMAP=de\n' >"$doctor_km_dir/vconsole_de.conf"
@@ -26559,9 +26598,10 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Docto
   doctor_report+=" doc-keymap-kxkb-use-false rc=$doc_rc out=[$doc_out];"
 fi
 
+reset_doctor_gnome_fixture
 : >"$gsettings_stub_log"
 doc_rc=0
-doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" GSETTINGS_BIN="$TMP_DIR/gsettings_stub_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
   "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
@@ -26583,7 +26623,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -26599,13 +26639,15 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
   doctor_report+=" doc-keymap-gs-fr rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
 
+rm -f "$doctor_state/lightxdm/install-choices"
+gs_all_queries=$'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts'
 : >"$gsettings_stub_log"
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
   "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-cinn-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -26614,7 +26656,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources' ]]; then
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-cinn-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -26625,7 +26667,7 @@ doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" run_doctor_cmd --doct
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
   "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-mate-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -26634,7 +26676,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-mate-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
@@ -26643,7 +26685,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
-  "$(cat "$gsettings_stub_log")" != $'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts' ]]; then
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-gs-mate-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
 fi
