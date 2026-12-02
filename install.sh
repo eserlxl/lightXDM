@@ -1042,7 +1042,7 @@ preserve_dotfile() {
   if [[ ! -e "$absent" && ! -L "$absent" ]]; then
     if [[ ! -e "$backup" && ! -L "$backup" ]]; then
       log "Backing up $target to $backup"
-      cp -P "$target" "$backup" || { rm -f -- "$backup"; return 1; }
+      cp -P --preserve=mode,timestamps -- "$target" "$backup" || { rm -f -- "$backup"; return 1; }
       return 0
     fi
 
@@ -1065,7 +1065,7 @@ preserve_dotfile() {
     edited="${edited}.${n}"
   fi
   log "Saving edited $target to $edited"
-  cp -P "$target" "$edited" || { rm -f -- "$edited"; return 1; }
+  cp -P --preserve=mode,timestamps -- "$target" "$edited" || { rm -f -- "$edited"; return 1; }
 }
 
 # Print the session template path for a session id

@@ -2173,6 +2173,39 @@ else
   fi
 fi
 
+# Case 20b: original profiles and post-install edits keep their metadata under a restrictive umask
+metadata_home="$TMP_DIR/home_dotfile_metadata"
+mkdir -p "$metadata_home"
+(
+  export HOME="$metadata_home"
+  cd "$HOME"
+  umask 077
+  printf '# original profile\n\n' >original
+  chmod 640 original
+  touch -d @1000000000.123456789 original
+  cp -p original .bash_profile
+  ln -s ./missing-xinitrc .xinitrc
+  copy_dotfiles xfce 2>/dev/null
+
+  printf '# edited profile\n' >edited
+  chmod 750 edited
+  touch -d @1100000000.987654321 edited
+  cp -p edited .bash_profile
+  copy_dotfiles xfce 2>/dev/null
+  TARGET_HOME="$HOME" bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" >/dev/null
+)
+if (
+  cd "$metadata_home" &&
+    cmp -s original .bash_profile && cmp -s edited .bash_profile.lightxdm-edited &&
+    [[ "$(stat -c '%a %y' .bash_profile)" == "$(stat -c '%a %y' original)" &&
+      "$(stat -c '%a %y' .bash_profile.lightxdm-edited)" == "$(stat -c '%a %y' edited)" &&
+      "$(readlink .xinitrc)" == ./missing-xinitrc ]]
+); then
+  pass "restored profile and saved edit retain bytes, mode and mtime under umask 077, and the symlink retains its link text"
+else
+  fail "profile metadata or symlink text changed across install, reinstall and uninstall under umask 077"
+fi
+
 # Case 21: uninstall.sh removes lightXDM dotfiles when no prior backup existed
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh removes installed dotfiles when no backup exists (unshare -r unavailable)"
