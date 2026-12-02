@@ -3864,6 +3864,11 @@ enable_autologin() {
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$1"
 }
 
+# Print a move to a sibling with suffix $2. GNU mv numbers earlier saves and -T treats a directory as the destination itself.
+move_aside_cmd() {
+  printf 'mv -T --backup=numbered -- %q %q' "$1" "$1$2"
+}
+
 # A non-empty regular file at display-manager.service (a copied sddm.service, a hand-written kiosk unit) is a unit
 # of its own that graphical.target starts at boot next to TTY1, as uninstall.sh reads it; no display manager can be
 # disabled to stop it. An empty one is systemd's mask. A link there counts as well when systemd starts its target and
@@ -3890,10 +3895,9 @@ display_manager_unit_file() {
   local unit_dirs=() unit_file="" unit_state="" unit_linked="" in_path=0 relink=0 handover=0 linked_rc=0
   # Moved aside to a sibling with no unit suffix, which systemd ignores: systemctl disable and mask cannot change a unit
   # file there, and a link moved aside keeps its target on record for moving it back (uninstall.sh names that move).
-  # GNU mv keeps an entry moved aside earlier as .lightxdm-moved.~N~, which systemd ignores too, and -T never moves into
-  # a directory of that name.
-  [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' \
-    "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
+  # systemd ignores the numbered .lightxdm-moved.~N~ backups too.
+  [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo %s && sudo systemctl daemon-reload' \
+    "$(move_aside_cmd "$DISPLAY_MANAGER_LINK" .lightxdm-moved)"
   [[ -z "$why_var" ]] || printf -v "$why_var" 'disabling display managers cannot stop it'
   if [[ ! -L "$DISPLAY_MANAGER_LINK" ]]; then
     [[ -f "$DISPLAY_MANAGER_LINK" && -s "$DISPLAY_MANAGER_LINK" ]] || return 1
@@ -6346,7 +6350,7 @@ inspect_xauthority_locks() {
         continue
         ;;
       unknown) XAUTH_LOCK_BUSY=1; continue ;;
-      directory) printf -v note 'xauth lock directory %s — remove with: rm -r %q' "$lock" "$lock" ;;
+      directory) printf -v note 'xauth lock directory %s — move it aside with: %s' "$lock" "$(move_aside_cmd "$lock" .lightxdm-moved)" ;;
       *) printf -v note 'non-regular xauth lock %s — inspect with: ls -ld %q' "$lock" "$lock" ;;
     esac
     XAUTH_LOCK_ADVICE+="${XAUTH_LOCK_ADVICE:+; }$note"
@@ -6415,7 +6419,8 @@ check_xauthority() {
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
     if [[ -d "$xauth_file" && ! -L "$xauth_file" ]]; then
-      printf -v msg_part '%s is a directory, not a file — remove it with: sudo rm -r %q' "$xauth_file" "$xauth_file"
+      printf -v msg_part '%s is a directory, not a file — move it aside with: sudo %s' \
+        "$xauth_file" "$(move_aside_cmd "$xauth_file" .lightxdm-moved)"
     else
       printf -v msg_part '%s is not a regular file — remove it with: rm -f %q' "$xauth_file" "$xauth_file"
     fi
@@ -7606,7 +7611,7 @@ run_doctor() {
       case "$de" in
         plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
           printf -v diag_msg '%s — To fall back to the bundled %s template, move the user template aside: %s' \
-            "${tmpl_err#=> }" "$de" "$(printf 'mv %q %q' "$template" "${template}.broken")"
+            "${tmpl_err#=> }" "$de" "$(move_aside_cmd "$template" .broken)"
           ;;
         *)
           printf -v diag_msg '%s — Fix %s (custom desktop %s has no bundled fallback).' \
@@ -8657,7 +8662,7 @@ validate_repair_target_de() {
     ! check_session_commands "$template"; then
     if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
       if [[ $is_builtin -eq 1 ]]; then
-        log "To fall back to the bundled $target_de template, move the user template aside and re-run $caller_flag: $(printf 'mv %q %q' "$template" "${template}.broken")"
+        log "To fall back to the bundled $target_de template, move the user template aside and re-run $caller_flag: $(move_aside_cmd "$template" .broken)"
       else
         log "Fix $template and re-run $caller_flag (custom desktop $target_de has no bundled fallback)."
       fi

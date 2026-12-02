@@ -23714,6 +23714,8 @@ fi
 
 preflight_xauth_dir="$preflight_dir/xauth_fixtures"
 mkdir -p "$preflight_xauth_dir" "$preflight_xauth_dir/nonregular_xauth"
+printf -v pf_xauth_dir_move 'sudo mv -T --backup=numbered -- %q %q' \
+  "$preflight_xauth_dir/nonregular_xauth" "$preflight_xauth_dir/nonregular_xauth.lightxdm-moved"
 : >"$preflight_xauth_dir/valid_xauth"
 chmod 600 "$preflight_xauth_dir/valid_xauth"
 : >"$preflight_xauth_dir/locked_xauth"
@@ -23786,7 +23788,7 @@ if [[ $pf_xauth_lock_rc -ne 0 || "$pf_xauth_lock" != *"Xauthority: WARN"* ||
   $pf_xauth_lock_l_rc -ne 0 || "$pf_xauth_lock_l" != *"Xauthority: WARN"* ||
   "$pf_xauth_lock_l" != *"$preflight_xauth_dir/locked_l_xauth is busy — retry"* || "$pf_xauth_lock_l" == *"rm -f"* ||
   $pf_xauth_nonreg_rc -ne 0 || "$pf_xauth_nonreg" != *"Xauthority: WARN"* ||
-  "$pf_xauth_nonreg" != *"is a directory, not a file — remove it with: sudo rm -r $preflight_xauth_dir/nonregular_xauth"* ||
+  "$pf_xauth_nonreg" != *"is a directory, not a file — move it aside with: $pf_xauth_dir_move)"* ||
   $pf_xauth_broken_rc -ne 0 || "$pf_xauth_broken" != *"$preflight_xauth_dir/broken_xauth is a broken symlink — remove it with: rm -f $preflight_xauth_dir/broken_xauth"* ||
   $pf_xauth_linked_rc -ne 0 || "$pf_xauth_linked" == *"Xauthority"* ||
   $pf_xauth_valid_rc -ne 0 || "$pf_xauth_valid" == *"Xauthority"* ||
@@ -23829,11 +23831,23 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
-# A HOME with a space: each printed command keeps the path as one shell word
+# Apply each printed directory move twice under a HOME with a space, using the fixture's sudo.
+check_xauth_dir_move() {
+  local dir="$1" sudo_prefix="$2" cmd="$3" expected
+  printf -v expected '%smv -T --backup=numbered -- %q %q' "$sudo_prefix" "$dir" "$dir.lightxdm-moved"
+  [[ "$cmd" == "$expected" ]] || return 1
+  PATH="$STUB_BIN:$PATH" bash -c "$cmd" || return 1
+  mkdir -- "$dir" || return 1
+  printf 'second\n' >"$dir/contents" || return 1
+  PATH="$STUB_BIN:$PATH" bash -c "$cmd" || return 1
+  [[ ! -e "$dir" && "$(<"$dir.lightxdm-moved/contents")" == second &&
+    "$(<"$dir.lightxdm-moved.~1~/contents")" == first ]]
+}
+
 pf_xauth_sp_home="$preflight_xauth_dir/home sp"
 mkdir -p "$pf_xauth_sp_home/.Xauthority"
+printf 'first\n' >"$pf_xauth_sp_home/.Xauthority/contents"
 age_xauthority_lock "$pf_xauth_sp_home/.Xauthority-c"
-printf -v pf_xauth_sp_q '%q' "$pf_xauth_sp_home/.Xauthority"
 set +e
 pf_xauth_sp="$(env -i HOME="$pf_xauth_sp_home" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
@@ -23841,10 +23855,11 @@ pf_xauth_sp="$(env -i HOME="$pf_xauth_sp_home" USER=testuser PATH="$preflight_bi
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_xauth_sp_rc=$?
 set -e
+pf_xauth_move="${pf_xauth_sp#*"$pf_xauth_sp_home/.Xauthority is a directory, not a file — move it aside with: "}"
 if [[ $pf_xauth_sp_rc -ne 0 || "$pf_xauth_sp" != *"Xauthority: WARN"* ||
-  "$pf_xauth_sp" != *"$pf_xauth_sp_home/.Xauthority is a directory, not a file — remove it with: sudo rm -r $pf_xauth_sp_q;"* ||
   "$pf_xauth_sp" != *"stale xauth lock $pf_xauth_sp_home/.Xauthority-c — run $CMD_INSTALL --fix"* ||
-  "$pf_xauth_sp" != *"Preflight: PASS"* ]]; then
+  "$pf_xauth_sp" != *"Preflight: PASS"* ]] ||
+  ! check_xauth_dir_move "$pf_xauth_sp_home/.Xauthority" 'sudo ' "${pf_xauth_move%%"; possibly stale xauth lock"*}"; then
   preflight_ok=0
   preflight_report+=" [x11 xauthority path with space preflight rc=$pf_xauth_sp_rc out=$pf_xauth_sp]"
 fi
@@ -23852,6 +23867,7 @@ fi
 # The same for a broken symlink with a lock directory, and for a FIFO
 ln -sfn "$preflight_xauth_dir/missing-target" "$pf_xauth_sp_home/broken"
 mkdir -p "$pf_xauth_sp_home/broken-c"
+printf 'first\n' >"$pf_xauth_sp_home/broken-c/contents"
 mkfifo "$pf_xauth_sp_home/fifo"
 printf -v pf_xauth_sp_dq '%q' "$pf_xauth_sp_home"
 set +e
@@ -23868,10 +23884,11 @@ pf_xauth_sp_fifo="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_xauth_sp_fifo_rc=$?
 set -e
+pf_xauth_move="${pf_xauth_sp_broken#*"xauth lock directory $pf_xauth_sp_home/broken-c — move it aside with: "}"
 if [[ $pf_xauth_sp_broken_rc -ne 0 || $pf_xauth_sp_fifo_rc -ne 0 ||
   "$pf_xauth_sp_broken" != *"$pf_xauth_sp_home/broken is a broken symlink — remove it with: rm -f $pf_xauth_sp_dq/broken;"* ||
-  "$pf_xauth_sp_broken" != *"remove with: rm -r $pf_xauth_sp_dq/broken-c)"* ||
-  "$pf_xauth_sp_fifo" != *"$pf_xauth_sp_home/fifo is not a regular file — remove it with: rm -f $pf_xauth_sp_dq/fifo)"* ]]; then
+  "$pf_xauth_sp_fifo" != *"$pf_xauth_sp_home/fifo is not a regular file — remove it with: rm -f $pf_xauth_sp_dq/fifo)"* ]] ||
+  ! check_xauth_dir_move "$pf_xauth_sp_home/broken-c" '' "${pf_xauth_move%%")"$'\n'*}"; then
   preflight_ok=0
   preflight_report+=" [x11 xauthority broken/fifo path with space preflight rc=$pf_xauth_sp_broken_rc/$pf_xauth_sp_fifo_rc out=$pf_xauth_sp_broken$pf_xauth_sp_fifo]"
 fi
@@ -26845,8 +26862,10 @@ fi
 
 doc_rc=0
 doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/nonregular_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+printf -v doc_xauth_move 'sudo mv -T --backup=numbered -- %q %q' \
+  "$doctor_xauth_dir/nonregular_xauth" "$doctor_xauth_dir/nonregular_xauth.lightxdm-moved"
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
-  "$doc_out" != *"is a directory, not a file — remove it with: sudo rm -r $doctor_xauth_dir/nonregular_xauth"* ||
+  "$doc_out" != *"is a directory, not a file — move it aside with: $doc_xauth_move)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-xauth-nonreg rc=$doc_rc out=[$doc_out];"
@@ -27132,24 +27151,31 @@ if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" || "$be
   recover_report+=" bad-template-abort rc=$rec_rc out=[$rec_out];"
 fi
 
-# Broken user template for a built-in desktop aborts, prints the mv fallback command, and succeeds once moved aside
-reset_doctor_gnome_fixture
-mkdir -p "$doctor_home/.config/lightxdm"
-: >"$doctor_home/.config/lightxdm/no-autostart"
-builtin_user_tmpl="$doctor_home/.config/lightxdm/.wayland-session-gnome"
-printf '#!/usr/bin/env bash\nif broken; then\nexec gnome-session\n' >"$builtin_user_tmpl"
+# Two broken overrides in a home with a space both survive following the printed fallback command.
+builtin_home="$doctor_dir/recover home"
+doctor_home="$builtin_home" reset_doctor_gnome_fixture
+: >"$builtin_home/.config/lightxdm/no-autostart"
+builtin_user_tmpl="$builtin_home/.config/lightxdm/.wayland-session-gnome"
+printf -v builtin_move 'mv -T --backup=numbered -- %q %q' "$builtin_user_tmpl" "$builtin_user_tmpl.broken"
+for rec_version in first second; do
+  printf '#!/usr/bin/env bash\nif %s; then\nexec gnome-session\n' "$rec_version" >"$builtin_home/$rec_version"
+  cp -- "$builtin_home/$rec_version" "$builtin_user_tmpl"
+  rec_rc=0
+  rec_out="$(doctor_home="$builtin_home" run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  rec_move="${rec_out##*"move the user template aside and re-run --recover: "}"
+  if [[ $rec_rc -ne 1 || ! -e "$builtin_home/.config/lightxdm/no-autostart" || "$rec_move" != "$builtin_move" ]] ||
+    ! bash -c "$rec_move"; then
+    recover_ok=0
+    recover_report+=" bad-builtin-template-hint ($rec_version) rc=$rec_rc out=[$rec_out];"
+    break
+  fi
+done
 rec_rc=0
-rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" ||
-  "$rec_out" != *"mv $builtin_user_tmpl $builtin_user_tmpl.broken"* ]]; then
-  recover_ok=0
-  recover_report+=" bad-builtin-template-hint rc=$rec_rc out=[$rec_out];"
-fi
-mv "$builtin_user_tmpl" "${builtin_user_tmpl}.broken"
-rec_rc=0
-rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 0 || -e "$doctor_home/.config/lightxdm/no-autostart" ||
-  "$rec_out" == *"mv "* || "$rec_out" == *"bundled fallback"* ]]; then
+rec_out="$(doctor_home="$builtin_home" run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -e "$builtin_home/.config/lightxdm/no-autostart" || -e "$builtin_user_tmpl" ||
+  "$rec_out" == *"mv "* || "$rec_out" == *"bundled fallback"* ]] ||
+  ! cmp -s -- "$builtin_home/first" "$builtin_user_tmpl.broken.~1~" ||
+  ! cmp -s -- "$builtin_home/second" "$builtin_user_tmpl.broken"; then
   recover_ok=0
   recover_report+=" bad-builtin-template-fallback rc=$rec_rc out=[$rec_out];"
 fi
@@ -29479,6 +29505,7 @@ doc_user_tmpl_report=""
 reset_doctor_gnome_fixture
 mkdir -p "$doctor_home/.config/lightxdm"
 doc_user_tmpl="$doctor_home/.config/lightxdm/.wayland-session-gnome"
+printf -v doc_tmpl_move 'mv -T --backup=numbered -- %q %q' "$doc_user_tmpl" "$doc_user_tmpl.broken"
 printf '#!/usr/bin/env bash\nif broken; then\nexec /usr/bin/gnome-session\n' >"$doc_user_tmpl"
 chmod 755 "$doc_user_tmpl"
 doc_rc=0
@@ -29486,7 +29513,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
   "$doc_out" != *"Invalid Bash syntax in $doc_user_tmpl"* ||
   "$doc_out" != *"To fall back to the bundled gnome template, move the user template aside"* ||
-  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ||
+  "$doc_out" != *"$doc_tmpl_move)"* ||
   "$doc_out" != *"Doctor: FAIL"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" broken-syntax-user-tmpl rc=$doc_rc out=[$doc_out];"
@@ -29500,7 +29527,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
   "$doc_out" != *"Missing command: /usr/bin/missing-gnome-session"* ||
   "$doc_out" != *"move the user template aside"* ||
-  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ]]; then
+  "$doc_out" != *"$doc_tmpl_move)"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" broken-cmd-user-tmpl rc=$doc_rc out=[$doc_out];"
 fi
@@ -29564,7 +29591,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
   "$doc_out" != *"The template for gnome is ~/.wayland-session itself: $doc_user_tmpl"* ||
   "$doc_out" != *"move the user template aside"* ||
-  "$doc_out" != *"mv $doc_user_tmpl $doc_user_tmpl.broken"* ||
+  "$doc_out" != *"$doc_tmpl_move)"* ||
   "$doc_out" != *"Doctor: FAIL"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" self-linked-user-tmpl rc=$doc_rc out=[$doc_out];"
@@ -33804,18 +33831,19 @@ EOF
   # 11e. Directories, symlinks to other files, and non-regular/symlink lock files are left alone with check_xauthority's advice
   reset_fix_fixture i3
   mkdir -p "$fix_home/.Xauthority"
+  printf -v fix_xauth_move 'sudo mv -T --backup=numbered -- %q %q' "$fix_home/.Xauthority" "$fix_home/.Xauthority.lightxdm-moved"
   fx_rc=0
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
     "$fx_out" == *"Nothing to fix"* ||
-    "$fx_out" != *"is a directory, not a file — remove it with: sudo rm -r $fix_home/.Xauthority"* ]]; then
+    "$fx_out" != *"is a directory, not a file — move it aside with: $fix_xauth_move"* ]]; then
     fix_ok=0
     fix_report+=" xauth-dir-dry rc=$fx_rc out=[$fx_out];"
   fi
   fx_rc=0
   fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
-    "$fx_out" != *"is a directory, not a file — remove it with: sudo rm -r $fix_home/.Xauthority"* ]]; then
+    "$fx_out" != *"is a directory, not a file — move it aside with: $fix_xauth_move"* ]]; then
     fix_ok=0
     fix_report+=" xauth-dir-live rc=$fx_rc out=[$fx_out];"
   fi
@@ -33958,10 +33986,11 @@ EOF
   mkdir -p "$fix_home/.Xauthority-c"
   : >"$fix_dir/xauth_targets/lock_target"
   ln -sfn "$fix_dir/xauth_targets/lock_target" "$fix_home/.Xauthority-l"
+  printf -v fix_xauth_move 'mv -T --backup=numbered -- %q %q' "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-c.lightxdm-moved"
   fx_rc=0
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" || ! -L "$fix_home/.Xauthority-l" ||
-    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"xauth lock directory $fix_home/.Xauthority-c — remove with: rm -r $fix_home/.Xauthority-c"* ]]; then
+    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"xauth lock directory $fix_home/.Xauthority-c — move it aside with: $fix_xauth_move"* ]]; then
     fix_ok=0
     fix_report+=" xauth-nonreg-locks-dry rc=$fx_rc out=[$fx_out];"
   fi
