@@ -24528,19 +24528,17 @@ EOF
   cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
   chmod 755 "$doctor_home/.wayland-session"
   printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
-  cat >"$doctor_etc/lightxdm/gnome-session-type.conf" <<'EOF'
-XDG_SESSION_TYPE=wayland
-EOF
+  cp "$REPO_ROOT/pam/gnome-session-type.conf" "$doctor_etc/lightxdm/gnome-session-type.conf"
   cat >"$doctor_etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
 auth       optional   pam_gnome_keyring.so
-session    include      system-local-login
-session    optional   pam_gnome_keyring.so auto_start
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
 EOF
   sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
   cat >"$doctor_etc/pam.d/login.lightxdm.bak" <<'EOF'
@@ -29121,11 +29119,11 @@ rm -f "$doctor_etc/lightxdm/pam-keyring"
 cat >"$doctor_etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-session    include      system-local-login
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
 EOF
 mkdir -p "$doctor_home/.local/share/keyrings"
 printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
@@ -32846,6 +32844,56 @@ if [[ $fx_rc -ne 0 || ! -f "$fix_etc/lightxdm/gnome-session-type.conf" ||
   ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
   fix_ok=0
   fix_report+=" gnome-pam rc=$fx_rc out=[$fx_out];"
+fi
+
+# An intact GNOME block can still give logind the wrong session type.
+reset_fix_fixture gnome
+fx_login="$fix_etc/pam.d/login"
+fx_conf="$fix_etc/lightxdm/gnome-session-type.conf"
+printf '# Local session policy\nsession optional pam_umask.so umask=0027' >>"$fx_login"
+cp "$fx_login" "$fix_dir/gnome-login"
+for fx_case in empty wrong shell-assignment overridden late-include late-systemd late-at-include; do
+  cp "$REPO_ROOT/pam/gnome-session-type.conf" "$fx_conf"
+  cp "$fix_dir/gnome-login" "$fix_dir/expected-login"
+  cp "$fix_dir/expected-login" "$fx_login"
+  fx_detail=XDG_SESSION_TYPE
+  case "$fx_case" in
+    empty) : >"$fx_conf" ;;
+    wrong) printf '# XDG_SESSION_TYPE DEFAULT=wayland\nXDG_SESSION_TYPE DEFAULT=x11\n' >"$fx_conf" ;;
+    shell-assignment) printf 'XDG_SESSION_TYPE=wayland\n' >"$fx_conf" ;;
+    overridden) printf 'XDG_SESSION_TYPE DEFAULT=wayland OVERRIDE=tty\n' >>"$fx_conf" ;;
+    late-*)
+      case "$fx_case" in
+        late-include) fx_rule='session include system-local-login' ;;
+        late-systemd) fx_rule='-session [success=ok default=ignore] /usr/lib/security/pam_systemd.so' ;;
+        late-at-include) fx_rule='@include system-local-login' ;;
+      esac
+      sed -i "s|^session include system-local-login$|$fx_rule|" "$fix_dir/expected-login"
+      sed -i -e '/^session include system-local-login$/d' -e "/^# lightXDM: GNOME/i $fx_rule" "$fx_login"
+      fx_detail='session registration'
+      ;;
+  esac
+  doc_rc=0
+  doc_out="$(run_fix_cmd --doctor 2>&1)" || doc_rc=$?
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL ("*"$fx_detail"* ||
+    $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ]] ||
+    ! cmp -s "$fx_conf" "$REPO_ROOT/pam/gnome-session-type.conf" ||
+    ! cmp -s "$fx_login" "$fix_dir/expected-login"; then
+    fix_ok=0
+    fix_report+=" gnome-$fx_case doctor=[$doc_out] fix=[$fx_out];"
+  fi
+done
+
+# A preceding local module and a later Wayland assignment still give logind the requested type.
+sed '/^# lightXDM: GNOME/i session optional pam_umask.so # pam_systemd.so' "$fix_dir/gnome-login" >"$fx_login"
+printf 'XDG_SESSION_TYPE DEFAULT=tty\n\tXDG_SESSION_TYPE OVERRIDE="wayland"  # TTY1\n' >"$fx_conf"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" gnome-healthy-order-and-override rc=$fx_rc out=[$fx_out];"
 fi
 
 # 5. Unreadable PAM dry-run reports PAM probe cleanly without sudo; symlink/edited-block/bad flags reject safely

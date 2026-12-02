@@ -3461,6 +3461,7 @@ starts_gnome_session() (
 # Register GNOME's TTY1 login as Wayland before the session stack runs pam_systemd.
 # --check uses live read privileges and stops before changing PAM or its supporting files.
 configure_gnome_session_type() (
+  local LC_ALL=C
   local de="$1" user="$2" preview="${3:-0}" no_keyring="${4:-0}" action="${5:-apply}"
   local needs_gnome=0
   needs_gnome_session_type "$de" && needs_gnome=1
@@ -3472,6 +3473,7 @@ configure_gnome_session_type() (
   local block=()
   mapfile -t block < <(gnome_session_type_block "$user")
   local marker="${block[0]}"
+  local session_rule_re='^[[:space:]]*(-?session|@include)[[:space:]]'
   local user_re='[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*'
   # A numeric jump in PAM means "ok" plus a jump, so a failed condition would fail the whole
   # session stack. Each gate therefore jumps when it does NOT match and ignores its own result
@@ -3534,7 +3536,7 @@ configure_gnome_session_type() (
     fi
     validate_gnome_block || return 1
     if [[ $needs_gnome -eq 1 && $no_keyring -eq 1 && $login_readable -eq 1 ]] &&
-      ! grep -Eq '^[[:space:]]*-?session[[:space:]]' "$login_src"; then
+      ! grep -Eiq "$session_rule_re" "$login_src"; then
       log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."
       return 1
     fi
@@ -3645,7 +3647,7 @@ configure_gnome_session_type() (
       fi
       block_line=0
     fi
-    if [[ $needs_gnome -eq 1 && $inserted -eq 0 && "$line" =~ ^[[:space:]]*-?session[[:space:]] ]]; then
+    if [[ $needs_gnome -eq 1 && $inserted -eq 0 && "${line,,}" =~ $session_rule_re ]]; then
       printf '%s\n' "${block[@]}" || return 1
       inserted=1
     fi
@@ -4684,9 +4686,59 @@ dotfile_status_line() {
   esac
 }
 
-# Inspect GNOME TTY1 pam_env status against $LOGIN_FILE ($1), desktop user ($2), and optional DE ($3) into GNOME_PAM_STATUS_*.
+# A session include or substack can run pam_systemd even when login does not name it directly.
+gnome_pam_precedes_registration() {
+  LC_ALL=C awk -v marker="$1" '
+    $0 == marker { late = registered; next }
+    {
+      sub(/#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      $0 = continued $0
+      if (sub(/\\$/, "")) { continued = $0; next }
+      continued = ""
+    }
+    tolower($1) == "@include" && NF >= 2 { registered = 1 }
+    tolower($1) ~ /^-?session$/ {
+      sub(/\[[^]]+\]/, "control")
+      if (tolower($2) ~ /^(include|substack)$/ || $3 ~ /(^|\/)pam_systemd\.so$/) registered = 1
+    }
+    END { exit late }
+  '
+}
+
+# Report whether pam_env assigns Wayland, propagating read errors so doctor can report an unreadable file.
+read_gnome_pam_session_type() (
+  set -o pipefail
+  read_pam_state_file "$GNOME_SESSION_TYPE_DEST" "$1" | LC_ALL=C awk '
+    {
+      sub(/#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      $0 = continued $0
+      if (sub(/\\$/, "")) { continued = $0; next }
+      continued = ""
+    }
+    $1 ~ /^XDG_SESSION_TYPE=/ { value = "" }
+    $1 == "XDG_SESSION_TYPE" {
+      sub(/^[[:blank:]]*XDG_SESSION_TYPE/, "")
+      fallback = override = ""
+      while (match($0, /^[[:blank:]]+(DEFAULT|OVERRIDE)=("[^"]*"|[^"[:blank:]][^[:blank:]]*)?/)) {
+        option = substr($0, 1, RLENGTH)
+        $0 = substr($0, RLENGTH + 1)
+        val = substr(option, index(option, "=") + 1)
+        if (val == "") continue
+        if (option ~ /^[[:blank:]]+DEFAULT=/) fallback = val
+        else override = val
+      }
+      # pam_env ignores malformed rules. A nonempty OVERRIDE takes precedence on a valid rule.
+      if ($0 == "") value = (override == "" || override == "\"\"" ? fallback : override)
+    }
+    END { print (value == "wayland" || value == "\"wayland\"" ? "wayland" : "invalid") }
+  '
+)
+
+# Inspect the GNOME TTY1 block for desktop user $2 and optional DE $3. Only live repair ($4=0) may use sudo.
 inspect_gnome_pam_status() {
-  local login_content="$1" real_user="$2" target_de="${3:-}"
+  local login_content="$1" real_user="$2" target_de="${3:-}" preview="${4:-1}" session_type
   GNOME_PAM_REQUIRED=0
   needs_gnome_session_type "$target_de" && GNOME_PAM_REQUIRED=1
   local gnome_marker gnome_tty_gate gnome_env_line has_gnome_block=0 gnome_dest_dir=""
@@ -4735,16 +4787,23 @@ inspect_gnome_pam_status() {
       fi
     done <<<"$login_content"
     if [[ $block_valid -eq 1 ]]; then
-      if [[ -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
-        if [[ ( -z "$target_de" || $GNOME_PAM_REQUIRED -eq 1 ) && -n "$real_user" && "$gated_user" != "$real_user" ]]; then
+      if session_type="$(read_gnome_pam_session_type "$preview" 2>/dev/null)"; then
+        GNOME_PAM_STATUS_ID="configured"
+        GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
+        if [[ -n "$target_de" && $GNOME_PAM_REQUIRED -eq 0 ]]; then
+          if [[ -z "$real_user" || "$gated_user" == "$real_user" ]]; then
+            GNOME_PAM_STATUS_ID="stale-non-gnome"
+            GNOME_PAM_STATUS_MSG="configured for $gated_user on de=$target_de ($GNOME_SESSION_TYPE_DEST) — fix with: $(script_cmd install.sh) --fix"
+          fi
+        elif [[ -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
           GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd "$target_de")"
-        elif [[ -n "$target_de" && $GNOME_PAM_REQUIRED -eq 0 && ( -z "$real_user" || "$gated_user" == "$real_user" ) ]]; then
-          GNOME_PAM_STATUS_ID="stale-non-gnome"
-          GNOME_PAM_STATUS_MSG="configured for $gated_user on de=$target_de ($GNOME_SESSION_TYPE_DEST) — fix with: $(script_cmd install.sh) --fix"
-        else
-          GNOME_PAM_STATUS_ID="configured"
-          GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
+        elif ! gnome_pam_precedes_registration "$gnome_marker" <<<"$login_content"; then
+          GNOME_PAM_STATUS_ID="late-block"
+          GNOME_PAM_STATUS_MSG="GNOME block in $LOGIN_FILE follows a PAM rule that can perform session registration"
+        elif [[ "$session_type" != wayland ]]; then
+          GNOME_PAM_STATUS_ID="invalid-session-type"
+          GNOME_PAM_STATUS_MSG="$GNOME_SESSION_TYPE_DEST does not set XDG_SESSION_TYPE to wayland"
         fi
       elif pam_path_needs_sudo "$GNOME_SESSION_TYPE_DEST" 1; then
         GNOME_PAM_STATUS_ID="block-present-needs-root"
@@ -8334,6 +8393,10 @@ run_doctor() {
         diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
         warnings=$((warnings + 1))
         ;;
+      late-block | invalid-session-type)
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$GNOME_PAM_STATUS_MSG — restore with: $install_cmd $(gnome_pam_restore_cmd "$de")"
+        issues=$((issues + 1))
+        ;;
       block-present-missing-file)
         if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
           printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
@@ -8876,10 +8939,10 @@ inspect_fix_pam_state() {
     fi
 
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
-    inspect_gnome_pam_status "$login_content" "$real_user" "$target_de"
+    inspect_gnome_pam_status "$login_content" "$real_user" "$target_de" "$probe_preview"
     case "$GNOME_PAM_STATUS_ID" in
       configured | other-user) ;;
-      stale-non-gnome)
+      stale-non-gnome | late-block | invalid-session-type)
         FIX_NEED_GNOME_PAM=1
         ;;
       block-present-needs-root)
@@ -8890,6 +8953,9 @@ inspect_fix_pam_state() {
           return 1
         elif ! sudo test -f "$GNOME_SESSION_TYPE_DEST"; then
           FIX_NEED_GNOME_PAM=1
+        else
+          log "ERROR: Could not read $GNOME_SESSION_TYPE_DEST."
+          return 1
         fi
         ;;
       block-present-missing-file)
