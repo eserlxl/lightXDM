@@ -6811,22 +6811,32 @@ else
   fail "PAM constant drift between install.sh and uninstall.sh (${pam_sync_errors[*]})"
 fi
 
-# install.sh and uninstall.sh must agree on which files an older lightXDM installed.
-past_helper_install="$(sed -n '/^is_past_lightxdm_template()/,/^}/p' "$REPO_ROOT/install.sh")"
-past_helper_uninstall="$(sed -n '/^is_past_lightxdm_template()/,/^}/p' "$REPO_ROOT/uninstall.sh")"
-if [[ -n "$past_helper_install" && "$past_helper_install" == "$past_helper_uninstall" ]]; then
-  pass "install.sh and uninstall.sh share one is_past_lightxdm_template body"
-else
-  fail "is_past_lightxdm_template differs between install.sh and uninstall.sh"
-fi
-# Both scripts must trust the same home symlinks.
-link_helper_install="$(sed -n '/^home_link_is_trusted()/,/^}/p' "$REPO_ROOT/install.sh")"
-link_helper_uninstall="$(sed -n '/^home_link_is_trusted()/,/^}/p' "$REPO_ROOT/uninstall.sh")"
-if [[ -n "$link_helper_install" && "$link_helper_install" == "$link_helper_uninstall" ]]; then
-  pass "install.sh and uninstall.sh share one home_link_is_trusted body"
-else
-  fail "home_link_is_trusted differs between install.sh and uninstall.sh"
-fi
+# An empty or omitted value is JSON null, also under nounset.
+for json_entry in install.sh uninstall.sh enable-autologin.sh; do
+  # shellcheck disable=SC2016  # The child shell sources one entry point at a time.
+  if bash -uc 'source "$1"
+    [[ "$(json_str_or_null "")" == null && "$(json_str_or_null)" == null ]]
+  ' _ "$REPO_ROOT/$json_entry"; then
+    pass "$json_entry prints null for an empty or omitted JSON value under nounset"
+  else
+    fail "$json_entry nullable JSON string under nounset"
+  fi
+
+  json_args=("" $'a"b\\c\n')
+  json_expected='["", "a\"b\\c\n"]'
+  if [[ "$json_entry" == install.sh ]]; then
+    json_args=('quoted"key' "${json_args[@]}")
+    json_expected='  "quoted\"key": '"$json_expected"
+  fi
+  # shellcheck disable=SC2016  # Pass the array arguments to the sourced entry point.
+  if json_out="$(bash -uc 'source "$1"; shift; print_json_string_array "$@"' _ "$REPO_ROOT/$json_entry" "${json_args[@]}")" &&
+    [[ "$json_out" == "$json_expected" ]]; then
+    pass "$json_entry preserves its JSON string array format"
+  else
+    fail "$json_entry JSON string array (expected $json_expected, got $json_out)"
+  fi
+done
+
 # The pinned list must name every version of every bundled home template, the current ones included.
 if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" == true ]]; then
@@ -16675,6 +16685,57 @@ else
     past_hash="$(sha256sum <"$past_dir/$past_file")"
     printf '%s  %s\n' "${past_hash%% *}" "$past_spec" >>"$past_repo/dotfiles/template-history.sha256"
   done
+
+  # Only the package fixture pins old_bash_profile, and only for .bash_profile.
+  past_home="$past_dir/"$'home "ü"\\\tuser'
+  mkdir -p "$past_home/getty.d" "$past_dir/unsafe"
+  chmod 700 "$past_dir"
+  chmod g+w "$past_dir/unsafe"
+  ln -s -- "$past_home" "$past_dir/home"
+  ln -s -- "$past_home" "$past_dir/unsafe/home"
+  cp -- "$past_dir/old_bash_profile" "$past_home/.bash_profile"
+  cp -- "$past_dir/old_bash_profile" "$past_home/.xinitrc"
+  touch "$past_home/getty.d/one.conf" "$past_home/getty.d/two.conf"
+  if (cd "$past_dir" && env HOME="$past_dir/home" TARGET_HOME="$past_dir/home" LIGHTXDM_TRUSTED_ROOT="$past_dir" \
+    LIGHTXDM_DIR="$past_repo" OVERRIDE_DIR="$past_home/getty.d" AUTOLOGIN_DROPIN_DIR="$past_home/getty.d" \
+    MACHINE_OWNER_FILE="$past_dir/state/owner-uid" LOGIN_FILE="$past_dir/login" python3 - "$REPO_ROOT" "$past_home" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+
+repo, home = map(Path, sys.argv[1:])
+unsafe = str(Path.cwd() / "unsafe/home")
+
+def report(entry, *args):
+    return json.loads(subprocess.check_output([*entry, *args, "--json"]))
+
+checkout = [["bash", repo / script] for script in ("install.sh", "uninstall.sh", "enable-autologin.sh")]
+package = [[repo / "bin" / launcher] for launcher in ("lightxdm-install", "lightxdm-uninstall", "lightxdm-autologin")]
+for (install, uninstall, autologin), state, action in (
+    (checkout, "modified", "keep"),
+    (package, "matches-past-template", "remove"),
+):
+    status = report(install, "--status")
+    states = {item["path"]: item["state"] for item in status["dotfiles"]}
+    assert states[str(home / ".bash_profile")] == state and states[str(home / ".xinitrc")] == "modified", states
+    assert report(install, "--list-sessions")["warnings"] == []
+    plan = report(uninstall, "--dry-run")
+    actions = {item["path"]: item["action"] for item in plan["dotfiles"]}
+    assert actions[str(home / ".bash_profile")] == action and actions[str(home / ".xinitrc")] == "keep", actions
+    assert plan["target_home"] == str(home) and isinstance(plan["actions"], list), plan
+    auto = report(autologin, "--status")
+    assert auto["dropin_files"] == [str(home / "getty.d" / name) for name in ("one.conf", "two.conf")], auto
+    assert auto["user"] is None and auto["warnings"] == [], auto
+
+    for entry, args in ((install, ["--de", "i3", "--dry-run"]), (uninstall, ["--dry-run"])):
+        refused = subprocess.run([*entry, *args], env=dict(os.environ, HOME=unsafe, TARGET_HOME=unsafe),
+                                 capture_output=True, text=True)
+        assert refused.returncode == 1 and f"{Path(unsafe).parent} is writable by group or others" in refused.stderr, refused
+PY
+  ); then
+    pass "checkout scripts and package launchers verify home links, use their own template history and emit JSON arrays"
+  else
+    fail "home trust, template history or JSON output through checkout scripts and package launchers"
+  fi
 
   # Case A: install neither backs up nor saves as edited an unedited older template
   past_install_ok=1

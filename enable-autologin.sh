@@ -46,55 +46,6 @@ is_legacy_autologin_override() {
   [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }
 
-json_escape() {
-  local s="$1" out="" i ch code LC_ALL=C
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\b'/\\b}"
-  s="${s//$'\f'/\\f}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
-  if [[ "$s" == *[$'\001'-$'\037']* ]]; then
-    for ((i = 0; i < ${#s}; i++)); do
-      ch="${s:i:1}"
-      if [[ "$ch" == [$'\001'-$'\037'] ]]; then
-        printf -v code '%d' "'$ch"
-        printf -v ch '\\u%04x' "$code"
-      fi
-      out+="$ch"
-    done
-    printf '%s' "$out"
-    return 0
-  fi
-  printf '%s' "$s"
-}
-
-json_str() {
-  printf '"%s"' "$(json_escape "$1")"
-}
-
-json_str_or_null() {
-  if [[ -n "${1-}" ]]; then
-    json_str "$1"
-  else
-    printf 'null'
-  fi
-}
-
-print_json_string_array() {
-  local first=1 item
-  printf '['
-  for item in "$@"; do
-    if [[ $first -eq 0 ]]; then
-      printf ', '
-    fi
-    first=0
-    json_str "$item"
-  done
-  printf ']'
-}
-
 inspect_login_keyring() {
   LOGIN_KEYRING_STATE="false"
   LOGIN_KEYRING_NOTE=""

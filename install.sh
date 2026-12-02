@@ -822,23 +822,6 @@ update_packages() {
   fi
 }
 
-# True when $1 is a regular file equal to any version of the bundled template for home dotfile $2
-# (a file an older lightXDM installed), as pinned in dotfiles/template-history.sha256.
-is_past_lightxdm_template() {
-  local file="$1" pathspec hash
-  case "$2" in
-    .bash_profile) pathspec='dotfiles/.bash_profile' ;;
-    .xinitrc) pathspec='dotfiles/.xinitrc*' ;;
-    .wayland-session) pathspec='dotfiles/.wayland-session-*' ;;
-    autostart/lightxdm-gpg-agent-tty.desktop | */autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
-    .gpg-agent-*) pathspec='dotfiles/.gpg-agent-*' ;;
-    *) return 1 ;;
-  esac
-  [[ -f "$file" && ! -L "$file" ]] || return 1
-  hash="$(sha256sum <"$file")" || return 1
-  grep -Fqx -- "${hash%% *}  $pathspec" "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
-}
-
 # Check parent directories of $1 top-down without following symlinks.
 # When $2 == "state", also checks dir and state_root (${dir%/*}, e.g. $XDG_STATE_HOME).
 # Returns 0 if safe, 1 if any checked parent is a symlink, 2 if any exists as a non-directory;
@@ -1978,78 +1961,6 @@ list_desktop_sessions() {
       done
       printf 'No session entries found in %s.\n' "$dir_summary"
     fi
-  fi
-}
-
-# Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
-# by uid WANT_UID: the directory above the resolved one, each directory holding a symlink met on the way,
-# and each directory a '..' on the way returns to (the name it leaves was looked up there), with every
-# directory above them, must be owned by root and not writable by group or others.
-# Sets HOME_LINK_REAL to the resolved path and, on a refusal, HOME_LINK_ISSUE to the reason. The test
-# seam LIGHTXDM_TRUSTED_ROOT names a directory that stands in for /, and its owner for root.
-# uninstall.sh keeps an identical copy.
-home_link_is_trusted() {
-  local rest="$1" want_uid="$2" top=/ root_uid=0 real="" comp target owner dir hops=0
-  local -a dirs=()
-  HOME_LINK_REAL="" HOME_LINK_ISSUE=""
-  if [[ -n "${LIGHTXDM_TRUSTED_ROOT:-}" ]]; then
-    if ! top="$(readlink -f -- "$LIGHTXDM_TRUSTED_ROOT" 2>/dev/null)" || ! root_uid="$(stat -c %u -- "$top" 2>/dev/null)"; then
-      HOME_LINK_ISSUE="$LIGHTXDM_TRUSTED_ROOT cannot be read"
-      return 1
-    fi
-  fi
-  [[ "$rest" == /* ]] || rest="$PWD/$rest"
-  # Resolve one component at a time, as the kernel does, to meet every symlink on the way.
-  while [[ -n "$rest" ]]; do
-    comp="${rest%%/*}"
-    rest="${rest#"$comp"}"
-    rest="${rest#/}"
-    if [[ -z "$comp" || "$comp" == . ]]; then
-      continue
-    elif [[ "$comp" == .. ]]; then
-      real="${real%/*}"
-      dirs+=("${real:-/}")
-    elif [[ -L "$real/$comp" ]]; then
-      if ((++hops > 40)) || ! target="$(readlink -- "$real/$comp" 2>/dev/null)"; then
-        HOME_LINK_ISSUE="it does not resolve to a directory"
-        return 1
-      fi
-      dirs+=("${real:-/}")
-      [[ "$target" != /* ]] || real=""
-      rest="$target/$rest"
-    elif [[ -d "$real/$comp" || -z "$rest" ]]; then
-      real+="/$comp"
-    else
-      HOME_LINK_ISSUE="it does not resolve to a directory"
-      return 1
-    fi
-  done
-  HOME_LINK_REAL="${real:-/}"
-  if [[ ! -d "$HOME_LINK_REAL" ]]; then
-    HOME_LINK_ISSUE="it does not resolve to a directory"
-    return 1
-  fi
-  dir="${HOME_LINK_REAL%/*}"
-  for dir in "${dir:-/}" "${dirs[@]}"; do
-    # Up to / (or the seam), checking / once and nothing above the seam.
-    until [[ "$dir" != "$top" && "$top" == "${dir%/}/"* ]]; do
-      if ! owner="$(stat -c '%u %a' -- "$dir" 2>/dev/null)"; then
-        HOME_LINK_ISSUE="$dir cannot be read"
-      elif [[ "${owner% *}" != "$root_uid" ]]; then
-        HOME_LINK_ISSUE="$dir is owned by uid ${owner% *}, not by root"
-      elif ((8#${owner#* } & 8#022)); then
-        HOME_LINK_ISSUE="$dir is writable by group or others"
-      fi
-      [[ -z "$HOME_LINK_ISSUE" ]] || return 1
-      if [[ "$dir" == / ]]; then dir=""; else dir="${dir%/*}"; dir="${dir:-/}"; fi
-    done
-  done
-  if ! owner="$(stat -c %u -- "$HOME_LINK_REAL" 2>/dev/null)"; then
-    HOME_LINK_ISSUE="$HOME_LINK_REAL cannot be read"
-    return 1
-  elif [[ "$owner" != "$want_uid" ]]; then
-    HOME_LINK_ISSUE="$HOME_LINK_REAL is owned by uid $owner, not uid $want_uid"
-    return 1
   fi
 }
 
@@ -4675,53 +4586,12 @@ saved_install_args() {
   fi
 }
 
-# Escape $1 for a double-quoted JSON string value (without surrounding quotes).
-json_escape() {
-  local s="$1" out="" i ch code LC_ALL=C
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\b'/\\b}"
-  s="${s//$'\f'/\\f}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
-  if [[ "$s" == *[$'\001'-$'\037']* ]]; then
-    for ((i = 0; i < ${#s}; i++)); do
-      ch="${s:i:1}"
-      if [[ "$ch" == [$'\001'-$'\037'] ]]; then
-        printf -v code '%d' "'$ch"
-        printf -v ch '\\u%04x' "$code"
-      fi
-      out+="$ch"
-    done
-    printf '%s' "$out"
-    return 0
-  fi
-  printf '%s' "$s"
-}
-
-json_str() {
-  printf '"%s"' "$(json_escape "$1")"
-}
-
-json_str_or_null() {
-  if [[ -n "${1-}" ]]; then
-    json_str "$1"
-  else
-    printf 'null'
-  fi
-}
-
 # Print JSON string array property named $1 with remaining arguments as elements (no trailing newline).
 print_json_string_array() {
-  local key="$1" i comma=""
+  local key="$1"
   shift
-  printf '  %s: [' "$(json_str "$key")"
-  for i in "$@"; do
-    printf '%s%s' "$comma" "$(json_str "$i")"
-    comma=", "
-  done
-  printf ']'
+  printf '  %s: ' "$(json_str "$key")"
+  json_string_array "$@"
 }
 
 _DIAG_CHECKS=()
