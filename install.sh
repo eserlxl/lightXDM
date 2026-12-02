@@ -2047,8 +2047,9 @@ session_entry_source() {
   printf '%q\n' "$path"
 }
 
-# Create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id>) to edit: a copy of the
-# built-in template, or a custom X11 (from i3) or minimal Wayland template.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/x11-startup.sh"
+
+# Copy a built-in template or generate a custom X11 or Wayland launcher to edit.
 init_xinitrc_template() {
   local id="$1" wayland="${2:-0}" dest
   local from_session="${3:-}" dest_override="${4:-}" quiet="${5:-0}" uwsm="${6:-0}"
@@ -2206,20 +2207,7 @@ $exec_line
 EOF
         fi
       else
-        local template_line
-        while IFS= read -r template_line || [[ -n "$template_line" ]]; do
-          case "$template_line" in
-            '# .xinitrc for lightXDM: start i3 '*)
-              printf '%s# .xinitrc for lightXDM: start %s%s\n' "$source_comment" "$id" "${template_line#'# .xinitrc for lightXDM: start i3'}" ;;
-            'export XDG_CURRENT_DESKTOP=i3') printf 'export XDG_CURRENT_DESKTOP=%q\n' "$current_desktop" ;;
-            # Like the earlier sed rule: every other `export NAME=i3` names the session after the id.
-            'export '*'=i3') printf '%s=%s\n' "${template_line%=i3}" "$id" ;;
-            '# i3 does not update the activation environment itself, unlike full desktops.')
-              printf '%s\n' '# Window managers often do not update the activation environment themselves.' ;;
-            'exec i3') printf '%s\n' "$exec_line" ;;
-            *) printf '%s\n' "$template_line" ;;
-          esac
-        done <"$SCRIPT_DIR/dotfiles/.xinitrc-i3" >"$dest" || { rm -f -- "$dest"; return 1; }
+        render_xinitrc "$id" "$current_desktop" "$exec_line" "$source_comment" >"$dest" || { rm -f -- "$dest"; return 1; }
       fi
       chmod 755 "$dest" || { rm -f -- "$dest"; return 1; }
       [[ $quiet -eq 1 ]] || log "Created $dest for $id. Check its exec line, then run: $(script_cmd install.sh) --no-packages --de $id"
@@ -11733,7 +11721,7 @@ Options:
   --dry-run         preview the resolved install for --de <id> and exit; no sudo or file changes
   --non-interactive require --de and fail instead of prompting for sudo credentials
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
-                    (any lowercase id: a custom one starts from the i3 template unless --wayland is used)
+                    (a custom id uses the shared X11 startup unless --wayland is used)
   --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and first DesktopNames entry
                     (infers Wayland for wayland-sessions; derives the id from the entry filename unless --de is given;
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)

@@ -7125,6 +7125,32 @@ xinit_specs=(
   "i3|i3|i3|<unset>|gpg-agent-gnome|1|1|i3"
 )
 
+xinit_template_files=("$REPO_ROOT"/dotfiles/.xinitrc-*)
+if [[ ${#xinit_template_files[@]} -eq ${#xinit_specs[@]} ]]; then
+  pass "all .xinitrc-* templates are covered by behavior specs"
+else
+  fail "expected ${#xinit_specs[@]} .xinitrc-* templates, found ${#xinit_template_files[@]}"
+fi
+for spec in "${xinit_specs[@]}"; do
+  de="${spec%%|*}"
+  if bash "$REPO_ROOT/tests/render-xinitrc.sh" "$de" | diff -u -- "$REPO_ROOT/dotfiles/.xinitrc-$de" -; then
+    pass "rendered .xinitrc-$de matches the shipped launcher byte for byte"
+  else
+    fail "rendered .xinitrc-$de differs from the shipped launcher"
+  fi
+done
+
+# Generate a custom launcher without any bundled templates, then run it after removing the installer.
+xinit_installer="$xinit_test_dir/installer"
+mkdir "$xinit_installer"
+cp -r -- "$REPO_ROOT/install.sh" "$REPO_ROOT/lib" "$xinit_installer/"
+if HOME="$xinit_home" bash "$xinit_installer/install.sh" --init-template --de dwm; then
+  xinit_specs+=("dwm|dwm|dwm|<unset>|gpg-agent-gnome|1|1|dwm")
+else
+  fail "install.sh --init-template could not generate a custom X11 launcher without bundled templates"
+fi
+rm -r -- "$xinit_installer"
+
 for spec in "${xinit_specs[@]}"; do
   IFS='|' read -r _ _ _ _ _ _ _ session_cmd <<<"$spec"
   cat >"$xinit_bin/$session_cmd" <<EOF
@@ -7148,16 +7174,9 @@ EOF
   ln -sf "$xinit_bin/$session_cmd" "$xinit_no_xtools_bin/$session_cmd"
 done
 
-xinit_template_files=("$REPO_ROOT"/dotfiles/.xinitrc-*)
-if [[ ${#xinit_template_files[@]} -eq ${#xinit_specs[@]} ]]; then
-  pass "all .xinitrc-* templates are covered by behavior specs"
-else
-  fail "expected ${#xinit_specs[@]} .xinitrc-* templates, found ${#xinit_template_files[@]}"
-fi
-
 for spec in "${xinit_specs[@]}"; do
   IFS='|' read -r de exp_ds exp_desktop exp_gdk exp_gpg exp_dbus exp_polkit exp_cmd <<<"$spec"
-  tmpl="$REPO_ROOT/dotfiles/.xinitrc-$de"
+  tmpl="$(HOME="$xinit_home" xinitrc_template "$de")"
   exp_ssh="/tmp/gnome-gpg-ssh.sock"
   if [[ "$exp_gpg" == "gpg-agent-kwallet" ]]; then
     exp_ssh="/tmp/kwallet-gpg-ssh.sock"
@@ -11772,7 +11791,7 @@ if [[ $status_custom -eq 0 && "$(stat -c '%a' "$init_dwm" 2>/dev/null)" == 755 ]
   grep -qx 'exec dwm' "$init_dwm" && grep -qx 'export DESKTOP_SESSION=dwm' "$init_dwm" &&
   grep -qx 'export XDG_CURRENT_DESKTOP=dwm' "$init_dwm" && ! grep -q 'i3' "$init_dwm" &&
   [[ "$out_custom" == *"--no-packages --de dwm"* ]]; then
-  pass "install.sh --init-template renders a custom window manager template from the i3 one"
+  pass "install.sh --init-template renders an executable launcher for a custom window manager"
 else
   fail "install.sh --init-template custom (status=$status_custom, output=$out_custom, content=$(cat "$init_dwm" 2>/dev/null))"
 fi
