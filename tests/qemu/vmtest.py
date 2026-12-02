@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+package> <repo> <vm-dir> <ssh-port>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+package> <repo> <vm-dir> <ssh-port>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
 checks the desktop session twice (the second login proves PAM unlocks an existing keyring).
+With +loginmode it boots with autologin, switches to password login and checks PAM keyring unlock,
+then switches back to autologin and boots again.
 With +package it copies <vm-dir>/lightxdm.pkg.tar.zst instead, installs it with pacman, sets up
 with lightxdm-install, and after the two logins runs lightxdm-update, a third login,
 sudo lightxdm-uninstall and pacman -R.
@@ -42,7 +44,7 @@ DESKTOPS = {
     "cinnamon": ("x11", ["cinnamon"], "gnome"),
     "i3": ("x11", ["i3"], "gnome"),
 }
-VALID_MODES = ("", "autologin", "lightdm", "relogin", "recovery", "package")
+VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "package")
 # Keys a user presses once on the first login: LXQt asks for a default window manager before it
 # runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
 FIRST_LOGIN_KEYS = {"lxqt": "\n"}
@@ -236,7 +238,7 @@ def boot():
     return proc
 
 
-def reboot_and_login(qmp, tag):
+def reboot_and_login(qmp, tag, *, autologin=False):
     try:
         rc, out, err = ssh("cat /proc/sys/kernel/random/boot_id", timeout=15)
         old_id = out.strip()
@@ -280,7 +282,7 @@ def reboot_and_login(qmp, tag):
         if ssh("systemctl is-active getty@tty1")[1].strip() == "active":
             break
         time.sleep(2)
-    if MODE in ("autologin", "recovery"):
+    if autologin:
         return True
     time.sleep(5)
     qmp.type(USER + "\n")
@@ -379,7 +381,7 @@ def recovery_checks(qmp):
         "printf \"#!/bin/sh\\nexit 1\\n\" > ~/.wayland-session && "
         "chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'", timeout=20)
     check("recovery: failing launcher installed as the user", rc == 0, (out + err).strip())
-    if rc != 0 or not reboot_and_login(qmp, "recovery"):
+    if rc != 0 or not reboot_and_login(qmp, "recovery", autologin=True):
         return
 
     marker = f"/home/{USER}/.config/lightxdm/no-autostart"
@@ -414,7 +416,7 @@ def recovery_checks(qmp):
         return
     qmp.type("exit\n")
     log("recovery: exited the TTY1 shell to restart autologin with the repaired launcher")
-    session_checks("recovery", qmp)
+    session_checks("recovery", qmp, autologin=True)
 
 
 def wait_proc(name, limit=240):
@@ -453,7 +455,7 @@ def lock_keyring(tag):
           (out + err).strip())
 
 
-def session_checks(tag, qmp):
+def session_checks(tag, qmp, *, autologin=False):
     check(f"{tag}: {PROCS[0]} runs for {USER}", wait_proc(PROCS[0]))
     if tag in ("login1", "recovery") and TARGET in FIRST_LOGIN_KEYS:
         time.sleep(8)
@@ -473,7 +475,8 @@ def session_checks(tag, qmp):
     _, sessions, _ = ssh(f"for s in $(loginctl list-sessions --no-legend | awk '$3==\"{USER}\"{{print $1}}'); do "
                          "loginctl show-session $s -p TTY -p Service -p Active; echo; done")
     log(f"{tag}: sessions\n{sessions}")
-    check(f"{tag}: {USER} has an active TTY1 login session",
+    login_note = " without typing a password" if autologin else ""
+    check(f"{tag}: {USER} has an active TTY1 login session{login_note}",
           "TTY=tty1\nService=login\nActive=yes" in sessions, sessions.strip())
     rc, _, _ = ssh(f"tr '\\0' '\\n' < /proc/$(pgrep -u {USER} -x {PROCS[-1]} | head -1)/environ"
                    f" | grep -x XDG_SESSION_TYPE={SESSION_TYPE}")
@@ -495,7 +498,7 @@ def session_checks(tag, qmp):
     else:
         check(f"{tag}: Xorg server runs", has_xorg)
     time.sleep(15)
-    if MODE not in ("autologin", "recovery"):
+    if not autologin:
         if KEYRING == "kwallet":
             # KDE Frameworks 6.31+: PAM starts ksecretd --pam-login, which serves org.freedesktop.secrets.
             check(f"{tag}: ksecretd was started by PAM", ssh(f"pgrep -u {USER} -f 'ksecretd --pam-login'")[0] == 0)
@@ -526,6 +529,53 @@ def session_checks(tag, qmp):
           probe.strip())
     time.sleep(2)
     qmp.cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
+
+
+def install_as_user(args, log_name, timeout=1800):
+    install_name = "lightxdm-install" if MODE == "package" else "install.sh"
+    try:
+        rc, out, err = ssh(f"su - {USER} -c '{INSTALLER} {args}' 2>&1", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        rc, out, err = -1, "", f"timed out after {timeout}s"
+    with open(os.path.join(RUN, log_name), "w") as f:
+        f.write(out + err)
+    check(f"{install_name} {args} exits 0", rc == 0, (out + err)[-400:].strip())
+    return rc == 0
+
+
+def loginmode_checks(qmp):
+    if not install_as_user(f"--login-mode password --non-interactive --de {TARGET}",
+                           "login-mode-password.log", timeout=120):
+        return
+
+    rc, out, err = ssh(f"set -o pipefail; id -u {USER} | cmp - /etc/lightxdm/owner-uid")
+    check(f"password: /etc/lightxdm/owner-uid matches the UID of {USER}", rc == 0, (out + err).strip())
+    rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
+    disabled = rc == 0 and out.strip() == "disabled"
+    check("password: enable-autologin.sh --status reports disabled", disabled, (out + err).strip())
+    rc, out, err = ssh("systemctl show -p ExecStart --value getty@tty1.service")
+    password_getty = rc == 0 and bool(out.strip()) and "--autologin" not in out
+    check("password: loaded getty@tty1.service ExecStart has no --autologin", password_getty,
+          (out + err).strip() or "empty ExecStart")
+
+    if KEYRING == "kwallet":
+        module, option = "pam_kwallet5.so", "force_run"
+    else:
+        module, option = "pam_gnome_keyring.so", "auto_start"
+    rc, out, err = ssh("cat /etc/pam.d/login")
+    required = {f"auth optional {module}", f"session optional {module} {option}"}
+    missing = required.difference(" ".join(line.split()) for line in out.splitlines())
+    check(f"password: /etc/pam.d/login has the {module} auth and session lines", rc == 0 and not missing,
+          err.strip() or "missing " + ", ".join(sorted(missing)))
+
+    # Only type credentials once the switch and the loaded getty agree on password login.
+    if not (disabled and password_getty) or not reboot_and_login(qmp, "password"):
+        return
+    session_checks("password", qmp)
+    if not install_as_user("--login-mode autologin --non-interactive", "login-mode-autologin.log", timeout=120):
+        return
+    if reboot_and_login(qmp, "autologin", autologin=True):
+        session_checks("autologin", qmp, autologin=True)
 
 
 def stop(signum, _frame):
@@ -595,7 +645,7 @@ def main(argv=None):
                   rc == 0 and "run: lightxdm-install" in out, out[-400:])
             rc, out, err = ssh("pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1", timeout=600)
             check("reinstalling lightxdm prints the post_upgrade note",
-                  rc == 0 and "runs: lightxdm-update" in out, out[-400:])
+                  rc == 0 and "--set-owner <user>" in out and "run lightxdm-update" in out, out[-400:])
         else:
             # Copy the working tree (tracked and untracked, not ignored) so uncommitted changes are tested.
             files = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard"],
@@ -615,21 +665,11 @@ def main(argv=None):
         if MODE == "lightdm":
             rc, out, err = ssh("systemctl enable lightdm.service")
             check("lightdm.service enabled before install", rc == 0, (out + err).strip())
-        install_name = "lightxdm-install" if MODE == "package" else "install.sh"
-        if FROM:
-            rc, out, err = ssh(f"su - {USER} -c '{INSTALLER} --de {FROM}' 2>&1", timeout=1800)
-            with open(os.path.join(RUN, f"install-{FROM}.log"), "w") as f:
-                f.write(out + err)
-            check(f"{install_name} --de {FROM} exits 0", rc == 0, out[-400:])
-            if rc != 0:
-                return 0
-        install_args = f"--no-keyring --autologin --de {TARGET}" if MODE in ("autologin", "recovery") else f"--de {TARGET}"
-        install_cmd = f"{INSTALLER} {install_args}"
-        rc, out, err = ssh(f"su - {USER} -c '{install_cmd}' 2>&1", timeout=1800)
-        with open(os.path.join(RUN, "install.log"), "w") as f:
-            f.write(out + err)
-        check(f"{install_name} {install_args} exits 0", rc == 0, out[-400:])
-        if rc != 0:
+        if FROM and not install_as_user(f"--de {FROM}", f"install-{FROM}.log"):
+            return 0
+        autologin = MODE in ("autologin", "loginmode", "recovery")
+        install_args = f"--no-keyring --autologin --de {TARGET}" if autologin else f"--de {TARGET}"
+        if not install_as_user(install_args, "install.log"):
             return 0
         if MODE == "package":
             # The package ships the templates without the executable bit; the installer sets it.
@@ -655,19 +695,19 @@ def main(argv=None):
             check("install.sh disabled lightdm.service", out.strip() == "disabled", (out + err).strip())
             rc, _, err = ssh("grep -Fxq lightdm.service /etc/lightxdm/disabled-display-managers")
             check("install.sh recorded lightdm.service", rc == 0, err.strip())
-        if MODE in ("autologin", "recovery"):
-            _, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
+        if autologin:
+            rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
             check(f"enable-autologin.sh --status reports enabled for {USER}",
-                  out.startswith(f"enabled for {USER}"), (out + err).strip())
+                  rc == 0 and out.startswith(f"enabled for {USER}"), (out + err).strip())
         if MODE == "recovery":
             recovery_checks(qmp)
             if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
                 kept = True
                 log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid})")
             return 0
-        login1_ok = reboot_and_login(qmp, "login1")
+        login1_ok = reboot_and_login(qmp, "login1", autologin=autologin)
         if login1_ok:
-            session_checks("login1", qmp)
+            session_checks("login1", qmp, autologin=autologin)
             rc, out, err = ssh("journalctl -b -q -t lightxdm -o cat")
             check("login1: default session has no lightxdm journal entries", rc == 0 and not out.strip(),
                   (out + err).strip())
@@ -678,7 +718,9 @@ def main(argv=None):
             log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid})")
             check("scenario finished", False, "LIGHTXDM_VM_KEEP=1 left the VM running after login1")
             return 0
-        if MODE == "relogin":
+        if MODE == "loginmode" and login1_ok:
+            loginmode_checks(qmp)
+        elif MODE == "relogin":
             if login1_ok:
                 lock_keyring("relogin")
             if login1_ok and relogin(qmp, "relogin"):
@@ -686,8 +728,8 @@ def main(argv=None):
         elif login1_ok:
             rc, out, err = ssh(f"su - {USER} -c 'mkdir -p ~/.config/lightxdm && : > ~/.config/lightxdm/session-journal'")
             check("session-journal marker created as the user", rc == 0, (out + err).strip())
-            if reboot_and_login(qmp, "login2"):
-                session_checks("login2", qmp)
+            if reboot_and_login(qmp, "login2", autologin=autologin):
+                session_checks("login2", qmp, autologin=autologin)
                 # A quiet session (Plasma logs through systemd user units) prints nothing to the launcher,
                 # so check where the launcher writes rather than whether it wrote anything.
                 stdout = launcher_stdout()

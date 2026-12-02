@@ -139,10 +139,10 @@ class SpecAndArgParsingTests(unittest.TestCase):
 
     def test_parse_spec_upgrade_and_modes(self):
         self.assertEqual(vmtest.parse_spec("xfce:plasma"), ("xfce", "plasma", ""))
-        self.assertEqual(vmtest.parse_spec("xfce:plasma+package"), ("xfce", "plasma", "package"))
-        for mode in ("autologin", "lightdm", "relogin", "recovery", "package"):
+        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "package"):
             with self.subTest(mode=mode):
                 self.assertEqual(vmtest.parse_spec(f"plasma+{mode}"), (None, "plasma", mode))
+                self.assertEqual(vmtest.parse_spec(f"xfce:plasma+{mode}"), ("xfce", "plasma", mode))
 
     def test_parse_spec_rejects_invalid_inputs(self):
         invalid = [
@@ -241,7 +241,7 @@ class RegistryParityTests(unittest.TestCase):
         sh_desktops = self._parse_qemu_arch_case("is_desktop")
         sh_modes = self._parse_qemu_arch_case("is_mode")
         self.assertEqual(len(sh_desktops), 9)
-        self.assertEqual(len(sh_modes), 5)
+        self.assertEqual(len(sh_modes), 6)
         self.assertEqual(set(vmtest.DESKTOPS.keys()), sh_desktops)
         self.assertEqual({m for m in vmtest.VALID_MODES if m}, sh_modes)
 
@@ -920,7 +920,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             "vmtest.ssh",
             side_effect=[(0, "boot-2\n", ""), (0, "", ""), (0, "boot-3\n", ""), (0, "active\n", "")],
         ), mock.patch("vmtest.time.time", side_effect=[10.0, 11.0]), mock.patch("vmtest.time.sleep"):
-            self.assertTrue(vmtest.reboot_and_login(qmp, "login1"))
+            self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
         qmp.type.assert_not_called()
 
     def test_relogin_uses_dbus_or_loginctl_and_checks_display_exit(self):
@@ -996,12 +996,12 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 mock.patch("vmtest.time.monotonic", return_value=1.0):
             vmtest.recovery_checks(qmp)
 
-        reboot_mock.assert_called_once_with(qmp, "recovery")
+        reboot_mock.assert_called_once_with(qmp, "recovery", autologin=True)
         self.assertEqual(
             qmp.type.call_args_list,
             [mock.call(f"touch /home/{vmtest.USER}/recovery-shell-ok\n"), mock.call("exit\n")],
         )
-        session_mock.assert_called_once_with("recovery", qmp)
+        session_mock.assert_called_once_with("recovery", qmp, autologin=True)
         self.assertEqual(len(vmtest.results), 5)
         self.assertTrue(all(r.startswith("PASS: gnome+recovery: ") for r in vmtest.results))
 
@@ -1139,10 +1139,42 @@ class VmPhaseHelpersTests(unittest.TestCase):
         with mock.patch("vmtest.wait_proc", return_value=True), \
                 mock.patch("vmtest.ssh", side_effect=autologin_ssh), \
                 mock.patch("vmtest.time.sleep"):
-            vmtest.session_checks("login1", qmp)
+            vmtest.session_checks("login1", qmp, autologin=True)
 
         self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
         self.assertEqual(len(vmtest.results), 6)
+
+    def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
+        self._use_spec("xfce+loginmode")
+        with mock.patch("vmtest.ssh", return_value=(1, "", "owner lock busy")) as ssh_mock:
+            vmtest.loginmode_checks(mock.Mock())
+        ssh_mock.assert_called_once()
+        self.assertEqual(vmtest.results, [
+            "FAIL: xfce+loginmode: install.sh --login-mode password --non-interactive --de xfce exits 0 (owner lock busy)",
+        ])
+
+    def test_loginmode_reports_failed_password_checks_before_typing_credentials(self):
+        self._use_spec("plasma+loginmode")
+        qmp = mock.MagicMock()
+        getty = "/usr/bin/agetty --autologin tester tty1"
+        replies = [
+            (0, "", ""),  # the password switch reports success
+            (1, "owner UID differs", ""),
+            (0, "enabled for tester\n", ""),
+            (0, getty + "\n", ""),
+            (0, "auth optional pam_kwallet5.so\n# session optional pam_kwallet5.so force_run\n", ""),
+        ]
+        with mock.patch("vmtest.ssh", side_effect=replies):
+            vmtest.loginmode_checks(qmp)
+
+        self.assertEqual([r for r in vmtest.results if r.startswith("FAIL")], [
+            "FAIL: plasma+loginmode: password: /etc/lightxdm/owner-uid matches the UID of tester (owner UID differs)",
+            "FAIL: plasma+loginmode: password: enable-autologin.sh --status reports disabled (enabled for tester)",
+            f"FAIL: plasma+loginmode: password: loaded getty@tty1.service ExecStart has no --autologin ({getty})",
+            "FAIL: plasma+loginmode: password: /etc/pam.d/login has the pam_kwallet5.so auth and session lines "
+            "(missing session optional pam_kwallet5.so force_run)",
+        ])
+        qmp.type.assert_not_called()
 
 
 class MainModeOrchestrationTests(unittest.TestCase):
@@ -1225,6 +1257,79 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
 
+    def test_main_loginmode_boots_with_autologin_password_then_autologin(self):
+        installer = "su - tester -c 'bash /home/tester/lightXDM/install.sh "
+        for desktop, module, option, collection in (
+            ("xfce", "pam_gnome_keyring.so", "auto_start", "login"),
+            ("plasma", "pam_kwallet5.so", "force_run", "kdewallet"),
+        ):
+            with self.subTest(desktop=desktop):
+                steps = []
+                boot_id = 0
+                qmp = mock.Mock()
+                qmp.type.side_effect = steps.append
+
+                def guest_ssh(cmd, **kwargs):
+                    nonlocal boot_id
+                    if cmd.startswith(installer):
+                        steps.append(cmd)
+                    elif cmd == "cat /proc/sys/kernel/random/boot_id":
+                        return (0, str(boot_id), "")
+                    elif cmd == "systemctl reboot":
+                        steps.append("reboot")
+                        boot_id += 1
+                    elif cmd == "systemctl is-active getty@tty1":
+                        return (0, "active\n", "")
+                    elif cmd == "bash /home/tester/lightXDM/enable-autologin.sh --status":
+                        steps.append("autologin status")
+                        return (0, "enabled for tester\n" if boot_id == 0 else "disabled\n", "")
+                    elif cmd == "set -o pipefail; id -u tester | cmp - /etc/lightxdm/owner-uid":
+                        steps.append("owner UID")
+                    elif cmd == "systemctl show -p ExecStart --value getty@tty1.service":
+                        steps.append("getty ExecStart")
+                        return (0, "{ path=/usr/bin/agetty ; argv[]=/usr/bin/agetty tty1 ; }\n", "")
+                    elif cmd == "cat /etc/pam.d/login":
+                        steps.append("PAM lines")
+                        return (0, f"auth\toptional {module}\nsession  optional {module} {option}\n", "")
+                    elif "loginctl list-sessions" in cmd:
+                        steps.append("TTY1 session")
+                        return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
+                    elif cmd == "pgrep -x Xorg":
+                        return (0 if desktop == "xfce" else 1, "", "")
+                    elif "gpg-connect-agent" in cmd:
+                        return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
+                    elif "org.freedesktop.Secret.Collection Locked" in cmd:
+                        steps.append("keyring unlock")
+                        return (0, "b false\n", "")
+                    elif "--check-keyring" in cmd:
+                        return (0, f"collection '{collection}' is unlocked\n", "")
+                    elif "pkcheck" in cmd:
+                        return (0, "rc=124\n", "")
+                    return (0, "", "")
+
+                with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
+                        mock.patch("vmtest.Qmp", return_value=qmp), \
+                        mock.patch("vmtest.wait_ssh", return_value=True), \
+                        mock.patch("vmtest.subprocess.run", side_effect=self._fake_tree_copy_run), \
+                        mock.patch("vmtest.ssh", side_effect=guest_ssh), \
+                        mock.patch("vmtest.wait_proc", return_value=True), \
+                        mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
+                        mock.patch("vmtest.time.sleep"), \
+                        mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
+                    rc = vmtest.main([f"{desktop}+loginmode", self.repo_dir, self.vm_dir, self.port])
+
+                self.assertEqual(rc, 0)
+                self.assertTrue(all(r.startswith("PASS:") for r in vmtest.results), vmtest.results)
+                self.assertEqual(steps, [
+                    f"{installer}--no-keyring --autologin --de {desktop}' 2>&1",
+                    "autologin status", "reboot", "TTY1 session",
+                    f"{installer}--login-mode password --non-interactive --de {desktop}' 2>&1",
+                    "owner UID", "autologin status", "getty ExecStart", "PAM lines",
+                    "reboot", vmtest.USER + "\n", vmtest.PASSWORD + "\n", "TTY1 session", "keyring unlock",
+                    f"{installer}--login-mode autologin --non-interactive' 2>&1",
+                    "reboot", "TTY1 session",
+                ])
+
     def test_main_lightdm_and_relogin_modes(self):
         fake_proc = mock.MagicMock(pid=5002, **{"poll.return_value": None})
         lightdm_enabled = False
@@ -1290,7 +1395,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
                 mock.patch("vmtest.lock_keyring", side_effect=lambda tag: call_order.append(("lock", tag))), \
                 mock.patch("vmtest.relogin", side_effect=lambda qmp, tag: call_order.append(("relogin", tag)) or True), \
-                mock.patch("vmtest.session_checks", side_effect=lambda tag, qmp: call_order.append(("session", tag))), \
+                mock.patch("vmtest.session_checks", side_effect=lambda tag, qmp, **kw: call_order.append(("session", tag))), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
             rc_relogin = vmtest.main(["xfce+relogin", self.repo_dir, self.vm_dir, self.port])
 
@@ -1326,7 +1431,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 state["install_count"] += 1
                 if state["install_count"] == 1:
                     return (0, "==> After install, run: lightxdm-install\n", "")
-                return (0, "==> After upgrade, lightxdm-update runs: lightxdm-update\n", "")
+                return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
             if "su - tester -c 'lightxdm-install --de gnome'" in cmd:
                 return (0, "installed\n", "")
             if cmd == "stat -c %a /home/tester/.wayland-session":
@@ -1428,7 +1533,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         def abort_pkg_ssh(cmd, timeout=600, stdin=None):
             cmds_abort.append(cmd)
             if cmd == "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1":
-                return (0, "==> After install, run: lightxdm-install\n==> After upgrade, lightxdm-update runs: lightxdm-update\n", "")
+                return (0, "==> After install, run: lightxdm-install\n==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
             if "su - tester -c 'lightxdm-install --de xfce'" in cmd:
                 return (1, "xfce pkg install failed", "")
             return (0, "", "")
@@ -1461,7 +1566,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 state["install_count"] += 1
                 if state["install_count"] == 1:
                     return (0, "==> After install, run: lightxdm-install\n", "")
-                return (0, "==> After upgrade, lightxdm-update runs: lightxdm-update\n", "")
+                return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
             if cmd == "stat -c %a /home/tester/.wayland-session":
                 return (0, "755\n", "")
             if cmd == "pacman -Q util-linux | cut -d' ' -f2":
