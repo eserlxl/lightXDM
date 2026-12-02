@@ -2338,6 +2338,9 @@ prepare_install_session() {
   else
     if [[ $is_wl -eq 1 ]]; then
       local wl_tokens=() wl_token wl_check_path wl_exec_line="${_UWSM_WRAPPED_EXEC_LINE:-${SESSION_ENTRY_EXEC_LINE#exec }}"
+      if [[ "$SESSION_ENTRY_DESKTOP" == GNOME || "$SESSION_ENTRY_DESKTOP" == GNOME-Classic ]] || starts_gnome_session "$wl_exec_line"; then
+        INSTALL_SESSION_GNOME_TEMPLATE="$dest"
+      fi
       # Keep fresh-template Exec validation aligned with check_session_commands before sudo/home writes.
       # shellcheck disable=SC2162
       read -a wl_tokens <<< "$wl_exec_line"
@@ -2859,6 +2862,24 @@ inspect_login_pam_path() {
   fi
 }
 
+# Require the existing login stack before a live PAM change, including in a root-only PAM directory.
+require_login_pam_file() {
+  local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+  inspect_login_pam_path 0
+  case "$LOGIN_PATH_STATE" in
+    ok) return 0 ;;
+    invalid) log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it." ;;
+    *)
+      log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
+      if [[ -e "${LOGIN_FILE}.lightxdm.bak" ]] ||
+        { pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 && sudo test -e "${LOGIN_FILE}.lightxdm.bak"; }; then
+        log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+      fi
+      ;;
+  esac
+  return 1
+}
+
 # Print PAM file $1; use sudo only during a real run ($2 == 0) when $1 is not user-readable.
 read_pam_file() {
   local file="$1" preview="${2:-0}"
@@ -2947,9 +2968,16 @@ read_pam_backup_file() {
 
 # Back up $LOGIN_FILE to ${LOGIN_FILE}.lightxdm.bak once before editing it, replacing any
 # symlink backup (even inside a root-only or symlinked PAM directory) without clobbering a real backup.
+# --check verifies the backup the install will reuse without creating, adopting or replacing one.
 backup_login_pam_file() (
-  local backup="${LOGIN_FILE}.lightxdm.bak" staged
+  local backup="${LOGIN_FILE}.lightxdm.bak" action="${1:-create}" staged
+  if [[ "$action" == --check ]]; then
+    local legacy
+    legacy="$(legacy_pam_backup_candidate 0)" || return 1
+    backup="${legacy:-$backup}"
+  fi
   if [[ -L "$backup" ]] || { pam_path_needs_sudo "$backup" 2 && sudo test -L "$backup"; }; then
+    [[ "$action" != --check ]] || return 0
     sudo rm -f -- "$backup" || return 1
   fi
   if [[ -e "$backup" ]] || { pam_path_needs_sudo "$backup" 2 && sudo test -e "$backup"; }; then
@@ -2957,6 +2985,7 @@ backup_login_pam_file() (
     log "ERROR: $backup must be a readable regular file before changing $LOGIN_FILE."
     return 1
   fi
+  [[ "$action" != --check ]] || return 0
 
   log "Backing up $LOGIN_FILE to $backup"
   [[ "$backup" == */* ]] || backup="./$backup"
@@ -3146,6 +3175,27 @@ write_keyring_pam_lines() (
   publish_login_pam_file edit "$tmp" sudo
 )
 
+# Resolve the keyring rules once for both planning and applying a backend change.
+select_keyring_pam_rules() {
+  backend="$(builtin_de_keyring_backend "$1")" || backend="${2:-gnome}"
+  if [[ "$backend" == kwallet ]]; then
+    module="pam_kwallet5.so"
+    auth_line="$PAM_KWALLET_AUTH"
+    session_line="$PAM_KWALLET_SESSION"
+  else
+    backend=gnome
+    module="pam_gnome_keyring.so"
+    auth_line="$PAM_GNOME_KEYRING_AUTH"
+    session_line="$PAM_GNOME_KEYRING_SESSION"
+  fi
+}
+
+plan_keyring_pam_edits() {
+  local preview="$1"
+  removals="$(pam_lines_to_remove "$auth_line" "$session_line" "$preview")" || return 1
+  additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" "$preview")"
+}
+
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
 configure_pam() {
   local de preview="${2:-0}" keyring="${3:-gnome}" warn_autologin="${4:-1}"
@@ -3176,45 +3226,14 @@ configure_pam() {
     esac
   else
     log "Configuring PAM for $de..."
-  fi
-  # Never create the login PAM file: a file holding only the optional keyring lines is an unsafe login stack.
-  if [[ ! -f "$LOGIN_FILE" ]]; then
-    local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
-    inspect_login_pam_path "$preview"
-    if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
-      log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
-      return 1
-    elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
-      log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
-      if [[ -e "${LOGIN_FILE}.lightxdm.bak" ]] ||
-        { [[ $preview -eq 0 ]] && pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 && sudo test -e "${LOGIN_FILE}.lightxdm.bak"; }; then
-        log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
-      fi
-      return 1
-    fi
+    require_login_pam_file || return 1
   fi
   check_login_pam_auth "$preview" || {
     [[ $? -eq 1 && $preview -eq 1 ]] && return 0
     return 1
   }
-  local module auth_line session_line backend builtin_keyring=""
-  if builtin_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null)"; then
-    keyring="$builtin_keyring"
-  fi
-  case "$keyring" in
-    kwallet)
-      module="pam_kwallet5.so"
-      auth_line="$PAM_KWALLET_AUTH"
-      session_line="$PAM_KWALLET_SESSION"
-      backend=kwallet
-      ;;
-    *)
-      module="pam_gnome_keyring.so"
-      auth_line="$PAM_GNOME_KEYRING_AUTH"
-      session_line="$PAM_GNOME_KEYRING_SESSION"
-      backend=gnome
-      ;;
-  esac
+  local module auth_line session_line backend
+  select_keyring_pam_rules "$de" "$keyring"
 
   if [[ $preview -eq 1 ]]; then
     local additions="" removals removal preview_backup="${LOGIN_FILE}.lightxdm.bak"
@@ -3224,8 +3243,7 @@ configure_pam() {
     if [[ -n "$preview_backup" && -f "$preview_backup" && ! -L "$preview_backup" && ! -r "$preview_backup" ]]; then
       printf '  removals: unknown (needs root)\n  additions: unknown (needs root)\n'
     else
-      removals="$(pam_lines_to_remove "$auth_line" "$session_line" 1)" || return 1
-      additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 1)" || return 1
+      plan_keyring_pam_edits 1 || return 1
       while IFS= read -r removal; do
         [[ -n "$removal" ]] && printf '  remove: %s\n' "$removal"
       done <<<"$removals"
@@ -3279,8 +3297,7 @@ configure_pam() {
   fi
 
   local removals additions stale_line
-  removals="$(pam_lines_to_remove "$auth_line" "$session_line" 0)" || return 1
-  additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" 0)" || return 1
+  plan_keyring_pam_edits 0 || return 1
   adopt_legacy_pam_backup || return 1
   if [[ -n "$additions" ]]; then
     prepare_login_base_record 0 || return 1
@@ -3394,6 +3411,10 @@ needs_gnome_session_type() (
   local LC_ALL=C id="$1" template="${installing_template:-}" session_line
   [[ "$id" != gnome ]] || return 0
   [[ -n "$id" && "$id" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]] && ! is_builtin_de_id "$id" || return 1
+  # The importer's DesktopNames and Exec identify a new GNOME launcher before its first home write.
+  if [[ -n "$template" && "$template" == "${INSTALL_SESSION_GNOME_TEMPLATE:-}" && ! -e "$template" ]]; then
+    return 0
+  fi
   if [[ -z "$template" || "${UPDATE_RUN:-0}" == 1 ]]; then
     if read_install_choices && [[ "$SAVED_CHOICES_DE" == "$id" && "$SAVED_CHOICES_GNOME_SESSION_TYPE" == 1 ]]; then
       return 0
@@ -3411,10 +3432,15 @@ needs_gnome_session_type() (
   if unwrap_uwsm_start_exec "$session_line"; then
     session_line="$_UWSM_WRAPPED_EXEC_LINE"
   fi
+  starts_gnome_session "$session_line"
+)
+
+starts_gnome_session() (
+  local LC_ALL=C
   local args=()
   # Read the literal words emitted by the importer, including env NAME=value before gnome-session.
   # shellcheck disable=SC2162
-  read -a args <<< "$session_line"
+  read -a args <<< "$1"
   set -- "${args[@]}"
   case "${1:-}" in
     env | */env)
@@ -3427,8 +3453,9 @@ needs_gnome_session_type() (
 )
 
 # Register GNOME's TTY1 login as Wayland before the session stack runs pam_systemd.
+# --check uses live read privileges and stops before changing PAM or its supporting files.
 configure_gnome_session_type() (
-  local de="$1" user="$2" preview="${3:-0}" no_keyring="${4:-0}"
+  local de="$1" user="$2" preview="${3:-0}" no_keyring="${4:-0}" action="${5:-apply}"
   local needs_gnome=0
   needs_gnome_session_type "$de" && needs_gnome=1
   if [[ -z "$user" || "$user" == -* || "$user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
@@ -3447,7 +3474,7 @@ configure_gnome_session_type() (
   local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != ${user_re}$"
   local env_line="${block[3]}"
   local tmp="" login_copy="" login_src="$LOGIN_FILE" login_readable=0 has_block=0
-  trap 'rm -f -- ${tmp:+"$tmp"} ${login_copy:+"$login_copy"}' EXIT
+  trap '[[ -z "$tmp$login_copy" ]] || rm -f -- ${tmp:+"$tmp"} ${login_copy:+"$login_copy"}' EXIT
   if [[ -f "$LOGIN_FILE" ]]; then
     if [[ -r "$LOGIN_FILE" ]]; then
       login_readable=1
@@ -3556,37 +3583,34 @@ configure_gnome_session_type() (
     fi
     return 0
   fi
+  if [[ $needs_gnome -eq 1 && $login_readable -eq 0 ]]; then
+    require_login_pam_file || return 1
+  fi
+  if block_edited_on_update; then
+    [[ "$action" == --check ]] || log "lightXDM's GNOME session-type block in $LOGIN_FILE has your own edits, so --update leaves it alone."
+    return 0
+  fi
+  validate_gnome_block || return 1
+  if block_removed_by_user; then
+    [[ "$action" == --check ]] || log "lightXDM's GNOME session-type block is not in $LOGIN_FILE, which has your own edits, so --update leaves it alone; GNOME on TTY1 needs it to start on Wayland. Add only the block back with $(script_cmd install.sh) --pam-only --de $de --no-keyring."
+    return 0
+  fi
+  if [[ $needs_gnome -eq 1 && ( "$action" != --check || $no_keyring -eq 1 ) ]]; then
+    check_login_pam_auth 0 "$login_src" || return 1
+  fi
+  if [[ "$action" == --check ]]; then
+    if [[ $needs_gnome -eq 1 || -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+      check_install_pam_state_target "$GNOME_SESSION_TYPE_DEST" || return 1
+    fi
+  fi
   if [[ $needs_gnome -eq 0 && $has_block -eq 0 ]]; then
+    [[ "$action" != --check ]] || return 0
     if [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
       ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" || return 1
       sudo rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
     fi
     return 0
   fi
-  if [[ $login_readable -eq 0 && ! -f "$LOGIN_FILE" ]]; then
-    local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
-    inspect_login_pam_path "$preview"
-    if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
-      log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
-      return 1
-    elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
-      log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
-      return 1
-    fi
-  fi
-  if block_edited_on_update; then
-    log "lightXDM's GNOME session-type block in $LOGIN_FILE has your own edits, so --update leaves it alone."
-    return 0
-  fi
-  validate_gnome_block || return 1
-  if block_removed_by_user; then
-    log "lightXDM's GNOME session-type block is not in $LOGIN_FILE, which has your own edits, so --update leaves it alone; GNOME on TTY1 needs it to start on Wayland. Add only the block back with $(script_cmd install.sh) --pam-only --de $de --no-keyring."
-    return 0
-  fi
-  if [[ $needs_gnome -eq 1 ]]; then
-    check_login_pam_auth 0 "$login_src" || return 1
-  fi
-  adopt_legacy_pam_backup || return 1
 
   local line newline inserted=0 block_line=0
   tmp="$(mktemp)" || return 1
@@ -3622,10 +3646,23 @@ configure_gnome_session_type() (
     printf '%s%s' "$line" "$newline" || return 1
   done < "$login_src" > "$tmp" || return 1
 
-  if [[ $needs_gnome -eq 1 && $inserted -eq 0 ]]; then
+  # A keyring install can supply the first session rule before GNOME is configured.
+  if [[ $needs_gnome -eq 1 && $inserted -eq 0 && ( "$action" != --check || $no_keyring -eq 1 ) ]]; then
     log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."
     return 1
   fi
+  local changed=0 original_sum staged_sum
+  original_sum="$(sha256sum < "$login_src")" && staged_sum="$(sha256sum < "$tmp")" || return 1
+  if [[ "$staged_sum" != "$original_sum" || ( $needs_gnome -eq 1 && $inserted -eq 0 ) ]]; then
+    changed=1
+  fi
+  if [[ "$action" == --check ]]; then
+    if [[ $changed -eq 1 ]]; then
+      backup_login_pam_file --check && check_login_pam_edit_dirs || return 1
+    fi
+    return 0
+  fi
+  adopt_legacy_pam_backup || return 1
   if [[ $needs_gnome -eq 1 || -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
     ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" || return 1
   fi
@@ -3635,9 +3672,7 @@ configure_gnome_session_type() (
   if [[ $needs_gnome -eq 1 && $has_block -eq 0 ]]; then
     prepare_login_base_record 0 || return 1
   fi
-  local changed=0
-  if [[ "$(sha256sum < "$tmp")" != "$(sha256sum < "$login_src")" ]]; then
-    changed=1
+  if [[ $changed -eq 1 ]]; then
     backup_login_pam_file || return 1
   fi
   if [[ $needs_gnome -eq 1 ]]; then
@@ -10651,11 +10686,42 @@ _lm_test_path() {
   fi
 }
 
+# A missing directory can be created only beneath an existing directory.
+check_install_directory() {
+  local dir="$1"
+  while ! _lm_test_path 1 -d "$dir"; do
+    if _lm_test_path 1 -e "$dir" || _lm_test_path 1 -L "$dir"; then
+      log "ERROR: $dir is not a directory."
+      return 1
+    fi
+    [[ "$dir" != / && "$dir" != . ]] || return 1
+    dir="$(dirname -- "$dir")" || return 1
+  done
+  if [[ "${2:-}" == --writable && ( ! -w "$dir" || ! -x "$dir" ) ]] &&
+    ! { sudo test -w "$dir" && sudo test -x "$dir"; }; then
+    log "ERROR: Cannot write to $dir."
+    return 1
+  fi
+}
+
+# PAM publishes beside the resolved login file. A new backup goes beside the original path.
+check_login_pam_edit_dirs() {
+  local target="$LOGIN_FILE" backup="${LOGIN_FILE}.lightxdm.bak"
+  if [[ -L "$target" || ! -f "$target" ]]; then
+    if ! _lm_test_path 1 -f "$backup" || _lm_test_path 1 -L "$backup"; then
+      check_install_directory "$(dirname -- "$backup")" --writable || return 1
+    fi
+    IFS= read -r -d '' target < <(sudo readlink -ez -- "$LOGIN_FILE") || return 1
+  fi
+  check_install_directory "$(dirname -- "$target")" --writable
+}
+
 _login_mode_check_dropin_paths() {
-  local use_sudo="${1:-0}" check_legacy="${2:-0}" drop_in=""
-  if _lm_test_path "$use_sudo" -L "$AUTOLOGIN_DROPIN_DIR" ||
-    { _lm_test_path "$use_sudo" -e "$AUTOLOGIN_DROPIN_DIR" && ! _lm_test_path "$use_sudo" -d "$AUTOLOGIN_DROPIN_DIR"; }; then
-    log "ERROR: $AUTOLOGIN_DROPIN_DIR must be a directory (refusing symlink or non-directory path)."
+  local use_sudo="${1:-0}" check_legacy="${2:-0}" drop_in="" dir
+  dir="$(normalize_dir_path "$AUTOLOGIN_DROPIN_DIR")"
+  if _lm_test_path "$use_sudo" -L "$dir" ||
+    { _lm_test_path "$use_sudo" -e "$dir" && ! _lm_test_path "$use_sudo" -d "$dir"; }; then
+    log "ERROR: $dir must be a directory (refusing symlink or non-directory path)."
     return 1
   fi
   if _lm_test_path "$use_sudo" -d "$AUTOLOGIN_DROPIN_DIR"; then
@@ -10671,6 +10737,8 @@ _login_mode_check_dropin_paths() {
         return 1
       fi
     fi
+  elif [[ $check_legacy -eq 1 && $use_sudo -eq 1 ]]; then
+    check_install_directory "$dir" --writable || return 1
   fi
 }
 
@@ -10925,6 +10993,41 @@ check_password_login_paths() {
   fi
 }
 
+# Check only the system destinations this install will use, after sudo authentication.
+check_install_login_paths() {
+  local de="$1" no_keyring="$2" install_login="$3" user="$4" keyring="${5:-}"
+  case "$install_login" in
+    --autologin) _login_mode_check_dropin_paths 1 1 || return 1 ;;
+    --password-login) check_password_login_paths "$de" "$no_keyring" 1 || return 1 ;;
+  esac
+  if [[ $no_keyring -eq 0 || "$install_login" == --password-login ]]; then
+    require_login_pam_file || return 1
+    if [[ $no_keyring -eq 0 ]]; then
+      check_login_pam_auth 0 || return 1
+      check_install_pam_state_target "$PAM_KEYRING_STATE" || return 1
+      local module auth_line session_line backend removals additions
+      select_keyring_pam_rules "$de" "$keyring"
+      plan_keyring_pam_edits 0 || return 1
+      if [[ -n "$removals$additions" ]]; then
+        check_login_pam_edit_dirs || return 1
+      fi
+    fi
+    backup_login_pam_file --check || return 1
+  fi
+  configure_gnome_session_type "$de" "$user" 0 "$no_keyring" --check
+}
+
+# The PAM writers replace a symlink at the final path, but never write through a linked directory.
+check_install_pam_state_target() {
+  local target="$1"
+  check_state_file_parents "$target" 1 || return 1
+  check_install_directory "$(dirname -- "$target")" || return 1
+  if _lm_test_path 1 -d "$target" && ! _lm_test_path 1 -L "$target"; then
+    log "ERROR: $target is a directory; expected a regular file."
+    return 1
+  fi
+}
+
 # Remove managed autologin and verify the loaded getty before changing keyring PAM.
 configure_password_login() {
   local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5"
@@ -10998,15 +11101,7 @@ configure_password_login() {
     return 0
   fi
 
-  local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
-  inspect_login_pam_path 0
-  if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
-    log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
-    return 1
-  elif [[ "$LOGIN_PATH_STATE" != "ok" ]]; then
-    log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
-    return 1
-  fi
+  require_login_pam_file || return 1
   if [[ $no_keyring -eq 0 ]] || needs_gnome_session_type "$target_de"; then
     check_login_pam_auth 0 || return 1
   fi
@@ -11334,6 +11429,7 @@ install_main() {
   local install_session_wayland=0
   local install_session_dest=""
   local install_session_template_exists=0
+  local INSTALL_SESSION_GNOME_TEMPLATE=""
   local pam_only=0
   local pam_only_saved=0
   local login_mode=""
@@ -12342,17 +12438,6 @@ EOF
     authenticate_sudo "$non_interactive" "$real_user"
   fi
 
-  if [[ -n "$install_session" ]]; then
-    [[ $shared_login -eq 0 ]] || check_tty1_getty || exit 1
-    if [[ $install_session_template_exists -eq 0 ]]; then
-      # quiet: its "then run: --no-packages --de" hint names the install this run is already doing.
-      init_xinitrc_template "$de" "$install_session_wayland" "$install_session" "" 1 "$uwsm" || exit 1
-      log "Created session template $install_session_dest from $install_session."
-    else
-      log "Using existing session template $install_session_dest (preserving customizations)."
-    fi
-  fi
-
   if [[ -z "$de" ]]; then
     local detected_output detected_des=()
     detected_output="$(detect_de)"
@@ -12406,27 +12491,44 @@ EOF
     fi
   fi
 
+  installing_template="$install_session_dest"
+  if [[ $pam_only -eq 0 && -z "$installing_template" ]]; then
+    installing_template="$(xinitrc_template "$de")" || exit 1
+  fi
+  if [[ $shared_login -eq 1 ]]; then
+    if [[ $pam_only -eq 0 ]]; then
+      check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
+    elif [[ $no_keyring -eq 0 ]]; then
+      keyring="$(_resolve_password_keyring_backend "$de" "$keyring" 0)" || exit 1
+    fi
+    check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
+  fi
+
   if [[ $pam_only -eq 1 ]]; then
     if [[ $no_keyring -eq 1 ]]; then
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
-      local pam_only_keyring=""
-      pam_only_keyring="$(_resolve_password_keyring_backend "$de" "$keyring" 0)"
-      configure_pam "$de" 0 "$pam_only_keyring"
-      update_install_choices_keyring "$pam_only_keyring" 0 "$de"
+      configure_pam "$de" 0 "$keyring"
+      update_install_choices_keyring "$keyring" 0 "$de"
     fi
     configure_gnome_session_type "$de" "$real_user"
     log "Done (--pam-only): only $LOGIN_FILE and GNOME's session-type file were set up; packages, dotfiles and display managers are unchanged, and the saved choices change only to record the keyring now in use."
     return 0
   fi
 
-  local template is_wayland=0 session_dotfile=".xinitrc" manual_start="startx"
-  template="$(xinitrc_template "$de")"
-  installing_template="$template"
+  if [[ -n "$install_session" ]]; then
+    if [[ $install_session_template_exists -eq 0 ]]; then
+      # quiet: its "then run: --no-packages --de" hint names the install this run is already doing.
+      init_xinitrc_template "$de" "$install_session_wayland" "$install_session" "" 1 "$uwsm" || exit 1
+      log "Created session template $install_session_dest from $install_session."
+    else
+      log "Using existing session template $install_session_dest (preserving customizations)."
+    fi
+  fi
+
+  local template="$installing_template" is_wayland=0 session_dotfile=".xinitrc" manual_start="startx"
   install_step="check_template_syntax"
   check_template_syntax "$template" || exit 1
-  install_step="check_tty1_getty"
-  [[ $shared_login -eq 0 ]] || check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
   if [[ "${template##*/}" == .wayland-session-* ]]; then
     is_wayland=1
     session_dotfile=".wayland-session"

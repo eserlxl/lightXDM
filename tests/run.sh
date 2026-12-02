@@ -683,6 +683,7 @@ run_main_with_stubs() (
   fi
   configure_pam() { stub_install_step configure_pam "$1"; }
   configure_gnome_session_type() {
+    [[ "${5:-}" != --check ]] || return 0
     if [[ "${STUB_RECORD_GNOME_STEP:-0}" == 1 || "${STUB_FAIL_STEP:-}" == configure_gnome_session_type ]]; then
       stub_install_step configure_gnome_session_type "$@"
     fi
@@ -4466,7 +4467,7 @@ done
 # Missing startup commands stop before any configuration, even after package installation.
 startup_bin="$TMP_DIR/startup_bin"
 mkdir -p "$startup_bin"
-for startup_tool in bash id tr grep getent cut cat stat flock; do
+for startup_tool in bash id tr grep getent cut cat stat flock awk dirname; do
   ln -s "$(command -v "$startup_tool")" "$startup_bin/$startup_tool"
 done
 ln -s "$STUB_BIN/systemctl" "$startup_bin/systemctl"
@@ -17210,7 +17211,7 @@ if [[ $EUID -ne 0 ]]; then
   env PAM_PRIV_DIR="$pam_perm_case/priv" PATH="$pam_perm_case/bin:$STUB_BIN:$PATH" LOGIN_FILE="$pam_perm_case/priv/login" \
     PAM_KEYRING_STATE="$pam_perm_case/etc/pam-keyring" PAM_LOGIN_BASE_STATE="$pam_perm_case/etc/pam-base" \
     AUTOLOGIN_DROPIN_DIR="$pam_perm_case/getty.d" \
-    bash -c 'source "$1/install.sh" && configure_pam plasma' _ "$REPO_ROOT" >/dev/null 2>&1 ||
+    bash -c 'source "$1/install.sh" && check_install_login_paths plasma 0 "" tester && configure_pam plasma' _ "$REPO_ROOT" >/dev/null 2>&1 ||
     pam_perm_report+=" [configure_pam switch with 000 backup failed]"
   if ! grep -Fxq 'auth       optional   pam_gnome_keyring.so' "$pam_perm_case/priv/login" ||
     grep -Fxq 'session    optional   pam_gnome_keyring.so auto_start' "$pam_perm_case/priv/login"; then
@@ -17241,7 +17242,7 @@ if [[ $EUID -ne 0 ]]; then
     LOGIN_FILE="$pam_perm_case/priv_login/login" GNOME_SESSION_TYPE_DEST="$pam_perm_case/etc/gnome-session-type.conf" \
     PAM_KEYRING_STATE="$pam_perm_case/etc/pam-keyring" PAM_LOGIN_BASE_STATE="$pam_perm_case/etc/pam-base" \
     AUTOLOGIN_DROPIN_DIR="$pam_perm_case/getty.d" \
-    bash -c 'source "$1/install.sh" && configure_pam gnome && configure_gnome_session_type gnome tester' _ "$REPO_ROOT" 2>&1)" ||
+    bash -c 'source "$1/install.sh" && check_install_login_paths gnome 0 "" tester && configure_pam gnome && configure_gnome_session_type gnome tester' _ "$REPO_ROOT" 2>&1)" ||
     pam_perm_report+=" [real PAM helpers on 000 login failed: $priv_real_out]"
   chmod 644 "$pam_perm_case/priv_login/login" "$pam_perm_case/priv_login/login.lightxdm.bak" 2>/dev/null || true
   if [[ "$priv_real_out" == *'Permission denied'* ]] ||
@@ -31175,6 +31176,89 @@ reset_isess_fixture() {
   printf '#%%PAM-1.0\nauth include system-local-login\n' >"$isess_etc/pam.d/login"
   : >"$isess_sudo_log"
 }
+
+# A live install must detect unusable system destinations before its first home write.
+for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state autologin password-login; do
+  reset_isess_fixture
+  printf 'original profile\n' >"$isess_home/.bash_profile"
+  isess_bad_path="$isess_etc/pam.d/login"
+  isess_args=(--install-session "$isess_wl/sway.desktop")
+  case "$isess_failure" in
+    missing-login)
+      rm -- "$isess_bad_path"
+      isess_args=(--de gnome --no-packages --no-keyring)
+      ;;
+    invalid-auth) printf 'session include system-local-login\n' >"$isess_bad_path" ;;
+    gnome-import | missing-session)
+      [[ "$isess_failure" != gnome-import ]] || rm -- "$isess_bad_path"
+      printf '[Desktop Entry]\nExec=sway\nDesktopNames=GNOME-Classic;GNOME;\n' >"$isess_custom/classic.desktop"
+      isess_args=(--install-session "$isess_custom/classic.desktop" --wayland --no-keyring)
+      ;;
+    backup)
+      isess_bad_path+=".lightxdm.bak"
+      mkdir -- "$isess_bad_path"
+      ;;
+    read-only-pam)
+      isess_bad_path="$isess_etc/pam.d"
+      chmod 555 -- "$isess_bad_path"
+      ;;
+    keyring-state)
+      isess_bad_path="$isess_etc/lightxdm/pam-keyring"
+      mkdir -- "$isess_bad_path"
+      ;;
+    autologin | password-login)
+      isess_bad_path="$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+      [[ "$isess_failure" != autologin ]] || isess_bad_path="$isess_etc/getty@tty1.service.d/override.conf"
+      mkdir -- "$isess_bad_path"
+      isess_args+=(--no-keyring "--$isess_failure")
+      ;;
+  esac
+  cp -a -- "$isess_etc" "$isess_dir/before-$isess_failure"
+  is_rc=0
+  is_out="$(run_isess_cmd "${isess_args[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 0 && "$is_out" == *"$isess_bad_path"* &&
+    "$(find "$isess_home" -mindepth 1 -printf '%P\n')" == .bash_profile &&
+    ! -e "$isess_state/lightxdm" ]] && cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') &&
+    diff -qr --no-dereference -- "$isess_dir/before-$isess_failure" "$isess_etc" >/dev/null; then
+    pass "install detects $isess_failure before creating a template or changing the home"
+  else
+    fail "install destination check ($isess_failure, status=$is_rc, output=$is_out)"
+  fi
+  if [[ "$isess_failure" == read-only-pam ]]; then
+    chmod 755 -- "$isess_bad_path" "$isess_dir/before-$isess_failure/pam.d"
+  fi
+done
+
+for isess_policy in no-keyring non-owner; do
+  reset_isess_fixture
+  rm -- "$isess_etc/pam.d/login"
+  mkdir -- "$isess_etc/pam.d/login.lightxdm.bak" "$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+  isess_owner="$MACHINE_OWNER_FILE"
+  isess_args=(--install-session "$isess_wl/sway.desktop")
+  if [[ "$isess_policy" == non-owner ]]; then
+    isess_owner="$isess_etc/lightxdm/owner-uid"
+    printf '%s\n' "$((EUID + 1))" >"$isess_owner"
+  else
+    isess_args+=(--no-keyring)
+  fi
+  if is_out="$(MACHINE_OWNER_FILE="$isess_owner" run_isess_cmd "${isess_args[@]}" 2>&1)" &&
+    [[ -x "$isess_home/.wayland-session" && ! -e "$isess_etc/pam.d/login" ]]; then
+    pass "$isess_policy install succeeds with unused PAM and autologin destinations"
+  else
+    fail "$isess_policy install with unused destinations (output=$is_out)"
+  fi
+done
+
+reset_isess_fixture
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$isess_etc/pam.d/login"
+chmod 555 -- "$isess_etc/pam.d"
+if is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" 2>&1)" &&
+  [[ -x "$isess_home/.wayland-session" && ! -e "$isess_etc/pam.d/login.lightxdm.bak" ]]; then
+  pass "install reuses configured keyring rules in a read-only PAM directory"
+else
+  fail "install with unchanged read-only PAM (output=$is_out)"
+fi
+chmod 755 -- "$isess_etc/pam.d"
 
 check_gnome_session_import() (
   local isess_wl="$isess_dir/gnome/wayland-sessions" login="$isess_etc/pam.d/login"
