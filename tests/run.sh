@@ -97,6 +97,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
 unset SUDO_USER SUDO_UID LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
+unset XAUTHORITY XAUTHORITY_FILE
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
 # Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
@@ -23821,7 +23822,7 @@ if [[ $EUID -ne 0 ]]; then
   set -e
   chmod 600 "$preflight_xauth_dir/unreadable_xauth"
   if [[ $pf_xauth_unr_rc -ne 0 || "$pf_xauth_unr" != *"Xauthority: WARN"* ||
-    "$pf_xauth_unr" != *"sudo chown testuser: $preflight_xauth_dir/unreadable_xauth"* ||
+    "$pf_xauth_unr" != *"chmod 600 $preflight_xauth_dir/unreadable_xauth"* ||
     "$pf_xauth_unr" != *"Preflight: PASS"* ]]; then
     preflight_ok=0
     preflight_report+=" [x11 unreadable xauthority preflight rc=$pf_xauth_unr_rc out=$pf_xauth_unr]"
@@ -26791,7 +26792,7 @@ cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
 chmod 755 "$doctor_home/.xinitrc"
 
 doc_rc=0
-doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/valid_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(XAUTHORITY="$doctor_xauth_dir/locked_xauth" DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/valid_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-xauth-valid rc=$doc_rc out=[$doc_out];"
@@ -26858,7 +26859,7 @@ if [[ $EUID -ne 0 ]]; then
   doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/unreadable_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 600 "$doctor_xauth_dir/unreadable_xauth"
   if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
-    "$doc_out" != *"sudo chown testuser: $doctor_xauth_dir/unreadable_xauth"* ||
+    "$doc_out" != *"chmod 600 $doctor_xauth_dir/unreadable_xauth"* ||
     "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
     doctor_ok=0
     doctor_report+=" doc-xauth-unreadable rc=$doc_rc out=[$doc_out];"
@@ -33666,8 +33667,8 @@ EOF
     fix_report+=" xauth-orphan-retry rc=$fx_rc out=[$fx_out];"
   fi
 
-  # 11c. Owned regular file lacking u+rw (000, 400, 200): --dry-run leaves perms, live --fix chmods 600 without sudo
-  for fx_xauth_mode in 000 400 200; do
+  # 11c. Missing owner access or any group or other permissions require chmod 600 without sudo.
+  for fx_xauth_mode in 0 400 200 640 602; do
     reset_fix_fixture i3
     : >"$fix_home/.Xauthority"
     chmod "$fx_xauth_mode" "$fix_home/.Xauthority"
@@ -33675,7 +33676,7 @@ EOF
     fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
     if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
       "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_home/.Xauthority)"* ||
-      ( -r "$fix_home/.Xauthority" && -w "$fix_home/.Xauthority" ) ]]; then
+      "$(stat -c %a -- "$fix_home/.Xauthority")" != "$fx_xauth_mode" ]]; then
       fix_ok=0
       fix_report+=" xauth-chmod-dry-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
     fi
@@ -33688,6 +33689,35 @@ EOF
       fix_report+=" xauth-chmod-live-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
     fi
   done
+
+  # Doctor, preview and live repair all use the session's credential file. The home fallback stays untouched.
+  reset_fix_fixture i3
+  fx_active_auth="$fix_dir/session credentials"
+  printf 'fixture credentials\n' >"$fx_active_auth"
+  : >"$fix_home/.Xauthority"
+  chmod 644 "$fx_active_auth" "$fix_home/.Xauthority"
+  printf -v fx_active_q '%q' "$fx_active_auth"
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --doctor 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != *"Xauthority: WARN"* || "$fx_out" != *"chmod 600 $fx_active_q"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-doctor rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$(stat -c %a -- "$fx_active_auth")" != 644 ||
+    "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fx_active_q)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$(stat -c %a -- "$fx_active_auth")" != 600 ||
+    "$(<"$fx_active_auth")" != 'fixture credentials' || "$(stat -c %a -- "$fix_home/.Xauthority")" != 644 ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-live rc=$fx_rc out=[$fx_out];"
+  fi
 
   # 11d. Unowned regular non-symlink file: dry-run previews sudo chown; failed --non-interactive sudo leaves $HOME untouched;
   # live --fix runs sudo chown (plus chmod 600 if lacking u+rw) and passes check_xauthority
@@ -33806,29 +33836,38 @@ EOF
     fix_report+=" xauth-space-dry rc=$fx_rc out=[$fx_out];"
   fi
 
-  # The same for the chmod and chown plan lines and check_xauthority's advice, which a lock directory makes the
-  # dry run print: an owned mode-000 file, a link to it, and an unowned file
-  mkdir -p "$fix_dir/xauth sp/unr-c" "$fix_dir/xauth sp/unowned-c"
+  # A lock directory makes the dry run print the chmod advice as well as the plan.
+  mkdir -p "$fix_dir/xauth sp/unr-c"
   : >"$fix_dir/xauth sp/unr"
   chmod 000 "$fix_dir/xauth sp/unr"
   ln -sfn "$fix_dir/xauth sp/unr" "$fix_dir/xauth sp/link"
   : >"$fix_dir/xauth sp/unowned"
   printf -v fix_xauth_sp_dq '%q' "$fix_dir/xauth sp"
-  fx_rc=0 fx_link_rc=0 fx_own_rc=0
+  fx_rc=0 fx_link_rc=0
   fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/unr" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   fx_link_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/link" run_fix_cmd --fix --dry-run 2>&1)" || fx_link_rc=$?
-  : >"$fix_xauth_unowned_marker"
-  fx_own_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/unowned" run_fix_unowned_cmd 1 0 2>&1)" || fx_own_rc=$?
-  rm -rf "$fix_dir/xauth sp" "$fix_xauth_unowned_marker"
-  if [[ $fx_rc -ne 0 || $fx_link_rc -ne 0 || $fx_own_rc -ne 0 || -s "$fix_sudo_log" ||
+  if [[ $fx_rc -ne 0 || $fx_link_rc -ne 0 || -s "$fix_sudo_log" ||
     "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_xauth_sp_dq/unr)"* ||
-    "$fx_out" != *"fix with: sudo chown testuser: $fix_xauth_sp_dq/unr && chmod 600 $fix_xauth_sp_dq/unr;"* ||
-    "$fx_link_out" != *"replace the link with: rm -f $fix_xauth_sp_dq/link"* ||
-    "$fx_own_out" != *"Xauthority: fix ownership (sudo chown testuser: $fix_xauth_sp_dq/unowned)"* ||
-    "$fx_own_out" != *"fix with: sudo chown testuser: $fix_xauth_sp_dq/unowned;"* ]]; then
+    "$fx_out" != *"fix with: chmod 600 $fix_xauth_sp_dq/unr;"* ||
+    "$fx_link_out" != *"replace the link with: rm -f $fix_xauth_sp_dq/link"* ]]; then
     fix_ok=0
-    fix_report+=" xauth-space-advice-dry rc=$fx_rc/$fx_link_rc/$fx_own_rc out=[$fx_out][$fx_link_out][$fx_own_out];"
+    fix_report+=" xauth-space-advice-dry rc=$fx_rc/$fx_link_rc out=[$fx_out][$fx_link_out];"
   fi
+
+  # A custom credential path with a foreign owner requires manual action.
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  for fx_preview in 1 0; do
+    fx_rc=0
+    fx_out="$(XAUTHORITY="$fix_dir/xauth sp/unowned" run_fix_unowned_cmd "$fx_preview" 0 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" || ! -e "$fix_xauth_unowned_marker" ||
+      "$fx_out" != *"Xauthority: manual action needed — $fix_dir/xauth sp/unowned is not owned by testuser"* ||
+      "$fx_out" == *"sudo chown"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-custom-owner-$fx_preview rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+  rm -rf "$fix_dir/xauth sp" "$fix_xauth_unowned_marker"
 
   # Symlink to an unreadable owned regular file: never followed or chmodded
   reset_fix_fixture i3
@@ -33903,6 +33942,14 @@ EOF
     fix_ok=0
     fix_report+=" xauth-sym-valid-live rc=$fx_rc out=[$fx_out];"
   fi
+  chmod 644 "$fix_dir/xauth_targets/valid"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || "$(stat -c %a -- "$fix_dir/xauth_targets/valid")" != 644 ||
+    "$fx_out" != *"Xauthority: WARN ($fix_home/.Xauthority links to a file with unsafe permissions"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-permissions rc=$fx_rc out=[$fx_out];"
+  fi
 
   # Non-regular and symlinked lock files are never removed (regular files only)
   reset_fix_fixture i3
@@ -33927,21 +33974,22 @@ EOF
     fix_report+=" xauth-nonreg-locks-live rc=$fx_rc out=[$fx_out];"
   fi
 
-  # 11f. Wayland target (gnome) ignores broken/locked ~/.Xauthority completely
+  # 11f. A Wayland target ignores both the session's credentials and the locked home fallback.
   reset_fix_fixture gnome
   ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
   : >"$fix_home/.Xauthority-c"
+  chmod 644 "$fx_active_auth"
   fx_rc=0
-  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
     "$fx_out" != *"Nothing to fix"* ]]; then
     fix_ok=0
     fix_report+=" xauth-wayland-dry rc=$fx_rc out=[$fx_out];"
   fi
   fx_rc=0
-  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
-    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority"* || "$fx_out" == *"warning(s)"* ]]; then
+    "$(stat -c %a -- "$fx_active_auth")" != 644 || "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority"* || "$fx_out" == *"warning(s)"* ]]; then
     fix_ok=0
     fix_report+=" xauth-wayland-live rc=$fx_rc out=[$fx_out];"
   fi

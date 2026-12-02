@@ -6298,9 +6298,23 @@ nvidia_drm_modeset_is_off() {
   return 1
 }
 
+# XAUTHORITY_FILE overrides the path X clients select from XAUTHORITY and HOME.
+resolve_xauthority_file() {
+  printf -v "$1" '%s' "${XAUTHORITY_FILE:-${XAUTHORITY:-$HOME/.Xauthority}}"
+}
+
 # Return 0 when $1 is owned by the current effective user.
 xauthority_file_is_owned() {
   [[ -O "$1" ]]
+}
+
+xauthority_permissions_ok() {
+  # Follow a link for inspection. The last two octal digits cover all group and other access.
+  [[ -r "$1" && -w "$1" && "$(stat -Lc %a -- "$1" 2>/dev/null)" == *00 ]]
+}
+
+xauthority_can_chown() {
+  [[ "$1" == "$HOME/.Xauthority" && -f "$1" && ! -L "$1" ]]
 }
 
 xauthority_lock_stat() {
@@ -6378,12 +6392,13 @@ clear_xauthority_locks() {
   [[ ! -e "$file-c" && ! -L "$file-c" && ! -e "$file-l" && ! -L "$file-l" ]] || return 2
 }
 
-# Check whether ~/.Xauthority is usable by the target user and has no xauth lock files.
-# Sets $1 (or prints) the warning message and returns 1 when unusable or locked; returns 0 otherwise.
+# Check whether the active Xauthority file is private, usable by the target user and free of locks.
+# Sets $1 (or prints the warning) and returns 1 when a problem is found.
 check_xauthority() {
   # -O, -r and -w test the effective user; as root they say nothing about the desktop user's file.
   [[ $EUID -ne 0 ]] || return 0
-  local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
+  local xauth_file
+  resolve_xauthority_file xauth_file
   # Not root here, so the file belongs to the effective user; SUDO_USER is whoever ran sudo -u.
   local xauth_user
   # shellcheck disable=SC2016 # literal $USER fallback when username cannot be resolved
@@ -6393,7 +6408,6 @@ check_xauthority() {
   local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
   inspect_xauthority_locks "$xauth_file"
   # Commands get %q paths so a pasted path with spaces stays one word; the text keeps the plain path.
-  # A symlink to a regular file is fine; -f, -O, -r and -w follow it. Anything else is removed, not chowned.
   if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
     xauth_problems+=("$XAUTH_LOCK_ADVICE")
   elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
@@ -6408,17 +6422,24 @@ check_xauthority() {
     xauth_problems+=("$msg_part")
   elif [[ -e "$xauth_file" ]]; then
     if [[ -L "$xauth_file" ]] && { ! xauthority_file_is_owned "$xauth_file" || [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; }; then
-      # chown and chmod would follow the link and change its target; dropping the link lets startx make a fresh file.
       printf -v msg_part '%s links to a file %s cannot use — replace the link with: rm -f %q' \
         "$xauth_file" "$xauth_user" "$xauth_file"
       xauth_problems+=("$msg_part")
     elif ! xauthority_file_is_owned "$xauth_file"; then
-      printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %q' \
-        "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
+      if xauthority_can_chown "$xauth_file"; then
+        printf -v msg_part '%s is not owned by %s — fix with: sudo chown %s: %q' \
+          "$xauth_file" "$xauth_user" "$xauth_user" "$xauth_file"
+      else
+        printf -v msg_part '%s is not owned by %s — verify the configured Xauthority path and its owner' "$xauth_file" "$xauth_user"
+      fi
       xauth_problems+=("$msg_part")
-    elif [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
-      printf -v msg_part '%s is not readable and writable — fix with: sudo chown %s: %q && chmod 600 %q' \
-        "$xauth_file" "$xauth_user" "$xauth_file" "$xauth_file"
+    elif ! xauthority_permissions_ok "$xauth_file"; then
+      if [[ -L "$xauth_file" ]]; then
+        printf -v msg_part '%s links to a file with unsafe permissions — verify its target and set the target mode to 0600' "$xauth_file"
+      else
+        printf -v msg_part '%s needs owner read/write access and no group or other permissions — fix with: chmod 600 %q' \
+          "$xauth_file" "$xauth_file"
+      fi
       xauth_problems+=("$msg_part")
     fi
   fi
@@ -9112,19 +9133,19 @@ run_fix() {
     fi
   fi
 
-  local xauth_file="${XAUTHORITY_FILE:-$HOME/.Xauthority}"
+  local xauth_file=""
   local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0
   local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
   if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
+    resolve_xauthority_file xauth_file
     inspect_xauthority_locks "$xauth_file"
     if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
       xauth_has_unrepairable=1
     elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
       xauth_rm_broken=1
     elif [[ -L "$xauth_file" ]]; then
-      # Existing symlink target: never follow, modify, or remove it; only flag advice if unusable.
-      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" ||
-        [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
+      # Inspect the link target for diagnostics. Its owner handles repairs manually.
+      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" || ! xauthority_permissions_ok "$xauth_file"; then
         xauth_has_unrepairable=1
       fi
     elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
@@ -9132,10 +9153,10 @@ run_fix() {
       xauth_has_unrepairable=1
     elif [[ -f "$xauth_file" ]]; then
       if xauthority_file_is_owned "$xauth_file"; then
-        if [[ ! -r "$xauth_file" || ! -w "$xauth_file" ]]; then
+        if ! xauthority_permissions_ok "$xauth_file"; then
           xauth_chmod=1
         fi
-      elif [[ -n "$real_user" ]]; then
+      elif [[ -n "$real_user" ]] && xauthority_can_chown "$xauth_file"; then
         xauth_chown=1
       else
         xauth_has_unrepairable=1
@@ -9263,18 +9284,18 @@ run_fix() {
     log "Xauthority: $xauth_file is busy or its locks changed — retry after the writer finishes"
   elif [[ $xauth_lock_rc -ne 0 ]]; then
     return "$xauth_lock_rc"
-  elif [[ $xauth_rm_broken -eq 1 ]]; then
+  elif [[ $xauth_rm_broken -eq 1 && -L "$xauth_file" && ! -e "$xauth_file" ]]; then
     log "Removing broken Xauthority symlink $xauth_file..."
     rm -f -- "$xauth_file" || return 1
-  elif [[ $xauth_chmod -eq 1 ]]; then
-    log "Fixing permissions on $xauth_file..."
-    chmod 600 -- "$xauth_file" || return 1
-  elif [[ $xauth_chown -eq 1 ]]; then
-    log "Fixing ownership of $xauth_file..."
-    sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
-    if [[ -f "$xauth_file" && ! -L "$xauth_file" && ( ! -r "$xauth_file" || ! -w "$xauth_file" ) ]]; then
+  elif [[ $xauth_chmod -eq 1 || $xauth_chown -eq 1 ]]; then
+    # Recheck after a possible sudo prompt and lock cleanup, including ownership after chown.
+    if [[ $xauth_chown -eq 1 ]] && xauthority_can_chown "$xauth_file" && ! xauthority_file_is_owned "$xauth_file"; then
+      log "Fixing ownership of $xauth_file..."
+      sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
+    fi
+    if [[ -f "$xauth_file" && ! -L "$xauth_file" ]] && xauthority_file_is_owned "$xauth_file" && ! xauthority_permissions_ok "$xauth_file"; then
       log "Fixing permissions on $xauth_file..."
-      chmod 600 -- "$xauth_file" || return 1
+      chmod -h 600 -- "$xauth_file" || return 1
     fi
   fi
   if [[ $xauth_has_unrepairable -eq 1 ]]; then
