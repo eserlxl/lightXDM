@@ -26,13 +26,18 @@ MANDATORY_COPY_SOURCES = {
     "alpm": "usr/share/libalpm/hooks",
     "docs": "usr/share/doc/$pkgname/docs",
 }
-MANDATORY_POST_PACKAGE_FILES = ("install.sh", "uninstall.sh", "enable-autologin.sh", "README.md")
+LAUNCHER_SCRIPTS = {
+    "lightxdm-install": "install.sh",
+    "lightxdm-update": "install.sh",
+    "lightxdm-uninstall": "uninstall.sh",
+    "lightxdm-autologin": "enable-autologin.sh",
+}
+MANDATORY_POST_PACKAGE_FILES = set(LAUNCHER_SCRIPTS.values()) | {"README.md"}
 # aurgen's source filter drops hidden files and docs; package.keep must re-admit these paths.
 # A trailing slash makes aurgen keep a directory prefix, so "docs" alone would keep nothing.
 MANDATORY_KEEP_ENTRIES = ("README.md", "docs/", "dotfiles/")
 
 CONDITIONAL_MAPPINGS = {
-    "lib": "usr/share/$pkgname/lib",
     "man": "usr/share/man/man1",
     "completions/bash": "usr/share/bash-completion/completions",
     "completions/zsh": "usr/share/zsh/site-functions",
@@ -49,6 +54,9 @@ LIST_ITEM_RE = re.compile(r"^-\s+(.*)$")
 HEREDOC_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)")
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+LAUNCHER_TARGET_RE = re.compile(
+    r'^[ \t]*(?:exec[ \t]+bash|source|\.)[ \t]+"\$\{LIGHTXDM_DIR:-(/[^}\n]+)\}/([^"\n]+)"', re.MULTILINE
+)
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -246,7 +254,7 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
                 )
 
     post_sources = _extract_post_package_sources(post_package)
-    for req_file in MANDATORY_POST_PACKAGE_FILES:
+    for req_file in sorted(MANDATORY_POST_PACKAGE_FILES):
         if req_file not in post_sources:
             errors.append(f"aur/aurgen.install.yaml package.post_package missing target: {req_file}")
     for src_file in post_sources:
@@ -272,7 +280,7 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
             if req_entry not in keep_entries:
                 errors.append(f"aur/aurgen.install.yaml package.keep missing entry: {req_entry}")
 
-    check_installed_doc_links(root, pkgname, source_to_dest, post_package, errors)
+    check_installed_paths(root, pkgname, source_to_dest, post_package, errors)
 
     pam_fields = next((f for f in copy_sections.values() if f.get("source", "").rstrip("/") == "pam"), None)
     pam_source = pam_fields["source"].rstrip("/") if pam_fields else None
@@ -280,23 +288,40 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
     return pkgname, pam_source, pam_dest
 
 
-def check_installed_doc_links(
+def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]) -> None:
+    """Check each launcher's script and shared library in its default runtime directory."""
+    required: dict[str, str] = {}
+    for name, script in LAUNCHER_SCRIPTS.items():
+        launcher = root / "bin" / name
+        match = LAUNCHER_TARGET_RE.search(launcher.read_text(encoding="utf-8")) if launcher.is_file() else None
+        if match is None or match.group(2) != script:
+            errors.append(f"Cannot determine the runtime path for {script} from bin/{name}")
+            continue
+        for src in (script, "lib/common.sh"):
+            required[os.path.normpath(os.path.join(match.group(1), src))] = src
+
+    for dest, src in required.items():
+        if installs.get(dest) != src:
+            errors.append(f"aur/aurgen.install.yaml missing runtime path: {dest} (from {src})")
+
+
+def check_installed_paths(
     root: Path, pkgname: str, source_to_dest: dict[str, str], post_package: list[str], errors: list[str]
 ) -> None:
-    """Verify every relative .md link in an installed Markdown file resolves to a file the package installs."""
+    """Verify that launcher targets and relative Markdown links resolve in the installed package."""
 
     def installed_path(dest_dir: str, rel: str) -> str:
         dest_dir = dest_dir.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
         return os.path.normpath(os.path.join("/", dest_dir, rel))
 
-    # Repo-relative path -> installed path, as the PKGBUILD's copy_tree and post_package lay them out.
+    # Installed path -> repo-relative source, as the PKGBUILD's copy_tree and post_package lay them out.
     # shortcut: copy-section excludes are not applied (all are empty); apply them once a section has one.
     installs: dict[str, str] = {}
     for src_rel, dest_rel in source_to_dest.items():
         for path in (root / src_rel).rglob("*"):
             if path.is_file():
                 rel = path.relative_to(root / src_rel).as_posix()
-                installs[f"{src_rel}/{rel}"] = installed_path(dest_rel, rel)
+                installs[installed_path(dest_rel, rel)] = f"{src_rel}/{rel}"
     for cmd in post_package:
         try:
             tokens = shlex.split(cmd)
@@ -308,10 +333,11 @@ def check_installed_doc_links(
             continue
         target_dir = tokens[target_idx].removeprefix("${pkgdir}").removeprefix("$pkgdir")
         for src_file in _extract_post_package_sources([cmd]):
-            installs[src_file] = installed_path(target_dir, PurePosixPath(src_file).name)
+            if _is_safe_rel_path(src_file) and (root / src_file).is_file():
+                installs[installed_path(target_dir, PurePosixPath(src_file).name)] = src_file
 
-    installed = set(installs.values())
-    for rel, inst in sorted(installs.items()):
+    check_launcher_paths(root, installs, errors)
+    for inst, rel in sorted(installs.items()):
         doc = root / rel
         if not rel.endswith(".md") or not doc.is_file():
             continue
@@ -320,7 +346,7 @@ def check_installed_doc_links(
             if not link_path.endswith(".md") or link_path.startswith("/") or URL_SCHEME_RE.match(link_path):
                 continue
             resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path))
-            if resolved not in installed:
+            if resolved not in installs:
                 errors.append(f"{rel} links to {target}, but the package installs no {resolved}")
 
 

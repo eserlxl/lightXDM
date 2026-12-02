@@ -38,6 +38,10 @@ pam:
   source: pam
   destination: usr/share/$pkgname/pam
 
+lib:
+  source: lib
+  destination: usr/share/$pkgname/lib
+
 alpm:
   source: alpm
   destination: usr/share/libalpm/hooks
@@ -48,7 +52,6 @@ docs:
 """
 
 CONDITIONAL_YAML_BLOCKS = {
-    "lib": "\nlib:\n  source: lib\n  destination: usr/share/$pkgname/lib\n",
     "man": "\nman:\n  source: man\n  destination: usr/share/man/man1\n",
     "completions/bash": (
         "\ncompletions_bash:\n  source: completions/bash\n"
@@ -67,10 +70,13 @@ CONDITIONAL_YAML_BLOCKS = {
 
 def _create_valid_fixture(root: Path) -> None:
     """Populate a minimal valid repository tree under root."""
-    for rel_dir in ("aur", "bin", "dotfiles", "pam", "alpm", "docs", "polkit", "tests"):
+    for rel_dir in ("aur", "bin", "dotfiles", "pam", "lib", "alpm", "docs", "polkit", "tests"):
         (root / rel_dir).mkdir(parents=True, exist_ok=True)
 
+    for launcher in ("lightxdm-install", "lightxdm-update", "lightxdm-uninstall", "lightxdm-autologin"):
+        shutil.copyfile(REPO_ROOT / "bin" / launcher, root / "bin" / launcher)
     (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML, encoding="utf-8")
+    (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "install.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "enable-autologin.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "README.md").write_text("# lightXDM\n", encoding="utf-8")
@@ -150,6 +156,48 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("enable-autologin.sh", proc.stderr)
 
+    def test_runtime_scripts_must_be_installed_where_launchers_look(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+            moved = BASE_YAML.replace('"$pkgdir/usr/share/$pkgname"', '"$pkgdir/usr/share/doc/$pkgname"')
+            yaml_path.write_text(moved, encoding="utf-8")
+            proc = _run_integrity(root)
+            self.assertNotEqual(proc.returncode, 0)
+            for script in ("install.sh", "uninstall.sh", "enable-autologin.sh"):
+                self.assertIn(f"missing runtime path: /usr/share/lightxdm/{script}", proc.stderr)
+
+            for launcher in (root / "bin").iterdir():
+                content = launcher.read_text(encoding="utf-8")
+                launcher.write_text(content.replace("/usr/share/lightxdm", "/usr/share/doc/lightxdm"), encoding="utf-8")
+            misplaced_lib = _run_integrity(root)
+            self.assertNotEqual(misplaced_lib.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/doc/lightxdm/lib/common.sh", misplaced_lib.stderr)
+
+            yaml_path.write_text(
+                moved.replace("usr/share/$pkgname/lib", "usr/share/doc/$pkgname/lib"), encoding="utf-8"
+            )
+            relocated = _run_integrity(root)
+            self.assertEqual(relocated.returncode, 0, relocated.stderr)
+
+    def test_runtime_library_requires_its_mapping_and_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+            lib_section = "lib:\n  source: lib\n  destination: usr/share/$pkgname/lib\n"
+            yaml_path.write_text(BASE_YAML.replace(lib_section, ""), encoding="utf-8")
+            unmapped = _run_integrity(root)
+            self.assertNotEqual(unmapped.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", unmapped.stderr)
+
+            yaml_path.write_text(BASE_YAML, encoding="utf-8")
+            (root / "lib" / "common.sh").unlink()
+            missing = _run_integrity(root)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", missing.stderr)
+
     def test_package_keep_list_must_keep_readme_docs_and_dotfiles(self):
         full_keep = "  keep: [README.md, docs/, dotfiles/]\n"
         self.assertIn(full_keep, BASE_YAML)
@@ -225,13 +273,13 @@ class RepoIntegrityTests(unittest.TestCase):
             _create_valid_fixture(root)
             for rel_dir in CONDITIONAL_YAML_BLOCKS:
                 (root / rel_dir).mkdir(parents=True, exist_ok=True)
-            wrong_yaml = BASE_YAML + "\nlib:\n  source: lib\n  destination: usr/share/wrong/lib\n"
+            full_yaml = BASE_YAML + "".join(CONDITIONAL_YAML_BLOCKS.values())
+            wrong_yaml = full_yaml.replace("usr/share/man/man1", "usr/share/wrong/man1")
             (root / "aur" / "aurgen.install.yaml").write_text(wrong_yaml, encoding="utf-8")
             wrong = _run_integrity(root)
             self.assertNotEqual(wrong.returncode, 0)
-            self.assertIn("usr/share/$pkgname/lib", wrong.stderr)
+            self.assertIn("usr/share/man/man1", wrong.stderr)
 
-            full_yaml = BASE_YAML + "".join(CONDITIONAL_YAML_BLOCKS.values())
             (root / "aur" / "aurgen.install.yaml").write_text(full_yaml, encoding="utf-8")
             all_mapped = _run_integrity(root)
             self.assertEqual(all_mapped.returncode, 0, all_mapped.stderr)
