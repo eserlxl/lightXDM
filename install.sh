@@ -11515,7 +11515,8 @@ Options:
   --pam-only        only add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
                     managers change, and the saved choices only record the keyring it turns on when
-                    targeting the saved desktop (with --no-keyring, only GNOME's block)
+                    targeting the saved desktop (with --no-keyring, only GNOME's block).
+                    An explicit built-in --de with --no-keyring works without a home directory
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
                     stale-non-gnome in --json when a current-user GNOME block remains on a non-GNOME desktop), disabled
                     display managers and TTY1 autologin status without sudo or changes (use alone, or with --json)
@@ -11832,9 +11833,11 @@ EOF
     exit 1
   fi
 
-  # Every mode works on the real directory behind a trusted home symlink; the writers refuse an untrusted
-  # one (check_home_dir_safe), and --preflight and --doctor report it.
-  follow_home_link || true
+  # PAM and login modes check the home below when they need user state.
+  # Other modes follow a trusted link here so diagnostics also see the real home.
+  if [[ $pam_only -eq 0 && -z "$login_mode" ]]; then
+    follow_home_link || true
+  fi
 
   if [[ $status_only -eq 1 ]]; then
     if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
@@ -12095,6 +12098,7 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
+    check_home_dir_safe || exit 1
     local login_mode_status=0
     run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" || login_mode_status=$?
     return "$login_mode_status"
@@ -12160,15 +12164,19 @@ EOF
       echo "$usage" >&2
       exit 1
     fi
-    # The saved desktop skips the session-template check below: lightXDM installed it, and ~/.xinitrc
-    # keeps working after its template is gone.
-    plan_install_owner 0 "$dry_run" || return 1
-    if [[ $de_specified -eq 0 ]]; then
-      de="$(saved_install_de)" || exit 1
-      de_specified=1
-      pam_only_saved=1
-    elif [[ -n "$de" && "$de" == "$(saved_install_de 2>/dev/null)" ]]; then
-      pam_only_saved=1
+    # Enabling a keyring updates matching choices. Even with --no-keyring, a custom
+    # desktop can get its GNOME session type from saved choices or a home template.
+    if [[ $no_keyring -eq 0 ]] || ! is_builtin_de_id "$de"; then
+      check_home_dir_safe || exit 1
+      plan_install_owner 0 "$dry_run" || return 1
+      # The saved desktop still works after its session template is gone.
+      if [[ $de_specified -eq 0 ]]; then
+        de="$(saved_install_de)" || exit 1
+        de_specified=1
+        pam_only_saved=1
+      elif [[ -n "$de" && "$de" == "$(saved_install_de 2>/dev/null)" ]]; then
+        pam_only_saved=1
+      fi
     fi
     # A PAM-only run installs no packages (custom ids need --no-packages anyway).
     no_packages=1

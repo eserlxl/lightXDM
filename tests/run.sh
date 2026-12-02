@@ -35491,8 +35491,53 @@ run_lm_sim_cmd() {
     POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" \
     SYSTEMD_RUN_DIR="$lm_case/systemd_run" \
     LM_SUDO_LOG="$lm_sudo_log" \
-    bash "$lm_case/sim/install.sh" "$@"
+    bash ${LM_XTRACE:+-x} "$lm_case/sim/install.sh" "$@"
 }
+
+# A refused home holds a matching record. Trace file paths even inside quiet desktop lookups.
+login_choices_home_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/login-choices-home" args
+  local choices="$lm_case/users/testuser/.local/state/lightxdm/install-choices"
+  local login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log" trace="$lm_case/trace"
+  local before=$'de=gnome\nno_packages=1\nno_keyring=1' argv=()
+  mkdir -p "${choices%/*}" "${login%/*}" "$lm_case/etc/lightxdm" "$lm_case/getty.d" "$lm_case/systemd_run"
+  ln -s "$original/bin" "$lm_case/bin"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s users/testuser "$lm_case/home"
+  chmod 755 "$lm_case"
+  chmod 775 "$lm_case/users"
+  export LIGHTXDM_TRUSTED_ROOT="$lm_case"
+  cp "$TMP_DIR/gnome-original" "$login"
+  printf '%s\n' "$before" >"$choices"
+  for args in "--pam-only" "--pam-only --de gnome --dry-run" "--pam-only --no-keyring" "--pam-only --de sway --no-keyring" \
+    "--login-mode password --dry-run" "--login-mode password --de gnome --no-keyring" "--login-mode autologin"; do
+    read -r -a argv <<<"$args"
+    if LM_XTRACE=1 run_lm_sim_cmd "${argv[@]}" >"$trace" 2>&1 ||
+      ! grep -Fq "=> Refusing unsafe home directory: $lm_case/home" "$trace" ||
+      grep -Fq '/lightxdm/install-choices' "$trace" || [[ -s "$lm_sudo_log" ]]; then
+      echo "$args"
+      grep '^=> ' "$trace"
+      return 1
+    fi
+  done
+  if ! LM_XTRACE=1 run_lm_sim_cmd --pam-only --de gnome --no-keyring >"$trace" 2>&1 ||
+    grep -Fq '/lightxdm/install-choices' "$trace" || [[ "$(<"$choices")" != "$before" ]] || ! grep -Fxq "$gnome_marker" "$login"; then
+    echo "--pam-only --de gnome --no-keyring"
+    grep '^=> ' "$trace"
+    return 1
+  fi
+
+  chmod 755 "$lm_case/users"
+  run_lm_sim_cmd --pam-only || return 1
+  [[ "$(<"$choices")" == *$'keyring=gnome\nno_keyring=0' ]] || return 1
+  run_lm_sim_cmd --login-mode autologin || return 1
+  [[ "$(<"$choices")" == *$'keyring=gnome\nno_keyring=1' ]]
+)
+if output="$(login_choices_home_case 2>&1)"; then
+  pass "PAM and login modes use choices only through a trusted home and explicit built-in PAM repair skips user state"
+else
+  fail "PAM and login modes with a linked home (output=$output)"
+fi
 
 # Fail real switch operations in the simulated-root fixture, including cleanup after
 # PAM was published and its original backup consumed. Compare the entire prior setup.
