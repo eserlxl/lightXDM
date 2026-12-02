@@ -1976,20 +1976,19 @@ follow_home_link() {
   HOME="$HOME_LINK_REAL"
 }
 
-# Say why follow_home_link refused $HOME and, when the link leads to a directory, how to fix it.
+# Say why follow_home_link refused $HOME. Check the destination on its own before recommending it.
 home_link_refusal() {
   local user
   if [[ ! -d "$HOME_LINK_REAL" ]]; then
     printf '%s\n' "$HOME"
     return 0
   fi
-  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. Fix that, or point HOME at the real directory' \
+  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. ' \
     "$HOME" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE"
-  # usermod refuses to change the home of a user who still runs processes.
-  if user="$(desktop_user)"; then
-    printf ': with %s logged out, run as root: usermod -d %q %q\n' "$user" "$HOME_LINK_REAL" "$user"
+  if [[ $EUID -ne 0 ]] && (home_link_is_trusted "$HOME_LINK_REAL" "$EUID") && user="$(desktop_user)"; then
+    printf 'Fix that, or point HOME at the real directory: with %s logged out, run as root: usermod -d %q %q\n' "$user" "$HOME_LINK_REAL" "$user"
   else
-    printf '.\n'
+    printf '%s\n' "Correct the account's home directory to one owned by that user with parent directories controlled by root."
   fi
 }
 

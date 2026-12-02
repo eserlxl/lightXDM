@@ -1797,7 +1797,7 @@ main() {
     # Only a root run acts for SUDO_USER; under `sudo -u <user>` SUDO_USER names the invoking user, not the target.
     if [[ -z "${TARGET_HOME:-}" && $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != -* ]]; then
       if passwd_entry="$(getent passwd "$SUDO_USER")"; then
-        IFS=: read -r _ _ target_uid _ _ TARGET_HOME _ <<<"$passwd_entry"
+        IFS=: read -r home_user _ target_uid _ _ TARGET_HOME _ <<<"$passwd_entry"
         if [[ "$target_uid" == "0" ]]; then
           echo "Error: Refusing to uninstall for root. Run with sudo from your user account, or set TARGET_HOME." >&2
           exit 1
@@ -1818,25 +1818,29 @@ main() {
     TARGET_HOME="$(normalize_home_path "$TARGET_HOME")"
     # Follow a home symlink only root can change, as install.sh does, so the paths match what it wrote.
     if [[ -L "$TARGET_HOME" ]]; then
-      if [[ -n "$target_uid" ]]; then
-        home_user="$(autologin_hint_user)"
-      else
-        # A TARGET_HOME set by root names no user: the link must lead to a directory its owner holds.
+      # An explicit TARGET_HOME selects its owner. Verify any replacement against an independently
+      # known account UID or the non-root caller's UID.
+      local home_uid="${target_uid:-$EUID}"
+      if [[ -z "$target_uid" ]]; then
         target_uid="$(stat -L -c %u -- "$TARGET_HOME" 2>/dev/null)" || true
+      elif [[ $EUID -ne 0 ]]; then
+        home_user="$(id -un 2>/dev/null)" || home_user=""
       fi
       if ! home_link_is_trusted "$TARGET_HOME" "$target_uid"; then
         if [[ ! -d "$HOME_LINK_REAL" ]]; then
           echo "Error: Refusing symlinked target home directory: $TARGET_HOME" >&2
           exit 1
         fi
-        if [[ -n "$home_user" ]]; then
-          # usermod refuses to change the home of a user who still runs processes.
-          printf -v home_fix 'point the home at the real directory: with %s logged out, run as root: usermod -d %q %q' \
-            "$home_user" "$HOME_LINK_REAL" "$home_user"
-        else
-          printf -v home_fix 'set TARGET_HOME=%q' "$HOME_LINK_REAL"
+        home_fix="Correct the account's home directory to one owned by that user with parent directories controlled by root"
+        if [[ "$home_uid" != 0 ]] && (home_link_is_trusted "$HOME_LINK_REAL" "$home_uid"); then
+          if [[ -n "$home_user" ]]; then
+            printf -v home_fix 'Fix that, or point the home at the real directory: with %s logged out, run as root: usermod -d %q %q' \
+              "$home_user" "$HOME_LINK_REAL" "$home_user"
+          else
+            printf -v home_fix 'Fix that, or set TARGET_HOME=%q' "$HOME_LINK_REAL"
+          fi
         fi
-        echo "Error: Refusing symlinked target home directory: $TARGET_HOME is a symlink to $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. Fix that, or $home_fix." >&2
+        echo "Error: Refusing symlinked target home directory: $TARGET_HOME is a symlink to $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. $home_fix." >&2
         exit 1
       fi
       # The shell hook cleanup reads ZDOTDIR and XDG_CONFIG_HOME under the target home.

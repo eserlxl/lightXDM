@@ -17611,6 +17611,10 @@ else
   fail "uninstall.sh symlink helper guards:$uninst_sym_report"
 fi
 
+has_home_correction_advice() {
+  [[ "$1" == *"Correct the account's home directory"* && "$1" != *"usermod -d "* && "$1" != *"TARGET_HOME="* ]]
+}
+
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh follows a TARGET_HOME symlink only root controls and refuses others and symlinked intermediate home dirs end-to-end (unshare -r unavailable)"
 else
@@ -17644,8 +17648,8 @@ else
   chmod g-w "$uninst_root"
   uninst_root_real="$(readlink -f "$uninst_root")"
   if [[ $e2e_rc -ne 1 || ! -f "$uninst_root/pam.d/login.lightxdm.bak" ||
-    "$e2e_out" != *"Error: Refusing symlinked target home directory: $uninst_root/home_link is a symlink to $uninst_root_real/home, and $uninst_root_real is writable by group or others;"* ||
-    "$e2e_out" != *"set TARGET_HOME=$uninst_root_real/home."* ]]; then
+    "$e2e_out" != *"Error: Refusing symlinked target home directory: $uninst_root/home_link is a symlink to $uninst_root_real/home, and $uninst_root_real is writable by group or others;"* ]] ||
+    ! has_home_correction_advice "$e2e_out"; then
     uninst_e2e_report+=" [symlink TARGET_HOME: rc=$e2e_rc, out=$e2e_out]"
   fi
 
@@ -17732,8 +17736,8 @@ EOF
   e2e_rc4=$?
   set -e
   if [[ $e2e_rc4 -ne 1 || ! -f "$uninst_link/data/u/.bash_profile" || ! -f "$uninst_link/data/u/.bash_profile.lightxdm.absent" ||
-    "$e2e_out4" != *", and $uninst_link_real is owned by uid 0, not uid 4242;"* ||
-    "$e2e_out4" != *"with testuser logged out, run as root: usermod -d $uninst_link_real testuser."* ]]; then
+    "$e2e_out4" != *", and $uninst_link_real is owned by uid 0, not uid 4242;"* ]] ||
+    ! has_home_correction_advice "$e2e_out4"; then
     uninst_e2e_report+=" [sudo user does not own the real home: rc=$e2e_rc4, out=$e2e_out4]"
   fi
 
@@ -23937,21 +23941,26 @@ if [[ -z "$pf_link_report" ]]; then
 else
   fail "install.sh --preflight home symlink:$pf_link_report"
 fi
-# With no seam, a system link such as /bin -> usr/bin leads to a directory root owns, not the user; uninstall.sh's
-# non-root dry run of its own HOME holds the link to the same user.
-if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && "$(stat -c %u /usr/bin)" == 0 ]]; then
+# With no seam, /bin -> usr/bin leads outside the user's ownership. In a user namespace the
+# ownership check may already fail on an ancestor of /usr/bin.
+if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && ! -O /usr/bin ]]; then
+  pf_link_problem="/bin is a symlink to /usr/bin, and "
+  if [[ "$(stat -c %u /usr/bin)" == 0 ]]; then
+    pf_link_problem+="/usr/bin is owned by uid 0, not uid $EUID;"
+  fi
+  pf_link_rc=0 pf_link_un_rc=0
   pf_link_out="$(timeout 60 env -i HOME=/bin USER=testuser PATH="$preflight_bin" "${preflight_env[@]}" \
-    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || true
-  pf_link_un="$(timeout 60 env -u TARGET_HOME -u SUDO_USER HOME=/bin USER=testuser bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || true
-  if [[ "$pf_link_out" == *"Home directory: FAIL (/bin is a symlink to /usr/bin, and /usr/bin is owned by uid 0, not uid $EUID;"* &&
-    "$pf_link_un" == *"/bin is a symlink to /usr/bin, and /usr/bin is owned by uid 0, not uid $EUID;"* &&
-    "$pf_link_un" == *"with testuser logged out, run as root: usermod -d /usr/bin testuser."* ]]; then
-    pass "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own"
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_link_rc=$?
+  pf_link_un="$(timeout 60 env -u TARGET_HOME -u SUDO_USER HOME=/bin USER=testuser bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || pf_link_un_rc=$?
+  if [[ $pf_link_rc -eq 1 && $pf_link_un_rc -eq 1 &&
+    "$pf_link_out" == *"Home directory: FAIL ($pf_link_problem"* && "$pf_link_un" == *"$pf_link_problem"* ]] &&
+    has_home_correction_advice "$pf_link_out" && has_home_correction_advice "$pf_link_un"; then
+    pass "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin and advise correcting the account's home"
   else
-    fail "HOME=/bin: preflight=$pf_link_out uninstall=$pf_link_un"
+    fail "HOME=/bin: rc=$pf_link_rc/$pf_link_un_rc preflight=$pf_link_out uninstall=$pf_link_un"
   fi
 else
-  skip "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin, a root-controlled link to a directory the user does not own (needs a non-root run and /bin -> usr/bin owned by root)"
+  skip "HOME=/bin correction advice (needs a non-root run and /bin -> usr/bin owned by another user)"
 fi
 # --preflight blocks, with no next step, on a HOME the writers refuse: missing, a regular file, empty or unset. The
 # install record stays readable through XDG_STATE_HOME and, with no passwd entry, the login shell is unknown: the
@@ -27584,8 +27593,8 @@ else
 fi
 
 # A symlinked $HOME: every writer follows one that root alone controls, and refuses any other before sudo or any
-# write, naming the directory at fault and the usermod remedy. LIGHTXDM_TRUSTED_ROOT makes the case directory
-# stand in for / and its owner for root.
+# write, naming the directory at fault. Only a safe destination warrants a usermod hint.
+# LIGHTXDM_TRUSTED_ROOT makes the case directory stand in for / and its owner for root.
 sym_home_dir="$TMP_DIR/symlinked_home"
 mkdir -p "$sym_home_dir/home" "$sym_home_dir/data/u" "$sym_home_dir/bin"
 chmod 755 "$sym_home_dir" "$sym_home_dir/home" "$sym_home_dir/data"
@@ -27622,7 +27631,8 @@ for sym_home_bad in "data g" "home o"; do
     sym_home_out="$(run_sym_home $sym_home_args)" || sym_home_rc=$?
     if [[ $sym_home_rc -ne 1 || -e "$sym_home_dir/sudo.log" || -n "$(ls -A "$sym_home_real")" ||
       "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_link is a symlink to $sym_home_real, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ||
-      "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ]]; then
+      ( "$sym_home_bad_dir" == home && "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ) ]] ||
+      { [[ "$sym_home_bad_dir" == data ]] && ! has_home_correction_advice "$sym_home_out"; }; then
       sym_home_report+=" [$sym_home_bad_who+w $sym_home_bad_dir, $sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
     fi
   done
@@ -27652,7 +27662,9 @@ for sym_home_case in "chain w data/u" "deep a a/data/u" "dotdot a data/u" "reldo
     sym_home_report+=" [$sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_rc, out=$sym_home_out]"
   fi
   if [[ $sym_home_un_rc -ne 1 ||
-    "$sym_home_un_out" != *"Refusing symlinked target home directory: $sym_home_dir/home/$sym_home_name is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ]]; then
+    "$sym_home_un_out" != *"Refusing symlinked target home directory: $sym_home_dir/home/$sym_home_name is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ||
+    ( $EUID -ne 0 && "$sym_home_name" == chain && "$sym_home_un_out" != *"set TARGET_HOME=$sym_home_real."* ) ]] ||
+    { [[ "$sym_home_name" == deep ]] && ! has_home_correction_advice "$sym_home_un_out"; }; then
     sym_home_report+=" [uninstall.sh $sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_un_rc, out=$sym_home_un_out]"
   fi
 done
@@ -27695,13 +27707,31 @@ if [[ $EUID -ne 0 ]]; then
   ln -s "$foreign_home" "$sym_home_dir/home/root"
   sym_home_rc=0
   sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/root" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  # A writable link parent hides the ownership failure. An explicit target cannot supply its own expected UID.
+  chmod g+w "$sym_home_dir/home"
+  sym_home_un_rc=0
+  sym_home_un_out="$(LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" TARGET_HOME="$sym_home_dir/home/root" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_un_rc=$?
+  # The same parent also holds a link to testuser's real home. A stale USER must not name the account to change.
+  sym_home_account_rc=0
+  sym_home_account_out="$(env -u TARGET_HOME HOME="$sym_home_link" USER=otheruser STUB_ID_USER=testuser \
+    LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_account_rc=$?
+  chmod g-w "$sym_home_dir/home"
   rm -f "$sym_home_dir/home/root"
-  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to $foreign_home, and $foreign_home is owned by uid $foreign_uid, not uid $EUID;"* ]]; then
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to $foreign_home, and $foreign_home is owned by uid $foreign_uid, not uid $EUID;"* ]] ||
+    ! has_home_correction_advice "$sym_home_out"; then
     sym_home_report+=" [link to $foreign_home: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+  if [[ $sym_home_un_rc -ne 1 || "$sym_home_un_out" != *", and $sym_home_top/home is writable by group or others;"* ]] ||
+    ! has_home_correction_advice "$sym_home_un_out"; then
+    sym_home_report+=" [explicit target owned by another user: rc=$sym_home_un_rc, out=$sym_home_un_out]"
+  fi
+  if [[ $sym_home_account_rc -ne 1 || "$sym_home_account_out" != *"with testuser logged out, run as root: usermod -d $sym_home_real testuser."* ]]; then
+    sym_home_report+=" [account home with stale USER: rc=$sym_home_account_rc, out=$sym_home_account_out]"
   fi
 fi
 if [[ -z "$sym_home_report" ]]; then
-  pass "every writer refuses a symlinked \$HOME a non-root user could change before sudo or any write, naming the directory at fault and the usermod remedy"
+  pass "every writer refuses an unsafe home symlink before sudo or any write and recommends only a verified destination"
 else
   fail "untrusted symlinked \$HOME refusal:$sym_home_report"
 fi
@@ -27822,8 +27852,8 @@ for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
   chmod g-w "$doctor_dir"
   if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
     "$sym_doc_out" != *"Home directory: FAIL ($doctor_home is a symlink to $sym_doc_real, and $sym_doc_top is writable by group or others;"* ||
-    "$sym_doc_out" != *"run as root: usermod -d $sym_doc_real testuser)"* ||
-    "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ]]; then
+    "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ]] ||
+    ! has_home_correction_advice "$sym_doc_out"; then
     sym_doc_report+=" [$sym_doc_shell untrusted: rc=$sym_doc_rc, out=$sym_doc_out]"
   fi
   for sym_doc_args in "--doctor" "--doctor --json"; do
