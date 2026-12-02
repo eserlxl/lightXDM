@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 from types import SimpleNamespace
 from unittest import mock
 
@@ -28,6 +28,18 @@ if QEMU_DIR not in sys.path:
     sys.path.insert(0, QEMU_DIR)
 
 import vmtest  # noqa: E402
+
+
+@contextmanager
+def _stub_clock():
+    """Advance monotonic time when the driver sleeps or an SSH stub consumes time."""
+    clock = SimpleNamespace(now=0.0)
+
+    def advance(seconds):
+        clock.now += seconds
+
+    with mock.patch("vmtest.time.monotonic", lambda: clock.now), mock.patch("vmtest.time.sleep", advance):
+        yield clock
 
 
 def _make_fake_qmp_socket(incoming_lines):
@@ -379,17 +391,15 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         with mock.patch(
             "vmtest.ssh",
             side_effect=[subprocess.TimeoutExpired("ssh", 15), (255, "", ""), (0, "", "")],
-        ) as ssh_mock, mock.patch("vmtest.time.time", side_effect=[0.0, 1.0, 4.0, 7.0]), \
-                mock.patch("vmtest.time.sleep") as sleep_mock:
+        ) as ssh_mock, _stub_clock() as clock:
             self.assertTrue(vmtest.wait_ssh(limit=30))
         self.assertEqual(ssh_mock.call_count, 3)
-        self.assertEqual(sleep_mock.call_count, 2)
+        self.assertEqual(clock.now, 6)
 
-        with mock.patch("vmtest.ssh", return_value=(255, "", "")) as ssh_mock, \
-                mock.patch("vmtest.time.time", side_effect=[100.0, 101.0, 111.0]), \
-                mock.patch("vmtest.time.sleep"):
-            self.assertFalse(vmtest.wait_ssh(limit=10))
-        self.assertEqual(ssh_mock.call_count, 1)
+        with mock.patch("vmtest.ssh", return_value=(255, "", "")) as ssh_mock, _stub_clock() as clock:
+            self.assertFalse(vmtest.wait_ssh(limit=1))
+        ssh_mock.assert_called_once_with("true", timeout=1)
+        self.assertEqual(clock.now, 1)
 
     def test_launcher_stdout_returns_stripped_combined_output(self):
         with mock.patch("vmtest.ssh", return_value=(0, "/dev/tty1\n", "")) as ssh_mock:
@@ -958,13 +968,16 @@ class VmPhaseHelpersTests(unittest.TestCase):
             (0, "boot-1\n", ""),
             subprocess.TimeoutExpired("ssh", 15),
             (0, "boot-2\n", ""),
+            subprocess.TimeoutExpired("ssh", 15),
             (0, "inactive\n", ""),
+            (255, "active\n", "connection closed"),
             (0, "active\n", ""),
         ]
-        with mock.patch("vmtest.ssh", side_effect=ssh_replies), \
+        with mock.patch("vmtest.ssh", side_effect=ssh_replies) as ssh_mock, \
                 mock.patch("vmtest.time.time", side_effect=[0.0, 1.0, 2.0, 3.0, 4.0]), \
-                mock.patch("vmtest.time.sleep"):
+                _stub_clock():
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1"))
+        self.assertEqual(ssh_mock.call_count, len(ssh_replies))
         self.assertEqual(vmtest.results[-1], "PASS: xfce: login1: VM back after reboot")
         self.assertEqual(
             qmp.type.call_args_list,
@@ -976,9 +989,34 @@ class VmPhaseHelpersTests(unittest.TestCase):
         with mock.patch(
             "vmtest.ssh",
             side_effect=[(0, "boot-2\n", ""), (0, "", ""), (0, "boot-3\n", ""), (0, "active\n", "")],
-        ), mock.patch("vmtest.time.time", side_effect=[10.0, 11.0]), mock.patch("vmtest.time.sleep"):
+        ), mock.patch("vmtest.time.time", side_effect=[10.0, 11.0]), _stub_clock():
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
         qmp.type.assert_not_called()
+
+    def test_reboot_and_login_stops_when_tty1_getty_stays_inactive(self):
+        for spec, autologin in (("xfce", False), ("xfce+autologin", True)):
+            with self.subTest(spec=spec):
+                self._use_spec(spec)
+                qmp = mock.Mock()
+                boot_ids = iter(("before", "after"))
+
+                def guest_ssh(cmd, timeout=600):
+                    if cmd == "cat /proc/sys/kernel/random/boot_id":
+                        return (0, next(boot_ids), "")
+                    if cmd == "systemctl reboot":
+                        return (0, "", "")
+                    self.assertEqual(cmd, "systemctl is-active getty@tty1")
+                    clock.now += min(5, timeout)
+                    return (3, "inactive\n", "")
+
+                with _stub_clock() as clock, mock.patch("vmtest.ssh", side_effect=guest_ssh):
+                    self.assertFalse(vmtest.reboot_and_login(qmp, "login1", autologin=autologin))
+                qmp.type.assert_not_called()
+                self.assertEqual(clock.now, 120)
+                self.assertEqual(
+                    vmtest.results[-1],
+                    f"FAIL: {spec}: login1: TTY1 login is ready (getty@tty1 did not report active within 120s)",
+                )
 
     def test_relogin_uses_dbus_or_loginctl_and_checks_display_exit(self):
         self._use_spec("plasma+relogin")
@@ -1071,14 +1109,10 @@ class VmPhaseHelpersTests(unittest.TestCase):
 
     def test_wait_proc_user_bus_and_lock_keyring(self):
         self._use_spec("plasma+relogin")
-        with mock.patch("vmtest.ssh", side_effect=[(1, "", ""), (0, "100\n", "")]), \
-                mock.patch("vmtest.time.time", side_effect=[0.0, 1.0, 6.0]), \
-                mock.patch("vmtest.time.sleep"):
+        with mock.patch("vmtest.ssh", side_effect=[(1, "", ""), (0, "100\n", "")]), _stub_clock():
             self.assertTrue(vmtest.wait_proc("plasmashell", limit=20))
 
-        with mock.patch("vmtest.ssh", return_value=(1, "", "")), \
-                mock.patch("vmtest.time.time", side_effect=[10.0, 11.0, 35.0]), \
-                mock.patch("vmtest.time.sleep"):
+        with mock.patch("vmtest.ssh", return_value=(1, "", "")), _stub_clock():
             self.assertFalse(vmtest.wait_proc("plasmashell", limit=20))
 
         ssh_calls = []
@@ -1099,6 +1133,22 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.results[-1],
             "PASS: plasma+relogin: relogin: keyring collection 'kdewallet' is locked before logout",
         )
+
+    def test_wait_proc_stops_at_its_deadline_when_ssh_hangs(self):
+        self._use_spec("plasma")
+        # The first deadline cuts short a retry sleep, the second a hung SSH attempt.
+        for limit in (18.5, 22.5):
+            with self.subTest(limit=limit):
+                def hung_ssh(cmd, timeout=600):
+                    self.assertEqual(cmd, f"pgrep -u {vmtest.USER} -x plasmashell")
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, limit - clock.now)
+                    clock.now += timeout
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+
+                with _stub_clock() as clock, mock.patch("vmtest.ssh", side_effect=hung_ssh):
+                    self.assertFalse(vmtest.wait_proc("plasmashell", limit=limit))
+                self.assertEqual(clock.now, limit)
 
     def test_session_checks_covers_wayland_lxqt_and_autologin_modes(self):
         self._use_spec("plasma")
@@ -1362,7 +1412,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         mock.patch("vmtest.ssh", side_effect=guest_ssh), \
                         mock.patch("vmtest.wait_proc", return_value=True), \
                         mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
-                        mock.patch("vmtest.time.sleep"), \
+                        _stub_clock(), \
                         mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
                     rc = vmtest.main([f"{desktop}+loginmode", self.repo_dir, self.vm_dir, self.port])
 

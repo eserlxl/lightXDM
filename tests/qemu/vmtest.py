@@ -219,16 +219,26 @@ def copy_working_tree():
     return tar.returncode == remote.returncode == 0, f"{detail} {err.decode(errors='replace')}".rstrip()
 
 
-def wait_ssh(limit=300):
-    end = time.time() + limit
-    while time.time() < end:
+def poll_ssh(cmd, limit, interval, *, expected_output=None):
+    """Wait for a guest command to succeed with the requested output, if any."""
+    end = time.monotonic() + limit
+    while (remaining := end - time.monotonic()) > 0:
         try:
-            if ssh("true", timeout=15)[0] == 0:
-                return True
+            rc, out, _ = ssh(cmd, timeout=min(15, remaining))
+            ready = rc == 0 and (expected_output is None or out.strip() == expected_output)
         except subprocess.TimeoutExpired:
-            pass
-        time.sleep(3)
+            ready = False
+        if ready:
+            return True
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
     return False
+
+
+def wait_ssh(limit=300):
+    return poll_ssh("true", limit, interval=3)
 
 
 class Qmp:
@@ -320,10 +330,10 @@ def reboot_and_login(qmp, tag, *, autologin=False):
     if not ok:
         return False
 
-    for _ in range(60):
-        if ssh("systemctl is-active getty@tty1")[1].strip() == "active":
-            break
-        time.sleep(2)
+    getty_timeout = 120
+    if not poll_ssh("systemctl is-active getty@tty1", getty_timeout, interval=2, expected_output="active"):
+        check(f"{tag}: TTY1 login is ready", False, f"getty@tty1 did not report active within {getty_timeout}s")
+        return False
     if autologin:
         return True
     time.sleep(5)
@@ -462,12 +472,7 @@ def recovery_checks(qmp):
 
 
 def wait_proc(name, limit=240):
-    end = time.time() + limit
-    while time.time() < end:
-        if ssh(f"pgrep -u {USER} -x {name}")[0] == 0:
-            return True
-        time.sleep(5)
-    return False
+    return poll_ssh(f"pgrep -u {USER} -x {name}", limit, interval=5)
 
 
 def user_bus(cmd):
