@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shared harness counters, argument handling, command stubs and temporary paths.
+# shellcheck shell=bash source-path=SCRIPTDIR/..
+# shellcheck disable=SC2030,SC2031,SC2034,SC2154,SC2317,SC2329
+
+strict_mode=0
+
+print_harness_help() {
+  cat <<EOF
+Usage: bash $0 [-h|--help] [--strict]
+
+Run the behavior test suite for lightXDM scripts.
+
+Options:
+  -h, --help  Show this help message and exit
+  --strict    Exit 1 if any test check is skipped (also enabled by LIGHTXDM_STRICT_TESTS=1)
+EOF
+}
+
+parse_harness_args() {
+  local usage="Usage: bash $0 [-h|--help] [--strict]"
+  local show_help=0
+
+  if [[ "${LIGHTXDM_STRICT_TESTS:-0}" == "1" ]]; then
+    strict_mode=1
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        show_help=1
+        shift
+        ;;
+      --strict)
+        strict_mode=1
+        shift
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ $show_help -eq 1 ]]; then
+    print_harness_help
+    exit 0
+  fi
+}
+
+passes=0
+skips=0
+failures=0
+
+pass() {
+  echo "PASS: $1"
+  passes=$((passes + 1))
+}
+
+skip() {
+  echo "SKIP: $1"
+  skips=$((skips + 1))
+}
+
+fail() {
+  echo "FAIL: $1"
+  failures=$((failures + 1))
+}
+
+finish_harness() {
+  echo "SUMMARY: PASS=$passes SKIP=$skips FAIL=$failures"
+  if [[ $failures -gt 0 || ( $strict_mode -eq 1 && $skips -gt 0 ) ]]; then
+    exit 1
+  fi
+  exit 0
+}
+
+parse_harness_args "$@"
+set --
+
+REPO_ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT" || exit 1
+# The command each script prints to run another one from this checkout: bash and its escaped path.
+printf -v CMD_INSTALL 'bash %q' "$REPO_ROOT/install.sh"
+printf -v CMD_UNINSTALL 'bash %q' "$REPO_ROOT/uninstall.sh"
+printf -v CMD_AUTOLOGIN 'bash %q' "$REPO_ROOT/enable-autologin.sh"
+
+TMP_DIR="$(mktemp -d)"
+# Resolved: install.sh resolves display-manager.service link targets before comparing them with fixture unit
+# directories built from TMP_DIR, and refuses state paths with a symlinked component. set -e stops here, before the
+# trap, should cd fail.
+TMP_DIR="$(CDPATH='' cd -P -- "$TMP_DIR" && pwd)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
+unset SUDO_USER SUDO_UID LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME
+unset XAUTHORITY XAUTHORITY_FILE
+export HOME="$TMP_DIR/home"
+mkdir -p "$HOME"
+# Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_DIR GIT_WORK_TREE
+
+STUB_BIN="$TMP_DIR/bin"
+mkdir -p "$STUB_BIN"
+
+cat >"$STUB_BIN/sudo" <<'EOF'
+#!/usr/bin/env bash
+exec "$@"
+EOF
+
+cat >"$STUB_BIN/pacman" <<'EOF'
+#!/usr/bin/env bash
+echo "pacman $*" >>"${STUB_LOG:-/dev/null}"
+# Owner and backup-file status of the login file, for install.sh's login_file_replaced_by_package.
+if [[ "${1:-}" == -Qqo && -n "${STUB_PACMAN_OWNER:-}" ]]; then
+  echo "$STUB_PACMAN_OWNER"
+  exit 0
+elif [[ "${1:-}" == -Qii && -n "${STUB_PACMAN_BACKUP:-}" ]]; then
+  echo "Backup Files    : $STUB_PACMAN_BACKUP"
+  exit 0
+elif [[ "${1:-}" == -Qii && -n "${STUB_PACMAN_STOCK:-}" ]]; then
+  # Like pacman, compare the login file as it is now with the packaged copy.
+  if cmp -s -- "$LOGIN_FILE" "$STUB_PACMAN_STOCK"; then
+    echo "Backup Files    : $LOGIN_FILE [unmodified]"
+  else
+    echo "Backup Files    : $LOGIN_FILE [modified]"
+  fi
+  exit 0
+elif [[ "${1:-}" == -T ]]; then
+  # Like pacman -T: print the names that are not satisfied (those in STUB_PACMAN_MISSING, and an
+  # empty name, as pacman never satisfies one).
+  # A query that names STUB_PACMAN_T_FAIL_ON fails, as a broken pacman -T would.
+  [[ -z "${STUB_PACMAN_T_FAIL_ON:-}" || " $* " != *" $STUB_PACMAN_T_FAIL_ON "* ]] || exit 1
+  shift
+  [[ "${1:-}" != -- ]] || shift
+  unsatisfied=0
+  for name in "$@"; do
+    if [[ -z "$name" || " ${STUB_PACMAN_MISSING:-} " == *" $name "* ]]; then
+      echo "$name"
+      unsatisfied=1
+    fi
+  done
+  [[ $unsatisfied -eq 0 ]] || exit 127
+  exit 0
+elif [[ "${1:-}" == -Qg ]]; then
+  # A group with an installed member (one in STUB_PACMAN_GROUPS).
+  shift
+  [[ "${1:-}" != -- ]] || shift
+  [[ " ${STUB_PACMAN_GROUPS:-} " == *" ${1:-} "* ]] || exit 1
+  exit 0
+elif [[ "${1:-}" == -Sp ]]; then
+  # Like pacman -Sp --print-format %n: print each target, or the members of a group in
+  # STUB_PACMAN_GROUP_MEMBERS ("i3=i3-wm,i3lock ..."; "i3=" when every member is up to date).
+  # STUB_PACMAN_SP_EXIT other than 0 fails the query.
+  [[ "${STUB_PACMAN_SP_EXIT:-0}" == 0 ]] || exit "$STUB_PACMAN_SP_EXIT"
+  while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+  [[ $# -eq 0 ]] || shift
+  for name in "$@"; do
+    targets="$name"
+    for group in ${STUB_PACMAN_GROUP_MEMBERS:-}; do
+      [[ "${group%%=*}" != "$name" ]] || targets="${group#*=}"
+    done
+    IFS=, read -r -a members <<<"$targets"
+    [[ ${#members[@]} -eq 0 ]] || printf '%s\n' "${members[@]}"
+  done
+  exit 0
+fi
+exit "${STUB_PACMAN_EXIT:-0}"
+EOF
+
+cat >"$STUB_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == is-enabled && "${2:-}" == getty@tty1.service ]]; then
+  echo enabled
+  exit 0
+fi
+echo "systemctl $*" >>"${STUB_LOG:-/dev/null}"
+if [[ "${1:-}" == "daemon-reload" && "${STUB_SYSTEMCTL_FAIL_RELOAD:-0}" == "1" ]]; then
+  exit 1
+fi
+if [[ "${1:-}" == "enable" && "${2:-}" == "${STUB_SYSTEMCTL_FAIL_UNIT:-}" ]]; then
+  exit 1
+fi
+if [[ "${1:-}" == "link" ]]; then
+  [[ "${STUB_SYSTEMCTL_FAIL_LINK:-0}" != "1" ]] || exit 1
+  # As systemd 262 does, refuse a file under the unit path, judged by its path as given ('..' and all).
+  IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system}"
+  for arg in "${@:2}"; do
+    for unit_dir in "${unit_dirs[@]}"; do
+      [[ "$arg" != "$unit_dir"/* ]] || exit 1
+    done
+  done
+fi
+if [[ "${1:-}" == "is-enabled" && -n "${STUB_SYSTEMCTL_STATE:-}" ]]; then
+  echo "$STUB_SYSTEMCTL_STATE"
+  exit 1
+fi
+exit "${STUB_SYSTEMCTL_EXIT:-0}"
+EOF
+
+cat >"$STUB_BIN/id" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-un" ]]; then
+  # Most fixtures set USER to their account. An explicit override models a stale USER or an unmapped UID.
+  name="${STUB_ID_USER-${USER:-testuser}}"
+  if [[ -z "$name" ]]; then
+    echo "$EUID"
+    exit 1
+  fi
+  echo "$name"
+elif [[ "${1:-}" == "-gn" ]]; then
+  echo "users"
+elif [[ "${1:-}" == "-nG" ]]; then
+  echo "users wheel"
+else
+  echo "1000"
+fi
+EOF
+
+cat >"$STUB_BIN/chown" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+# unshare -r maps the fixture owner to root. Report a desktop UID for an explicit
+# uninstall home, then remap the same fixture owner to the requested UID and GID for cleanup.
+cat >"$STUB_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ $EUID -eq 0 && $# -eq 4 && "$1 $2 $3" == "-c %u --" && "$4" == "${TARGET_HOME:-}" ]]; then
+  printf '%s\n' "${STUB_HOME_UID:-1000}"
+elif [[ $# -eq 4 && "$1 $2 $3" == "-c %u %a --" && ( "$4" == "${MACHINE_OWNER_FILE:-}" || "$4" == "${MACHINE_OWNER_FILE%/*}" ) ]]; then
+  # sudo is stubbed: the fixture owner stands in for root on these two paths.
+  printf '%s ' "${STUB_OWNER_PATH_UID:-0}"
+  command -p stat -c %a -- "$4"
+elif [[ $# -eq 4 && "$2" == *%Z* && ( "$4" == *-c || "$4" == *-l ) ]] &&
+  [[ "$(command -p stat -c %Y -- "$4")" == 1000000000 ]]; then
+  # touch can backdate mtime but only the kernel sets ctime. Report the same age for locks
+  # explicitly aged to this fixture timestamp, retaining their real inode and full timestamps.
+  command -p stat -c "${2//%Z/%Y}" -- "$4"
+else
+  command -p stat "$@"
+fi
+EOF
+
+# The stat stub uses this mtime to model a lock whose ctime has also aged.
+age_xauthority_lock() {
+  touch -d @1000000000 -- "$@"
+}
+
+cat >"$STUB_BIN/setpriv" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1
+command -p unshare --map-user "$2" --map-group "$4" -- env -i "${@:8}"
+EOF
+
+# No account is systemd-homed unless a test says so: never ask the host's homed.
+cat >"$STUB_BIN/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+
+# The scripts read the desktop user's login shell: report the harness user's as bash, so no verdict
+# depends on the host account's shell. Other users get the host's answer; tests that need another
+# shell put their own getent earlier in PATH. STUB_GETENT_HOST, when set, stands in for the host's
+# getent, so a check can give the stub a host account whose shell is not bash.
+cat >"$STUB_BIN/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == passwd && "${2:-}" == 1000 && -n "${TARGET_HOME:-}" ]]; then
+  printf 'testuser:x:1000:1001::%s:/bin/bash\n' "$TARGET_HOME"
+  exit 0
+fi
+if [[ $# -eq 2 && "$1" == passwd && -n "${USER:-}" && "$2" == "$USER" ]]; then
+  if [[ -n "${STUB_GETENT_HOST:-}" ]]; then
+    entry="$("$STUB_GETENT_HOST" "$@")" || exit
+  else
+    entry="$(command -p getent "$@")" || exit
+  fi
+  printf '%s\n' "${entry%:*}:/bin/bash"
+  exit 0
+fi
+command -p getent "$@"
+EOF
+
+chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv"
+for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
+  cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
+done
+export SESSION_ROOT="$TMP_DIR/session_root"
+mkdir -p "$SESSION_ROOT/usr/lib/security" "$SESSION_ROOT/usr/bin"
+touch "$SESSION_ROOT/usr/lib/security/pam_kwallet5.so" "$SESSION_ROOT/usr/lib/security/pam_gnome_keyring.so"
+cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed"
+cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/startplasma-wayland"
+cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/gnome-session"
+cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/startbudgielabwc"
+export PATH="$STUB_BIN:$PATH"
+export STUB_LOG="$TMP_DIR/stub.log"
+export LOGIN_FILE="$TMP_DIR/login"
+export GNOME_SESSION_TYPE_DEST="$TMP_DIR/gnome-session-type.conf"
+export AUTOLOGIN_DROPIN_DIR="$TMP_DIR/getty@tty1.service.d"
+export OVERRIDE_DIR="$TMP_DIR/getty@tty1.service.d"
+export POLKIT_RULE_SRC="$REPO_ROOT/polkit/49-nopasswd.rules"
+export POLKIT_RULE_DEST="$TMP_DIR/49-nopasswd.rules"
+export POLKIT_RULE="$TMP_DIR/49-nopasswd.rules"
+export DISPLAY_MANAGER_LINK="$TMP_DIR/display-manager.service"
+# install.sh also looks a display-manager.service link's unit up by name in systemd's unit path; keep every run off
+# the host's unit directories.
+export SYSTEMD_UNIT_DIRS="$TMP_DIR/systemd-unit-path"
+export DM_STATE_FILE="$TMP_DIR/lightxdm/disabled-display-managers"
+export PAM_KEYRING_STATE="$TMP_DIR/lightxdm/pam-keyring"
+export PAM_LOGIN_BASE_STATE="$TMP_DIR/lightxdm/pam-login-base"
+# Most cases build an already configured single-user machine. Full uninstall
+# consumes its record, so give each independent rollback fixture its own copy.
+export FIXTURE_OWNER_FILE="$TMP_DIR/owner/owner-uid"
+export MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE"
+mkdir -p "${MACHINE_OWNER_FILE%/*}"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$MACHINE_OWNER_FILE"
+export BASH_ENV="$TMP_DIR/fixture-owner.sh"
+cat >"$BASH_ENV" <<'EOF'
+if [[ $EUID -eq 0 && "$0" == */uninstall.sh && $# -eq 0 && "${MACHINE_OWNER_FILE:-}" == "$FIXTURE_OWNER_FILE" ]]; then
+  MACHINE_OWNER_FILE="${FIXTURE_OWNER_FILE%/*}/rollback-$BASHPID"
+  printf '1000\n' >"$MACHINE_OWNER_FILE"
+fi
+EOF
+# --preflight reads the pacman database; keep every run off the host's /var/lib/pacman.
+mkdir -p "$TMP_DIR/pacman_db/sync" && : >"$TMP_DIR/pacman_db/sync/core.db"
+export PACMAN_DB_DIR="$TMP_DIR/pacman_db"
+# --update, --status and --doctor look for a login .pacnew in pacman's log; with none to read they keep the
+# verdict they gave before reading it. Rows that need a log give their own.
+export PACMAN_LOG_FILE="$TMP_DIR/nonexistent-pacman.log"
+# The console keymap check consults systemd's kbd-model-map; use a small fixture copy.
+printf 'uk\tgb\tpc105\t-\tterminate:ctrl_alt_bksp\nsv-latin1\tse\tpc105\t-\tterminate:ctrl_alt_bksp\n' >"$TMP_DIR/kbd-model-map"
+export KBD_MODEL_MAP="$TMP_DIR/kbd-model-map"
+export VCONSOLE_CONF=/nonexistent
+export X11_KEYBOARD_CONF=/nonexistent
+export KXKB_CONF=/nonexistent
+export GSETTINGS_BIN=/nonexistent
+# --preflight, --guided and the install summary note an installed light-locker; keep every run off the host's.
+export LIGHT_LOCKER_BIN=/nonexistent
+export XFCE_KEYBOARD_CONF=/nonexistent
+export LXQT_KEYBOARD_CONF=/nonexistent
+export SWAY_CONF=/nonexistent
+export HYPRLAND_CONF=/nonexistent
+# --preflight and --doctor read /etc/locale.conf; keep every run off the host file.
+mkdir -p "$TMP_DIR/etc" && : >"$TMP_DIR/etc/locale.conf"
+export LOCALE_CONF="$TMP_DIR/etc/locale.conf"
+# --preflight and --doctor read nvidia_drm modeset parameter; keep every run off host /sys.
+export NVIDIA_DRM_MODESET="$TMP_DIR/nonexistent-nvidia-drm-modeset"
+# --preflight and --doctor check /usr/lib/modules/$(uname -r); keep every run off the host's /usr/lib/modules.
+mkdir -p "$TMP_DIR/kernel_modules/$(uname -r)"
+export KERNEL_MODULES_DIR="$TMP_DIR/kernel_modules"
+# Keep systemd reload and GPG pinentry defaults off host /run/systemd and /usr/bin/pinentry-*.
+export SYSTEMD_RUN_DIR="$TMP_DIR/run/systemd"
+DEFAULT_PINENTRY_GNOME_BIN="$TMP_DIR/nonexistent-pinentry-gnome3"
+DEFAULT_PINENTRY_QT_BIN="$TMP_DIR/nonexistent-pinentry-qt"
+export PINENTRY_GNOME_BIN="$DEFAULT_PINENTRY_GNOME_BIN"
+export PINENTRY_QT_BIN="$DEFAULT_PINENTRY_QT_BIN"
+
+# shellcheck source=install.sh disable=SC1091
+source "$REPO_ROOT/install.sh"
+
+can_unshare=0
+if unshare -r true >/dev/null 2>&1; then
+  can_unshare=1
+fi

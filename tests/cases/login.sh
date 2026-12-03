@@ -1,0 +1,3122 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Guided installs, password and autologin modes, dotfile updates, and GPG setup.
+# shellcheck shell=bash source-path=SCRIPTDIR/../..
+# shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
+
+guided_case="$TMP_DIR/guided_onboarding"
+mkdir -p "$guided_case/bin" "$guided_case/home/.config" "$guided_case/sess/usr/share/wayland-sessions" \
+  "$guided_case/sess/usr/share/xsessions" "$guided_case/sess/usr/bin" "$guided_case/dm"
+: >"$guided_case/sudo.log"
+cat >"$guided_case/bin/id" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+  -u) echo 1000 ;;
+  -un)
+    [[ -z "${GUIDED_LOG:-}" ]] || echo 'id -un' >>"$GUIDED_LOG"
+    echo testuser
+    ;;
+  -nG) echo "testuser wheel" ;;
+  *) echo 1000 ;;
+esac
+EOF
+cat >"$guided_case/bin/getent" <<'EOF'
+#!/bin/bash
+printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "$HOME" "${GUIDED_SHELL:-/bin/bash}"
+EOF
+cat >"$guided_case/bin/sudo" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>"$guided_case/sudo.log"
+exit 99
+EOF
+cat >"$guided_case/bin/pacman" <<'EOF'
+#!/bin/bash
+if [[ "${1:-}" == "-T" && $# -eq 3 && " ${GUIDED_PKGS:-} " == *" $3 "* ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "-S" && -n "${GUIDED_LOG:-}" ]]; then
+  printf 'pacman:%s\n' "$1" >>"$GUIDED_LOG"
+fi
+exit 1
+EOF
+cat >"$guided_case/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+  is-enabled)
+    case "${2:-}" in
+      getty@tty1.service)
+        echo "${GUIDED_GETTY:-enabled}"
+        [[ "${GUIDED_GETTY:-enabled}" == "enabled" ]]
+        ;;
+      *)
+        echo disabled
+        exit 1
+        ;;
+    esac
+    ;;
+  list-unit-files) ;;
+esac
+EOF
+chmod +x "$guided_case/bin"/{id,getent,sudo,pacman,systemctl}
+ln -s "$STUB_BIN/stat" "$guided_case/bin/stat"
+for guided_tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk flock; do
+  if guided_tool_path="$(PATH="/usr/bin:/bin" command -v "$guided_tool" 2>/dev/null)"; then
+    ln -sf "$guided_tool_path" "$guided_case/bin/$guided_tool"
+  fi
+done
+rm -f "$guided_case/bin/uwsm"
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/sess/usr/bin/fake-hyprland"
+chmod +x "$guided_case/sess/usr/bin/fake-hyprland"
+cat >"$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+Exec=/usr/bin/fake-hyprland
+TryExec=/usr/bin/fake-hyprland
+DesktopNames=Hyprland
+EOF
+
+guided_ok=1
+guided_report=""
+set +e
+for bad_args in \
+  "--guided --de xfce" \
+  "--guided --json" \
+  "--guided --guided" \
+  "--guided --autologin" \
+  "--status --guided" \
+  "--preflight --guided" \
+  "--dry-run --guided --non-interactive"; do
+  # shellcheck disable=SC2086 # intentional word splitting for flag pairs
+  bad_out="$(env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+    bash "$REPO_ROOT/install.sh" $bad_args </dev/null 2>&1)"
+  bad_rc=$?
+  if [[ $bad_rc -ne 1 ]]; then
+    guided_ok=0
+    guided_report+=" [bad combo '$bad_args' rc=$bad_rc out=$bad_out]"
+  fi
+done
+
+guided_blk_out="$(env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_GETTY=masked GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run </dev/null 2>&1)"
+guided_blk_rc=$?
+if [[ $guided_blk_rc -ne 1 || "$guided_blk_out" != *"getty@tty1.service: FAIL (masked"* || -s "$guided_case/sudo.log" ]]; then
+  guided_ok=0
+  guided_report+=" [blocker rc=$guided_blk_rc out=$guided_blk_out]"
+fi
+
+guided_custom_out="$(printf '1\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_custom_rc=$?
+if [[ $guided_custom_rc -ne 0 ||
+  "$guided_custom_out" == *"Start the compositor through uwsm"* ||
+  "$guided_custom_out" == *"--uwsm"* ||
+  "$guided_custom_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --password-login --setup-shell zsh"* ||
+  "$guided_custom_out" != *"Session entry: $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop (de=hyprland, mode=wayland"* ||
+  "$guided_custom_out" != *"Shell hook (zsh): would create $guided_case/home/.zprofile"* ||
+  "$guided_custom_out" != *"Guided dry run complete; no changes were made."* ||
+  -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
+  guided_ok=0
+  guided_report+=" [custom wayland+kwallet+zsh (no uwsm) rc=$guided_custom_rc out=$guided_custom_out]"
+fi
+
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
+chmod +x "$guided_case/bin/uwsm"
+guided_uwsm_yes_out="$(printf '1\ny\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_yes_rc=$?
+guided_uwsm_no_out="$(printf '1\nn\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_no_rc=$?
+rm -f "$guided_case/bin/uwsm"
+if [[ $guided_uwsm_yes_rc -ne 0 ||
+  "$guided_uwsm_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_yes_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --uwsm --keyring kwallet --password-login --setup-shell zsh"* ||
+  $guided_uwsm_no_rc -ne 0 ||
+  "$guided_uwsm_no_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_no_out" == *"--uwsm --keyring"* ||
+  "$guided_uwsm_no_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --password-login --setup-shell zsh"* ||
+  -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
+  guided_ok=0
+  guided_report+=" [custom wayland uwsm dry yes=$guided_uwsm_yes_rc:$guided_uwsm_yes_out no=$guided_uwsm_no_rc:$guided_uwsm_no_out]"
+fi
+
+guided_gnome_out="$(printf '1\nn\n2\n4\n3\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS=gnome-shell SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_gnome_rc=$?
+if [[ $guided_gnome_rc -ne 0 ||
+  "$guided_gnome_out" != *"Note: GNOME cannot lock the screen without GDM (see $REPO_ROOT/docs/installation.md)."* ||
+  "$guided_gnome_out" != *"Equivalent command:"*"--de xfce --no-keyring --autologin"* ||
+  "$guided_gnome_out" != *"TTY1 autologin:"* ||
+  -s "$guided_case/sudo.log" ]]; then
+  guided_ok=0
+  guided_report+=" [gnome decline->xfce autologin rc=$guided_gnome_rc out=$guided_gnome_out]"
+fi
+
+# With light-locker installed, choosing an X11 desktop (xfce) or a discovered custom X11 session shows the note that it
+# locks only under LightDM, which the TTY1 login replaces, with the XFCE lock command to clear; choosing a Wayland one
+# (plasma) or Cinnamon, whose cinnamon-screensaver locks, does not, even when --preflight notes it for XFCE detected
+# next to Cinnamon. The input of those ends at the login step. The X11 session has a session root of its own, so the
+# hyprland runs above keep their choice 1.
+printf '#!/bin/sh\nexit 0\n' >"$guided_case/light-locker"
+chmod +x "$guided_case/light-locker"
+mkdir -p "$guided_case/x11_sess/usr/share/xsessions" "$guided_case/x11_sess/usr/bin"
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/x11_sess/usr/bin/fake-x11wm"
+chmod +x "$guided_case/x11_sess/usr/bin/fake-x11wm"
+printf '%s\n' '[Desktop Entry]' 'Name=Fake X11 WM' 'Exec=/usr/bin/fake-x11wm' 'TryExec=/usr/bin/fake-x11wm' \
+  >"$guided_case/x11_sess/usr/share/xsessions/fakewm.desktop"
+guided_ll_run() {
+  local input="$1" pkgs="$2" sess="$3"
+  printf '%b' "$input" | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+    GUIDED_SHELL=/bin/bash GUIDED_PKGS="$pkgs" SESSION_ROOT="$guided_case/$sess" LIGHT_LOCKER_BIN="$guided_case/light-locker" \
+    DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1
+}
+guided_ll_x11_out="$(guided_ll_run '4\n1\n' "" empty_sess)"
+guided_ll_x11_rc=$?
+guided_ll_wayland_out="$(guided_ll_run '1\n' "" empty_sess)"
+guided_ll_wayland_rc=$?
+guided_ll_cin_out="$(guided_ll_run '8\n' "" empty_sess)"
+guided_ll_cin_rc=$?
+# Detected: 1) xfce, 2) cinnamon.
+guided_ll_mixed_out="$(guided_ll_run '2\n' "cinnamon xfce4-session" empty_sess)"
+guided_ll_mixed_rc=$?
+guided_ll_custom_out="$(guided_ll_run '1\n' "" x11_sess)"
+guided_ll_custom_rc=$?
+if [[ $guided_ll_x11_rc -ne 0 ||
+  "$guided_ll_x11_out" != *$'\nNote: light-locker locks the screen only under LightDM, which the TTY1 login replaces; use a locker that works without a display manager: xfce4-screensaver on XFCE (and clear an XFCE lock command that runs light-locker: xfconf-query -c xfce4-session -p /general/LockCommand -r), mate-screensaver on MATE, xscreensaver elsewhere (see '"$REPO_ROOT/docs/installation.md)."$'\n'* ||
+  "$guided_ll_x11_out" != *"Guided dry run complete; no changes were made."* ||
+  $guided_ll_wayland_rc -ne 1 || "$guided_ll_wayland_out" != *"Step 2 — Login and keyring unlock for plasma:"* ||
+  "$guided_ll_wayland_out" == *$'\nNote: light-locker'* ||
+  $guided_ll_cin_rc -ne 1 || "$guided_ll_cin_out" != *"Step 2 — Login and keyring unlock for cinnamon:"* ||
+  "$guided_ll_cin_out" == *"light-locker"* ||
+  $guided_ll_mixed_rc -ne 1 || "$guided_ll_mixed_out" != *"Step 2 — Login and keyring unlock for cinnamon:"* ||
+  "$guided_ll_mixed_out" != *"Screen lock note: light-locker locks the screen only under LightDM"* ||
+  "$guided_ll_mixed_out" == *$'\nNote: light-locker'* ||
+  $guided_ll_custom_rc -ne 1 || "$guided_ll_custom_out" != *$'\nNote: light-locker locks the screen only under LightDM'* ||
+  "$guided_ll_custom_out" != *"Step 2 — Login and keyring unlock for $guided_case/x11_sess/usr/share/xsessions/fakewm.desktop:"* ||
+  -s "$guided_case/sudo.log" ]]; then
+  guided_ok=0
+  guided_report+=" [light-locker note x11=$guided_ll_x11_rc:$guided_ll_x11_out wayland=$guided_ll_wayland_rc:$guided_ll_wayland_out cinnamon=$guided_ll_cin_rc:$guided_ll_cin_out mixed=$guided_ll_mixed_rc:$guided_ll_mixed_out custom x11=$guided_ll_custom_rc:$guided_ll_custom_out]"
+fi
+unset -f guided_ll_run
+
+# Quit at the first menu so the trace counts only discovery, before any selected-session checks.
+guided_quit_trace="$guided_case/quit.trace"
+guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="xfce4-session i3-wm" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  PS4='+ ' bash -x "$REPO_ROOT/install.sh" --guided 2>"$guided_quit_trace")"
+guided_quit_rc=$?
+guided_pkg_queries="$(grep -Ec '^[+]+ pacman -T -- xfce4-session$' "$guided_quit_trace")"
+guided_session_scans="$(grep -Ec '^[+]+ resolve_session_scan_dirs$' "$guided_quit_trace")"
+guided_entry="$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop"
+guided_quit_menu="  1) xfce (detected built-in desktop)
+  2) i3 (detected built-in desktop)
+  3) Hyprland ($guided_entry — ready custom wayland session)
+  4) Choose another built-in desktop to install packages for"
+if [[ $guided_pkg_queries == 1 && $guided_session_scans == 1 &&
+  "$guided_quit_out" == *"Detected desktop(s): xfce i3"* &&
+  "$guided_quit_out" == *"Detected custom session(s): Hyprland ($guided_entry)"* &&
+  "$guided_quit_out" == *"$guided_quit_menu"* ]]; then
+  pass "--guided discovers desktops and custom sessions once for preflight and the selection menu"
+else
+  fail "--guided discovery (package queries=$guided_pkg_queries session scans=$guided_session_scans output=$guided_quit_out)"
+fi
+mkdir -p "$guided_case/getty.d"
+guided_override="$guided_case/getty.d/lightxdm-autologin.conf"
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$guided_override"
+guided_override_before="$(sha256sum <"$guided_override")"
+guided_decline_out="$(printf '4\n1\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  AUTOLOGIN_DROPIN_DIR="$guided_case/getty.d" DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided 2>&1)"
+guided_decline_rc=$?
+guided_eof_out="$(printf '4\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided 2>&1)"
+guided_eof_rc=$?
+if [[ $guided_quit_rc -ne 0 ||
+  $guided_decline_rc -ne 0 || "$guided_decline_out" != *"Equivalent command:"*"--de xfce --password-login"* ||
+  "$guided_decline_out" != *"TTY1 autologin: disable ($guided_override)"* ||
+  "$(sha256sum <"$guided_override")" != "$guided_override_before" ||
+  "$guided_decline_out" != *"Cancelled by user; no changes were made."* ||
+  $guided_eof_rc -ne 1 || "$guided_eof_out" != *"Input closed (EOF)"* ||
+  -s "$guided_case/sudo.log" ]] || ! grep -Fxq '=> Cancelled by user; no changes were made.' "$guided_quit_trace"; then
+  guided_ok=0
+  guided_report+=" [cancel/eof quit=$guided_quit_rc:$guided_quit_out decline=$guided_decline_rc:$guided_decline_out eof=$guided_eof_rc:$guided_eof_out]"
+fi
+
+# Change the selected entry after the preview succeeds and the user confirms the live install.
+cp -R "$guided_case/sess" "$guided_case/changed_sess"
+guided_changed_entry="$guided_case/changed_sess/usr/share/wayland-sessions/hyprland.desktop"
+# shellcheck disable=SC2016  # Expand the entry path in the child shell at confirmation.
+guided_changed_out="$(printf '1\n1\ny\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/changed_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" GUIDED_ENTRY="$guided_changed_entry" \
+  bash -c '
+    source "$1"
+    log() {
+      echo "=> $1" >&2
+      if [[ $1 == "Running: "* ]]; then
+        printf "%s\n" "[Desktop Entry]" "Exec=/usr/bin/missing-after-preview" >"$GUIDED_ENTRY"
+      fi
+    }
+    main --guided
+  ' _ "$REPO_ROOT/install.sh" 2>&1)"
+guided_changed_rc=$?
+if [[ $guided_changed_rc -eq 1 && "$guided_changed_out" == *"Apply these changes now? [y/N]:"* &&
+  "$guided_changed_out" == *"Session entry command not found: /usr/bin/missing-after-preview ($guided_changed_entry)"* &&
+  ! -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" && ! -s "$guided_case/sudo.log" ]]; then
+  pass "--guided revalidates the selected session before applying changes"
+else
+  fail "--guided changed session (status=$guided_changed_rc output=$guided_changed_out)"
+fi
+
+guided_live_log="$guided_case/live.log"
+cat >"$guided_case/run_live.sh" <<'EOF'
+#!/bin/bash
+source "$1/install.sh"
+check_root() { :; }
+authenticate_sudo() { printf 'sudo:%s\n' "${2:-}" >>"$GUIDED_LOG"; }
+check_template_syntax() { :; }
+check_tty1_getty() { :; }
+check_template_not_self() { :; }
+if [[ "${GUIDED_REAL_PKG:-0}" == "1" ]]; then
+  sudo() { "$@"; }
+  disable_display_managers() { printf 'dm\n' >>"$GUIDED_LOG"; }
+else
+  install_packages() { printf 'pkg:%s\n' "$1" >>"$GUIDED_LOG"; }
+  disable_display_managers() { :; }
+fi
+check_session_commands() { :; }
+copy_dotfiles() { printf 'copy:%s\n' "$1" >>"$GUIDED_LOG"; }
+apply_shell_hook() {
+  if [[ "${2:-0}" == 1 ]]; then
+    printf 'Would install lightXDM shell hook (%s)\n' "$1"
+  else
+    printf 'hook:%s:%s\n' "$1" "$2" >>"$GUIDED_LOG"
+  fi
+}
+_login_mode_sudo_script() { printf 'login:%s\n' "${*:2}" >>"$GUIDED_LOG"; }
+configure_pam() { printf 'pam:%s\n' "$1" >>"$GUIDED_LOG"; }
+configure_gnome_session_type() { :; }
+save_install_choices() { printf 'save:%s\n' "$1" >>"$GUIDED_LOG"; }
+main --guided
+EOF
+guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=otheruser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_live_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_live_rc=$?
+guided_pkg_fail_log="$guided_case/live_pkg_fail.log"
+: >"$guided_pkg_fail_log"
+mkdir -p "$guided_case/pkg_fail_home" "$guided_case/empty_db"
+guided_pkg_fail_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/pkg_fail_home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  PACMAN_DB_DIR="$guided_case/empty_db" GUIDED_REAL_PKG=1 GUIDED_LOG="$guided_pkg_fail_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_pkg_fail_rc=$?
+set -e
+guided_live_steps="$(cat "$guided_live_log" 2>/dev/null || true)"
+if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --password-login --setup-shell fish"* ||
+  "$guided_live_out" != *"lightXDM install complete!"* ||
+  "$(grep -Fxc 'id -un' "$guided_live_log")" != 1 ||
+  "$guided_live_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nhook:fish:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ]]; then
+  guided_ok=0
+  guided_report+=" [live confirm rc=$guided_live_rc steps=$guided_live_steps out=$guided_live_out]"
+fi
+guided_pkg_fail_steps="$(cat "$guided_pkg_fail_log" 2>/dev/null || true)"
+if [[ $guided_pkg_fail_rc -eq 0 ||
+  "$guided_pkg_fail_out" != *"Installing required packages for xfce..."* ||
+  "$guided_pkg_fail_out" != *"Install stopped during install_packages; already done: none"* ||
+  "$guided_pkg_fail_out" == *"lightXDM install complete!"* ||
+  "${guided_pkg_fail_steps##*sudo:testuser}" != $'\npacman:-S' ]]; then
+  guided_ok=0
+  guided_report+=" [live pacman fail rc=$guided_pkg_fail_rc steps=$guided_pkg_fail_steps out=$guided_pkg_fail_out]"
+fi
+
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
+chmod +x "$guided_case/bin/uwsm"
+mkdir -p "$guided_case/uwsm_yes_home" "$guided_case/uwsm_no_home" "$guided_case/uwsm_entry_sess/usr/share/wayland-sessions"
+guided_uwsm_live_yes_log="$guided_case/uwsm_live_yes.log"
+: >"$guided_uwsm_live_yes_log"
+guided_uwsm_live_no_log="$guided_case/uwsm_live_no.log"
+: >"$guided_uwsm_live_no_log"
+set +e
+guided_uwsm_live_yes_out="$(printf '1\ny\n1\ny\n' | env HOME="$guided_case/uwsm_yes_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_uwsm_live_yes_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_uwsm_live_yes_rc=$?
+guided_uwsm_existing_out="$(printf '1\n1\n' | env HOME="$guided_case/uwsm_yes_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_existing_rc=$?
+guided_uwsm_live_no_out="$(printf '1\nn\n1\ny\n' | env HOME="$guided_case/uwsm_no_home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_uwsm_live_no_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_uwsm_live_no_rc=$?
+mkdir -p "$guided_case/uwsm_entry_sess/usr/bin"
+printf '#!/bin/bash\nexit 0\n' >"$guided_case/uwsm_entry_sess/usr/bin/fake-hyprland"
+chmod +x "$guided_case/uwsm_entry_sess/usr/bin/fake-hyprland"
+cat >"$guided_case/uwsm_entry_sess/usr/share/wayland-sessions/hyprland-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (uwsm)
+Exec=uwsm start -- /usr/bin/fake-hyprland
+DesktopNames=Hyprland
+EOF
+guided_uwsm_already_out="$(printf '1\n1\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/uwsm_entry_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_uwsm_already_rc=$?
+set -e
+rm -f "$guided_case/bin/uwsm"
+if [[ $guided_uwsm_live_yes_rc -ne 0 ||
+  "$guided_uwsm_live_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_live_yes_out" != *"Running:"*"--install-session "*"hyprland.desktop --wayland --uwsm"* ]] ||
+  ! grep -Fxq 'exec uwsm start -- /usr/bin/fake-hyprland' "$guided_case/uwsm_yes_home/.config/lightxdm/.wayland-session-hyprland" ||
+  [[ $guided_uwsm_existing_rc -ne 0 ||
+  "$guided_uwsm_existing_out" == *"Start the compositor through uwsm"* ||
+  "$guided_uwsm_existing_out" == *"--uwsm"* ||
+  "$guided_uwsm_existing_out" != *"template=reuse $guided_case/uwsm_yes_home/.config/lightxdm/.wayland-session-hyprland"* ||
+  $guided_uwsm_live_no_rc -ne 0 ||
+  "$guided_uwsm_live_no_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
+  "$guided_uwsm_live_no_out" == *"--wayland --uwsm"* ]] ||
+  ! grep -Fxq 'exec /usr/bin/fake-hyprland' "$guided_case/uwsm_no_home/.config/lightxdm/.wayland-session-hyprland" ||
+  [[ $guided_uwsm_already_rc -ne 0 ||
+  "$guided_uwsm_already_out" != *"hyprland-uwsm.desktop"* ||
+  "$guided_uwsm_already_out" == *"Start the compositor through uwsm"* ||
+  "$guided_uwsm_already_out" == *"--uwsm"* ]]; then
+  guided_ok=0
+  guided_report+=" [live uwsm yes=$guided_uwsm_live_yes_rc existing=$guided_uwsm_existing_rc no=$guided_uwsm_live_no_rc already=$guided_uwsm_already_rc]"
+fi
+
+mkdir -p "$guided_case/edge_ovf" "$guided_case/edge_sym" "$guided_case/edge_inc" "$guided_case/edge_ro"
+set +e
+guided_ovf_out="$(printf '18446744073709551617\n4\n1\nn\n' | env HOME="$guided_case/edge_ovf" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_ovf_rc=$?
+set -e
+if [[ $guided_ovf_rc -ne 0 || "$guided_ovf_out" != *"Selection out of range (18446744073709551617)"* ||
+  "$guided_ovf_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+  guided_ok=0
+  guided_report+=" [step1 overflow rc=$guided_ovf_rc out=$guided_ovf_out]"
+fi
+
+: >"$guided_case/edge_sym/ztarget"
+ln -s ztarget "$guided_case/edge_sym/.zprofile"
+set +e
+guided_sym_out="$(printf '1\n1\n' | env HOME="$guided_case/edge_sym" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_sym_rc=$?
+set -e
+if [[ $guided_sym_rc -ne 0 || "$guided_sym_out" != *"Refusing symlinked shell configuration file"* ||
+  "$guided_sym_out" != *"--shell-snippet zsh"* ||
+  "$guided_sym_out" != *"Guided dry run complete"* ||
+  "$guided_sym_out" == *"Configure auto-start hook"* ||
+  "$guided_sym_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
+  guided_ok=0
+  guided_report+=" [symlink zprofile fallback rc=$guided_sym_rc out=$guided_sym_out]"
+fi
+
+printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$guided_case/edge_inc/.zprofile"
+set +e
+guided_inc_out="$(printf '1\n1\n' | env HOME="$guided_case/edge_inc" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
+guided_inc_rc=$?
+set -e
+if [[ $guided_inc_rc -ne 0 || "$guided_inc_out" != *"Found incomplete lightXDM hook markers"* ||
+  "$guided_inc_out" != *"--shell-snippet zsh"* ||
+  "$guided_inc_out" != *"Guided dry run complete"* ||
+  "$guided_inc_out" == *"Configure auto-start hook"* ||
+  "$guided_inc_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
+  guided_ok=0
+  guided_report+=" [incomplete markers fallback rc=$guided_inc_rc out=$guided_inc_out]"
+fi
+
+: >"$guided_case/edge_ro/.zprofile"
+chmod 444 "$guided_case/edge_ro/.zprofile"
+guided_ro_log="$guided_case/live_ro.log"
+set +e
+guided_ro_out="$(printf '4\n1\ny\n' | env HOME="$guided_case/edge_ro" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_ro_log" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_ro_rc=$?
+set -e
+guided_ro_steps="$(cat "$guided_ro_log" 2>/dev/null || true)"
+chmod 644 "$guided_case/edge_ro/.zprofile" 2>/dev/null || true
+if [[ $guided_ro_rc -ne 0 || "$guided_ro_out" != *"Cannot write shell configuration file"* ||
+  "$guided_ro_out" != *"--shell-snippet zsh"* ||
+  "$guided_ro_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+  "$guided_ro_out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+  "$guided_ro_out" != *"lightXDM install complete!"* ||
+  "$guided_ro_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ||
+  "$guided_ro_steps" == *"hook:"* ]]; then
+  guided_ok=0
+  guided_report+=" [readonly zprofile live rc=$guided_ro_rc steps=$guided_ro_steps out=$guided_ro_out]"
+fi
+
+if [[ $guided_ok -eq 1 ]]; then
+  pass "install.sh --guided interactive onboarding (preflight gate, custom/built-in menus, GNOME confirm, shell hook, preview, cancel/EOF, live confirm)"
+else
+  fail "install.sh --guided onboarding checks:$guided_report"
+fi
+
+# --login-mode <password|autologin>: option validation, dry-run previews, preflight guards, and live password <-> autologin round-trips
+lm_case="$TMP_DIR/login_mode"
+mkdir -p "$lm_case/home/.config/lightxdm" "$lm_case/home/.local/state/lightxdm" \
+  "$lm_case/etc/pam.d" "$lm_case/etc/lightxdm" "$lm_case/getty.d" "$lm_case/bin" "$lm_case/systemd_run"
+lm_sudo_log="$lm_case/sudo.log"
+: >"$lm_sudo_log"
+
+cat >"$lm_case/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >>"${LM_SUDO_LOG:-/dev/null}"
+if [[ "${1:-}" == "-n" ]]; then
+  shift
+  if [[ "${LM_SUDO_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+fi
+if [[ "${1:-}" == "-v" ]]; then
+  exit 0
+fi
+if [[ -n "${LM_SUDO_FAIL_CMD:-}" && "${1:-}" == "$LM_SUDO_FAIL_CMD" ]]; then
+  exit 1
+fi
+if [[ "${LM_USE_UNSHARE:-0}" == "1" ]]; then
+  exec unshare -r "$@"
+fi
+exec "$@"
+EOF
+
+cat >"$lm_case/bin/id" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-nG" ]]; then
+  echo "wheel testuser"
+  exit 0
+fi
+if [[ "${1:-}" == "-un" ]]; then
+  echo "testuser"
+  exit 0
+fi
+exec /usr/bin/id "$@"
+EOF
+
+cat >"$lm_case/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
+  echo "testuser:x:1000:1000:Test User:/home/testuser:/bin/bash"
+  exit 0
+fi
+if [[ "${1:-}" == "passwd" && "${2:-}" == "otheruser" ]]; then
+  echo "otheruser:x:1002:1002:Other User:/home/otheruser:/bin/bash"
+  exit 0
+fi
+if [[ "${1:-}" == "passwd" && "${2:-}" == "nologinuser" ]]; then
+  echo "nologinuser:x:1001:1001:Locked:/home/nologinuser:/usr/bin/nologin"
+  exit 0
+fi
+exit 2
+EOF
+
+cat >"$lm_case/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"${LM_SYSCTL_LOG:-/dev/null}"
+if [[ "${1:-}" == "is-enabled" && "${2:-}" == "getty@tty1.service" ]]; then
+  echo "${LM_GETTY_STATE:-enabled}"
+  [[ "${LM_GETTY_STATE:-enabled}" == "masked" ]] && exit 0
+  exit 0
+fi
+if [[ "$1" == daemon-reload ]]; then
+  exit "${LM_GETTY_RELOAD_RC:-0}"
+fi
+if [[ "$1" == show && " $* " == *" getty@tty1.service "* ]]; then
+  printf 'LoadState=%s\nFragmentPath=%s/getty@.service\nDropInPaths=%s\n' \
+    "${LM_GETTY_LOAD_STATE:-loaded}" "$SYSTEMD_RUN_DIR" "${LM_GETTY_DROPINS:-}"
+  exec_start="${LM_GETTY_EXEC-/usr/bin/agetty --noreset --noclear - linux}"
+  if [[ -n "$exec_start" ]]; then
+    printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
+      "${exec_start%% *}" "$exec_start"
+  else
+    echo 'ExecStart='
+  fi
+  exit "${LM_GETTY_SHOW_RC:-0}"
+fi
+if [[ "$1" == cat && "$2" == getty@tty1.service && -n "${LM_GETTY_CAT:-}" ]]; then
+  cat -- "$LM_GETTY_CAT"
+fi
+exit 0
+EOF
+
+chmod +x "$lm_case/bin/sudo" "$lm_case/bin/id" "$lm_case/bin/getent" "$lm_case/bin/systemctl"
+
+lm_ok=1
+lm_report=""
+
+run_lm_cmd() {
+  env -u SUDO_USER \
+    HOME="$lm_case/home" \
+    USER="${LM_USER:-testuser}" \
+    XDG_STATE_HOME="$lm_case/home/.local/state" \
+    PATH="$lm_case/bin:$PATH" \
+    LOGIN_FILE="$lm_case/etc/pam.d/login" \
+    PAM_KEYRING_STATE="$lm_case/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$lm_case/etc/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$lm_case/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$lm_case/getty.d" \
+    DM_STATE_FILE="$lm_case/etc/lightxdm/disabled-display-managers" \
+    POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" \
+    SYSTEMD_RUN_DIR="$lm_case/systemd_run" \
+    LM_SUDO_LOG="$lm_sudo_log" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$lm_case/etc/pam.d/login"
+cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
+printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+
+for bad_lm in \
+  "--login-mode" \
+  "--login-mode bogus" \
+  "--login-mode --dry-run" \
+  "--login-mode autologin --de xfce" \
+  "--login-mode autologin --keyring gnome" \
+  "--login-mode autologin --no-keyring" \
+  "--login-mode password --keyring gnome --no-keyring" \
+  "--login-mode password --autologin" \
+  "--login-mode password --password-login" \
+  "--de xfce --dry-run --no-keyring --password-login --autologin" \
+  "--de xfce --dry-run --no-keyring --autologin --password-login" \
+  "--login-mode password --pam-only --de xfce" \
+  "--login-mode password --update" \
+  "--login-mode password --fix" \
+  "--login-mode password --recover" \
+  "--login-mode password --guided" \
+  "--login-mode password --status" \
+  "--login-mode password --json" \
+  "--login-mode password --no-packages" \
+  "--login-mode password --setup-shell zsh" \
+  "--status --login-mode password" \
+  "--update --login-mode password" \
+  "--login-mode password --de xfce --keyring gnome"; do
+  : >"$lm_sudo_log"
+  read -r -a bad_lm_argv <<<"$bad_lm"
+  set +e
+  bad_lm_out="$(run_lm_cmd "${bad_lm_argv[@]}" 2>&1)"
+  bad_lm_rc=$?
+  set -e
+  if [[ $bad_lm_rc -eq 0 || -s "$lm_sudo_log" ]]; then
+    lm_ok=0
+    lm_report+=" [bad_combo($bad_lm) rc=$bad_lm_rc sudo=$(cat "$lm_sudo_log") out=$bad_lm_out]"
+  fi
+done
+
+# --login-mode password without saved install-choices or --de fails cleanly before sudo
+rm -f "$lm_case/home/.local/state/lightxdm/install-choices"
+: >"$lm_sudo_log"
+set +e
+lm_nochoices_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_nochoices_rc=$?
+set -e
+if [[ $lm_nochoices_rc -eq 0 || -s "$lm_sudo_log" || "$lm_nochoices_out" != *"No saved install choices"* ]]; then
+  lm_ok=0
+  lm_report+=" [no-choices rc=$lm_nochoices_rc out=$lm_nochoices_out]"
+fi
+
+# Dry-run previews for both directions leave files untouched and invoke zero sudo
+printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"
+cat >>"$lm_case/etc/pam.d/login" <<'EOF'
+auth       optional   pam_gnome_keyring.so
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+lm_login_before="$(sha256sum <"$lm_case/etc/pam.d/login")"
+: >"$lm_sudo_log"
+set +e
+lm_dry_auto_out="$(LM_USER=otheruser run_lm_cmd --login-mode autologin --dry-run 2>&1)"
+lm_dry_auto_rc=$?
+set -e
+if [[ $lm_dry_auto_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$(sha256sum <"$lm_case/etc/pam.d/login")" != "$lm_login_before" ||
+  "$lm_dry_auto_out" != *"Login mode: autologin (dry run"* ||
+  "$lm_dry_auto_out" != *"Would restore $lm_case/etc/pam.d/login from backup"* ||
+  "$lm_dry_auto_out" != *"Would remove $lm_case/etc/lightxdm/pam-keyring"* ||
+  "$lm_dry_auto_out" != *"Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged."* ||
+  "$lm_dry_auto_out" != *"TTY1 autologin: enable for testuser ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [dry-autologin rc=$lm_dry_auto_rc out=$lm_dry_auto_out]"
+fi
+
+# A legacy lightXDM override.conf is previewed as removed, not as a later ExecStart= override.
+mkdir -p "$lm_case/getty.d"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/override.conf"
+set +e
+lm_dry_legacy_out="$(run_lm_cmd --login-mode autologin --dry-run 2>&1)"
+lm_dry_legacy_rc=$?
+set -e
+rm -f "$lm_case/getty.d/override.conf"
+if [[ $lm_dry_legacy_rc -ne 0 ||
+  "$lm_dry_legacy_out" != *"Would remove legacy autologin override: $lm_case/getty.d/override.conf"* ||
+  "$lm_dry_legacy_out" == *"override.conf overrides autologin with a later ExecStart= setting"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-autologin-legacy rc=$lm_dry_legacy_rc out=$lm_dry_legacy_out]"
+fi
+
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+printf '[Service]\nExecStart=/usr/bin/agetty --autologin foreignuser tty1\n' >"$lm_case/getty.d/00-foreign.conf"
+: >"$lm_sudo_log"
+set +e
+lm_dry_pw_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_dry_pw_rc=$?
+set -e
+if [[ $lm_dry_pw_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_dry_pw_out" != *"Login mode: password (de=gnome, keyring=gnome; dry run"* ||
+  "$lm_dry_pw_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_dry_pw_out" != *"Warning: $lm_case/getty.d/00-foreign.conf still enables autologin."* ||
+  "$lm_dry_pw_out" != *"PAM keyring: $lm_case/etc/pam.d/login"* ||
+  "$lm_dry_pw_out" != *"GNOME session type: $lm_case/etc/pam.d/login"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password rc=$lm_dry_pw_rc out=$lm_dry_pw_out]"
+fi
+: >"$lm_sudo_log"
+set +e
+lm_dry_pw_nk_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_rc=$?
+set -e
+if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$(sha256sum <"$lm_case/etc/pam.d/login")" != "$lm_login_before" ||
+  "$lm_dry_pw_nk_out" != *"Login mode: password (de=gnome, keyring=none (--no-keyring); dry run"* ||
+  "$lm_dry_pw_nk_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_dry_pw_nk_out" != *"PAM keyring: skipped (--no-keyring)"* ||
+  "$lm_dry_pw_nk_out" != *"Would restore $lm_case/etc/pam.d/login from backup"* ||
+  "$lm_dry_pw_nk_out" != *"Would remove $lm_case/etc/lightxdm/pam-keyring"* ||
+  "$lm_dry_pw_nk_out" != *"GNOME session type: $lm_case/etc/pam.d/login"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
+fi
+# A later plain ExecStart= drop-in masks lightXDM's: the preview still plans the removal and stays quiet about the mask.
+# shellcheck disable=SC2016  # the drop-in holds a literal $TERM
+printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --noclear %%I $TERM\n' >"$lm_case/getty.d/zz-custom.conf"
+set +e
+lm_dry_pw_mask_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_dry_pw_mask_rc=$?
+set -e
+rm -f "$lm_case/getty.d/zz-custom.conf"
+if [[ $lm_dry_pw_mask_rc -ne 0 ||
+  "$lm_dry_pw_mask_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_dry_pw_mask_out" == *"overrides autologin with a later ExecStart="* ||
+  "$lm_dry_pw_mask_out" == *"lightxdm-autologin.conf still enables autologin"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-masked-dropin rc=$lm_dry_pw_mask_rc out=$lm_dry_pw_mask_out]"
+fi
+chmod 000 "$lm_case/etc/pam.d/login"
+set +e
+lm_dry_pw_nk_root_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_root_rc=$?
+set -e
+chmod 644 "$lm_case/etc/pam.d/login"
+if [[ $EUID -ne 0 && ( $lm_dry_pw_nk_root_rc -ne 0 || "$lm_dry_pw_nk_root_out" == *"is missing"* ||
+  "$lm_dry_pw_nk_root_out" == *"rerun with sudo --dry-run"* ||
+  "$lm_dry_pw_nk_root_out" != *"unknown (needs root — inspect with: sudo bash "*"/uninstall.sh --keyring-only --dry-run)."* ) ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring-root-only-login rc=$lm_dry_pw_nk_root_rc out=$lm_dry_pw_nk_root_out]"
+fi
+mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.moved"
+set +e
+lm_dry_pw_nk_missing_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)"
+lm_dry_pw_nk_missing_rc=$?
+set -e
+mv "$lm_case/etc/pam.d/login.moved" "$lm_case/etc/pam.d/login"
+if [[ $lm_dry_pw_nk_missing_rc -ne 1 || "$lm_dry_pw_nk_missing_out" != *"ERROR: $lm_case/etc/pam.d/login is missing; lightXDM will not create it."* ||
+  "$lm_dry_pw_nk_missing_out" == *"Would restore"* ]]; then
+  lm_ok=0
+  lm_report+=" [dry-password-no-keyring-missing-login rc=$lm_dry_pw_nk_missing_rc out=$lm_dry_pw_nk_missing_out]"
+fi
+rm -f "$lm_case/getty.d/00-foreign.conf"
+
+# Masked or disabled getty@tty1.service aborts before touching PAM or autologin
+: >"$lm_sudo_log"
+set +e
+lm_masked_out="$(LM_GETTY_STATE=masked run_lm_cmd --login-mode autologin 2>&1)"
+lm_masked_rc=$?
+lm_disabled_out="$(LM_GETTY_STATE=disabled run_lm_cmd --login-mode autologin 2>&1)"
+lm_disabled_rc=$?
+set -e
+if [[ $lm_masked_rc -eq 0 || -s "$lm_sudo_log" || "$lm_masked_out" != *"getty@tty1.service is masked"* ]]; then
+  lm_ok=0
+  lm_report+=" [masked-getty rc=$lm_masked_rc out=$lm_masked_out]"
+fi
+if [[ $lm_disabled_rc -eq 0 || -s "$lm_sudo_log" || "$lm_disabled_out" != *"getty@tty1.service is disabled"* || "$lm_disabled_out" != *"sudo systemctl enable getty@tty1.service"* ]]; then
+  lm_ok=0
+  lm_report+=" [disabled-getty rc=$lm_disabled_rc out=$lm_disabled_out]"
+fi
+
+# Non-interactive sudo failure aborts cleanly without mutating PAM or autologin
+: >"$lm_sudo_log"
+set +e
+lm_ni_fail_out="$(LM_SUDO_FAIL=1 run_lm_cmd --login-mode password --non-interactive 2>&1)"
+lm_ni_fail_rc=$?
+set -e
+if [[ $lm_ni_fail_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || "$lm_ni_fail_out" != *"Failed to authenticate with sudo"* ]]; then
+  lm_ok=0
+  lm_report+=" [ni-fail rc=$lm_ni_fail_rc out=$lm_ni_fail_out]"
+fi
+
+# A password switch needs a login authentication stack before disabling autologin.
+mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.saved"
+for lm_stack in missing comments; do
+  lm_pam_error='is missing; lightXDM will not create it'
+  if [[ "$lm_stack" == comments ]]; then
+    printf '#%%PAM-1.0\n' >"$lm_case/etc/pam.d/login"
+    lm_pam_error='missing an active authentication rule'
+  fi
+  lm_missing_pam_rc=0
+  lm_missing_pam_out="$(run_lm_cmd --login-mode password --non-interactive 2>&1)" || lm_missing_pam_rc=$?
+  if [[ $lm_missing_pam_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || "$lm_missing_pam_out" != *"$lm_pam_error"* ]]; then
+    lm_ok=0
+    lm_report+=" [$lm_pam_error before disable rc=$lm_missing_pam_rc out=$lm_missing_pam_out]"
+  fi
+done
+mv "$lm_case/etc/pam.d/login.saved" "$lm_case/etc/pam.d/login"
+
+# Symlinked /etc/lightxdm aborts --login-mode password before disabling autologin
+mv "$lm_case/etc/lightxdm" "$lm_case/etc/lightxdm.real"
+ln -s "$lm_case/etc/lightxdm.real" "$lm_case/etc/lightxdm"
+set +e
+lm_sym_dir_out="$(run_lm_cmd --login-mode password --non-interactive 2>&1)"
+lm_sym_dir_rc=$?
+set -e
+rm -f "$lm_case/etc/lightxdm"
+mv "$lm_case/etc/lightxdm.real" "$lm_case/etc/lightxdm"
+if [[ $lm_sym_dir_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  "$lm_sym_dir_out" != *"or its directory is a symlink"* ]]; then
+  lm_ok=0
+  lm_report+=" [symlink-state-dir rc=$lm_sym_dir_rc out=$lm_sym_dir_out]"
+fi
+
+# Unreadable PAM/drop-in preview shows unknown (needs root) cleanly
+chmod 000 "$lm_case/etc/pam.d/login" "$lm_case/getty.d"
+set +e
+lm_unread_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_unread_rc=$?
+set -e
+chmod 644 "$lm_case/etc/pam.d/login"
+chmod 755 "$lm_case/getty.d"
+if [[ $lm_unread_rc -ne 0 || "$lm_unread_out" != *"unknown (needs root"* ]]; then
+  lm_ok=0
+  lm_report+=" [unreadable-dry rc=$lm_unread_rc out=$lm_unread_out]"
+fi
+
+# Non-root live round-trip simulation using copied scripts (covers real configure_pam, configure_gnome_session_type, uninstall --keyring-only, enable-autologin)
+mkdir -p "$lm_case/sim/pam" "$lm_case/sim/dotfiles"
+cp "$REPO_ROOT/install.sh" "$lm_case/sim/install.sh"
+cp -r "$REPO_ROOT/lib" "$lm_case/sim/"
+cp "$REPO_ROOT/pam/gnome-session-type.conf" "$lm_case/sim/pam/gnome-session-type.conf"
+sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/uninstall.sh" >"$lm_case/sim/uninstall.sh"
+sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$lm_case/sim/enable-autologin.sh"
+chmod +x "$lm_case/sim/install.sh" "$lm_case/sim/uninstall.sh" "$lm_case/sim/enable-autologin.sh"
+
+# Pause a live update at its first PAM snapshot. All other writers must see a
+# busy machine, and killing the update must allow a new install to finish.
+machine_login_lock_case() (
+  local machine="$TMP_DIR/machine-lock" holder ready out
+  local state="$machine/etc/lightxdm" login="$machine/etc/login"
+  local fixture=(env HOME="$machine/home" USER=testuser XDG_STATE_HOME="$machine/home/.local/state"
+    MACHINE_OWNER_FILE="$state/owner-uid" DM_STATE_FILE="$state/disabled-display-managers"
+    LOGIN_FILE="$login" PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" OVERRIDE_DIR="$machine/getty.d"
+    AUTOLOGIN_DROPIN_DIR="$machine/getty.d" DISPLAY_MANAGER_LINK="$machine/display-manager.service"
+    POLKIT_RULE="$machine/polkit" STUB_LOG="$machine/log" PATH="$machine/bin:$sudo_pw_dir:$PATH")
+  mkdir -p "$machine"/{bin,etc,home}
+  cp "$TMP_DIR/gnome-original" "$login"
+  cat >"$machine/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$1" in
+  list-unit-files) echo "$TEST_DM enabled" ;;
+  is-enabled) [[ "$2" == "$TEST_DM" || "$2" == getty@tty1.service ]] && echo enabled ;;
+  disable) echo "$2" >>"$STUB_LOG" ;;
+esac
+EOF
+  chmod +x "$machine/bin/systemctl"
+  local install=(bash "$REPO_ROOT/install.sh")
+  "${fixture[@]}" TEST_DM=sddm.service "${install[@]}" --de xfce --no-packages || return 1
+
+  # exec makes the coprocess PID the installer itself. The pipes synchronize
+  # at start_update_run without sleeps or a child process holding the lock.
+  # shellcheck disable=SC2016
+  coproc { exec "${fixture[@]}" TEST_DM=gdm.service bash -c '
+    source "$1"
+    start_update_run() { echo ready; IFS= read -r -t 30 _ || exit 1; }
+    main --update
+  ' _ "$REPO_ROOT/install.sh"; }
+  holder=$!
+  trap 'kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true' EXIT
+  IFS= read -r -t 10 -u "${COPROC[0]}" ready && [[ "$ready" == ready ]] || return 1
+
+  expect_busy() {
+    if out="$("${fixture[@]}" TEST_DM=gdm.service "$@" 2>&1)" || [[ "$out" != *"Machine login configuration is busy"* ]]; then
+      echo "Expected busy from $*: $out"
+      return 1
+    fi
+  }
+  expect_busy "${install[@]}" --de gnome --no-packages --no-keyring || return 1
+  expect_busy "${install[@]}" --update || return 1
+  expect_busy "${install[@]}" --fix --de gnome || return 1
+  expect_busy "${install[@]}" --pam-only --de gnome || return 1
+  expect_busy "${install[@]}" --login-mode autologin || return 1
+  # An independently opened directory on stdin confers no lock.
+  expect_busy bash "$lm_case/sim/enable-autologin.sh" --disable <"$state" || return 1
+  expect_busy bash "$lm_case/sim/uninstall.sh" --keyring-only || return 1
+  if [[ $can_unshare -eq 1 ]]; then
+    expect_busy TARGET_HOME="$machine/home" STUB_HOME_UID="$EUID" unshare -r bash "$REPO_ROOT/uninstall.sh" || return 1
+    expect_busy unshare -r bash "$REPO_ROOT/install.sh" --set-owner "$(command -p id -un)" || return 1
+  fi
+
+  kill -TERM "$holder" || return 1
+  wait "$holder" && return 1
+  trap - EXIT
+  "${fixture[@]}" TEST_DM=gdm.service "${install[@]}" --de gnome --no-packages --no-keyring || return 1
+  [[ "$(<"$state/disabled-display-managers")" == $'sddm.service\ngdm.service' && "$(<"$state/pam-keyring")" == gnome ]] &&
+    grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$login" && grep -Fxq "$gnome_marker" "$login" &&
+    cmp -s "$login.lightxdm.bak" "$TMP_DIR/gnome-original"
+)
+if output="$(machine_login_lock_case 2>&1)"; then
+  pass "a live update excludes machine login changes and releases its lock on termination, preserving PAM and rollback records"
+else
+  fail "overlapping machine login commands (output=$output)"
+fi
+
+run_lm_sim_cmd() {
+  env -u SUDO_USER \
+    HOME="$lm_case/home" \
+    USER="${LM_USER:-testuser}" \
+    XDG_STATE_HOME="$lm_case/home/.local/state" \
+    PATH="$lm_case/bin:$PATH" \
+    LOGIN_FILE="$lm_case/etc/pam.d/login" \
+    PAM_KEYRING_STATE="$lm_case/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$lm_case/etc/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$lm_case/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$lm_case/getty.d" \
+    DM_STATE_FILE="$lm_case/etc/lightxdm/disabled-display-managers" \
+    POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" \
+    SYSTEMD_RUN_DIR="$lm_case/systemd_run" \
+    LM_SUDO_LOG="$lm_sudo_log" \
+    bash ${LM_XTRACE:+-x} "$lm_case/sim/install.sh" "$@"
+}
+
+# A refused home holds a matching record. Trace file paths even inside quiet desktop lookups.
+login_choices_home_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/login-choices-home" args
+  local choices="$lm_case/users/testuser/.local/state/lightxdm/install-choices"
+  local login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log" trace="$lm_case/trace"
+  local before=$'de=gnome\nno_packages=1\nno_keyring=1' argv=()
+  mkdir -p "${choices%/*}" "${login%/*}" "$lm_case/etc/lightxdm" "$lm_case/getty.d" "$lm_case/systemd_run"
+  ln -s "$original/bin" "$lm_case/bin"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s users/testuser "$lm_case/home"
+  chmod 755 "$lm_case"
+  chmod 775 "$lm_case/users"
+  export LIGHTXDM_TRUSTED_ROOT="$lm_case"
+  cp "$TMP_DIR/gnome-original" "$login"
+  printf '%s\n' "$before" >"$choices"
+  for args in "--pam-only" "--pam-only --de gnome --dry-run" "--pam-only --no-keyring" "--pam-only --de sway --no-keyring" \
+    "--login-mode password --dry-run" "--login-mode password --de gnome --no-keyring" "--login-mode autologin"; do
+    read -r -a argv <<<"$args"
+    if LM_XTRACE=1 run_lm_sim_cmd "${argv[@]}" >"$trace" 2>&1 ||
+      ! grep -Fq "=> Refusing unsafe home directory: $lm_case/home" "$trace" ||
+      grep -Fq '/lightxdm/install-choices' "$trace" || [[ -s "$lm_sudo_log" ]]; then
+      echo "$args"
+      grep '^=> ' "$trace"
+      return 1
+    fi
+  done
+  if ! LM_XTRACE=1 run_lm_sim_cmd --pam-only --de gnome --no-keyring >"$trace" 2>&1 ||
+    grep -Fq '/lightxdm/install-choices' "$trace" || [[ "$(<"$choices")" != "$before" ]] || ! grep -Fxq "$gnome_marker" "$login"; then
+    echo "--pam-only --de gnome --no-keyring"
+    grep '^=> ' "$trace"
+    return 1
+  fi
+
+  chmod 755 "$lm_case/users"
+  run_lm_sim_cmd --pam-only || return 1
+  [[ "$(<"$choices")" == *$'keyring=gnome\nno_keyring=0' ]] || return 1
+  run_lm_sim_cmd --login-mode autologin || return 1
+  [[ "$(<"$choices")" == *$'keyring=gnome\nno_keyring=1' ]]
+)
+if output="$(login_choices_home_case 2>&1)"; then
+  pass "PAM and login modes use choices only through a trusted home and explicit built-in PAM repair skips user state"
+else
+  fail "PAM and login modes with a linked home (output=$output)"
+fi
+
+# Fail real switch operations in the simulated-root fixture, including cleanup after
+# PAM was published and its original backup consumed. Compare the entire prior setup.
+autologin_switch_failure_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/autologin-switch-$1" fault="$1" output
+  local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "$lm_case/bin"
+  [[ "$fault" == offline-reload ]] || mkdir "$lm_case/systemd_run"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin/"{sudo,id,getent} "$lm_case/bin/"
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+  cp -- "$choices" "$lm_case/choices.before"
+  printf 'auth include system-local-login\nsession include system-local-login\n' >"$pam/stack"
+  ln -s stack "$pam/login"
+  local backup="$pam/login.lightxdm.bak"
+  if [[ "$fault" == pam ]]; then
+    backup="$pam/login.lightxde.bak.100"
+    printf 'later backup\n' >"$pam/login.lightxde.bak.200"
+  fi
+  cp -- "$pam/stack" "$backup"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam/stack"
+  chmod 640 "$pam/stack"
+  ln "$pam/stack" "$lm_case/original-stack"
+  printf 'gnome\n' >"$record_dir/pam-keyring"
+  if [[ "$fault" == pam* || "$fault" == *reload ]]; then
+    printf '[Service]\nEnvironment=LANG=C\n' >"$dropins/override.conf"
+  else
+    printf '[Service]\nExecStart=/usr/bin/agetty --autologin olduser tty1\n' >"$lm_case/etc/old-getty"
+    ln -s ../etc/old-getty "$dropins/lightxdm-autologin.conf"
+    # shellcheck disable=SC2016  # systemd expands $TERM.
+    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM' >"$dropins/override.conf"
+  fi
+  cp -a -- "$lm_case/etc" "$lm_case/etc.before"
+  cp -a -- "$dropins" "$lm_case/getty.before"
+
+  cat >"$lm_case/bin/fault" <<'EOF'
+#!/usr/bin/env bash
+cmd="${0##*/}"
+fail=0
+case "$cmd:$LM_FAULT" in
+  chmod:stage) [[ "$1" != 644 || "${!#}" != "$OVERRIDE_DIR/"* ]] || fail=1 ;;
+  mv:rename) [[ "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
+  mv:pam-rename) [[ "${!#}" != "${LOGIN_FILE%/*}/stack" ]] || fail=1 ;;
+  mv:restore) [[ ! -e "$LM_INJECTED" || "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
+  rm:pam) [[ "${!#}" != "$PAM_KEYRING_STATE" ]] || fail=1 ;;
+  systemctl:*reload | systemctl:rollback | systemctl:restore)
+    if [[ "$1" == daemon-reload ]]; then
+      echo reload >>"$LM_RELOADS"
+      [[ "$LM_FAULT" == rollback || ! -e "$LM_INJECTED" ]] && fail=1
+    fi
+    ;;
+esac
+if [[ "$fail" == 1 ]]; then
+  echo "Injected $LM_FAULT failure" >&2
+  touch "$LM_INJECTED"
+  exit 1
+fi
+if [[ "$cmd" == systemctl ]]; then exec "$LM_SYSTEMCTL" "$@"; fi
+exec "/usr/bin/$cmd" "$@"
+EOF
+  chmod +x "$lm_case/bin/fault"
+  local cmd
+  for cmd in chmod mv rm systemctl; do ln -s fault "$lm_case/bin/$cmd"; done
+  export LM_FAULT="$fault" LM_INJECTED="$lm_case/injected" LM_RELOADS="$lm_case/reloads" LM_SYSTEMCTL="$original/bin/systemctl"
+  if output="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" ||
+    [[ ! -f "$LM_INJECTED" || "$output" == *"Login mode switched"* || "$output" == *"Autologin enabled for"* ]]; then
+    echo "$output"
+    return 1
+  fi
+  if [[ "$fault" == *reload || "$fault" == rollback ]]; then
+    [[ "$(<"$LM_RELOADS")" == $'reload\nreload' ]] || { echo "$output"; return 1; }
+    if [[ "$fault" == rollback && "$output" != *"rollback failed to reload"* ]]; then
+      echo "$output"
+      return 1
+    fi
+  fi
+  if [[ "$fault" == restore ]]; then
+    local originals=("$dropins"/.lightxdm-rollback.*)
+    if [[ ${#originals[@]} -ne 1 || ! -L "${originals[0]}" || "$output" != *"rollback failed restoring $dropins/lightxdm-autologin.conf"* ||
+      "$output" != *"${originals[0]}"* || "$(<"$LM_RELOADS")" != reload ]]; then
+      echo "$output"
+      return 1
+    fi
+    # The reported snapshot must recover the exact previous override.
+    mv -Tf -- "${originals[0]}" "$dropins/lightxdm-autologin.conf" || return 1
+  fi
+  diff -r --no-dereference -- "$lm_case/etc.before" "$lm_case/etc" &&
+    diff -r --no-dereference -- "$lm_case/getty.before" "$dropins" &&
+    [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
+    cmp -- "$choices" "$lm_case/choices.before"
+)
+for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore; do
+  if output="$(autologin_switch_failure_case "$lm_fault" 2>&1)"; then
+    if [[ "$lm_fault" == restore ]]; then
+      pass "autologin rollback reports the saved original when it cannot restore the drop-in"
+    else
+      pass "autologin switch preserves the previous login files and saved choices on $lm_fault failure"
+    fi
+  else
+    fail "autologin switch with $lm_fault failure (output=$output)"
+  fi
+done
+
+# A password switch must check the loaded command after removing the managed file, including on retry.
+lm_instance="$lm_case/getty.d/10-admin.conf"
+lm_template="$lm_case/getty@.service.d/20-admin login.conf"
+lm_terminal="$lm_case/getty.d/90-terminal.conf"
+lm_choices="$lm_case/home/.local/state/lightxdm/install-choices"
+mkdir -p "${lm_template%/*}"
+cat >"$lm_terminal" <<'EOF'
+[Service]
+Environment=LANG=C \
+  ExecStart=example
+EOF
+cp "$lm_case/etc/pam.d/login" "$lm_case/login.before"
+printf 'de=xfce\nno_packages=1\n' >"$lm_case/choices.before"
+for lm_check in instance template reload-error query-error empty custom login-options bad-unit; do
+  lm_pw_flags=()
+  lm_exec='/usr/bin/agetty --noclear tty1'
+  lm_source="" lm_paths="" lm_reload_rc=0 lm_show_rc=0 lm_load_state=loaded
+  lm_calls=$'systemctl daemon-reload\nsystemctl show'
+  case "$lm_check" in
+    instance) lm_source="$lm_instance"; lm_exec='/usr/bin/agetty --autologin=admin tty1' ;;
+    template) lm_source="$lm_template"; lm_exec='/sbin/agetty -a admin tty1'; lm_pw_flags=(--no-keyring) ;;
+    reload-error) lm_reload_rc=1; lm_calls='systemctl daemon-reload' ;;
+    query-error) lm_show_rc=1 ;;
+    empty) lm_exec=""; lm_pw_flags=(--no-keyring) ;;
+    custom) lm_exec='/usr/local/bin/tty-login tty1' ;;
+    login-options) lm_exec='/usr/bin/agetty -o -f admin tty1' ;;
+    bad-unit) lm_load_state=bad-setting ;;
+  esac
+  if [[ -n "$lm_source" ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-%s\n' "$lm_exec" >"$lm_source"
+    lm_paths="\"$lm_source\" $lm_terminal"
+    for lm_file in "$lm_source" "$lm_terminal"; do
+      printf '# %s\n' "$lm_file"
+      cat -- "$lm_file"
+    done >"$lm_case/getty.cat"
+  fi
+  if [[ "$lm_check" != template ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$lm_case/getty.d/lightxdm-autologin.conf"
+  fi
+  cp "$lm_case/choices.before" "$lm_choices"
+  : >"$lm_case/getty.log"
+  lm_pw_rc=0
+  lm_pw_out="$(LM_GETTY_EXEC="$lm_exec" LM_GETTY_DROPINS="$lm_paths" LM_GETTY_CAT="$lm_case/getty.cat" LM_GETTY_SHOW_RC="$lm_show_rc" \
+    LM_GETTY_LOAD_STATE="$lm_load_state" LM_GETTY_RELOAD_RC="$lm_reload_rc" LM_SYSCTL_LOG="$lm_case/getty.log" \
+    run_lm_sim_cmd --login-mode password "${lm_pw_flags[@]}" --non-interactive 2>&1)" || lm_pw_rc=$?
+  if [[ $lm_pw_rc -eq 0 || "$lm_pw_out" == *"Login mode switched"* || "$lm_pw_out" == *"Autologin disabled."* ||
+    "$lm_pw_out" != *"getty@tty1.service"* || -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    ( -n "$lm_source" && ( ! -f "$lm_source" || "$lm_pw_out" != *"still enables autologin"* ||
+      "$lm_pw_out" != *"$lm_source"* || "$lm_pw_out" == *"$lm_terminal"* ) ) ||
+    ( -z "$lm_source" && "$lm_pw_out" != *"Cannot verify TTY1 password login"* ) ||
+    "$(cat "$lm_case/getty.log")" != *"$lm_calls"* ]] ||
+    ! cmp -s "$lm_choices" "$lm_case/choices.before" || ! cmp -s "$lm_case/etc/pam.d/login" "$lm_case/login.before"; then
+    fail "password switch with $lm_check (rc=$lm_pw_rc, choices=$(cat "$lm_choices"), output=$lm_pw_out)"
+  else
+    pass "password switch verification ($lm_check) stops before changing PAM or saving choices"
+  fi
+  [[ -z "$lm_source" ]] || rm -f "$lm_source"
+done
+
+# A later password command wins even when an applicable file still contains --autologin.
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin admin tty1\n' >"$lm_instance"
+cat >"$lm_template" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear - ${TERM}
+EOF
+lm_pw_rc=0
+# shellcheck disable=SC2016  # systemd's argv contains literal \u and ${TERM}.
+lm_pw_out="$(LM_GETTY_EXEC='/sbin/agetty -o -p -- \u --noclear - ${TERM}' LM_GETTY_DROPINS="$lm_instance $lm_template" \
+  run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || lm_pw_rc=$?
+if [[ $lm_pw_rc -eq 0 && "$lm_pw_out" == *"Login mode switched to password login"* && "$lm_pw_out" != *"$lm_instance"* &&
+  -f "$lm_instance" && -f "$lm_template" ]] && grep -Fxq 'no_keyring=0' "$lm_choices"; then
+  pass "password switch accepts the effective password getty when it overrides autologin"
+else
+  fail "password switch with overridden autologin (rc=$lm_pw_rc, output=$lm_pw_out)"
+fi
+rm -f "$lm_instance" "$lm_template" "$lm_terminal"
+
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+cat >"$lm_case/etc/pam.d/login" <<EOF
+#%PAM-1.0
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$lm_case/etc/lightxdm/gnome-session-type.conf
+auth       include      system-local-login
+session    include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$lm_case/etc/lightxdm/gnome-session-type.conf"
+printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"
+printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+printf 'custom-edited-wayland\n' >"$lm_case/home/.wayland-session"
+chmod 755 "$lm_case/home/.wayland-session"
+
+set +e
+lm_sim_auto_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_auto_rc=$?
+set -e
+if [[ $lm_sim_auto_rc -ne 0 ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  -e "$lm_case/etc/lightxdm/pam-keyring" ||
+  ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+  "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+  ! grep -Fq -- '--autologin testuser ' "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-to-autologin rc=$lm_sim_auto_rc out=$lm_sim_auto_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+fi
+
+set +e
+lm_sim_pw_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_pw_rc=$?
+set -e
+if [[ $lm_sim_pw_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+  ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+  "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+  ! grep -Fxq 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       optional   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-to-password-gnome rc=$lm_sim_pw_rc out=$lm_sim_pw_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+fi
+
+# Idempotent re-run of password mode and custom sway --keyring kwallet switch
+set +e
+lm_sim_pw2_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_pw2_rc=$?
+set -e
+if [[ $lm_sim_pw2_rc -ne 0 || "$lm_sim_pw2_out" != *"already exists. Skipping."* ]]; then
+  lm_ok=0
+  lm_report+=" [sim-password-idempotent rc=$lm_sim_pw2_rc out=$lm_sim_pw2_out]"
+fi
+
+printf '#!/bin/bash\nexec sway\n' >"$lm_case/home/.config/lightxdm/.wayland-session-sway"
+ln -sf /bin/true "$lm_case/bin/sway"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring" "$lm_case/etc/lightxdm/gnome-session-type.conf"
+set +e
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+lm_sim_sway_inst_out="$(run_lm_sim_cmd --login-mode password --de sway --keyring kwallet --non-interactive 2>&1)"
+lm_sim_sway_inst_rc=$?
+set -e
+if [[ $lm_sim_sway_inst_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+  ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-kwallet-setup rc=$lm_sim_sway_inst_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_sim_sway_inst_out]"
+fi
+set +e
+lm_sim_sway_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_sway_auto_rc=$?
+lm_sim_sway_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_sway_pw_rc=$?
+set -e
+if [[ $lm_sim_sway_auto_rc -ne 0 || $lm_sim_sway_pw_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       optional   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'session    optional   pam_kwallet5.so force_run' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-kwallet-roundtrip auto_rc=$lm_sim_sway_auto_rc pw_rc=$lm_sim_sway_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_sway_auto_out out=$lm_sim_sway_pw_out]"
+fi
+# Old install-choices without keyring= plus a kwallet record keeps KWallet across autologin then password.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_old_kw_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_old_kw_auto_rc=$?
+lm_sim_old_kw_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_old_kw_pw_rc=$?
+set -e
+if [[ $lm_sim_old_kw_auto_rc -ne 0 || $lm_sim_old_kw_pw_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       optional   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'session    optional   pam_kwallet5.so force_run' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-old-choices-kwallet-record-roundtrip auto_rc=$lm_sim_old_kw_auto_rc pw_rc=$lm_sim_old_kw_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_old_kw_auto_out out=$lm_sim_old_kw_pw_out]"
+fi
+# An install from before the pam-keyring record (no record, no keyring=) whose login file holds only
+# lightXDM's kwallet lines keeps KWallet across autologin then password: the lines name the backend.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/etc/pam.d/login"
+set +e
+lm_sim_v1_kw_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_v1_kw_auto_rc=$?
+lm_sim_v1_kw_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_v1_kw_pw_rc=$?
+set -e
+if [[ $lm_sim_v1_kw_auto_rc -ne 0 || $lm_sim_v1_kw_pw_rc -ne 0 ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-pre-record-kwallet-lines-roundtrip auto_rc=$lm_sim_v1_kw_auto_rc pw_rc=$lm_sim_v1_kw_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_v1_kw_auto_out out=$lm_sim_v1_kw_pw_out]"
+fi
+# The same install switched by --login-mode password --no-keyring records keyring=kwallet from the
+# lines before it removes them, so a later --login-mode password brings the KWallet lines back.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/etc/pam.d/login"
+set +e
+lm_sim_v1_kw_nk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_v1_kw_nk_rc=$?
+lm_sim_v1_kw_nk_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1)"
+lm_sim_v1_kw_nk_pam="$(cat "$lm_case/etc/pam.d/login" 2>&1)"
+lm_sim_v1_kw_nk_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_v1_kw_nk_pw_rc=$?
+set -e
+if [[ $lm_sim_v1_kw_nk_rc -ne 0 || $lm_sim_v1_kw_nk_pw_rc -ne 0 ||
+  "$lm_sim_v1_kw_nk_choices" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=1' ||
+  "$lm_sim_v1_kw_nk_pam" == *pam_kwallet5.so* ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$lm_case/etc/pam.d/login" ||
+  ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-pre-record-kwallet-lines-no-keyring-roundtrip nk_rc=$lm_sim_v1_kw_nk_rc pw_rc=$lm_sim_v1_kw_nk_pw_rc nk_choices=$lm_sim_v1_kw_nk_choices nk_pam=$lm_sim_v1_kw_nk_pam pam=$(cat "$lm_case/etc/pam.d/login") nk_out=$lm_sim_v1_kw_nk_out out=$lm_sim_v1_kw_nk_pw_out]"
+fi
+# Old install-choices without keyring= / no_keyring= still falls back to gnome when PAM has no kwallet record or lines.
+printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring" "$lm_case/etc/lightxdm/gnome-session-type.conf"
+set +e
+lm_sim_old_out="$(run_lm_sim_cmd --login-mode password --dry-run 2>&1)"
+lm_sim_old_rc=$?
+set -e
+if [[ $lm_sim_old_rc -ne 0 || "$lm_sim_old_out" != *"Login mode: password (de=sway, keyring=gnome; dry run"* ]]; then
+  lm_ok=0
+  lm_report+=" [sim-old-choices-fallback rc=$lm_sim_old_rc out=$lm_sim_old_out]"
+fi
+# --login-mode password targeting another desktop than install-choices leaves install-choices unchanged with a note.
+printf 'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring" "$lm_case/etc/lightxdm/gnome-session-type.conf"
+set +e
+lm_sim_other_de_out="$(run_lm_sim_cmd --login-mode password --de plasma --non-interactive 2>&1)"
+lm_sim_other_de_rc=$?
+set -e
+if [[ $lm_sim_other_de_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=i3\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+  "$lm_sim_other_de_out" != *"leaving saved install choices"* ||
+  "$lm_sim_other_de_out" != *"de=i3"* || "$lm_sim_other_de_out" != *"targeted plasma"* ]] ||
+  ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-other-de-preserves-choices rc=$lm_sim_other_de_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_sim_other_de_out]"
+fi
+
+# Clobber sequence and foreign kwallet record in --login-mode password:
+# 1) Saved custom kwallet desktop keeps kwallet after a run for another desktop rewrote pam-keyring to gnome.
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_clob_other_out="$(run_lm_sim_cmd --login-mode password --de i3 --non-interactive 2>&1)"
+lm_sim_clob_other_rc=$?
+lm_sim_clob_saved_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_clob_saved_rc=$?
+set -e
+if [[ $lm_sim_clob_other_rc -ne 0 || $lm_sim_clob_saved_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+  grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-clobber-custom-kwallet other_rc=$lm_sim_clob_other_rc saved_rc=$lm_sim_clob_saved_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_clob_other_out/$lm_sim_clob_saved_out]"
+fi
+# 2) Unsaved custom desktop defaults to gnome even when pam-keyring and login have kwallet from the saved desktop.
+printf '#!/bin/bash\nexec river\n' >"$lm_case/home/.config/lightxdm/.wayland-session-river"
+ln -sf /bin/true "$lm_case/bin/river"
+set +e
+lm_sim_unsaved_custom_out="$(run_lm_sim_cmd --login-mode password --de river --non-interactive 2>&1)"
+lm_sim_unsaved_custom_rc=$?
+set -e
+if [[ $lm_sim_unsaved_custom_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+  "$lm_sim_unsaved_custom_out" != *"leaving saved install choices"* ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-unsaved-custom-defaults-gnome rc=$lm_sim_unsaved_custom_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_unsaved_custom_out]"
+fi
+# 3) Saved custom no_keyring=1 desktop defaults to gnome instead of inheriting a foreign kwallet record.
+printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_foreign_kw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_foreign_kw_rc=$?
+set -e
+if [[ $lm_sim_foreign_kw_rc -ne 0 ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-foreign-kwallet-no-keyring rc=$lm_sim_foreign_kw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_foreign_kw_out]"
+fi
+# 4) Saved custom gnome desktop (or no_keyring=1 desktop) keeps gnome across autologin -> password even when pam-keyring says kwallet.
+printf 'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_sway_gn_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_sway_gn_auto_rc=$?
+lm_sim_sway_gn_auto_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)"
+lm_sim_sway_gn_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_sway_gn_pw_rc=$?
+set -e
+if [[ $lm_sim_sway_gn_auto_rc -ne 0 || $lm_sim_sway_gn_pw_rc -ne 0 ||
+  "$lm_sim_sway_gn_auto_choices" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=1' ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-gnome-foreign-kwallet-autologin auto_rc=$lm_sim_sway_gn_auto_rc pw_rc=$lm_sim_sway_gn_pw_rc auto_choices=$lm_sim_sway_gn_auto_choices choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_sway_gn_auto_out/$lm_sim_sway_gn_pw_out]"
+fi
+printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_sim_sway_nk_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_sim_sway_nk_auto_rc=$?
+lm_sim_sway_nk_auto_choices="$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)"
+lm_sim_sway_nk_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_sim_sway_nk_pw_rc=$?
+set -e
+if [[ $lm_sim_sway_nk_auto_rc -ne 0 || $lm_sim_sway_nk_pw_rc -ne 0 ||
+  "$lm_sim_sway_nk_auto_choices" != $'de=sway\nno_packages=1\nno_keyring=1' ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0' ||
+  "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+  grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-custom-nokeyring-foreign-kwallet-autologin auto_rc=$lm_sim_sway_nk_auto_rc pw_rc=$lm_sim_sway_nk_pw_rc auto_choices=$lm_sim_sway_nk_auto_choices choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) rec=$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_sway_nk_auto_out/$lm_sim_sway_nk_pw_out]"
+fi
+# 5) --login-mode password --no-keyring removes existing lightXDM keyring lines and pam-keyring state, disables autologin, and records no_keyring=1.
+printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_sim_pwnk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_pwnk_rc=$?
+set -e
+if [[ $lm_sim_pwnk_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  -e "$lm_case/etc/lightxdm/pam-keyring" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=1' ]] ||
+  grep -Eq 'pam_kwallet5\.so|pam_gnome_keyring\.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-password-no-keyring rc=$lm_sim_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_pwnk_out]"
+fi
+cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
+# 6) --no-keyring --autologin setup switching to --login-mode password --no-keyring (no backup file) disables autologin and leaves no keyring PAM lines.
+printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+rm -f "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/lightxdm/pam-keyring"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_sim_autonk_pwnk_out="$(run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+lm_sim_autonk_pwnk_rc=$?
+set -e
+if [[ $lm_sim_autonk_pwnk_rc -ne 0 ||
+  -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  -e "$lm_case/etc/lightxdm/pam-keyring" ||
+  "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=xfce\nno_packages=1\nno_keyring=1' ]] ||
+  grep -Eq 'pam_kwallet5\.so|pam_gnome_keyring\.so' "$lm_case/etc/pam.d/login"; then
+  lm_ok=0
+  lm_report+=" [sim-autologin-nokeyring-to-password-nokeyring rc=$lm_sim_autonk_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") out=$lm_sim_autonk_pwnk_out]"
+fi
+cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
+
+# Live round-trip with real uninstall.sh --keyring-only and enable-autologin.sh via unshare -r (if available)
+if unshare -r true >/dev/null 2>&1; then
+  rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+  cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+  cat >"$lm_case/etc/pam.d/login" <<EOF
+#%PAM-1.0
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$lm_case/etc/lightxdm/gnome-session-type.conf
+auth       include      system-local-login
+session    include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+  printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$lm_case/etc/lightxdm/gnome-session-type.conf"
+  printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"
+  printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+  printf 'custom-edited-wayland\n' >"$lm_case/home/.wayland-session"
+  chmod 755 "$lm_case/home/.wayland-session"
+
+  set +e
+  lm_live_auto_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode autologin --non-interactive 2>&1)"
+  lm_live_auto_rc=$?
+  set -e
+  if [[ $lm_live_auto_rc -ne 0 || "$lm_live_auto_out" == *"Done (--keyring-only)"* || "$lm_live_auto_out" == *"To log in on TTY1 without a password"* ||
+    ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    -e "$lm_case/etc/lightxdm/pam-keyring" ||
+    ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+    "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+    grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-to-autologin rc=$lm_live_auto_rc out=$lm_live_auto_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+
+  # Switch back from autologin -> password (auto-resolving de=gnome from install-choices)
+  set +e
+  lm_live_pw_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --non-interactive 2>&1)"
+  lm_live_pw_rc=$?
+  set -e
+  if [[ $lm_live_pw_rc -ne 0 ||
+    -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
+    ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+    "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
+    ! grep -Fq 'auth       optional   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-to-password-gnome rc=$lm_live_pw_rc out=$lm_live_pw_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+
+  # Switch password+keyring -> password --no-keyring under unshare -r (keeps GNOME block, drops keyring lines, records no_keyring=1)
+  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+  set +e
+  lm_live_pwnk_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --no-keyring --non-interactive 2>&1)"
+  lm_live_pwnk_rc=$?
+  set -e
+  if [[ $lm_live_pwnk_rc -ne 0 || "$lm_live_pwnk_out" == *"To log in on TTY1 without a password"* || "$lm_live_pwnk_out" == *"Done (--keyring-only)"* ||
+    -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    -e "$lm_case/etc/lightxdm/pam-keyring" ||
+    ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
+    "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != *$'\nno_keyring=1' ]] ||
+    grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-to-password-no-keyring-gnome rc=$lm_live_pwnk_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) out=$lm_live_pwnk_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+
+  # Custom session round-trip with --keyring kwallet -> autologin -> password (auto-resolving kwallet from install-choices)
+  printf '#!/bin/bash\nexec sway\n' >"$lm_case/home/.config/lightxdm/.wayland-session-sway"
+  printf 'de=sway\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+  cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+  rm -f "$lm_case/etc/lightxdm/pam-keyring" "$lm_case/etc/lightxdm/gnome-session-type.conf"
+  set +e
+  lm_sway_pw_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --de sway --keyring kwallet --non-interactive 2>&1)"
+  lm_sway_pw_rc=$?
+  lm_sway_rt_auto_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode autologin --non-interactive 2>&1)"
+  lm_sway_rt_auto_rc=$?
+  lm_sway_rt_pw_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode password --non-interactive 2>&1)"
+  lm_sway_rt_pw_rc=$?
+  set -e
+  if [[ $lm_sway_pw_rc -ne 0 || $lm_sway_rt_auto_rc -ne 0 || $lm_sway_rt_pw_rc -ne 0 ||
+    -e "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
+    "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+    grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'pam_kwallet5.so' "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-custom-kwallet pw_rc=$lm_sway_pw_rc auto_rc=$lm_sway_rt_auto_rc rt_pw_rc=$lm_sway_rt_pw_rc out=$lm_sway_pw_out/$lm_sway_rt_auto_out/$lm_sway_rt_pw_out]"
+  fi
+
+  # Non-interactive root invocation refused without --dry-run
+  set +e
+  lm_root_out="$(env -u SUDO_USER HOME="$lm_case/home" USER="$(PATH=/usr/bin:/bin id -un)" unshare -r bash "$REPO_ROOT/install.sh" --login-mode autologin 2>&1)"
+  lm_root_rc=$?
+  set -e
+  if [[ $lm_root_rc -eq 0 || "$lm_root_out" != *"Do not run this script as root"* ]]; then
+    lm_ok=0
+    lm_report+=" [root-refused rc=$lm_root_rc out=$lm_root_out]"
+  fi
+
+  # Under sudo --dry-run (EUID 0 + SUDO_USER=testuser), resolve target user from SUDO_USER
+  set +e
+  lm_sudo_dry_out="$(
+    env \
+      SUDO_USER=testuser SUDO_UID=1000 \
+      HOME="$lm_case/home" \
+      USER=root \
+      XDG_STATE_HOME="$lm_case/home/.local/state" \
+      PATH="$lm_case/bin:$PATH" \
+      LOGIN_FILE="$lm_case/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$lm_case/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$lm_case/etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$lm_case/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$lm_case/getty.d" \
+      DM_STATE_FILE="$lm_case/etc/lightxdm/disabled-display-managers" \
+      POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" \
+      unshare -r bash "$REPO_ROOT/install.sh" --login-mode autologin --dry-run 2>&1
+  )"
+  lm_sudo_dry_rc=$?
+  set -e
+  if [[ $lm_sudo_dry_rc -ne 0 || "$lm_sudo_dry_out" != *"TTY1 autologin: enable for testuser"* ]]; then
+    lm_ok=0
+    lm_report+=" [sudo-dry-autologin rc=$lm_sudo_dry_rc out=$lm_sudo_dry_out]"
+  fi
+fi
+
+# Unreadable 0600 drop-ins in dry-run + broken symlink drop-in preview (non-root)
+if [[ $EUID -ne 0 ]]; then
+  printf '[Service]\nExecStart=/usr/bin/agetty --autologin testuser\n' >"$lm_case/getty.d/lightxdm-autologin.conf"
+  printf '[Service]\nExecStart=/bin/true\n' >"$lm_case/getty.d/00-foreign.conf"
+  printf '[Service]\nExecStart=/bin/true\n' >"$lm_case/getty.d/override.conf"
+  chmod 000 "$lm_case/getty.d/00-foreign.conf" "$lm_case/getty.d/override.conf"
+  set +e
+  lm_unread_auto_dry="$(run_lm_cmd --login-mode autologin --dry-run 2>&1)"
+  lm_unread_auto_rc=$?
+  lm_unread_pw_dry="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+  lm_unread_pw_rc=$?
+  set -e
+  chmod 644 "$lm_case/getty.d/00-foreign.conf" "$lm_case/getty.d/override.conf"
+  rm -f "$lm_case/getty.d/00-foreign.conf" "$lm_case/getty.d/override.conf" "$lm_case/getty.d/lightxdm-autologin.conf"
+  if [[ $lm_unread_auto_rc -ne 0 ||
+    "$lm_unread_auto_dry" != *"00-foreign.conf: unknown (needs root"* ||
+    "$lm_unread_auto_dry" != *"override.conf: unknown (needs root"* ]]; then
+    lm_ok=0
+    lm_report+=" [unread-auto-dropin rc=$lm_unread_auto_rc out=$lm_unread_auto_dry]"
+  fi
+  if [[ $lm_unread_pw_rc -ne 0 ||
+    "$lm_unread_pw_dry" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+    "$lm_unread_pw_dry" != *"Note: cannot read $lm_case/getty.d/00-foreign.conf"* ]]; then
+    lm_ok=0
+    lm_report+=" [unread-pw-dropin rc=$lm_unread_pw_rc out=$lm_unread_pw_dry]"
+  fi
+fi
+
+# Broken symlink lightxdm-autologin.conf preview in password mode
+ln -s "$lm_case/nonexistent-dropin-target" "$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_broken_drop_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_broken_drop_rc=$?
+set -e
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+if [[ $lm_broken_drop_rc -ne 0 || "$lm_broken_drop_out" != *"TTY1 autologin: remove broken symlink ($lm_case/getty.d/lightxdm-autologin.conf)"* ]]; then
+  lm_ok=0
+  lm_report+=" [broken-dropin-dry rc=$lm_broken_drop_rc out=$lm_broken_drop_out]"
+fi
+
+# Phase-2 blockers abort before Phase-1 mutations in autologin and password modes
+printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"
+mkdir -p "$lm_case/getty.d/lightxdm-autologin.conf"
+set +e
+lm_blk_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
+lm_blk_auto_rc=$?
+set -e
+rmdir "$lm_case/getty.d/lightxdm-autologin.conf"
+if [[ $lm_blk_auto_rc -eq 0 || ! -f "$lm_case/etc/lightxdm/pam-keyring" ||
+  "$lm_blk_auto_out" != *"is a directory; expected a systemd drop-in file"* ]]; then
+  lm_ok=0
+  lm_report+=" [block-auto-phase1 rc=$lm_blk_auto_rc out=$lm_blk_auto_out]"
+fi
+
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+ln -s "$lm_case/nonexistent-keyring-state" "$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_blk_pw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_blk_pw_rc=$?
+set -e
+if [[ $lm_blk_pw_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [block-pw-sym-phase1 rc=$lm_blk_pw_rc out=$lm_blk_pw_out]"
+fi
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf" "$lm_case/etc/lightxdm/pam-keyring"
+# Also verify hidden symlink inside 000 state dir and directory PAM_KEYRING_STATE abort before disabling autologin
+if [[ $EUID -ne 0 ]]; then
+  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+  ln -s "$lm_case/nonexistent-keyring-state" "$lm_case/etc/lightxdm/pam-keyring"
+  chmod 000 "$lm_case/etc/lightxdm"
+  set +e
+  lm_blk_hidden_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+  lm_blk_hidden_rc=$?
+  set -e
+  chmod 755 "$lm_case/etc/lightxdm"
+  if [[ $lm_blk_hidden_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
+    "$lm_blk_hidden_out" != *"or its directory is a symlink"* ]]; then
+    lm_ok=0
+    lm_report+=" [block-pw-hidden-sym rc=$lm_blk_hidden_rc out=$lm_blk_hidden_out]"
+  fi
+  rm -f "$lm_case/getty.d/lightxdm-autologin.conf" "$lm_case/etc/lightxdm/pam-keyring"
+fi
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
+mkdir -p "$lm_case/etc/lightxdm/pam-keyring"
+set +e
+lm_blk_pw_dir_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
+lm_blk_pw_dir_rc=$?
+set -e
+if [[ $lm_blk_pw_dir_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
+  "$lm_blk_pw_dir_out" != *"exists and is not a regular file"* ]]; then
+  lm_ok=0
+  lm_report+=" [block-pw-dir-phase1 rc=$lm_blk_pw_dir_rc out=$lm_blk_pw_dir_out]"
+fi
+rmdir "$lm_case/etc/lightxdm/pam-keyring"
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+
+# Failed sudo tee or sudo sed during --login-mode password propagates non-zero exit without reporting success
+cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -f "$lm_case/etc/lightxdm/pam-keyring"
+printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+set +e
+lm_fail_tee_out="$(LM_SUDO_FAIL_CMD="tee" run_lm_sim_cmd --login-mode password --de xfce --non-interactive 2>&1)"
+lm_fail_tee_rc=$?
+set -e
+if [[ $lm_fail_tee_rc -eq 0 ||
+  "$lm_fail_tee_out" == *"Configured pam_gnome_keyring.so"* ||
+  "$lm_fail_tee_out" == *"Login mode switched to password login"* ||
+  "$lm_fail_tee_out" != *"could not update $lm_case/etc/pam.d/login"* ]]; then
+  lm_ok=0
+  lm_report+=" [fail-sudo-tee rc=$lm_fail_tee_rc out=$lm_fail_tee_out]"
+fi
+
+cat >"$lm_case/etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+auth       optional   pam_kwallet5.so
+session    optional   pam_kwallet5.so force_run
+EOF
+set +e
+lm_fail_sed_out="$(LM_SUDO_FAIL_CMD="sed" run_lm_sim_cmd --login-mode password --de xfce --non-interactive 2>&1)"
+lm_fail_sed_rc=$?
+set -e
+if [[ $lm_fail_sed_rc -eq 0 ||
+  "$lm_fail_sed_out" == *"Removed '"* ||
+  "$lm_fail_sed_out" == *"Login mode switched to password login"* ]]; then
+  lm_ok=0
+  lm_report+=" [fail-sudo-sed rc=$lm_fail_sed_rc out=$lm_fail_sed_out]"
+fi
+
+if [[ $lm_ok -eq 1 ]]; then
+  pass "install.sh --login-mode <password|autologin> validation, dry-run, preflight guards, and round-trip switching"
+else
+  fail "install.sh --login-mode checks:$lm_report"
+fi
+
+# Apply each guided password choice with the real login-mode helpers in the fixture.
+cp "$REPO_ROOT/dotfiles"/{.bash_profile,.xinitrc-xfce,.xinitrc-i3,.gpg-agent-gnome,lightxdm-gpg-agent-tty.desktop} "$lm_case/sim/dotfiles/"
+lm_login="$lm_case/etc/pam.d/login"
+lm_record="$lm_case/etc/lightxdm/pam-keyring"
+lm_override="$lm_case/getty.d/lightxdm-autologin.conf"
+printf 'auth       include      system-local-login\nsession    include      system-local-login\n' >"$lm_case/stock-login"
+cp "$lm_case/stock-login" "$lm_login"
+cp "$lm_case/stock-login" "$lm_login.lightxdm.bak"
+guided_missing_desktops="$(printf '%s\n' "${de_pkg_specs[@]}" | cut -d'|' -f2 | paste -sd ' ')"
+for guided_policy in 'xfce 1 gnome' 'xfce 2 none' 'fakewm 2 kwallet' 'fakewm 1 gnome' 'fakewm 3 none'; do
+  read -r guided_de guided_choice guided_backend <<<"$guided_policy"
+  guided_pick=4 guided_sessions="$guided_case/empty_sess"
+  if [[ "$guided_de" == fakewm ]]; then
+    guided_pick=1 guided_sessions="$guided_case/x11_sess"
+  fi
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$lm_override"
+  cp "$lm_case/stock-login" "$lm_case/expected-login"
+  guided_no_keyring=0
+  case "$guided_backend" in
+    gnome) printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$lm_case/expected-login" ;;
+    kwallet) printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$lm_case/expected-login" ;;
+    none) guided_no_keyring=1 ;;
+  esac
+  guided_pw_rc=0
+  guided_pw_out="$(printf '%s\n' "$guided_pick" "$guided_choice" y |
+    STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_sessions" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+  if [[ $guided_pw_rc -eq 0 && "$guided_pw_out" == *"TTY1 autologin: disable ($lm_override)"* && ! -e "$lm_override" &&
+    ( ( $guided_no_keyring -eq 1 && ! -e "$lm_record" ) ||
+      ( $guided_no_keyring -eq 0 && "$(cat "$lm_record" 2>/dev/null)" == "$guided_backend" ) ) ]] &&
+    grep -Eq '^Equivalent command: .* --password-login$' <<<"$guided_pw_out" &&
+    cmp -s "$lm_login" "$lm_case/expected-login" &&
+    grep -Fxq "de=$guided_de" "$lm_choices" && grep -Fxq "no_keyring=$guided_no_keyring" "$lm_choices"; then
+    pass "guided password login for $guided_de previews and removes managed autologin with keyring=$guided_backend"
+  else
+    fail "guided password login for $guided_de with keyring=$guided_backend (rc=$guided_pw_rc, output=$guided_pw_out)"
+  fi
+done
+
+# The managed drop-in can disappear while another effective getty command still bypasses the password prompt.
+cp "$lm_choices" "$lm_case/choices.before"
+cp "$lm_login" "$lm_case/login.before"
+guided_pw_rc=0
+guided_pw_out="$(printf '4\n1\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
+  STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
+if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
+  cmp -s "$lm_choices" "$lm_case/choices.before" && cmp -s "$lm_login" "$lm_case/login.before"; then
+  pass "guided password login checks the effective getty before changing PAM or saving choices"
+else
+  fail "guided password login with effective autologin (rc=$guided_pw_rc, output=$guided_pw_out)"
+fi
+
+# --dotfile-updates <diff|accept|dismiss|interactive>: option validation, diff, dry-run, accept, dismiss, interactive, and safety checks
+du_case="$TMP_DIR/dotfile_updates"
+mkdir -p "$du_case/home/.config/autostart" "$du_case/home/.local/state/lightxdm" "$du_case/nodiff_bin"
+du_ok=1
+du_report=""
+
+run_du_cmd() {
+  env -u SUDO_USER \
+    HOME="$du_case/home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$du_case/home/.local/state" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+for bad_du in \
+  "--dotfile-updates" \
+  "--dotfile-updates bogus" \
+  "--dotfile-updates --dry-run" \
+  "--dotfile-updates diff --de xfce" \
+  "--dotfile-updates accept --json" \
+  "--dotfile-updates accept --update" \
+  "--dotfile-updates accept --login-mode password" \
+  "--status --dotfile-updates diff"; do
+  read -r -a bad_du_argv <<<"$bad_du"
+  set +e
+  bad_du_out="$(run_du_cmd "${bad_du_argv[@]}" 2>&1)"
+  bad_du_rc=$?
+  set -e
+  if [[ $bad_du_rc -eq 0 ]]; then
+    du_ok=0
+    du_report+=" [bad_combo($bad_du) rc=$bad_du_rc out=$bad_du_out]"
+  fi
+done
+
+# Empty state
+set +e
+du_empty_out="$(run_du_cmd --dotfile-updates diff 2>&1)"
+du_empty_rc=$?
+set -e
+if [[ $du_empty_rc -ne 0 || "$du_empty_out" != *"No pending *.lightxdm-new dotfile updates found."* ]]; then
+  du_ok=0
+  du_report+=" [empty rc=$du_empty_rc out=$du_empty_out]"
+fi
+
+# Setup edited dotfiles + pending .lightxdm-new files
+printf '#!/bin/bash\n# user edited xinitrc\nexec i3\n' >"$du_case/home/.xinitrc"
+printf '# original xinitrc\n' >"$du_case/home/.xinitrc.lightxdm.bak"
+printf '#!/bin/bash\n# new xinitrc template\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+printf '# user gpg\n' >"$du_case/home/.gpg-agent-gnome"
+printf '# new gpg\n' >"$du_case/home/.gpg-agent-gnome.lightxdm-new"
+printf '[Desktop Entry]\nName=new\n' >"$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+
+set +e
+du_diff_out="$(run_du_cmd --dotfile-updates diff 2>&1)"
+du_diff_rc=$?
+set -e
+if [[ $du_diff_rc -ne 0 ||
+  "$du_diff_out" != *"+# new xinitrc template"* ||
+  "$du_diff_out" != *"current file missing"* ||
+  ! -f "$du_case/home/.xinitrc.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [diff rc=$du_diff_rc out=$du_diff_out]"
+fi
+
+# Fallback when diff binary is unavailable
+for tool in env bash cat chmod dirname grep id mkdir mktemp mv readlink rm sed sha256sum stat tr; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    ln -sf "$(command -v "$tool")" "$du_case/nodiff_bin/$tool"
+  fi
+done
+set +e
+du_nodiff_out="$(PATH="$du_case/nodiff_bin" run_du_cmd --dotfile-updates diff 2>&1)"
+du_nodiff_rc=$?
+set -e
+if [[ $du_nodiff_rc -ne 0 || "$du_nodiff_out" != *"differs from current file; diff unavailable"* ]]; then
+  du_ok=0
+  du_report+=" [nodiff rc=$du_nodiff_rc out=$du_nodiff_out]"
+fi
+
+# Accept --dry-run leaves everything untouched
+set +e
+du_acc_dry_out="$(run_du_cmd --dotfile-updates accept --dry-run 2>&1)"
+du_acc_dry_rc=$?
+set -e
+if [[ $du_acc_dry_rc -ne 0 ||
+  "$du_acc_dry_out" != *"Would adopt $du_case/home/.xinitrc.lightxdm-new"* ||
+  -e "$du_case/home/.xinitrc.lightxdm-edited" ||
+  ! -f "$du_case/home/.xinitrc.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [accept-dry rc=$du_acc_dry_rc out=$du_acc_dry_out]"
+fi
+
+# Bad bash syntax in .xinitrc.lightxdm-new aborts that file without clobbering .xinitrc
+printf '#!/bin/bash\nif true; then\n' >"$du_case/home/.xinitrc.lightxdm-new"
+set +e
+du_bad_syn_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_bad_syn_rc=$?
+set -e
+if [[ $du_bad_syn_rc -eq 0 ||
+  "$du_bad_syn_out" != *"Invalid Bash syntax"* ||
+  "$(cat "$du_case/home/.xinitrc")" != *"# user edited xinitrc"* ||
+  ! -f "$du_case/home/.xinitrc.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [bad-syntax rc=$du_bad_syn_rc out=$du_bad_syn_out]"
+fi
+
+# A sourced ~/.bash_profile has no shebang; bad syntax in its .lightxdm-new still aborts the adoption
+du_profile_before="$(cat "$du_case/home/.bash_profile" 2>/dev/null || true)"
+printf '# shellcheck shell=bash\nif true; then\n' >"$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_bad_prof_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_bad_prof_rc=$?
+set -e
+if [[ $du_bad_prof_rc -eq 0 ||
+  "$du_bad_prof_out" != *"Invalid Bash syntax in $du_case/home/.bash_profile.lightxdm-new"* ||
+  "$(cat "$du_case/home/.bash_profile" 2>/dev/null || true)" != "$du_profile_before" ]]; then
+  du_ok=0
+  du_report+=" [bad-profile-syntax rc=$du_bad_prof_rc out=$du_bad_prof_out]"
+fi
+rm -f "$du_case/home/.bash_profile.lightxdm-new"
+
+# Live accept preserves .lightxdm-edited, sets exact modes (755/744/644), updates installed-dotfiles, and removes .lightxdm-new
+printf '#!/bin/bash\n# new xinitrc template\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+set +e
+du_acc_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_acc_rc=$?
+set -e
+du_rec_file="$du_case/home/.local/state/lightxdm/installed-dotfiles"
+if [[ $du_acc_rc -ne 0 ||
+  -e "$du_case/home/.xinitrc.lightxdm-new" ||
+  -e "$du_case/home/.gpg-agent-gnome.lightxdm-new" ||
+  -e "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ||
+  "$(cat "$du_case/home/.xinitrc")" != *"# new xinitrc template"* ||
+  "$(cat "$du_case/home/.xinitrc.lightxdm-edited")" != *"# user edited xinitrc"* ||
+  "$(stat -c %a "$du_case/home/.xinitrc")" != "755" ||
+  "$(stat -c %a "$du_case/home/.gpg-agent-gnome")" != "744" ||
+  "$(stat -c %a "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop")" != "644" ||
+  ! -f "$du_rec_file" ]] ||
+  ! grep -Fq "  .xinitrc" "$du_rec_file" ||
+  ! grep -Fq "  .gpg-agent-gnome" "$du_rec_file"; then
+  du_ok=0
+  du_report+=" [accept-live rc=$du_acc_rc out=$du_acc_out]"
+fi
+
+# Dismiss --dry-run and live dismiss
+printf '# custom bp\n' >"$du_case/home/.bash_profile"
+printf '# new bp\n' >"$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_dis_dry_out="$(run_du_cmd --dotfile-updates dismiss --dry-run 2>&1)"
+du_dis_dry_rc=$?
+set -e
+if [[ $du_dis_dry_rc -ne 0 || "$du_dis_dry_out" != *"Would dismiss $du_case/home/.bash_profile.lightxdm-new"* ||
+  ! -f "$du_case/home/.bash_profile.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [dismiss-dry rc=$du_dis_dry_rc out=$du_dis_dry_out]"
+fi
+
+set +e
+du_dis_out="$(run_du_cmd --dotfile-updates dismiss 2>&1)"
+du_dis_rc=$?
+set -e
+if [[ $du_dis_rc -ne 0 || -e "$du_case/home/.bash_profile.lightxdm-new" ||
+  "$(cat "$du_case/home/.bash_profile")" != "# custom bp" ]]; then
+  du_ok=0
+  du_report+=" [dismiss-live rc=$du_dis_rc out=$du_dis_out]"
+fi
+
+# Interactive mode: [a]dopt, [k]eep (dismiss), [s]kip, [q]uit + dry-run
+printf '# bp v1\n' >"$du_case/home/.bash_profile"
+printf '# bp v2\n' >"$du_case/home/.bash_profile.lightxdm-new"
+printf '#!/bin/bash\nexec sway\n' >"$du_case/home/.wayland-session.lightxdm-new"
+printf '# gpg v2\n' >"$du_case/home/.gpg-agent-gnome.lightxdm-new"
+printf '[Desktop Entry]\nName=v2\n' >"$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+
+set +e
+du_int_dry_out="$(printf 'a\nk\ns\nq\n' | run_du_cmd --dotfile-updates interactive --dry-run 2>&1)"
+du_int_dry_rc=$?
+set -e
+if [[ $du_int_dry_rc -ne 0 ||
+  "$du_int_dry_out" != *"Would adopt $du_case/home/.bash_profile.lightxdm-new"* ||
+  "$du_int_dry_out" != *"Would dismiss $du_case/home/.wayland-session.lightxdm-new"* ||
+  ! -f "$du_case/home/.bash_profile.lightxdm-new" ||
+  ! -f "$du_case/home/.wayland-session.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [interactive-dry rc=$du_int_dry_rc out=$du_int_dry_out]"
+fi
+
+set +e
+du_int_out="$(printf 'invalid\na\nk\ns\nq\n' | run_du_cmd --dotfile-updates interactive 2>&1)"
+du_int_rc=$?
+set -e
+if [[ $du_int_rc -ne 0 ||
+  "$du_int_out" != *"Invalid choice (invalid)"* ||
+  "$(cat "$du_case/home/.bash_profile")" != "# bp v2" ||
+  -e "$du_case/home/.bash_profile.lightxdm-new" ||
+  -e "$du_case/home/.wayland-session.lightxdm-new" ||
+  -e "$du_case/home/.wayland-session" ||
+  ! -f "$du_case/home/.gpg-agent-gnome.lightxdm-new" ||
+  ! -f "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [interactive-live rc=$du_int_rc out=$du_int_out]"
+fi
+
+# Safety: symlinked .lightxdm-new, non-regular .lightxdm-new, symlinked/unreadable targets, symlinked ~/.config/autostart, and root gating
+rm -f "$du_case/home/.gpg-agent-gnome.lightxdm-new" "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+ln -s "$du_case/home/.bash_profile" "$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_sym_new_out="$(run_du_cmd --dotfile-updates dismiss 2>&1)"
+du_sym_new_rc=$?
+set -e
+rm -f "$du_case/home/.bash_profile.lightxdm-new"
+if [[ $du_sym_new_rc -eq 0 || "$du_sym_new_out" != *"Refusing symlinked pending update file"* ]]; then
+  du_ok=0
+  du_report+=" [symlink-new rc=$du_sym_new_rc out=$du_sym_new_out]"
+fi
+
+mkdir -p "$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_dir_new_out="$(run_du_cmd --dotfile-updates dismiss 2>&1)"
+du_dir_new_rc=$?
+set -e
+rmdir "$du_case/home/.bash_profile.lightxdm-new"
+if [[ $du_dir_new_rc -eq 0 || "$du_dir_new_out" != *"Refusing non-regular pending update file"* ]]; then
+  du_ok=0
+  du_report+=" [nonregular-new rc=$du_dir_new_rc out=$du_dir_new_out]"
+fi
+
+mkdir -p "$du_case/outside_autostart"
+printf '[Desktop Entry]\nName=outside\n' >"$du_case/outside_autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+rm -rf "$du_case/home/.config/autostart"
+ln -s "$du_case/outside_autostart" "$du_case/home/.config/autostart"
+set +e
+du_sym_dir_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_sym_dir_rc=$?
+set -e
+rm -f "$du_case/home/.config/autostart"
+mkdir -p "$du_case/home/.config/autostart"
+if [[ $du_sym_dir_rc -eq 0 || "$du_sym_dir_out" != *"unsafe or unsearchable parent directory"* ||
+  -e "$du_case/outside_autostart/lightxdm-gpg-agent-tty.desktop" ||
+  ! -f "$du_case/outside_autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ]]; then
+  du_ok=0
+  du_report+=" [symlink-autostart rc=$du_sym_dir_rc out=$du_sym_dir_out]"
+fi
+
+mv "$du_case/home/.xinitrc" "$du_case/home/.xinitrc.real"
+ln -s "$du_case/home/.xinitrc.real" "$du_case/home/.xinitrc"
+printf '#!/bin/bash\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+set +e
+du_sym_diff_out="$(run_du_cmd --dotfile-updates diff 2>&1)"
+du_sym_diff_rc=$?
+du_sym_tgt_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_sym_tgt_rc=$?
+set -e
+rm -f "$du_case/home/.xinitrc" "$du_case/home/.xinitrc.lightxdm-new"
+mv "$du_case/home/.xinitrc.real" "$du_case/home/.xinitrc"
+if [[ $du_sym_diff_rc -ne 0 || "$du_sym_diff_out" != *"current file is a symlink -> $du_case/home/.xinitrc.real"* ||
+  $du_sym_tgt_rc -eq 0 || "$du_sym_tgt_out" != *"Refusing to replace symlinked dotfile"* ]]; then
+  du_ok=0
+  du_report+=" [symlink-target rc=$du_sym_diff_rc/$du_sym_tgt_rc out=$du_sym_diff_out|$du_sym_tgt_out]"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  chmod 000 "$du_case/home/.xinitrc"
+  printf '#!/bin/bash\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+  set +e
+  du_unr_diff_out="$(run_du_cmd --dotfile-updates diff 2>&1)"
+  du_unr_diff_rc=$?
+  du_unr_acc_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+  du_unr_acc_rc=$?
+  set -e
+  chmod 755 "$du_case/home/.xinitrc"
+  rm -f "$du_case/home/.xinitrc.lightxdm-new"
+  printf -v du_unr_msg 'Cannot read %s to preserve it; fix permissions on %s (chmod u+r -- %q) and re-run.' \
+    "$du_case/home/.xinitrc" "$du_case/home/.xinitrc" "$du_case/home/.xinitrc"
+  if [[ $du_unr_diff_rc -ne 0 || "$du_unr_diff_out" != *"current file is unreadable"* ||
+    $du_unr_acc_rc -eq 0 || "$du_unr_acc_out" != *"$du_unr_msg"* ]]; then
+    du_ok=0
+    du_report+=" [unreadable-diff-accept rc=$du_unr_diff_rc/$du_unr_acc_rc out=$du_unr_diff_out|$du_unr_acc_out]"
+  fi
+fi
+
+if [[ $can_unshare -eq 1 ]]; then
+  printf '#!/bin/bash\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+  set +e
+  du_root_acc_out="$(unshare -r env -u SUDO_USER HOME="$du_case/home" USER="testuser" XDG_STATE_HOME="$du_case/home/.local/state" \
+    bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1)"
+  du_root_acc_rc=$?
+  du_root_diff_out="$(unshare -r env -u SUDO_USER HOME="$du_case/home" USER="testuser" XDG_STATE_HOME="$du_case/home/.local/state" \
+    bash "$REPO_ROOT/install.sh" --dotfile-updates diff 2>&1)"
+  du_root_diff_rc=$?
+  set -e
+  rm -f "$du_case/home/.xinitrc.lightxdm-new"
+  if [[ $du_root_acc_rc -eq 0 || "$du_root_acc_out" != *"Do not run --dotfile-updates accept as root"* ||
+    $du_root_diff_rc -ne 0 || ( "$du_root_diff_out" != *"+++"* && "$du_root_diff_out" != *"Pending update:"* ) ]]; then
+    du_ok=0
+    du_report+=" [root-gate rc=$du_root_acc_rc/$du_root_diff_rc out=$du_root_acc_out|$du_root_diff_out]"
+  fi
+fi
+
+# Missing-target adoption writes .lightxdm.absent, .gpg-agent-* syntax check runs, empty dry-run header omitted, trailing-slash HOME normalized
+rm -f "$du_case/home/.bash_profile" "$du_case/home/.bash_profile.lightxdm.bak" "$du_case/home/.bash_profile.lightxdm.absent"
+printf '# adopted bp\n' >"$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_abs_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_abs_rc=$?
+set -e
+if [[ $du_abs_rc -ne 0 || ! -f "$du_case/home/.bash_profile.lightxdm.absent" ||
+  "$(cat "$du_case/home/.bash_profile")" != "# adopted bp" ]]; then
+  du_ok=0
+  du_report+=" [missing-absent rc=$du_abs_rc out=$du_abs_out]"
+fi
+
+printf '# orig gpg\n' >"$du_case/home/.gpg-agent-gnome"
+printf '#!/bin/bash\nif true; then\n' >"$du_case/home/.gpg-agent-gnome.lightxdm-new"
+set +e
+du_gpg_syn_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
+du_gpg_syn_rc=$?
+set -e
+rm -f "$du_case/home/.gpg-agent-gnome.lightxdm-new"
+if [[ $du_gpg_syn_rc -eq 0 || "$du_gpg_syn_out" != *"Invalid Bash syntax"* ||
+  "$(cat "$du_case/home/.gpg-agent-gnome")" != "# orig gpg" ]]; then
+  du_ok=0
+  du_report+=" [gpg-bad-syntax rc=$du_gpg_syn_rc out=$du_gpg_syn_out]"
+fi
+
+ln -s "$du_case/home/.bash_profile" "$du_case/home/.bash_profile.lightxdm-new"
+set +e
+du_empty_hdr_out="$(run_du_cmd --dotfile-updates accept --dry-run 2>&1)"
+du_empty_hdr_rc=$?
+set -e
+rm -f "$du_case/home/.bash_profile.lightxdm-new"
+if [[ $du_empty_hdr_rc -eq 0 || "$du_empty_hdr_out" == *"Dotfile updates (accept; dry run"* ]]; then
+  du_ok=0
+  du_report+=" [empty-dry-header rc=$du_empty_hdr_rc out=$du_empty_hdr_out]"
+fi
+
+printf '#!/bin/bash\nexec xfce4-session\n' >"$du_case/home/.xinitrc.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$du_case/home/$gpg_tty_entry.lightxdm-new"
+: >"$du_rec_file"
+set +e
+du_slash_out="$(HOME="$du_case/home///" USER="testuser" XDG_STATE_HOME="$du_case/home/.local/state" \
+  bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1)"
+du_slash_rc=$?
+set -e
+if [[ $du_slash_rc -ne 0 || -e "$du_case/home/$gpg_tty_entry.lightxdm-new" ]] ||
+  ! grep -Fqx "$(sha256sum <"$du_case/home/.xinitrc" | awk '{print $1}')  .xinitrc" "$du_rec_file" ||
+  ! grep -Fqx "$(sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" | awk '{print $1}')  $gpg_tty_entry" "$du_rec_file"; then
+  du_ok=0
+  du_report+=" [trailing-slash-home rc=$du_slash_rc rec=$(cat "$du_rec_file") out=$du_slash_out]"
+fi
+
+if [[ $du_ok -eq 1 ]]; then
+  pass "install.sh --dotfile-updates <diff|accept|dismiss|interactive> resolution, dry-run, mode/backup/record handling, and symlink safety"
+else
+  fail "install.sh --dotfile-updates checks:$du_report"
+fi
+
+# --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh]: validation, auto resolution, permissions, reload, remove, and safety
+sg_case="$TMP_DIR/setup_gpg"
+mkdir -p "$sg_case/home/.local/state/lightxdm" "$sg_case/etc/lightxdm" "$sg_case/etc/pam.d" "$sg_case/bin"
+sg_ok=1
+sg_report=""
+
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/bin/pinentry-gnome3"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/bin/pinentry-qt"
+printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$*\" >>\"$sg_case/gpgconf.log\"" 'exit 0' >"$sg_case/bin/gpgconf"
+cat <<'EOF' >"$sg_case/bin/pacman"
+#!/usr/bin/env bash
+if [[ "$1" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
+  exit 0
+fi
+exit 1
+EOF
+cat <<'EOF' >"$sg_case/bin/sudo"
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SG_SUDO_LOG:-/dev/null}"
+[[ -z "${SG_SUDO_APPEND:-}" ]] || printf '# edited during install\n' >>"$SG_SUDO_APPEND"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --)
+      shift
+      break
+      ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $# -eq 0 ]]; then
+  exit 0
+fi
+"$@"
+EOF
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/bin/sway"
+chmod +x "$sg_case/bin/pinentry-gnome3" "$sg_case/bin/pinentry-qt" "$sg_case/bin/gpgconf" "$sg_case/bin/pacman" "$sg_case/bin/sudo" "$sg_case/bin/sway"
+: >"$sg_case/sudo.log"
+printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
+: >"$sg_case/gpgconf.log"
+
+run_sg_cmd() {
+  local sg_pinentry_gnome="$sg_case/bin/pinentry-gnome3"
+  local sg_pinentry_qt="$sg_case/bin/pinentry-qt"
+  if [[ -n "${PINENTRY_GNOME_BIN:-}" && "$PINENTRY_GNOME_BIN" != "$DEFAULT_PINENTRY_GNOME_BIN" ]]; then
+    sg_pinentry_gnome="$PINENTRY_GNOME_BIN"
+  fi
+  if [[ -n "${PINENTRY_QT_BIN:-}" && "$PINENTRY_QT_BIN" != "$DEFAULT_PINENTRY_QT_BIN" ]]; then
+    sg_pinentry_qt="$PINENTRY_QT_BIN"
+  fi
+  env -u SUDO_USER -u GNUPGHOME \
+    PATH="$sg_case/bin:$PATH" \
+    HOME="$sg_case/home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$sg_case/home/.local/state" \
+    LOGIN_FILE="$sg_case/etc/pam.d/login" \
+    PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$sg_case/etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$sg_case/etc/lightxdm/gnome-session-type.conf" \
+    DISPLAY_MANAGER_LINK="$sg_case/etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
+    SYSTEMD_RUN_DIR="$sg_case/run/systemd" \
+    PINENTRY_GNOME_BIN="$sg_pinentry_gnome" \
+    PINENTRY_QT_BIN="$sg_pinentry_qt" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+for bad_sg in \
+  "--setup-gpg" \
+  "--setup-gpg bogus" \
+  "--gpg-ssh" \
+  "--setup-gpg remove --gpg-ssh" \
+  "--status --setup-gpg gnome" \
+  "--doctor --setup-gpg gnome" \
+  "--setup-shell zsh --setup-gpg gnome" \
+  "--pam-only --de i3 --setup-gpg gnome" \
+  "--list-packages --de plasma --setup-gpg gnome" \
+  "--de i3 --setup-gpg remove" \
+  "--de i3 --no-keyring --setup-gpg auto"; do
+  read -r -a bad_sg_argv <<<"$bad_sg"
+  set +e
+  bad_sg_out="$(run_sg_cmd "${bad_sg_argv[@]}" 2>&1)"
+  bad_sg_rc=$?
+  set -e
+  if [[ $bad_sg_rc -eq 0 ]]; then
+    sg_ok=0
+    sg_report+=" [bad_combo($bad_sg) rc=$bad_sg_rc out=$bad_sg_out]"
+  fi
+done
+
+# Missing pinentry fails live before touching ~/.gnupg; --dry-run warns cleanly without creating ~/.gnupg
+set +e
+sg_miss_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_miss_rc=$?
+set -e
+if [[ $sg_miss_rc -eq 0 || "$sg_miss_out" != *"Pinentry executable not found"* || -e "$sg_case/home/.gnupg" || -s "$sg_case/gpgconf.log" ]]; then
+  sg_ok=0
+  sg_report+=" [missing-live rc=$sg_miss_rc out=$sg_miss_out]"
+fi
+
+set +e
+sg_miss_dry_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome --dry-run 2>&1)"
+sg_miss_dry_rc=$?
+set -e
+if [[ $sg_miss_dry_rc -ne 0 || "$sg_miss_dry_out" != *"WARNING: Pinentry executable not found"* || "$sg_miss_dry_out" != *"would create"* || -e "$sg_case/home/.gnupg" ]]; then
+  sg_ok=0
+  sg_report+=" [missing-dry rc=$sg_miss_dry_rc out=$sg_miss_dry_out]"
+fi
+
+# Live create, 0700/0600 permissions, reload, and idempotent rerun
+set +e
+sg_cr_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_cr_rc=$?
+set -e
+sg_conf="$sg_case/home/.gnupg/gpg-agent.conf"
+if [[ $sg_cr_rc -ne 0 || ! -f "$sg_conf" ||
+  "$(stat -c %a "$sg_case/home/.gnupg")" != "700" ||
+  "$(stat -c %a "$sg_conf")" != "600" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne 1 ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf" ||
+  grep -Fq "enable-ssh-support" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [create rc=$sg_cr_rc out=$sg_cr_out]"
+fi
+
+set +e
+sg_idem_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_idem_rc=$?
+set -e
+if [[ $sg_idem_rc -ne 0 || "$sg_idem_out" != *"already up to date"* || "$(wc -l <"$sg_case/gpgconf.log")" -ne 1 ]]; then
+  sg_ok=0
+  sg_report+=" [idempotent rc=$sg_idem_rc out=$sg_idem_out]"
+fi
+
+# Switch to kwallet + --gpg-ssh, then drop --gpg-ssh declaratively
+set +e
+sg_kw_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh 2>&1)"
+sg_kw_rc=$?
+set -e
+if [[ $sg_kw_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 2 ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-qt" "$sg_conf" ||
+  ! grep -Fxq "enable-ssh-support" "$sg_conf" ||
+  grep -Fq "pinentry-gnome3" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [kwallet-ssh rc=$sg_kw_rc out=$sg_kw_out]"
+fi
+
+set +e
+sg_nossh_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)"
+sg_nossh_rc=$?
+set -e
+if [[ $sg_nossh_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 3 ]] ||
+  grep -Fq "enable-ssh-support" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [drop-ssh rc=$sg_nossh_rc out=$sg_nossh_out]"
+fi
+
+# Auto resolution via install-choices / pam-keyring / pacman
+printf 'de=plasma\n' >"$sg_case/home/.local/state/lightxdm/install-choices"
+set +e
+sg_auto_pl_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_auto_pl_rc=$?
+set -e
+printf 'de=sway\n' >"$sg_case/home/.local/state/lightxdm/install-choices"
+printf 'kwallet\n' >"$sg_case/etc/lightxdm/pam-keyring"
+set +e
+sg_auto_ck_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_auto_ck_rc=$?
+set -e
+printf 'gnome\n' >"$sg_case/etc/lightxdm/pam-keyring"
+set +e
+sg_auto_cg_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_auto_cg_rc=$?
+set -e
+rm -f "$sg_case/home/.local/state/lightxdm/install-choices" "$sg_case/etc/lightxdm/pam-keyring"
+set +e
+sg_auto_pac_out="$(FAKE_PACMAN_PKG=plasma-desktop run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_auto_pac_rc=$?
+set -e
+if [[ $sg_auto_pl_rc -ne 0 || "$sg_auto_pl_out" != *"GPG configuration (kwallet):"* ||
+  $sg_auto_ck_rc -ne 0 || "$sg_auto_ck_out" != *"GPG configuration (kwallet):"* ||
+  $sg_auto_cg_rc -ne 0 || "$sg_auto_cg_out" != *"GPG configuration (gnome):"* ||
+  $sg_auto_pac_rc -ne 0 || "$sg_auto_pac_out" != *"GPG configuration (kwallet):"* ]]; then
+  sg_ok=0
+  sg_report+=" [auto pl=$sg_auto_pl_rc ck=$sg_auto_ck_rc cg=$sg_auto_cg_rc pac=$sg_auto_pac_rc]"
+fi
+
+# A failed copy of the existing file while appending fails the run, keeps it byte-identical, and skips the reload
+sg_cat_fail_bin="$sg_case/cat_fail_bin"
+sg_real_cat="$(command -v cat)"
+mkdir -p "$sg_cat_fail_bin"
+cat >"$sg_cat_fail_bin/cat" <<SHIM
+#!/bin/bash
+[[ "\${1:-}" != "$sg_conf" ]] || exit 1
+exec "$sg_real_cat" "\$@"
+SHIM
+chmod +x "$sg_cat_fail_bin/cat"
+printf 'default-cache-ttl 3600\n' >"$sg_conf"
+sg_keep_sha="$(sha256sum <"$sg_conf")"
+sg_keep_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_cpfail_out="$(PATH="$sg_cat_fail_bin:$PATH" run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_cpfail_rc=$?
+set -e
+if [[ $sg_cpfail_rc -eq 0 || "$sg_cpfail_out" != *"Failed writing GPG configuration to $sg_conf"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_keep_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_keep_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [append-copy-fail rc=$sg_cpfail_rc out=$sg_cpfail_out conf=$(cat "$sg_conf")]"
+fi
+
+# Preserve non-managed lines on update and remove, plus complete unlink when file had only managed block
+printf 'default-cache-ttl 3600\n' >"$sg_conf"
+set +e
+sg_app_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_app_rc=$?
+set -e
+if [[ $sg_app_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 4 ]] ||
+  ! grep -Fxq "default-cache-ttl 3600" "$sg_conf" ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [append rc=$sg_app_rc out=$sg_app_out]"
+fi
+
+set +e
+sg_rm_dry_out="$(run_sg_cmd --setup-gpg remove --dry-run 2>&1)"
+sg_rm_dry_rc=$?
+set -e
+if [[ $sg_rm_dry_rc -ne 0 || "$sg_rm_dry_out" != *"would remove managed lightXDM block"* || "$(wc -l <"$sg_case/gpgconf.log")" -ne 4 ]]; then
+  sg_ok=0
+  sg_report+=" [remove-dry rc=$sg_rm_dry_rc out=$sg_rm_dry_out]"
+fi
+
+set +e
+sg_rm_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
+sg_rm_rc=$?
+set -e
+if [[ $sg_rm_rc -ne 0 || ! -f "$sg_conf" || "$(wc -l <"$sg_case/gpgconf.log")" -ne 5 ]] ||
+  ! grep -Fxq "default-cache-ttl 3600" "$sg_conf" ||
+  grep -Fq "pinentry-program" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [remove-partial rc=$sg_rm_rc out=$sg_rm_out]"
+fi
+
+rm -f "$sg_conf"
+run_sg_cmd --setup-gpg gnome >/dev/null 2>&1
+set +e
+sg_rm_full_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
+sg_rm_full_rc=$?
+set -e
+if [[ $sg_rm_full_rc -ne 0 || -e "$sg_conf" || "$(wc -l <"$sg_case/gpgconf.log")" -ne 7 ]]; then
+  sg_ok=0
+  sg_report+=" [remove-full rc=$sg_rm_full_rc out=$sg_rm_full_out]"
+fi
+
+# An unmanaged pinentry stays untouched even when the proposed replacement is missing.
+printf 'pinentry-program %s/bin/pinentry-qt\n' "$sg_case" >"$sg_conf"
+sg_unm_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_unm_rc=$?
+set -e
+if [[ $sg_unm_rc -ne 0 || "$sg_unm_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne 7 ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged rc=$sg_unm_rc out=$sg_unm_out]"
+fi
+
+# --gpg-ssh says it was not applied when that unmanaged pinentry-program leaves the file untouched
+sg_unm_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_unm_gssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_gssh_rc=$?
+sg_unm_gssh_dry_out="$(PINENTRY_GNOME_BIN="$sg_case/no-such-pinentry" run_sg_cmd --setup-gpg gnome --gpg-ssh --dry-run 2>&1)"
+sg_unm_gssh_dry_rc=$?
+set -e
+if [[ $sg_unm_gssh_rc -ne 0 || "$sg_unm_gssh_out" != *"leaving untouched; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
+  $sg_unm_gssh_dry_rc -ne 0 || "$sg_unm_gssh_dry_out" != *"(leaving untouched); --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself"* ||
+  "$sg_unm_gssh_dry_out" == *"Pinentry executable not found"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-gpg-ssh rc=$sg_unm_gssh_rc out=$sg_unm_gssh_out dry_rc=$sg_unm_gssh_dry_rc dry=$sg_unm_gssh_dry_out]"
+fi
+
+# No such note, nor a refused-line one, when the managed block already enables SSH support next to an unmanaged
+# pinentry-program
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_mssh_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_mssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_mssh_rc=$?
+set -e
+if [[ $sg_unm_mssh_rc -ne 0 || "$sg_unm_mssh_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  "$sg_unm_mssh_out" == *"not applied"* || "$sg_unm_mssh_out" == *"fix or remove"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_mssh_sha" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-managed-ssh rc=$sg_unm_mssh_rc out=$sg_unm_mssh_out]"
+fi
+
+# Nor when an unmanaged enable-ssh-support line sits next to that unmanaged pinentry-program
+printf 'pinentry-program /usr/bin/pinentry-curses\nenable-ssh-support\n' >"$sg_conf"
+sg_unm_ossh_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_unm_ossh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_ossh_rc=$?
+set -e
+if [[ $sg_unm_ossh_rc -ne 0 || "$sg_unm_ossh_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  "$sg_unm_ossh_out" == *"not applied"* || "$(sha256sum <"$sg_conf")" != "$sg_unm_ossh_sha" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-outside-ssh rc=$sg_unm_ossh_rc out=$sg_unm_ossh_out]"
+fi
+
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n' >"$sg_conf"
+set +e
+sg_mal_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_mal_rc=$?
+set -e
+if [[ $sg_mal_rc -eq 0 || "$sg_mal_out" != *"incomplete lightXDM GPG markers"* ]]; then
+  sg_ok=0
+  sg_report+=" [malformed rc=$sg_mal_rc out=$sg_mal_out]"
+fi
+rm -f "$sg_conf"
+
+# gpg-agent refuses the whole file for an enable-ssh-support line with trailing text or a pinentry-program line without
+# a value, so --setup-gpg and its --dry-run stop on one outside the block, leaving the file and the agent alone
+for sg_ref_name in ssh-only ssh-block bare-only; do
+  sg_ref_what="an enable-ssh-support line with trailing text"
+  sg_ref_args=(--setup-gpg kwallet --gpg-ssh)
+  case "$sg_ref_name" in
+    ssh-only) printf 'enable-ssh-support # for ssh keys\n' >"$sg_conf" ;;
+    ssh-block)
+      printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\nenable-ssh-support # for ssh keys\n' \
+        "$sg_case" >"$sg_conf"
+      ;;
+    bare-only)
+      printf 'pinentry-program\n' >"$sg_conf"
+      sg_ref_what="a pinentry-program line without a value"
+      sg_ref_args=(--setup-gpg kwallet)
+      ;;
+  esac
+  sg_ref_sha="$(sha256sum <"$sg_conf")"
+  sg_ref_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+  set +e
+  sg_ref_out="$(run_sg_cmd "${sg_ref_args[@]}" 2>&1)"
+  sg_ref_rc=$?
+  sg_ref_dry_out="$(run_sg_cmd "${sg_ref_args[@]}" --dry-run 2>&1)"
+  sg_ref_dry_rc=$?
+  set -e
+  sg_ref_want="$sg_conf has $sg_ref_what — fix or remove that line (gpg-agent does not start with it)."
+  if [[ $sg_ref_rc -ne 1 || "$sg_ref_out" != *"$sg_ref_want"* || $sg_ref_dry_rc -ne 1 || "$sg_ref_dry_out" != *"$sg_ref_want"* ||
+    "$(sha256sum <"$sg_conf")" != "$sg_ref_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ref_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [refused-line($sg_ref_name) rc=$sg_ref_rc out=$sg_ref_out dry_rc=$sg_ref_dry_rc dry=$sg_ref_dry_out]"
+  fi
+done
+
+# Next to an unmanaged pinentry-program line the block stays as it is too, so --setup-gpg names a block line gpg-agent
+# refuses, with --doctor's remedy; an enable-ssh-support line with trailing text enables no SSH support either, so
+# --gpg-ssh still says it was not applied
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\nenable-ssh-support # x\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_bssh_sha="$(sha256sum <"$sg_conf")"
+sg_unm_bssh_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_unm_bssh_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh 2>&1)"
+sg_unm_bssh_rc=$?
+set -e
+sg_unm_bssh_want="leaving untouched; $sg_conf has an enable-ssh-support line with trailing text in lightXDM's block — fix or remove that line (gpg-agent does not start with it); --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself."
+if [[ $sg_unm_bssh_rc -ne 0 || "$sg_unm_bssh_out" != *"$sg_unm_bssh_want"* ||
+  "$(sha256sum <"$sg_conf")" != "$sg_unm_bssh_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_bssh_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [unmanaged-block-ssh-trailing rc=$sg_unm_bssh_rc out=$sg_unm_bssh_out]"
+fi
+
+# The same for a value-less pinentry-program line in the block, live, in --dry-run and with --gpg-ssh
+printf '# >>> lightXDM GPG setup >>>\npinentry-program\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_conf"
+sg_unm_bare_sha="$(sha256sum <"$sg_conf")"
+sg_unm_bare_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+sg_unm_bare_note="$sg_conf has a pinentry-program line without a value in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
+for sg_unm_bare_mode in live dry-run gpg-ssh; do
+  sg_unm_bare_args=(--setup-gpg kwallet)
+  sg_unm_bare_want="leaving untouched; $sg_unm_bare_note."
+  case "$sg_unm_bare_mode" in
+    dry-run)
+      sg_unm_bare_args+=(--dry-run)
+      sg_unm_bare_want="(leaving untouched); $sg_unm_bare_note"
+      ;;
+    gpg-ssh)
+      sg_unm_bare_args+=(--gpg-ssh)
+      sg_unm_bare_want="leaving untouched; $sg_unm_bare_note; --gpg-ssh not applied: add enable-ssh-support to $sg_conf yourself."
+      ;;
+  esac
+  set +e
+  sg_unm_bare_out="$(run_sg_cmd "${sg_unm_bare_args[@]}" 2>&1)"
+  sg_unm_bare_rc=$?
+  set -e
+  if [[ $sg_unm_bare_rc -ne 0 || "$sg_unm_bare_out" != *"$sg_unm_bare_want"* ||
+    "$(sha256sum <"$sg_conf")" != "$sg_unm_bare_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_unm_bare_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [unmanaged-block-bare-pinentry($sg_unm_bare_mode) rc=$sg_unm_bare_rc out=$sg_unm_bare_out]"
+  fi
+done
+rm -f "$sg_conf"
+
+# GNUPGHOME containment & symlink safety
+# These runs are live: run them from $sg_case so the relative and refused paths stay in the sandbox, and fail on any write there.
+for bad_gnupg in "gnupg" "$sg_case/outside-gnupg" "$sg_case/home/.gnupg/../other"; do
+  set +e
+  sg_env_out="$(cd "$sg_case" && GNUPGHOME="$bad_gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+    PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
+  sg_env_rc=$?
+  set -e
+  if [[ $sg_env_rc -eq 0 || -e "$sg_case/outside-gnupg" || -e "$sg_case/gnupg" || -e "$sg_case/home/other" ]]; then
+    sg_ok=0
+    sg_report+=" [bad_gnupg($bad_gnupg) rc=$sg_env_rc out=$sg_env_out]"
+  fi
+done
+
+set +e
+sg_custom_dir_out="$(GNUPGHOME="$sg_case/home/.config/custom-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+  PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
+sg_custom_dir_rc=$?
+set -e
+if [[ $sg_custom_dir_rc -ne 0 ||
+  "$(stat -c %a "$sg_case/home/.config/custom-gnupg")" != "700" ||
+  "$(stat -c %a "$sg_case/home/.config/custom-gnupg/gpg-agent.conf")" != "600" ]]; then
+  sg_ok=0
+  sg_report+=" [custom-gnupghome rc=$sg_custom_dir_rc out=$sg_custom_dir_out]"
+fi
+
+printf 'keep\n' >"$sg_case/symlink-target"
+ln -s "$sg_case/symlink-target" "$sg_conf"
+set +e
+sg_sym_f_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_sym_f_rc=$?
+set -e
+rm -f "$sg_conf"
+if [[ $sg_sym_f_rc -eq 0 || "$sg_sym_f_out" != *"Refusing symlinked GPG agent config"* || "$(cat "$sg_case/symlink-target")" != "keep" ]]; then
+  sg_ok=0
+  sg_report+=" [symlink-file rc=$sg_sym_f_rc out=$sg_sym_f_out]"
+fi
+
+rmdir "$sg_case/home/.gnupg"
+ln -s "$sg_case/bin" "$sg_case/home/.gnupg"
+set +e
+sg_sym_d_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_sym_d_rc=$?
+set -e
+rm -f "$sg_case/home/.gnupg"
+if [[ $sg_sym_d_rc -eq 0 || "$sg_sym_d_out" != *"Refusing symlinked directory for GPG configuration"* ]]; then
+  sg_ok=0
+  sg_report+=" [symlink-dir rc=$sg_sym_d_rc out=$sg_sym_d_out]"
+fi
+
+# Combined --dry-run --de plasma --setup-gpg auto --gpg-ssh previews without side effects
+set +e
+sg_comb_dry_out="$(run_sg_cmd --dry-run --de plasma --setup-gpg auto --gpg-ssh 2>&1)"
+sg_comb_dry_rc=$?
+set -e
+if [[ $sg_comb_dry_rc -ne 0 || "$sg_comb_dry_out" != *"GPG configuration (kwallet): would create"* ||
+  "$sg_comb_dry_out" != *"+ enable-ssh-support"* || -e "$sg_case/home/.gnupg" ]]; then
+  sg_ok=0
+  sg_report+=" [combined-dry rc=$sg_comb_dry_rc out=$sg_comb_dry_out]"
+fi
+
+# --setup-gpg remove no-ops, unmanaged enable-ssh-support preservation, root refusal, and combined live installs
+rm -rf "$sg_case/home/.gnupg"
+set +e
+sg_rm_missing_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
+sg_rm_missing_rc=$?
+set -e
+if [[ $sg_rm_missing_rc -ne 0 || "$sg_rm_missing_out" != *"No GPG configuration found"* || -e "$sg_case/home/.gnupg" ]]; then
+  sg_ok=0
+  sg_report+=" [remove-missing rc=$sg_rm_missing_rc out=$sg_rm_missing_out]"
+fi
+
+mkdir -m 0700 "$sg_case/home/.gnupg"
+printf 'default-cache-ttl 3600\n' >"$sg_conf"
+set +e
+sg_rm_unm_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
+sg_rm_unm_rc=$?
+set -e
+if [[ $sg_rm_unm_rc -ne 0 || "$sg_rm_unm_out" != *"No managed lightXDM GPG block found"* ||
+  "$(cat "$sg_conf")" != "default-cache-ttl 3600" ]]; then
+  sg_ok=0
+  sg_report+=" [remove-unmanaged rc=$sg_rm_unm_rc out=$sg_rm_unm_out]"
+fi
+
+printf 'enable-ssh-support\n' >"$sg_conf"
+set +e
+sg_unm_ssh_out="$(run_sg_cmd --setup-gpg gnome --gpg-ssh 2>&1)"
+sg_unm_ssh_rc=$?
+set -e
+if [[ $sg_unm_ssh_rc -ne 0 || "$sg_unm_ssh_out" != *"enable-ssh-support already configured outside managed block"* ||
+  "$(grep -Fc 'enable-ssh-support' "$sg_conf")" -ne 1 ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [unmanaged-ssh rc=$sg_unm_ssh_rc out=$sg_unm_ssh_out conf=$(cat "$sg_conf")]"
+fi
+
+if [[ $can_unshare -eq 1 ]]; then
+  set +e
+  sg_root_out="$(unshare -r env -u SUDO_USER -u GNUPGHOME PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+    PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
+  sg_root_rc=$?
+  set -e
+  if [[ $sg_root_rc -eq 0 || "$sg_root_out" != *"Do not run --setup-gpg standalone as root"* ]]; then
+    sg_ok=0
+    sg_report+=" [standalone-root rc=$sg_root_rc out=$sg_root_out]"
+  fi
+fi
+
+# Combined live --de plasma --no-packages --setup-gpg auto --gpg-ssh: pre-sudo failure aborts before sudo; valid pinentry applies both
+rm -rf "$sg_case/home/.gnupg" "$sg_case/home/.wayland-session" "$sg_case/home/.bash_profile"
+printf '%s\n%s\n%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$sg_case/etc/pam.d/login"
+: >"$sg_case/sudo.log"
+set +e
+sg_comb_presudo_out="$(MACHINE_OWNER_FILE="$sg_case/etc/new-owner/owner-uid" SG_SUDO_LOG="$sg_case/sudo.log" PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" \
+  run_sg_cmd --de plasma --no-packages --setup-gpg auto --gpg-ssh 2>&1)"
+sg_comb_presudo_rc=$?
+set -e
+if [[ $sg_comb_presudo_rc -eq 0 || "$sg_comb_presudo_out" != *"Pinentry executable not found"* ||
+  -s "$sg_case/sudo.log" || -e "$sg_case/etc/new-owner" || -e "$sg_case/home/.gnupg" || -e "$sg_case/home/.wayland-session" ]]; then
+  sg_ok=0
+  sg_report+=" [combined-presudo rc=$sg_comb_presudo_rc sudo=$(cat "$sg_case/sudo.log") out=$sg_comb_presudo_out]"
+fi
+
+# A line outside the block that gpg-agent refuses also aborts it before sudo, not at the --setup-gpg step after the
+# install steps
+mkdir -p "$sg_case/home/.gnupg"
+printf 'pinentry-program %s/bin/pinentry-gnome3\nenable-ssh-support # for ssh keys\n' "$sg_case" >"$sg_conf"
+: >"$sg_case/sudo.log"
+set +e
+sg_comb_ref_out="$(SG_SUDO_LOG="$sg_case/sudo.log" PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" \
+  run_sg_cmd --de plasma --no-packages --setup-gpg kwallet 2>&1)"
+sg_comb_ref_rc=$?
+set -e
+if [[ $sg_comb_ref_rc -eq 0 || -s "$sg_case/sudo.log" || -e "$sg_case/home/.wayland-session" ||
+  "$sg_comb_ref_out" != *"$sg_conf has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)."* ]]; then
+  sg_ok=0
+  sg_report+=" [combined-presudo-refused-line rc=$sg_comb_ref_rc sudo=$(cat "$sg_case/sudo.log") out=$sg_comb_ref_out]"
+fi
+rm -rf "$sg_case/home/.gnupg"
+
+: >"$sg_case/sudo.log"
+set +e
+sg_comb_live_out="$(SG_SUDO_LOG="$sg_case/sudo.log" run_sg_cmd --de plasma --no-packages --setup-gpg auto --gpg-ssh 2>&1)"
+sg_comb_live_rc=$?
+set -e
+if [[ $sg_comb_live_rc -ne 0 || ! -s "$sg_case/sudo.log" || ! -f "$sg_conf" ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-qt" "$sg_conf" ||
+  ! grep -Fxq "enable-ssh-support" "$sg_conf" ||
+  ! grep -Fq "pam_kwallet5.so" "$sg_case/etc/pam.d/login"; then
+  sg_ok=0
+  sg_report+=" [combined-live rc=$sg_comb_live_rc out=$sg_comb_live_out]"
+fi
+
+# The desktop launcher is installed even when an unmanaged pinentry needs no Qt replacement.
+rm -f "$sg_case/home/.wayland-session"
+printf 'pinentry-program %s/bin/pinentry-gnome3\n' "$sg_case" >"$sg_conf"
+sg_comb_unm_sha="$(sha256sum <"$sg_conf")"
+sg_comb_unm_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_comb_unm_out="$(PINENTRY_QT_BIN="$sg_case/no-such-pinentry-qt" run_sg_cmd --de plasma --no-packages --setup-gpg auto 2>&1)"
+sg_comb_unm_rc=$?
+set -e
+if [[ $sg_comb_unm_rc -ne 0 || "$sg_comb_unm_out" != *"Existing unmanaged pinentry-program already configured"* ||
+  ! -f "$sg_case/home/.wayland-session" || "$(sha256sum <"$sg_conf")" != "$sg_comb_unm_sha" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_comb_unm_reloads" ]]; then
+  sg_ok=0
+  sg_report+=" [combined-unmanaged rc=$sg_comb_unm_rc out=$sg_comb_unm_out]"
+fi
+
+# A GPG config edited after validation, while the install runs, is left as the user wrote it.
+rm -f "$sg_case/home/.wayland-session"
+printf 'default-cache-ttl 600\n' >"$sg_conf"
+set +e
+sg_comb_stale_out="$(SG_SUDO_APPEND="$sg_conf" run_sg_cmd --de plasma --no-packages --setup-gpg auto 2>&1)"
+sg_comb_stale_rc=$?
+set -e
+if [[ $sg_comb_stale_rc -eq 0 || "$sg_comb_stale_out" != *"GPG configuration changed since validation"* ]] ||
+  grep -q 'pinentry-program' "$sg_conf" || ! grep -Fxq '# edited during install' "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [combined-stale rc=$sg_comb_stale_rc out=$sg_comb_stale_out]"
+fi
+
+# Combined live --install-session --keyring kwallet --setup-gpg auto resolves context_keyring over default gnome
+rm -rf "$sg_case/home/.gnupg" "$sg_case/home/.wayland-session" "$sg_case/home/.config" "$sg_case/etc/lightxdm/pam-keyring"
+mkdir -p "$sg_case/wayland-sessions"
+cat >"$sg_case/wayland-sessions/sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway
+Exec=sway
+DesktopNames=sway
+Type=Application
+EOF
+printf '%s\n%s\n%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$sg_case/etc/pam.d/login"
+set +e
+sg_isess_gpg_out="$(SG_SUDO_LOG="$sg_case/sudo.log" WAYLAND_SESSIONS_DIR="$sg_case/wayland-sessions" \
+  run_sg_cmd --install-session "$sg_case/wayland-sessions/sway.desktop" --keyring kwallet --setup-gpg auto 2>&1)"
+sg_isess_gpg_rc=$?
+set -e
+if [[ $sg_isess_gpg_rc -ne 0 || ! -f "$sg_conf" ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-qt" "$sg_conf" ||
+  grep -Fq "enable-ssh-support" "$sg_conf" ||
+  ! grep -Fq "pam_kwallet5.so" "$sg_case/etc/pam.d/login"; then
+  sg_ok=0
+  sg_report+=" [install-session-gpg rc=$sg_isess_gpg_rc out=$sg_isess_gpg_out]"
+fi
+rm -rf "$sg_case/home/.gnupg" "$sg_case/home/.wayland-session" "$sg_case/home/.bash_profile" "$sg_case/home/.config" \
+  "$sg_case/home/.gpg-agent-gnome" "$sg_case/etc/lightxdm/pam-keyring" "$sg_case/etc/lightxdm/pam-login-base" \
+  "$sg_case/home/.local/state/lightxdm/install-choices" "$sg_case/home/.local/state/lightxdm/installed-dotfiles" \
+  "$sg_case/etc/pam.d/login.lightxdm.bak"
+printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
+
+# Fallback to readable LOGIN_FILE pam_kwallet5.so when pam-keyring missing, and refuse directory pinentry
+rm -f "$sg_case/etc/lightxdm/pam-keyring" "$sg_case/home/.local/state/lightxdm/install-choices"
+printf '%s\n%s\n' '#%PAM-1.0' 'auth       optional   pam_kwallet5.so' >"$sg_case/etc/pam.d/login"
+set +e
+sg_pam_kw_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_pam_kw_rc=$?
+printf 'de=sway\n' >"$sg_case/home/.local/state/lightxdm/install-choices"
+sg_pam_sway_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
+sg_pam_sway_rc=$?
+sg_pin_dir_out="$(PINENTRY_GNOME_BIN="$sg_case/bin" run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_pin_dir_rc=$?
+sg_pin_dir_dry_out="$(PINENTRY_GNOME_BIN="$sg_case/bin" run_sg_cmd --setup-gpg gnome --dry-run 2>&1)"
+sg_pin_dir_dry_rc=$?
+set -e
+rm -f "$sg_case/home/.local/state/lightxdm/install-choices"
+printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
+if [[ $sg_pam_kw_rc -ne 0 || "$sg_pam_kw_out" != *"GPG configuration (kwallet):"* ||
+  $sg_pam_sway_rc -ne 0 || "$sg_pam_sway_out" != *"GPG configuration (kwallet):"* ||
+  $sg_pin_dir_rc -eq 0 || "$sg_pin_dir_out" != *"Pinentry executable not found or not executable"* ||
+  $sg_pin_dir_dry_rc -ne 0 || "$sg_pin_dir_dry_out" != *"WARNING: Pinentry executable not found"* ]]; then
+  sg_ok=0
+  sg_report+=" [pam-kwallet-or-dirpin kw_rc=$sg_pam_kw_rc sway_rc=$sg_pam_sway_rc dir_rc=$sg_pin_dir_rc]"
+fi
+
+# Read-only --status [--json] and --doctor [--json] GPG setup observability
+rm -rf "$sg_case/home/.gnupg"
+set +e
+sg_st_miss="$(run_sg_cmd --status --json 2>"$sg_case/st_miss.err")"
+sg_st_miss_rc=$?
+sg_doc_miss="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_miss.err")"
+set -e
+if [[ $sg_st_miss_rc -ne 0 || -s "$sg_case/st_miss.err" || -s "$sg_case/doc_miss.err" ]] ||
+  ! ST="$sg_st_miss" DOC="$sg_doc_miss" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+s = json.loads(os.environ["ST"])
+d = json.loads(os.environ["DOC"])
+assert s["gpg_setup"]["state"] == "missing", s["gpg_setup"]
+assert s["gpg_setup"]["pinentry_program"] is None
+assert s["gpg_setup"]["pinentry_executable"] is None
+assert s["gpg_setup"]["ssh_support"] is None
+assert all(c["name"] != "GPG agent setup" for c in d["checks"]), d["checks"]
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-missing rc=$sg_st_miss_rc err=$(cat "$sg_case/st_miss.err")]"
+fi
+
+run_sg_cmd --setup-gpg kwallet --gpg-ssh >/dev/null 2>&1
+set +e
+sg_st_man="$(run_sg_cmd --status --json 2>"$sg_case/st_man.err")"
+sg_st_man_rc=$?
+sg_st_txt="$(run_sg_cmd --status 2>&1)"
+sg_doc_man="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_man.err")"
+set -e
+if [[ $sg_st_man_rc -ne 0 || -s "$sg_case/st_man.err" || -s "$sg_case/doc_man.err" ||
+  "$sg_st_txt" != *"GPG agent setup: managed ("*"pinentry-qt; ssh-support=true)"* ]] ||
+  ! ST="$sg_st_man" DOC="$sg_doc_man" BIN="$sg_case/bin/pinentry-qt" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+s = json.loads(os.environ["ST"])
+d = json.loads(os.environ["DOC"])
+g = s["gpg_setup"]
+assert g["state"] == "managed", g
+assert g["pinentry_program"] == os.environ["BIN"], g
+assert g["pinentry_executable"] is True, g
+assert g["ssh_support"] is True, g
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["GPG agent setup"]["status"] == "ok", checks
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-managed rc=$sg_st_man_rc err=$(cat "$sg_case/st_man.err")]"
+fi
+
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' >"$sg_conf"
+set +e
+sg_doc_badpin="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_badpin.err")"
+set -e
+printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n' "$sg_case" >"$sg_conf"
+set +e
+sg_st_mal="$(run_sg_cmd --status --json 2>"$sg_case/st_mal.err")"
+sg_doc_mal="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_mal.err")"
+sg_st_out="$(env -u SUDO_USER GNUPGHOME="$sg_case/outside-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
+  XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
+  PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
+  AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
+  bash "$REPO_ROOT/install.sh" --status --json 2>"$sg_case/st_out.err")"
+sg_doc_out="$(env -u SUDO_USER GNUPGHOME="$sg_case/outside-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER="testuser" \
+  XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
+  PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
+  AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
+  bash "$REPO_ROOT/install.sh" --doctor --json 2>"$sg_case/doc_out.err")"
+set -e
+rm -rf "$sg_case/home/.gnupg"
+if [[ -s "$sg_case/doc_badpin.err" || -s "$sg_case/st_mal.err" || -s "$sg_case/doc_mal.err" ||
+  -s "$sg_case/st_out.err" || -s "$sg_case/doc_out.err" ]] ||
+  ! BP="$sg_doc_badpin" SM="$sg_st_mal" DM="$sg_doc_mal" SO="$sg_st_out" DO="$sg_doc_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+bp = {c["name"]: c for c in json.loads(os.environ["BP"])["checks"]}
+assert bp["GPG agent setup"]["status"] == "fail" and "missing or not executable" in bp["GPG agent setup"]["detail"], bp
+assert "--setup-gpg auto" in bp["GPG agent setup"]["detail"], bp
+sm = json.loads(os.environ["SM"])["gpg_setup"]
+assert sm["state"] == "malformed", sm
+dm = {c["name"]: c for c in json.loads(os.environ["DM"])["checks"]}
+assert dm["GPG agent setup"]["status"] == "fail" and "incomplete lightXDM GPG markers" in dm["GPG agent setup"]["detail"], dm
+so = json.loads(os.environ["SO"])["gpg_setup"]
+assert so["state"] == "outside-home" and so["path"] is None, so
+do = {c["name"]: c for c in json.loads(os.environ["DO"])["checks"]}
+assert do["GPG agent setup"]["status"] == "warn" and "outside HOME" in do["GPG agent setup"]["detail"], do
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-errors]"
+fi
+
+# gpg-agent applies the last pinentry-program line, so --status must report that one
+mkdir -p "$sg_case/home/.gnupg"
+printf 'pinentry-program %s/bin/pinentry-curses\npinentry-program %s/bin/pinentry-qt\n' "$sg_case" "$sg_case" >"$sg_conf"
+set +e
+sg_st_last="$(run_sg_cmd --status --json 2>"$sg_case/st_last.err")"
+sg_st_last_rc=$?
+set -e
+rm -rf "$sg_case/home/.gnupg"
+if [[ $sg_st_last_rc -ne 0 || -s "$sg_case/st_last.err" ]] ||
+  ! ST="$sg_st_last" BIN="$sg_case/bin/pinentry-qt" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "unmanaged", g
+assert g["pinentry_program"] == os.environ["BIN"], g
+assert g["pinentry_executable"] is True, g
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-unmanaged-last-pinentry rc=$sg_st_last_rc err=$(cat "$sg_case/st_last.err") out=$sg_st_last]"
+fi
+
+# A pinentry-program line after the managed block is the one gpg-agent runs, so --status and --doctor report and
+# check it and the Reproduce line keeps the block's backend; while any pinentry-program line lies outside the block,
+# --setup-gpg leaves the file untouched, so --doctor advises fixing that line instead of a rerun, or dropping the
+# block when the block's own line runs
+mkdir -p "$sg_case/home/.gnupg"
+printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' "$sg_case" >"$sg_conf"
+set +e
+sg_st_ovr="$(run_sg_cmd --status --json 2>"$sg_case/st_ovr.err")"
+sg_st_ovr_rc=$?
+sg_st_ovr_txt="$(run_sg_cmd --status 2>&1)"
+sg_doc_ovr="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_ovr.err")"
+printf 'de=plasma\n' >"$sg_case/home/.local/state/lightxdm/install-choices"
+sg_st_ovr_repro="$(run_sg_cmd --status 2>&1)"
+rm -f "$sg_case/home/.local/state/lightxdm/install-choices"
+printf 'pinentry-program %s/bin/pinentry-gnome3\n# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' "$sg_case" >"$sg_conf"
+sg_st_pre="$(run_sg_cmd --status --json 2>"$sg_case/st_pre.err")"
+sg_st_pre_txt="$(run_sg_cmd --status 2>&1)"
+sg_doc_pre="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_pre.err")"
+set -e
+rm -rf "$sg_case/home/.gnupg"
+sg_ovr_repro_line=""
+while IFS= read -r sg_ovr_line; do
+  [[ "$sg_ovr_line" != "Reproduce with: "* ]] || sg_ovr_repro_line="$sg_ovr_line"
+done <<<"$sg_st_ovr_repro"
+if [[ $sg_st_ovr_rc -ne 0 || -s "$sg_case/st_ovr.err" || -s "$sg_case/doc_ovr.err" || -s "$sg_case/st_pre.err" || -s "$sg_case/doc_pre.err" ||
+  "$sg_st_ovr_txt" != *"GPG agent setup: managed, overridden by a pinentry-program line outside the block (/nonexistent/pinentry-curses; ssh-support=true)"* ||
+  "$sg_st_pre_txt" != *"GPG agent setup: managed (/nonexistent/pinentry; ssh-support=false)"* ||
+  "$sg_ovr_repro_line" != *" --setup-gpg kwallet --gpg-ssh"* ]] ||
+  ! ST="$sg_st_ovr" DOC="$sg_doc_ovr" SP="$sg_st_pre" DP="$sg_doc_pre" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "managed", g
+assert g["pinentry_program"] == "/nonexistent/pinentry-curses", g
+assert g["pinentry_executable"] is False, g
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "(/nonexistent/pinentry-curses)" in d["detail"], d
+assert "install pinentry" in d["detail"] and "--setup-gpg auto" not in d["detail"], d
+assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
+p = json.loads(os.environ["SP"])["gpg_setup"]
+assert p["state"] == "managed" and p["pinentry_program"] == "/nonexistent/pinentry", p
+dp = {c["name"]: c for c in json.loads(os.environ["DP"])["checks"]}["GPG agent setup"]
+assert dp["status"] == "fail" and "(/nonexistent/pinentry)" in dp["detail"], dp
+assert "--setup-gpg auto" not in dp["detail"], dp
+assert "--setup-gpg remove) so the pinentry-program line outside it applies" in dp["detail"], dp
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-overridden-pinentry rc=$sg_st_ovr_rc txt=$sg_st_ovr_txt repro=$sg_ovr_repro_line doc=$sg_doc_ovr pre=$sg_st_pre pre_txt=$sg_st_pre_txt doc_pre=$sg_doc_pre]"
+fi
+
+# gpg-agent keeps '#' and inner spaces in a pinentry-program value, strips its surrounding double quotes, expands
+# a leading ~/ to the home directory and runs its default pinentry (which gpgconf lists) for an empty "" value, so
+# --status and --doctor check that path; it does not start at all with a pinentry-program line without a value, so
+# --status names that line and --doctor fails on it without --setup-gpg advice
+mkdir -p "$sg_case/home/.gnupg" "$sg_case/home/bin" "$sg_case/my tools"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/home/bin/pw"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/my tools/pinentry"
+# Here gpgconf lists ~/bin/pw as gpg-agent's default pinentry.
+mv "$sg_case/bin/gpgconf" "$sg_case/gpgconf.logging"
+printf '%s\n' '#!/usr/bin/env bash' "echo 'pinentry:Passphrase Entry:$sg_case/home/bin/pw'" >"$sg_case/bin/gpgconf"
+chmod +x "$sg_case/home/bin/pw" "$sg_case/my tools/pinentry" "$sg_case/bin/gpgconf"
+for sg_val_name in tilde quoted space unmanaged-tilde comment empty bare; do
+  sg_val_exec=true
+  sg_val_want=ok
+  case "$sg_val_name" in
+    tilde | unmanaged-tilde) sg_val_line='pinentry-program ~/bin/pw' sg_val_bin="$sg_case/home/bin/pw" ;;
+    quoted) sg_val_line="pinentry-program \"$sg_case/bin/pinentry-gnome3\"" sg_val_bin="$sg_case/bin/pinentry-gnome3" ;;
+    space) sg_val_line="pinentry-program $sg_case/my tools/pinentry" sg_val_bin="$sg_case/my tools/pinentry" ;;
+    comment) sg_val_line="pinentry-program $sg_case/bin/pinentry-gnome3 # note" sg_val_bin="$sg_case/bin/pinentry-gnome3 # note" sg_val_exec=false sg_val_want=fail ;;
+    empty) sg_val_line='pinentry-program ""' sg_val_bin="$sg_case/home/bin/pw" ;;
+    bare) sg_val_line='pinentry-program' sg_val_bin="$sg_case/bin/pinentry-qt" sg_val_exec=false sg_val_want=fail ;;
+  esac
+  if [[ "$sg_val_name" == unmanaged-* ]]; then
+    printf '%s\n' "$sg_val_line" >"$sg_conf"
+    sg_val_want=""
+  else
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\n%s\n' "$sg_case" "$sg_val_line" >"$sg_conf"
+  fi
+  set +e
+  sg_val_st="$(run_sg_cmd --status --json 2>"$sg_case/st_val.err")"
+  sg_val_st_rc=$?
+  sg_val_txt="$(run_sg_cmd --status 2>&1)"
+  sg_val_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_val.err")"
+  set -e
+  if [[ $sg_val_st_rc -ne 0 || -s "$sg_case/st_val.err" || -s "$sg_case/doc_val.err" ||
+    ( "$sg_val_name" == tilde && "$sg_val_txt" != *"outside the block ($sg_case/home/bin/pw; ssh-support=false) (~/.gnupg/gpg-agent.conf)"$'\n'* ) ||
+    ( "$sg_val_name" == bare && "$sg_val_txt" != *"managed ($sg_case/bin/pinentry-qt; ssh-support=false) (~/.gnupg/gpg-agent.conf) [pinentry-program line without a value]"$'\n'* ) ]] ||
+    ! NAME="$sg_val_name" ST="$sg_val_st" DOC="$sg_val_doc" BIN="$sg_val_bin" EXEC="$sg_val_exec" WANT="$sg_val_want" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["pinentry_program"] == (os.environ["BIN"] or None), g
+assert g["pinentry_executable"] is (os.environ["EXEC"] == "true"), g
+if os.environ["WANT"]:
+    d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+    assert d["status"] == os.environ["WANT"], d
+    if os.environ["NAME"] == "bare":
+        assert "pinentry-program line without a value" in d["detail"] and "--setup-gpg" not in d["detail"], d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-pinentry-value($sg_val_name) rc=$sg_val_st_rc st=$sg_val_st txt=$sg_val_txt doc=$sg_val_doc]"
+  fi
+done
+mv "$sg_case/gpgconf.logging" "$sg_case/bin/gpgconf"
+# A value-less line after a block whose pinentry is missing: no rerun advice, and --setup-gpg and its --dry-run stop on
+# that line, leaving the file alone
+printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program\n' >"$sg_conf"
+sg_bare_sha="$(sha256sum <"$sg_conf")"
+set +e
+sg_doc_bare="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_bare.err")"
+sg_bare_set_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)"
+sg_bare_set_rc=$?
+sg_bare_dry_out="$(run_sg_cmd --setup-gpg kwallet --dry-run 2>&1)"
+sg_bare_dry_rc=$?
+set -e
+sg_bare_sha_after="$(sha256sum <"$sg_conf")"
+rm -rf "$sg_case/home/.gnupg" "$sg_case/home/bin" "$sg_case/my tools"
+sg_bare_want="$sg_conf has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)."
+if [[ -s "$sg_case/doc_bare.err" || $sg_bare_set_rc -ne 1 || "$sg_bare_set_out" != *"$sg_bare_want"* ||
+  $sg_bare_dry_rc -ne 1 || "$sg_bare_dry_out" != *"$sg_bare_want"* || "$sg_bare_sha_after" != "$sg_bare_sha" ]] ||
+  ! DOC="$sg_doc_bare" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "--setup-gpg auto" not in d["detail"], d
+PY
+then
+  sg_ok=0
+  sg_report+=" [status-doc-bare-pinentry doc=$sg_doc_bare set_rc=$sg_bare_set_rc set=$sg_bare_set_out dry_rc=$sg_bare_dry_rc dry=$sg_bare_dry_out]"
+fi
+
+# gpg-agent does not start with an enable-ssh-support line with trailing text, so --status counts no SSH support, even
+# with the block's own enable-ssh-support line, and names that line, and --doctor fails on it
+mkdir -p "$sg_case/home/.gnupg"
+for sg_sshv_name in note hash; do
+  if [[ "$sg_sshv_name" == note ]]; then
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\nenable-ssh-support # note\n' \
+      "$sg_case" >"$sg_conf"
+  else
+    printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\nenable-ssh-support#x\n' "$sg_case" >"$sg_conf"
+  fi
+  set +e
+  sg_sshv_st="$(run_sg_cmd --status --json 2>"$sg_case/st_sshv.err")"
+  sg_sshv_st_rc=$?
+  sg_sshv_txt="$(run_sg_cmd --status 2>&1)"
+  sg_sshv_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_sshv.err")"
+  set -e
+  if [[ $sg_sshv_st_rc -ne 0 || -s "$sg_case/st_sshv.err" || -s "$sg_case/doc_sshv.err" ||
+    "$sg_sshv_txt" != *"GPG agent setup: managed ($sg_case/bin/pinentry-qt; ssh-support=false) (~/.gnupg/gpg-agent.conf) [enable-ssh-support line with trailing text]"$'\n'* ]] ||
+    ! ST="$sg_sshv_st" DOC="$sg_sshv_doc" CONF="$sg_conf" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+g = json.loads(os.environ["ST"])["gpg_setup"]
+assert g["state"] == "managed" and g["ssh_support"] is False and g["pinentry_executable"] is True, g
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+want = os.environ["CONF"] + " has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)"
+assert d["status"] == "fail" and d["detail"] == want, d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-ssh-trailing($sg_sshv_name) rc=$sg_sshv_st_rc st=$sg_sshv_st txt=$sg_sshv_txt doc=$sg_sshv_doc]"
+  fi
+done
+
+# gpg-agent takes enable-ssh-support with trailing blanks (spaces, a tab, or a CRLF file's CR), so --status, --doctor and
+# --setup-gpg --gpg-ssh keep counting such a line as SSH support, outside the block and in it, and never name it refused
+for sg_sshok_line in 'enable-ssh-support  ' $'enable-ssh-support\t' $'enable-ssh-support\r'; do
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\n# <<< lightXDM GPG setup <<<\n%s\n' "$sg_case" "$sg_sshok_line" >"$sg_conf"
+  set +e
+  sg_sshok_txt="$(run_sg_cmd --status 2>&1)"
+  sg_sshok_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_sshok.err")"
+  sg_sshok_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh --dry-run 2>&1)"
+  sg_sshok_rc=$?
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n%s\n# <<< lightXDM GPG setup <<<\npinentry-program /usr/bin/pinentry-curses\n' \
+    "$sg_sshok_line" >"$sg_conf"
+  sg_sshok_in_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh --dry-run 2>&1)"
+  sg_sshok_in_rc=$?
+  set -e
+  if [[ -s "$sg_case/doc_sshok.err" || $sg_sshok_rc -ne 0 || $sg_sshok_in_rc -ne 0 ||
+    "$sg_sshok_txt" != *"GPG agent setup: managed ($sg_case/bin/pinentry-qt; ssh-support=true) (~/.gnupg/gpg-agent.conf)"$'\n'* ||
+    "$sg_sshok_out" != *"(enable-ssh-support already configured outside managed block)"* ||
+    "$sg_sshok_in_out" != *"(leaving untouched)"* || "$sg_sshok_in_out" == *"not applied"* ||
+    "$sg_sshok_in_out" == *"fix or remove"* ]] ||
+    ! DOC="$sg_sshok_doc" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "ok", d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-ssh-blanks($(printf '%q' "$sg_sshok_line")) txt=$sg_sshok_txt doc=$sg_sshok_doc rc=$sg_sshok_rc out=$sg_sshok_out in_rc=$sg_sshok_in_rc in=$sg_sshok_in_out]"
+  fi
+done
+
+# An outside pinentry-program line before the block that names no executable file would not run once the block is
+# gone either (gpg-agent runs the last one), so --doctor advises fixing that line instead of dropping the block
+for sg_preun_line in "pinentry-program $sg_case/bin/pinentry-gnome3 # GNOME" "pinentry-program /nonexistent/pinentry-gnome3" \
+  "pinentry-program $sg_case/bin/pinentry-gnome3"$'\n'"pinentry-program /nonexistent/pinentry-gnome3"; do
+  printf '%s\n# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' "$sg_preun_line" >"$sg_conf"
+  set +e
+  sg_preun_doc="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_preun.err")"
+  set -e
+  if [[ -s "$sg_case/doc_preun.err" ]] ||
+    ! DOC="$sg_preun_doc" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
+assert d["status"] == "fail" and "(/nonexistent/pinentry)" in d["detail"], d
+assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
+assert "--setup-gpg" not in d["detail"], d
+PY
+  then
+    sg_ok=0
+    sg_report+=" [status-doc-pre-pinentry-unusable($sg_preun_line) doc=$sg_preun_doc]"
+  fi
+done
+rm -rf "$sg_case/home/.gnupg"
+
+if [[ $sg_ok -eq 1 ]]; then
+  pass "install.sh --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] resolution, permissions, reload, and symlink safety"
+else
+  fail "install.sh --setup-gpg checks:$sg_report"
+fi

@@ -1,0 +1,4800 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shell hooks, session templates, home repairs, and the PAM checks they use.
+# shellcheck shell=bash source-path=SCRIPTDIR/../..
+# shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
+
+# --- install.sh --setup-shell and uninstall.sh hook cleanup ---
+setup_shell_dir="$TMP_DIR/setup_shell_test"
+setup_shell_home="$setup_shell_dir/home"
+setup_shell_state="$setup_shell_dir/state"
+setup_shell_etc="$setup_shell_dir/etc"
+setup_shell_bin="$setup_shell_dir/bin"
+setup_shell_sudo_log="$setup_shell_dir/sudo.log"
+mkdir -p "$setup_shell_home" "$setup_shell_state" "$setup_shell_etc/pam.d" "$setup_shell_etc/lightxdm" "$setup_shell_etc/systemd/system" "$setup_shell_etc/getty@tty1.service.d" "$setup_shell_bin"
+
+cat >"$setup_shell_bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '1000\n' ;;
+esac
+EOF
+cat >"$setup_shell_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  if [[ "${FAKE_SHELL:-}" == "__UNKNOWN__" ]]; then
+    exit 2
+  fi
+  printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+cat >"$setup_shell_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SETUP_SHELL_SUDO_LOG:?}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --)
+      shift
+      break
+      ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $# -eq 0 ]]; then
+  exit 0
+fi
+"$@"
+EOF
+cat >"$setup_shell_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n'
+      exit 0
+    fi
+    printf 'disabled\n'
+    exit 1
+    ;;
+  list-unit-files)
+    printf 'getty@tty1.service enabled\n'
+    ;;
+  is-active)
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+EOF
+cat >"$setup_shell_bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat >"$setup_shell_bin/startx" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$setup_shell_bin/i3" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$setup_shell_bin/"{id,getent,sudo,systemctl,pacman,startx,i3}
+cp "$STUB_BIN/"{homectl,stat,setpriv} "$setup_shell_bin/"
+
+run_setup_shell_cmd() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$setup_shell_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$setup_shell_state" \
+    LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$setup_shell_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$setup_shell_etc/getty@tty1.service.d" \
+    SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" \
+    PATH="${SETUP_SHELL_PATH:-$setup_shell_bin:/usr/bin:/bin}" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+reset_setup_shell_fixture() {
+  rm -rf "$setup_shell_home" "$setup_shell_state" "$setup_shell_etc"
+  mkdir -p "$setup_shell_home" "$setup_shell_state" "$setup_shell_etc/pam.d" "$setup_shell_etc/lightxdm" "$setup_shell_etc/systemd/system" "$setup_shell_etc/getty@tty1.service.d"
+  printf '#%%PAM-1.0\nauth include system-local-login\n' >"$setup_shell_etc/pam.d/login"
+  : >"$setup_shell_sudo_log"
+}
+
+ss_ok=1
+ss_report=""
+
+# 1. Dry-run and standalone create / idempotent / update / trailing-newline / mode preservation for zsh
+reset_setup_shell_fixture
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || -e "$setup_shell_home/.zprofile" || -s "$setup_shell_sudo_log" || "$ss_out" != *"would create"*".zprofile"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-dry-create rc=$ss_rc out=[$ss_out];"
+fi
+
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+zsh_snip="$(bash "$REPO_ROOT/install.sh" --shell-snippet zsh)"
+zprof_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+if [[ $ss_rc -ne 0 || ! -f "$setup_shell_home/.zprofile" || -s "$setup_shell_sudo_log" || "$zprof_mode" != "644" ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# <<< lightXDM TTY1 auto-start <<<" "$setup_shell_home/.zprofile" ||
+  [[ "$(cat "$setup_shell_home/.zprofile")" != *"$zsh_snip"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-create rc=$ss_rc mode=$zprof_mode out=[$ss_out];"
+fi
+
+# Idempotent rerun
+zprof_before="$(cat "$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"already up to date"* || "$(cat "$setup_shell_home/.zprofile")" != "$zprof_before" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-idem rc=$ss_rc out=[$ss_out];"
+fi
+
+# Append to file without trailing newline while preserving mode and surrounding lines
+printf 'export CUSTOM_VAR=1' >"$setup_shell_home/.zprofile"
+chmod 600 "$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+zprof_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+if [[ $ss_rc -ne 0 || "$zprof_mode" != "600" ]] ||
+  [[ "$(head -n 1 "$setup_shell_home/.zprofile")" != "export CUSTOM_VAR=1" ]] ||
+  [[ "$(sed -n '2p' "$setup_shell_home/.zprofile")" != "# >>> lightXDM TTY1 auto-start >>>" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-no-nl rc=$ss_rc mode=$zprof_mode content=[$(cat "$setup_shell_home/.zprofile")];"
+fi
+
+# Outdated fenced block is updated cleanly without dropping surrounding user lines
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# top comment
+# >>> lightXDM TTY1 auto-start >>>
+echo old hook
+# <<< lightXDM TTY1 auto-start <<<
+# bottom comment
+EOF
+chmod 640 "$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"would update managed block"* ]] || ! grep -Fq "echo old hook" "$setup_shell_home/.zprofile"; then
+  ss_ok=0
+  ss_report+=" zsh-update-dry rc=$ss_rc out=[$ss_out];"
+fi
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+zprof_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+if [[ $ss_rc -ne 0 || "$zprof_mode" != "640" ]] ||
+  grep -Fq "echo old hook" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# top comment" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# bottom comment" "$setup_shell_home/.zprofile" ||
+  [[ "$(cat "$setup_shell_home/.zprofile")" != *"$zsh_snip"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-update rc=$ss_rc mode=$zprof_mode out=[$ss_out];"
+fi
+
+# Managed hook updates and idempotency work when cmp (diffutils) is absent from PATH
+no_cmp_ss_bin="$setup_shell_dir/no_cmp_bin"
+mkdir -p "$no_cmp_ss_bin"
+for tool in bash dirname awk mktemp cat chmod mv rm mkdir grep tail wc sha256sum env; do
+  ln -sf "$(command -v "$tool")" "$no_cmp_ss_bin/$tool"
+done
+for tool in id getent sudo systemctl pacman startx i3; do
+  ln -sf "$setup_shell_bin/$tool" "$no_cmp_ss_bin/$tool"
+done
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# top comment
+# >>> lightXDM TTY1 auto-start >>>
+echo old hook
+# <<< lightXDM TTY1 auto-start <<<
+# bottom comment
+EOF
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" run_setup_shell_cmd --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"would update managed block"* || "$ss_out" == *"command not found"* ]] ||
+  ! grep -Fq "echo old hook" "$setup_shell_home/.zprofile"; then
+  ss_ok=0
+  ss_report+=" zsh-nocmp-dry-update rc=$ss_rc out=[$ss_out];"
+fi
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"Updated lightXDM shell hook (zsh)"* || "$ss_out" == *"command not found"* ]] ||
+  grep -Fq "echo old hook" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# top comment" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# bottom comment" "$setup_shell_home/.zprofile" ||
+  [[ "$(cat "$setup_shell_home/.zprofile")" != *"$zsh_snip"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-nocmp-update rc=$ss_rc out=[$ss_out];"
+fi
+zprof_nocmp_before="$(cat "$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" run_setup_shell_cmd --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"already up to date"* || "$ss_out" == *"would update"* || "$ss_out" == *"command not found"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-nocmp-dry-idem rc=$ss_rc out=[$ss_out];"
+fi
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"already up to date"* || "$ss_out" == *"Updated lightXDM shell hook"* || "$ss_out" == *"command not found"* ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$zprof_nocmp_before" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-nocmp-idem rc=$ss_rc out=[$ss_out];"
+fi
+
+# A conditional, unfenced launcher stays untouched (no duplicate block).
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# manual snippet
+[[ -z $DISPLAY ]] && XDG_SESSION_TYPE=x11 exec xinit -- :1
+EOF
+zprof_manual_before="$(cat "$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_status" != *"custom (~/.zprofile)"* || "$ss_out" != *"leaving untouched"* ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$zprof_manual_before" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-unmanaged rc=$ss_rc out=[$ss_out];"
+fi
+
+# Printed instructions and comments leave room for the managed hook. Never source the profile.
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# I sometimes run startx
+echo "Type startx to launch your desktop"
+printf '%s\n' 'On TTY1: test -x ~/.wayland-session && exec ~/.wayland-session; otherwise try xinit'
+echo then startx # or exec xinit
+touch "$HOME/profile-was-sourced"
+EOF
+ss_instructions="$(cat "$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || -e "$setup_shell_home/profile-was-sourced" ||
+  "$ss_status" != *"missing TTY1 trigger (~/.zprofile)"* ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$ss_instructions"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-printed-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
+fi
+
+# Indirect launchers and here-documents need inspection before setup can change the file.
+for ss_ambiguous in 'eval "exec startx"' \
+  $'launch_desktop() {\n  exec xinit\n}' $'cat <<EOF\nexec startx\nEOF'; do
+  printf '%s\n' "$ss_ambiguous" >"$setup_shell_home/.zprofile"
+  ss_rc=0
+  ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status)" || ss_ok=0
+  ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"inspect"* ||
+    "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
+    ss_ok=0
+    ss_report+=" zsh-ambiguous ($ss_ambiguous) rc=$ss_rc out=[$ss_out];"
+  fi
+done
+
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --de i3 --no-packages --setup-shell zsh --non-interactive 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"inspect the profile"* || -s "$setup_shell_sudo_log" ||
+  -e "$setup_shell_home/.bash_profile" || "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-ambiguous combined install rc=$ss_rc out=[$ss_out];"
+fi
+
+# A fish abbreviation only expands at an interactive prompt.
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_home/.config/fish"
+cat >"$setup_shell_home/.config/fish/config.fish" <<'EOF'
+abbr -a sx startx
+printf '%s\n' 'Try this from a TTY: \'test -t 0; exec startx\''
+EOF
+ss_rc=0
+ss_status="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --status 2>&1)" || ss_rc=$?
+ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_status" != *"Login shell: /usr/bin/fish — missing TTY1 trigger (~/.config/fish/config.fish)"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+  ss_ok=0
+  ss_report+=" fish-abbr-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
+fi
+# A failed copy of the existing file while appending fails the run and leaves the file byte-identical
+ss_cat_fail_bin="$setup_shell_dir/cat_fail_bin"
+ss_real_cat="$(command -v cat)"
+mkdir -p "$ss_cat_fail_bin"
+cat >"$ss_cat_fail_bin/cat" <<SHIM
+#!/bin/bash
+[[ "\${1:-}" != "$setup_shell_home/.zprofile" ]] || exit 1
+exec "$ss_real_cat" "\$@"
+SHIM
+chmod +x "$ss_cat_fail_bin/cat"
+printf 'export KEEP=1\n' >"$setup_shell_home/.zprofile"
+zprof_keep_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$ss_cat_fail_bin:$setup_shell_bin:/usr/bin:/bin" run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"Failed writing shell hook to $setup_shell_home/.zprofile"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_keep_sha" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-append-copy-fail rc=$ss_rc out=[$ss_out] content=[$(cat "$setup_shell_home/.zprofile")];"
+fi
+
+# 2. Fish hook create + auto resolution (zsh, fish, bash no-op, unknown fail)
+reset_setup_shell_fixture
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell auto 2>&1)" || ss_rc=$?
+fish_snip="$(bash "$REPO_ROOT/install.sh" --shell-snippet fish)"
+if [[ $ss_rc -ne 0 || ! -f "$setup_shell_home/.config/fish/config.fish" || -s "$setup_shell_sudo_log" ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish" ||
+  [[ "$(cat "$setup_shell_home/.config/fish/config.fish")" != *"$fish_snip"* ]]; then
+  ss_ok=0
+  ss_report+=" fish-auto rc=$ss_rc out=[$ss_out];"
+fi
+
+reset_setup_shell_fixture
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/bash run_setup_shell_cmd --setup-shell auto 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || -e "$setup_shell_home/.zprofile" || -e "$setup_shell_home/.config" ]]; then
+  ss_ok=0
+  ss_report+=" bash-auto rc=$ss_rc out=[$ss_out];"
+fi
+
+ss_rc=0
+ss_out="$(FAKE_SHELL=__UNKNOWN__ run_setup_shell_cmd --setup-shell auto 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 ]]; then
+  ss_ok=0
+  ss_report+=" unknown-auto unexpectedly passed out=[$ss_out];"
+fi
+
+# 3. Symlink safety, malformed markers, bad arguments & disallowed combos
+reset_setup_shell_fixture
+ln -s "$setup_shell_dir/elsewhere" "$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || -e "$setup_shell_dir/elsewhere" || "$ss_out" != *"Refusing symlinked"* ]]; then
+  ss_ok=0
+  ss_report+=" sym-zprofile rc=$ss_rc out=[$ss_out];"
+fi
+
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_dir/real_fish_dir"
+ln -s "$setup_shell_dir/real_fish_dir" "$setup_shell_home/.config"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || -e "$setup_shell_dir/real_fish_dir/fish" || "$ss_out" != *"Refusing symlinked"* ]]; then
+  ss_ok=0
+  ss_report+=" sym-dotconfig rc=$ss_rc out=[$ss_out];"
+fi
+
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"incomplete lightXDM hook markers"* ]]; then
+  ss_ok=0
+  ss_report+=" malformed-markers rc=$ss_rc out=[$ss_out];"
+fi
+
+# A duplicate marker on the file's last line must still print the marker message.
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\n# <<< lightXDM TTY1 auto-start <<<\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -eq 0 || "$ss_out" != *"incomplete lightXDM hook markers"* ]]; then
+  ss_ok=0
+  ss_report+=" duplicate-last-marker rc=$ss_rc out=[$ss_out];"
+fi
+
+for bad_ss in \
+  "--setup-shell" \
+  "--setup-shell bash" \
+  "--status --setup-shell zsh" \
+  "--list-sessions --setup-shell zsh" \
+  "--shell-snippet zsh --setup-shell zsh" \
+  "--preflight --setup-shell zsh" \
+  "--doctor --setup-shell zsh" \
+  "--update --setup-shell zsh" \
+  "--init-template --de i3 --setup-shell zsh" \
+  "--pam-only --de i3 --setup-shell zsh" \
+  "--list-packages --de i3 --setup-shell zsh" \
+  "--setup-shell zsh --no-packages"; do
+  ss_rc=0
+  read -r -a ss_bad_args <<<"$bad_ss"
+  run_setup_shell_cmd "${ss_bad_args[@]}" >/dev/null 2>&1 || ss_rc=$?
+  if [[ $ss_rc -ne 1 ]]; then
+    ss_ok=0
+    ss_report+=" bad-combo($bad_ss) rc=$ss_rc;"
+  fi
+done
+
+reset_setup_shell_fixture
+if [[ $can_unshare -eq 1 ]]; then
+  ss_rc=0
+  HOME="$setup_shell_home" PATH="$setup_shell_bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ss_rc=$?
+  if [[ $ss_rc -ne 1 || -e "$setup_shell_home/.zprofile" ]]; then
+    ss_ok=0
+    ss_report+=" root-standalone rc=$ss_rc;"
+  fi
+fi
+
+# 4. Composed --dry-run, live install (--setup-shell auto), and --recover --setup-shell
+reset_setup_shell_fixture
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --de i3 --no-packages --setup-shell auto --dry-run 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zprofile" || "$ss_out" != *"Desktop: i3"* || "$ss_out" != *"would create"*".zprofile"* ]]; then
+  ss_ok=0
+  ss_report+=" install-dry rc=$ss_rc out=[$ss_out];"
+fi
+
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --de i3 --no-packages --setup-shell auto 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || ! -f "$setup_shell_home/.zprofile" || "$ss_out" == *"WARNING: Login shell"* || "$ss_out" != *"- i3 will auto-start on TTY1 for testuser"* ]]; then
+  ss_ok=0
+  ss_report+=" install-live-zsh rc=$ss_rc out=[$ss_out];"
+fi
+
+# Recover + --setup-shell
+rm -f "$setup_shell_home/.zprofile" "$setup_shell_home/.xinitrc"
+mkdir -p "$setup_shell_home/.config/lightxdm"
+: >"$setup_shell_home/.config/lightxdm/no-autostart"
+: >"$setup_shell_sudo_log"
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --recover --setup-shell auto 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.config/lightxdm/no-autostart" || ! -f "$setup_shell_home/.xinitrc" || ! -f "$setup_shell_home/.zprofile" || "$ss_out" == *"Note: Login shell"* ]]; then
+  ss_ok=0
+  ss_report+=" recover-auto rc=$ss_rc out=[$ss_out];"
+fi
+
+# 5. uninstall.sh --dry-run and real uninstall clean ONLY managed hook blocks
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# keep line 1
+# >>> lightXDM TTY1 auto-start >>>
+if true; then echo lightxdm; fi
+# <<< lightXDM TTY1 auto-start <<<
+# keep line 2
+EOF
+chmod 600 "$setup_shell_home/.zprofile"
+mkdir -p "$setup_shell_home/.config/fish"
+run_setup_shell_cmd --setup-shell fish >/dev/null
+
+un_dry_rc=0
+un_dry_out="$(env \
+  TARGET_HOME="$setup_shell_home" \
+  LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+  GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+  OVERRIDE_DIR="$setup_shell_etc/getty@tty1.service.d" \
+  POLKIT_RULE="$setup_shell_etc/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || un_dry_rc=$?
+if [[ $un_dry_rc -ne 0 || "$un_dry_out" != *"Would remove managed lightXDM TTY1 auto-start hook from $setup_shell_home/.zprofile"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile" ||
+  [[ ! -f "$setup_shell_home/.config/fish/config.fish" ]]; then
+  ss_ok=0
+  ss_report+=" uninstall-dry rc=$un_dry_rc out=[$un_dry_out];"
+fi
+
+un_rc=0
+if [[ $can_unshare -eq 1 ]]; then
+  un_out="$(env \
+    TARGET_HOME="$setup_shell_home" \
+    LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+    OVERRIDE_DIR="$setup_shell_etc/getty@tty1.service.d" \
+    POLKIT_RULE="$setup_shell_etc/49-nopasswd.rules" \
+    PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || un_rc=$?
+else
+  # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+  un_out="$(env \
+    TARGET_HOME="$setup_shell_home" \
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" 2>&1)" || un_rc=$?
+fi
+zprof_mode_after="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+if [[ $un_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" || ! -f "$setup_shell_home/.zprofile" || "$zprof_mode_after" != "600" ]] ||
+  grep -Fq "lightXDM TTY1 auto-start" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# keep line 1" "$setup_shell_home/.zprofile" ||
+  ! grep -Fxq "# keep line 2" "$setup_shell_home/.zprofile"; then
+  ss_ok=0
+  ss_report+=" uninstall-live rc=$un_rc mode=$zprof_mode_after out=[$un_out];"
+fi
+
+# Unmatched hook markers leave the shell config byte-identical: stripping a lone
+# BEGIN would drop every line after it, and an emptied file would be deleted.
+for un_bad_shape in begin-only end-first double-begin; do
+  case "$un_bad_shape" in
+    begin-only) printf '%s\n' '# keep' '# >>> lightXDM TTY1 auto-start >>>' 'export KEEP=1' ;;
+    end-first) printf '%s\n' '# keep' '# <<< lightXDM TTY1 auto-start <<<' 'x' '# >>> lightXDM TTY1 auto-start >>>' 'y' ;;
+    double-begin) printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'user' '# >>> lightXDM TTY1 auto-start >>>' 'hook' '# <<< lightXDM TTY1 auto-start <<<' ;;
+  esac >"$setup_shell_home/.zprofile"
+  cp "$setup_shell_home/.zprofile" "$setup_shell_dir/zprofile.orig"
+  un_bad_rc=0
+  if [[ $can_unshare -eq 1 ]]; then
+    un_bad_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+      TARGET_HOME="$setup_shell_home" \
+      LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+      OVERRIDE_DIR="$setup_shell_etc/getty@tty1.service.d" \
+      POLKIT_RULE="$setup_shell_etc/49-nopasswd.rules" \
+      PATH="$setup_shell_bin:/usr/bin:/bin" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || un_bad_rc=$?
+  else
+    # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+    un_bad_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+      TARGET_HOME="$setup_shell_home" \
+      bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" 2>&1)" || un_bad_rc=$?
+  fi
+  if ! cmp -s "$setup_shell_dir/zprofile.orig" "$setup_shell_home/.zprofile" ||
+    [[ "$un_bad_out" != *"Malformed lightXDM hook markers in $setup_shell_home/.zprofile"* ]]; then
+    ss_ok=0
+    ss_report+=" uninstall-malformed-$un_bad_shape rc=$un_bad_rc out=[$un_bad_out];"
+  fi
+done
+
+# Unmanaged manual trigger and symlinked rc targets stay untouched on uninstall.sh
+printf 'exec startx\n' >"$setup_shell_home/.zprofile"
+ln -sf "$setup_shell_dir/outside_fish" "$setup_shell_home/.config/fish/config.fish"
+printf 'keep me\n' >"$setup_shell_dir/outside_fish"
+un_safe_out="$(env \
+  TARGET_HOME="$setup_shell_home" \
+  LOGIN_FILE="$setup_shell_etc/pam.d/login" \
+  GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$setup_shell_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$setup_shell_etc/lightxdm/disabled-display-managers" \
+  OVERRIDE_DIR="$setup_shell_etc/getty@tty1.service.d" \
+  POLKIT_RULE="$setup_shell_etc/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || true
+if [[ "$un_safe_out" == *"Would remove managed lightXDM"* ]] ||
+  [[ "$un_safe_out" != *"Refusing symlinked shell config"* ]] ||
+  [[ "$(cat "$setup_shell_home/.zprofile")" != "exec startx" ]] ||
+  [[ "$(cat "$setup_shell_dir/outside_fish")" != "keep me" ]]; then
+  ss_ok=0
+  ss_report+=" uninstall-safe out=[$un_safe_out];"
+fi
+
+if [[ $ss_ok -eq 1 ]]; then
+  pass "install.sh --setup-shell and uninstall.sh manage and clean non-bash TTY1 hooks safely and idempotently"
+else
+  fail "install.sh --setup-shell / uninstall hook cleanup:$ss_report"
+fi
+
+# --- install.sh --setup-shell remove: standalone removal, --dry-run, record cleanup, safety, and unmanaged preservation ---
+ss_rm_ok=1
+ss_rm_report=""
+
+# 1. No-op when no managed shell hooks exist (dry-run and live, no sudo)
+reset_setup_shell_fixture
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zprofile" || -e "$setup_shell_home/.config" ||
+  "$ss_rm_out" != *"no managed lightXDM blocks found"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" noop-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zprofile" || -e "$setup_shell_home/.config" ||
+  "$ss_rm_out" != *"No managed lightXDM shell hooks found"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" noop-live rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 2. Remove managed zsh, fish, and recorded custom ZDOTDIR/XDG_CONFIG_HOME blocks; --dry-run makes no changes; rest of file stays byte-identical
+reset_setup_shell_fixture
+printf '# keep before  \n\nexport SPECIAL=%s\n' "'a\\nb%s'" >"$setup_shell_home/.zprofile"
+chmod 600 "$setup_shell_home/.zprofile"
+run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+printf 'export AFTER=1' >>"$setup_shell_home/.zprofile"
+zprof_expected_file="$setup_shell_dir/zprof_expected"
+printf '# keep before  \n\nexport SPECIAL=%s\nexport AFTER=1' "'a\\nb%s'" >"$zprof_expected_file"
+zprof_expected_sha="$(sha256sum <"$zprof_expected_file")"
+
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+
+mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.xdg-cfg/fish"
+printf '# keep custom zsh\n' >"$setup_shell_home/.config/zsh/.zprofile"
+chmod 640 "$setup_shell_home/.config/zsh/.zprofile"
+ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+XDG_CONFIG_HOME="$setup_shell_home/.xdg-cfg" run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+ss_rm_hooks_rec="$setup_shell_state/lightxdm/installed-shell-hooks"
+
+zprof_pre_dry_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+fish_pre_dry_sha="$(sha256sum <"$setup_shell_home/.config/fish/config.fish")"
+czsh_pre_dry_sha="$(sha256sum <"$setup_shell_home/.config/zsh/.zprofile")"
+cfish_pre_dry_sha="$(sha256sum <"$setup_shell_home/.xdg-cfg/fish/config.fish")"
+rec_pre_dry_sha="$(sha256sum <"$ss_rm_hooks_rec")"
+
+: >"$setup_shell_sudo_log"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.zprofile"* ||
+  "$ss_rm_out" != *"would remove $setup_shell_home/.config/fish/config.fish (only managed lightXDM block present)"* ||
+  "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.config/zsh/.zprofile"* ||
+  "$ss_rm_out" != *"would remove $setup_shell_home/.xdg-cfg/fish/config.fish (only managed lightXDM block present)"* ||
+  "$ss_rm_out" != *"would drop removed entries from $ss_rm_hooks_rec"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$fish_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.config/zsh/.zprofile")" != "$czsh_pre_dry_sha" ||
+  "$(sha256sum <"$setup_shell_home/.xdg-cfg/fish/config.fish")" != "$cfish_pre_dry_sha" ||
+  "$(sha256sum <"$ss_rm_hooks_rec")" != "$rec_pre_dry_sha" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" dry-all rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+zprof_rm_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
+czsh_rm_mode="$(stat -c '%a' "$setup_shell_home/.config/zsh/.zprofile" 2>/dev/null || true)"
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  ! -f "$setup_shell_home/.zprofile" || "$zprof_rm_mode" != "600" ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_expected_sha" ||
+  -e "$setup_shell_home/.config/fish/config.fish" ||
+  ! -f "$setup_shell_home/.config/zsh/.zprofile" || "$czsh_rm_mode" != "640" ||
+  "$(cat "$setup_shell_home/.config/zsh/.zprofile")" != "# keep custom zsh" ||
+  -e "$setup_shell_home/.xdg-cfg/fish/config.fish" ||
+  -e "$ss_rm_hooks_rec" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" live-all rc=$ss_rm_rc zmode=$zprof_rm_mode czmode=$czsh_rm_mode out=[$ss_rm_out];"
+fi
+
+# 3. Fish file with surrounding user lines stays byte-identical, while unmanaged zsh trigger is left untouched
+reset_setup_shell_fixture
+cat >"$setup_shell_home/.zprofile" <<'EOF'
+# manual user TTY1 trigger
+if [[ -z "${DISPLAY:-}" && $(tty) == /dev/tty1 ]]; then
+  exec startx
+fi
+EOF
+chmod 600 "$setup_shell_home/.zprofile"
+zprof_unm_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+
+mkdir -p "$setup_shell_home/.config/fish"
+printf '# fish user config\nset -gx EDITOR nvim\n' >"$setup_shell_home/.config/fish/config.fish"
+chmod 640 "$setup_shell_home/.config/fish/config.fish"
+fish_orig_sha="$(sha256sum <"$setup_shell_home/.config/fish/config.fish")"
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.config/fish/config.fish"* ||
+  "$ss_rm_out" == *".zprofile"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+  ss_rm_ok=0
+  ss_rm_report+=" fish-dry-unm rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+fish_rm_mode="$(stat -c '%a' "$setup_shell_home/.config/fish/config.fish" 2>/dev/null || true)"
+if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
+  ! -f "$setup_shell_home/.config/fish/config.fish" || "$fish_rm_mode" != "640" ||
+  "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$fish_orig_sha" ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_unm_sha" ||
+  "$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)" != "600" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" fish-live-unm rc=$ss_rm_rc fmode=$fish_rm_mode out=[$ss_rm_out];"
+fi
+
+# Rerunning when only unmanaged trigger remains is a clean no-op
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"No managed lightXDM shell hooks found"* ||
+  "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_unm_sha" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" unm-only rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 4. Partial record cleanup drops only removed paths and ignores unsafe record entries
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.config/other"
+ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+printf 'exec startx\n' >"$setup_shell_home/.config/other/unmanaged.zsh"
+printf 'sentinel\n' >"$setup_shell_dir/escape_rm"
+printf '.config/other/unmanaged.zsh\n../escape_rm\n' >>"$ss_rm_hooks_rec"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/zsh/.zprofile" ||
+  "$(cat "$setup_shell_home/.config/other/unmanaged.zsh")" != "exec startx" ||
+  "$(cat "$setup_shell_dir/escape_rm")" != "sentinel" ||
+  ! -f "$ss_rm_hooks_rec" ]] ||
+  grep -Fxq ".config/zsh/.zprofile" "$ss_rm_hooks_rec" ||
+  ! grep -Fxq ".config/other/unmanaged.zsh" "$ss_rm_hooks_rec"; then
+  ss_rm_ok=0
+  ss_rm_report+=" partial-record rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# 5. Safety: symlinked file/parent/record, malformed markers abort before writes, bad combos, root check, --help
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_rm_target"
+ln -s "$setup_shell_dir/sym_rm_target" "$setup_shell_home/.zprofile"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_dir/sym_rm_target"; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-file rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# A symlinked candidate without lightXDM markers is skipped instead of aborting the removal of other hooks
+reset_setup_shell_fixture
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+printf 'export A=1\n' >"$setup_shell_dir/zprof_target"
+ln -s "$setup_shell_dir/zprof_target" "$setup_shell_home/.zprofile"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" || ! -L "$setup_shell_home/.zprofile" ||
+  "$(cat "$setup_shell_dir/zprof_target")" != "export A=1" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-markerless-skip rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+# A candidate that holds no file behind a symlinked or non-directory ~/.config is skipped, as the remove loop skips it
+mkdir -p "$setup_shell_dir/empty_cfg"
+for ss_rm_cfg in symlink file; do
+  reset_setup_shell_fixture
+  printf 'export A=1\n' >"$setup_shell_home/.zprofile"
+  run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+  if [[ "$ss_rm_cfg" == "symlink" ]]; then
+    ln -s "$setup_shell_dir/empty_cfg" "$setup_shell_home/.config"
+  else
+    printf 'not a directory\n' >"$setup_shell_home/.config"
+    chmod 644 "$setup_shell_home/.config"
+  fi
+  ss_rm_pre_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove managed lightXDM block from $setup_shell_home/.zprofile"* ||
+    "$(sha256sum <"$setup_shell_home/.zprofile")" != "$ss_rm_pre_sha" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" absent-cfg-$ss_rm_cfg-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$(cat "$setup_shell_home/.zprofile")" != "export A=1" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" absent-cfg-$ss_rm_cfg-live rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+done
+
+# A dangling symlink or a directory at a candidate path holds no file either, so it is skipped and left as it is
+for ss_rm_zp in dangling dir; do
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  if [[ "$ss_rm_zp" == "dangling" ]]; then
+    ln -s "$setup_shell_dir/no_such_zprofile" "$setup_shell_home/.zprofile"
+  else
+    mkdir "$setup_shell_home/.zprofile"
+  fi
+  ss_rm_zp_type="$(stat -c %F "$setup_shell_home/.zprofile")"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  ss_rm_live_rc=0
+  ss_rm_live_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_live_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove $setup_shell_home/.config/fish/config.fish"* ||
+    $ss_rm_live_rc -ne 0 || -e "$setup_shell_home/.config/fish/config.fish" ||
+    "$(stat -c %F "$setup_shell_home/.zprofile" 2>/dev/null)" != "$ss_rm_zp_type" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" $ss_rm_zp-zprofile rc=$ss_rm_rc/$ss_rm_live_rc out=[$ss_rm_out | $ss_rm_live_out];"
+  fi
+done
+
+# An unsearchable directory, also above a symlink's target, can hide a marked file, so the removal still refuses
+if [[ $EUID -ne 0 ]]; then
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  chmod 000 "$setup_shell_home/.config/fish"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  ss_rm_live_rc=0
+  ss_rm_live_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_live_rc=$?
+  chmod 755 "$setup_shell_home/.config/fish"
+  if [[ $ss_rm_rc -ne 1 || "$ss_rm_out" != *"Cannot search directory"* ||
+    $ss_rm_live_rc -ne 1 || "$ss_rm_live_out" != *"Cannot search directory"* ]] ||
+    ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.config/fish/config.fish"; then
+    ss_rm_ok=0
+    ss_rm_report+=" unsearchable-fish rc=$ss_rm_rc/$ss_rm_live_rc out=[$ss_rm_out | $ss_rm_live_out];"
+  fi
+
+  mkdir -p "$setup_shell_dir/locked_rm"
+  chmod 000 "$setup_shell_dir/locked_rm"
+  for ss_rm_lock in ".zprofile fish" ".config zsh"; do
+    read -r ss_rm_lock_link ss_rm_lock_kind <<<"$ss_rm_lock"
+    reset_setup_shell_fixture
+    run_setup_shell_cmd --setup-shell "$ss_rm_lock_kind" >/dev/null 2>&1 || ss_rm_ok=0
+    ln -s "$setup_shell_dir/locked_rm/x" "$setup_shell_home/$ss_rm_lock_link"
+    ss_rm_rc=0
+    ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+    if [[ $ss_rm_rc -ne 1 || "$ss_rm_out" != *"Refusing symlinked"* ]]; then
+      ss_rm_ok=0
+      ss_rm_report+=" locked-link($ss_rm_lock_link) rc=$ss_rm_rc out=[$ss_rm_out];"
+    fi
+  done
+  chmod 755 "$setup_shell_dir/locked_rm"
+fi
+
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_dir/sym_cfg/fish"
+printf '# >>> lightXDM TTY1 auto-start >>>\necho x\n# <<< lightXDM TTY1 auto-start <<<\n' >"$setup_shell_dir/sym_cfg/fish/config.fish"
+ln -s "$setup_shell_dir/sym_cfg" "$setup_shell_home/.config"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_dir/sym_cfg/fish/config.fish"; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-dir rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_state/lightxdm"
+printf '.config/zsh/.zprofile\n' >"$setup_shell_dir/sym_hooks_rec"
+ln -s "$setup_shell_dir/sym_hooks_rec" "$ss_rm_hooks_rec"
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" sym-rec rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+reset_setup_shell_fixture
+printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$setup_shell_home/.zprofile"
+run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+ss_rm_rc=0
+ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"incomplete lightXDM hook markers"* ||
+  ! -f "$setup_shell_home/.config/fish/config.fish" ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" malformed-abort rc=$ss_rm_rc out=[$ss_rm_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_setup_shell_fixture
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  chmod 555 "$setup_shell_home/.config/fish"
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove"*".config/fish/config.fish"* ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" ro-dir-dry rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+  ss_rm_rc=0
+  ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+  chmod 755 "$setup_shell_home/.config/fish"
+  if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Cannot write directory for shell hook"* ||
+    ! -f "$setup_shell_home/.config/fish/config.fish" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" ro-dir-live rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+fi
+
+for bad_ss_rm in \
+  "--de i3 --setup-shell remove" \
+  "--de i3 --no-packages --setup-shell remove --dry-run" \
+  "--recover --setup-shell remove" \
+  "--setup-shell remove --no-packages" \
+  "--setup-shell remove --setup-gpg remove" \
+  "--status --setup-shell remove" \
+  "--doctor --setup-shell remove" \
+  "--update --setup-shell remove" \
+  "--fix --setup-shell remove"; do
+  ss_rm_rc=0
+  read -r -a ss_rm_bad_args <<<"$bad_ss_rm"
+  run_setup_shell_cmd "${ss_rm_bad_args[@]}" >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 1 ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" bad-combo($bad_ss_rm) rc=$ss_rm_rc;"
+  fi
+done
+
+reset_setup_shell_fixture
+run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+if [[ $can_unshare -eq 1 ]]; then
+  ss_rm_rc=0
+  HOME="$setup_shell_home" XDG_STATE_HOME="$setup_shell_state" PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/install.sh" --setup-shell remove >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 1 || ! -f "$setup_shell_home/.zprofile" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" root-remove rc=$ss_rm_rc;"
+  fi
+  ss_rm_rc=0
+  HOME="$setup_shell_home" XDG_STATE_HOME="$setup_shell_state" PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/install.sh" --setup-shell remove --dry-run >/dev/null 2>&1 || ss_rm_rc=$?
+  if [[ $ss_rm_rc -ne 0 || ! -f "$setup_shell_home/.zprofile" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" root-remove-dry rc=$ss_rm_rc;"
+  fi
+fi
+
+ss_rm_help="$(run_setup_shell_cmd --help 2>&1 || true)"
+if [[ "$ss_rm_help" != *"--setup-shell <zsh|fish|auto|remove>"* ]]; then
+  ss_rm_ok=0
+  ss_rm_report+=" missing-help;"
+fi
+
+if [[ $ss_rm_ok -eq 1 ]]; then
+  pass "install.sh --setup-shell remove strips managed zsh/fish and recorded hooks safely with --dry-run"
+else
+  fail "install.sh --setup-shell remove:$ss_rm_report"
+fi
+
+# Unsearchable (000) and read-only (555) parent directories are caught before sudo or file edits
+if [[ $EUID -ne 0 ]]; then
+  ss_perm_home="$TMP_DIR/ss_perm_home"
+  ss_perm_etc="$TMP_DIR/ss_perm_etc"
+  mkdir -p "$ss_perm_home/.config/fish" "$ss_perm_home/.local/state/lightxdm" "$ss_perm_etc"
+  printf 'de=i3\nno_packages=1\n' >"$ss_perm_home/.local/state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$ss_perm_home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$ss_perm_home/.xinitrc"
+  cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$ss_perm_home/.gpg-agent-gnome"
+  mkdir -p "$ss_perm_home/.config/autostart"
+  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$ss_perm_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  chmod +x "$ss_perm_home/.xinitrc" "$ss_perm_home/.gpg-agent-gnome"
+  printf '# existing fish\n' >"$ss_perm_home/.config/fish/config.fish"
+  printf '#%%PAM-1.0\n' >"$ss_perm_etc/login"
+
+  chmod 000 "$ss_perm_home/.config"
+  : >"$setup_shell_sudo_log"
+  set +e
+  ss_unsearch_dry="$(env HOME="$ss_perm_home" XDG_STATE_HOME="$ss_perm_home/.local/state" PATH="$setup_shell_bin:/usr/bin:/bin" SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" bash "$REPO_ROOT/install.sh" --setup-shell fish --dry-run 2>&1)"
+  ss_unsearch_dry_rc=$?
+  ss_unsearch_fix="$(env FAKE_SHELL=/usr/bin/fish HOME="$ss_perm_home" XDG_STATE_HOME="$ss_perm_home/.local/state" LOGIN_FILE="$ss_perm_etc/login" PATH="$setup_shell_bin:/usr/bin:/bin" SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" bash "$REPO_ROOT/install.sh" --fix 2>&1)"
+  ss_unsearch_fix_rc=$?
+  set -e
+
+  chmod 755 "$ss_perm_home/.config"
+  chmod 555 "$ss_perm_home/.config/fish"
+  set +e
+  ss_ro_dry="$(env HOME="$ss_perm_home" XDG_STATE_HOME="$ss_perm_home/.local/state" PATH="$setup_shell_bin:/usr/bin:/bin" SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" bash "$REPO_ROOT/install.sh" --setup-shell fish --dry-run 2>&1)"
+  ss_ro_dry_rc=$?
+  ss_ro_live="$(env HOME="$ss_perm_home" XDG_STATE_HOME="$ss_perm_home/.local/state" PATH="$setup_shell_bin:/usr/bin:/bin" SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" bash "$REPO_ROOT/install.sh" --setup-shell fish 2>&1)"
+  ss_ro_live_rc=$?
+  ss_ro_fix="$(env FAKE_SHELL=/usr/bin/fish HOME="$ss_perm_home" XDG_STATE_HOME="$ss_perm_home/.local/state" LOGIN_FILE="$ss_perm_etc/login" PATH="$setup_shell_bin:/usr/bin:/bin" SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" bash "$REPO_ROOT/install.sh" --fix 2>&1)"
+  ss_ro_fix_rc=$?
+  set -e
+  chmod 755 "$ss_perm_home/.config/fish"
+
+  if [[ $ss_unsearch_dry_rc -ne 0 && "$ss_unsearch_dry" == *"Cannot search directory for shell hook"* &&
+    $ss_unsearch_fix_rc -ne 0 && "$ss_unsearch_fix" == *"Cannot search directory for shell hook"* &&
+    $ss_ro_dry_rc -eq 0 && "$ss_ro_dry" == *"would append managed block"* &&
+    $ss_ro_live_rc -ne 0 && "$ss_ro_live" == *"Cannot write directory for shell hook"* &&
+    $ss_ro_fix_rc -ne 0 && "$ss_ro_fix" == *"Cannot write directory for shell hook"* &&
+    ! -s "$setup_shell_sudo_log" ]]; then
+    pass "install.sh check_shell_hook_path_safe catches unsearchable and read-only parent dirs before sudo or writes"
+  else
+    fail "check_shell_hook_path_safe perms (unsearch_dry=$ss_unsearch_dry_rc:$ss_unsearch_dry | unsearch_fix=$ss_unsearch_fix_rc:$ss_unsearch_fix | ro_dry=$ss_ro_dry_rc:$ss_ro_dry | ro_live=$ss_ro_live_rc:$ss_ro_live | ro_fix=$ss_ro_fix_rc:$ss_ro_fix | sudo=$(cat "$setup_shell_sudo_log"))"
+  fi
+fi
+
+# --- Custom $ZDOTDIR and $XDG_CONFIG_HOME shell hook integration ---
+xdg_ss_dir="$TMP_DIR/xdg_shell_hook_test"
+xdg_ss_home="$xdg_ss_dir/home"
+xdg_ss_etc="$xdg_ss_dir/etc"
+xdg_ss_ok=1
+xdg_ss_report=""
+mkdir -p "$xdg_ss_home/.config/zsh" "$xdg_ss_home/.xdg-cfg/fish" "$xdg_ss_etc/pam.d" "$xdg_ss_etc/lightxdm" "$xdg_ss_etc/systemd/system" "$xdg_ss_etc/getty@tty1.service.d"
+printf '#%%PAM-1.0\nauth include system-local-login\n' >"$xdg_ss_etc/pam.d/login"
+: >"$setup_shell_sudo_log"
+# Stands in for the host's homectl ahead of /usr/bin: any call means a run got past the $setup_shell_bin stub.
+mkdir -p "$xdg_ss_dir/host-bin"
+cat >"$xdg_ss_dir/host-bin/homectl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$xdg_ss_dir/host-homectl.log"
+EOF
+chmod +x "$xdg_ss_dir/host-bin/homectl"
+
+run_xdg_ss_cmd() {
+  env \
+    -u XDG_STATE_HOME \
+    HOME="$xdg_ss_home" \
+    USER=testuser \
+    LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$xdg_ss_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$xdg_ss_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$xdg_ss_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$xdg_ss_etc/getty@tty1.service.d" \
+    SETUP_SHELL_SUDO_LOG="$setup_shell_sudo_log" \
+    PATH="$setup_shell_bin:$xdg_ss_dir/host-bin:/usr/bin:/bin" \
+    "$@"
+}
+
+# 1. Custom ZDOTDIR inside HOME: preflight missing -> --setup-shell zsh -> preflight ok -> doctor ok
+pf_zdot_miss="$(FAKE_SHELL=/usr/bin/zsh ZDOTDIR="$xdg_ss_home/.config/zsh/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --preflight 2>&1)" || true
+if [[ "$pf_zdot_miss" != *"--shell-snippet zsh >> ~/.config/zsh/.zprofile"* ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" zdotdir-preflight-miss=[$pf_zdot_miss];"
+fi
+
+printf '# keep zsh user line\n' >"$xdg_ss_home/.config/zsh/.zprofile"
+ss_zdot_dry="$(ZDOTDIR="$xdg_ss_home/.config/zsh/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+if [[ "$ss_zdot_dry" != *"would append managed block to $xdg_ss_home/.config/zsh/.zprofile"* ]] ||
+  grep -Fq "lightXDM TTY1 auto-start" "$xdg_ss_home/.config/zsh/.zprofile"; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" zdotdir-dry=[$ss_zdot_dry];"
+fi
+
+ss_zdot_rc=0
+ss_zdot_out="$(ZDOTDIR="$xdg_ss_home/.config/zsh/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh 2>&1)" || ss_zdot_rc=$?
+# Run again to verify idempotency and deduplicated installed-shell-hooks entry
+ZDOTDIR="$xdg_ss_home/.config/zsh" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ss_zdot_rc=$?
+hooks_rec="$xdg_ss_home/.local/state/lightxdm/installed-shell-hooks"
+if [[ $ss_zdot_rc -ne 0 || ! -f "$hooks_rec" ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$xdg_ss_home/.config/zsh/.zprofile" ||
+  [[ "$(grep -Fxc '.config/zsh/.zprofile' "$hooks_rec" 2>/dev/null || echo 0)" != "1" ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" zdotdir-apply rc=$ss_zdot_rc out=[$ss_zdot_out];"
+fi
+
+pf_zdot_ok_rc=0
+pf_zdot_ok="$(FAKE_SHELL=/usr/bin/zsh ZDOTDIR="$xdg_ss_home/.config/zsh" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_zdot_ok_rc=$?
+if [[ $pf_zdot_ok_rc -ne 0 || "$pf_zdot_ok" != *"TTY1 hook present in ~/.config/zsh/.zprofile"* ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" zdotdir-preflight-ok rc=$pf_zdot_ok_rc out=[$pf_zdot_ok];"
+fi
+
+# 2. Custom XDG_CONFIG_HOME inside HOME: setup-shell fish, preflight + doctor report ~/.xdg-cfg/fish/config.fish
+ss_fish_rc=0
+ss_fish_out="$(XDG_CONFIG_HOME="$xdg_ss_home/.xdg-cfg" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish 2>&1)" || ss_fish_rc=$?
+if [[ $ss_fish_rc -ne 0 || ! -f "$xdg_ss_home/.xdg-cfg/fish/config.fish" ]] ||
+  ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$xdg_ss_home/.xdg-cfg/fish/config.fish" ||
+  ! grep -Fxq ".xdg-cfg/fish/config.fish" "$hooks_rec"; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" xdg-fish rc=$ss_fish_rc out=[$ss_fish_out];"
+fi
+
+# Check --doctor with installed dotfiles and custom XDG_CONFIG_HOME
+FAKE_SHELL=/usr/bin/fish XDG_CONFIG_HOME="$xdg_ss_home/.xdg-cfg" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --de i3 --no-packages >/dev/null 2>&1 || true
+doc_xdg_rc=0
+doc_xdg_out="$(FAKE_SHELL=/usr/bin/fish XDG_CONFIG_HOME="$xdg_ss_home/.xdg-cfg" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || doc_xdg_rc=$?
+if [[ "$doc_xdg_out" != *"/usr/bin/fish via ~/.xdg-cfg/fish/config.fish"* ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" xdg-doctor rc=$doc_xdg_rc out=[$doc_xdg_out];"
+fi
+
+# 3. Relative overrides fall back to default; out-of-home, '..' traversal, and symlinked overrides refuse
+ss_rel_rc=0
+ZDOTDIR="relative/zsh" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh --dry-run >/dev/null 2>&1 || ss_rel_rc=$?
+if [[ $ss_rel_rc -ne 0 || -e "$xdg_ss_home/relative" ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" relative-zdotdir rc=$ss_rel_rc;"
+fi
+
+for bad_override in "ZDOTDIR=$xdg_ss_dir/outside" "ZDOTDIR=$xdg_ss_home/.config/../outside" "XDG_CONFIG_HOME=$xdg_ss_dir/outside_cfg" "XDG_CONFIG_HOME=$xdg_ss_home/.config/../outside_cfg"; do
+  bad_var="${bad_override%%=*}"
+  bad_val="${bad_override#*=}"
+  bad_shell="zsh"
+  [[ "$bad_var" == "XDG_CONFIG_HOME" ]] && bad_shell="fish"
+  bad_rc=0
+  bad_out="$(run_xdg_ss_cmd env "$bad_var=$bad_val" bash "$REPO_ROOT/install.sh" --setup-shell "$bad_shell" 2>&1)" || bad_rc=$?
+  if [[ $bad_rc -eq 0 || -e "$bad_val" ]] ||
+    [[ "$bad_out" != *"Refusing $bad_var outside HOME"* && "$bad_out" != *"'..' segments"* ]]; then
+    xdg_ss_ok=0
+    xdg_ss_report+=" bad-$bad_var($bad_val) rc=$bad_rc out=[$bad_out];"
+  fi
+done
+
+ln -s "$xdg_ss_dir/outside_sym" "$xdg_ss_home/.symzsh"
+sym_zdot_rc=0
+sym_zdot_out="$(ZDOTDIR="$xdg_ss_home/.symzsh" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh 2>&1)" || sym_zdot_rc=$?
+if [[ $sym_zdot_rc -eq 0 || -e "$xdg_ss_dir/outside_sym" || "$sym_zdot_out" != *"Refusing symlinked directory"* ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" sym-zdotdir rc=$sym_zdot_rc out=[$sym_zdot_out];"
+fi
+
+# 4. uninstall.sh --dry-run --json and live cleanup honor recorded hooks EVEN with ZDOTDIR/XDG_CONFIG_HOME unset,
+# reject malicious entries in installed-shell-hooks, and remove installed-shell-hooks cleanly
+printf '/etc/passwd\n../escape\n' >>"$hooks_rec"
+printf 'sentinel\n' >"$xdg_ss_dir/escape"
+un_xdg_dry_rc=0
+un_xdg_dry_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+  TARGET_HOME="$xdg_ss_home" \
+  LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
+  GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$xdg_ss_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$xdg_ss_etc/lightxdm/disabled-display-managers" \
+  OVERRIDE_DIR="$xdg_ss_etc/getty@tty1.service.d" \
+  POLKIT_RULE="$xdg_ss_etc/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$xdg_ss_dir/dry.err")" || un_xdg_dry_rc=$?
+if [[ $un_xdg_dry_rc -ne 0 || -s "$xdg_ss_dir/dry.err" ]] ||
+  ! python3 - "$un_xdg_dry_out" "$xdg_ss_home" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks.get(f"{home}/.config/zsh/.zprofile") == "remove", hooks
+assert hooks.get(f"{home}/.xdg-cfg/fish/config.fish") == "remove", hooks
+assert all("passwd" not in p and "escape" not in p for p in hooks), hooks
+sfiles = {x["name"]: x["status"] for x in d["state_files"]["files"]}
+assert sfiles.get("installed-shell-hooks") == "remove", sfiles
+PY
+then
+  xdg_ss_ok=0
+  xdg_ss_report+=" un-dry-json rc=$un_xdg_dry_rc err=$(cat "$xdg_ss_dir/dry.err") out=[$un_xdg_dry_out];"
+fi
+
+un_xdg_rc=0
+if [[ $can_unshare -eq 1 ]]; then
+  un_xdg_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+    TARGET_HOME="$xdg_ss_home" \
+    LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$xdg_ss_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$xdg_ss_etc/lightxdm/disabled-display-managers" \
+    OVERRIDE_DIR="$xdg_ss_etc/getty@tty1.service.d" \
+    POLKIT_RULE="$xdg_ss_etc/49-nopasswd.rules" \
+    PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || un_xdg_rc=$?
+else
+  # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+  un_xdg_out="$(env -u ZDOTDIR -u XDG_CONFIG_HOME \
+    TARGET_HOME="$xdg_ss_home" \
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)" || un_xdg_rc=$?
+fi
+if [[ $un_xdg_rc -ne 0 || -e "$xdg_ss_home/.xdg-cfg/fish/config.fish" || ! -f "$xdg_ss_home/.config/zsh/.zprofile" ||
+  -e "$hooks_rec" || ! -f "$xdg_ss_dir/escape" ]] ||
+  grep -Fq "lightXDM TTY1 auto-start" "$xdg_ss_home/.config/zsh/.zprofile" ||
+  ! grep -Fxq "# keep zsh user line" "$xdg_ss_home/.config/zsh/.zprofile"; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" un-live rc=$un_xdg_rc out=[$un_xdg_out];"
+fi
+
+if [[ -s "$xdg_ss_dir/host-homectl.log" ]]; then
+  xdg_ss_ok=0
+  xdg_ss_report+=" host-homectl=[$(<"$xdg_ss_dir/host-homectl.log")];"
+fi
+
+if [[ $xdg_ss_ok -eq 1 ]]; then
+  pass "install.sh and uninstall.sh honor in-home \$ZDOTDIR and \$XDG_CONFIG_HOME shell hooks safely"
+else
+  fail "custom ZDOTDIR/XDG_CONFIG_HOME shell hook integration:$xdg_ss_report"
+fi
+
+# A failed rename and an unmatched marker leave only those two custom paths for the next uninstall.
+if (
+  export HOME="$xdg_ss_dir/retry-home" TARGET_HOME="$xdg_ss_dir/retry-home"
+  export MACHINE_OWNER_FILE="$xdg_ss_dir/other-owner" PATH="$setup_shell_bin:/usr/bin:/bin"
+  export ZDOTDIR="$HOME/custom zsh" XDG_CONFIG_HOME="$HOME/custom fish" XDG_STATE_HOME="$xdg_ss_dir/retry state"
+  record="$XDG_STATE_HOME/lightxdm/installed-shell-hooks"
+  zsh="$ZDOTDIR/.zprofile" fish="$XDG_CONFIG_HOME/fish/config.fish"
+  begin='# >>> lightXDM TTY1 auto-start >>>' end='# <<< lightXDM TTY1 auto-start <<<'
+  mkdir -p "${record%/*}" "$ZDOTDIR" "${fish%/*}" "$xdg_ss_dir/retry-bin"
+  printf '%s\n' "$((EUID + 2000))" >"$MACHINE_OWNER_FILE"
+  printf '%s\n' '# keep zsh' "$begin" managed "$end" >"$zsh"
+  printf '%s\n' '# keep fish' "$begin" managed >"$fish"
+  cp -- "$fish" "$xdg_ss_dir/malformed.orig"
+  printf '%s\n' "$begin" managed "$end" >"$HOME/old.zsh"
+  printf '# user profile\n' >"$HOME/user.zsh"
+  printf '%s\n' 'custom zsh/.zprofile' 'custom fish/fish/config.fish' >"$xdg_ss_dir/pending"
+  cp -- "$xdg_ss_dir/pending" "$record"
+  save_install_choices i3 1 || exit 1
+  unset XDG_STATE_HOME
+  printf '%s\n' old.zsh missing/.zprofile user.zsh ../escape 'custom zsh/.zprofile' >>"$record"
+  ln -- "$record" "$xdg_ss_dir/original-record"
+  cat >"$xdg_ss_dir/retry-bin/mv" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" != "$HOME/custom zsh/.zprofile" ]] || exit 1
+exec /usr/bin/mv "$@"
+EOF
+  chmod +x "$xdg_ss_dir/retry-bin/mv"
+
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --json >"$xdg_ss_dir/retry-preview" || exit 1
+  python3 - "$xdg_ss_dir/retry-preview" "$record" "$fish" <<'PY' || exit 1
+import json, sys
+with open(sys.argv[1]) as preview:
+    plan = json.load(preview)
+state = plan["state_files"]
+assert any(f["path"] == sys.argv[2] and f["status"] == "keep" for f in state["files"]), state
+assert not state["remove_dir_if_empty"] and f"Would remove {sys.argv[2]}." not in plan["actions"], state
+assert any(h["path"] == sys.argv[3] and h["status"] == "malformed-markers" for h in plan["shell_hooks"])
+assert any("custom fish/fish/config.fish" in a and sys.argv[2] in a for a in plan["actions"])
+PY
+  [[ "$record" -ef "$xdg_ss_dir/original-record" && -f "$HOME/old.zsh" ]] || exit 1
+  rc=0
+  PATH="$xdg_ss_dir/retry-bin:$PATH" bash "$REPO_ROOT/uninstall.sh" >"$xdg_ss_dir/retry.log" 2>&1 || rc=$?
+  grep -Fq "Failed updating $zsh" "$xdg_ss_dir/retry.log" || exit 1
+  [[ $rc -eq 1 && ! -e "${record%/*}/install-choices" && ! -e "$HOME/old.zsh" && "$(<"$HOME/user.zsh")" == '# user profile' &&
+    ! "$record" -ef "$xdg_ss_dir/original-record" ]] && cmp -s "$record" "$xdg_ss_dir/pending" &&
+    cmp -s "$fish" "$xdg_ss_dir/malformed.orig" && grep -Fxq "$begin" "$zsh" || exit 1
+
+  rc=0
+  unset ZDOTDIR XDG_CONFIG_HOME
+  bash "$REPO_ROOT/uninstall.sh" >>"$xdg_ss_dir/retry.log" 2>&1 || rc=$?
+  [[ $rc -eq 1 && "$(<"$zsh")" == '# keep zsh' && "$(<"$record")" == 'custom fish/fish/config.fish' ]] &&
+    cmp -s "$fish" "$xdg_ss_dir/malformed.orig" || exit 1
+  printf '%s\n' "$end" >>"$fish"
+  bash "$REPO_ROOT/uninstall.sh" >>"$xdg_ss_dir/retry.log" 2>&1 &&
+    [[ "$(<"$zsh")" == '# keep zsh' && "$(<"$fish")" == '# keep fish' && ! -e "${record%/*}" ]]
+); then
+  pass "uninstall.sh retains unresolved custom hooks and their state location for retry without shell or state overrides"
+else
+  fail "uninstall.sh partial custom hook cleanup ($(cat "$xdg_ss_dir/retry.log" 2>/dev/null || true))"
+fi
+
+# --update (dry-run & live) refreshes outdated managed zsh/fish shell hooks including installed-shell-hooks
+# while keeping surrounding lines, file modes, and custom unmarked triggers untouched, and warns safely
+# on symlinks/incomplete markers; main, --recover, and --guided use inspect_shell_hook_status parity.
+upd_ss_ok=1
+upd_ss_report=""
+upd_ss_dir="$TMP_DIR/update_shell_hook_test"
+upd_ss_home="$upd_ss_dir/home"
+upd_ss_etc="$upd_ss_dir/etc"
+mkdir -p "$upd_ss_home/.local/state/lightxdm" "$upd_ss_home/.config/custom" \
+  "$upd_ss_home/.config/fish" "$upd_ss_etc/pam.d" "$upd_ss_etc/lightxdm" "$upd_ss_etc/getty@tty1.service.d" \
+  "$upd_ss_dir/empty_sess"
+printf 'de=i3\nno_packages=1\n' >"$upd_ss_home/.local/state/lightxdm/install-choices"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$upd_ss_etc/pam.d/login"
+cat >"$upd_ss_home/.zprofile" <<'EOF'
+# keep before zsh line
+# >>> lightXDM TTY1 auto-start >>>
+[[ -z "${DISPLAY:-}" ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+# keep after zsh line
+EOF
+chmod 640 "$upd_ss_home/.zprofile"
+cat >"$upd_ss_home/.config/custom/hook.fish" <<'EOF'
+# keep before fish line
+# >>> lightXDM TTY1 auto-start >>>
+if status is-login
+  exec startx
+end
+# <<< lightXDM TTY1 auto-start <<<
+# keep after fish line
+EOF
+chmod 600 "$upd_ss_home/.config/custom/hook.fish"
+printf '.config/custom/hook.fish\n' >"$upd_ss_home/.local/state/lightxdm/installed-shell-hooks"
+cat >"$upd_ss_home/.config/fish/config.fish" <<'EOF'
+# user-managed fish trigger stays untouched
+if status is-login; and test -z "$DISPLAY"; exec startx; end
+EOF
+
+run_upd_ss_cmd() {
+  env -u SHELLOPTS -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$upd_ss_home" USER=testuser \
+    PATH="$setup_shell_bin:$PATH" \
+    LOGIN_FILE="$upd_ss_etc/pam.d/login" \
+    PAM_KEYRING_STATE="$upd_ss_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$upd_ss_etc/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$upd_ss_etc/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$upd_ss_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$upd_ss_etc/dm.link" \
+    AUTOLOGIN_DROPIN_DIR="$upd_ss_etc/getty@tty1.service.d" \
+    SETUP_SHELL_SUDO_LOG="$upd_ss_dir/sudo.log" \
+    SESSION_ROOT="$upd_ss_dir/empty_sess" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+# 1) main, --recover, and --guided detect outdated managed zsh hook
+upd_rec_rc=0
+upd_rec_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --recover --dry-run 2>&1)" || upd_rec_rc=$?
+if [[ $upd_rec_rc -ne 0 || "$upd_rec_out" != *"older managed TTY1 hook"* || "$upd_rec_out" != *"--setup-shell zsh"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" recover-stale rc=$upd_rec_rc out=[$upd_rec_out];"
+fi
+# A dry run writes nothing, so a read-only hook file must not stop --recover --dry-run --setup-shell.
+if [[ $EUID -ne 0 && -f "$upd_ss_home/.zprofile" ]]; then
+  upd_ro_mode="$(stat -c '%a' "$upd_ss_home/.zprofile")"
+  chmod 444 "$upd_ss_home/.zprofile"
+  upd_ro_rc=0
+  upd_ro_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --recover --dry-run --setup-shell zsh 2>&1)" || upd_ro_rc=$?
+  chmod "$upd_ro_mode" "$upd_ss_home/.zprofile"
+  if [[ $upd_ro_rc -ne 0 || "$upd_ro_out" == *"Cannot write"* ]]; then
+    upd_ss_ok=0
+    upd_ss_report+=" recover-dry-readonly-hook rc=$upd_ro_rc out=[$upd_ro_out];"
+  fi
+fi
+upd_main_rc=0
+upd_main_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --de i3 --no-packages --no-keyring --non-interactive 2>&1)" || upd_main_rc=$?
+if [[ $upd_main_rc -ne 0 || "$upd_main_out" != *"older lightXDM TTY1 auto-start block"* || "$upd_main_out" != *"--setup-shell zsh"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" main-stale rc=$upd_main_rc out=[$upd_main_out];"
+fi
+upd_g_rc=0
+upd_g_out="$(printf '9\n1\nn\n' | env -u SHELLOPTS -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+  HOME="$upd_ss_home" USER=testuser FAKE_SHELL=/usr/bin/zsh \
+  PATH="$setup_shell_bin:$PATH" \
+  LOGIN_FILE="$upd_ss_etc/pam.d/login" \
+  PAM_KEYRING_STATE="$upd_ss_etc/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$upd_ss_etc/lightxdm/pam-login-base" \
+  GNOME_SESSION_TYPE_DEST="$upd_ss_etc/lightxdm/gnome-session-type.conf" \
+  DM_STATE_FILE="$upd_ss_etc/lightxdm/disabled-display-managers" \
+  DISPLAY_MANAGER_LINK="$upd_ss_etc/dm.link" \
+  AUTOLOGIN_DROPIN_DIR="$upd_ss_etc/getty@tty1.service.d" \
+  SETUP_SHELL_SUDO_LOG="$upd_ss_dir/sudo.log" \
+  SESSION_ROOT="$upd_ss_dir/empty_sess" \
+  bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || upd_g_rc=$?
+if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *"Update older auto-start hook in ~/.zprofile (--setup-shell zsh)?"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" guided-stale rc=$upd_g_rc out=[$upd_g_out];"
+fi
+
+# 2) --update --dry-run previews updating stale .zprofile & recorded custom fish hook without modifying files
+upd_dry_rc=0
+upd_dry_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_dry_rc=$?
+if [[ $upd_dry_rc -ne 0 ||
+  "$upd_dry_out" != *"Shell hook (zsh): would update managed block in $upd_ss_home/.zprofile"* ||
+  "$upd_dry_out" != *"Shell hook (fish): would update managed block in $upd_ss_home/.config/custom/hook.fish"* ]] ||
+  grep -Fq 'startx-attempts' "$upd_ss_home/.zprofile" ||
+  grep -Fq 'startx-attempts' "$upd_ss_home/.config/custom/hook.fish"; then
+  upd_ss_ok=0
+  upd_ss_report+=" update-dry rc=$upd_dry_rc out=[$upd_dry_out];"
+fi
+
+# 3) live --update refreshes outdated managed blocks, keeps custom file, modes & surrounding lines, then --doctor PASSes
+upd_live_rc=0
+upd_live_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_live_rc=$?
+upd_doc_rc=0
+upd_doc_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --doctor 2>&1)" || upd_doc_rc=$?
+if [[ $upd_live_rc -ne 0 || $upd_doc_rc -ne 0 ||
+  "$upd_live_out" != *"Updated lightXDM shell hook (zsh) in $upd_ss_home/.zprofile"* ||
+  "$upd_live_out" != *"Updated lightXDM shell hook (fish) in $upd_ss_home/.config/custom/hook.fish"* ||
+  "$upd_doc_out" != *"Doctor: PASS"* ||
+  "$(stat -c '%a' "$upd_ss_home/.zprofile")" != "640" ||
+  "$(stat -c '%a' "$upd_ss_home/.config/custom/hook.fish")" != "600" ]] ||
+  ! grep -Fxq '# keep before zsh line' "$upd_ss_home/.zprofile" ||
+  ! grep -Fxq '# keep after zsh line' "$upd_ss_home/.zprofile" ||
+  ! grep -Fq 'startx-attempts' "$upd_ss_home/.zprofile" ||
+  ! grep -Fq 'session-journal' "$upd_ss_home/.zprofile" ||
+  ! grep -Fxq '# keep before fish line' "$upd_ss_home/.config/custom/hook.fish" ||
+  ! grep -Fxq '# keep after fish line' "$upd_ss_home/.config/custom/hook.fish" ||
+  ! grep -Fq 'startx-attempts' "$upd_ss_home/.config/custom/hook.fish" ||
+  grep -Fq 'lightXDM TTY1 auto-start' "$upd_ss_home/.config/fish/config.fish"; then
+  upd_ss_ok=0
+  upd_ss_report+=" update-live rc=$upd_live_rc doc_rc=$upd_doc_rc doc=[$upd_doc_out] out=[$upd_live_out];"
+fi
+
+# 4) subsequent --update --dry-run is a clean no-op when hooks are current, and incomplete markers / symlinks warn without aborting update
+upd_noop_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0
+if [[ "$upd_noop_out" == *"would update managed block"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" update-noop out=[$upd_noop_out];"
+fi
+printf '# >>> lightXDM TTY1 auto-start >>>\nexec startx\n' >"$upd_ss_home/.zprofile"
+upd_mal_dry_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0
+upd_mal_live_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_ss_ok=0
+if [[ "$upd_mal_dry_out" != *"incomplete lightXDM hook markers"* ||
+  "$upd_mal_live_out" != *"WARNING: Found incomplete lightXDM hook markers"* ||
+  "$upd_mal_live_out" != *"lightXDM install complete!"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" update-malformed dry=[$upd_mal_dry_out] live=[$upd_mal_live_out];"
+fi
+rm -f "$upd_ss_home/.zprofile"
+ln -s "$upd_ss_dir/missing_target" "$upd_ss_home/.zprofile"
+upd_sym_live_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_ss_ok=0
+if [[ "$upd_sym_live_out" != *"WARNING: Refusing symlinked shell hook file"* ||
+  "$upd_sym_live_out" != *"cannot be trusted or read (symlink)"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" update-symlink live=[$upd_sym_live_out];"
+fi
+
+# 5) unreadable non-explicit secondary shell config stays silent during --update while explicit unreadable hook still reports
+if [[ $(id -u) -ne 0 ]]; then
+  printf '# untouched zsh profile\n' >"$upd_ss_home/.zprofile.reg"
+  rm -f "$upd_ss_home/.zprofile"
+  mv "$upd_ss_home/.zprofile.reg" "$upd_ss_home/.zprofile"
+  chmod 000 "$upd_ss_home/.config/fish/config.fish"
+  upd_nonexp_dry="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0
+  upd_nonexp_live="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_ss_ok=0
+  chmod 644 "$upd_ss_home/.config/fish/config.fish"
+  if [[ "$upd_nonexp_dry" == *"config.fish"* || "$upd_nonexp_live" == *"config.fish"* ]]; then
+    upd_ss_ok=0
+    upd_ss_report+=" update-nonexplicit-unreadable dry=[$upd_nonexp_dry] live=[$upd_nonexp_live];"
+  fi
+  chmod 000 "$upd_ss_home/.zprofile"
+  upd_exp_dry="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0
+  upd_exp_live="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_ss_ok=0
+  chmod 644 "$upd_ss_home/.zprofile"
+  if [[ "$upd_exp_dry" != *"stays: unreadable; --update"* ||
+    "$upd_exp_live" != *"WARNING: Cannot read shell hook $upd_ss_home/.zprofile during --update"* ]]; then
+    upd_ss_ok=0
+    upd_ss_report+=" update-explicit-unreadable dry=[$upd_exp_dry] live=[$upd_exp_live];"
+  fi
+fi
+
+if [[ $upd_ss_ok -eq 1 ]]; then
+  pass "install.sh --update refreshes outdated managed zsh/fish shell hooks safely while unifying hook diagnostics across main, --recover, and --guided"
+else
+  fail "install.sh --update shell hook refresh:$upd_ss_report"
+fi
+
+# --- install.sh --install-session ---
+isess_dir="$TMP_DIR/install_session_test"
+isess_home="$isess_dir/home"
+isess_state="$isess_dir/state"
+isess_etc="$isess_dir/etc"
+isess_bin="$isess_dir/bin"
+isess_xsess="$isess_dir/share/xsessions"
+isess_wl="$isess_dir/share/wayland-sessions"
+isess_custom="$isess_dir/custom"
+isess_sudo_log="$isess_dir/sudo.log"
+mkdir -p "$isess_home" "$isess_state" "$isess_etc/pam.d" "$isess_etc/lightxdm" "$isess_etc/systemd/system" \
+  "$isess_etc/getty@tty1.service.d" "$isess_bin" "$isess_xsess" "$isess_wl" "$isess_custom"
+
+cp "$setup_shell_bin/"{id,getent,systemctl,pacman,startx,stat} "$isess_bin/"
+cat >"$isess_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${ISESS_SUDO_LOG:?}"
+has_n=0
+for a in "$@"; do
+  [[ "$a" == "-n" ]] && has_n=1
+done
+if [[ "${FAKE_SUDO_FAIL_N:-0}" == "1" && $has_n -eq 1 ]]; then
+  exit 1
+fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --)
+      shift
+      break
+      ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $# -eq 0 ]]; then
+  exit 0
+fi
+"$@"
+EOF
+cat >"$isess_bin/sway" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$isess_bin/openbox" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$isess_bin/waybox" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$isess_bin/"{sudo,sway,openbox,waybox}
+
+cat >"$isess_wl/sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway
+Exec=sway --unsupported-gpu
+DesktopNames=sway
+Type=Application
+EOF
+cat >"$isess_xsess/openbox.desktop" <<'EOF'
+[Desktop Entry]
+Name=Openbox
+Exec=openbox --sm-disable
+DesktopNames=OPENBOX
+Type=Application
+EOF
+cat >"$isess_custom/waybox.desktop" <<'EOF'
+[Desktop Entry]
+Name=Waybox
+Exec=waybox
+DesktopNames=Waybox
+Type=Application
+EOF
+cat >"$isess_wl/bad-cmd.desktop" <<'EOF'
+[Desktop Entry]
+Name=BadCmd
+Exec=mapfile
+Type=Application
+EOF
+cat >"$isess_wl/bad-try.desktop" <<'EOF'
+[Desktop Entry]
+Name=BadTry
+TryExec=mapfile
+Exec=sway
+Type=Application
+EOF
+
+run_isess_cmd() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$isess_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$isess_state" \
+    XSESSIONS_DIR="$isess_xsess" \
+    WAYLAND_SESSIONS_DIR="$isess_wl" \
+    LOGIN_FILE="$isess_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$isess_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$isess_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$isess_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$isess_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$isess_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$isess_etc/getty@tty1.service.d" \
+    ISESS_SUDO_LOG="$isess_sudo_log" \
+    PATH="${ISESS_PATH:-$isess_bin:/usr/bin:/bin}" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+reset_isess_fixture() {
+  rm -rf "$isess_home" "$isess_state" "$isess_etc"
+  mkdir -p "$isess_home" "$isess_state" "$isess_etc/pam.d" "$isess_etc/lightxdm" "$isess_etc/systemd/system" "$isess_etc/getty@tty1.service.d"
+  printf '#%%PAM-1.0\nauth include system-local-login\n' >"$isess_etc/pam.d/login"
+  : >"$isess_sudo_log"
+}
+
+check_session_import_collision() (
+  local isess_xsess="$isess_dir/collision/xsessions" isess_wl="$isess_dir/collision/wayland-sessions"
+  local first="$isess_xsess/lab.wm.desktop" second="$isess_xsess/lab+wm.desktop"
+  local template="$isess_home/.config/lightxdm/.xinitrc-lab-wm" launcher="$isess_home/.xinitrc" message listing
+  reset_isess_fixture
+  mkdir -p "$isess_xsess"
+  cd "$isess_xsess" || return 1
+  printf '[Desktop Entry]\nExec=openbox\n' >"$first"
+  printf '[Desktop Entry]\nExec=waybox\n' >"$second"
+  run_isess_cmd --install-session ./lab.wm.desktop --no-keyring || return 1
+  sed -i 's/^exec openbox$/exec openbox --edited/' "$template" || return 1
+
+  : >"$isess_sudo_log"
+  if message="$(run_isess_cmd --install-session "$second" --no-keyring 2>&1)" ||
+    [[ "$message" != *"$first"* || "$message" != *"$second"* || "$message" != *"--de"* || -s "$isess_sudo_log" ]]; then
+    printf 'Conflicting import: %s\n' "$message"
+    return 1
+  fi
+  grep -Fxq "# lightXDM source entry: $(LC_ALL=C printf '%q' "$first")" "$template" || return 1
+  listing="$(run_isess_cmd --list-sessions)" || return 1
+  [[ "$listing" == *"($first) — ready"* && "$listing" == *"($second) — unavailable"* &&
+    "$listing" != *"--install-session $second"* ]] || { echo "$listing"; return 1; }
+  listing="$(run_isess_cmd --preflight --json)" || return 1
+  [[ "$listing" == *"\"detected_custom_sessions\": [\"$first\"]"* ]] || { echo "$listing"; return 1; }
+
+  run_isess_cmd --install-session "$second" --de lab-plus --no-keyring || return 1
+  grep -Fxq 'exec waybox' "$launcher" && cmp -s "$isess_home/.config/lightxdm/.xinitrc-lab-plus" "$launcher" || return 1
+  run_isess_cmd --install-session "$first" --no-keyring || return 1
+  grep -Fxq 'exec openbox --edited' "$launcher" && cmp -s "$template" "$launcher" || return 1
+
+  # Older templates have no source comment. Reuse the user's launcher and explain the ambiguity.
+  printf '#!/bin/bash\nexec openbox --legacy\n' >"$template"
+  message="$(run_isess_cmd --install-session "$second" --no-keyring 2>&1)" || { echo "$message"; return 1; }
+  [[ "$message" == *"collision"* && "$message" == *"$template"* ]] &&
+    cmp -s "$template" <(printf '#!/bin/bash\nexec openbox --legacy\n') && cmp -s "$template" "$launcher"
+)
+if is_collision_out="$(check_session_import_collision 2>&1)"; then
+  pass "session imports detect ID collisions, accept a distinct --de, preserve edits and warn on legacy reuse"
+else
+  fail "session import collision: $is_collision_out"
+fi
+
+# A live install must detect unusable system destinations before its first home write.
+for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state autologin password-login; do
+  reset_isess_fixture
+  printf 'original profile\n' >"$isess_home/.bash_profile"
+  isess_bad_path="$isess_etc/pam.d/login"
+  isess_args=(--install-session "$isess_wl/sway.desktop")
+  case "$isess_failure" in
+    missing-login)
+      rm -- "$isess_bad_path"
+      isess_args=(--de gnome --no-packages --no-keyring)
+      ;;
+    invalid-auth) printf 'session include system-local-login\n' >"$isess_bad_path" ;;
+    gnome-import | missing-session)
+      [[ "$isess_failure" != gnome-import ]] || rm -- "$isess_bad_path"
+      printf '[Desktop Entry]\nExec=sway\nDesktopNames=GNOME-Classic;GNOME;\n' >"$isess_custom/classic.desktop"
+      isess_args=(--install-session "$isess_custom/classic.desktop" --wayland --no-keyring)
+      ;;
+    backup)
+      isess_bad_path+=".lightxdm.bak"
+      mkdir -- "$isess_bad_path"
+      ;;
+    read-only-pam)
+      isess_bad_path="$isess_etc/pam.d"
+      chmod 555 -- "$isess_bad_path"
+      ;;
+    keyring-state)
+      isess_bad_path="$isess_etc/lightxdm/pam-keyring"
+      mkdir -- "$isess_bad_path"
+      ;;
+    autologin | password-login)
+      isess_bad_path="$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+      [[ "$isess_failure" != autologin ]] || isess_bad_path="$isess_etc/getty@tty1.service.d/override.conf"
+      mkdir -- "$isess_bad_path"
+      isess_args+=(--no-keyring "--$isess_failure")
+      ;;
+  esac
+  cp -a -- "$isess_etc" "$isess_dir/before-$isess_failure"
+  is_rc=0
+  is_out="$(run_isess_cmd "${isess_args[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 0 && "$is_out" == *"$isess_bad_path"* &&
+    "$(find "$isess_home" -mindepth 1 -printf '%P\n')" == .bash_profile &&
+    ! -e "$isess_state/lightxdm" ]] && cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') &&
+    diff -qr --no-dereference -- "$isess_dir/before-$isess_failure" "$isess_etc" >/dev/null; then
+    pass "install detects $isess_failure before creating a template or changing the home"
+  else
+    fail "install destination check ($isess_failure, status=$is_rc, output=$is_out)"
+  fi
+  if [[ "$isess_failure" == read-only-pam ]]; then
+    chmod 755 -- "$isess_bad_path" "$isess_dir/before-$isess_failure/pam.d"
+  fi
+done
+
+for isess_policy in no-keyring non-owner; do
+  reset_isess_fixture
+  rm -- "$isess_etc/pam.d/login"
+  mkdir -- "$isess_etc/pam.d/login.lightxdm.bak" "$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+  isess_owner="$MACHINE_OWNER_FILE"
+  isess_args=(--install-session "$isess_wl/sway.desktop")
+  if [[ "$isess_policy" == non-owner ]]; then
+    isess_owner="$isess_etc/lightxdm/owner-uid"
+    printf '%s\n' "$((EUID + 1))" >"$isess_owner"
+  else
+    isess_args+=(--no-keyring)
+  fi
+  if is_out="$(MACHINE_OWNER_FILE="$isess_owner" run_isess_cmd "${isess_args[@]}" 2>&1)" &&
+    [[ -x "$isess_home/.wayland-session" && ! -e "$isess_etc/pam.d/login" ]]; then
+    pass "$isess_policy install succeeds with unused PAM and autologin destinations"
+  else
+    fail "$isess_policy install with unused destinations (output=$is_out)"
+  fi
+done
+
+reset_isess_fixture
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$isess_etc/pam.d/login"
+chmod 555 -- "$isess_etc/pam.d"
+if is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" 2>&1)" &&
+  [[ -x "$isess_home/.wayland-session" && ! -e "$isess_etc/pam.d/login.lightxdm.bak" ]]; then
+  pass "install reuses configured keyring rules in a read-only PAM directory"
+else
+  fail "install with unchanged read-only PAM (output=$is_out)"
+fi
+chmod 755 -- "$isess_etc/pam.d"
+
+check_gnome_session_import() (
+  local isess_wl="$isess_dir/gnome/wayland-sessions" login="$isess_etc/pam.d/login"
+  local conf="$isess_etc/lightxdm/gnome-session-type.conf" choices="$isess_state/lightxdm/install-choices"
+  local entry="$isess_wl/gnome.desktop" expected="$isess_dir/gnome-login" template="$isess_home/.config/lightxdm/.wayland-session-work"
+  local launch='env GNOME_SHELL_SESSION_MODE=classic /usr/bin/gnome-session --session=gnome-classic'
+  reset_isess_fixture
+  mkdir -p "$isess_wl"
+  printf 'session include system-local-login\n' >>"$login"
+  printf '[Desktop Entry]\nExec=/usr/bin/gnome-session\nDesktopNames=GNOME\n' >"$entry"
+  run_isess_cmd --install-session gnome --no-keyring || return 1
+  grep -Fxq 'de=gnome' "$choices" && grep -Fxq "$gnome_marker" "$login" &&
+    grep -Fq 'pam_succeed_if.so quiet user != testuser' "$login" &&
+    ! grep -Fq 'pam_gnome_keyring.so' "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+  cp "$login" "$expected"
+
+  # Even a variant named gnome.desktop needs its own Exec. Both import routes accept an unrelated custom id.
+  printf '[Desktop Entry]\nExec=%s\nDesktopNames=GNOME-Classic;GNOME;\n' "$launch" >"$entry"
+  local listing preview
+  listing="$(run_isess_cmd --list-sessions)" && [[ "$listing" == *"--install-session $entry --wayland"* ]] || return 1
+  run_isess_cmd --install-session gnome || return 1
+  grep -Fxq 'de=gnome-custom' "$choices" && grep -Fxq "exec $launch" "$isess_home/.wayland-session" &&
+    grep -Fxq "$gnome_marker" "$login" && grep -Fxq "$PAM_GNOME_KEYRING_SESSION" "$login" || return 1
+
+  reset_isess_fixture
+  printf 'session include system-local-login\n' >>"$login"
+  preview="$(run_isess_cmd --install-session gnome --de work --no-keyring --dry-run)" &&
+    [[ "$preview" == *"$gnome_marker"* && ! -e "$template" ]] || return 1
+  run_isess_cmd --init-template --from-session gnome --de work || return 1
+  run_isess_cmd --de work --no-packages --no-keyring || return 1
+  grep -Fxq "exec $launch" "$isess_home/.wayland-session" && grep -Fxq 'de=work' "$choices" &&
+    grep -Fxq 'no_keyring=1' "$choices" && cmp -s "$expected" "$login" || return 1
+
+  # A local wrapper now starts the same desktop. Maintenance must remember the import without its entry.
+  rm "$entry"
+  printf '#!/bin/bash\nexec waybox\n' >"$template"
+  run_isess_cmd --update || return 1
+  cmp -s "$expected" "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+  cp "$login.lightxdm.bak" "$login"
+  rm "$conf"
+  run_isess_cmd --fix || return 1
+  cmp -s "$expected" "$login" && cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" || return 1
+
+  # A fresh install of the same id uses the current template, clearing its former requirement.
+  run_isess_cmd --de work --no-packages --no-keyring || return 1
+  cmp -s "$login" "$login.lightxdm.bak" && [[ ! -e "$conf" ]] || return 1
+
+  # A different machine login owner makes the variant a home-only import, including on update.
+  reset_isess_fixture
+  printf 'session include system-local-login\n' >>"$login"
+  cp "$login" "$expected"
+  printf '[Desktop Entry]\nExec=%s\n' "$launch" >"$entry"
+  local MACHINE_OWNER_FILE="$isess_etc/lightxdm/owner-uid"
+  export MACHINE_OWNER_FILE
+  printf '%s\n' "$((EUID + 1))" >"$MACHINE_OWNER_FILE"
+  run_isess_cmd --install-session gnome --de work --no-keyring && run_isess_cmd --update || return 1
+  preview="$(run_isess_cmd --fix --dry-run)" && [[ "$preview" != *"$gnome_marker"* ]] || return 1
+  grep -Fxq "exec $launch" "$isess_home/.wayland-session" && grep -Fxq 'gnome_session_type=1' "$choices" &&
+    cmp -s "$expected" "$login" &&
+    [[ ! -e "$conf" && ! -s "$isess_sudo_log" ]]
+)
+if is_gnome_out="$(check_gnome_session_import 2>&1)"; then
+  pass "GNOME imports preserve the variant command and owner-only Wayland PAM registration across update and repair without a keyring"
+else
+  fail "GNOME session import: $is_gnome_out"
+fi
+
+is_ok=1
+is_report=""
+
+# 1. Wayland --install-session --dry-run + live create + --keyring kwallet + idempotent custom edit preservation
+reset_isess_fixture
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_wl/sway.desktop (de=sway, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-sway)"* ||
+  "$is_out" != *"Template: $isess_home/.config/lightxdm/.wayland-session-sway (would create from $isess_wl/sway.desktop)"* ||
+  "$is_out" != *"Packages: skipped (--no-packages)"* ]]; then
+  is_ok=0
+  is_report+=" wl-dry rc=$is_rc out=[$is_out];"
+fi
+# Through a home symlink root alone controls (the seam makes $isess_dir stand in for /), it names the real home.
+chmod 755 "$isess_dir"
+ln -s "$isess_home" "$isess_dir/home_link"
+isess_real="$(readlink -f "$isess_home")"
+is_rc=0
+is_out="$(LIGHTXDM_TRUSTED_ROOT="$isess_dir" isess_home="$isess_dir/home_link" \
+  run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet --dry-run 2>&1)" || is_rc=$?
+rm -f "$isess_dir/home_link"
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_wl/sway.desktop (de=sway, mode=wayland, template=create $isess_real/.config/lightxdm/.wayland-session-sway)"* ]]; then
+  is_ok=0
+  is_report+=" wl-dry-home-link rc=$is_rc out=[$is_out];"
+fi
+
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet 2>&1)" || is_rc=$?
+# The run installs right away, so it names the new template but no "then run:" command.
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-sway" || ! -x "$isess_home/.wayland-session" ||
+  "$is_out" == *"then run:"* ||
+  "$is_out" != *"Created session template $isess_home/.config/lightxdm/.wayland-session-sway from $isess_wl/sway.desktop."* ]] ||
+  ! grep -Fq 'exec sway --unsupported-gpu' "$isess_home/.wayland-session" ||
+  ! grep -Fq 'pam_kwallet5.so' "$isess_etc/pam.d/login" ||
+  ! grep -Fxq 'de=sway' "$isess_state/lightxdm/install-choices" ||
+  ! grep -Fxq 'no_packages=1' "$isess_state/lightxdm/install-choices"; then
+  is_ok=0
+  is_report+=" wl-live rc=$is_rc out=[$is_out];"
+fi
+
+# Customize user template and verify idempotent dry-run + live rerun preserves it
+printf '# user-custom-sway\n' >>"$isess_home/.config/lightxdm/.wayland-session-sway"
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || "$is_out" != *"template=reuse $isess_home/.config/lightxdm/.wayland-session-sway"* ]]; then
+  is_ok=0
+  is_report+=" wl-reuse-dry rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_wl/sway.desktop" --keyring kwallet 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 ]] || ! grep -Fxq '# user-custom-sway' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq '# user-custom-sway' "$isess_home/.wayland-session"; then
+  is_ok=0
+  is_report+=" wl-reuse-live rc=$is_rc out=[$is_out];"
+fi
+
+# 2. X11 .desktop with custom --de, --non-interactive, and --setup-shell; plus --wayland override outside wayland-sessions/
+reset_isess_fixture
+is_rc=0
+is_out="$(FAKE_SHELL=/usr/bin/zsh run_isess_cmd --install-session "$isess_xsess/openbox.desktop" --de myopenbox --non-interactive --setup-shell zsh 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-myopenbox" || ! -x "$isess_home/.xinitrc" || ! -f "$isess_home/.zprofile" ]] ||
+  ! grep -Fq 'exec openbox --sm-disable' "$isess_home/.xinitrc" ||
+  ! grep -Fq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$isess_home/.xinitrc" ||
+  ! grep -Fxq '# >>> lightXDM TTY1 auto-start >>>' "$isess_home/.zprofile" ||
+  ! grep -Fxq 'de=myopenbox' "$isess_state/lightxdm/install-choices"; then
+  is_ok=0
+  is_report+=" x11-live rc=$is_rc out=[$is_out];"
+fi
+
+reset_isess_fixture
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_custom/waybox.desktop" --wayland --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
+  "$is_out" != *"de=waybox, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-waybox"* ]]; then
+  is_ok=0
+  is_report+=" wayland-override-dry rc=$is_rc out=[$is_out];"
+fi
+
+is_rc=0
+is_out="$(USER_WAYLAND_SESSIONS_DIR="$isess_custom///" run_isess_cmd --install-session "$isess_custom/waybox.desktop" --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
+  "$is_out" != *"de=waybox, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-waybox"* ]]; then
+  is_ok=0
+  is_report+=" user-wayland-dir-dry rc=$is_rc out=[$is_out];"
+fi
+
+# 3. Fail-fast validation before sudo / $HOME writes and disallowed flag combinations
+reset_isess_fixture
+is_rc=0
+is_out="$(FAKE_SUDO_FAIL_N=1 run_isess_cmd --install-session "$isess_wl/sway.desktop" --non-interactive 2>&1)" || is_rc=$?
+if [[ $is_rc -eq 0 || -e "$isess_home/.config" ]]; then
+  is_ok=0
+  is_report+=" sudo-n-wrote-home rc=$is_rc out=[$is_out];"
+fi
+
+reset_isess_fixture
+for bad_is in \
+  "--install-session" \
+  "--install-session $isess_wl/missing.desktop" \
+  "--install-session $isess_wl/bad-cmd.desktop" \
+  "--install-session $isess_wl/bad-try.desktop" \
+  "--install-session $isess_wl/sway.desktop --de i3" \
+  "--install-session $isess_wl/sway.desktop --init-template" \
+  "--install-session $isess_wl/sway.desktop --from-session $isess_xsess/openbox.desktop" \
+  "--install-session $isess_wl/sway.desktop --pam-only" \
+  "--install-session $isess_wl/sway.desktop --list-packages" \
+  "--install-session $isess_wl/sway.desktop --status" \
+  "--install-session $isess_wl/sway.desktop --recover" \
+  "--install-session $isess_wl/sway.desktop --update"; do
+  is_rc=0
+  read -r -a is_bad_args <<<"$bad_is"
+  run_isess_cmd "${is_bad_args[@]}" >/dev/null 2>&1 || is_rc=$?
+  if [[ $is_rc -ne 1 ]]; then
+    is_ok=0
+    is_report+=" bad($bad_is) rc=$is_rc;"
+  fi
+done
+if [[ -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
+  is_ok=0
+  is_report+=" bad-touched-sudo-or-home;"
+fi
+
+# Sibling conflict and symlinked template path stop before sudo
+mkdir -p "$isess_home/.config/lightxdm"
+: >"$isess_home/.config/lightxdm/.xinitrc-sway"
+is_rc=0
+run_isess_cmd --install-session "$isess_wl/sway.desktop" >/dev/null 2>&1 || is_rc=$?
+if [[ $is_rc -ne 1 || -s "$isess_sudo_log" ]]; then
+  is_ok=0
+  is_report+=" sibling-conflict rc=$is_rc;"
+fi
+
+rm -f "$isess_home/.config/lightxdm/.xinitrc-sway"
+ln -s "$isess_dir/elsewhere" "$isess_home/.config/lightxdm/.wayland-session-sway"
+is_rc=0
+run_isess_cmd --install-session "$isess_wl/sway.desktop" >/dev/null 2>&1 || is_rc=$?
+if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_dir/elsewhere" ]]; then
+  is_ok=0
+  is_report+=" sym-template rc=$is_rc;"
+fi
+
+# A missing X11 starter or wrapped Wayland program must stop before sudo and home writes.
+reset_isess_fixture
+isess_nostartx_bin="$isess_dir/nostartx_bin"
+mkdir -p "$isess_nostartx_bin"
+cp "$isess_bin/"{sudo,openbox,id,getent,systemctl,pacman} "$isess_nostartx_bin/"
+for is_tool in bash dirname tr readlink cat date rm mkdir grep cut stat flock; do
+  if is_tool_path="$(command -v "$is_tool" 2>/dev/null)"; then
+    ln -sf "$is_tool_path" "$isess_nostartx_bin/$is_tool"
+  fi
+done
+is_rc=0
+is_out="$(
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u SESSION_ROOT \
+    HOME="$isess_home" USER="testuser" XDG_STATE_HOME="$isess_state" \
+    XSESSIONS_DIR="$isess_xsess" WAYLAND_SESSIONS_DIR="$isess_wl" \
+    LOGIN_FILE="$isess_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$isess_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$isess_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$isess_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$isess_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$isess_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$isess_etc/getty@tty1.service.d" \
+    ISESS_SUDO_LOG="$isess_sudo_log" \
+    PATH="$isess_nostartx_bin" \
+    bash "$REPO_ROOT/install.sh" --install-session "$isess_xsess/openbox.desktop" 2>&1
+)" || is_rc=$?
+if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
+  "$is_out" != *"Missing command: startx"* ]]; then
+  is_ok=0
+  is_report+=" missing-startx rc=$is_rc out=[$is_out];"
+fi
+
+cat >"$isess_wl/scripted.desktop" <<EOF
+[Desktop Entry]
+Name=Scripted Session
+Exec=bash "$isess_dir/session script" --flag /missing-argument
+EOF
+printf 'touch %q\n' "$isess_home/script-ran" >"$isess_dir/session script"
+chmod 644 "$isess_dir/session script"
+reset_isess_fixture
+mkdir -p "$isess_home/.local/bin"
+cp "$isess_bin/startx" "$isess_home/.local/bin/"
+is_rc=0
+is_list="$(ISESS_PATH="$isess_nostartx_bin" run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
+is_out="$(SESSION_ROOT="" run_isess_cmd --install-session "$isess_wl/scripted.desktop" --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" || -e "$isess_home/script-ran" ||
+  "$is_list" != *"($isess_wl/scripted.desktop) — ready"* ||
+  "$is_list" != *"($isess_xsess/openbox.desktop) — ready"* ||
+  "$is_list" != *"($isess_wl/bad-cmd.desktop) — unavailable (missing command: mapfile)"* ||
+  "$is_list" != *"($isess_wl/bad-try.desktop) — unavailable (missing TryExec: mapfile)"* ||
+  "$is_out" != *"mode=wayland, template=create"* ]]; then
+  is_ok=0
+  is_report+=" interpreter-or-builtin rc=$is_rc list=[$is_list] out=[$is_out];"
+fi
+cat >"$isess_wl/wrapped-sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Wrapped Sway
+Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/missing-helper --flag
+EOF
+reset_isess_fixture
+is_rc=0
+is_out="$(run_isess_cmd --install-session "$isess_wl/wrapped-sway.desktop" 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
+  "$is_out" != *"Missing command: /usr/bin/missing-helper"* ]]; then
+  is_ok=0
+  is_report+=" missing-plasma-target rc=$is_rc out=[$is_out];"
+fi
+
+# 4. Session names without a slash resolve through the --list-sessions directories.
+# Run from $isess_dir (no *.desktop there) so a stray file in the caller's cwd cannot count as a literal path.
+reset_isess_fixture
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --keyring kwallet --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_wl/sway.desktop (de=sway, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-sway)"* ]]; then
+  is_ok=0
+  is_report+=" name-unique-wl rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --install-session openbox.desktop --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_xsess/openbox.desktop (de=openbox, mode=x11, template=create $isess_home/.config/lightxdm/.xinitrc-openbox)"* ]]; then
+  is_ok=0
+  is_report+=" name-unique-x11 rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && USER_WAYLAND_SESSIONS_DIR="$isess_custom" run_isess_cmd --install-session waybox --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: $isess_custom/waybox.desktop (de=waybox, mode=wayland, "* ]]; then
+  is_ok=0
+  is_report+=" name-user-wl rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --de x --from-session sway 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-x" || -e "$isess_home/.config/lightxdm/.xinitrc-x" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway --unsupported-gpu' "$isess_home/.config/lightxdm/.wayland-session-x" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$isess_home/.config/lightxdm/.wayland-session-x" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-x"; then
+  is_ok=0
+  is_report+=" name-from-session-wl rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session sway 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-sway" || -e "$isess_home/.config/lightxdm/.xinitrc-sway" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway --unsupported-gpu' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export DESKTOP_SESSION=sway' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$isess_home/.config/lightxdm/.wayland-session-sway" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-sway"; then
+  is_ok=0
+  is_report+=" name-from-session-wl-derived-de rc=$is_rc out=[$is_out];"
+fi
+rm -f "$isess_home/.config/lightxdm/.wayland-session-sway"
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --de x --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -s "$isess_sudo_log" ||
+  "$is_out" != *"template=reuse $isess_home/.config/lightxdm/.wayland-session-x"* ]]; then
+  is_ok=0
+  is_report+=" name-from-session-wl-reuse rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --de ob --from-session openbox 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-ob" || -e "$isess_home/.config/lightxdm/.wayland-session-ob" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec openbox --sm-disable' "$isess_home/.config/lightxdm/.xinitrc-ob" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$isess_home/.config/lightxdm/.xinitrc-ob" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=x11' "$isess_home/.config/lightxdm/.xinitrc-ob"; then
+  is_ok=0
+  is_report+=" name-from-session-x11 rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session openbox 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.xinitrc-openbox" || -e "$isess_home/.config/lightxdm/.wayland-session-openbox" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec openbox --sm-disable' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export DESKTOP_SESSION=openbox' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$isess_home/.config/lightxdm/.xinitrc-openbox" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=x11' "$isess_home/.config/lightxdm/.xinitrc-openbox"; then
+  is_ok=0
+  is_report+=" name-from-session-x11-derived-de rc=$is_rc out=[$is_out];"
+fi
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de wb --from-session "$isess_custom/waybox.desktop" 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-wb" || -e "$isess_home/.config/lightxdm/.xinitrc-wb" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec waybox' "$isess_home/.config/lightxdm/.wayland-session-wb" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-wb"; then
+  is_ok=0
+  is_report+=" explicit-wayland-from-session rc=$is_rc out=[$is_out];"
+fi
+# A slash-less *.desktop file in the current directory stays a literal path.
+reset_isess_fixture
+is_rc=0
+is_out="$(cd "$isess_custom" && run_isess_cmd --install-session waybox.desktop --wayland --dry-run 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+  "$is_out" != *"Session entry: waybox.desktop (de=waybox, mode=wayland, "* ]]; then
+  is_ok=0
+  is_report+=" name-cwd-literal rc=$is_rc out=[$is_out];"
+fi
+
+# Ambiguous (X11 and Wayland) and unknown names are refused before any change, listing paths.
+cat >"$isess_xsess/dual.desktop" <<'EOF'
+[Desktop Entry]
+Name=Dual X11
+Exec=openbox
+Type=Application
+EOF
+cat >"$isess_wl/dual.desktop" <<'EOF'
+[Desktop Entry]
+Name=Dual Wayland
+Exec=sway
+Type=Application
+EOF
+reset_isess_fixture
+for is_name_args in \
+  "--install-session dual" \
+  "--install-session dual.desktop --dry-run" \
+  "--init-template --de dualx --from-session dual" \
+  "--init-template --from-session dual"; do
+  is_rc=0
+  read -r -a is_name_argv <<<"$is_name_args"
+  is_out="$(cd "$isess_dir" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 1 || "$is_out" != *"matches both an X11 and a Wayland session"* ||
+    "$is_out" != *"$isess_xsess/dual.desktop"* || "$is_out" != *"$isess_wl/dual.desktop"* ]]; then
+    is_ok=0
+    is_report+=" name-ambiguous($is_name_args) rc=$is_rc out=[$is_out];"
+  fi
+done
+for is_name_args in \
+  "--install-session no-such-session" \
+  "--install-session no-such-session.desktop --dry-run" \
+  "--init-template --de nosuch --from-session no-such-session"; do
+  is_rc=0
+  read -r -a is_name_argv <<<"$is_name_args"
+  is_out="$(cd "$isess_dir" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 1 || "$is_out" != *"No session entry named no-such-session.desktop"* ||
+    "$is_out" != *"$isess_xsess"* || "$is_out" != *"$isess_wl"* ]]; then
+    is_ok=0
+    is_report+=" name-unknown($is_name_args) rc=$is_rc out=[$is_out];"
+  fi
+done
+if [[ -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
+  is_ok=0
+  is_report+=" name-refusal-touched-sudo-or-home;"
+fi
+# When --wayland or --uwsm is passed, a dual (X11 + Wayland) session name resolves to the Wayland entry.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$isess_bin/uwsm"
+chmod +x "$isess_bin/uwsm"
+for is_name_args in \
+  "--install-session dual --wayland --dry-run" \
+  "--install-session dual.desktop --wayland --dry-run" \
+  "--install-session dual --uwsm --dry-run"; do
+  is_rc=0
+  read -r -a is_name_argv <<<"$is_name_args"
+  is_out="$(cd "$isess_dir" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
+    "$is_out" != *"Session entry: $isess_wl/dual.desktop (de=dual, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-dual)"* ]]; then
+    is_ok=0
+    is_report+=" name-dual-wl-install($is_name_args) rc=$is_rc out=[$is_out];"
+  fi
+done
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --wayland --de dualw --from-session dual 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dualw" || -e "$isess_home/.config/lightxdm/.xinitrc-dualw" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec sway' "$isess_home/.config/lightxdm/.wayland-session-dualw" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-dualw"; then
+  is_ok=0
+  is_report+=" name-dual-wl-init rc=$is_rc out=[$is_out];"
+fi
+reset_isess_fixture
+is_rc=0
+is_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --uwsm 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || ! -f "$isess_home/.config/lightxdm/.wayland-session-dual" || -e "$isess_home/.config/lightxdm/.xinitrc-dual" || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec uwsm start -- sway' "$isess_home/.config/lightxdm/.wayland-session-dual" ||
+  ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$isess_home/.config/lightxdm/.wayland-session-dual"; then
+  is_ok=0
+  is_report+=" name-dual-uwsm-init rc=$is_rc out=[$is_out];"
+fi
+# The X11 entry can reuse its template. That same template blocks the Wayland entry from the ready count.
+reset_isess_fixture
+mkdir -p "$isess_home/.config/lightxdm"
+printf '#!/bin/bash\nexec openbox\n' >"$isess_home/.config/lightxdm/.xinitrc-dual"
+is_rc=0
+is_out="$(run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
+is_js_rc=0
+is_js="$(run_isess_cmd --list-sessions --json 2>&1)" || is_js_rc=$?
+is_dual_wl="$(grep -A1 -F -- "[wayland] Dual Wayland ($isess_wl/dual.desktop)" <<<"$is_out" || true)"
+is_dual_x11="$(grep -A1 -F -- "[x11] Dual X11 ($isess_xsess/dual.desktop)" <<<"$is_out" || true)"
+is_dual_wl_js="$(grep -F -- "\"file\": \"$isess_wl/dual.desktop\"" <<<"$is_js" || true)"
+is_ready_entries="$(grep -Fc '"ready": true' <<<"$is_js" || true)"
+if [[ $is_rc -ne 0 || $is_js_rc -ne 0 ||
+  "$is_dual_wl" != *"— unavailable (other template exists: $isess_home/.config/lightxdm/.xinitrc-dual)"* ||
+  "$is_dual_wl" == *"  init: "* || "$is_dual_wl" == *"  install: "* ||
+  "$is_dual_x11" != *"— ready; template exists: $isess_home/.config/lightxdm/.xinitrc-dual"$'\n'"  install: "*"--install-session $isess_xsess/dual.desktop" ||
+  "$is_js" != *"\"ready_count\": $is_ready_entries,"* ||
+  "$is_dual_wl_js" != *"\"ready\": false, \"status\": \"unavailable\", \"error\": \"other template exists: $isess_home/.config/lightxdm/.xinitrc-dual\""* ||
+  "$is_dual_wl_js" != *"\"other_template_path\": \"$isess_home/.config/lightxdm/.xinitrc-dual\""* ||
+  "$is_dual_wl_js" != *'"suggested_init_command": null, "suggested_install_command": null'* ]]; then
+  is_ok=0
+  is_report+=" list-other-template rc=$is_rc/$is_js_rc out=[$is_out] json=[$is_js];"
+fi
+rm -f "$isess_bin/uwsm" "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
+reset_isess_fixture
+
+if [[ $is_ok -eq 1 ]]; then
+  pass "install.sh --install-session provisions custom X11/Wayland sessions idempotently with pre-sudo validation"
+else
+  fail "install.sh --install-session:$is_report"
+fi
+
+# --- install.sh --uwsm: custom Wayland templates start the compositor through uwsm ---
+uw_ok=1
+uw_report=""
+uw_tmpl="$isess_home/.config/lightxdm/.wayland-session-sway"
+uw_exec_line='exec uwsm start -- sway --unsupported-gpu'
+printf '#!/usr/bin/env bash\nexit 0\n' >"$isess_bin/uwsm"
+chmod +x "$isess_bin/uwsm"
+
+# Without uwsm on hermetic PATH (even when uwsm exists in shadowed $isess_bin, /usr/bin, or /bin):
+# --init-template warns but writes; --install-session refuses before any change.
+isess_nouwsm_bin="$isess_dir/nouwsm_bin"
+mkdir -p "$isess_nouwsm_bin"
+cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx,stat} "$isess_nouwsm_bin/"
+for is_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk flock; do
+  if is_tool_path="$(PATH="/usr/bin:/bin" command -v "$is_tool" 2>/dev/null)"; then
+    ln -sf "$is_tool_path" "$isess_nouwsm_bin/$is_tool"
+  fi
+done
+rm -f "$isess_nouwsm_bin/uwsm"
+
+reset_isess_fixture
+uw_rc=0
+uw_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" != *"Warning: uwsm is not on PATH"* ]] ||
+  ! grep -Fxq "$uw_exec_line" "$uw_tmpl"; then
+  uw_ok=0
+  uw_report+=" init-no-uwsm rc=$uw_rc out=[$uw_out];"
+fi
+reset_isess_fixture
+uw_rc=0
+uw_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" || "$uw_out" != *"Missing command: uwsm"* ||
+  "$uw_out" != *"Install uwsm and re-run, or rerun with --wayland instead of --uwsm."* ]]; then
+  uw_ok=0
+  uw_report+=" install-no-uwsm rc=$uw_rc out=[$uw_out];"
+fi
+
+# Mutation check: if a uwsm stub is present in the isolated PATH, the negative checks above must fail.
+cp "$isess_bin/uwsm" "$isess_nouwsm_bin/uwsm"
+reset_isess_fixture
+uw_mut_init_neg=0
+uw_mut_init_rc=0
+uw_mut_init_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --init-template --wayland --de sway --from-session sway --uwsm 2>&1)" || uw_mut_init_rc=$?
+if [[ $uw_mut_init_rc -eq 0 && ! -s "$isess_sudo_log" && "$uw_mut_init_out" == *"Warning: uwsm is not on PATH"* ]] &&
+  grep -Fxq "$uw_exec_line" "$uw_tmpl"; then
+  uw_mut_init_neg=1
+fi
+reset_isess_fixture
+uw_mut_install_neg=0
+uw_mut_install_rc=0
+uw_mut_install_out="$(cd "$isess_dir" && ISESS_PATH="$isess_nouwsm_bin" run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_mut_install_rc=$?
+if [[ $uw_mut_install_rc -eq 1 && ! -s "$isess_sudo_log" && ! -e "$isess_home/.config" && "$uw_mut_install_out" == *"Missing command: uwsm"* ]]; then
+  uw_mut_install_neg=1
+fi
+rm -f "$isess_nouwsm_bin/uwsm"
+if [[ $uw_mut_init_neg -ne 0 || $uw_mut_install_neg -ne 0 || $uw_mut_init_rc -ne 0 || $uw_mut_install_rc -ne 0 ]]; then
+  uw_ok=0
+  uw_report+=" mutation-stub-in-isolated-path init_neg=$uw_mut_init_neg(rc=$uw_mut_init_rc) install_neg=$uw_mut_install_neg(rc=$uw_mut_install_rc);"
+fi
+
+# --init-template [--wayland] [--de <id>] --from-session --uwsm wraps the imported command and keeps the rest of the template.
+for uw_init_args in \
+  "--init-template --wayland --de sway --from-session sway --uwsm" \
+  "--init-template --de sway --from-session sway --uwsm" \
+  "--init-template --from-session sway --uwsm"; do
+  reset_isess_fixture
+  uw_rc=0
+  read -r -a uw_init_argv <<<"$uw_init_args"
+  uw_out="$(cd "$isess_dir" && run_isess_cmd "${uw_init_argv[@]}" 2>&1)" || uw_rc=$?
+  uw_syntax_rc=0
+  bash -n "$uw_tmpl" 2>/dev/null || uw_syntax_rc=$?
+  if [[ $uw_rc -ne 0 || $uw_syntax_rc -ne 0 || -s "$isess_sudo_log" || "$uw_out" == *"Warning: uwsm"* ||
+    "$(stat -c '%a' "$uw_tmpl" 2>/dev/null)" != 755 ]] ||
+    ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
+    [[ "$(grep -c '^exec ' "$uw_tmpl")" != 1 ]] ||
+    ! grep -Fxq 'export DESKTOP_SESSION=sway' "$uw_tmpl" ||
+    ! grep -Fxq 'export XDG_CURRENT_DESKTOP=sway' "$uw_tmpl" ||
+    ! grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$uw_tmpl" ||
+    grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl"; then
+    uw_ok=0
+    uw_report+=" init($uw_init_args) rc=$uw_rc syntax=$uw_syntax_rc out=[$uw_out];"
+  fi
+done
+# The install preflight checks uwsm and the wrapped command or .desktop entry of such a template.
+uw_rc=0
+uw_out="$(HOME="$isess_home" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$uw_tmpl" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 ]]; then
+  uw_ok=0
+  uw_report+=" preflight-ok rc=$uw_rc out=[$uw_out];"
+fi
+mkdir -p "$isess_home/.config/lightxdm"
+printf '%s\n' 'exec uwsm start -- definitely-missing-compositor' >"$isess_home/.config/lightxdm/.wayland-session-uwmissing"
+uw_rc=0
+uw_out="$(HOME="$isess_home" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwmissing" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"Missing command: definitely-missing-compositor"* ]]; then
+  uw_ok=0
+  uw_report+=" preflight-wrapped-missing rc=$uw_rc out=[$uw_out];"
+fi
+mkdir -p "$isess_home/.config/lightxdm"
+printf '%s\n' 'exec uwsm start -- hyprland.desktop' >"$isess_home/.config/lightxdm/.wayland-session-uwhd"
+uw_rc=0
+uw_out="$(HOME="$isess_home" WAYLAND_SESSIONS_DIR="$isess_wl" XSESSIONS_DIR="$isess_xsess" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwhd" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"missing session entry: hyprland.desktop"* ]]; then
+  uw_ok=0
+  uw_report+=" preflight-missing-desktop-id rc=$uw_rc out=[$uw_out];"
+fi
+printf '%s\n' 'exec uwsm start -- sway.desktop' >"$isess_home/.config/lightxdm/.wayland-session-uwsway"
+uw_rc=0
+uw_out="$(HOME="$isess_home" WAYLAND_SESSIONS_DIR="$isess_wl" XSESSIONS_DIR="$isess_xsess" PATH="$isess_bin:/usr/bin:/bin" bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$isess_home/.config/lightxdm/.wayland-session-uwsway" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 ]]; then
+  uw_ok=0
+  uw_report+=" preflight-working-desktop-id rc=$uw_rc out=[$uw_out];"
+fi
+
+# --install-session --uwsm previews, then installs, the wrapped session command.
+reset_isess_fixture
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm --dry-run 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
+  "$uw_out" != *"mode=wayland, template=create $uw_tmpl"* ]]; then
+  uw_ok=0
+  uw_report+=" install-dry rc=$uw_rc out=[$uw_out];"
+fi
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || ! -x "$isess_home/.wayland-session" ]] ||
+  ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
+  ! grep -Fxq "$uw_exec_line" "$isess_home/.wayland-session"; then
+  uw_ok=0
+  uw_report+=" install-live rc=$uw_rc out=[$uw_out];"
+fi
+# An existing template is never reshaped: --uwsm refuses it instead of being silently ignored.
+uw_before="$({ sha256sum <"$uw_tmpl"; } 2>/dev/null || true)"
+: >"$isess_sudo_log"
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --uwsm 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 1 || -s "$isess_sudo_log" || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ||
+  "$uw_out" != *"--uwsm only shapes a new template"* || "$uw_out" != *"rerun with --wayland instead of --uwsm to use it as it is"* ]]; then
+  uw_ok=0
+  uw_report+=" install-existing rc=$uw_rc out=[$uw_out];"
+fi
+# The rerun the refusal names keeps the template and its uwsm exec line.
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session sway --wayland 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || "$(sha256sum <"$uw_tmpl")" != "$uw_before" ]] ||
+  ! grep -Fxq "$uw_exec_line" "$uw_tmpl" ||
+  ! grep -Fxq "$uw_exec_line" "$isess_home/.wayland-session"; then
+  uw_ok=0
+  uw_report+=" install-existing-rerun rc=$uw_rc out=[$uw_out];"
+fi
+
+# X11 sessions, built-in ids and other modes refuse --uwsm before any change.
+reset_isess_fixture
+mkdir -p "$isess_wl"
+cat >"$isess_wl/hyprland-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (uwsm)
+Exec=uwsm start -- hyprland.desktop
+DesktopNames=Hyprland
+Type=Application
+EOF
+for uw_bad in \
+  "--install-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
+  "--init-template --wayland --de hyprland --from-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
+  "--init-template --from-session hyprland-uwsm --uwsm|already starts uwsm: $isess_wl/hyprland-uwsm.desktop (rerun with --wayland instead of --uwsm)" \
+  "--uwsm --no-packages --de sway|--uwsm requires --init-template --wayland" \
+  "--init-template --de sway --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
+  "--init-template --de sway --from-session openbox --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
+  "--init-template --from-session openbox --uwsm|--uwsm with --init-template requires --wayland or a wayland-sessions entry" \
+  "--init-template --wayland --de i3 --uwsm|only for custom ids" \
+  "--init-template --wayland --de plasma --uwsm|only for custom ids" \
+  "--install-session openbox --uwsm|--uwsm is only for Wayland sessions" \
+  "--install-session sway --de i3 --uwsm|only for custom ids" \
+  "--install-session sway --uwsm --pam-only|--pam-only" \
+  "--uwsm --status|--status cannot be combined" \
+  "--uwsm --list-sessions|--list-sessions cannot be combined" \
+  "--uwsm --doctor|--doctor cannot be combined" \
+  "--uwsm --update|--update reuses the saved choices"; do
+  uw_args="${uw_bad%%|*}"
+  uw_expect="${uw_bad#*|}"
+  read -r -a uw_argv <<<"$uw_args"
+  uw_rc=0
+  uw_out="$(cd "$isess_dir" && run_isess_cmd "${uw_argv[@]}" 2>&1)" || uw_rc=$?
+  if [[ $uw_rc -ne 1 || "$uw_out" != *"$uw_expect"* ]]; then
+    uw_ok=0
+    uw_report+=" bad($uw_args) rc=$uw_rc out=[$uw_out];"
+  fi
+done
+if [[ -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
+  uw_ok=0
+  uw_report+=" bad-touched-sudo-or-home;"
+fi
+# A session name in both session dirs picks its Wayland entry only with --wayland or --uwsm, so leaving --uwsm
+# out would be refused as ambiguous; the advised --wayland rerun passes the gate (the wrapped target exists).
+printf '[Desktop Entry]\nName=Dual X11\nExec=openbox\nType=Application\n' >"$isess_xsess/dual.desktop"
+printf '[Desktop Entry]\nName=Dual Wayland\nExec=uwsm start -- sway\nType=Application\n' >"$isess_wl/dual.desktop"
+uw_dual_refusal="already starts uwsm: $isess_wl/dual.desktop (rerun with --wayland instead of --uwsm)"
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --install-session dual --uwsm --dry-run 2>&1)" || uw_rc=$?
+uw_re_rc=0
+uw_re_out="$(cd "$isess_dir" && run_isess_cmd --install-session dual --wayland --dry-run 2>&1)" || uw_re_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"$uw_dual_refusal"* || $uw_re_rc -ne 0 ||
+  "$uw_re_out" != *"Session entry: $isess_wl/dual.desktop (de=dual, mode=wayland, template=create $isess_home/.config/lightxdm/.wayland-session-dual)"* ||
+  -s "$isess_sudo_log" || -e "$isess_home/.config" ]]; then
+  uw_ok=0
+  uw_report+=" dual-install-rerun rc=$uw_rc/$uw_re_rc out=[$uw_out] rerun=[$uw_re_out];"
+fi
+uw_rc=0
+uw_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --uwsm 2>&1)" || uw_rc=$?
+uw_re_rc=0
+uw_re_out="$(cd "$isess_dir" && run_isess_cmd --init-template --from-session dual --wayland 2>&1)" || uw_re_rc=$?
+if [[ $uw_rc -ne 1 || "$uw_out" != *"$uw_dual_refusal"* || $uw_re_rc -ne 0 || -s "$isess_sudo_log" ]] ||
+  ! grep -Fxq 'exec uwsm start -- sway' "$isess_home/.config/lightxdm/.wayland-session-dual"; then
+  uw_ok=0
+  uw_report+=" dual-init-rerun rc=$uw_rc/$uw_re_rc out=[$uw_out] rerun=[$uw_re_out];"
+fi
+rm -f "$isess_bin/uwsm" "$isess_wl/hyprland-uwsm.desktop" "$isess_xsess/dual.desktop" "$isess_wl/dual.desktop"
+reset_isess_fixture
+
+if [[ $uw_ok -eq 1 ]]; then
+  pass "install.sh --uwsm wraps custom Wayland templates in uwsm start and refuses X11, built-in and conflicting combinations"
+else
+  fail "install.sh --uwsm:$uw_report"
+fi
+
+# --- Native uwsm start entries: unwrap wrapped target in readiness checks and omit env generator ---
+uw_wrap_ok=1
+uw_wrap_report=""
+uw_wrap_dir="$TMP_DIR/uwsm_unwrap"
+uw_wrap_home="$uw_wrap_dir/home"
+uw_wrap_root="$uw_wrap_dir/root"
+uw_wrap_wl="$uw_wrap_root/usr/share/wayland-sessions"
+uw_wrap_x11="$uw_wrap_root/usr/share/xsessions"
+uw_wrap_bin="$uw_wrap_dir/bin"
+uw_wrap_etc="$uw_wrap_dir/etc"
+uw_wrap_state="$uw_wrap_dir/state"
+mkdir -p "$uw_wrap_home" "$uw_wrap_wl" "$uw_wrap_x11" "$uw_wrap_root/usr/bin" "$uw_wrap_bin" \
+  "$uw_wrap_etc/pam.d" "$uw_wrap_etc/lightxdm" "$uw_wrap_etc/systemd/system" "$uw_wrap_etc/getty@tty1.service.d" "$uw_wrap_state"
+printf '#%%PAM-1.0\nauth include system-local-login\n' >"$uw_wrap_etc/pam.d/login"
+cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx,stat} "$uw_wrap_bin/"
+for uw_tool in bash dirname basename env tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk install sed head tail tee flock touch wc sort find uname locale; do
+  if uw_tool_path="$(PATH="/usr/bin:/bin" command -v "$uw_tool" 2>/dev/null)"; then
+    ln -sf "$uw_tool_path" "$uw_wrap_bin/$uw_tool"
+  fi
+done
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/uwsm"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_root/usr/bin/uwsm"
+chmod +x "$uw_wrap_bin/uwsm" "$uw_wrap_root/usr/bin/uwsm"
+
+run_uw_wrap_cmd() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$uw_wrap_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$uw_wrap_state" \
+    SESSION_ROOT="$uw_wrap_root" \
+    XSESSIONS_DIR="" \
+    WAYLAND_SESSIONS_DIR="" \
+    LOGIN_FILE="$uw_wrap_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$uw_wrap_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$uw_wrap_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$uw_wrap_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$uw_wrap_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$uw_wrap_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$uw_wrap_etc/getty@tty1.service.d" \
+    ISESS_SUDO_LOG="$uw_wrap_dir/sudo.log" \
+    PATH="$uw_wrap_bin" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+: >"$uw_wrap_dir/sudo.log"
+
+cat >"$uw_wrap_wl/hyprland-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (uwsm)
+Exec=uwsm start -- hyprland.desktop
+DesktopNames=Hyprland
+Type=Application
+EOF
+cat >"$uw_wrap_wl/hyprland-action-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland Action (uwsm)
+Exec=uwsm start -D Hyprland -- hyprland.desktop:safe
+DesktopNames=Hyprland
+Type=Application
+EOF
+cat >"$uw_wrap_wl/direct-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Direct (uwsm)
+Exec=uwsm start -D Direct -- /usr/bin/fake-direct-wm
+DesktopNames=Direct
+Type=Application
+EOF
+cat >"$uw_wrap_wl/direct-flag-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Direct Flag (uwsm)
+Exec=uwsm start -F missing-direct-flag-wm
+DesktopNames=DirectFlag
+Type=Application
+EOF
+
+# 1. Missing wrapped .desktop entry and missing direct executables report unavailable across list/preflight/guided/install-session
+uw_rc=0
+uw_ls_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_pf_miss="$(run_uw_wrap_cmd --preflight --json 2>&1)" || uw_rc=$?
+uw_gd_miss_rc=0
+uw_gd_miss="$(printf 'q\n' | run_uw_wrap_cmd --guided --dry-run 2>&1)" || uw_gd_miss_rc=$?
+uw_is_miss_rc=0
+uw_is_miss="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_miss_rc=$?
+uw_is_dir_rc=0
+uw_is_dir="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_is_dir_rc=$?
+uw_is_flg_rc=0
+uw_is_flg="$(run_uw_wrap_cmd --install-session direct-flag-uwsm --dry-run 2>&1)" || uw_is_flg_rc=$?
+if [[ $uw_rc -ne 0 || $uw_gd_miss_rc -ne 0 ||
+  "$uw_ls_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing session entry: hyprland.desktop)"* ||
+  "$uw_ls_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable (missing session entry: hyprland.desktop)"* ||
+  "$uw_ls_miss" != *"[wayland] Direct (uwsm) ($uw_wrap_wl/direct-uwsm.desktop) — unavailable (missing command: /usr/bin/fake-direct-wm)"* ||
+  "$uw_ls_miss" != *"[wayland] Direct Flag (uwsm) ($uw_wrap_wl/direct-flag-uwsm.desktop) — unavailable (missing command: missing-direct-flag-wm)"* ||
+  "$uw_pf_miss" == *"hyprland-uwsm.desktop"* ||
+  "$uw_pf_miss" == *"direct-uwsm.desktop"* ||
+  "$uw_gd_miss" == *"hyprland-uwsm.desktop"* ||
+  "$uw_gd_miss" == *"direct-uwsm.desktop"* ||
+  $uw_is_miss_rc -ne 1 || "$uw_is_miss" != *"missing session entry: hyprland.desktop"* ||
+  $uw_is_dir_rc -ne 1 || "$uw_is_dir" != *"not found: /usr/bin/fake-direct-wm"* ||
+  $uw_is_flg_rc -ne 1 || "$uw_is_flg" != *"not found: missing-direct-flag-wm"* ||
+  -s "$uw_wrap_dir/sudo.log" || -e "$uw_wrap_home/.config" ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-entry(rc=$uw_rc gd=$uw_gd_miss_rc is=$uw_is_miss_rc dir=$uw_is_dir_rc flg=$uw_is_flg_rc ls=$uw_ls_miss);"
+fi
+
+# --preflight and --guided leave out a custom entry that --install-session refuses: one whose other-type template
+# exists (a custom id uses one session template), as a dangling link for a Wayland entry (sway) and as a regular
+# file for an X11 one (ox), and one whose own template fails the gate's checks (ob). No other custom entry is
+# ready here, so the Next step names neither --install-session nor any of these entries.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/fake-wm"
+chmod +x "$uw_wrap_bin/fake-wm"
+printf '[Desktop Entry]\nName=Sway\nExec=fake-wm\nType=Application\n' >"$uw_wrap_wl/sway.desktop"
+printf '[Desktop Entry]\nName=Openbox\nExec=fake-wm\nType=Application\n' >"$uw_wrap_x11/ob.desktop"
+printf '[Desktop Entry]\nName=Ox\nExec=fake-wm\nType=Application\n' >"$uw_wrap_x11/ox.desktop"
+pf_skip_rc=0
+pf_skip_ready="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+mkdir -p "$uw_wrap_home/.config/lightxdm"
+ln -s "$uw_wrap_dir/nowhere" "$uw_wrap_home/.config/lightxdm/.xinitrc-sway"
+printf '#!/bin/bash\nexec fake-wm\n' >"$uw_wrap_home/.config/lightxdm/.wayland-session-ox"
+printf '#!/bin/bash\nexec missing-x11-wm\n' >"$uw_wrap_home/.config/lightxdm/.xinitrc-ob"
+pf_skip_js="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+pf_skip_gd="$(printf 'q\n' | run_uw_wrap_cmd --guided --dry-run 2>&1)" || pf_skip_rc=$?
+pf_skip_sway_rc=0
+pf_skip_sway="$(run_uw_wrap_cmd --install-session sway --dry-run 2>&1)" || pf_skip_sway_rc=$?
+pf_skip_ox_rc=0
+pf_skip_ox="$(run_uw_wrap_cmd --install-session ox --dry-run 2>&1)" || pf_skip_ox_rc=$?
+pf_skip_ob_rc=0
+pf_skip_ob="$(run_uw_wrap_cmd --install-session ob --dry-run 2>&1)" || pf_skip_ob_rc=$?
+rm -rf "$uw_wrap_home/.config"
+# The gate refuses a symlinked ~/.config/lightxdm (a stow layout) before it looks for a template, so all three
+# are left out with no template at all.
+mkdir -p "$uw_wrap_home/.config" "$uw_wrap_dir/stow-lightxdm"
+ln -s "$uw_wrap_dir/stow-lightxdm" "$uw_wrap_home/.config/lightxdm"
+pf_link_js="$(run_uw_wrap_cmd --preflight --json 2>&1)" || pf_skip_rc=$?
+rm -rf "$uw_wrap_home/.config" "$uw_wrap_dir/stow-lightxdm"
+rm -f "$uw_wrap_bin/fake-wm" "$uw_wrap_wl/sway.desktop" "$uw_wrap_x11/ob.desktop" "$uw_wrap_x11/ox.desktop"
+if [[ $pf_skip_rc -ne 0 || -s "$uw_wrap_dir/sudo.log" ||
+  "$pf_skip_ready" != *"\"detected_custom_sessions\": [\"$uw_wrap_x11/ob.desktop\", \"$uw_wrap_x11/ox.desktop\", \"$uw_wrap_wl/sway.desktop\"]"* ||
+  "$pf_skip_js" != *'"detected_custom_sessions": []'* || "$pf_skip_js" != *'"next_step": "'* ||
+  "$pf_link_js" != *'"detected_custom_sessions": []'* || "$pf_link_js" != *'"next_step": "'* ||
+  "$pf_link_js" == *"--install-session"* ||
+  "$pf_skip_gd" != *"Next step: "* || "$pf_skip_gd" != *"Cancelled by user; no changes were made."* ||
+  "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_wl/sway.desktop"* || "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ob.desktop"* ||
+  "$pf_skip_js$pf_skip_gd" == *"$uw_wrap_x11/ox.desktop"* || "$pf_skip_js$pf_skip_gd" == *"--install-session"* ||
+  $pf_skip_sway_rc -ne 1 || "$pf_skip_sway" != *"a custom id uses one session template"* ||
+  $pf_skip_ox_rc -ne 1 || "$pf_skip_ox" != *"a custom id uses one session template"* ||
+  $pf_skip_ob_rc -ne 1 || "$pf_skip_ob" != *"Missing command: missing-x11-wm"* ]]; then
+  fail "install.sh --preflight/--guided offer a custom session --install-session refuses: rc=$pf_skip_rc/$pf_skip_sway_rc/$pf_skip_ox_rc/$pf_skip_ob_rc ready=[$pf_skip_ready] json=[$pf_skip_js] guided=[$pf_skip_gd] sway=[$pf_skip_sway] ox=[$pf_skip_ox] ob=[$pf_skip_ob] link=[$pf_link_js]"
+else
+  pass "install.sh --preflight and --guided leave out custom sessions whose other-type template exists, whose template fails the --install-session checks, or whose template directory the gate refuses"
+fi
+
+# 2. The default command is missing, but the declared safe action has its own executable.
+cp "$uw_wrap_bin/uwsm" "$uw_wrap_root/usr/bin/safe compositor"
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+Actions=other;safe;
+[Desktop Action safe]
+Name=Safe mode
+Exec="/usr/bin/safe compositor" --safe
+[Desktop Action other]
+Exec=fake-hyprland-unwrap
+EOF
+uw_rc=0
+uw_ls_exec_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_is_exec_rc=0
+uw_is_exec="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_exec_rc=$?
+uw_is_action="$(run_uw_wrap_cmd --install-session hyprland-action-uwsm --dry-run 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_exec_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing command: fake-hyprland-unwrap)"* ||
+  "$uw_ls_exec_miss" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_is_action" != *"de=hyprland-action-uwsm, mode=wayland, template=create"* ||
+  $uw_is_exec_rc -ne 1 || "$uw_is_exec" != *"not found: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-wrapped-exec(rc=$uw_rc is=$uw_is_exec_rc ls=$uw_ls_exec_miss out=$uw_is_exec action=$uw_is_action);"
+fi
+
+# 3. Wrapped .desktop entry's Exec exists, but its TryExec is missing
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_bin/fake-hyprland-unwrap"
+chmod +x "$uw_wrap_bin/fake-hyprland-unwrap"
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+TryExec=missing-hypr-tryexec
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+uw_rc=0
+uw_ls_try_miss="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_is_try_rc=0
+uw_is_try="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_try_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_try_miss" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — unavailable (missing TryExec: missing-hypr-tryexec)"* ||
+  $uw_is_try_rc -ne 1 || "$uw_is_try" != *"TryExec executable not found: missing-hypr-tryexec"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" missing-wrapped-tryexec(rc=$uw_rc is=$uw_is_try_rc ls=$uw_ls_try_miss out=$uw_is_try);"
+fi
+
+# 4. Installed wrapped compositors report ready and generate templates with no generator and one uwsm
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+TryExec=fake-hyprland-unwrap
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+Actions=safer;other\;safe;empty;missing;broken;relative;
+[Desktop Action safe]
+Name=Safe mode
+Exec="/usr/bin/safe compositor" --safe
+[Desktop Action empty]
+Name=No command
+[Desktop Action missing]
+Exec="/usr/bin/missing action compositor" --safe
+[Desktop Action broken]
+Exec=plasma-dbus-run-session-if-needed "/usr/bin/missing action compositor"
+[Desktop Action relative]
+Exec=./relative-action
+EOF
+cp "$uw_wrap_bin/uwsm" "$uw_wrap_bin/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$uw_wrap_root/usr/bin/fake-direct-wm"
+chmod +x "$uw_wrap_root/usr/bin/fake-direct-wm"
+cat >"$uw_wrap_wl/abs-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland (abs uwsm)
+Exec=/usr/bin/uwsm start -- hyprland.desktop
+DesktopNames=Hyprland
+Type=Application
+EOF
+
+uw_rc=0
+uw_ls_ok="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+uw_pf_ok="$(run_uw_wrap_cmd --preflight --json 2>&1)" || uw_rc=$?
+uw_is_ok_rc=0
+uw_is_ok="$(run_uw_wrap_cmd --install-session hyprland-uwsm --dry-run 2>&1)" || uw_is_ok_rc=$?
+uw_is_dir_ok_rc=0
+uw_is_dir_ok="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_is_dir_ok_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_ok" != *"[wayland] Hyprland (uwsm) ($uw_wrap_wl/hyprland-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_ls_ok" != *"[wayland] Hyprland Action (uwsm) ($uw_wrap_wl/hyprland-action-uwsm.desktop) — unavailable ("* ||
+  "$uw_ls_ok" != *"[wayland] Direct (uwsm) ($uw_wrap_wl/direct-uwsm.desktop) — ready; desktop: Direct"* ||
+  "$uw_ls_ok" != *"[wayland] Hyprland (abs uwsm) ($uw_wrap_wl/abs-uwsm.desktop) — ready; desktop: Hyprland"* ||
+  "$uw_pf_ok" != *"hyprland-uwsm.desktop"* ||
+  "$uw_pf_ok" == *"hyprland-action-uwsm.desktop"* ||
+  "$uw_pf_ok" != *"direct-uwsm.desktop"* ||
+  $uw_is_ok_rc -ne 0 || "$uw_is_ok" != *"de=hyprland-uwsm, mode=wayland, template=create"* ||
+  $uw_is_dir_ok_rc -ne 0 || "$uw_is_dir_ok" != *"de=direct-uwsm, mode=wayland, template=create"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" ready-installed(rc=$uw_rc is=$uw_is_ok_rc dir=$uw_is_dir_ok_rc ls=$uw_ls_ok);"
+fi
+
+# A working default cannot satisfy a broken action in discovery, a new import, or a repair template.
+uw_action_entry="$uw_wrap_wl/hyprland-action-uwsm.desktop"
+uw_action_template="$uw_wrap_home/.config/lightxdm/.wayland-session-action-repair"
+mkdir -p "${uw_action_template%/*}"
+for uw_action in safe safer empty missing broken relative; do
+  case "$uw_action" in
+    safe | safer | empty) uw_reason="[Desktop Action $uw_action]" ;;
+    missing | broken) uw_reason="/usr/bin/missing action compositor" ;;
+    relative) uw_reason="./relative-action" ;;
+  esac
+  uw_action_exec="uwsm start -- hyprland.desktop:$uw_action"
+  printf '[Desktop Entry]\nExec=%s\n' "$uw_action_exec" >"$uw_action_entry"
+  printf '#!/bin/bash\nexec %s\n' "$uw_action_exec" >"$uw_action_template"
+  uw_rc=0 uw_is_rc=0 uw_fix_rc=0
+  uw_ls="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+  uw_is="$(run_uw_wrap_cmd --install-session hyprland-action-uwsm --dry-run 2>&1)" || uw_is_rc=$?
+  uw_fix="$(run_uw_wrap_cmd --fix --dry-run --de action-repair 2>&1)" || uw_fix_rc=$?
+  if [[ $uw_rc -ne 0 || "$uw_ls" != *"($uw_action_entry) — unavailable ("* ||
+    $uw_is_rc -ne 1 || "$uw_is" != *"$uw_reason"* || $uw_fix_rc -ne 1 || "$uw_fix" != *"$uw_reason"* ]]; then
+    uw_wrap_ok=0
+    uw_wrap_report+=" action=$uw_action(list=$uw_rc:$uw_ls import=$uw_is_rc:$uw_is repair=$uw_fix_rc:$uw_fix);"
+  fi
+done
+
+# 5. Generated templates for native uwsm entries omit 30-systemd-environment-d-generator and run one uwsm
+uw_tmpl_native="$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+uw_tmpl_abs="$uw_wrap_home/.config/lightxdm/.wayland-session-abs-uwsm"
+uw_init_rc=0
+uw_init_out="$(run_uw_wrap_cmd --init-template --from-session hyprland-uwsm 2>&1)" || uw_init_rc=$?
+uw_init_abs_rc=0
+uw_init_abs_out="$(run_uw_wrap_cmd --init-template --from-session abs-uwsm 2>&1)" || uw_init_abs_rc=$?
+uw_syn1=0
+bash -n "$uw_tmpl_native" 2>/dev/null || uw_syn1=$?
+uw_syn2=0
+bash -n "$uw_tmpl_abs" 2>/dev/null || uw_syn2=$?
+if [[ $uw_init_rc -ne 0 || $uw_init_abs_rc -ne 0 || $uw_syn1 -ne 0 || $uw_syn2 -ne 0 ]] ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl_native" ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_tmpl_abs" ||
+  ! grep -Fxq 'exec uwsm start -- hyprland.desktop' "$uw_tmpl_native" ||
+  ! grep -Fxq 'exec /usr/bin/uwsm start -- hyprland.desktop' "$uw_tmpl_abs" ||
+  [[ "$(grep -c '^exec ' "$uw_tmpl_native")" -ne 1 || "$(grep -c 'uwsm start' "$uw_tmpl_native")" -ne 1 ||
+     "$(grep -c '^exec ' "$uw_tmpl_abs")" -ne 1 || "$(grep -c 'uwsm start' "$uw_tmpl_abs")" -ne 1 ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" init-template(rc=$uw_init_rc/$uw_init_abs_rc syn=$uw_syn1/$uw_syn2 out1=$uw_init_out out2=$uw_init_abs_out);"
+fi
+
+# Live --install-session on a native uwsm entry also writes no generator and one uwsm
+mkdir -p "$uw_wrap_root/usr/lib/security"
+: >"$uw_wrap_root/usr/lib/security/pam_gnome_keyring.so"
+rm -rf "$uw_wrap_home"
+mkdir -p "$uw_wrap_home"
+: >"$uw_wrap_dir/sudo.log"
+uw_live_rc=0
+uw_live_out="$(run_uw_wrap_cmd --install-session hyprland-uwsm 2>&1)" || uw_live_rc=$?
+if [[ $uw_live_rc -ne 0 || ! -x "$uw_wrap_home/.wayland-session" ]] ||
+  grep -Fq '30-systemd-environment-d-generator' "$uw_wrap_home/.wayland-session" ||
+  ! grep -Fxq 'exec uwsm start -- hyprland.desktop' "$uw_wrap_home/.wayland-session" ||
+  [[ "$(grep -c 'uwsm start' "$uw_wrap_home/.wayland-session")" -ne 1 ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" live-install(rc=$uw_live_rc out=$uw_live_out);"
+fi
+
+# 6. --doctor, --recover, --fix, --no-packages --de <id> and reused --install-session validate existing uwsm templates
+uw_doc_ok_rc=0
+uw_doc_ok="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_ok_rc=$?
+if [[ $uw_doc_ok_rc -ne 0 || "$uw_doc_ok" != *"Session checks: ok"* || "$uw_doc_ok" != *"Doctor: PASS"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-working(rc=$uw_doc_ok_rc out=$uw_doc_ok);"
+fi
+
+# Wrapped .desktop entry's TryExec/Exec binary removed: --doctor and repair flows fail
+rm -f "$uw_wrap_bin/fake-hyprland-unwrap"
+uw_doc_try_rc=0
+uw_doc_try="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_try_rc=$?
+if [[ $uw_doc_try_rc -ne 1 ||
+  "$uw_doc_try" != *"Session command: FAIL"*"missing TryExec: fake-hyprland-unwrap"* ||
+  "$uw_doc_try" != *"Session template: FAIL"*"missing TryExec: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-tryexec(rc=$uw_doc_try_rc out=$uw_doc_try);"
+fi
+
+cat >"$uw_wrap_wl/hyprland.desktop" <<'EOF'
+[Desktop Entry]
+Name=Hyprland
+Exec=fake-hyprland-unwrap
+DesktopNames=Hyprland
+Type=Application
+EOF
+uw_doc_cmd_rc=0
+uw_doc_cmd="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_cmd_rc=$?
+uw_np_cmd_rc=0
+uw_np_cmd="$(run_uw_wrap_cmd --no-packages --de hyprland-uwsm 2>&1)" || uw_np_cmd_rc=$?
+uw_rec_cmd_rc=0
+uw_rec_cmd="$(run_uw_wrap_cmd --recover 2>&1)" || uw_rec_cmd_rc=$?
+uw_fix_cmd_rc=0
+uw_fix_cmd="$(run_uw_wrap_cmd --fix --dry-run 2>&1)" || uw_fix_cmd_rc=$?
+if [[ $uw_doc_cmd_rc -ne 1 ||
+  "$uw_doc_cmd" != *"Session command: FAIL"*"Missing command: fake-hyprland-unwrap"* ||
+  "$uw_doc_cmd" != *"Session template: FAIL"*"Missing command: fake-hyprland-unwrap"* ||
+  $uw_np_cmd_rc -ne 1 || "$uw_np_cmd" != *"Missing command: fake-hyprland-unwrap"* ||
+  $uw_rec_cmd_rc -ne 1 || "$uw_rec_cmd" != *"Missing command: fake-hyprland-unwrap"* ||
+  $uw_fix_cmd_rc -ne 1 || "$uw_fix_cmd" != *"Missing command: fake-hyprland-unwrap"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-wrapped-cmd(doc=$uw_doc_cmd_rc np=$uw_np_cmd_rc rec=$uw_rec_cmd_rc fix=$uw_fix_cmd_rc out=$uw_doc_cmd);"
+fi
+
+# Wrapped .desktop entry itself removed: --doctor, repair flows, and reused --install-session template fail
+rm -f "$uw_wrap_wl/hyprland.desktop"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.config/lightxdm/.wayland-session-direct-uwsm"
+uw_doc_ent_rc=0
+uw_doc_ent="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_ent_rc=$?
+uw_np_ent_rc=0
+uw_np_ent="$(run_uw_wrap_cmd --no-packages --de hyprland-uwsm 2>&1)" || uw_np_ent_rc=$?
+uw_rec_ent_rc=0
+uw_rec_ent="$(run_uw_wrap_cmd --recover 2>&1)" || uw_rec_ent_rc=$?
+uw_fix_ent_rc=0
+uw_fix_ent="$(run_uw_wrap_cmd --fix --dry-run 2>&1)" || uw_fix_ent_rc=$?
+uw_reuse_ent_rc=0
+uw_reuse_ent="$(run_uw_wrap_cmd --install-session direct-uwsm --dry-run 2>&1)" || uw_reuse_ent_rc=$?
+rm -f "$uw_wrap_home/.config/lightxdm/.wayland-session-direct-uwsm"
+if [[ $uw_doc_ent_rc -ne 1 ||
+  "$uw_doc_ent" != *"Session command: FAIL"*"missing session entry: hyprland.desktop"* ||
+  "$uw_doc_ent" != *"Session template: FAIL"*"missing session entry: hyprland.desktop"* ||
+  $uw_np_ent_rc -ne 1 || "$uw_np_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_rec_ent_rc -ne 1 || "$uw_rec_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_fix_ent_rc -ne 1 || "$uw_fix_ent" != *"missing session entry: hyprland.desktop"* ||
+  $uw_reuse_ent_rc -ne 1 || "$uw_reuse_ent" != *"missing session entry: hyprland.desktop"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-missing-entry(doc=$uw_doc_ent_rc np=$uw_np_ent_rc rec=$uw_rec_ent_rc fix=$uw_fix_ent_rc reuse=$uw_reuse_ent_rc out=$uw_doc_ent);"
+fi
+
+# Direct uwsm start template: working direct command passes --doctor; missing direct command fails --doctor
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -D Direct -- /usr/bin/fake-direct-wm' >"$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+chmod +x "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+uw_doc_dirok_rc=0
+uw_doc_dirok="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_dirok_rc=$?
+rm -f "$uw_wrap_root/usr/bin/fake-direct-wm"
+uw_doc_dirmiss_rc=0
+uw_doc_dirmiss="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_dirmiss_rc=$?
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -F missing-direct-flag-wm' >"$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
+cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"
+uw_doc_flgmiss_rc=0
+uw_doc_flgmiss="$(run_uw_wrap_cmd --doctor 2>&1)" || uw_doc_flgmiss_rc=$?
+if [[ $uw_doc_dirok_rc -ne 0 || "$uw_doc_dirok" != *"Session checks: ok"* || "$uw_doc_dirok" != *"Doctor: PASS"* ||
+  $uw_doc_dirmiss_rc -ne 1 || "$uw_doc_dirmiss" != *"Session command: FAIL"*"Missing command: /usr/bin/fake-direct-wm"* ||
+  $uw_doc_flgmiss_rc -ne 1 || "$uw_doc_flgmiss" != *"Session command: FAIL"*"Missing command: missing-direct-flag-wm"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" doctor-direct(ok=$uw_doc_dirok_rc miss=$uw_doc_dirmiss_rc flg=$uw_doc_flgmiss_rc out=$uw_doc_dirmiss);"
+fi
+
+# uwsm picks the session itself for "default"/"select"; -G takes a value; a quoted target is the same word.
+mkdir -p "$uw_wrap_dir/tmpl"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start default' >"$uw_wrap_dir/tmpl/.wayland-session-uwdefault"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -G Compositor -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwgeneric"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -- "missing-quoted.desktop"' >"$uw_wrap_dir/tmpl/.wayland-session-uwquoted"
+printf '%s\n' '#!/bin/bash' 'exec "/usr/bin/uwsm" start -- "missing-compositor"' >"$uw_wrap_dir/tmpl/.wayland-session-uwqcmd"
+# A quoted option value stays one word, and a quote closed inside a word opens nothing.
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqname"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start --name="My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqlong"
+printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My"Session -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwqjoin"
+uw_csc() {
+  # shellcheck disable=SC2016  # expands in the child shell
+  HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
+    bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$1" 2>&1
+}
+uw_def_rc=0; uw_def_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwdefault")" || uw_def_rc=$?
+uw_gen_rc=0; uw_gen_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwgeneric")" || uw_gen_rc=$?
+uw_quo_rc=0; uw_quo_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwquoted")" || uw_quo_rc=$?
+uw_qcmd_rc=0; uw_qcmd_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqcmd")" || uw_qcmd_rc=$?
+uw_qname_rc=0; uw_qname_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqname")" || uw_qname_rc=$?
+uw_qlong_rc=0; uw_qlong_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqlong")" || uw_qlong_rc=$?
+uw_qjoin_rc=0; uw_qjoin_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwqjoin")" || uw_qjoin_rc=$?
+cp "$uw_wrap_dir/tmpl/.wayland-session-uwqname" "$uw_wrap_home/.config/lightxdm/.wayland-session-uwqname"
+uw_np_qname_rc=0; uw_np_qname="$(run_uw_wrap_cmd --no-packages --de uwqname 2>&1)" || uw_np_qname_rc=$?
+rm -f "$uw_wrap_home/.config/lightxdm/.wayland-session-uwqname"
+if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" != *"missing session entry: missing-quoted.desktop"* ||
+  $uw_qcmd_rc -ne 1 || "$uw_qcmd_out" != *"Missing command: missing-compositor."* ||
+  $uw_qname_rc -ne 1 || "$uw_qname_out" != *"Missing command: missing-wm."* || $uw_qjoin_rc -ne 0 ||
+  $uw_qlong_rc -ne 1 || "$uw_qlong_out" != *"Missing command: missing-wm."* ||
+  $uw_np_qname_rc -ne 1 || "$uw_np_qname" != *"Missing command: missing-wm."* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out qcmd=$uw_qcmd_rc:$uw_qcmd_out qname=$uw_qname_rc:$uw_qname_out qlong=$uw_qlong_rc:$uw_qlong_out qjoin=$uw_qjoin_rc:$uw_qjoin_out np-qname=$uw_np_qname_rc:$uw_np_qname);"
+fi
+
+# A targetless uwsm start and a target that starts uwsm again never reach a compositor.
+cat >"$uw_wrap_wl/targetless-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Targetless (uwsm)
+Exec=uwsm start --
+Type=Application
+EOF
+cat >"$uw_wrap_wl/loop-uwsm.desktop" <<'EOF'
+[Desktop Entry]
+Name=Loop (uwsm)
+Exec=uwsm start -- loop-uwsm.desktop
+Type=Application
+EOF
+uw_rc=0
+uw_ls_loop="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/targetless-uwsm.desktop) — unavailable (uwsm start has no target)"* ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/loop-uwsm.desktop) — unavailable (uwsm start target loop-uwsm.desktop starts uwsm again: $uw_wrap_wl/loop-uwsm.desktop)"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" targetless-or-loop(rc=$uw_rc ls=$uw_ls_loop);"
+fi
+rm -f "$uw_wrap_wl/targetless-uwsm.desktop" "$uw_wrap_wl/loop-uwsm.desktop"
+
+if [[ $uw_wrap_ok -eq 1 ]]; then
+  pass "native uwsm start entries unwrap wrapped targets in readiness checks and omit the environment.d generator in templates"
+else
+  fail "native uwsm start unwrapping:$uw_wrap_report"
+fi
+
+# Read-only ~/.config/lightxdm makes template creation fail non-zero without logging "Created"
+if [[ $EUID -eq 0 ]]; then
+  skip "install.sh --install-session and --init-template fail on unwritable template dir without logging Created (running as root)"
+else
+  reset_isess_fixture
+  mkdir -p "$isess_home/.config/lightxdm"
+  chmod 555 "$isess_home/.config/lightxdm"
+  ro_tmpl_ok=1
+  ro_tmpl_report=""
+  for ro_cmd in \
+    "--install-session $isess_wl/sway.desktop" \
+    "--install-session $isess_xsess/openbox.desktop" \
+    "--init-template --de plasma" \
+    "--init-template --de xfce" \
+    "--init-template --de dwm" \
+    "--init-template --wayland --de sway"; do
+    ro_rc=0
+    read -r -a ro_args <<<"$ro_cmd"
+    ro_out="$(run_isess_cmd "${ro_args[@]}" 2>&1)" || ro_rc=$?
+    if [[ $ro_rc -eq 0 || "$ro_out" == *"Created "* || "$ro_out" == *"lightXDM install complete!"* ]]; then
+      ro_tmpl_ok=0
+      ro_tmpl_report+=" cmd($ro_cmd) rc=$ro_rc out=[$ro_out];"
+    fi
+  done
+  chmod 755 "$isess_home/.config/lightxdm"
+  if [[ -n "$(ls -A "$isess_home/.config/lightxdm")" || -e "$isess_home/.wayland-session" || -e "$isess_home/.xinitrc" ]]; then
+    ro_tmpl_ok=0
+    ro_tmpl_report+=" leftover-files;"
+  fi
+  if [[ $ro_tmpl_ok -eq 1 ]]; then
+    pass "install.sh --install-session and --init-template exit non-zero without logging Created when template write fails"
+  else
+    fail "install.sh read-only template directory:$ro_tmpl_report"
+  fi
+fi
+
+# --- install.sh --fix ---
+fix_dir="$TMP_DIR/fix_test"
+fix_home="$fix_dir/home"
+fix_state="$fix_dir/state"
+fix_etc="$fix_dir/etc"
+fix_root="$fix_dir/root"
+fix_bin="$fix_dir/bin"
+fix_sudo_log="$fix_dir/sudo.log"
+fix_getty_file="$fix_dir/getty_state"
+fix_sddm_file="$fix_dir/sddm_enabled"
+mkdir -p "$fix_home" "$fix_state" "$fix_etc/pam.d" "$fix_etc/lightxdm" "$fix_etc/systemd/system" \
+  "$fix_etc/getty@tty1.service.d" "$fix_root/usr/lib/security" "$fix_root/usr/bin" "$fix_bin"
+
+cp "$setup_shell_bin/"{id,pacman,startx,stat} "$fix_bin/"
+: >"$fix_root/usr/lib/security/pam_gnome_keyring.so"
+: >"$fix_root/usr/lib/security/pam_kwallet5.so"
+cat >"$fix_root/usr/bin/gnome-session" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$fix_bin/i3" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$fix_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "passwd" ]]; then
+  printf 'testuser:x:1000:1000:Test User:/tmp:%s\n' "${FAKE_SHELL:-/usr/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+cat >"$fix_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-unit-files)
+    printf 'getty@tty1.service %s\n' "$(cat "${FIX_GETTY_FILE:?}")"
+    if [[ "$(cat "${FIX_SDDM_FILE:?}")" == "1" ]]; then
+      printf 'sddm.service enabled\n'
+    else
+      printf 'sddm.service disabled\n'
+    fi
+    exit 0
+    ;;
+  is-enabled)
+    case "${2:-}" in
+      getty@tty1.service)
+        st="$(cat "${FIX_GETTY_FILE:?}")"
+        printf '%s\n' "$st"
+        [[ "$st" == "enabled" ]] && exit 0
+        exit 1
+        ;;
+      sddm.service)
+        if [[ "$(cat "${FIX_SDDM_FILE:?}")" == "1" ]]; then
+          printf 'enabled\n'
+          exit 0
+        fi
+        printf 'disabled\n'
+        exit 1
+        ;;
+      *)
+        printf 'disabled\n'
+        exit 1
+        ;;
+    esac
+    ;;
+  is-active)
+    exit 1
+    ;;
+  unmask)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf '%s\n' "${FIX_UNMASK_RESULT:-enabled}" >"${FIX_GETTY_FILE:?}"
+      exit 0
+    fi
+    exit 1
+    ;;
+  enable)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n' >"${FIX_GETTY_FILE:?}"
+      exit 0
+    fi
+    exit 1
+    ;;
+  disable)
+    if [[ "${2:-}" == "sddm.service" ]]; then
+      printf '0\n' >"${FIX_SDDM_FILE:?}"
+      exit 0
+    fi
+    exit 1
+    ;;
+esac
+exit 1
+EOF
+cat >"$fix_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FIX_SUDO_LOG:?}"
+case "${1:-}:${FIX_XAUTH_UPDATE:-}" in
+  -v:replace) mv -T -- "$HOME/next-lock" "$HOME/.Xauthority-l" || exit 1 ;;
+  -v:refresh) touch -- "$HOME/.Xauthority-l" || exit 1 ;;
+esac
+has_n=0
+for a in "$@"; do
+  [[ "$a" == "-n" ]] && has_n=1
+done
+if [[ "${FAKE_SUDO_FAIL_N:-0}" == "1" && $has_n -eq 1 ]]; then
+  exit 1
+fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --)
+      shift
+      break
+      ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $# -eq 0 ]]; then
+  exit 0
+fi
+"$@"
+EOF
+chmod +x "$fix_root/usr/bin/gnome-session" "$fix_bin/"{i3,getent,systemctl,sudo}
+
+run_fix_cmd() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$fix_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$fix_state" \
+    SESSION_ROOT="$fix_root" \
+    LOGIN_FILE="$fix_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$fix_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$fix_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$fix_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="${FIX_DM_STATE_FILE:-$fix_etc/lightxdm/disabled-display-managers}" \
+    DISPLAY_MANAGER_LINK="$fix_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$fix_etc/getty@tty1.service.d" \
+    XAUTHORITY_FILE="${FIX_XAUTHORITY_FILE:-}" \
+    FIX_SUDO_LOG="$fix_sudo_log" \
+    FIX_GETTY_FILE="$fix_getty_file" \
+    FIX_SDDM_FILE="$fix_sddm_file" \
+    PATH="${FIX_PATH_PREFIX:+$FIX_PATH_PREFIX:}$fix_bin:/usr/bin:/bin" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+reset_fix_fixture() {
+  local target_de="${1:-i3}"
+  rm -rf "$fix_home" "$fix_state" "$fix_etc"
+  mkdir -p "$fix_home" "$fix_state" "$fix_etc/pam.d" "$fix_etc/lightxdm" "$fix_etc/systemd/system" "$fix_etc/getty@tty1.service.d"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+  printf 'enabled\n' >"$fix_getty_file"
+  printf '0\n' >"$fix_sddm_file"
+  : >"$fix_sudo_log"
+  run_fix_cmd --de "$target_de" --no-packages --non-interactive >/dev/null 2>&1
+  : >"$fix_sudo_log"
+}
+
+fix_ok=1
+fix_report=""
+
+# 1. Healthy system no-op (--dry-run and live) never calls sudo
+reset_fix_fixture i3
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 1b. A symlink to an executable directory at ~/.wayland-session shadows nothing (the login hooks need a
+# regular file), so --fix starts no home recovery and leaves it in place
+mkdir -m 755 "$fix_dir/wl-dir"
+ln -s "$fix_dir/wl-dir" "$fix_home/.wayland-session"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.wayland-session" ||
+  "$fx_out" == *"Recovering lightXDM home session"* || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" exec-dir-symlink-wl rc=$fx_rc out=[$fx_out];"
+fi
+rm -f "$fix_home/.wayland-session"
+rmdir "$fix_dir/wl-dir"
+
+# 2. Home-only broken/paused + zsh hook fixes without invoking sudo
+reset_fix_fixture i3
+rm -f "$fix_home/.xinitrc"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$fix_home/.wayland-session"
+chmod 755 "$fix_home/.wayland-session"
+mkdir -p "$fix_home/.config/lightxdm"
+: >"$fix_home/.config/lightxdm/no-autostart"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Shell hook (zsh):"* ||
+  "$fx_out" == *"Shell hook (zsh):"*$'\n'*"Shell hook (zsh):"* ||
+  "$fx_out" == *"--shell-snippet"* ||
+  ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+  -e "$fix_home/.xinitrc" || -e "$fix_home/.zprofile" ]]; then
+  fix_ok=0
+  fix_report+=" home-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  ! -f "$fix_home/.xinitrc" || -e "$fix_home/.wayland-session" ||
+  ! -e "$fix_home/.wayland-session.lightxdm.bak" ||
+  -e "$fix_home/.config/lightxdm/no-autostart" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! grep -Fxq '# >>> lightXDM TTY1 auto-start >>>' "$fix_home/.zprofile"; then
+  fix_ok=0
+  fix_report+=" home-live rc=$fx_rc sudo=$(wc -l <"$fix_sudo_log") out=[$fx_out];"
+fi
+
+# 2b. Zsh user with missing template and no hook previews hook once without manual --shell-snippet note
+reset_fix_fixture i3
+rm -f "$fix_home/.xinitrc" "$fix_home/.zprofile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Dotfile: $fix_home/.xinitrc"* ||
+  "$fx_out" != *"Shell hook (zsh):"* ||
+  "$fx_out" == *"Shell hook (zsh):"*$'\n'*"Shell hook (zsh):"* ||
+  "$fx_out" == *"--shell-snippet"* ||
+  -e "$fix_home/.xinitrc" || -e "$fix_home/.zprofile" ]]; then
+  fix_ok=0
+  fix_report+=" zsh-missing-template-dry rc=$fx_rc out=[$fx_out];"
+fi
+
+# 3. System-only repair preserves valid user-edited ~/.xinitrc; failed --non-interactive sudo leaves $HOME & /etc untouched
+reset_fix_fixture i3
+printf '# custom user xinitrc line\n' >>"$fix_home/.xinitrc"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+printf 'masked\n' >"$fix_getty_file"
+printf '1\n' >"$fix_sddm_file"
+fx_rc=0
+fx_out="$(FAKE_SUDO_FAIL_N=1 FIX_UNMASK_RESULT=disabled run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || "$(cat "$fix_getty_file")" != "masked" || "$(cat "$fix_sddm_file")" != "1" ||
+  -e "$fix_home/.xinitrc.lightxdm-edited" ]]; then
+  fix_ok=0
+  fix_report+=" sudo-n-fail rc=$fx_rc out=[$fx_out];"
+fi
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(FIX_UNMASK_RESULT=disabled run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
+  "$(cat "$fix_getty_file")" != "enabled" || "$(cat "$fix_sddm_file")" != "0" ||
+  -e "$fix_home/.xinitrc.lightxdm-edited" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! grep -Fxq '# custom user xinitrc line' "$fix_home/.xinitrc" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login" ||
+  ! grep -Fxq 'sddm.service' "$fix_etc/lightxdm/disabled-display-managers"; then
+  fix_ok=0
+  fix_report+=" sys-live rc=$fx_rc getty=$(cat "$fix_getty_file") sddm=$(cat "$fix_sddm_file") out=[$fx_out];"
+fi
+
+# The unit can be missing on the first lookup or underneath a mask that --fix removes.
+for fx_getty in not-found masked; do
+  printf '%s\n' "$fx_getty" >"$fix_getty_file"
+  printf '1\n' >"$fix_sddm_file"
+  fx_rc=0
+  fx_out="$(FIX_UNMASK_RESULT=not-found run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 1 || "$fx_out" != *"getty@tty1.service: not-found"* || "$(cat "$fix_sddm_file")" != 1 ]]; then
+    fix_ok=0
+    fix_report+=" [handover with getty $fx_getty: rc=$fx_rc, output=$fx_out]"
+  fi
+done
+
+# 4. GNOME session-type PAM + file remediation alongside keyring restoration
+reset_fix_fixture gnome
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+rm -f "$fix_etc/lightxdm/gnome-session-type.conf"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -f "$fix_etc/lightxdm/gnome-session-type.conf" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" gnome-pam rc=$fx_rc out=[$fx_out];"
+fi
+
+# An intact GNOME block can still give logind the wrong session type.
+reset_fix_fixture gnome
+fx_login="$fix_etc/pam.d/login"
+fx_conf="$fix_etc/lightxdm/gnome-session-type.conf"
+printf '# Local session policy\nsession optional pam_umask.so umask=0027' >>"$fx_login"
+cp "$fx_login" "$fix_dir/gnome-login"
+for fx_case in empty wrong shell-assignment overridden late-include late-systemd late-at-include; do
+  cp "$REPO_ROOT/pam/gnome-session-type.conf" "$fx_conf"
+  cp "$fix_dir/gnome-login" "$fix_dir/expected-login"
+  cp "$fix_dir/expected-login" "$fx_login"
+  fx_detail=XDG_SESSION_TYPE
+  case "$fx_case" in
+    empty) : >"$fx_conf" ;;
+    wrong) printf '# XDG_SESSION_TYPE DEFAULT=wayland\nXDG_SESSION_TYPE DEFAULT=x11\n' >"$fx_conf" ;;
+    shell-assignment) printf 'XDG_SESSION_TYPE=wayland\n' >"$fx_conf" ;;
+    overridden) printf 'XDG_SESSION_TYPE DEFAULT=wayland OVERRIDE=tty\n' >>"$fx_conf" ;;
+    late-*)
+      case "$fx_case" in
+        late-include) fx_rule='session include system-local-login' ;;
+        late-systemd) fx_rule='-session [success=ok default=ignore] /usr/lib/security/pam_systemd.so' ;;
+        late-at-include) fx_rule='@include system-local-login' ;;
+      esac
+      sed -i "s|^session include system-local-login$|$fx_rule|" "$fix_dir/expected-login"
+      sed -i -e '/^session include system-local-login$/d' -e "/^# lightXDM: GNOME/i $fx_rule" "$fx_login"
+      fx_detail='session registration'
+      ;;
+  esac
+  doc_rc=0
+  doc_out="$(run_fix_cmd --doctor 2>&1)" || doc_rc=$?
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL ("*"$fx_detail"* ||
+    $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ]] ||
+    ! cmp -s "$fx_conf" "$REPO_ROOT/pam/gnome-session-type.conf" ||
+    ! cmp -s "$fx_login" "$fix_dir/expected-login"; then
+    fix_ok=0
+    fix_report+=" gnome-$fx_case doctor=[$doc_out] fix=[$fx_out];"
+  fi
+done
+
+# A preceding local module and a later Wayland assignment still give logind the requested type.
+sed '/^# lightXDM: GNOME/i session optional pam_umask.so # pam_systemd.so' "$fix_dir/gnome-login" >"$fx_login"
+printf 'XDG_SESSION_TYPE DEFAULT=tty\n\tXDG_SESSION_TYPE OVERRIDE="wayland"  # TTY1\n' >"$fx_conf"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" gnome-healthy-order-and-override rc=$fx_rc out=[$fx_out];"
+fi
+
+# 5. Unreadable PAM dry-run reports PAM probe cleanly without sudo; symlink/edited-block/bad flags reject safely
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  chmod 000 "$fix_etc/pam.d/login"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  chmod 644 "$fix_etc/pam.d/login"
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"PAM probe: unknown (needs root"* ]]; then
+    fix_ok=0
+    fix_report+=" unreadable-pam-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Unsearchable DM_STATE_FILE parent dir still triggers dry-run probe notice and live sudo probing/disabling
+  reset_fix_fixture i3
+  mkdir -p "$fix_etc/dm_priv"
+  printf 'custom-dm.service\n' >"$fix_etc/dm_priv/disabled-display-managers"
+  chmod 000 "$fix_etc/dm_priv"
+  fx_rc=0
+  fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_priv/disabled-display-managers" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_etc/dm_priv"
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" == *"Nothing to fix"* ||
+    "$fx_out" != *"Display-manager state: unknown (needs root — sudo required during live --fix to inspect $fix_etc/dm_priv/disabled-display-managers)"* ]]; then
+    fix_ok=0
+    fix_report+=" unreadable-dm-dir-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  fix_priv_bin="$fix_dir/priv_bin"
+  rm -rf "$fix_priv_bin"
+  mkdir -p "$fix_priv_bin"
+  printf 'enabled\n' >"$fix_etc/custom_dm_enabled"
+  cat >"$fix_priv_bin/systemctl" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "is-enabled" && "\${2:-}" == "custom-dm.service" ]]; then
+  if [[ -e "$fix_etc/custom_dm_enabled" ]]; then
+    printf 'enabled\n'
+    exit 0
+  fi
+  printf 'disabled\n'
+  exit 1
+elif [[ "\${1:-}" == "disable" && "\${2:-}" == "custom-dm.service" ]]; then
+  rm -f "$fix_etc/custom_dm_enabled"
+  exit 0
+fi
+exec "$fix_bin/systemctl" "\$@"
+EOF
+  cat >"$fix_priv_bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$fix_sudo_log"
+if [[ "\${1:-}" == "-n" ]]; then
+  shift
+fi
+if [[ "\${1:-}" == "-v" ]]; then
+  chmod 755 "$fix_etc/dm_priv"
+  exit 0
+fi
+exec "\$@"
+EOF
+  chmod +x "$fix_priv_bin/systemctl" "$fix_priv_bin/sudo"
+  : >"$fix_sudo_log"
+  chmod 000 "$fix_etc/dm_priv"
+  fx_rc=0
+  fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_priv/disabled-display-managers" FIX_PATH_PREFIX="$fix_priv_bin" \
+    run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_etc/dm_priv"
+  rm -rf "$fix_priv_bin"
+  if [[ $fx_rc -ne 0 || -e "$fix_etc/custom_dm_enabled" || "$fx_out" != *"Doctor: PASS"* ]] ||
+    ! grep -Fq -- "cat -- $fix_etc/dm_priv/disabled-display-managers" "$fix_sudo_log"; then
+    fix_ok=0
+    fix_report+=" unreadable-dm-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Hidden directory DM_STATE_FILE behind 000 dm_priv aborts post-sudo probe before mutating home dotfiles.
+  reset_fix_fixture i3
+  mkdir -p "$fix_etc/dm_priv/disabled-display-managers" "$fix_priv_bin"
+  cat >"$fix_priv_bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$fix_sudo_log"
+if [[ "\${1:-}" == "-n" ]]; then
+  shift
+fi
+if [[ "\${1:-}" == "-v" ]]; then
+  chmod 755 "$fix_etc/dm_priv"
+  exit 0
+fi
+exec "\$@"
+EOF
+  chmod +x "$fix_priv_bin/sudo"
+  printf '# corrupted\n' >"$fix_home/.bash_profile"
+  : >"$fix_sudo_log"
+  chmod 000 "$fix_etc/dm_priv"
+  fx_rc=0
+  fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_priv/disabled-display-managers" FIX_PATH_PREFIX="$fix_priv_bin" \
+    run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_etc/dm_priv"
+  rm -rf "$fix_priv_bin"
+  if [[ $fx_rc -eq 0 || "$(cat "$fix_home/.bash_profile")" != "# corrupted" ||
+    "$fx_out" != *"exists and is not a regular file"* ]]; then
+    fix_ok=0
+    fix_report+=" hidden-dm-isdir rc=$fx_rc out=[$fx_out];"
+  fi
+fi
+
+# Non-directory parent and directory-typed DM_STATE_FILE reject early in --fix --dry-run and live --fix without sudo or home mutations.
+reset_fix_fixture i3
+printf 'not-a-dir\n' >"$fix_etc/dm_nondir"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_nondir/disabled-display-managers" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"exists and is not a directory"* ]]; then
+  fix_ok=0
+  fix_report+=" dm-parent-nondir-dry rc=$fx_rc out=[$fx_out];"
+fi
+
+mkdir -p "$fix_etc/dm_isdir/disabled-display-managers"
+printf '# corrupted\n' >"$fix_home/.bash_profile"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_isdir/disabled-display-managers" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"exists and is not a regular file"* ]]; then
+  fix_ok=0
+  fix_report+=" dm-state-isdir-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(FIX_DM_STATE_FILE="$fix_etc/dm_isdir/disabled-display-managers" run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$(cat "$fix_home/.bash_profile")" != "# corrupted" ||
+  "$fx_out" != *"exists and is not a regular file"* ]]; then
+  fix_ok=0
+  fix_report+=" dm-state-isdir-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+ln -s "$fix_dir/outside" "$fix_home/.zprofile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -e "$fix_dir/outside" || "$fx_out" != *"Refusing symlinked"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-zprofile rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture gnome
+printf '#%%PAM-1.0\n# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)\n# edited line\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"Edited lightXDM GNOME block"* ]]; then
+  fix_ok=0
+  fix_report+=" edited-gnome-block rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+for bad_fx in \
+  "--fix --recover" \
+  "--fix --update" \
+  "--fix --doctor" \
+  "--fix --status" \
+  "--fix --pam-only --de i3" \
+  "--fix --setup-shell zsh" \
+  "--fix --install-session $fix_dir/none.desktop" \
+  "--fix --no-keyring" \
+  "--fix --autologin" \
+  "--fix --de"; do
+  fx_rc=0
+  read -r -a fx_bad_args <<<"$bad_fx"
+  run_fix_cmd "${fx_bad_args[@]}" >/dev/null 2>&1 || fx_rc=$?
+  if [[ $fx_rc -ne 1 ]]; then
+    fix_ok=0
+    fix_report+=" bad($bad_fx) rc=$fx_rc;"
+  fi
+done
+if [[ -s "$fix_sudo_log" ]]; then
+  fix_ok=0
+  fix_report+=" bad-touched-sudo;"
+fi
+
+# 6. Built-in desktops with mismatched pam-keyring or partial foreign PAM lines preview and apply their canonical backend
+mkdir -p "$fix_root/usr/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$fix_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$fix_root/usr/bin/startplasma-wayland"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$fix_bin/startxfce4"
+chmod +x "$fix_root/usr/lib/plasma-dbus-run-session-if-needed" "$fix_root/usr/bin/startplasma-wayland" "$fix_bin/startxfce4"
+
+# 6a. plasma with mismatched pam-keyring=gnome and stock login previews and applies kwallet
+reset_fix_fixture plasma
+printf 'gnome\n' >"$fix_etc/lightxdm/pam-keyring"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"pam_kwallet5.so"* ||
+  "$fx_out" != *"record: $fix_etc/lightxdm/pam-keyring (kwallet)"* ||
+  "$fx_out" == *"pam_gnome_keyring.so"* ||
+  "$fx_out" == *"pam-keyring (gnome)"* ]]; then
+  fix_ok=0
+  fix_report+=" plasma-mismatch-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ||
+  "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null)" != "kwallet" ]] ||
+  ! grep -Fq 'pam_kwallet5.so' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" plasma-mismatch-live rc=$fx_rc kr=$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null) out=[$fx_out];"
+fi
+
+# 6b. plasma with mismatched pam-keyring=gnome and existing kwallet lines still updates pam-keyring to kwallet
+printf 'gnome\n' >"$fix_etc/lightxdm/pam-keyring"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"record: $fix_etc/lightxdm/pam-keyring (kwallet)"* ]]; then
+  fix_ok=0
+  fix_report+=" plasma-mismatch-record-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ||
+  "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null)" != "kwallet" ]]; then
+  fix_ok=0
+  fix_report+=" plasma-mismatch-record-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 6c. plasma with only partial foreign pam_gnome_keyring.so (no pam-keyring, no kwallet) is a --fix no-op; adding partial kwallet repairs kwallet (never gnome)
+reset_fix_fixture plasma
+rm -f "$fix_etc/lightxdm/pam-keyring"
+printf '#%%PAM-1.0\nauth include system-local-login\n%s\nsession include system-local-login\n' "$PAM_GNOME_KEYRING_AUTH" >"$fix_etc/pam.d/login"
+printf '%s\n' 'session optional pam_exec.so /bin/check pam_kwallet5.so' >>"$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" plasma-foreign-only-dry rc=$fx_rc out=[$fx_out];"
+fi
+printf '%s\n' "$PAM_KWALLET_AUTH" >>"$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"pam_kwallet5.so"* ||
+  "$fx_out" != *"record: $fix_etc/lightxdm/pam-keyring (kwallet)"* ||
+  "$fx_out" == *"pam-keyring (gnome)"* ||
+  "$fx_out" == *"pam_gnome_keyring.so auto_start"* ]]; then
+  fix_ok=0
+  fix_report+=" plasma-both-partial-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ||
+  "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null)" != "kwallet" ]] ||
+  ! grep -Fq "$PAM_KWALLET_SESSION" "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" plasma-both-partial-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 6d. xfce with mismatched pam-keyring=kwallet previews and applies gnome
+reset_fix_fixture xfce
+printf 'kwallet\n' >"$fix_etc/lightxdm/pam-keyring"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"pam_gnome_keyring.so"* ||
+  "$fx_out" != *"record: $fix_etc/lightxdm/pam-keyring (gnome)"* ||
+  "$fx_out" == *"pam_kwallet5.so"* ]]; then
+  fix_ok=0
+  fix_report+=" xfce-mismatch-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ||
+  "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null)" != "gnome" ]] ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" xfce-mismatch-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 6e. xfce carrying a GNOME session-type block for the current user previews and removes the block and file
+reset_fix_fixture xfce
+run_fix_cmd --pam-only --de gnome --non-interactive >/dev/null 2>&1
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=xfce"* ||
+  "$fx_out" != *"remove the lightXDM GNOME block"* ||
+  "$fx_out" != *"remove $fix_etc/lightxdm/gnome-session-type.conf"* ||
+  ! -f "$fix_etc/lightxdm/gnome-session-type.conf" ]] ||
+  ! grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" xfce-stale-gnome-pam-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
+  -e "$fix_etc/lightxdm/gnome-session-type.conf" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/pam.d/login" ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/pam.d/login"; then
+  fix_ok=0
+  fix_report+=" xfce-stale-gnome-pam-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# Verify the explicit repair target both after restoring its launcher and when it is already healthy.
+reset_fix_fixture xfce
+for fx_step in "Home recovery complete for plasma" "Nothing to fix for plasma"; do
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --de plasma 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != *"$fx_step"* ||
+    "$fx_out" != *"Session launcher: ok ($fix_home/.wayland-session, Wayland for de=plasma)"* ]] ||
+    ! cmp -s "$fix_home/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma" ||
+    ! grep -Fxq 'de=xfce' "$fix_state/lightxdm/install-choices"; then
+    fix_ok=0
+    fix_report+=" explicit-target ($fx_step) rc=$fx_rc out=[$fx_out];"
+  fi
+done
+
+# 7. Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs work in --fix --dry-run and live --fix; broken/non-regular symlinks fail cleanly
+reset_fix_fixture gnome
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/real_login"
+rm -f "$fix_etc/pam.d/login"
+ln -s "$fix_etc/real_login" "$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Fix plan for de=gnome"* ||
+  "$fx_out" != *"pam_gnome_keyring.so"* || "$fx_out" == *"ignores symlinks"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-login-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -L "$fix_etc/pam.d/login" || "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/real_login" ||
+  ! grep -Fq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$fix_etc/real_login"; then
+  fix_ok=0
+  fix_report+=" sym-login-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+mv "$fix_etc/pam.d" "$fix_etc/real_pamd"
+ln -s "$fix_etc/real_pamd" "$fix_etc/pam.d"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/real_pamd/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -L "$fix_etc/pam.d" || "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/real_pamd/login"; then
+  fix_ok=0
+  fix_report+=" sym-pamd-live rc=$fx_rc out=[$fx_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  mkdir -p "$fix_etc/priv_pamd"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/priv_pamd/login"
+  rm -f "$fix_etc/pam.d/login"
+  ln -s "$fix_etc/priv_pamd/login" "$fix_etc/pam.d/login"
+  chmod 000 "$fix_etc/priv_pamd"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_etc/priv_pamd"
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"PAM probe: unknown (needs root"* ||
+    "$fx_out" == *"is missing"* || "$fx_out" == *"Permission denied"* ]]; then
+    fix_ok=0
+    fix_report+=" sym-priv-dir-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  fix_sym_priv_bin="$fix_dir/sym_priv_bin"
+  rm -rf "$fix_sym_priv_bin"
+  mkdir -p "$fix_sym_priv_bin"
+  cat >"$fix_sym_priv_bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$fix_sudo_log"
+if [[ "\${1:-}" == "-n" ]]; then
+  shift
+fi
+if [[ "\${1:-}" == "-v" ]]; then
+  exit 0
+fi
+chmod 755 "$fix_etc/priv_pamd"
+"\$@"
+rc=\$?
+chmod 000 "$fix_etc/priv_pamd"
+exit "\$rc"
+EOF
+  chmod +x "$fix_sym_priv_bin/sudo"
+  : >"$fix_sudo_log"
+  chmod 000 "$fix_etc/priv_pamd"
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_sym_priv_bin" run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_etc/priv_pamd"
+  rm -rf "$fix_sym_priv_bin"
+  if [[ $fx_rc -ne 0 || "$fx_out" != *"Doctor: PASS"* ]] ||
+    ! grep -Fq 'pam_gnome_keyring.so' "$fix_etc/priv_pamd/login"; then
+    fix_ok=0
+    fix_report+=" sym-priv-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+fi
+
+reset_fix_fixture i3
+rm -f "$fix_etc/pam.d/login"
+ln -s "$fix_etc/missing_login_target" "$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"broken symlink"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-broken-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || "$fx_out" != *"broken symlink"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-broken-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+rm -f "$fix_etc/pam.d/login"
+mkdir -p "$fix_etc/login_dir_target"
+ln -s "$fix_etc/login_dir_target" "$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"not a regular file"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-dir-target-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || "$fx_out" != *"not a regular file"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-dir-target-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# A missing login file points at its owner, util-linux (pambase ships only the system-* files).
+reset_fix_fixture i3
+rm -f "$fix_etc/pam.d/login"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || -e "$fix_etc/pam.d/login" ||
+  "$fx_out" != *"ERROR: $fix_etc/pam.d/login is missing; lightXDM will not create it. Reinstall util-linux (sudo pacman -S util-linux) or restore $fix_etc/pam.d/login.lightxdm.bak."* ||
+  "$fx_out" == *"pambase"* ]]; then
+  fix_ok=0
+  fix_report+=" login-missing-dry rc=$fx_rc out=[$fx_out];"
+fi
+
+# An ambiguous Bash profile also needs inspection before --fix can restore home dotfiles.
+reset_fix_fixture i3
+printf '%s\n' 'eval "exec startx"' >"$fix_home/.bash_profile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"ambiguous TTY1 trigger"* ||
+  "$(cat "$fix_home/.bash_profile")" != 'eval "exec startx"' ]]; then
+  fix_ok=0
+  fix_report+=" bash-ambiguous-fix rc=$fx_rc out=[$fx_out];"
+fi
+
+# 8. Outdated managed zsh hook refreshes cleanly via --fix without sudo; malformed/symlinked/outside-home hooks fail before sudo
+reset_fix_fixture i3
+cat >"$fix_home/.zprofile" <<'EOF'
+# user zprofile before
+# >>> lightXDM TTY1 auto-start >>>
+exec startx
+# <<< lightXDM TTY1 auto-start <<<
+# user zprofile after
+EOF
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"would update managed block in $fix_home/.zprofile"* ]]; then
+  fix_ok=0
+  fix_report+=" zsh-stale-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"warning(s)"* || "$fx_out" == *"WARN"* ]] ||
+  ! grep -Fxq '# user zprofile before' "$fix_home/.zprofile" ||
+  ! grep -Fxq '# user zprofile after' "$fix_home/.zprofile" ||
+  ! grep -Fq 'startx-attempts' "$fix_home/.zprofile" ||
+  ! grep -Fq 'session-journal' "$fix_home/.zprofile"; then
+  fix_ok=0
+  fix_report+=" zsh-stale-live rc=$fx_rc sudo=$(wc -l <"$fix_sudo_log") out=[$fx_out];"
+fi
+
+cat >"$fix_home/.zprofile" <<'EOF'
+# >>> lightXDM TTY1 auto-start >>>
+exec startx
+EOF
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"incomplete lightXDM hook markers"* ]]; then
+  fix_ok=0
+  fix_report+=" zsh-malformed-fix rc=$fx_rc out=[$fx_out];"
+fi
+
+rm -f "$fix_home/.zprofile"
+printf 'exec startx\n' >"$fix_dir/sym_zprofile_fix"
+ln -s "$fix_dir/sym_zprofile_fix" "$fix_home/.zprofile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"Refusing symlinked shell configuration file"* ]]; then
+  fix_ok=0
+  fix_report+=" zsh-symlink-fix rc=$fx_rc out=[$fx_out];"
+fi
+
+fx_rc=0
+fx_out="$(ZDOTDIR=/tmp/outside_home_zdotdir FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"outside HOME"* ]]; then
+  fix_ok=0
+  fix_report+=" zsh-outside-home-fix rc=$fx_rc out=[$fx_out];"
+fi
+
+# Remove each GPG file separately. A valid edited launcher and the other GPG file must survive --fix.
+for fx_gpg_de in i3 plasma; do
+  if (
+    export XDG_CONFIG_HOME="$fix_home/config root"
+    reset_fix_fixture "$fx_gpg_de" || exit 1
+    launcher="$fix_home/.xinitrc" helper="$fix_home/.gpg-agent-gnome" inactive="$fix_home/.gpg-agent-kwallet"
+    if [[ "$fx_gpg_de" == plasma ]]; then
+      launcher="$fix_home/.wayland-session" helper="$fix_home/.gpg-agent-kwallet" inactive="$fix_home/.gpg-agent-gnome"
+    fi
+    entry="$XDG_CONFIG_HOME/autostart/lightxdm-gpg-agent-tty.desktop"
+    [[ ! -e "$inactive" && -f "$entry" && -f "$helper" ]] || exit 1
+    printf '\n# my launcher\n' >>"$launcher"
+    cp -- "$launcher" "$fix_dir/edited-launcher"
+    for missing in "$entry" "$helper"; do
+      other="$entry" template="$REPO_ROOT/dotfiles/.gpg-agent-gnome" mode=744
+      if [[ "$missing" == "$entry" ]]; then
+        other="$helper" template="$REPO_ROOT/dotfiles/${entry##*/}" mode=644
+        install -Dm644 "$template" "$fix_home/$gpg_tty_entry"
+      else
+        printf '# inactive desktop helper\n' >"$inactive"
+      fi
+      printf '\n# keep this edit\n' >>"$other"
+      rm -- "$missing"
+      rc=0
+      diagnosis="$(run_fix_cmd --doctor 2>&1)" || rc=$?
+      [[ $rc -eq 1 && "$diagnosis" == *"Helper dotfiles: FAIL ($missing is missing"*'--fix)'* ]] || exit 1
+      preview="$(run_fix_cmd --fix --dry-run 2>&1)" || exit 1
+      [[ ! -e "$missing" && "$preview" == *"Dotfile: $missing"* && "$preview" != *"Dotfile: $other"* &&
+        "$preview" != *"Dotfile: $launcher"* ]] || exit 1
+      run_fix_cmd --fix >/dev/null 2>&1 && cmp -s "$missing" "$template" && [[ "$(stat -c %a "$missing")" == "$mode" ]] &&
+        cmp -s "$launcher" "$fix_dir/edited-launcher" && grep -Fxq '# keep this edit' "$other" &&
+        [[ ! -s "$fix_sudo_log" ]] || exit 1
+      if [[ "$missing" == "$entry" ]]; then
+        [[ ! -e "$inactive" ]] || exit 1
+      else
+        grep -Fxq '# inactive desktop helper' "$inactive" || exit 1
+      fi
+    done
+  ); then
+    pass "--doctor identifies each missing $fx_gpg_de GPG file and --fix restores only that file"
+  else
+    fail "diagnosis and individual GPG autostart/helper repair ($fx_gpg_de)"
+  fi
+done
+
+# 9. Broken helper/.bash_profile symlinks trigger home recovery cleanly and pass --doctor;
+# unsafe ~/.config*, installed-dotfiles, and unreadable/non-regular dotfile targets fail before sudo
+reset_fix_fixture i3
+rm -f "$fix_home/.gpg-agent-gnome" "$fix_home/.bash_profile"
+ln -s "$fix_dir/nonexistent_helper" "$fix_home/.gpg-agent-gnome"
+ln -s "$fix_dir/nonexistent_prof" "$fix_home/.bash_profile"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Fix plan for de=i3"* || "$fx_out" != *"Dotfile: $fix_home/.gpg-agent-gnome"* ]]; then
+  fix_ok=0
+  fix_report+=" helper-broken-sym-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -f "$fix_home/.gpg-agent-gnome" || -L "$fix_home/.gpg-agent-gnome" ||
+  ! -f "$fix_home/.bash_profile" || -L "$fix_home/.bash_profile" || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" helper-broken-sym-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 9b. Syntax-broken ~/.bash_profile (with TTY1 trigger still intact) and active gpg-agent helper trigger home recovery in --fix --dry-run and live --fix
+reset_fix_fixture i3
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$fix_home/.bash_profile"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Recovering lightXDM home session for de=i3 (dry run; no files changed)"* ||
+  "$fx_out" != *"Dotfile: $fix_home/.bash_profile"* ||
+  "$fx_out" == *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" broken-bash-profile-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  ! -f "$fix_home/.bash_profile.lightxdm-edited" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! cmp -s "$fix_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile"; then
+  fix_ok=0
+  fix_report+=" broken-bash-profile-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+printf '# broken helper without shebang\nif true; then\n' >"$fix_home/.gpg-agent-gnome"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Fix plan for de=i3"* ||
+  "$fx_out" != *"Dotfile: $fix_home/.gpg-agent-gnome"* ||
+  "$fx_out" == *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" broken-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  ! -f "$fix_home/.gpg-agent-gnome.lightxdm-edited" ||
+  "$fx_out" != *"Doctor: PASS"* ]] ||
+  ! cmp -s "$fix_home/.gpg-agent-gnome" "$REPO_ROOT/dotfiles/.gpg-agent-gnome"; then
+  fix_ok=0
+  fix_report+=" broken-gpg-helper-live rc=$fx_rc out=[$fx_out];"
+fi
+
+# 9c. Syntax-broken inactive gpg-agent helper refuses early in --fix --dry-run and live --fix without changing files or invoking sudo;
+# a valid inactive helper leaves --fix --dry-run and live --fix healthy
+reset_fix_fixture i3
+rm -f "$fix_home/.xinitrc"
+printf '# broken inactive helper without shebang\nif true; then\n' >"$fix_home/.gpg-agent-kwallet"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *"Invalid Bash syntax in $fix_home/.gpg-agent-kwallet; inspect or remove it before running --fix."* ]]; then
+  fix_ok=0
+  fix_report+=" broken-inactive-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" ||
+  -e "$fix_home/.xinitrc" ||
+  -e "$fix_home/.gpg-agent-kwallet.lightxdm-edited" ||
+  "$fx_out" != *"Invalid Bash syntax in $fix_home/.gpg-agent-kwallet; inspect or remove it before running --fix."* ||
+  "$(cat "$fix_home/.gpg-agent-kwallet" 2>/dev/null)" != $'# broken inactive helper without shebang\nif true; then' ]]; then
+  fix_ok=0
+  fix_report+=" broken-inactive-gpg-helper-live rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+printf '# valid inactive helper\ntrue\n' >"$fix_home/.gpg-agent-kwallet"
+: >"$fix_sudo_log"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Nothing to fix"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-inactive-gpg-helper-dry rc=$fx_rc out=[$fx_out];"
+fi
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* ]]; then
+  fix_ok=0
+  fix_report+=" healthy-inactive-gpg-helper-live rc=$fx_rc out=[$fx_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  chmod 000 "$fix_home/.gpg-agent-gnome"
+  : >"$fix_sudo_log"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  chmod 744 "$fix_home/.gpg-agent-gnome" 2>/dev/null || true
+  printf -v fx_unr_msg 'ERROR: %s is unreadable; fix permissions on %s (chmod u+r -- %q) before running --fix.' \
+    "$fix_home/.gpg-agent-gnome" "$fix_home/.gpg-agent-gnome" "$fix_home/.gpg-agent-gnome"
+  if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"$fx_unr_msg"* ]]; then
+    fix_ok=0
+    fix_report+=" helper-unreadable rc=$fx_rc out=[$fx_out];"
+  fi
+fi
+
+# 9d. A Wayland install never reads ~/.xinitrc, so --fix passes a leftover one it cannot read (a directory or a
+# mode-000 file) as --doctor does; an unreadable launcher the active mode reads still stops it with its remedy
+reset_fix_fixture gnome
+mkdir "$fix_home/.xinitrc"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ]]; then
+  fix_ok=0
+  fix_report+=" wayland-xinitrc-dir rc=$fx_rc out=[$fx_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture gnome
+  : >"$fix_home/.xinitrc"
+  chmod 000 "$fix_home/.xinitrc"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  fx_live_rc=0
+  fx_live_out="$(run_fix_cmd --fix 2>&1)" || fx_live_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ||
+    $fx_live_rc -ne 0 || "$fx_live_out" != *"Doctor: PASS"* || -s "$fix_sudo_log" ]]; then
+    fix_ok=0
+    fix_report+=" wayland-xinitrc-unreadable rc=$fx_rc live_rc=$fx_live_rc out=[$fx_out] live=[$fx_live_out];"
+  fi
+  # X11 reads an existing ~/.wayland-session too: --recover moves it aside.
+  for fx_case in gnome/.wayland-session i3/.xinitrc i3/.wayland-session; do
+    reset_fix_fixture "${fx_case%%/*}"
+    fx_launcher="$fix_home/${fx_case#*/}"
+    : >>"$fx_launcher"
+    chmod 000 "$fx_launcher"
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    printf -v fx_unr_msg 'ERROR: %s is unreadable; fix permissions on %s (chmod u+r -- %q) before running --fix.' \
+      "$fx_launcher" "$fx_launcher" "$fx_launcher"
+    if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"$fx_unr_msg"* ]]; then
+      fix_ok=0
+      fix_report+=" launcher-unreadable($fx_case) rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+fi
+
+reset_fix_fixture i3
+rm -f "$fix_state/lightxdm/installed-dotfiles"
+ln -s "$fix_dir/sym_dots_rec" "$fix_state/lightxdm/installed-dotfiles"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"is a symlink"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-dotfile-record rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+rm -rf "$fix_home/.config/autostart"
+ln -s "$fix_dir/sym_autostart_dir" "$fix_home/.config/autostart"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"is not a real directory"* ]]; then
+  fix_ok=0
+  fix_report+=" sym-autostart-dir rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
+rm -f "$fix_home/.gpg-agent-gnome"
+mkdir -p "$fix_dir/helper_dir_target"
+ln -s "$fix_dir/helper_dir_target" "$fix_home/.gpg-agent-gnome"
+fx_doc_rc=0
+fx_doc_out="$(run_fix_cmd --doctor 2>&1)" || fx_doc_rc=$?
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_doc_rc -ne 1 || "$fx_doc_out" != *"Helper dotfiles: FAIL"* || "$fx_doc_out" != *"symlink to a non-regular file"* ||
+  $fx_rc -ne 0 || -s "$fix_sudo_log" || -L "$fix_home/.gpg-agent-gnome" || ! -f "$fix_home/.gpg-agent-gnome" ]]; then
+  fix_ok=0
+  fix_report+=" helper-dir-symlink-fix doc_rc=$fx_doc_rc fx_rc=$fx_rc doc=[$fx_doc_out] out=[$fx_out];"
+fi
+
+# 10. A pending dotfile update that cannot be removed is a warning, not a stop: --fix names it and goes on
+reset_fix_fixture i3
+mkdir -p "$fix_home/.config/lightxdm" "$fix_home/.xinitrc.lightxdm-new"
+: >"$fix_home/.config/lightxdm/no-autostart"
+fx_rm_dir_rc=0
+fx_rm_dir_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_dir_rc=$?
+rmdir "$fix_home/.xinitrc.lightxdm-new"
+if [[ "$fx_rm_dir_out" != *"WARNING: could not remove $fix_home/.xinitrc.lightxdm-new"* || -e "$fix_home/.config/lightxdm/no-autostart" ]]; then
+  fix_ok=0
+  fix_report+=" undeletable-new-dir-fix rc=$fx_rm_dir_rc out=[$fx_rm_dir_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  chmod 555 "$fix_home/.config/lightxdm"
+  fx_rm_pause_rc=0
+  fx_rm_pause_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_pause_rc=$?
+  rec_rm_pause_rc=0
+  rec_rm_pause_out="$(run_fix_cmd --recover 2>&1)" || rec_rm_pause_rc=$?
+  chmod 755 "$fix_home/.config/lightxdm"
+  if [[ $fx_rm_pause_rc -eq 0 || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_rm_pause_out" == *"Removed auto-start pause marker"* ||
+    "$fx_rm_pause_out" == *"Home recovery complete"* ||
+    "$fx_rm_pause_out" == *"Doctor: PASS"* ||
+    $rec_rm_pause_rc -eq 0 ||
+    "$rec_rm_pause_out" == *"Removed auto-start pause marker"* ||
+    "$rec_rm_pause_out" == *"Home recovery complete"* ]]; then
+    fix_ok=0
+    fix_report+=" undeletable-pause-fix-recover fx_rc=$fx_rm_pause_rc rec_rc=$rec_rm_pause_rc fx_out=[$fx_rm_pause_out] rec_out=[$rec_rm_pause_out];"
+  fi
+  # A directory pause marker, which run_recover cannot delete, stops --fix and its preview before sudo (the masked
+  # getty@tty1 needs it) and before the Xauthority repairs: the broken link stays
+  reset_fix_fixture xfce
+  mkdir -p "$fix_home/.config/lightxdm/no-autostart"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  printf 'masked\n' >"$fix_getty_file"
+  printf -v fx_pause_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
+    "$fix_home/.config/lightxdm/no-autostart" "$fix_home/.config/lightxdm/no-autostart" "$fix_home/.config/lightxdm/no-autostart.lightxdm-moved"
+  for fx_pause_dry in --dry-run ""; do
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix ${fx_pause_dry:+"$fx_pause_dry"} 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 1 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -d "$fix_home/.config/lightxdm/no-autostart" ||
+      "$fx_out" != *"$fx_pause_want"* || "$fx_out" == *"Fix plan"* ]]; then
+      fix_ok=0
+      fix_report+=" dir-pause-marker-xauth [${fx_pause_dry:-live}] rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+fi
+
+# 11. Xauthority repairs in --fix on X11 targets (non-root) and untouched/Wayland safety
+if [[ $EUID -ne 0 ]]; then
+  # 11a. Broken symlink + no-autostart: --dry-run changes nothing, live --fix removes both without sudo and passes doctor
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Xauthority: remove broken symlink (rm -f $fix_home/.Xauthority)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-broken-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -L "$fix_home/.Xauthority" || -e "$fix_home/.Xauthority" ||
+    -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-broken-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11b. xauth creates -c and hard links it to -l. Only a live repair of the aged pair may ask xauth to lock it.
+  reset_fix_fixture i3
+  printf 'fixture credentials\n' >"$fix_home/.Xauthority"
+  chmod 600 "$fix_home/.Xauthority"
+  age_xauthority_lock "$fix_home/.Xauthority-c"
+  ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
+  fix_lock_bin="$fix_dir/lock_bin"
+  mkdir -p "$fix_lock_bin"
+  cat >"$fix_lock_bin/xauth" <<'EOF'
+#!/usr/bin/env bash
+: >"$HOME/xauth-called"
+[[ $# -eq 3 && "$1" == -f && "$2" == "$HOME/.Xauthority" && "$3" == quit ]] || exit 1
+[[ "${FIX_XAUTH_BUSY:-0}" == 0 && "$(stat -c %Y -- "$2-c")" == 1000000000 ]] || exit 1
+# Model xauth expiring the old create file and releasing the lock after quit.
+rm -f -- "$2-l" "$2-c"
+EOF
+  chmod +x "$fix_lock_bin/xauth"
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -e "$fix_home/xauth-called" ||
+    ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_home/.Xauthority-c $fix_home/.Xauthority-l"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-locks-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(FIX_XAUTH_BUSY=1 FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || ! -e "$fix_home/xauth-called" || ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"retry after the writer finishes"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-lock-refused rc=$fx_rc out=[$fx_out];"
+  fi
+  rm -f "$fix_home/xauth-called"
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -e "$fix_home/xauth-called" ||
+    "$(<"$fix_home/.Xauthority")" != 'fixture credentials' ||
+    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-locks-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # A fresh writer, or a recently changed sibling beside an old -c, defers every repair to the credential file.
+  for fx_lock_pair in fresh mixed; do
+    reset_fix_fixture i3
+    : >"$fix_home/.Xauthority"
+    chmod 400 "$fix_home/.Xauthority"
+    if [[ "$fx_lock_pair" == fresh ]]; then
+      : >"$fix_home/.Xauthority-c"
+      ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
+    else
+      age_xauthority_lock "$fix_home/.Xauthority-c"
+      # An old mtime alone is insufficient: this lock's ctime is current.
+      touch -d '1 hour ago' "$fix_home/.Xauthority-l"
+    fi
+    for fx_preview in --dry-run ''; do
+      fx_rc=0
+      fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix ${fx_preview:+"$fx_preview"} 2>&1)" || fx_rc=$?
+      if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -e "$fix_home/xauth-called" || -w "$fix_home/.Xauthority" ||
+        ! -f "$fix_home/.Xauthority-c" || ! -f "$fix_home/.Xauthority-l" ||
+        "$fx_out" != *"$fix_home/.Xauthority is busy — retry"* || "$fx_out" == *"stale lock"* ]]; then
+        fix_ok=0
+        fix_report+=" xauth-$fx_lock_pair-${fx_preview:-live} rc=$fx_rc out=[$fx_out];"
+      fi
+    done
+  done
+
+  # While repair authenticates sudo, refresh a lone -l in place or replace it with an inode of the same age.
+  for fx_lock_update in refresh replace; do
+    reset_fix_fixture i3
+    printf 'disabled\n' >"$fix_getty_file"
+    age_xauthority_lock "$fix_home/.Xauthority-l"
+    fx_keep_lock="$fix_home/.Xauthority-l"
+    if [[ "$fx_lock_update" == replace ]]; then
+      fx_keep_lock="$fix_home/next-lock"
+      touch -r "$fix_home/.Xauthority-l" "$fx_keep_lock"
+    fi
+    fx_keep_inode="$(stat -c %i -- "$fx_keep_lock")"
+    fx_rc=0
+    fx_out="$(FIX_XAUTH_UPDATE="$fx_lock_update" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -e "$fix_home/next-lock" || ! -f "$fix_home/.Xauthority-l" ||
+      "$(stat -c %i -- "$fix_home/.Xauthority-l")" != "$fx_keep_inode" || "$fx_out" != *"locks changed — retry"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-lock-$fx_lock_update rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+  # The replacement is now a verified old orphan. xauth itself cannot expire a lone -l.
+  fx_rc=0
+  fx_out="$(FIX_PATH_PREFIX="$fix_lock_bin" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -e "$fix_home/xauth-called" || -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" ||
+    "$fx_out" != *"Doctor: PASS"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-orphan-retry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11c. Missing owner access or any group or other permissions require chmod 600 without sudo.
+  for fx_xauth_mode in 0 400 200 640 602; do
+    reset_fix_fixture i3
+    : >"$fix_home/.Xauthority"
+    chmod "$fx_xauth_mode" "$fix_home/.Xauthority"
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+      "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_home/.Xauthority)"* ||
+      "$(stat -c %a -- "$fix_home/.Xauthority")" != "$fx_xauth_mode" ]]; then
+      fix_ok=0
+      fix_report+=" xauth-chmod-dry-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
+    fi
+    fx_rc=0
+    fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -r "$fix_home/.Xauthority" || ! -w "$fix_home/.Xauthority" ||
+      "$(stat -c '%a' "$fix_home/.Xauthority")" != "600" ||
+      "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-chmod-live-$fx_xauth_mode rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+
+  # Doctor, preview and live repair all use the session's credential file. The home fallback stays untouched.
+  reset_fix_fixture i3
+  fx_active_auth="$fix_dir/session credentials"
+  printf 'fixture credentials\n' >"$fx_active_auth"
+  : >"$fix_home/.Xauthority"
+  chmod 644 "$fx_active_auth" "$fix_home/.Xauthority"
+  printf -v fx_active_q '%q' "$fx_active_auth"
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --doctor 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$fx_out" != *"Xauthority: WARN"* || "$fx_out" != *"chmod 600 $fx_active_q"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-doctor rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || "$(stat -c %a -- "$fx_active_auth")" != 644 ||
+    "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fx_active_q)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$(stat -c %a -- "$fx_active_auth")" != 600 ||
+    "$(<"$fx_active_auth")" != 'fixture credentials' || "$(stat -c %a -- "$fix_home/.Xauthority")" != 644 ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-active-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11d. Unowned regular non-symlink file: dry-run previews sudo chown; failed --non-interactive sudo leaves $HOME untouched;
+  # live --fix runs sudo chown (plus chmod 600 if lacking u+rw) and passes check_xauthority
+  reset_fix_fixture i3
+  fix_xauth_bin="$fix_dir/xauth_bin"
+  fix_xauth_chown_log="$fix_dir/xauth_chown.log"
+  fix_xauth_unowned_marker="$fix_dir/xauth_unowned.marker"
+  mkdir -p "$fix_xauth_bin" "$fix_home/.config/lightxdm"
+  cat >"$fix_xauth_bin/chown" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FIX_XAUTH_CHOWN_LOG:?}"
+rm -f -- "${FIX_XAUTH_UNOWNED_MARKER:?}"
+exit 0
+EOF
+  chmod +x "$fix_xauth_bin/chown"
+  : >"$fix_home/.Xauthority"
+  chmod 000 "$fix_home/.Xauthority"
+  age_xauthority_lock "$fix_home/.Xauthority-c"
+  ln "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-l"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  : >"$fix_sudo_log"
+
+  run_fix_unowned_cmd() {
+    local preview_arg="$1" nonint_arg="$2"
+    # shellcheck disable=SC2016 # $1 and $FIX_XAUTH_UNOWNED_MARKER expand inside the inner bash -c
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+      HOME="$fix_home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$fix_state" \
+      SESSION_ROOT="$fix_root" \
+      LOGIN_FILE="$fix_etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$fix_etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$fix_etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$fix_etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$fix_etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$fix_etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$fix_etc/getty@tty1.service.d" \
+      XAUTHORITY_FILE="${FIX_XAUTHORITY_FILE:-}" \
+      FIX_SUDO_LOG="$fix_sudo_log" \
+      FIX_GETTY_FILE="$fix_getty_file" \
+      FIX_SDDM_FILE="$fix_sddm_file" \
+      FIX_XAUTH_CHOWN_LOG="$fix_xauth_chown_log" \
+      FIX_XAUTH_UNOWNED_MARKER="$fix_xauth_unowned_marker" \
+      PATH="$fix_xauth_bin:$fix_bin:/usr/bin:/bin" \
+      bash -c 'source "$1/install.sh"; xauthority_file_is_owned() { [[ ! -e "$FIX_XAUTH_UNOWNED_MARKER" ]]; }; run_fix "" "$2" "$3"' \
+      _ "$REPO_ROOT" "$preview_arg" "$nonint_arg"
+  }
+
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 1 0 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" ||
+    ! -e "$fix_xauth_unowned_marker" || ! -f "$fix_home/.Xauthority-c" ||
+    ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    "$fx_out" != *"Xauthority: fix ownership (sudo chown testuser: $fix_home/.Xauthority)"* ||
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_home/.Xauthority-c $fix_home/.Xauthority-l"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-chown-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  fx_rc=0
+  fx_out="$(FAKE_SUDO_FAIL_N=1 run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -eq 0 || -s "$fix_xauth_chown_log" || ! -e "$fix_xauth_unowned_marker" ||
+    ! "$fix_home/.Xauthority-c" -ef "$fix_home/.Xauthority-l" || ! -e "$fix_home/.config/lightxdm/no-autostart" ||
+    -r "$fix_home/.Xauthority" || -w "$fix_home/.Xauthority" ]]; then
+    fix_ok=0
+    fix_report+=" xauth-chown-sudo-fail rc=$fx_rc out=[$fx_out];"
+  fi
+
+  : >"$fix_sudo_log"
+  : >"$fix_xauth_chown_log"
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" || -e "$fix_xauth_unowned_marker" ||
+    -e "$fix_home/.Xauthority-c" || -e "$fix_home/.Xauthority-l" || -e "$fix_home/.config/lightxdm/no-autostart" ||
+    ! -r "$fix_home/.Xauthority" || ! -w "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]] ||
+    ! grep -Fq -- "testuser: $fix_home/.Xauthority" "$fix_xauth_chown_log"; then
+    fix_ok=0
+    fix_report+=" xauth-chown-live rc=$fx_rc chown_log=[$(cat "$fix_xauth_chown_log")] out=[$fx_out];"
+  fi
+
+  # 11e. Directories, symlinks to other files, and non-regular/symlink lock files are left alone with check_xauthority's advice
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.Xauthority"
+  printf -v fix_xauth_move 'sudo mv -T --backup=numbered -- %q %q' "$fix_home/.Xauthority" "$fix_home/.Xauthority.lightxdm-moved"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
+    "$fx_out" == *"Nothing to fix"* ||
+    "$fx_out" != *"is a directory, not a file — move it aside with: $fix_xauth_move"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-dir-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority" ||
+    "$fx_out" != *"is a directory, not a file — move it aside with: $fix_xauth_move"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # A path with a space stays one shell word in the --dry-run plan commands
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth sp"
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_dir/xauth sp/.Xauthority"
+  age_xauthority_lock "$fix_dir/xauth sp/.Xauthority-c"
+  printf -v fix_xauth_sp_q '%q' "$fix_dir/xauth sp/.Xauthority"
+  fx_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/.Xauthority" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  rm -rf "$fix_dir/xauth sp"
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+    "$fx_out" != *"Xauthority: remove broken symlink (rm -f $fix_xauth_sp_q)"* ||
+    "$fx_out" != *"Xauthority: recheck stale lock(s) before removal: $fix_xauth_sp_q-c"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-space-dry rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # A lock directory makes the dry run print the chmod advice as well as the plan.
+  mkdir -p "$fix_dir/xauth sp/unr-c"
+  : >"$fix_dir/xauth sp/unr"
+  chmod 000 "$fix_dir/xauth sp/unr"
+  ln -sfn "$fix_dir/xauth sp/unr" "$fix_dir/xauth sp/link"
+  : >"$fix_dir/xauth sp/unowned"
+  printf -v fix_xauth_sp_dq '%q' "$fix_dir/xauth sp"
+  fx_rc=0 fx_link_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/unr" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  fx_link_out="$(FIX_XAUTHORITY_FILE="$fix_dir/xauth sp/link" run_fix_cmd --fix --dry-run 2>&1)" || fx_link_rc=$?
+  if [[ $fx_rc -ne 0 || $fx_link_rc -ne 0 || -s "$fix_sudo_log" ||
+    "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_xauth_sp_dq/unr)"* ||
+    "$fx_out" != *"fix with: chmod 600 $fix_xauth_sp_dq/unr;"* ||
+    "$fx_link_out" != *"replace the link with: rm -f $fix_xauth_sp_dq/link"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-space-advice-dry rc=$fx_rc/$fx_link_rc out=[$fx_out][$fx_link_out];"
+  fi
+
+  # A custom credential path with a foreign owner requires manual action.
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  for fx_preview in 1 0; do
+    fx_rc=0
+    fx_out="$(XAUTHORITY="$fix_dir/xauth sp/unowned" run_fix_unowned_cmd "$fx_preview" 0 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" || ! -e "$fix_xauth_unowned_marker" ||
+      "$fx_out" != *"Xauthority: manual action needed — $fix_dir/xauth sp/unowned is not owned by testuser"* ||
+      "$fx_out" == *"sudo chown"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-custom-owner-$fx_preview rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+  rm -rf "$fix_dir/xauth sp" "$fix_xauth_unowned_marker"
+
+  # Symlink to an unreadable owned regular file: never followed or chmodded
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth_targets"
+  : >"$fix_dir/xauth_targets/unreadable"
+  chmod 000 "$fix_dir/xauth_targets/unreadable"
+  ln -sfn "$fix_dir/xauth_targets/unreadable" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unreadable-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    -r "$fix_dir/xauth_targets/unreadable" || -w "$fix_dir/xauth_targets/unreadable" ||
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unreadable-live rc=$fx_rc out=[$fx_out];"
+  fi
+  chmod 600 "$fix_dir/xauth_targets/unreadable"
+
+  # Symlink to an unowned regular file: never followed or chowned (no sudo)
+  reset_fix_fixture i3
+  : >"$fix_dir/xauth_targets/unowned"
+  chmod 600 "$fix_dir/xauth_targets/unowned"
+  ln -sfn "$fix_dir/xauth_targets/unowned" "$fix_home/.Xauthority"
+  : >"$fix_xauth_unowned_marker"
+  : >"$fix_xauth_chown_log"
+  : >"$fix_sudo_log"
+  fx_rc=0
+  fx_out="$(run_fix_unowned_cmd 0 1 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || -s "$fix_xauth_chown_log" ||
+    ! -L "$fix_home/.Xauthority" || ! -e "$fix_xauth_unowned_marker" ||
+    "$fx_out" != *"links to a file testuser cannot use — replace the link with: rm -f $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-unowned-live rc=$fx_rc out=[$fx_out];"
+  fi
+  rm -f "$fix_xauth_unowned_marker"
+
+  # Symlink to a directory: never touched or removed
+  reset_fix_fixture i3
+  mkdir -p "$fix_dir/xauth_targets/dir_target"
+  ln -sfn "$fix_dir/xauth_targets/dir_target" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -d "$fix_dir/xauth_targets/dir_target" ||
+    "$fx_out" != *"is not a regular file — remove it with: rm -f $fix_home/.Xauthority"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-dir-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Symlink to a usable regular file: left alone and healthy
+  reset_fix_fixture i3
+  : >"$fix_dir/xauth_targets/valid"
+  chmod 600 "$fix_dir/xauth_targets/valid"
+  ln -sfn "$fix_dir/xauth_targets/valid" "$fix_home/.Xauthority"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Nothing to fix"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-valid-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" ||
+    "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-valid-live rc=$fx_rc out=[$fx_out];"
+  fi
+  chmod 644 "$fix_dir/xauth_targets/valid"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || "$(stat -c %a -- "$fix_dir/xauth_targets/valid")" != 644 ||
+    "$fx_out" != *"Xauthority: WARN ($fix_home/.Xauthority links to a file with unsafe permissions"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-sym-permissions rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # Non-regular and symlinked lock files are never removed (regular files only)
+  reset_fix_fixture i3
+  : >"$fix_home/.Xauthority"
+  chmod 600 "$fix_home/.Xauthority"
+  mkdir -p "$fix_home/.Xauthority-c"
+  : >"$fix_dir/xauth_targets/lock_target"
+  ln -sfn "$fix_dir/xauth_targets/lock_target" "$fix_home/.Xauthority-l"
+  printf -v fix_xauth_move 'mv -T --backup=numbered -- %q %q' "$fix_home/.Xauthority-c" "$fix_home/.Xauthority-c.lightxdm-moved"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" || ! -L "$fix_home/.Xauthority-l" ||
+    "$fx_out" == *"Nothing to fix"* || "$fx_out" != *"xauth lock directory $fix_home/.Xauthority-c — move it aside with: $fix_xauth_move"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-nonreg-locks-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -d "$fix_home/.Xauthority-c" ||
+    ! -L "$fix_home/.Xauthority-l" || ! -f "$fix_dir/xauth_targets/lock_target" ||
+    "$fx_out" != *"non-regular xauth lock $fix_home/.Xauthority-l"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-nonreg-locks-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  # 11f. A Wayland target ignores both the session's credentials and the locked home fallback.
+  reset_fix_fixture gnome
+  ln -sfn "$fix_dir/no-such-xauth-target" "$fix_home/.Xauthority"
+  : >"$fix_home/.Xauthority-c"
+  chmod 644 "$fx_active_auth"
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
+    "$fx_out" != *"Nothing to fix"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-wayland-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(XAUTHORITY="$fx_active_auth" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || ! -L "$fix_home/.Xauthority" || ! -f "$fix_home/.Xauthority-c" ||
+    "$(stat -c %a -- "$fx_active_auth")" != 644 || "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority"* || "$fx_out" == *"warning(s)"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-wayland-live rc=$fx_rc out=[$fx_out];"
+  fi
+fi
+
+if [[ $fix_ok -eq 1 ]]; then
+  pass "install.sh --fix diagnoses and repairs home, shell hooks, PAM, and systemd/DM health cleanly and preserves valid user edits"
+else
+  fail "install.sh --fix:$fix_report"
+fi
+
+# PAM preview/status/--update/backup alignment with inspect_login_pam_path and symlinked/unsearchable PAM dirs.
+pam_parity_case="$TMP_DIR/pam_parity"
+mkdir -p "$pam_parity_case/bin" "$pam_parity_case/real_pamd" "$pam_parity_case/etc_sym" \
+  "$pam_parity_case/home/.local/state/lightxdm" "$pam_parity_case/getty.d" "$pam_parity_case/lightxdm"
+ln -s "$pam_parity_case/real_pamd" "$pam_parity_case/etc_sym/pam.d"
+cat >"$pam_parity_case/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+umask 077
+if [[ -n "${PAM_PARITY_PRIV:-}" && -d "$PAM_PARITY_PRIV" ]]; then
+  chmod 755 -- "$PAM_PARITY_PRIV"
+  "$@"
+  rc=$?
+  chmod 000 -- "$PAM_PARITY_PRIV"
+  exit "$rc"
+fi
+"$@"
+EOF
+chmod +x "$pam_parity_case/bin/sudo"
+pam_parity_ok=1
+pam_parity_report=""
+
+# Both optional PAM writers need an authentication rule in the existing login stack.
+for stack_case in comments keyring-only session-only private-empty include module; do
+  stack_dir="$pam_parity_case/$stack_case"
+  mkdir -p "$stack_dir/pam.d"
+  stack_login="$stack_dir/pam.d/login"
+  stack_priv=""
+  stack_configure=(configure_pam xfce)
+  stack_problem="missing an active authentication rule"
+  case "$stack_case" in
+    comments) printf '%s\n' '#%PAM-1.0' '' '  # auth include system-local-login' >"$stack_login" ;;
+    keyring-only) printf '%s\r\n' "$PAM_KWALLET_AUTH" '  -auth optional pam_gnome_keyring.so auto_start' 'session include system-local-login' >"$stack_login" ;;
+    session-only)
+      printf 'session include system-local-login\n' >"$stack_login"
+      stack_configure=(configure_gnome_session_type gnome tester)
+      ;;
+    private-empty)
+      : >"$stack_login"
+      stack_priv="$stack_dir/pam.d"
+      stack_problem=empty
+      ;;
+    include)
+      printf '  @include system-local-login\n' >"$stack_login"
+      printf 'auth required pam_unix.so\n' >"$stack_dir/pam.d/system-local-login"
+      ;;
+    module) printf '  -auth [success=1 default=ignore] pam_unix.so # local login\n' >"$stack_login" ;;
+  esac
+  cp "$stack_login" "$stack_dir/original"
+  [[ -z "$stack_priv" ]] || chmod 000 "$stack_priv"
+  stack_rc=0
+  # shellcheck disable=SC2016
+  stack_out="$(env PAM_PARITY_PRIV="$stack_priv" PATH="$pam_parity_case/bin:$PATH" LOGIN_FILE="$stack_login" \
+    PAM_KEYRING_STATE="$stack_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$stack_dir/pam-base" GNOME_SESSION_TYPE_DEST="$stack_dir/gnome.conf" \
+    bash -c 'source "$1/install.sh"; shift; "$@"' _ "$REPO_ROOT" "${stack_configure[@]}" 2>&1)" || stack_rc=$?
+  [[ -z "$stack_priv" ]] || chmod 755 "$stack_priv"
+  if [[ "$stack_case" == include || "$stack_case" == module ]]; then
+    if [[ $stack_rc -eq 0 ]] && cmp -s "$stack_dir/original" "${stack_login}.lightxdm.bak" &&
+      grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$stack_login"; then
+      pass "configure_pam accepts the $stack_case authentication rule"
+    else
+      fail "configure_pam $stack_case authentication rule (status=$stack_rc, output=$stack_out)"
+    fi
+  elif [[ $stack_rc -ne 0 && "$stack_out" == *"$stack_login is $stack_problem"* && ! -e "${stack_login}.lightxdm.bak" &&
+    ! -e "$stack_dir/pam-keyring" && ! -e "$stack_dir/pam-base" && ! -e "$stack_dir/gnome.conf" ]] && cmp -s "$stack_dir/original" "$stack_login"; then
+    pass "${stack_configure[0]} rejects the $stack_case stack before backup or state writes"
+  else
+    fail "${stack_configure[0]} $stack_case login file (status=$stack_rc, output=$stack_out)"
+  fi
+done
+
+# 1) Symlinked PAM dir supports login_file_replaced_by_package (.pacnew detection) and backup-based removals.
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/stock_login"
+printf '%s\n' '#%PAM-1.0' '# modified backup' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/real_pamd/login.lightxdm.bak"
+cp "$pam_parity_case/stock_login" "$pam_parity_case/real_pamd/login"
+# shellcheck disable=SC2016
+if ! env PATH="$pam_parity_case/bin:$STUB_BIN:$PATH" STUB_PACMAN_OWNER=pambase STUB_PACMAN_STOCK="$pam_parity_case/stock_login" \
+  LOGIN_FILE="$pam_parity_case/etc_sym/pam.d/login" \
+  PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+  bash -c 'source "$1/install.sh" && login_file_replaced_by_package 1' _ "$REPO_ROOT"; then
+  pam_parity_ok=0
+  pam_parity_report+=" [login_file_replaced_by_package rejected symlinked pam.d]"
+fi
+
+# 2) Invalid/missing LOGIN_FILE across --status, --status --json, configure_pam preview, configure_gnome_session_type preview, and --update --dry-run.
+mkdir -p "$pam_parity_case/bad_dir/login"
+ln -s "$pam_parity_case/bad_dir/missing_target" "$pam_parity_case/bad_dir/broken_login"
+for bad_login in "$pam_parity_case/bad_dir/login" "$pam_parity_case/bad_dir/broken_login"; do
+  bad_tag="${bad_login##*/}"
+  set +e
+  bad_status_txt="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$bad_login" PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$pam_parity_case/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status 2>&1)"
+  bad_status_json="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$bad_login" PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$pam_parity_case/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>&1)"
+  # shellcheck disable=SC2016
+  bad_pam_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" LOGIN_FILE="$bad_login" \
+    bash -c 'source "$1/install.sh" && configure_pam gnome 1' _ "$REPO_ROOT" 2>&1)"
+  bad_pam_rc=$?
+  # shellcheck disable=SC2016
+  bad_gnome_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" LOGIN_FILE="$bad_login" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    bash -c 'source "$1/install.sh" && configure_gnome_session_type gnome testuser 1 1' _ "$REPO_ROOT" 2>&1)"
+  bad_gnome_rc=$?
+  set -e
+  if [[ "$bad_status_txt" != *"invalid ("* ]] || ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["keyring_status"] == "invalid-login-file", d
+assert d["pam"]["gnome_session_type"] == "invalid-login-file", d
+' "$bad_status_json"; then
+    pam_parity_ok=0
+    pam_parity_report+=" [$bad_tag status/json mismatch: txt=$bad_status_txt json=$bad_status_json]"
+  fi
+  if [[ $bad_pam_rc -eq 0 || "$bad_pam_prev" != *"lightXDM will not create it"* ]]; then
+    pam_parity_ok=0
+    pam_parity_report+=" [$bad_tag configure_pam preview rc=$bad_pam_rc out=$bad_pam_prev]"
+  fi
+  if [[ $bad_gnome_rc -eq 0 || "$bad_gnome_prev" != *"lightXDM will not create it"* ]]; then
+    pam_parity_ok=0
+    pam_parity_report+=" [$bad_tag configure_gnome_session_type preview rc=$bad_gnome_rc out=$bad_gnome_prev]"
+  fi
+done
+
+printf 'de=xfce\nno_packages=1\n' >"$pam_parity_case/home/.local/state/lightxdm/install-choices"
+set +e
+bad_upd_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+  LOGIN_FILE="$pam_parity_case/bad_dir/broken_login" \
+  PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+  GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+  DM_STATE_FILE="$pam_parity_case/lightxdm/disabled-display-managers" \
+  AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+  bash "$REPO_ROOT/install.sh" --update --dry-run 2>&1)"
+bad_upd_rc=$?
+# shellcheck disable=SC2016
+miss_gnome_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+  LOGIN_FILE="$pam_parity_case/bad_dir/absent_login" \
+  GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+  bash -c 'source "$1/install.sh" && configure_gnome_session_type gnome testuser 1 1' _ "$REPO_ROOT" 2>&1)"
+miss_gnome_rc=$?
+# shellcheck disable=SC2016
+miss_xfce_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+  LOGIN_FILE="$pam_parity_case/bad_dir/absent_login" \
+  GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+  bash -c 'source "$1/install.sh" && configure_gnome_session_type xfce testuser 1 1' _ "$REPO_ROOT" 2>&1)"
+set -e
+if [[ $bad_upd_rc -eq 0 || "$bad_upd_prev" == *"--no-keyring"* || "$bad_upd_prev" != *"broken symlink"* ]]; then
+  pam_parity_ok=0
+  pam_parity_report+=" [broken symlink update preview rc=$bad_upd_rc out=$bad_upd_prev]"
+fi
+if [[ $miss_gnome_rc -ne 0 || "$miss_gnome_prev" != *"missing (installation would stop)"* ]] ||
+  [[ "$miss_xfce_prev" == *"unknown (needs root)"* || "$miss_xfce_prev" != *"no GNOME configuration to remove"* ]]; then
+  pam_parity_ok=0
+  pam_parity_report+=" [missing gnome/xfce preview: rc=$miss_gnome_rc gnome=$miss_gnome_prev xfce=$miss_xfce_prev]"
+fi
+
+# 3) Unsearchable (chmod 000) PAM dir & symlinks into/through it (non-root checks).
+if [[ $EUID -ne 0 ]]; then
+  mkdir -p "$pam_parity_case/priv_pamd" "$pam_parity_case/pub_pamd"
+  cp "$pam_parity_case/stock_login" "$pam_parity_case/priv_pamd/login"
+  ln -s "$pam_parity_case/priv_pamd/login" "$pam_parity_case/pub_pamd/login"
+  ln -s "$pam_parity_case/priv_pamd" "$pam_parity_case/pub_pamd/sym_dir"
+  chmod 000 "$pam_parity_case/priv_pamd"
+
+  set +e
+  sym_priv_status_json="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/login" \
+    PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$pam_parity_case/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>&1)"
+  # shellcheck disable=SC2016
+  sym_priv_pam_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/login" \
+    bash -c 'source "$1/install.sh" && configure_pam xfce 1' _ "$REPO_ROOT" 2>&1)"
+  sym_priv_upd_prev="$(env HOME="$pam_parity_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/login" \
+    PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$pam_parity_case/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash "$REPO_ROOT/install.sh" --update --dry-run 2>&1)"
+  set -e
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["keyring_status"] == "unknown-needs-root", d
+assert d["pam"]["gnome_session_type"] == "unknown-needs-root", d
+' "$sym_priv_status_json"; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym->priv_pamd status --json mismatch: $sym_priv_status_json]"
+  fi
+  if [[ "$sym_priv_pam_prev" != *"unknown (needs root)"* || "$sym_priv_pam_prev" == *"missing (installation would stop)"* ||
+    "$sym_priv_pam_prev" == *"$PAM_GNOME_KEYRING_AUTH"* ]]; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym->priv_pamd configure_pam preview mismatch: $sym_priv_pam_prev]"
+  fi
+  if [[ "$sym_priv_upd_prev" == *"--no-keyring"* ]]; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym->priv_pamd --update --dry-run falsely passed --no-keyring: $sym_priv_upd_prev]"
+  fi
+
+  # Symlinked unsearchable PAM dir: configure_pam + configure_gnome_session_type preserves original backup,
+  # xfce->plasma removes old keyring lines, legacy backup cannot overwrite real backup, and symlink backup is replaced.
+  # shellcheck disable=SC2016
+  env PAM_PARITY_PRIV="$pam_parity_case/priv_pamd" PATH="$pam_parity_case/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/sym_dir/login" \
+    PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash -c 'source "$1/install.sh" && configure_pam gnome && configure_gnome_session_type gnome testuser' _ "$REPO_ROOT" >/dev/null 2>&1 || {
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd gnome configure failed]"
+  }
+  # shellcheck disable=SC2016
+  env PAM_PARITY_PRIV="$pam_parity_case/priv_pamd" PATH="$pam_parity_case/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/sym_dir/login" \
+    PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash -c 'source "$1/install.sh" && configure_pam plasma && configure_gnome_session_type plasma testuser' _ "$REPO_ROOT" >/dev/null 2>&1 || {
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd plasma switch failed]"
+  }
+  chmod 755 "$pam_parity_case/priv_pamd"
+  if ! cmp -s "$pam_parity_case/priv_pamd/login.lightxdm.bak" "$pam_parity_case/stock_login" ||
+    grep -q 'pam_gnome_keyring\.so' "$pam_parity_case/priv_pamd/login" ||
+    ! grep -q 'pam_kwallet5\.so' "$pam_parity_case/priv_pamd/login" ||
+    grep -q 'GNOME on TTY1' "$pam_parity_case/priv_pamd/login"; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd backup or switch state wrong: login=$(cat "$pam_parity_case/priv_pamd/login") bak=$(cat "$pam_parity_case/priv_pamd/login.lightxdm.bak" 2>/dev/null || echo MISSING)]"
+  fi
+
+  # Pre-existing symlinked backup inside symlinked unsearchable dir is replaced safely without clobbering target; legacy backup is not preferred over real backup.
+  printf 'poison\n' >"$pam_parity_case/poison_bak"
+  printf 'legacy_decoy\n' >"$pam_parity_case/priv_pamd/login.lightxde.bak.1751000000"
+  ln -sf "$pam_parity_case/poison_bak" "$pam_parity_case/priv_pamd/login.lightxdm.bak"
+  cp "$pam_parity_case/stock_login" "$pam_parity_case/priv_pamd/login"
+  chmod 000 "$pam_parity_case/priv_pamd"
+  # shellcheck disable=SC2016
+  env PAM_PARITY_PRIV="$pam_parity_case/priv_pamd" PATH="$pam_parity_case/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/sym_dir/login" \
+    PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$pam_parity_case/lightxdm/gnome-session-type.conf" \
+    bash -c 'source "$1/install.sh" && configure_gnome_session_type gnome testuser' _ "$REPO_ROOT" >/dev/null 2>&1 || {
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd gnome symlink backup cleanup failed]"
+  }
+  chmod 755 "$pam_parity_case/priv_pamd"
+  if [[ -L "$pam_parity_case/priv_pamd/login.lightxdm.bak" ]] ||
+    ! cmp -s "$pam_parity_case/priv_pamd/login.lightxdm.bak" "$pam_parity_case/stock_login" ||
+    [[ "$(cat "$pam_parity_case/poison_bak")" != "poison" ]]; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd symlink backup not replaced safely]"
+  fi
+
+  # Real backup + legacy backup together in unsearchable dir: configure_pam preserves real backup and removes old keyring lines cleanly.
+  chmod 000 "$pam_parity_case/priv_pamd"
+  # shellcheck disable=SC2016
+  env PAM_PARITY_PRIV="$pam_parity_case/priv_pamd" PATH="$pam_parity_case/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$pam_parity_case/pub_pamd/sym_dir/login" \
+    PAM_KEYRING_STATE="$pam_parity_case/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_parity_case/lightxdm/pam-login-base" \
+    AUTOLOGIN_DROPIN_DIR="$pam_parity_case/getty.d" \
+    bash -c 'source "$1/install.sh" && configure_pam plasma && configure_pam xfce' _ "$REPO_ROOT" >/dev/null 2>&1 || {
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd plasma->xfce switch with legacy decoy failed]"
+  }
+  chmod 755 "$pam_parity_case/priv_pamd"
+  if ! cmp -s "$pam_parity_case/priv_pamd/login.lightxdm.bak" "$pam_parity_case/stock_login" ||
+    grep -q 'pam_kwallet5\.so' "$pam_parity_case/priv_pamd/login" ||
+    ! grep -q 'pam_gnome_keyring\.so' "$pam_parity_case/priv_pamd/login"; then
+    pam_parity_ok=0
+    pam_parity_report+=" [sym_dir->priv_pamd legacy decoy clobbered real backup or kwallet left behind]"
+  fi
+fi
+
+if [[ $pam_parity_ok -eq 1 ]]; then
+  pass "PAM preview, status, --update, and backup guards align with inspect_login_pam_path and symlinked/unsearchable PAM dirs"
+else
+  fail "PAM parity checks:$pam_parity_report"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  auto_priv_case="$TMP_DIR/auto_priv_login"
+  mkdir -p "$auto_priv_case/getty.d" "$auto_priv_case/priv_pamd" "$auto_priv_case/pub_pamd" \
+    "$auto_priv_case/home/.local/state/lightxdm" "$auto_priv_case/lightxdm"
+  cat >"$auto_priv_case/getty.d/override.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM
+EOF
+  printf '%s\n' '#%PAM-1.0' 'auth optional pam_gnome_keyring.so' >"$auto_priv_case/priv_pamd/login"
+  ln -s "$auto_priv_case/priv_pamd/login" "$auto_priv_case/pub_pamd/login"
+  chmod 000 "$auto_priv_case/priv_pamd"
+
+  set +e
+  auto_direct_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/priv_pamd/login" \
+    bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
+  auto_direct_rc=$?
+  auto_sym_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/login" \
+    bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
+  auto_sym_rc=$?
+  auto_miss_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/missing_login" \
+    bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
+  auto_miss_rc=$?
+  auto_sym_json="$(env HOME="$auto_priv_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$auto_priv_case/pub_pamd/login" PAM_KEYRING_STATE="$auto_priv_case/lightxdm/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$auto_priv_case/lightxdm/gnome-session-type.conf" \
+    DM_STATE_FILE="$auto_priv_case/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$auto_priv_case/getty.d" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>&1)"
+  set -e
+  chmod 755 "$auto_priv_case/priv_pamd"
+
+  if [[ $auto_direct_rc -eq 0 && "$auto_direct_out" == *"enabled for testuser"* &&
+    "$auto_direct_out" == *"Note: cannot read $auto_priv_case/priv_pamd/login; run --status with sudo for an exact result."* &&
+    "$auto_direct_out" != *"Permission denied"* &&
+    $auto_sym_rc -eq 0 && "$auto_sym_out" == *"enabled for testuser"* &&
+    "$auto_sym_out" == *"Note: cannot read $auto_priv_case/pub_pamd/login; run --status with sudo for an exact result."* &&
+    $auto_miss_rc -eq 0 && "$auto_miss_out" != *"Note: cannot read"* ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["autologin"]["state"] == "enabled", d
+assert d["pam"]["keyring_status"] == "unknown-needs-root", d
+assert any("cannot read " in n and "pub_pamd/login" in n for n in d["autologin"]["notes"]), d
+' "$auto_sym_json"; then
+    pass "enable-autologin.sh --status warns when LOGIN_FILE sits behind or symlinks into an unsearchable dir"
+  else
+    fail "enable-autologin.sh unsearchable LOGIN_FILE status (direct=$auto_direct_rc:$auto_direct_out | sym=$auto_sym_rc:$auto_sym_out | miss=$auto_miss_rc:$auto_miss_out | json=$auto_sym_json)"
+  fi
+fi

@@ -18,6 +18,15 @@ scripts=(
   bin/lightxdm-autologin
   lint.sh
   tests/run.sh
+  tests/fixtures.sh
+  tests/cases/pam.sh
+  tests/cases/uninstall.sh
+  tests/cases/sessions.sh
+  tests/cases/packages.sh
+  tests/cases/cli.sh
+  tests/cases/diagnostics.sh
+  tests/cases/home-files.sh
+  tests/cases/login.sh
   tests/render-xinitrc.sh
   tests/docker-arch.sh
   tests/qemu-arch.sh
@@ -37,6 +46,8 @@ scripts=(
   dotfiles/.xinitrc-xfce
 )
 
+# Check the 38,000+ lines of behavior tests one file at a time, each under 6,000 lines.
+# Files run one after another; the largest full analysis peaks near 6.3 GB, so do not run several lint.sh at once.
 for script in "${scripts[@]}"; do
   if [ -f "$SCRIPT_DIR/$script" ]; then
     echo "Checking $script..."
@@ -46,8 +57,6 @@ for script in "${scripts[@]}"; do
       dotfiles/.gpg-agent-*) opts=(-e SC2155) ;;
       # Follow the sourced lib/ modules and report their warnings in this joint run.
       install.sh | uninstall.sh | enable-autologin.sh | tests/render-xinitrc.sh) opts=(-x -a) ;;
-      # Full dataflow analysis of the 21,000+ line test suite needs about 13 GB of memory.
-      tests/run.sh) opts=(--extended-analysis=false) ;;
     esac
     shellcheck "${opts[@]}" "$SCRIPT_DIR/$script"
   else

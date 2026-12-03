@@ -63,13 +63,16 @@ lightXDM/
 │   ├── polkit-support.md
 │   └── startx-autologin.md
 ├── tests/
+│   ├── cases/             # behavior test groups by feature, sourced by run.sh in a fixed order
 │   ├── check_repo_integrity.py  # verifies aurgen manifest, ALPM hook, frozen SHA-256 files, and -B Python hygiene
 │   ├── docker-arch.sh     # real PAM checks in an Arch container (needs Docker)
+│   ├── fixtures.sh        # shared counters, stubs and fixtures that run.sh sources before the cases
 │   ├── qemu-arch.sh       # real TTY1 logins in QEMU VMs (needs Docker and KVM)
 │   ├── qemu/
 │   │   ├── build-image.sh  # builds the VM image in a privileged Arch container
 │   │   └── vmtest.py       # boots one VM, installs, types the TTY1 login, checks the session
-│   ├── run.sh             # behavior suite and Python unit tests (--strict fails on skipped checks; --help)
+│   ├── render-xinitrc.sh  # renders a bundled X11 launcher from lib/x11-startup.sh
+│   ├── run.sh             # behavior suite entry point and Python unit tests (--strict fails on skipped checks; --help)
 │   ├── template-history.sh  # prints or --check-verifies dotfiles/template-history.sha256 from git history
 │   ├── test_repo_checks.py  # unit tests for check_repo_integrity.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
 │   └── test_vmtest.py     # host-side unit tests for qemu/vmtest.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)

@@ -1,0 +1,5793 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Preflight, doctor, and recovery checks for the system and the user's session.
+# shellcheck shell=bash source-path=SCRIPTDIR/../..
+# shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
+
+# --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
+# reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.
+pf_link_report=""
+ln -s "$preflight_home" "$preflight_dir/home_link"
+chmod 755 "$preflight_dir"
+pf_link_real="$(readlink -f "$preflight_home")"
+pf_link_top="$(readlink -f "$preflight_dir")"
+run_pf_link() {
+  env -i HOME="$1" USER=testuser PATH="$preflight_bin" LIGHTXDM_TRUSTED_ROOT="$preflight_dir" \
+    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" "${@:2}" 2>&1
+}
+chmod g+w "$preflight_dir"
+pf_link_rc=0
+pf_link_out="$(run_pf_link "$preflight_dir/home_link" --preflight)" || pf_link_rc=$?
+pf_link_js_rc=0
+pf_link_js="$(run_pf_link "$preflight_dir/home_link" --preflight --json)" || pf_link_js_rc=$?
+chmod g-w "$preflight_dir"
+if [[ $pf_link_rc -ne 1 || $pf_link_js_rc -ne 1 || "$pf_link_out" != *"Preflight: FAIL (1 blocker(s)"* ||
+  "$pf_link_out" != *"Home directory: FAIL ($preflight_dir/home_link is a symlink to $pf_link_real, and $pf_link_top is writable by group or others;"* ]] ||
+  ! JSON_OUT="$pf_link_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False, d
+assert [c["status"] for c in d["checks"] if c["name"] == "Home directory"] == ["fail"], d["checks"]
+PY
+then
+  pf_link_report+=" [untrusted rc=$pf_link_rc/$pf_link_js_rc out=$pf_link_out json=$pf_link_js]"
+fi
+for pf_link_args in "--preflight" "--preflight --json"; do
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  pf_link_out="$(run_pf_link "$preflight_dir/home_link" $pf_link_args)" || true
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  pf_link_want="$(run_pf_link "$pf_link_real" $pf_link_args)" || true
+  if [[ -z "$pf_link_want" || "$pf_link_out" != "$pf_link_want" ]]; then
+    pf_link_report+=" [trusted $pf_link_args: out=$pf_link_out want=$pf_link_want]"
+  fi
+done
+rm -f "$preflight_dir/home_link"
+if [[ -z "$pf_link_report" ]]; then
+  pass "install.sh --preflight blocks on a home symlink root alone does not control and follows one it does"
+else
+  fail "install.sh --preflight home symlink:$pf_link_report"
+fi
+# With no seam, /bin -> usr/bin leads outside the user's ownership. In a user namespace the
+# ownership check may already fail on an ancestor of /usr/bin.
+if [[ $EUID -ne 0 && -L /bin && "$(readlink -f /bin)" == /usr/bin && ! -O /usr/bin ]]; then
+  pf_link_problem="/bin is a symlink to /usr/bin, and "
+  if [[ "$(stat -c %u /usr/bin)" == 0 ]]; then
+    pf_link_problem+="/usr/bin is owned by uid 0, not uid $EUID;"
+  fi
+  pf_link_rc=0 pf_link_un_rc=0
+  pf_link_out="$(timeout 60 env -i HOME=/bin USER=testuser PATH="$preflight_bin" "${preflight_env[@]}" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_link_rc=$?
+  pf_link_un="$(timeout 60 env -u TARGET_HOME -u SUDO_USER HOME=/bin USER=testuser bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || pf_link_un_rc=$?
+  if [[ $pf_link_rc -eq 1 && $pf_link_un_rc -eq 1 &&
+    "$pf_link_out" == *"Home directory: FAIL ($pf_link_problem"* && "$pf_link_un" == *"$pf_link_problem"* ]] &&
+    has_home_correction_advice "$pf_link_out" && has_home_correction_advice "$pf_link_un"; then
+    pass "install.sh --preflight and uninstall.sh --dry-run refuse HOME=/bin and advise correcting the account's home"
+  else
+    fail "HOME=/bin: rc=$pf_link_rc/$pf_link_un_rc preflight=$pf_link_out uninstall=$pf_link_un"
+  fi
+else
+  skip "HOME=/bin correction advice (needs a non-root run and /bin -> usr/bin owned by another user)"
+fi
+# --preflight blocks, with no next step, on a HOME the writers refuse: missing, a regular file, empty or unset. The
+# install record stays readable through XDG_STATE_HOME and, with no passwd entry, the login shell is unknown: the
+# --update and --setup-shell hints, which refuse that home as well, apply once the Home directory check passes.
+pf_home_report=""
+pf_home_bin="$preflight_dir/no_passwd_bin" pf_home_state="$preflight_dir/home_state"
+mkdir -p "$pf_home_bin" "$pf_home_state/lightxdm"
+printf '#!/bin/sh\nexit 2\n' >"$pf_home_bin/getent"
+chmod +x "$pf_home_bin/getent"
+printf 'de=gnome\nno_packages=0\n' >"$pf_home_state/lightxdm/install-choices"
+: >"$preflight_dir/home_file"
+run_pf_home() {
+  env -i ${pf_home_case:+"$pf_home_case"} USER=testuser PATH="$pf_home_bin:$preflight_bin" XDG_STATE_HOME="$pf_home_state" \
+    PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" ${pf_home_xtrace:+-x} "$REPO_ROOT/install.sh" "$@"
+}
+for pf_home_case in "HOME=$preflight_dir/missing_home" "HOME=$preflight_dir/home_file" "HOME=" ""; do
+  pf_home_want="${pf_home_case#HOME=}"
+  pf_home_want="${pf_home_want:-<unset>}"
+  pf_home_rc=0
+  pf_home_out="$(run_pf_home --preflight 2>&1)" || pf_home_rc=$?
+  pf_home_js_rc=0
+  pf_home_js="$(run_pf_home --preflight --json 2>&1)" || pf_home_js_rc=$?
+  if [[ $pf_home_rc -ne 1 || $pf_home_js_rc -ne 1 || "$pf_home_out" != *"Home directory: FAIL ($pf_home_want)"* ||
+    "$pf_home_out" != *"Preflight: FAIL (1 blocker(s)"* || "$pf_home_out" == *"Next step:"* ||
+    "$pf_home_out" != *"Login shell: unknown (non-bash users see: $CMD_INSTALL --setup-shell <zsh|fish> once the Home directory check passes (or: $CMD_INSTALL --shell-snippet <zsh|fish>))"* ||
+    "$pf_home_out" != *"Existing setup: recorded for gnome — run: $CMD_INSTALL --update --dry-run once the Home directory check passes (or $CMD_INSTALL --status / --doctor)"* ]] ||
+    ! JSON_OUT="$pf_home_js" WANT="$pf_home_want" CMD="$CMD_INSTALL" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False and d["blockers"] == 1 and d["next_step"] is None, d
+assert [c["detail"] for c in d["checks"] if c["name"] == "Home directory"] == [os.environ["WANT"]], d["checks"]
+cmd, wait = os.environ["CMD"], " once the Home directory check passes"
+details = {c["name"]: c["detail"] for c in d["checks"]}
+assert details["Login shell"] == f"non-bash users see: {cmd} --setup-shell <zsh|fish>{wait} (or: {cmd} --shell-snippet <zsh|fish>)", details
+assert details["Existing setup"] == f"recorded for gnome — run: {cmd} --update --dry-run{wait} (or {cmd} --status / --doctor)", details
+PY
+  then
+    pf_home_report+=" [${pf_home_case:-HOME unset}: rc=$pf_home_rc/$pf_home_js_rc out=$pf_home_out json=$pf_home_js]"
+  fi
+done
+# A safe home keeps both hints plain under bash -x too: install.sh traces to its own descriptor, so the Home directory
+# check's captured output holds no trace lines.
+pf_home_out="$(pf_home_case="HOME=$preflight_home" pf_home_xtrace=1 run_pf_home --preflight 2>/dev/null)" || true
+pf_home_js="$(pf_home_case="HOME=$preflight_home" run_pf_home --preflight --json 2>&1)" || true
+if [[ "$pf_home_out" != *"Login shell: unknown (non-bash users see: $CMD_INSTALL --setup-shell <zsh|fish> (or: $CMD_INSTALL --shell-snippet <zsh|fish>))"* ||
+  "$pf_home_out" != *"Existing setup: recorded for gnome — run: $CMD_INSTALL --update --dry-run (or $CMD_INSTALL --status / --doctor)"* ]] ||
+  ! JSON_OUT="$pf_home_js" CMD="$CMD_INSTALL" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+cmd = os.environ["CMD"]
+details = {c["name"]: c["detail"] for c in d["checks"]}
+assert details["Login shell"] == f"non-bash users see: {cmd} --setup-shell <zsh|fish> (or: {cmd} --shell-snippet <zsh|fish>)", details
+assert details["Existing setup"] == f"recorded for gnome — run: {cmd} --update --dry-run (or {cmd} --status / --doctor)", details
+PY
+then
+  pf_home_report+=" [safe home: out=$pf_home_out json=$pf_home_js]"
+fi
+# Named with two trailing slashes, a home link root alone does not control fails the Home directory check, while the
+# shell hook checks, which strip one slash, accept it: the --setup-shell hint for a missing or an outdated zsh hook
+# waits as well, and stays plain once the link is trusted (run_pf_link's seam, as in the home symlink test above).
+pf_home_hooks="$preflight_dir/slash_home"
+mkdir -p "$pf_home_hooks"
+ln -s "$pf_home_hooks" "$preflight_dir/slash_link"
+for pf_home_hook in missing outdated; do
+  pf_home_want="Login shell: WARN (/usr/bin/zsh does not read ~/.bash_profile — run: $CMD_INSTALL --setup-shell zsh (or: $CMD_INSTALL --shell-snippet zsh >> ~/.zprofile))"
+  if [[ "$pf_home_hook" == outdated ]]; then
+    printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'exec startx' '# <<< lightXDM TTY1 auto-start <<<' >"$pf_home_hooks/.zprofile"
+    pf_home_want="Login shell: WARN (/usr/bin/zsh — managed TTY1 hook in ~/.zprofile is outdated — update with: $CMD_INSTALL --setup-shell zsh)"
+  fi
+  chmod g+w "$preflight_dir"
+  pf_home_out="$(run_pf_link "$preflight_dir/slash_link//" --preflight)" || true
+  chmod g-w "$preflight_dir"
+  pf_home_safe="$(run_pf_link "$preflight_dir/slash_link//" --preflight)" || true
+  # Every --setup-shell left after dropping the qualified ones is a hint that does not wait.
+  pf_home_plain="${pf_home_out//"--setup-shell zsh once the Home directory check passes"/}"
+  if [[ "$pf_home_out" != *"Home directory: FAIL ($preflight_dir/slash_link// is a symlink to "* ||
+    "$pf_home_out" != *"Login shell: WARN (/usr/bin/zsh "* || "$pf_home_plain" == *--setup-shell* ||
+    "$pf_home_safe" != *"$pf_home_want"* || "$pf_home_safe" == *"once the Home directory check passes"* ]]; then
+    pf_home_report+=" [untrusted home link// with a $pf_home_hook zsh hook: out=$pf_home_out trusted=$pf_home_safe]"
+  fi
+done
+rm -rf "$preflight_dir/home_file" "$pf_home_bin" "$pf_home_state" "$pf_home_hooks" "$preflight_dir/slash_link"
+if [[ -z "$pf_home_report" ]]; then
+  pass "install.sh --preflight blocks with no next step on a missing, non-directory, empty or unset HOME, as the writers do, and words its --update and --setup-shell hints for after the Home directory check passes"
+else
+  fail "install.sh --preflight unsafe HOME:$pf_home_report"
+fi
+
+# --preflight warns (or reports info when install-choices records no_keyring=1) when a TTY1 autologin drop-in is active
+pf_auto_dir="$preflight_dir/autologin_fixtures"
+pf_auto_home_plain="$pf_auto_dir/home_plain"
+pf_auto_home_keyring="$pf_auto_dir/home_keyring"
+pf_auto_home_nokeyring="$pf_auto_dir/home_nokeyring"
+pf_auto_dropin_lxdm="$pf_auto_dir/getty_lxdm.d"
+pf_auto_dropin_foreign="$pf_auto_dir/getty_foreign.d"
+pf_auto_dropin_reset="$pf_auto_dir/getty_reset.d"
+mkdir -p "$pf_auto_home_plain" "$pf_auto_home_keyring/.local/state/lightxdm" "$pf_auto_home_nokeyring/.local/state/lightxdm" \
+  "$pf_auto_dropin_lxdm" "$pf_auto_dropin_foreign" "$pf_auto_dropin_reset"
+printf 'de=xfce\nno_packages=0\nkeyring=gnome\nno_keyring=0\n' >"$pf_auto_home_keyring/.local/state/lightxdm/install-choices"
+printf 'de=xfce\nno_packages=0\nno_keyring=1\n' >"$pf_auto_home_nokeyring/.local/state/lightxdm/install-choices"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$pf_auto_dropin_foreign/autologin.conf"
+printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\nExecStart=-/usr/bin/agetty --noclear %%I \$TERM\n" >"$pf_auto_dropin_reset/autologin.conf"
+
+pf_auto_ok=1
+pf_auto_report=""
+set +e
+pf_auto_lxdm_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_lxdm_rc=$?
+pf_auto_lxdm_js="$(env -i HOME="$pf_auto_home_keyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_lxdm.err")"
+pf_auto_lxdm_js_rc=$?
+
+pf_auto_foreign_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_foreign_rc=$?
+pf_auto_foreign_js="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_foreign.err")"
+pf_auto_foreign_js_rc=$?
+
+pf_auto_info_lxdm_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_info_lxdm_rc=$?
+pf_auto_info_lxdm_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_lxdm.err")"
+pf_auto_info_lxdm_js_rc=$?
+
+pf_auto_info_foreign_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_info_foreign_rc=$?
+pf_auto_info_foreign_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_foreign.err")"
+pf_auto_info_foreign_js_rc=$?
+
+pf_auto_reset_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_reset" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_reset_rc=$?
+# A legacy install-choices (no no_keyring= line) whose keyring unlock was removed by hand reports info.
+mkdir -p "$pf_auto_dir/home_removed/.local/state/lightxdm"
+printf 'de=xfce\nno_packages=0\n' >"$pf_auto_dir/home_removed/.local/state/lightxdm/install-choices"
+printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$pf_auto_dir/login_removed"
+pf_auto_removed_out="$(env -i HOME="$pf_auto_dir/home_removed" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  LOGIN_FILE="$pf_auto_dir/login_removed" PAM_KEYRING_STATE="$pf_auto_dir/missing-pam-keyring" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_auto_removed_rc=$?
+set -e
+
+if [[ $pf_auto_lxdm_rc -ne 0 ||
+  "$pf_auto_lxdm_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  "$pf_auto_lxdm_out" != *"Preflight: PASS"* ||
+  $pf_auto_foreign_rc -ne 0 ||
+  "$pf_auto_foreign_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
+  "$pf_auto_foreign_out" != *"Preflight: PASS"* ||
+  $pf_auto_info_lxdm_rc -ne 0 ||
+  "$pf_auto_info_lxdm_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_info_lxdm_out" != *"TTY1 autologin: "*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  $pf_auto_info_foreign_rc -ne 0 ||
+  "$pf_auto_info_foreign_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_info_foreign_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
+  $pf_auto_reset_rc -ne 0 ||
+  "$pf_auto_reset_out" == *"TTY1 autologin"* ||
+  $pf_auto_removed_rc -ne 0 ||
+  "$pf_auto_removed_out" == *"TTY1 autologin: WARN"* ||
+  "$pf_auto_removed_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"* ||
+  $pf_auto_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_lxdm.err" ||
+  $pf_auto_foreign_js_rc -ne 0 || -s "$pf_auto_dir/js_foreign.err" ||
+  $pf_auto_info_lxdm_js_rc -ne 0 || -s "$pf_auto_dir/js_info_lxdm.err" ||
+  $pf_auto_info_foreign_js_rc -ne 0 || -s "$pf_auto_dir/js_info_foreign.err" ]] ||
+  ! LXDM_JSON="$pf_auto_lxdm_js" FOREIGN_JSON="$pf_auto_foreign_js" \
+    INFO_LXDM_JSON="$pf_auto_info_lxdm_js" INFO_FOREIGN_JSON="$pf_auto_info_foreign_js" \
+    LXDM_FILE="$pf_auto_dropin_lxdm/lightxdm-autologin.conf" \
+    FOREIGN_FILE="$pf_auto_dropin_foreign/autologin.conf" \
+    EXP_CMD="$CMD_AUTOLOGIN" \
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+lxdm = json.loads(os.environ["LXDM_JSON"])
+foreign = json.loads(os.environ["FOREIGN_JSON"])
+info_lxdm = json.loads(os.environ["INFO_LXDM_JSON"])
+info_foreign = json.loads(os.environ["INFO_FOREIGN_JSON"])
+lxdm_file = os.environ["LXDM_FILE"]
+foreign_file = os.environ["FOREIGN_FILE"]
+exp_cmd = os.environ["EXP_CMD"]
+
+assert lxdm["ready"] is True and lxdm["status"] == "warn" and lxdm["warnings"] == 1, lxdm
+lxdm_chk = {c["name"]: c for c in lxdm["checks"]}["TTY1 autologin"]
+assert lxdm_chk["status"] == "warn" and lxdm_file in lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in lxdm_chk["detail"], lxdm_chk
+
+assert foreign["ready"] is True and foreign["status"] == "warn" and foreign["warnings"] == 1, foreign
+for_chk = {c["name"]: c for c in foreign["checks"]}["TTY1 autologin"]
+assert for_chk["status"] == "warn" and foreign_file in for_chk["detail"] and f"sudo rm {foreign_file} && sudo systemctl daemon-reload" in for_chk["detail"], for_chk
+
+assert info_lxdm["ready"] is True and info_lxdm["status"] == "pass" and info_lxdm["warnings"] == 0, info_lxdm
+info_lxdm_chk = {c["name"]: c for c in info_lxdm["checks"]}["TTY1 autologin"]
+assert info_lxdm_chk["status"] == "info" and lxdm_file in info_lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in info_lxdm_chk["detail"], info_lxdm_chk
+
+assert info_foreign["ready"] is True and info_foreign["status"] == "pass" and info_foreign["warnings"] == 0, info_foreign
+info_for_chk = {c["name"]: c for c in info_foreign["checks"]}["TTY1 autologin"]
+assert info_for_chk["status"] == "info" and foreign_file in info_for_chk["detail"] and f"sudo rm {foreign_file} && sudo systemctl daemon-reload" in info_for_chk["detail"], info_for_chk
+PY
+then
+  pf_auto_ok=0
+  pf_auto_report+=" [lxdm=$pf_auto_lxdm_rc:$pf_auto_lxdm_out | foreign=$pf_auto_foreign_rc:$pf_auto_foreign_out | info_lxdm=$pf_auto_info_lxdm_rc:$pf_auto_info_lxdm_out | info_foreign=$pf_auto_info_foreign_rc:$pf_auto_info_foreign_out | reset=$pf_auto_reset_rc:$pf_auto_reset_out | removed=$pf_auto_removed_rc:$pf_auto_removed_out]"
+fi
+
+if [[ $pf_auto_ok -eq 1 ]]; then
+  pass "install.sh --preflight warns (or reports info with no_keyring=1) when a lightXDM or foreign TTY1 autologin drop-in is active"
+else
+  fail "install.sh --preflight autologin drop-in check:$pf_auto_report"
+fi
+
+doctor_dir="$TMP_DIR/doctor_test"
+doctor_home="$doctor_dir/home"
+doctor_state="$doctor_dir/state"
+doctor_bin="$doctor_dir/bin"
+doctor_etc="$doctor_dir/etc"
+doctor_root="$doctor_dir/sysroot"
+rm -rf "$doctor_dir"
+mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
+
+ln -sf "$STUB_BIN/stat" "$doctor_bin/stat"
+cp "$preflight_bin/id" "$doctor_bin/id"
+cat >"$doctor_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${DOCTOR_SUDO_LOG:?}"
+exit 1
+EOF
+cat >"$doctor_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf '%s\n' "${FAKE_GETTY_STATE:-enabled}" ;;
+  is-enabled:sddm.service) printf '%s\n' "${FAKE_SDDM_STATE:-disabled}" ;;
+  is-enabled:lightdm.service) printf '%s\n' "${FAKE_LIGHTDM_STATE:-disabled}" ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\nsddm.service disabled\nlightdm.service disabled\n' ;;
+esac
+EOF
+cat >"$doctor_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
+fi
+EOF
+cat >"$doctor_bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -Qqo) printf 'pambase\n' ;;
+  -Qii) printf '%s [unmodified]\n' "${LOGIN_FILE:-/etc/pam.d/login}" ;;
+esac
+EOF
+cat >"$doctor_bin/startx" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"$doctor_bin/startxfce4" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+# Shadows any real homectl: accounts are not homed unless DOCTOR_HOMECTL_HOMED=1.
+cat >"$doctor_bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${DOCTOR_HOMECTL_HOMED:-0}" == 1 && "$1" == inspect ]]; then
+  echo "User $2 (60001)"
+  exit 0
+fi
+exit 1
+EOF
+cat >"$doctor_root/usr/bin/gnome-session" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+touch "$doctor_root/usr/lib/security/pam_gnome_keyring.so"
+cat >"$doctor_bin/locale" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-a" ]]; then
+  if [[ -n "${DOCTOR_LOCALE_A:-}" ]]; then
+    printf '%s\n' "$DOCTOR_LOCALE_A"
+  else
+    printf 'C\nC.utf8\nPOSIX\nen_US.utf8\ntr_TR.utf8\n'
+  fi
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
+
+run_doctor_cmd() {
+  # DOCTOR_TIMEOUT bounds a run that could block on a FIFO launcher.
+  ${DOCTOR_TIMEOUT:+timeout "$DOCTOR_TIMEOUT"} env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$doctor_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$doctor_state" \
+    SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="${DOCTOR_DM_STATE_FILE:-$doctor_etc/lightxdm/disabled-display-managers}" \
+    DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" \
+    DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+    LOCALE_CONF="${DOCTOR_LOCALE_CONF:-$LOCALE_CONF}" \
+    NVIDIA_DRM_MODESET="${DOCTOR_NVIDIA_DRM_MODESET:-$NVIDIA_DRM_MODESET}" \
+    XAUTHORITY_FILE="${DOCTOR_XAUTHORITY_FILE:-${XAUTHORITY_FILE:-}}" \
+    KERNEL_MODULES_DIR="${DOCTOR_KERNEL_MODULES_DIR:-$KERNEL_MODULES_DIR}" \
+    KBD_MODEL_MAP="${DOCTOR_KBD_MODEL_MAP:-$KBD_MODEL_MAP}" \
+    VCONSOLE_CONF="${DOCTOR_VCONSOLE_CONF:-${VCONSOLE_CONF:-/nonexistent}}" \
+    X11_KEYBOARD_CONF="${DOCTOR_X11_KEYBOARD_CONF:-${X11_KEYBOARD_CONF:-/nonexistent}}" \
+    KXKB_CONF="${DOCTOR_KXKB_CONF-${KXKB_CONF:-/nonexistent}}" \
+    GSETTINGS_BIN="${DOCTOR_GSETTINGS_BIN-${GSETTINGS_BIN:-/nonexistent}}" \
+    XFCE_KEYBOARD_CONF="${DOCTOR_XFCE_KEYBOARD_CONF-${XFCE_KEYBOARD_CONF:-/nonexistent}}" \
+    LXQT_KEYBOARD_CONF="${DOCTOR_LXQT_KEYBOARD_CONF-${LXQT_KEYBOARD_CONF:-/nonexistent}}" \
+    SWAY_CONF="${DOCTOR_SWAY_CONF-${SWAY_CONF:-/nonexistent}}" \
+    HYPRLAND_CONF="${DOCTOR_HYPRLAND_CONF-${HYPRLAND_CONF:-/nonexistent}}" \
+    PATH="$doctor_bin:/usr/bin:/bin" \
+    ${DOCTOR_UNSET_HOME:+env -u HOME} bash ${DOCTOR_XTRACE:+-x} "$REPO_ROOT/install.sh" "$@"
+}
+
+reset_doctor_gnome_fixture() {
+  rm -rf "$doctor_home" "$doctor_state" "$doctor_etc" "$doctor_dir/sudo.log"
+  mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state/lightxdm" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d"
+  mkdir -p "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/gnome-session"
+  chmod +x "$doctor_root/usr/bin/gnome-session"
+  : >"$doctor_root/usr/lib/security/pam_gnome_keyring.so"
+
+  cat >"$doctor_state/lightxdm/install-choices" <<'EOF'
+de=gnome
+no_packages=1
+EOF
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$doctor_home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
+  install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$doctor_home/.gpg-agent-gnome"
+  install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$doctor_home/$gpg_tty_entry"
+  chmod 755 "$doctor_home/.wayland-session"
+  printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+  cp "$REPO_ROOT/pam/gnome-session-type.conf" "$doctor_etc/lightxdm/gnome-session-type.conf"
+  cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+  sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+  cat >"$doctor_etc/pam.d/login.lightxdm.bak" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+}
+# The update command the doctor's remedies name: lightxdm-update when its PATH has the package's command.
+doctor_update_cmd="$CMD_INSTALL --update"
+if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+  doctor_update_cmd=lightxdm-update
+fi
+
+doctor_ok=1
+doctor_report=""
+
+help_doc_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1 || true)"
+if [[ "$help_doc_out" != *"--doctor"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing --doctor from --help;"
+fi
+
+# Fresh uninstalled tree must fail cleanly without sudo
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL"* || "$doc_out" != *"Doctor: FAIL"* || "$doc_out" == *"active on TTY1"* ]]; then
+  doctor_ok=0
+  doctor_report+=" fresh-uninstalled rc=$doc_rc out=[$doc_out];"
+fi
+
+# Healthy GNOME Wayland install
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Auto-start status: ok (not paused)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" healthy-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# Healthy X11 xfce install
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" healthy-x11 rc=$doc_rc out=[$doc_out];"
+fi
+
+# X11 shadowed by executable ~/.wayland-session
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Wayland launcher shadow: FAIL"* || "$doc_out" != *"shadows X11"* || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" x11-shadowed rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_shadow="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_shadow.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_shadow.err" ]] ||
+  ! JSON_OUT="$doc_js_shadow" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Wayland launcher shadow"]["status"] == "fail"
+assert "shadows X11" in checks["Wayland launcher shadow"]["detail"]
+assert checks["Session launcher"]["status"] == "ok"
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+PY
+then
+  doctor_ok=0
+  doctor_report+=" x11-shadowed-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_shadow.err") out=[$doc_js_shadow];"
+fi
+
+# A FIFO or an executable directory ~/.wayland-session shadows nothing (the login hooks need a regular file),
+# but --recover and installs stop on it
+for doc_wl_kind in fifo dir; do
+  rm -f "$doctor_home/.wayland-session"
+  if [[ "$doc_wl_kind" == fifo ]]; then
+    mkfifo "$doctor_home/.wayland-session"
+  else
+    mkdir -m 755 "$doctor_home/.wayland-session"
+  fi
+  doc_rc=0
+  doc_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  rm -rf "$doctor_home/.wayland-session"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Wayland launcher: FAIL ($doctor_home/.wayland-session is not a regular file, so --recover and installs stop on it — move it aside)"* ||
+    "$doc_out" == *"shadows X11"* || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *"Doctor: FAIL"* ]]; then
+    doctor_ok=0
+    doctor_report+=" x11-$doc_wl_kind-wl rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
+# Non-executable ~/.wayland-session for Wayland
+reset_doctor_gnome_fixture
+chmod 644 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"not executable"* || "$doc_out" != *"chmod +x ~/.wayland-session"* ]]; then
+  doctor_ok=0
+  doctor_report+=" nonexec-wayland rc=$doc_rc out=[$doc_out];"
+fi
+
+# Invalid bash syntax in ~/.wayland-session
+reset_doctor_gnome_fixture
+printf '#!/usr/bin/env bash\nif true; then\nexec /usr/bin/gnome-session\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session syntax: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" bad-syntax rc=$doc_rc out=[$doc_out];"
+fi
+
+# Missing Wayland session binary
+reset_doctor_gnome_fixture
+rm -f "$doctor_root/usr/bin/gnome-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-session-bin rc=$doc_rc out=[$doc_out];"
+fi
+
+# Missing keyring .so module
+reset_doctor_gnome_fixture
+rm -f "$doctor_root/usr/lib/security/pam_gnome_keyring.so"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM keyring module: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-so rc=$doc_rc out=[$doc_out];"
+fi
+
+# zsh and fish login shell checks (missing vs without install-choices vs unsafe/read-only fallback vs snippet-present)
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--setup-shell zsh (or:"*"--fix)"* || "$doc_out" == *"--shell-snippet"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-zsh rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--setup-shell fish (or:"*"--fix)"* || "$doc_out" == *"--shell-snippet"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-fish rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"lacks TTY1 auto-start block in ~/.zprofile — run:"*"--setup-shell zsh)"* ||
+  "$doc_out" == *"--fix"* || "$doc_out" == *"--shell-snippet"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-zsh-no-choices rc=$doc_rc out=[$doc_out];"
+fi
+reset_doctor_gnome_fixture
+doc_rc=0
+# shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+doc_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  HOME="$doctor_home" USER="testuser" FAKE_SHELL=/usr/bin/zsh \
+  XDG_STATE_HOME="$doctor_state" SESSION_ROOT="$doctor_root" \
+  LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+  AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+  LOCALE_CONF="$LOCALE_CONF" NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+  KBD_MODEL_MAP="$KBD_MODEL_MAP" VCONSOLE_CONF=/nonexistent X11_KEYBOARD_CONF=/nonexistent KXKB_CONF=/nonexistent \
+  GSETTINGS_BIN=/nonexistent XFCE_KEYBOARD_CONF=/nonexistent LXQT_KEYBOARD_CONF=/nonexistent SWAY_CONF=/nonexistent HYPRLAND_CONF=/nonexistent PATH="$doctor_bin:/usr/bin:/bin" \
+  bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_doctor 0' _ "$REPO_ROOT" 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
+  "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-zsh-fallback rc=$doc_rc out=[$doc_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  printf '# read-only zprofile without trigger\n' >"$doctor_home/.zprofile"
+  chmod 444 "$doctor_home/.zprofile"
+  doc_rc=0
+  doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 644 "$doctor_home/.zprofile"
+  rm -f "$doctor_home/.zprofile"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"add the block printed by:"*"--shell-snippet zsh"* ||
+    "$doc_out" == *">>"* || "$doc_out" == *"--setup-shell zsh"* ]]; then
+    doctor_ok=0
+    doctor_report+=" readonly-zsh-fallback rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$doctor_home/.zprofile"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/zsh via ~/.zprofile)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" valid-zsh rc=$doc_rc out=[$doc_out];"
+fi
+
+mkdir -p "$doctor_home/.config/fish"
+bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$doctor_home/.config/fish/config.fish"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/fish via ~/.config/fish/config.fish)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" valid-fish rc=$doc_rc out=[$doc_out];"
+fi
+
+# no-autostart pause detection (Wayland/X11 with and without session-journal); GNOME runs as systemd user services,
+# so without capture its advice names the user journal, not the lightxdm tag
+reset_doctor_gnome_fixture
+: >"$doctor_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* || "$doc_out" != *"journalctl --user -b"* ||
+  "$doc_out" == *"journalctl -b -t lightxdm"* || "$doc_out" == *"Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-wayland-no-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_home/.config/lightxdm/session-journal"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" == *"Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-wayland-with-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"~/.local/share/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"journalctl"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-no-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_x11_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"$doctor_dir/custom_x11_data/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"journalctl"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-custom-xdg rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_home/.config/lightxdm/session-journal"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" == *"Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-with-journal rc=$doc_rc out=[$doc_out];"
+fi
+
+# A dangling no-autostart link pauses nothing (the shipped gates test -e): --doctor reports auto-start as not paused
+# with no "Auto-start pause" check in text or --json, and --fix --dry-run finds nothing to fix
+reset_doctor_gnome_fixture
+ln -s "$doctor_dir/missing-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" != *"Auto-start status: ok (not paused)"* ||
+  "$doc_out" == *"Auto-start pause"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_dangling="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dangling.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_dangling.err" ]] ||
+  ! JSON_OUT="$doc_js_dangling" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert d["healthy"] is True, d
+assert "Auto-start pause" not in checks, checks
+assert checks["Auto-start status"]["status"] == "ok", checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dangling.err") out=[$doc_js_dangling];"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-dangling-link-fix rc=$doc_rc out=[$doc_out];"
+fi
+
+# A link to an existing no-autostart (a stow-managed marker, say) still pauses auto-start, as the gates follow it:
+# --doctor fails "Auto-start pause" and --fix --dry-run plans the marker's removal
+reset_doctor_gnome_fixture
+: >"$doctor_dir/real-no-autostart"
+ln -s "$doctor_dir/real-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-target-link rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"Remove auto-start pause marker: $doctor_home/.config/lightxdm/no-autostart"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-target-link-fix rc=$doc_rc out=[$doc_out];"
+fi
+
+# A pause marker --recover cannot delete gets the remedy --recover gives, in the Wayland, session-journal and X11
+# advice alike: a directory is moved aside (the home has a space, so the pin checks the quoting), and a read-only
+# ~/.config/lightxdm gets its permission fix first, as touching session-journal needs it too (root can write it). With
+# no desktop saved, the active ~/.xinitrc gives the X11 advice and an active ~/.wayland-session the Wayland one.
+# Plasma, GNOME and uwsm sessions run as systemd user services, so their advice names the user journal after that
+# fix: a saved plasma or gnome desktop (their rows have no ~/.wayland-session left, so the saved desktop alone tells),
+# or with none saved the active launcher's last exec line (the bundled Plasma one names startplasma-wayland second, and
+# uwsm start default is a uwsm start that unwrap_uwsm_start_exec refuses, also through an absolute path in
+# uwsm-path-nodesk or a printf %q escaped one in uwsm-escaped-nodesk, which joins as the shell joins it); sway and
+# uwsm app (uwsm-app-nodesk) keep the plain Wayland advice. Only the active launcher counts: x11-journal (an X11
+# desktop with capture on) keeps the plain capture advice with GNOME's ~/.wayland-session made non-executable, as the
+# doctor's shadow remedy leaves it. The recent case has no marker but two launches in the last 30 s: the doctor's
+# recent-launch warning names the user journal for the same sessions.
+doc_pause_home="$doctor_dir/home sp"
+doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
+for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk \
+  uwsm-path-nodesk uwsm-escaped-nodesk uwsm-app-nodesk sway-nodesk; do
+  for doc_pause_case in dir read-only recent; do
+    [[ $doc_pause_case != read-only || $EUID -ne 0 ]] || continue
+    doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
+    doc_pause_log='session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal)'
+    if [[ $doc_pause_branch == x11* ]]; then
+      printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
+    elif [[ $doc_pause_branch == plasma ]]; then
+      printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      mv "$doc_pause_home/.gpg-agent-gnome" "$doc_pause_home/.gpg-agent-kwallet"
+    fi
+    if [[ $doc_pause_branch == *journal ]]; then
+      : >"${doc_pause_marker%/*}/session-journal"
+      doc_pause_log='check logs: journalctl -b -t lightxdm'
+    fi
+    doc_pause_hint=""
+    [[ $doc_pause_branch == x11* || $doc_pause_branch == sway-nodesk || $doc_pause_branch == uwsm-app-nodesk ]] ||
+      doc_pause_hint='check journalctl --user -b (-b -1 after a reboot); '
+    doc_pause_log="$doc_pause_hint$doc_pause_log"
+    # With no desktop saved, the active launcher picks the advice. The nodesk branches get xfce's ~/.xinitrc: x11-nodesk
+    # removes the reset's ~/.wayland-session so the ~/.xinitrc is active, and in the others the executable
+    # ~/.wayland-session shadows it, so an ~/.xinitrc that is only present cannot pass for the active one. Paths are
+    # named in full: the reset set doctor_home for its own call only.
+    if [[ $doc_pause_branch == *-nodesk ]]; then
+      rm -f "$doctor_state/lightxdm/install-choices"
+      cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doc_pause_home/.xinitrc"
+    fi
+    case $doc_pause_branch in
+      x11-nodesk | plasma | gnome) rm -f "$doc_pause_home/.wayland-session" ;;
+      x11-journal) chmod a-x "$doc_pause_home/.wayland-session" ;;
+      plasma-nodesk) cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doc_pause_home/.wayland-session" ;;
+      uwsm-nodesk) printf '#!/bin/bash\nexec uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-path-nodesk) printf '#!/bin/bash\nexec /usr/bin/uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-escaped-nodesk) printf '#!/bin/bash\nexec /opt/my\\ apps/uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
+      uwsm-app-nodesk) printf '#!/bin/bash\nexec uwsm app -- sway\n' >"$doc_pause_home/.wayland-session" ;;
+      sway-nodesk) printf '#!/bin/bash\nexec sway\n' >"$doc_pause_home/.wayland-session" ;;
+    esac
+    if [[ $doc_pause_case == dir ]]; then
+      mkdir "$doc_pause_marker"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
+        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
+    elif [[ $doc_pause_case == read-only ]]; then
+      : >"$doc_pause_marker"
+      chmod 555 "${doc_pause_marker%/*}"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart)' \
+        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log"
+    else
+      printf -v doc_pause_now '%(%s)T' -1
+      printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
+      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal)' \
+        "$doc_pause_hint"
+    fi
+    doc_rc=0
+    doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "${doc_pause_marker%/*}"
+    # A warning leaves the exit code to the other rows, which some of these fixtures fail.
+    if [[ $doc_rc -gt 1 || ( $doc_pause_case != recent && $doc_rc -ne 1 ) || "$doc_out" != *"$doc_pause_want"* ]]; then
+      doctor_ok=0
+      doctor_report+=" pause-marker-$doc_pause_branch-$doc_pause_case rc=$doc_rc out=[$doc_out];"
+    fi
+  done
+done
+rm -rf "$doc_pause_home"
+
+# PAM login.pacnew package replacement + dropped keyring lines
+reset_doctor_gnome_fixture
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PAM keyring: FAIL"* || "$doc_out" != *"PAM GNOME session type: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced rc=$doc_rc out=[$doc_out];"
+fi
+# As --update decides: a pacman log that reaches back past the backup and pam-login-base, shows no .pacnew since and
+# shows an upgrade of the login file's package (the stub's pambase) logged within a minute after the file's ctime (a
+# silent upgrade of a file cleaned by hand) leaves only the waiting .pacnew; a .pacnew logged since, an earlier one
+# with no package change since, or an earlier one merged after the upgrade the hook's reminder followed keeps the
+# failure. The login file changes 2 s or more after the backup (reset_doctor_gnome_fixture writes pam-login-base
+# before it), so the hook-reminder log can put an upgrade between them.
+if ! touch_past "$doctor_etc/pam.d/login" "$(stat -c %Z -- "$doctor_etc/pam.d/login.lightxdm.bak")"; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced: the login file's ctime stayed within 2 s of the backup's;"
+fi
+for doc_log_case in "silent-upgrade|c+1:upgraded" "logged-merge|b+50:pacnew b+50:upgraded" \
+  "earlier-pacnew|b-100:pacnew b-100:upgraded" "hook-reminder|b-100:pacnew b-100:upgraded c-2:upgraded"; do
+  read -r -a doc_log_events <<<"${doc_log_case#*|}"
+  write_pacman_log "$doctor_dir/pacman.log" "$doctor_etc/pam.d/login" pambase 2000 "${doc_log_events[@]}"
+  doc_rc=0
+  doc_out="$(PACMAN_LOG_FILE="$doctor_dir/pacman.log" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$doc_log_case" == silent-upgrade\|* ]]; then
+    if [[ $doc_rc -ne 1 || "$doc_out" == *"appears replaced by package upgrade"* ||
+      "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ]]; then
+      doctor_ok=0
+      doctor_report+=" pacnew-replaced-${doc_log_case%%|*} rc=$doc_rc out=[$doc_out];"
+    fi
+  elif [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade"* ]]; then
+    doctor_ok=0
+    doctor_report+=" pacnew-replaced-${doc_log_case%%|*} rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -f "$doctor_dir/pacman.log"
+
+# PAM login.pacnew package replacement without PAM keyring record (--no-keyring GNOME)
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PAM GNOME session type: FAIL"* || "$doc_out" != *"--pam-only --de gnome --no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+# PAM login.pacnew package replacement without saved desktop drops --update from hint
+reset_doctor_gnome_fixture
+: >"$doctor_state/lightxdm/install-choices"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* ||
+  "$doc_out" != *"restore with: "*"install.sh --pam-only --de gnome)"* ||
+  "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced-no-saved-de rc=$doc_rc out=[$doc_out];"
+fi
+
+# Waiting login.pacnew on a no-keyring xfce install stays silent (even with a review backup and stock login), while a keyring install still warns
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"PAM .pacnew"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-waiting-no-keyring-xfce rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-waiting-keyring-xfce rc=$doc_rc out=[$doc_out];"
+fi
+
+# Missing GNOME session-type conf file while block present (keyring install: hint omits --no-keyring; no_keyring=1 install: hint carries --no-keyring)
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome --no-keyring)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"--pam-only --de gnome)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-unknown-de rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ]]; then
+  doctor_ok=0
+  doctor_report+=" missing-gnome-conf-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# Edited GNOME session-type PAM block requires manual removal or backup restore before running the restore/fix command
+reset_doctor_gnome_fixture
+sed -i '/gnome-session-type\.conf/d' "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block rc=$doc_rc out=[$doc_out];"
+fi
+
+printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome --no-keyring)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL"* ||
+  "$doc_out" != *"remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ]]; then
+  doctor_ok=0
+  doctor_report+=" edited-gnome-block-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# GNOME session-type conf file without PAM block fails on gnome, warns with gnome restore on unknown de, and warns with --fix on non-GNOME de
+reset_doctor_gnome_fixture
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM GNOME session type: FAIL (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* || "$doc_out" == *"--no-keyring"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+: >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --pam-only --de gnome)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-unknown-de rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" != *"install.sh --fix)"* || "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" file-without-block-non-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# GNOME session-type PAM block gated on another user warns with that user's name and the --pam-only fix
+reset_doctor_gnome_fixture
+sed -i 's/user != testuser/user != otheruser/' "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: WARN (configured for otheruser ($doctor_etc/lightxdm/gnome-session-type.conf) — rewrite for testuser with: "*"install.sh --pam-only --de gnome)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" other-user-gnome-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_other_gnome="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_other_gnome.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_other_gnome.err" ]] ||
+  ! JSON_OUT="$doc_js_other_gnome" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "warn", checks
+assert "otheruser" in checks["PAM GNOME session type"]["detail"], checks
+assert "--pam-only --de gnome" in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" other-user-gnome-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_gnome.err") out=[$doc_js_other_gnome];"
+fi
+
+# Non-GNOME install (xfce) with another user's GNOME PAM block treats it as configured without warning
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: ok ($doctor_etc/lightxdm/gnome-session-type.conf)"* ||
+  "$doc_out" == *"WARN"* || "$doc_out" == *"otheruser"* || "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS" ]]; then
+  doctor_ok=0
+  doctor_report+=" other-user-xfce-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_other_xfce="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_other_xfce.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_other_xfce.err" ]] ||
+  ! JSON_OUT="$doc_js_other_xfce" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "pass", d
+assert d["issues"] == 0 and d["warnings"] == 0, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "ok", checks
+assert "otheruser" not in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" other-user-xfce-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_other_xfce.err") out=[$doc_js_other_xfce];"
+fi
+
+# Non-GNOME install (xfce) carrying a GNOME PAM block for the current user warns with --fix
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"PAM GNOME session type: WARN ("*"fix with: "*"install.sh --fix)"* ||
+  "$doc_out" == *"--pam-only --de gnome"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" stale-non-gnome-xfce-block rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_stale_xfce="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_stale_xfce.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_stale_xfce.err" ]] ||
+  ! JSON_OUT="$doc_js_stale_xfce" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM GNOME session type"]["status"] == "warn", checks
+assert "fix with:" in checks["PAM GNOME session type"]["detail"], checks
+assert "--fix" in checks["PAM GNOME session type"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" stale-non-gnome-xfce-block-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_stale_xfce.err") out=[$doc_js_stale_xfce];"
+fi
+
+# Masked getty@tty1 + re-enabled DM
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(FAKE_GETTY_STATE=masked FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"getty@tty1.service: FAIL (masked"* || "$doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" masked-getty-dm rc=$doc_rc out=[$doc_out];"
+fi
+
+# Two enabled display managers name all units in disable hint
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(FAKE_SDDM_STATE=enabled FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm lightdm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service lightdm.service))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" two-dms-disable-hint rc=$doc_rc out=[$doc_out];"
+fi
+
+# An enabled sddm.service whose linked unit file systemctl link cannot put back (its target, opt/sddm.service, is itself
+# a link), with no display-manager.service: the hint names the link the disable deletes for good, as --preflight does.
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/opt" "$doctor_dir/opt-1.2"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt-1.2/sddm.service"
+ln -s -- "$doctor_dir/opt-1.2/sddm.service" "$doctor_dir/opt/sddm.service"
+ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+doc_rc=0
+doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (disabling sddm.service deletes $doctor_etc/systemd/system/sddm.service -> $doctor_dir/opt/sddm.service for good, which systemctl link cannot restore"* ||
+  "$doc_out" == *"sudo systemctl disable sddm.service"* ]]; then
+  doctor_ok=0
+  doctor_report+=" chained-dm-hand-hint rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf -- "$doctor_dir/opt" "$doctor_dir/opt-1.2"
+
+# An enabled lightdm with no state file: --fix records the unit for uninstall.sh, so the hint names it;
+# without a saved desktop --fix cannot run, so only the hand command is offered
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -e "$doctor_etc/lightxdm/disabled-display-managers" ||
+  "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable lightdm.service))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" unrecorded-dm-fix-hint rc=$doc_rc out=[$doc_out];"
+fi
+printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: sudo systemctl disable lightdm.service)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" no-de-dm-hand-hint rc=$doc_rc out=[$doc_out];"
+fi
+# An enabled sddm.service whose unit file is linked in from outside the unit path (systemctl enable /path for a WantedBy=
+# unit, no display-manager.service): the hand command links it back after the disable, with a saved desktop or not.
+for doc_dm_case in de no-de; do
+  reset_doctor_gnome_fixture
+  mkdir -p "$doctor_dir/opt"
+  printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt/sddm.service"
+  ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+  doc_dm_want="sudo systemctl disable sddm.service && sudo systemctl link -- $doctor_dir/opt/sddm.service"
+  if [[ "$doc_dm_case" == de ]]; then
+    doc_dm_want="disable with: $CMD_INSTALL --fix (or: $doc_dm_want)"
+  else
+    printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+    doc_dm_want="disable with: $doc_dm_want"
+  fi
+  doc_rc=0
+  doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm enabled — $doc_dm_want)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" linked-dm-hand-hint-$doc_dm_case rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -rf -- "$doctor_dir/opt"
+
+# A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: the
+# Display managers check fails with the move-aside remedy
+reset_doctor_gnome_fixture
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+printf -v doc_dm_remedy 'sudo mv -T --backup=numbered -- %q %q && sudo systemctl daemon-reload' \
+  "$doctor_etc/systemd/system/display-manager.service" "$doctor_etc/systemd/system/display-manager.service.lightxdm-moved"
+doc_rc=0
+doc_js_dm_unit="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dm_unit.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_dm_unit.err" ]] ||
+  ! JSON_OUT="$doc_js_dm_unit" REMEDY="$doc_dm_remedy" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is False and d["status"] == "fail", d
+dm = {c["name"]: c for c in d["checks"]}["Display managers"]
+assert dm["status"] == "fail" and "display-manager.service is a unit file" in dm["detail"], dm
+assert dm["detail"].endswith("move it aside with: " + os.environ["REMEDY"]), dm
+PY
+then
+  doctor_ok=0
+  doctor_report+=" dm-unit-file-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_unit.err") out=[$doc_js_dm_unit];"
+fi
+rm -f -- "$doctor_etc/systemd/system/display-manager.service"
+# While that check fails the install and --fix stop as well, so the --fix remedies for a GNOME PAM block left on an
+# xfce install and for a zsh login shell without the auto-start block or with an outdated one apply once it passes,
+# and with a refused home too once both checks pass (--recover waits for the Home directory check alone). A link
+# systemd starts at boot to a unit not enabled as a display manager fails it the same way, naming the target, and a
+# link to a stock display manager masked for this boot only (its file declares the alias) fails it with the unmask that
+# makes it an enabled unit --fix disables, text and JSON alike, so those remedies apply once it is unmasked (with a
+# refused home, once the Home directory check passes too); so does a link to sddm.service linked in from outside the
+# unit path and masked for this boot only, as the install links that file back after its disable. A link out of the unit
+# path to a copy of that enabled display manager, which disabling it would delete for good, fails it with the move: its
+# remedies wait for the check.
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_dir/kiosk.service"
+mkdir -p "$doctor_dir/units"
+printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/units/sddm.service"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/sddm.service"
+for doc_dm_row in file:home:bash link:home:zsh file:home:zsh-old file:missing_home:bash mask:home:bash mask:missing_home:bash \
+  copy:home:bash linked-mask:home:bash; do
+  IFS=: read -r doc_dm_kind doc_dm_home doc_dm_shell <<<"$doc_dm_row"
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.wayland-session"
+  printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+  chmod 755 "$doctor_home/.xinitrc"
+  doc_dm_what="$doctor_etc/systemd/system/display-manager.service is a unit file of its own that graphical.target starts at boot next to TTY1"
+  doc_dm_fix="move it aside with: $doc_dm_remedy" doc_dm_units="$SYSTEMD_UNIT_DIRS" doc_dm_sddm=disabled
+  if [[ "$doc_dm_kind" == link ]]; then
+    ln -s -- "$doctor_dir/kiosk.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/kiosk.service, which is not enabled as a display manager but which graphical.target still starts at boot next to TTY1"
+  elif [[ "$doc_dm_kind" == mask ]]; then
+    ln -s -- "$doctor_dir/units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot"
+    doc_dm_fix="unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"
+    doc_dm_units="$doctor_dir/units" doc_dm_sddm=masked-runtime
+  elif [[ "$doc_dm_kind" == copy ]]; then
+    ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to $doctor_dir/sddm.service, a unit file outside systemd's unit directories that graphical.target starts at boot next to TTY1"
+    doc_dm_units="$doctor_dir/units" doc_dm_sddm=enabled
+  elif [[ "$doc_dm_kind" == linked-mask ]]; then
+    ln -s -- "$doctor_dir/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+    ln -s -- "$doctor_etc/systemd/system/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+    doc_dm_what="$doctor_etc/systemd/system/display-manager.service links to sddm.service, which is masked for this boot only and starts again at the next boot"
+    doc_dm_fix="unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"
+    doc_dm_units="$doctor_etc/systemd/system:$doctor_dir/units" doc_dm_sddm=masked-runtime
+  else
+    printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  fi
+  doc_dm_wait=" once the Display managers check passes" doc_dm_also=""
+  [[ "$doc_dm_kind" != *mask ]] || doc_dm_wait=" once sddm.service is unmasked"
+  if [[ "$doc_dm_home" != home ]]; then
+    doc_dm_wait=" once the Home directory and Display managers checks pass"
+    [[ "$doc_dm_kind" != *mask ]] || doc_dm_wait=" once the Home directory check passes and sddm.service is unmasked"
+    doc_dm_also="--recover once the Home directory check passes)"
+  elif [[ "$doc_dm_shell" == zsh ]]; then
+    doc_dm_also="--setup-shell zsh (or: $CMD_INSTALL --fix$doc_dm_wait)"
+  elif [[ "$doc_dm_shell" == zsh-old ]]; then
+    printf '# >>> lightXDM TTY1 auto-start >>>\nexec startx\n# <<< lightXDM TTY1 auto-start <<<\n' >"$doctor_home/.zprofile"
+    doc_dm_also="refresh with: $CMD_INSTALL --fix$doc_dm_wait (or: $CMD_INSTALL --setup-shell zsh)"
+  fi
+  doc_rc=0
+  doc_out="$(SYSTEMD_UNIT_DIRS="$doc_dm_units" FAKE_SDDM_STATE="$doc_dm_sddm" FAKE_SHELL="/usr/bin/${doc_dm_shell%-old}" \
+    doctor_home="$doctor_dir/$doc_dm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL ($doc_dm_what — $doc_dm_fix)"* ||
+    "$doc_out" != *"PAM GNOME session type: WARN ("*"— fix with: $CMD_INSTALL --fix$doc_dm_wait)"* || "$doc_out" != *"$doc_dm_also"* ]]; then
+    doctor_ok=0
+    doctor_report+=" dm-unit-file-wait $doc_dm_row rc=$doc_rc out=[$doc_out];"
+  fi
+done
+reset_doctor_gnome_fixture
+ln -s -- "$doctor_dir/units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+doc_rc=0
+doc_js_dm_mask="$(SYSTEMD_UNIT_DIRS="$doctor_dir/units" FAKE_SDDM_STATE=masked-runtime run_doctor_cmd --doctor --json \
+  2>"$doctor_dir/doc_js_dm_mask.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_dm_mask.err" ]] ||
+  ! JSON_OUT="$doc_js_dm_mask" LINK="$doctor_etc/systemd/system/display-manager.service" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+dm = {c["name"]: c for c in d["checks"]}["Display managers"]
+assert dm["status"] == "fail", dm
+assert dm["detail"].startswith(os.environ["LINK"] + " links to sddm.service, which is masked for this boot only and starts again at the next boot "), dm
+assert dm["detail"].endswith(" unmask it with: sudo systemctl unmask --runtime sddm.service (or reboot without systemd.mask=sddm.service)"), dm
+PY
+then
+  doctor_ok=0
+  doctor_report+=" dm-masked-runtime-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_mask.err") out=[$doc_js_dm_mask];"
+fi
+# Without a saved desktop, a broken ~/.xinitrc link and an outdated ~/.bash_profile name a plain install, which waits
+# for that check too. So do the other install re-run remedies, those of the Install choices check and of a launcher
+# without a saved desktop, and the --fix remedies for the GNOME PAM lines left on an xfce install: a block without its
+# type file, a block without its user gate, and a type file left without the block. A symlinked state path names
+# --update instead, which does not stop on display-manager.service, so its remedy waits for the Home directory check
+# alone. Every row runs with a safe home, then with a home symlink root alone does not control (a missing home would
+# hide the launcher fixtures from the doctor), where the remedies wait for both checks; the no-desktop row, the four
+# rows of a state directory lightXDM cannot write and the five launcher rows run a third time on that home without
+# display-manager.service, where they wait for the Home directory check alone.
+for doc_dm_case in {safe,refused}:{no-desktop,state-link,choices-link,state-file,choices-dir,state-ro,state-ro-link,state-ro-no-desktop,state-ro-dir,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir,no-launcher,pam-no-type-file,pam-no-user-gate,pam-no-block} \
+  refused-no-unit:{no-desktop,state-ro,state-ro-link,state-ro-no-desktop,state-ro-dir,wl-link,wl-dir-link,wl-dir,xi-dir-link,xi-dir}; do
+  IFS=: read -r doc_dm_home doc_dm_row <<<"$doc_dm_case"
+  reset_doctor_gnome_fixture
+  [[ "$doc_dm_home" == refused-no-unit ]] ||
+    printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  case "$doc_dm_home" in
+    safe) doc_dm_wait=" once the Display managers check passes" doc_dm_home_wait="" ;;
+    refused) doc_dm_wait=" once the Home directory and Display managers checks pass" doc_dm_home_wait=" once the Home directory check passes" ;;
+    *) doc_dm_wait=" once the Home directory check passes" doc_dm_home_wait=" once the Home directory check passes" ;;
+  esac
+  doc_dm_also=""
+  case "$doc_dm_row" in
+    no-desktop | wl-* | xi-* | no-launcher) rm -f "$doctor_home/.wayland-session" "$doctor_state/lightxdm/install-choices" ;;
+    pam-*) printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices" ;;
+  esac
+  case "$doc_dm_row" in
+    no-desktop)
+      ln -s -- "$doctor_home/.xinitrc-missing" "$doctor_home/.xinitrc"
+      printf '\n# older recorded bundled bash_profile version\n' >>"$doctor_home/.bash_profile"
+      doc_dm_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+      printf '%s  .bash_profile\n' "${doc_dm_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+      doc_dm_want="broken symlink $doctor_home/.xinitrc — restore with: $CMD_INSTALL --de <id>"
+      doc_dm_also="Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de <id>"
+      ;;
+    state-link)
+      mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
+      ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd"
+      doc_dm_wait="$doc_dm_home_wait"
+      ;;
+    choices-link)
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id>"
+      ;;
+    state-file)
+      rm -r "$doctor_state/lightxdm"
+      : >"$doctor_state/lightxdm"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>"
+      ;;
+    choices-dir)
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id>"
+      ;;
+    state-ro)
+      # Root writes any directory, so this row runs as a user only. Left empty, the directory goes with the next reset.
+      [[ $EUID -ne 0 ]] || continue
+      rm "$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-link)
+      # As a user only too. The mode goes back after the run: the next reset's rm -rf could not empty the directory.
+      [[ $EUID -ne 0 ]] || continue
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s/install-choices is a symlink and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-no-desktop)
+      [[ $EUID -ne 0 ]] || continue
+      printf 'no_packages=0\n' >"$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s/install-choices has no desktop recorded and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    state-ro-dir)
+      # As a user only too; the mode goes back after the run, as the next reset's rm -rf could not empty the directory.
+      # The re-run's mv -T cannot replace a directory, so the remedy names its removal.
+      [[ $EUID -ne 0 ]] || continue
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      chmod 555 "$doctor_state/lightxdm"
+      printf -v doc_dm_want 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then remove %s/install-choices (not a regular file) and re-run %s --de <id>' \
+        "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+      ;;
+    wl-link)
+      ln -s -- "$doctor_home/.wayland-session-missing" "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL (broken symlink $doctor_home/.wayland-session — remove or run: $CMD_INSTALL --de <id>"
+      ;;
+    wl-dir-link)
+      ln -s -- "$doctor_home/.config" "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.wayland-session is a symlink to a non-regular file — remove or run: $CMD_INSTALL --de <id>"
+      ;;
+    wl-dir)
+      mkdir "$doctor_home/.wayland-session"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.wayland-session is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>"
+      ;;
+    xi-dir-link)
+      ln -s -- "$doctor_home/.config" "$doctor_home/.xinitrc"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.xinitrc is a symlink to a non-regular file — restore with: $CMD_INSTALL --de <id>"
+      ;;
+    xi-dir)
+      mkdir "$doctor_home/.xinitrc"
+      doc_dm_want="Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>"
+      ;;
+    no-launcher)
+      printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      doc_dm_want="Session launcher: FAIL (missing $doctor_home/.wayland-session or $doctor_home/.xinitrc — re-run $CMD_INSTALL --de <id>"
+      ;;
+    pam-no-type-file)
+      rm "$doctor_etc/lightxdm/gnome-session-type.conf"
+      doc_dm_want="PAM GNOME session type: FAIL (missing $doctor_etc/lightxdm/gnome-session-type.conf referenced by $doctor_etc/pam.d/login — fix with: $CMD_INSTALL --fix"
+      ;;
+    pam-no-user-gate)
+      sed -i '/quiet user != testuser$/d' "$doctor_etc/pam.d/login"
+      doc_dm_want="PAM GNOME session type: FAIL (incomplete GNOME session-type block in $doctor_etc/pam.d/login — remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak, then fix with: $CMD_INSTALL --fix"
+      ;;
+    pam-no-block)
+      sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$doctor_etc/pam.d/login"
+      doc_dm_want="PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf) — fix with: $CMD_INSTALL --fix"
+      ;;
+  esac
+  doc_dm_root=""
+  if [[ "$doc_dm_home" != safe ]]; then
+    # A home link in a directory others can write, as the symlinked-home rows build it: the doctor refuses that home
+    # but still reads the fixtures through it.
+    doc_dm_mode="$(stat -c %a -- "$doctor_dir")"
+    mv "$doctor_home" "$doctor_dir/home_real"
+    ln -s "$doctor_dir/home_real" "$doctor_home"
+    chmod g+w "$doctor_dir"
+    doc_dm_root="$doctor_dir"
+  fi
+  doc_rc=0
+  doc_out="$(LIGHTXDM_TRUSTED_ROOT="$doc_dm_root" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$doc_dm_home" != safe ]]; then
+    chmod "$doc_dm_mode" "$doctor_dir"
+    rm -f "$doctor_home"
+    mv "$doctor_dir/home_real" "$doctor_home"
+  fi
+  [[ "$doc_dm_row" != state-ro-* ]] || chmod 755 "$doctor_state/lightxdm"
+  rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_dm_want$doc_dm_wait)"* ||
+    ( -n "$doc_dm_also" && "$doc_out" != *"$doc_dm_also$doc_dm_wait)"* ) ]]; then
+    doctor_ok=0
+    doctor_report+=" dm-unit-file-wait-$doc_dm_home-$doc_dm_row rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -rf -- "$doctor_etc/systemd/system/display-manager.service" "$doctor_dir/kiosk.service" "$doctor_dir/sddm.service" "$doctor_dir/units"
+
+# Autologin enabled alongside configured PAM keyring emits warning
+reset_doctor_gnome_fixture
+cat >"$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \u' --noclear --autologin testuser %I $TERM
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Autologin: WARN"* || "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-warn rc=$doc_rc out=[$doc_out];"
+fi
+if [[ "$doc_out" == *"systemd-homed"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-non-homed-default rc=$doc_rc out=[$doc_out];"
+fi
+
+# Autologin for a systemd-homed account names homed and the --login-mode password switch
+doc_rc=0
+doc_out="$(DOCTOR_HOMECTL_HOMED=1 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: bash "*"install.sh --login-mode password"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-homed-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+# homectl present but inspect fails (not a homed account): autologin report unchanged
+doc_rc=0
+doc_out="$(DOCTOR_HOMECTL_HOMED=0 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"systemd-homed"* ||
+  "$doc_out" != *"Autologin: WARN (enabled for testuser"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-non-homed rc=$doc_rc out=[$doc_out];"
+fi
+
+# Autologin with no PAM keyring configured: OK for a plain account, WARN for a homed one
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_homed_rc=0
+doc_homed_out="$(DOCTOR_HOMECTL_HOMED=1 run_doctor_cmd --doctor 2>&1)" || doc_homed_rc=$?
+if [[ "$doc_out" != *"Autologin: ok (enabled for testuser)"* || "$doc_out" == *"systemd-homed"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-plain-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+if [[ "$doc_homed_out" != *"Autologin: WARN (enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: bash "*"install.sh --login-mode password)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-homed-no-keyring rc=$doc_homed_rc out=[$doc_homed_out];"
+fi
+
+# Root-only unreadable PAM/autologin degrade softly to unknown (needs root)
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_etc/pam.d/login" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf" "$doctor_etc/getty@tty1.service.d"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/getty@tty1.service.d"
+  chmod 644 "$doctor_etc/pam.d/login" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"unknown (needs root)"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" unreadable-root-soft rc=$doc_rc out=[$doc_out];"
+  fi
+
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_etc/lightxdm"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/lightxdm"
+  if [[ $doc_rc -ne 0 ||
+    "$doc_out" != *"PAM GNOME session type: WARN (block present ($doctor_etc/lightxdm/gnome-session-type.conf: unknown, needs root))"* ||
+    "$doc_out" != *"Display managers: WARN ($doctor_etc/lightxdm/disabled-display-managers: unknown (needs root))"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s),"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" block-present-needs-root rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # unknown-needs-root: readable LOGIN_FILE without GNOME block + chmod 000 lightxdm dir
+  reset_doctor_gnome_fixture
+  cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+  chmod 000 "$doctor_etc/lightxdm"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/lightxdm"
+  if [[ $doc_rc -ne 1 ||
+    "$doc_out" != *"PAM GNOME session type: FAIL (GNOME Wayland session-type PAM block missing from $doctor_etc/pam.d/login; $doctor_etc/lightxdm/gnome-session-type.conf: unknown (needs root)"* ||
+    "$doc_out" != *"--pam-only --de gnome)"* ||
+    "$doc_out" != *"Doctor: FAIL"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" unknown-needs-root-gnome rc=$doc_rc out=[$doc_out];"
+  fi
+
+  rm -f "$doctor_home/.wayland-session"
+  printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+  chmod 755 "$doctor_home/.xinitrc"
+  chmod 000 "$doctor_etc/lightxdm"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/lightxdm"
+  if [[ $doc_rc -ne 0 ||
+    "$doc_out" != *"PAM GNOME session type: WARN ($doctor_etc/lightxdm/gnome-session-type.conf: unknown (needs root))"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s),"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" unknown-needs-root-xfce rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # Unreadable foreign autologin drop-in without lightxdm-autologin.conf warns instead of reporting disabled
+  reset_doctor_gnome_fixture
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice --noclear %%I %s\n' "\$TERM" >"$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  chmod 000 "$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 644 "$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  if [[ $doc_rc -ne 0 ||
+    "$doc_out" != *"Autologin: WARN ($doctor_etc/getty@tty1.service.d: unknown (needs root))"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+    "$doc_out" == *"Autologin: ok"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" unreadable-foreign-autologin rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # Enabled autologin without PAM keyring still warns when a foreign drop-in or LOGIN_FILE is unreadable
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+  printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+  chmod 755 "$doctor_home/.xinitrc"
+  cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+  cat >"$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --noclear --autologin testuser %I $TERM
+EOF
+  printf '[Service]\nExecStart=\n' >"$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  chmod 000 "$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  doc_rc=0
+  doc_js_auto="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_auto1.err")" || doc_rc=$?
+  chmod 644 "$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_auto1.err" ]] ||
+    ! JSON_OUT="$doc_js_auto" PYTHONDONTWRITEBYTECODE=1 python3 -B - "$doctor_etc" <<'PY'
+import json, os, sys
+etc = sys.argv[1]
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+auto = checks["Autologin"]
+assert auto["status"] == "warn", auto
+assert "enabled for testuser" in auto["detail"], auto
+assert f"{etc}/getty@tty1.service.d: unknown (needs root)" in auto["detail"], auto
+PY
+  then
+    doctor_ok=0
+    doctor_report+=" enabled-unreadable-dropin rc=$doc_rc err=$(cat "$doctor_dir/doc_js_auto1.err") out=[$doc_js_auto];"
+  fi
+
+  rm -f "$doctor_etc/getty@tty1.service.d/99-custom.conf"
+  chmod 000 "$doctor_etc/pam.d/login"
+  doc_rc=0
+  doc_js_auto="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_auto2.err")" || doc_rc=$?
+  chmod 644 "$doctor_etc/pam.d/login"
+  if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_auto2.err" ]] ||
+    ! JSON_OUT="$doc_js_auto" PYTHONDONTWRITEBYTECODE=1 python3 -B - "$doctor_etc" <<'PY'
+import json, os, sys
+etc = sys.argv[1]
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+auto = checks["Autologin"]
+assert auto["status"] == "warn", auto
+assert "enabled for testuser" in auto["detail"], auto
+assert f"{etc}/pam.d/login: unknown (needs root)" in auto["detail"], auto
+PY
+  then
+    doctor_ok=0
+    doctor_report+=" enabled-unreadable-login rc=$doc_rc err=$(cat "$doctor_dir/doc_js_auto2.err") out=[$doc_js_auto];"
+  fi
+
+  # Disabled lightXDM autologin preserves foreign drop-in warnings alongside unreadable drop-ins
+  reset_doctor_gnome_fixture
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice --noclear %%I %s\n' "\$TERM" >"$doctor_etc/getty@tty1.service.d/01-foreign.conf"
+  printf '[Service]\nExecStart=\n' >"$doctor_etc/getty@tty1.service.d/98-other.conf"
+  chmod 000 "$doctor_etc/getty@tty1.service.d/98-other.conf"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 644 "$doctor_etc/getty@tty1.service.d/98-other.conf"
+  if [[ $doc_rc -ne 0 ||
+    "$doc_out" != *"still enables autologin."* ||
+    "$doc_out" != *"$doctor_etc/getty@tty1.service.d: unknown (needs root)"* ||
+    "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" disabled-foreign-and-unreadable rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # Isolated unsearchable DM_STATE_FILE parent directory warns instead of reporting ok (none enabled)
+  reset_doctor_gnome_fixture
+  mkdir -p "$doctor_etc/dm_priv"
+  printf 'custom-dm.service\n' >"$doctor_etc/dm_priv/disabled-display-managers"
+  chmod 000 "$doctor_etc/dm_priv"
+  doc_rc=0
+  doc_out="$(DOCTOR_DM_STATE_FILE="$doctor_etc/dm_priv/disabled-display-managers" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/dm_priv"
+  if [[ $doc_rc -ne 0 ||
+    "$doc_out" != *"Display managers: WARN ($doctor_etc/dm_priv/disabled-display-managers: unknown (needs root))"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+    "$doc_out" == *"Display managers: ok"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" unreadable-dm-state-dir rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+# Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs pass; broken/non-regular symlinks fail
+reset_doctor_gnome_fixture
+mv "$doctor_etc/pam.d/login" "$doctor_etc/real_login"
+ln -s "$doctor_etc/real_login" "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* ||
+  "$doc_out" != *"PAM keyring: ok ($doctor_etc/pam.d/login)"* ||
+  "$doc_out" != *"PAM GNOME session type: ok ($doctor_etc/lightxdm/gnome-session-type.conf)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" sym-login-regular rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+mv "$doctor_etc/pam.d" "$doctor_etc/real_pamd"
+ln -s "$doctor_etc/real_pamd" "$doctor_etc/pam.d"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* ||
+  "$doc_out" != *"PAM keyring: ok ($doctor_etc/pam.d/login)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" sym-pamd-dir rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  mkdir -p "$doctor_etc/priv_pamd"
+  mv "$doctor_etc/pam.d/login" "$doctor_etc/priv_pamd/login"
+  ln -s "$doctor_etc/priv_pamd/login" "$doctor_etc/pam.d/login"
+  chmod 000 "$doctor_etc/priv_pamd"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 755 "$doctor_etc/priv_pamd"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM login: WARN ($doctor_etc/pam.d/login: unknown (needs root)"* ||
+    "$doc_out" == *"ignores symlinks"* || "$doc_out" == *"Permission denied"* ]]; then
+    doctor_ok=0
+    doctor_report+=" sym-login-priv-dir rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/pam.d/login"
+ln -s "$doctor_etc/missing_login_target" "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"broken symlink"* ||
+  "$doc_out" != *"remove or fix it so $doctor_etc/pam.d/login is a regular file again (reinstall util-linux"* ||
+  "$doc_out" == *"pambase"* ]]; then
+  doctor_ok=0
+  doctor_report+=" sym-login-broken rc=$doc_rc out=[$doc_out];"
+fi
+
+# A missing login file points at its owner, util-linux (pambase ships only the system-* files).
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"PAM login: FAIL ($doctor_etc/pam.d/login is missing — reinstall util-linux (sudo pacman -S util-linux) or restore $doctor_etc/pam.d/login.lightxdm.bak, then re-run "* ||
+  "$doc_out" == *"pambase"* ]]; then
+  doctor_ok=0
+  doctor_report+=" login-missing rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/pam.d/login"
+mkdir -p "$doctor_etc/login_is_dir"
+ln -s "$doctor_etc/login_is_dir" "$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"not a regular file"* ]]; then
+  doctor_ok=0
+  doctor_report+=" sym-login-dir-target rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -rf "$doctor_etc/pam.d"
+ln -s "$doctor_etc/missing_pamd_dir" "$doctor_etc/pam.d"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"broken symlink"* ]]; then
+  doctor_ok=0
+  doctor_report+=" sym-pamd-broken rc=$doc_rc out=[$doc_out];"
+fi
+
+# Combining --doctor with other options exits 1 (except --json)
+for combo in "--doctor --dry-run" "--status --doctor" "--doctor --preflight" "--doctor --json --dry-run" "--doctor --json --de i3" "--doctor --preflight --json"; do
+  doc_rc=0
+  read -r -a combo_args <<<"$combo"
+  run_doctor_cmd "${combo_args[@]}" >/dev/null 2>&1 || doc_rc=$?
+  if [[ $doc_rc -ne 1 ]]; then
+    doctor_ok=0
+    doctor_report+=" combo($combo) rc=$doc_rc;"
+  fi
+done
+
+# --doctor --json and --json --doctor emit valid structured JSON across pass, warn, fail, and special HOME paths
+reset_doctor_gnome_fixture
+for doc_js_args in "--doctor --json" "--json --doctor"; do
+  read -r -a doc_js_argv <<<"$doc_js_args"
+  doc_rc=0
+  doc_js_pass="$(run_doctor_cmd "${doc_js_argv[@]}" 2>"$doctor_dir/doc_js_pass.err")" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_pass.err" ]] ||
+    ! JSON_OUT="$doc_js_pass" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True and d["status"] == "pass"
+assert d["issues"] == 0 and d["warnings"] == 0
+assert d["de"] == "gnome"
+assert d["summary"] == "Doctor: PASS"
+checks = {c["name"]: c for c in d["checks"]}
+assert len(checks) == len(d["checks"])
+assert checks["Install choices"]["status"] == "ok" and checks["Install choices"]["detail"] == "de=gnome, --no-packages"
+assert checks["PAM keyring"]["status"] == "ok"
+assert checks["Autologin"]["status"] == "ok" and checks["Autologin"]["detail"] == "disabled"
+PY
+  then
+    doctor_ok=0
+    doctor_report+=" doc-json-pass($doc_js_args) rc=$doc_rc err=$(cat "$doctor_dir/doc_js_pass.err") out=[$doc_js_pass];"
+  fi
+done
+
+# Warning-only state (status=warn, healthy=true, rc=0)
+: >"$doctor_home/.bash_profile.lightxdm-new"
+doc_rc=0
+doc_js_warn="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_warn.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_warn.err" ]] ||
+  ! JSON_OUT="$doc_js_warn" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn"
+assert d["issues"] == 0 and d["warnings"] == 1
+assert any(c["name"] == "Pending dotfile updates" and c["status"] == "warn" for c in d["checks"])
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-json-warn rc=$doc_rc err=$(cat "$doctor_dir/doc_js_warn.err") out=[$doc_js_warn];"
+fi
+rm -f "$doctor_home/.bash_profile.lightxdm-new"
+
+# Failing state with tricky quotes/backslash/UTF-8 HOME path, pause marker, and masked getty
+tricky_doc_home="$doctor_dir/home_\"q\"\\türü"
+mkdir -p "$tricky_doc_home/.config/lightxdm" "$tricky_doc_home/.local/state/lightxdm"
+printf 'de=gnome\nno_packages=1\n' >"$tricky_doc_home/.local/state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$tricky_doc_home/.bash_profile"
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$tricky_doc_home/.wayland-session"
+chmod 755 "$tricky_doc_home/.wayland-session"
+: >"$tricky_doc_home/.config/lightxdm/no-autostart"
+doc_rc=0
+doc_js_fail="$(
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$tricky_doc_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$tricky_doc_home/.local/state" \
+    SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" \
+    DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+    FAKE_GETTY_STATE=masked \
+    PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$REPO_ROOT/install.sh" --doctor --json 2>"$doctor_dir/doc_js_fail.err"
+)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_fail.err" ]] ||
+  ! JSON_OUT="$doc_js_fail" PYTHONDONTWRITEBYTECODE=1 python3 -B - "$tricky_doc_home" <<'PY'
+import json, os, sys
+tricky_home = sys.argv[1]
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is False and d["status"] == "fail"
+assert d["issues"] >= 2
+checks = {c["name"]: c for c in d["checks"]}
+assert len(checks) == len(d["checks"])
+assert tricky_home in checks["Session launcher"]["detail"]
+assert checks["Auto-start pause"]["status"] == "fail"
+assert checks["getty@tty1.service"]["status"] == "fail"
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-json-fail rc=$doc_rc err=$(cat "$doctor_dir/doc_js_fail.err") out=[$doc_js_fail];"
+fi
+
+# Dual missing PAM keyring modules must emit a single unique "PAM keyring module" check in --doctor --json
+reset_doctor_gnome_fixture
+cat >>"$doctor_etc/pam.d/login" <<'EOF'
+auth       optional   pam_kwallet5.so
+session    optional   pam_kwallet5.so auto_start
+EOF
+rm -f "$doctor_root/usr/lib/security/pam_gnome_keyring.so" "$doctor_root/usr/lib/security/pam_kwallet5.so"
+doc_rc=0
+doc_js_mods="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_mods.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_mods.err" ]] ||
+  ! JSON_OUT="$doc_js_mods" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+mod = checks["PAM keyring module"]
+assert mod["status"] == "fail"
+assert "pam_gnome_keyring.so" in mod["detail"] and "pam_kwallet5.so" in mod["detail"]
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-json-dual-mod rc=$doc_rc err=$(cat "$doctor_dir/doc_js_mods.err") out=[$doc_js_mods];"
+fi
+
+# Shell-hook parity (managed current vs outdated vs malformed vs symlink) + helper dotfiles / PAM backup / dotfile record
+reset_doctor_gnome_fixture
+{
+  printf '# >>> lightXDM TTY1 auto-start >>>\n'
+  bash "$REPO_ROOT/install.sh" --shell-snippet zsh
+  printf '# <<< lightXDM TTY1 auto-start <<<\n'
+} >"$doctor_home/.zprofile"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-managed-current-zsh rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.zprofile" <<'EOF'
+# >>> lightXDM TTY1 auto-start >>>
+exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+doc_rc=0
+doc_js_stale="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_stale.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_stale.err" ]] ||
+  ! JSON_OUT="$doc_js_stale" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+assert d["warnings"] == 1 and d["issues"] == 0, d
+assert checks["Login shell auto-start"]["status"] == "warn", checks
+assert "outdated" in checks["Login shell auto-start"]["detail"], checks
+assert "--fix (or: " in checks["Login shell auto-start"]["detail"], checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-managed-stale-zsh rc=$doc_rc err=$(cat "$doctor_dir/doc_js_stale.err") out=[$doc_js_stale];"
+fi
+
+cat >"$doctor_home/.zprofile" <<'EOF'
+# >>> lightXDM TTY1 auto-start >>>
+exec startx
+EOF
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_out" != *"incomplete or malformed"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-malformed-zsh rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.zprofile"
+printf 'exec startx\n' >"$doctor_dir/zprofile_sym_target"
+ln -s "$doctor_dir/zprofile_sym_target" "$doctor_home/.zprofile"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_out" != *"(symlink)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-symlink-zsh rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.bash_profile"
+printf 'exec ~/.wayland-session\n' >"$doctor_dir/bp_sym_target"
+ln -s "$doctor_dir/bp_sym_target" "$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-symlink-bash rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/autostart"
+printf 'kept helper\n' >"$doctor_dir/real_gpg_helper"
+rm -f "$doctor_home/.gpg-agent-gnome" "$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" \
+  "$doctor_state/lightxdm/installed-dotfiles" "$doctor_etc/pam.d/login.lightxdm.bak"
+ln -s "$doctor_dir/real_gpg_helper" "$doctor_home/.gpg-agent-gnome"
+ln -s "$doctor_dir/missing_desktop_entry" "$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+ln -s "$doctor_dir/missing_record_file" "$doctor_state/lightxdm/installed-dotfiles"
+ln -s "$doctor_etc/real_pam_bak" "$doctor_etc/pam.d/login.lightxdm.bak"
+doc_rc=0
+doc_js_integrity="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_integrity.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_integrity.err" ]] ||
+  ! JSON_OUT="$doc_js_integrity" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Helper dotfiles"]["status"] == "fail", checks
+assert "broken symlink" in checks["Helper dotfiles"]["detail"], checks
+assert "symlink" in checks["Helper dotfiles"]["detail"], checks
+assert checks["Dotfile record"]["status"] == "fail", checks
+assert checks["PAM backup"]["status"] == "fail", checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-integrity-fail rc=$doc_rc err=$(cat "$doctor_dir/doc_js_integrity.err") out=[$doc_js_integrity];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  printf '%s\n' '#%PAM-1.0' >"$doctor_etc/pam.d/login.lightxdm.bak"
+  chmod 000 "$doctor_etc/pam.d/login.lightxdm.bak"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 644 "$doctor_etc/pam.d/login.lightxdm.bak"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM backup: WARN"* || "$doc_out" != *"unknown (needs root)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-pam-bak-unreadable rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/disabled-display-managers" "$doctor_etc/lightxdm/gnome-session-type.conf"
+ln -s "$doctor_etc/sym_dm_target" "$doctor_etc/lightxdm/disabled-display-managers"
+ln -s "$doctor_etc/sym_gnome_target" "$doctor_etc/lightxdm/gnome-session-type.conf"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL"* || "$doc_out" != *"PAM GNOME session type: FAIL"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-dm-gnome-symlink rc=$doc_rc out=[$doc_out];"
+fi
+mkdir -p "$doctor_etc/real_dm_dir"
+printf 'custom.service\n' >"$doctor_etc/real_dm_dir/disabled-display-managers"
+printf 'WAYLAND=gnome\n' >"$doctor_etc/real_dm_dir/gnome-session-type.conf"
+ln -s "$doctor_etc/real_dm_dir" "$doctor_etc/sym_etc_lightxdm"
+doc_rc=0
+doc_out="$(
+  DOCTOR_DM_STATE_FILE="$doctor_etc/sym_etc_lightxdm/disabled-display-managers" \
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$doctor_home" USER="testuser" XDG_STATE_HOME="$doctor_state" SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/sym_etc_lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/sym_etc_lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+    PATH="$doctor_bin:/usr/bin:/bin" bash "$REPO_ROOT/install.sh" --doctor 2>&1
+)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL"* || "$doc_out" != *"PAM GNOME session type: FAIL"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-dm-gnome-dir-symlink rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_etc/sym_etc_lightxdm" "$doctor_etc/real_dm_dir"
+
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/sym_lxdm_cfg_target"
+: >"$doctor_dir/sym_lxdm_cfg_target/no-autostart"
+rmdir "$doctor_home/.config/lightxdm"
+ln -s "$doctor_dir/sym_lxdm_cfg_target" "$doctor_home/.config/lightxdm"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -rf "$doctor_home/.config/lightxdm" "$doctor_dir/sym_lxdm_cfg_target"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-config-lightxdm-symlink rc=$doc_rc out=[$doc_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  # An unsearchable ~/.config/lightxdm or ~/.config, and an unreadable launcher (mode 100 keeps it the active
+  # one), get the chmod that fixes them; the home has a space, so the exact pins check the quoting too.
+  doc_perm_home="$doctor_dir/home sp"
+  for doc_perm_dir in "$doc_perm_home/.config/lightxdm" "$doc_perm_home/.config"; do
+    doctor_home="$doc_perm_home" reset_doctor_gnome_fixture
+    : >"$doc_perm_home/.config/lightxdm/no-autostart"
+    chmod 000 "$doc_perm_dir"
+    doc_rc=0
+    doc_out="$(doctor_home="$doc_perm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "$doc_perm_dir"
+    printf -v doc_perm_want 'Auto-start pause: FAIL (%s is unsearchable — fix with: chmod u+rx -- %q)' "$doc_perm_dir" "$doc_perm_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_perm_want"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+      doctor_ok=0
+      doctor_report+=" doc-config-unsearchable [$doc_perm_dir] rc=$doc_rc out=[$doc_out];"
+    fi
+  done
+  doctor_home="$doc_perm_home" reset_doctor_gnome_fixture
+  chmod 100 "$doc_perm_home/.wayland-session"
+  doc_rc=0
+  doc_out="$(doctor_home="$doc_perm_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  printf -v doc_perm_want 'Session checks: FAIL (%s is not readable — fix with: chmod u+r -- %q)' "$doc_perm_home/.wayland-session" "$doc_perm_home/.wayland-session"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$doc_perm_want"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-launcher-unreadable rc=$doc_rc out=[$doc_out];"
+  fi
+  rm -rf "$doc_perm_home"
+fi
+
+reset_doctor_gnome_fixture
+
+# With no recorded desktop, a single configured layout is enough to compare with the console.
+rm -f "$doctor_state/lightxdm/install-choices"
+doctor_km_dir="$doctor_dir/km_fixtures"
+mkdir -p "$doctor_km_dir"
+printf 'KEYMAP=de\n' >"$doctor_km_dir/vconsole_de.conf"
+printf 'KEYMAP=tr\n' >"$doctor_km_dir/vconsole_tr.conf"
+printf 'KEYMAP=trq\n' >"$doctor_km_dir/vconsole_trq.conf"
+printf 'KEYMAP=uk\n' >"$doctor_km_dir/vconsole_uk.conf"
+: >"$doctor_km_dir/vconsole_empty.conf"
+printf 'Section "InputClass"\n  Option "XkbLayout" "tr"\nEndSection\n' >"$doctor_km_dir/x11_tr.conf"
+printf 'Section "InputClass"\n  Option "XkbLayout" "gb"\nEndSection\n' >"$doctor_km_dir/x11_gb.conf"
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix with: sudo localectl --no-convert set-keymap tr"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_gb.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix with: sudo localectl --no-convert set-keymap uk"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff-map-suggest rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_km_js="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_km_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_km_js.err" ]] ||
+  ! JSON_OUT="$doc_km_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Console keymap"]["status"] == "warn"
+assert "console keymap 'us' differs from desktop layout 'tr' — fix with: sudo localectl --no-convert set-keymap tr" in checks["Console keymap"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-diff-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_js.err") out=[$doc_km_js];"
+fi
+
+for doc_km_pair in \
+  "$doctor_km_dir/vconsole_tr.conf:$doctor_km_dir/x11_tr.conf" \
+  "$doctor_km_dir/vconsole_trq.conf:$doctor_km_dir/x11_tr.conf" \
+  "$doctor_km_dir/vconsole_uk.conf:$doctor_km_dir/x11_gb.conf"; do
+  doc_rc=0
+  doc_out="$(DOCTOR_VCONSOLE_CONF="${doc_km_pair%%:*}" DOCTOR_X11_KEYBOARD_CONF="${doc_km_pair#*:}" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-keymap-match($doc_km_pair) rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
+doc_rc=0
+doc_km_match_js="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_tr.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_km_match_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_km_match_js.err" ]] ||
+  ! JSON_OUT="$doc_km_match_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "pass"
+assert d["issues"] == 0
+assert d["warnings"] == 0
+checks = {c["name"]: c for c in d["checks"]}
+assert "Console keymap" not in checks
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-match-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_match_js.err") out=[$doc_km_match_js];"
+fi
+
+cat >"$doctor_km_dir/kxkb_de.conf" <<'EOF'
+[Layout]
+LayoutList=de
+EOF
+cat >"$doctor_km_dir/kxkb_tr.conf" <<'EOF'
+[Layout]
+LayoutList=tr,us
+EOF
+cat >"$doctor_km_dir/kxkb_use_false.conf" <<'EOF'
+[Layout]
+LayoutList=de
+Use=false
+EOF
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_KXKB_CONF="$doctor_km_dir/kxkb_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-kxkb-de rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_trq.conf" DOCTOR_KXKB_CONF="$doctor_km_dir/kxkb_tr.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-kxkb-trq rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_KXKB_CONF="$doctor_km_dir/kxkb_use_false.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-kxkb-use-false rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" GSETTINGS_BIN="$TMP_DIR/gsettings_stub_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_ibus_fr" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudo localectl --no-convert set-keymap fr"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-fr rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+rm -f "$doctor_state/lightxdm/install-choices"
+gs_all_queries=$'get org.gnome.desktop.input-sources sources\nget org.cinnamon.desktop.input-sources sources\nget org.mate.peripherals-keyboard-xkb.kbd layouts'
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-cinn-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-cinn-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-de rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_us" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-us rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ||
+  "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-mate-empty rc=$doc_rc log=[$(cat "$gsettings_stub_log")] out=[$doc_out];"
+fi
+
+: >"$gsettings_stub_log"
+doc_rc=0
+doc_out="$(GSETTINGS_BIN=/nonexistent run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* || -s "$gsettings_stub_log" ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-gs-missing rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_de.xml" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-xfce-de rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_us.xml" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-xfce-us rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_disabled.xml" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-xfce-disabled rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(XFCE_KEYBOARD_CONF=/nonexistent run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-xfce-missing rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-de rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_us.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-us rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_empty.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-empty rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(LXQT_KEYBOARD_CONF=/nonexistent run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-lxqt-missing rc=$doc_rc out=[$doc_out];"
+fi
+
+mkdir -p "$doctor_home/.config/sway"
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+# input * xkb_layout fr
+input * xkb_layout de,us # inline comment
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-inline-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+input * {
+    # xkb_layout fr
+    xkb_layout de, us
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-block-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+input * {
+    xkb_layout us
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-us rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/sway/config" <<'EOF'
+set $kbl de
+input * xkb_layout $kbl
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"\$kbl"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-sway-var rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_home/.config/sway"
+
+mkdir -p "$doctor_home/.config/hypr"
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    # kb_layout = fr
+    kb_layout = de,us # inline comment
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-de rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+input {
+    kb_layout = us,de
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Console keymap"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-us rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/hypr/hyprland.conf" <<'EOF'
+$kbl = de
+input {
+    kb_layout = $kbl
+}
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"\$kbl"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-keymap-hypr-var rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_home/.config/hypr"
+
+# Doctor warns on missing system locale
+doctor_loc_dir="$doctor_dir/loc_fixtures"
+mkdir -p "$doctor_loc_dir"
+printf 'LANG=fr_FR.UTF-8\n' >"$doctor_loc_dir/locale_missing.conf"
+printf 'LANG="en_US.UTF-8"\n' >"$doctor_loc_dir/locale_en.conf"
+printf 'LANG=C\n' >"$doctor_loc_dir/locale_c.conf"
+
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(DOCTOR_LOCALE_CONF="$doctor_loc_dir/locale_missing.conf" DOCTOR_LOCALE_A="$(printf 'C\nC.utf8\nPOSIX\n')" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"System locale: WARN"* ||
+  "$doc_out" != *"locale 'fr_FR.UTF-8' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-locale-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_loc_js="$(DOCTOR_LOCALE_CONF="$doctor_loc_dir/locale_missing.conf" DOCTOR_LOCALE_A="$(printf 'C\nC.utf8\nPOSIX\n')" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_loc_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_loc_js.err" ]] ||
+  ! JSON_OUT="$doc_loc_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["System locale"]["status"] == "warn"
+assert "fr_FR.UTF-8" in checks["System locale"]["detail"]
+assert "uncomment it in /etc/locale.gen, then sudo locale-gen" in checks["System locale"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-locale-warn-js rc=$doc_rc err=$(cat "$doctor_dir/doc_loc_js.err") out=[$doc_loc_js];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_LOCALE_CONF="$doctor_loc_dir/locale_en.conf" DOCTOR_LOCALE_A="$(printf 'C\nPOSIX\nen_us.utf8\n')" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"System locale"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-locale-match rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_LOCALE_CONF="$doctor_loc_dir/locale_c.conf" DOCTOR_LOCALE_A="$(printf 'C\nPOSIX\n')" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"System locale"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-locale-c rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_LOCALE_CONF="$doctor_loc_dir/nonexistent.conf" DOCTOR_LOCALE_A="$(printf 'C\nPOSIX\n')" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"System locale"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-locale-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+doctor_nvidia_dir="$doctor_dir/nvidia_fixtures"
+mkdir -p "$doctor_nvidia_dir"
+printf 'N\n' >"$doctor_nvidia_dir/modeset_n"
+printf '0\n' >"$doctor_nvidia_dir/modeset_0"
+printf 'Y\n' >"$doctor_nvidia_dir/modeset_y"
+
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"NVIDIA DRM modeset: WARN"* ||
+  "$doc_out" != *"nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_nv_js="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_nv_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_nv_js.err" ]] ||
+  ! JSON_OUT="$doc_nv_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["NVIDIA DRM modeset"]["status"] == "warn"
+assert "nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d" in checks["NVIDIA DRM modeset"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-warn-js rc=$doc_rc err=$(cat "$doctor_dir/doc_nv_js.err") out=[$doc_nv_js];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_0" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"NVIDIA DRM modeset: WARN"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-0 rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_y" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"NVIDIA DRM modeset"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-y rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/nonexistent" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"NVIDIA DRM modeset"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+# X11 desktop (xfce) with modeset=N is quiet
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"NVIDIA DRM modeset"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-x11 rc=$doc_rc out=[$doc_out];"
+fi
+
+# Custom Wayland session with modeset=N warns
+mkdir -p "$doctor_home/.config/lightxdm"
+printf 'de=swaycustom\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf '#!/bin/sh\nexit 0\n' >"$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
+chmod 755 "$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
+cp "$doctor_home/.config/lightxdm/.wayland-session-swaycustom" "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"NVIDIA DRM modeset: WARN"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-custom-wayland rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_home/.config/lightxdm/.wayland-session-swaycustom"
+
+# No desktop recorded, but an executable ~/.wayland-session is the launcher: modeset=N still warns
+rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.xinitrc"
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+doc_rc=0
+doc_out="$(DOCTOR_NVIDIA_DRM_MODESET="$doctor_nvidia_dir/modeset_n" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -f "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland)"* ||
+  "$doc_out" != *"NVIDIA DRM modeset: WARN"* || "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-nvidia-no-de-wayland rc=$doc_rc out=[$doc_out];"
+fi
+
+doctor_xauth_dir="$doctor_dir/xauth_fixtures"
+mkdir -p "$doctor_xauth_dir" "$doctor_xauth_dir/nonregular_xauth"
+: >"$doctor_xauth_dir/valid_xauth"
+chmod 600 "$doctor_xauth_dir/valid_xauth"
+: >"$doctor_xauth_dir/locked_xauth"
+chmod 600 "$doctor_xauth_dir/locked_xauth"
+age_xauthority_lock "$doctor_xauth_dir/locked_xauth-c"
+: >"$doctor_xauth_dir/locked_l_xauth-l"
+
+# Wayland desktop (gnome) with locked or unusable Xauthority is silent
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-wayland rc=$doc_rc out=[$doc_out];"
+fi
+
+# X11 desktop (xfce) with valid or absent Xauthority is silent, and warns on stale lock or unusable file
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+
+doc_rc=0
+doc_out="$(XAUTHORITY="$doctor_xauth_dir/locked_xauth" DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/valid_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-valid rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/absent_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Xauthority"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"stale xauth lock $doctor_xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-c rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_l_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"$doctor_xauth_dir/locked_l_xauth is busy — retry"* || "$doc_out" == *"rm -f $doctor_xauth_dir/locked_l_xauth-l"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-l rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_xauth_js="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/locked_xauth" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_xauth_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_xauth_js.err" ]] ||
+  ! JSON_OUT="$doc_xauth_js" EXP_LOCK="$doctor_xauth_dir/locked_xauth-c" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Xauthority"]["status"] == "warn"
+assert f"stale xauth lock {os.environ['EXP_LOCK']}" in checks["Xauthority"]["detail"]
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-lock-js rc=$doc_rc err=$(cat "$doctor_dir/doc_xauth_js.err") out=[$doc_xauth_js];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/nonregular_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+printf -v doc_xauth_move 'sudo mv -T --backup=numbered -- %q %q' \
+  "$doctor_xauth_dir/nonregular_xauth" "$doctor_xauth_dir/nonregular_xauth.lightxdm-moved"
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+  "$doc_out" != *"is a directory, not a file — move it aside with: $doc_xauth_move)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-xauth-nonreg rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  : >"$doctor_xauth_dir/unreadable_xauth"
+  chmod 000 "$doctor_xauth_dir/unreadable_xauth"
+  doc_rc=0
+  doc_out="$(DOCTOR_XAUTHORITY_FILE="$doctor_xauth_dir/unreadable_xauth" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 600 "$doctor_xauth_dir/unreadable_xauth"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Xauthority: WARN"* ||
+    "$doc_out" != *"chmod 600 $doctor_xauth_dir/unreadable_xauth"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-xauth-unreadable rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+reset_doctor_gnome_fixture
+
+doctor_kmod_dir="$doctor_dir/kmod_fixtures"
+mkdir -p "$doctor_kmod_dir/present/6.12.1-arch1-1" "$doctor_kmod_dir/updated/6.12.2-arch1-1" "$doctor_kmod_dir/empty"
+cat >"$doctor_bin/uname" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-r" ]]; then
+  printf '%s\n' "${DOCTOR_UNAME_R:-6.12.1-arch1-1}"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$doctor_bin/uname"
+
+doc_rc=0
+doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Kernel modules: WARN"* ||
+  "$doc_out" != *"running kernel 6.12.1-arch1-1 has no modules in $doctor_kmod_dir/updated (kernel updated without a reboot) — reboot before starting the desktop"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-kmod-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_kmod_js="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_kmod_js.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_kmod_js.err" ]] ||
+  ! JSON_OUT="$doc_kmod_js" EXP_DIR="$doctor_kmod_dir/updated" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+exp_dir = os.environ["EXP_DIR"]
+assert d["mode"] == "doctor"
+assert d["healthy"] is True
+assert d["status"] == "warn"
+assert d["issues"] == 0
+assert d["warnings"] == 1
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Kernel modules"]["status"] == "warn"
+assert checks["Kernel modules"]["detail"] == (
+    f"running kernel 6.12.1-arch1-1 has no modules in {exp_dir} "
+    "(kernel updated without a reboot) — reboot before starting the desktop"
+)
+PY
+then
+  doctor_ok=0
+  doctor_report+=" doc-kmod-warn-js rc=$doc_rc err=$(cat "$doctor_dir/doc_kmod_js.err") out=[$doc_kmod_js];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/present" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-kmod-present rc=$doc_rc out=[$doc_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" doc-kmod-empty rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_bin/uname"
+
+if [[ -e "$doctor_dir/sudo.log" ]]; then
+  doctor_ok=0
+  doctor_report+=" sudo-invoked;"
+fi
+
+if [[ $doctor_ok -eq 1 ]]; then
+  pass "install.sh --doctor diagnoses session, shell, PAM, and systemd boot health cleanly without sudo or side effects"
+else
+  fail "install.sh --doctor:$doctor_report"
+fi
+
+recover_ok=1
+recover_report=""
+
+help_rec_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1 || true)"
+if [[ "$help_rec_out" != *"--recover"* ]]; then
+  recover_ok=0
+  recover_report+=" missing --recover from --help;"
+fi
+
+# Dry-run previews restoration, pending .lightxdm-new removal, and pause clearing without modifying files
+reset_doctor_gnome_fixture
+printf '#!/usr/bin/env bash\nif broken; then\n' >"$doctor_home/.wayland-session"
+chmod 644 "$doctor_home/.wayland-session"
+: >"$doctor_home/.wayland-session.lightxdm-new"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+printf '100\n101\n102\n' >"$doctor_state/lightxdm/startx-attempts"
+before_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
+after_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+if [[ $rec_rc -ne 0 || "$before_wl_sum" != "$after_wl_sum" ||
+  ! -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  ! -e "$doctor_home/.wayland-session.lightxdm-new" ||
+  "$rec_out" != *"Remove pending update:"* ||
+  "$rec_out" != *"Remove auto-start pause marker:"* ||
+  "$rec_out" != *"Clear crash-loop attempt counter:"* ]]; then
+  recover_ok=0
+  recover_report+=" dry-run rc=$rec_rc out=[$rec_out];"
+fi
+
+# Live --recover preserves user edits, restores executable template, cleans .lightxdm-new & pause markers, and passes --doctor
+: >"$doctor_home/.wayland-session.lightxdm.absent"
+: >"$doctor_home/.xinitrc.lightxdm.absent"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  ! -x "$doctor_home/.wayland-session" ||
+  ! -e "$doctor_home/.wayland-session.lightxdm-edited" ||
+  -e "$doctor_home/.wayland-session.lightxdm-new" ||
+  -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  -e "$doctor_state/lightxdm/startx-attempts" ]]; then
+  recover_ok=0
+  recover_report+=" live-gnome rc=$rec_rc out=[$rec_out];"
+fi
+if ! cmp -s "$doctor_home/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-gnome"; then
+  recover_ok=0
+  recover_report+=" restored-gnome-mismatch;"
+fi
+doc_after_rec=0
+doc_after_out="$(run_doctor_cmd --doctor 2>&1)" || doc_after_rec=$?
+if [[ $doc_after_rec -ne 0 || "$doc_after_out" != *"Doctor: PASS" ]]; then
+  recover_ok=0
+  recover_report+=" doctor-after-recover rc=$doc_after_rec out=[$doc_after_out];"
+fi
+
+# A dangling no-autostart link pauses nothing, but a recovery still cleans it up
+reset_doctor_gnome_fixture
+ln -s "$doctor_dir/missing-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -L "$doctor_home/.config/lightxdm/no-autostart" ||
+  "$rec_out" != *"Removed auto-start pause marker $doctor_home/.config/lightxdm/no-autostart"* ]]; then
+  recover_ok=0
+  recover_report+=" dangling-pause-link rc=$rec_rc out=[$rec_out];"
+fi
+
+# A pause marker --recover cannot delete stops the preview and the live run alike, with the same remedy, before any
+# dotfile is written: a directory there is moved aside (rm -f refuses it), and a read-only ~/.config/lightxdm gets
+# its permission fix (root can write it)
+rec_pause_marker="$doctor_home/.config/lightxdm/no-autostart"
+for rec_pause_case in dir read-only; do
+  [[ $rec_pause_case == dir || $EUID -ne 0 ]] || continue
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.gpg-agent-gnome"
+  if [[ $rec_pause_case == dir ]]; then
+    mkdir "$rec_pause_marker"
+    printf -v rec_pause_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
+      "$rec_pause_marker" "$rec_pause_marker" "$rec_pause_marker.lightxdm-moved"
+  else
+    : >"$rec_pause_marker"
+    chmod 555 "${rec_pause_marker%/*}"
+    printf -v rec_pause_want 'Cannot search or write %s for %s; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "${rec_pause_marker%/*}" "$rec_pause_marker" "${rec_pause_marker%/*}" "${rec_pause_marker%/*}"
+  fi
+  for rec_pause_dry in --dry-run ""; do
+    rec_rc=0
+    rec_out="$(run_doctor_cmd --recover ${rec_pause_dry:+"$rec_pause_dry"} 2>&1)" || rec_rc=$?
+    if [[ $rec_rc -ne 1 || "$rec_out" != *"$rec_pause_want"* || ! -e "$rec_pause_marker" ||
+      -e "$doctor_home/.gpg-agent-gnome" || -e "$doctor_home/.gpg-agent-gnome.lightxdm.absent" ]]; then
+      recover_ok=0
+      recover_report+=" undeletable-pause-marker [$rec_pause_case ${rec_pause_dry:-live}] rc=$rec_rc out=[$rec_out];"
+    fi
+  done
+  chmod 755 "${rec_pause_marker%/*}"
+done
+
+# Recover X11 setup preserves & removes shadowing executable ~/.wayland-session and restores ~/.xinitrc
+reset_doctor_gnome_fixture
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf '#!/usr/bin/env bash\n# custom wayland launcher\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+: >"$doctor_home/.xinitrc.lightxdm.absent"
+printf '# broken xinitrc\n' >"$doctor_home/.xinitrc"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+rm -f "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -e "$doctor_home/.wayland-session" ||
+  ! -e "$doctor_home/.wayland-session.lightxdm.bak" ||
+  ! -x "$doctor_home/.xinitrc" ||
+  ! -e "$doctor_home/.xinitrc.lightxdm-edited" ||
+  -e "$doctor_home/.config/lightxdm/no-autostart" ]]; then
+  recover_ok=0
+  recover_report+=" x11-unshadow rc=$rec_rc out=[$rec_out];"
+fi
+doc_x11_rc=0
+doc_x11_out="$(run_doctor_cmd --doctor 2>&1)" || doc_x11_rc=$?
+if [[ $doc_x11_rc -ne 0 || "$doc_x11_out" != *"Doctor: PASS" ]]; then
+  recover_ok=0
+  recover_report+=" x11-doctor-after rc=$doc_x11_rc out=[$doc_x11_out];"
+fi
+
+# Missing install-choices without --de fails cleanly; with --de xfce recovers cleanly
+rm -f "$doctor_state/lightxdm/install-choices"
+printf '# gone\n' >"$doctor_home/.xinitrc"
+rec_rc=0
+run_doctor_cmd --recover >/dev/null 2>&1 || rec_rc=$?
+if [[ $rec_rc -ne 1 ]]; then
+  recover_ok=0
+  recover_report+=" missing-choices-no-de rc=$rec_rc;"
+fi
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover --de xfce 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 ]] || ! cmp -s "$doctor_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+  recover_ok=0
+  recover_report+=" explicit-de rc=$rec_rc out=[$rec_out];"
+fi
+
+# A FIFO ~/.xinitrc stops --recover with move-aside advice instead of blocking in its backup copy
+reset_doctor_gnome_fixture
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+mkfifo "$doctor_home/.xinitrc"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+rm -f "$doctor_home/.xinitrc"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.xinitrc is not a regular file; move it aside, then re-run."* ]]; then
+  recover_ok=0
+  recover_report+=" fifo-xinitrc rc=$rec_rc out=[$rec_out];"
+fi
+# The dry runs stop at the same refusal: --recover --dry-run on that FIFO, and an install --dry-run on a
+# directory ~/.wayland-session, which an X11 install moves aside
+mkfifo "$doctor_home/.xinitrc"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
+rm -f "$doctor_home/.xinitrc"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.xinitrc is not a regular file; move it aside, then re-run."* ||
+  "$rec_out" == *"Remove dotfile"* ]]; then
+  recover_ok=0
+  recover_report+=" fifo-xinitrc-dry-run rc=$rec_rc out=[$rec_out];"
+fi
+rm -f "$doctor_home/.wayland-session"
+mkdir -m 755 "$doctor_home/.wayland-session"
+rec_rc=0
+rec_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --dry-run --de xfce --no-packages 2>&1)" || rec_rc=$?
+rmdir "$doctor_home/.wayland-session"
+if [[ $rec_rc -ne 1 || "$rec_out" != *"ERROR: $doctor_home/.wayland-session is not a regular file; move it aside, then re-run."* ||
+  "$rec_out" == *"Remove dotfile"* ]]; then
+  recover_ok=0
+  recover_report+=" dir-wayland-session-install-dry-run rc=$rec_rc out=[$rec_out];"
+fi
+
+# Bad custom template aborts before clearing no-autostart or modifying dotfiles and prints fix-it note
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state/lightxdm"
+: >"$doctor_home/.config/lightxdm/no-autostart"
+printf '#!/usr/bin/env bash\nif broken; then\nexec startxfce4\n' >"$doctor_home/.config/lightxdm/.xinitrc-badtm"
+printf 'de=badtm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+before_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+after_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+if [[ $rec_rc -ne 1 || ! -e "$doctor_home/.config/lightxdm/no-autostart" || "$before_bp_sum" != "$after_bp_sum" ||
+  "$rec_out" != *"Fix $doctor_home/.config/lightxdm/.xinitrc-badtm and re-run --recover (custom desktop badtm has no bundled fallback)."* ||
+  "$rec_out" == *"mv "* ]]; then
+  recover_ok=0
+  recover_report+=" bad-template-abort rc=$rec_rc out=[$rec_out];"
+fi
+
+# Two broken overrides in a home with a space both survive following the printed fallback command.
+builtin_home="$doctor_dir/recover home"
+doctor_home="$builtin_home" reset_doctor_gnome_fixture
+: >"$builtin_home/.config/lightxdm/no-autostart"
+builtin_user_tmpl="$builtin_home/.config/lightxdm/.wayland-session-gnome"
+printf -v builtin_move 'mv -T --backup=numbered -- %q %q' "$builtin_user_tmpl" "$builtin_user_tmpl.broken"
+for rec_version in first second; do
+  printf '#!/usr/bin/env bash\nif %s; then\nexec gnome-session\n' "$rec_version" >"$builtin_home/$rec_version"
+  cp -- "$builtin_home/$rec_version" "$builtin_user_tmpl"
+  rec_rc=0
+  rec_out="$(doctor_home="$builtin_home" run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  rec_move="${rec_out##*"move the user template aside and re-run --recover: "}"
+  if [[ $rec_rc -ne 1 || ! -e "$builtin_home/.config/lightxdm/no-autostart" || "$rec_move" != "$builtin_move" ]] ||
+    ! bash -c "$rec_move"; then
+    recover_ok=0
+    recover_report+=" bad-builtin-template-hint ($rec_version) rc=$rec_rc out=[$rec_out];"
+    break
+  fi
+done
+rec_rc=0
+rec_out="$(doctor_home="$builtin_home" run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || -e "$builtin_home/.config/lightxdm/no-autostart" || -e "$builtin_user_tmpl" ||
+  "$rec_out" == *"mv "* || "$rec_out" == *"bundled fallback"* ]] ||
+  ! cmp -s -- "$builtin_home/first" "$builtin_user_tmpl.broken.~1~" ||
+  ! cmp -s -- "$builtin_home/second" "$builtin_user_tmpl.broken"; then
+  recover_ok=0
+  recover_report+=" bad-builtin-template-fallback rc=$rec_rc out=[$rec_out];"
+fi
+
+# Healthy user template for a built-in desktop prints no fallback or fix-it hint
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm"
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.config/lightxdm/.wayland-session-gnome"
+rec_rc=0
+rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" == *"mv "* || "$rec_out" == *".broken"* || "$rec_out" == *"bundled fallback"* ]]; then
+  recover_ok=0
+  recover_report+=" healthy-user-template-extra-msg rc=$rec_rc out=[$rec_out];"
+fi
+
+# Non-bash shell reminder does not alter user shell rc
+reset_doctor_gnome_fixture
+rec_rc=0
+rec_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; run:"*"--setup-shell zsh"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.zprofile" ]]; then
+  recover_ok=0
+  recover_report+=" zsh-note rc=$rec_rc out=[$rec_out];"
+fi
+rec_rc=0
+rec_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.config/fish/config.fish; run:"*"--setup-shell fish"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.config/fish" ]]; then
+  recover_ok=0
+  recover_report+=" fish-note rc=$rec_rc out=[$rec_out];"
+fi
+rec_rc=0
+# shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+rec_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  HOME="$doctor_home" USER="testuser" FAKE_SHELL=/usr/bin/zsh \
+  XDG_STATE_HOME="$doctor_state" SESSION_ROOT="$doctor_root" \
+  LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+  AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+  PATH="$doctor_bin:/usr/bin:/bin" \
+  bash -c 'source "$1/install.sh"; validate_setup_shell() { return 1; }; run_recover "" 0 ""' _ "$REPO_ROOT" 2>&1)" || rec_rc=$?
+if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; add the block printed by:"*"--shell-snippet zsh"* ||
+  "$rec_out" == *">>"* || "$rec_out" == *"--setup-shell zsh"* || -e "$doctor_home/.zprofile" ]]; then
+  recover_ok=0
+  recover_report+=" zsh-note-fallback rc=$rec_rc out=[$rec_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  printf '# read-only zprofile without trigger\n' >"$doctor_home/.zprofile"
+  chmod 444 "$doctor_home/.zprofile"
+  rec_rc=0
+  rec_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  chmod 644 "$doctor_home/.zprofile"
+  rm -f "$doctor_home/.zprofile"
+  if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; add the block printed by:"*"--shell-snippet zsh"* ||
+    "$rec_out" == *">>"* || "$rec_out" == *"--setup-shell zsh"* ]]; then
+    recover_ok=0
+    recover_report+=" zsh-readonly-fallback rc=$rec_rc out=[$rec_out];"
+  fi
+fi
+
+# Disallowed flag combinations exit 1 without side effects
+for combo in "--recover --update" "--recover --no-keyring" "--recover --autologin" "--recover --doctor" "--recover --pam-only" "--status --recover"; do
+  rec_rc=0
+  read -r -a combo_args <<<"$combo"
+  run_doctor_cmd "${combo_args[@]}" >/dev/null 2>&1 || rec_rc=$?
+  if [[ $rec_rc -ne 1 ]]; then
+    recover_ok=0
+    recover_report+=" combo($combo) rc=$rec_rc;"
+  fi
+done
+
+if [[ $EUID -eq 0 ]]; then
+  rec_rc=0
+  run_doctor_cmd --recover >/dev/null 2>&1 || rec_rc=$?
+  if [[ $rec_rc -ne 1 ]]; then
+    recover_ok=0
+    recover_report+=" root-refused rc=$rec_rc;"
+  fi
+fi
+
+if [[ -e "$doctor_dir/sudo.log" ]]; then
+  recover_ok=0
+  recover_report+=" sudo-invoked;"
+fi
+
+if [[ $recover_ok -eq 1 ]]; then
+  pass "install.sh --recover restores session dotfiles, preserves edits, clears crash pauses, and guards options cleanly without sudo"
+else
+  fail "install.sh --recover:$recover_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor directs broken/missing session dotfiles to --recover
+# ---------------------------------------------------------------------------
+doctor_hints_ok=1
+doctor_hints_report=""
+
+# Missing ~/.wayland-session (Wayland de=gnome)
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" missing-wl rc=$doc_rc out=[$doc_out];"
+fi
+
+# Broken symlink ~/.wayland-session
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+ln -s /nonexistent "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" broken-wl-symlink rc=$doc_rc out=[$doc_out];"
+fi
+
+# Broken symlink and missing ~/.xinitrc (X11 de=xfce)
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+ln -s /nonexistent "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"broken symlink"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" broken-xi-symlink rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"missing"* || "$doc_out" != *"de=xfce"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" missing-xi rc=$doc_rc out=[$doc_out];"
+fi
+
+# A directory at ~/.xinitrc is not a regular file, not missing: --recover cannot back it up in place
+mkdir "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rmdir "$doctor_home/.xinitrc"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside"* ||
+  "$doc_out" == *"missing $doctor_home/.xinitrc for de=xfce"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" dir-xi rc=$doc_rc out=[$doc_out];"
+fi
+
+# A directory at ~/.wayland-session (Wayland de=gnome) is not a regular file, not missing
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session"
+mkdir "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.wayland-session is not a regular file — move it aside"* ||
+  "$doc_out" == *"missing $doctor_home/.wayland-session for de=gnome"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" dir-wl rc=$doc_rc out=[$doc_out];"
+fi
+
+# Stripped and missing ~/.bash_profile
+reset_doctor_gnome_fixture
+printf '# empty\n' >"$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" stripped-bash-profile rc=$doc_rc out=[$doc_out];"
+fi
+if [[ "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: FAIL ("*"install.sh --recover)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" saved-de-plain-recover out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" missing-bash-profile rc=$doc_rc out=[$doc_out];"
+fi
+
+# No saved desktop: plain --recover would exit "No saved install choices", so the hints name --de
+# (bash) or drop --fix for --setup-shell (outdated zsh block)
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.wayland-session"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+printf '# empty\n' >"$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: FAIL ("*"install.sh --recover --de <id>)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" no-saved-de-recover rc=$doc_rc out=[$doc_out];"
+fi
+printf '# >>> lightXDM TTY1 auto-start >>>\nexec startx\n# <<< lightXDM TTY1 auto-start <<<\n' >"$doctor_home/.zprofile"
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || true
+if [[ "$(grep -F 'Login shell auto-start:' <<<"$doc_out" || true)" != "Login shell auto-start: WARN ("*"is outdated — refresh with: "*"install.sh --setup-shell zsh)" ]]; then
+  doctor_hints_ok=0
+  doctor_hints_report+=" no-saved-de-outdated-zsh out=[$doc_out];"
+fi
+
+if [[ $doctor_hints_ok -eq 1 ]]; then
+  pass "install.sh --doctor directs broken/missing session dotfiles and stripped ~/.bash_profile to --recover"
+else
+  fail "install.sh --doctor repair hints:$doctor_hints_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor preserves --keyring kwallet on custom sessions and avoids duplicate symlink ok output
+# ---------------------------------------------------------------------------
+doctor_diag_ok=1
+doctor_diag_report=""
+
+# 1) Custom desktop installed with kwallet gets --keyring kwallet in .pacnew and missing-kwallet hints
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=customwm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf '#!/bin/bash\nexec startxfce4\n' >"$doctor_home/.config/lightxdm/.wayland-session-customwm"
+cp "$doctor_home/.config/lightxdm/.wayland-session-customwm" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+: >"$doctor_etc/pam.d/login.pacnew"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"PAM .pacnew: FAIL"* ||
+  "$doc_out" != *"PAM keyring: FAIL"* ||
+  "$doc_out" != *"--pam-only --de customwm --keyring kwallet"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" custom-kwallet-pacnew rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Partial kwallet PAM lines without pam-keyring state file still include --keyring kwallet for custom id
+rm -f "$doctor_etc/pam.d/login.pacnew" "$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_kwallet5.so
+session    include      system-local-login
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"partial keyring PAM lines"* || "$doc_out" != *"--pam-only --de customwm --keyring kwallet"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" partial-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) Built-in plasma missing kwallet PAM lines emits --pam-only --de plasma without --keyring
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+mkdir -p "$doctor_root/usr/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"--pam-only --de plasma)"* || "$doc_out" == *"--keyring"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" builtin-plasma-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) Valid ~/.xinitrc symlink emits only WARN (never contradictory Session launcher: ok) and directory symlinks FAIL
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/real-xinitrc"
+ln -s "$doctor_home/real-xinitrc" "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: WARN"* || "$doc_out" == *"Session launcher: ok"* || "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" valid-xi-symlink rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_home/.xinitrc"
+mkdir -p "$doctor_home/dir-launcher"
+ln -s "$doctor_home/dir-launcher" "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"symlink to a non-regular file"* || "$doc_out" == *"Session launcher: ok"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" dir-xi-symlink rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Built-in desktops with mismatched pam-keyring or partial foreign PAM lines warn accurately without contradictory --pam-only hints
+reset_doctor_gnome_fixture
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+mkdir -p "$doctor_root/usr/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM keyring state: WARN"* ||
+  "$doc_out" != *"PAM keyring: FAIL (expected kwallet5 lines for de=plasma missing"* ||
+  "$doc_out" != *"--pam-only --de plasma)"* ||
+  "$doc_out" == *"recorded gnome keyring lines missing"* ||
+  "$doc_out" == *"--keyring"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" plasma-mismatch-missing-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_KWALLET_AUTH
+session    include      system-local-login
+$PAM_KWALLET_SESSION
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM keyring state: WARN"* ||
+  "$doc_out" != *"PAM keyring: ok"* ||
+  "$doc_out" == *"PAM keyring: FAIL"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" plasma-mismatch-has-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_GNOME_KEYRING_AUTH
+session    include      system-local-login
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM foreign keyring: WARN (partial gnome PAM lines"* ||
+  "$doc_out" == *"PAM keyring: FAIL"* || "$doc_out" == *"--pam-only"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" plasma-partial-foreign-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM keyring state: WARN"* ||
+  "$doc_out" != *"PAM keyring: FAIL (expected gnome keyring lines for de=xfce missing"* ||
+  "$doc_out" != *"--pam-only --de xfce)"* ||
+  "$doc_out" == *"recorded kwallet5 lines missing"* ||
+  "$doc_out" == *"--keyring"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" xfce-mismatch-missing-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $doctor_diag_ok -eq 1 ]]; then
+  pass "install.sh --doctor preserves --keyring kwallet hints for custom sessions and diagnoses X11/directory symlink launchers cleanly"
+else
+  fail "install.sh --doctor custom kwallet/symlink diagnostics:$doctor_diag_report"
+fi
+
+# ---------------------------------------------------------------------------
+# preserve_dotfile / dotfile_unchanged unreadable-file safety and run_recover parent-symlink guards
+# ---------------------------------------------------------------------------
+dot_guard_ok=1
+dot_guard_report=""
+
+if [[ $EUID -ne 0 ]]; then
+  # 1) Unreadable dotfile in --recover fails cleanly with actionable message and leaves target intact
+  reset_doctor_gnome_fixture
+  printf '# secret bash_profile\n' >"$doctor_home/.bash_profile"
+  chmod 000 "$doctor_home/.bash_profile"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  chmod 644 "$doctor_home/.bash_profile"
+  if [[ $rec_rc -ne 1 || "$rec_out" != *"Cannot read $doctor_home/.bash_profile to preserve it"* ||
+    "$(cat "$doctor_home/.bash_profile")" != "# secret bash_profile" ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" unreadable-target rc=$rec_rc out=[$rec_out];"
+  fi
+
+  # 1b) --recover --dry-run stops on an unreadable dotfile with the same message instead of previewing it, and
+  # the command it names, pasted as printed, lets the next dry run preview the file
+  reset_doctor_gnome_fixture
+  rec_dot="$doctor_home/.gpg-agent-gnome"
+  printf '# private helper\n' >"$rec_dot"
+  chmod 000 "$rec_dot"
+  printf -v rec_fix_want 'chmod u+r -- %q' "$rec_dot"
+  printf -v rec_msg 'Cannot read %s to preserve it; fix permissions on %s (chmod u+r -- %q) and re-run.' "$rec_dot" "$rec_dot" "$rec_dot"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
+  rec_fix="${rec_out##*"fix permissions on $rec_dot ("}"
+  rec_fix="${rec_fix%%") and re-run."*}"
+  rec_fix_rc=1 rec_after_rc=1 rec_after=""
+  if [[ "$rec_fix" == "$rec_fix_want" ]]; then
+    rec_fix_rc=0
+    eval "$rec_fix" || rec_fix_rc=$?
+    rec_after_rc=0
+    rec_after="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_after_rc=$?
+  fi
+  chmod 644 "$rec_dot"
+  if [[ $rec_rc -ne 1 || "$rec_out" == *"Dotfile: $rec_dot"* || "$rec_out" != *"$rec_msg"* ||
+    $rec_fix_rc -ne 0 || $rec_after_rc -ne 0 || "$rec_after" != *"Dotfile: $rec_dot"* ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" unreadable-target-dry-run rc=$rec_rc fix=[$rec_fix] fix-rc=$rec_fix_rc after-rc=$rec_after_rc out=[$rec_out] after=[$rec_after];"
+  fi
+
+  # 1c) A dotfile directory lightXDM cannot search (600) or write (500), or with no ~/.config/autostart
+  # such a ~/.config, stops the dry runs and the live --recover with one message naming it, before the
+  # live run writes there (no raw shell error). Start with no ~/.config/autostart; the mode
+  # goes back before each reset (rm -rf).
+  dot_dir="$doctor_home/.config/autostart"
+  printf -v dot_dir_msg 'Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+    "$dot_dir" "$dot_dir" "$dot_dir" "$dot_dir"
+  for dot_dir_at in "$dot_dir" "$doctor_home/.config"; do
+    printf -v dot_dir_at_msg 'Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "$dot_dir_at" "$dot_dir" "$dot_dir_at" "$dot_dir_at"
+    for dot_dir_mode in 600 500; do
+      reset_doctor_gnome_fixture
+      rm -rf "$dot_dir"
+      mkdir -p "$dot_dir_at"
+      chmod "$dot_dir_mode" "$dot_dir_at"
+      for dot_dir_args in "--recover --dry-run" "--dry-run --de xfce --no-packages" "--recover"; do
+        rec_rc=0
+        # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+        rec_out="$(run_doctor_cmd $dot_dir_args 2>&1)" || rec_rc=$?
+        if [[ $rec_rc -ne 1 || "$rec_out" == *"Permission denied"* || "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* ||
+          "$rec_out" != *"$dot_dir_at_msg"* ]]; then
+          dot_guard_ok=0
+          dot_guard_report+=" unusable-dir-$dot_dir_mode [$dot_dir_at] [$dot_dir_args] rc=$rec_rc out=[$rec_out];"
+        fi
+      done
+      chmod 755 "$dot_dir_at"
+    done
+  done
+  # --update of an unchanged copy (refreshed) and an edited one (template beside it), and --dotfile-updates
+  # accept and dismiss (which keep the pending copy), stop the same way in a read-only directory, in the
+  # previews as in the live runs; so does --update when an unsearchable directory hides an installed
+  # (recorded) entry, which is not gone.
+  reset_doctor_gnome_fixture
+  mkdir -p "$dot_dir"
+  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/"
+  for dot_dir_case in update-dry-run update-live edited-update-dry-run edited-update-live accept-dry-run accept-live \
+    dismiss-dry-run dismiss-live hidden-update-dry-run hidden-update-live; do
+    case "$dot_dir_case" in
+      edited-update-dry-run) printf '# edited\n' >>"$dot_dir/lightxdm-gpg-agent-tty.desktop" ;;
+      accept-dry-run) cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ;;
+      hidden-update-dry-run) sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" |
+        awk '{print $1 "  .config/autostart/lightxdm-gpg-agent-tty.desktop"}' >"$doctor_state/lightxdm/installed-dotfiles" ;;
+    esac
+    chmod 500 "$dot_dir"
+    [[ "$dot_dir_case" != hidden-* ]] || chmod 600 "$dot_dir"
+    rec_rc=0
+    case "$dot_dir_case" in
+      *update-dry-run) rec_out="$(run_doctor_cmd --update --dry-run 2>&1)" || rec_rc=$? ;;
+      *update-live)
+        # run_doctor_cmd's sudo fails before a live --update reaches the dotfiles: run that step directly.
+        # shellcheck disable=SC2016 # expand inside the child shell
+        rec_out="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" UPDATE_RUN=1 bash -c 'source "$1/install.sh" &&
+          copy_dotfile 0 644 "$1/dotfiles/lightxdm-gpg-agent-tty.desktop" "$2"' _ "$REPO_ROOT" "$dot_dir/lightxdm-gpg-agent-tty.desktop" 2>&1)" || rec_rc=$?
+        ;;
+      accept-dry-run) rec_out="$(run_doctor_cmd --dotfile-updates accept --dry-run 2>&1)" || rec_rc=$? ;;
+      accept-live) rec_out="$(run_doctor_cmd --dotfile-updates accept 2>&1)" || rec_rc=$? ;;
+      dismiss-dry-run) rec_out="$(run_doctor_cmd --dotfile-updates dismiss --dry-run 2>&1)" || rec_rc=$? ;;
+      dismiss-live) rec_out="$(run_doctor_cmd --dotfile-updates dismiss 2>&1)" || rec_rc=$? ;;
+    esac
+    chmod 755 "$dot_dir"
+    if [[ $rec_rc -ne 1 || "$rec_out" != *"$dot_dir_msg"* || "$rec_out" == *"Permission denied"* ||
+      "$rec_out" == *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop"* || "$rec_out" == *"Would adopt"* ||
+      "$rec_out" == *"Would dismiss"* || ( "$dot_dir_case" == dismiss-* && ! -f "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ) ]]; then
+      dot_guard_ok=0
+      dot_guard_report+=" dir-$dot_dir_case rc=$rec_rc out=[$rec_out];"
+    fi
+  done
+  # ...but with that record, an entry gone from a read-only directory stays removed, as nothing is written.
+  rm -f "$dot_dir"/lightxdm-gpg-agent-tty.desktop*
+  chmod 500 "$dot_dir"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --update --dry-run 2>&1)" || rec_rc=$?
+  chmod 755 "$dot_dir"
+  if [[ $rec_rc -ne 0 || "$rec_out" != *"Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop (stays removed: --update)"* ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" dir-removed-update-dry-run rc=$rec_rc out=[$rec_out];"
+  fi
+
+  # 2) Unreadable .lightxdm.bak does not crash preserve_dotfile; user edit is saved to .lightxdm-edited
+  reset_doctor_gnome_fixture
+  printf '# original backup\n' >"$doctor_home/.wayland-session.lightxdm.bak"
+  chmod 000 "$doctor_home/.wayland-session.lightxdm.bak"
+  printf '#!/bin/bash\n# edited launcher\n' >"$doctor_home/.wayland-session"
+  chmod 755 "$doctor_home/.wayland-session"
+  rec_rc=0
+  rec_out="$(run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  chmod 644 "$doctor_home/.wayland-session.lightxdm.bak"
+  if [[ $rec_rc -ne 0 || ! -e "$doctor_home/.wayland-session.lightxdm-edited" ||
+    "$(cat "$doctor_home/.wayland-session.lightxdm.bak")" != "# original backup" ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" unreadable-backup rc=$rec_rc out=[$rec_out];"
+  fi
+
+  # 3) dotfile_unchanged treats unreadable dotfile as modified without leaking Permission denied stderr
+  unr_upd_home="$doctor_dir/unreadable_upd_home"
+  mkdir -p "$unr_upd_home"
+  printf '#!/bin/bash\n# locked\n' >"$unr_upd_home/.wayland-session"
+  chmod 000 "$unr_upd_home/.wayland-session"
+  unr_err="$doctor_dir/unreadable_upd.err"
+  unr_rc=0
+  env \
+    HOME="$unr_upd_home" \
+    XDG_STATE_HOME="$doctor_dir/unreadable_state" \
+    UPDATE_RUN=1 \
+    bash -s "$REPO_ROOT" "$unr_upd_home" >/dev/null 2>"$unr_err" <<'EOF' || unr_rc=$?
+      set -euo pipefail
+      # shellcheck source=/dev/null
+      source "$1/install.sh"
+      copy_dotfile 0 755 "$1/dotfiles/.wayland-session-gnome" "$2/.wayland-session"
+EOF
+  chmod 644 "$unr_upd_home/.wayland-session"
+  unr_err_text="$(cat "$unr_err" 2>/dev/null || true)"
+  if [[ $unr_rc -ne 0 || "$unr_err_text" == *"Permission denied"* || "$unr_err_text" != *"has your own edits"* || ! -f "$unr_upd_home/.wayland-session.lightxdm-new" ]]; then
+    dot_guard_ok=0
+    dot_guard_report+=" dotfile-unchanged-unreadable rc=$unr_rc err=$unr_err_text;"
+  fi
+fi
+
+# 4) run_recover refuses symlinked ~/.config and default ~/.local/state parent paths
+rec_sym_home="$doctor_dir/rec_sym_home"
+rec_outside="$doctor_dir/rec_outside"
+mkdir -p "$rec_sym_home/.config_target/autostart" "$rec_sym_home/.local_target/state/lightxdm" "$rec_outside"
+ln -s "$rec_outside" "$rec_sym_home/.config"
+mkdir -p "$rec_outside/autostart"
+: >"$rec_outside/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+ln -s "$rec_sym_home/.local_target" "$rec_sym_home/.local"
+printf '100\n' >"$rec_sym_home/.local_target/state/lightxdm/startx-attempts"
+rec_rc=0
+rec_out="$(
+  env -u SUDO_USER -u XDG_STATE_HOME HOME="$rec_sym_home" PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$REPO_ROOT/install.sh" --recover --de xfce 2>&1
+)" || rec_rc=$?
+if [[ $rec_rc -ne 0 ||
+  -e "$rec_outside/autostart/lightxdm-gpg-agent-tty.desktop" ||
+  ! -e "$rec_outside/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ||
+  ! -e "$rec_sym_home/.local_target/state/lightxdm/startx-attempts" ||
+  "$rec_out" != *"Refusing to modify $rec_sym_home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"* ||
+  "$rec_out" != *"Refusing to clear $rec_sym_home/.local/state/lightxdm/startx-attempts"* ]]; then
+  dot_guard_ok=0
+  dot_guard_report+=" recover-parent-symlinks rc=$rec_rc out=[$rec_out];"
+fi
+
+# 5) --doctor rejects symlinked ~/.local and custom XDG_STATE_HOME ancestor dirs and, like --fix, names them
+reset_doctor_gnome_fixture
+printf 'de=xfce\nno_packages=1\n' >"$rec_sym_home/.local_target/state/lightxdm/install-choices"
+printf '%s  .xinitrc\n' "$(sha256sum <"$REPO_ROOT/dotfiles/.xinitrc-xfce" | awk '{print $1}')" >"$rec_sym_home/.local_target/state/lightxdm/installed-dotfiles"
+doc_rc=0
+doc_out="$(
+  env -u SUDO_USER -u XDG_STATE_HOME HOME="$rec_sym_home" SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$REPO_ROOT/install.sh" --doctor 2>&1
+)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($rec_sym_home/.local is a symlink; lightXDM ignores symlinks)"* ]]; then
+  dot_guard_ok=0
+  dot_guard_report+=" doctor-local-symlink rc=$doc_rc out=[$doc_out];"
+fi
+ln -s "$doctor_state" "$doctor_dir/xdg_state_sym"
+doc_rc=0
+doc_out="$(
+  env -u SUDO_USER HOME="$doctor_home" XDG_STATE_HOME="$doctor_dir/xdg_state_sym" SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$REPO_ROOT/install.sh" --doctor 2>&1
+)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$doctor_dir/xdg_state_sym" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM ignores symlinks)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
+  dot_guard_ok=0
+  dot_guard_report+=" doctor-xdg-symlink rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+rm -f "$doctor_dir/xdg_state_sym"
+
+if [[ $dot_guard_ok -eq 1 ]]; then
+  pass "preserve_dotfile, dotfile_unchanged, and --recover guard unreadable files and symlinked parent directories cleanly"
+else
+  fail "dotfile readability and recover symlink guards:$dot_guard_report"
+fi
+
+# dotfile_unchanged treats a dotfile it cannot hash as edited: an empty sum must not match a missing record.
+sum_fail_home="$TMP_DIR/sha256sum_fail_home"
+mkdir -p "$sum_fail_home"
+printf '# user edit\n' >"$sum_fail_home/.bash_profile"
+sum_fail_rc=0
+# shellcheck disable=SC2016  # expand inside the child shell; set +e so a failing sha256sum cannot exit it
+env -u XDG_STATE_HOME HOME="$sum_fail_home" bash -c 'source "$1/install.sh"; set +e; sha256sum() { return 1; }
+  dotfile_unchanged "$HOME/.bash_profile" "$1/dotfiles/.bash_profile"' _ "$REPO_ROOT" >/dev/null 2>&1 || sum_fail_rc=$?
+if [[ $sum_fail_rc -eq 1 ]]; then
+  pass "dotfile_unchanged returns 1 when sha256sum fails on a dotfile with no record"
+else
+  fail "dotfile_unchanged with a failing sha256sum (rc=$sum_fail_rc, want 1)"
+fi
+
+# A symlinked $HOME: every writer follows one that root alone controls, and refuses any other before sudo or any
+# write, naming the directory at fault. Only a safe destination warrants a usermod hint.
+# LIGHTXDM_TRUSTED_ROOT makes the case directory stand in for / and its owner for root.
+sym_home_dir="$TMP_DIR/symlinked_home"
+mkdir -p "$sym_home_dir/home" "$sym_home_dir/data/u" "$sym_home_dir/bin"
+chmod 755 "$sym_home_dir" "$sym_home_dir/home" "$sym_home_dir/data"
+ln -s "$sym_home_dir/data/u" "$sym_home_dir/home/u"
+sym_home_link="$sym_home_dir/home/u"
+sym_home_top="$(readlink -f "$sym_home_dir")"
+sym_home_real="$(readlink -f "$sym_home_dir/data/u")"
+cat >"$sym_home_dir/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${SYM_HOME_SUDO_LOG:?}"
+exit 1
+EOF
+# Records the HOME and GNUPGHOME the gpg-agent reload asks with.
+cat >"$sym_home_dir/bin/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$*" "$HOME" "${GNUPGHOME-unset}" >>"${SYM_HOME_GPGCONF_LOG:?}"
+EOF
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sym_home_dir/bin/pinentry-gnome3"
+chmod +x "$sym_home_dir/bin/sudo" "$sym_home_dir/bin/gpgconf" "$sym_home_dir/bin/pinentry-gnome3"
+# install.sh as testuser through the link; SYM_HOME_HOME and SYM_HOME_SEAM (empty: none) replace HOME and the seam.
+run_sym_home() {
+  env -u SUDO_USER HOME="${SYM_HOME_HOME:-$sym_home_link}" USER=testuser LIGHTXDM_TRUSTED_ROOT="${SYM_HOME_SEAM-$sym_home_dir}" \
+    SYM_HOME_SUDO_LOG="$sym_home_dir/sudo.log" SYM_HOME_GPGCONF_LOG="$sym_home_dir/gpgconf.log" \
+    PATH="$sym_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+sym_home_report=""
+for sym_home_bad in "data g" "home o"; do
+  read -r sym_home_bad_dir sym_home_bad_who <<<"$sym_home_bad"
+  chmod "$sym_home_bad_who+w" "$sym_home_dir/$sym_home_bad_dir"
+  for sym_home_args in "--no-packages --de i3" "--dry-run --no-packages --de i3" "--recover --de i3" "--fix" "--update" \
+    "--setup-shell zsh" "--setup-shell remove" "--setup-gpg gnome" "--dotfile-updates accept" "--init-template --de dwm"; do
+    sym_home_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_home_out="$(run_sym_home $sym_home_args)" || sym_home_rc=$?
+    if [[ $sym_home_rc -ne 1 || -e "$sym_home_dir/sudo.log" || -n "$(ls -A "$sym_home_real")" ||
+      "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_link is a symlink to $sym_home_real, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ||
+      ( "$sym_home_bad_dir" == home && "$sym_home_out" != *"run as root: usermod -d $sym_home_real testuser"* ) ]] ||
+      { [[ "$sym_home_bad_dir" == data ]] && ! has_home_correction_advice "$sym_home_out"; }; then
+      sym_home_report+=" [$sym_home_bad_who+w $sym_home_bad_dir, $sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+    fi
+  done
+  chmod "$sym_home_bad_who-w" "$sym_home_dir/$sym_home_bad_dir"
+done
+# Every directory on the way counts: one holding a second link (chain -> w/l -> data/u), one above the directory
+# above the real home (deep -> a/data/u), and one a '..' returns to, where the name it leaves was looked up
+# (dotdot -> a/b/../../data/u and reldotdot -> ../a/b/../../data/u); install.sh and uninstall.sh refuse each.
+mkdir -p "$sym_home_dir/w" "$sym_home_dir/a/data/u" "$sym_home_dir/a/b"
+chmod 755 "$sym_home_dir/w" "$sym_home_dir/a" "$sym_home_dir/a/data" "$sym_home_dir/a/b"
+ln -s "$sym_home_dir/data/u" "$sym_home_dir/w/l"
+ln -s "$sym_home_dir/w/l" "$sym_home_dir/home/chain"
+ln -s "$sym_home_dir/a/data/u" "$sym_home_dir/home/deep"
+ln -s "$sym_home_dir/a/b/../../data/u" "$sym_home_dir/home/dotdot"
+ln -s ../a/b/../../data/u "$sym_home_dir/home/reldotdot"
+for sym_home_case in "chain w data/u" "deep a a/data/u" "dotdot a data/u" "reldotdot a data/u"; do
+  read -r sym_home_name sym_home_bad_dir sym_home_to <<<"$sym_home_case"
+  chmod g+w "$sym_home_dir/$sym_home_bad_dir"
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  sym_home_un_rc=0
+  sym_home_un_out="$(LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" TARGET_HOME="$sym_home_dir/home/$sym_home_name" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_un_rc=$?
+  chmod g-w "$sym_home_dir/$sym_home_bad_dir"
+  if [[ $sym_home_rc -ne 1 ||
+    "$sym_home_out" != *" is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ]]; then
+    sym_home_report+=" [$sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+  if [[ $sym_home_un_rc -ne 1 ||
+    "$sym_home_un_out" != *"Refusing symlinked target home directory: $sym_home_dir/home/$sym_home_name is a symlink to $sym_home_top/$sym_home_to, and $sym_home_top/$sym_home_bad_dir is writable by group or others;"* ||
+    ( $EUID -ne 0 && "$sym_home_name" == chain && "$sym_home_un_out" != *"set TARGET_HOME=$sym_home_real."* ) ]] ||
+    { [[ "$sym_home_name" == deep ]] && ! has_home_correction_advice "$sym_home_un_out"; }; then
+    sym_home_report+=" [uninstall.sh $sym_home_name with g+w $sym_home_bad_dir: rc=$sym_home_un_rc, out=$sym_home_un_out]"
+  fi
+done
+# A '..' that leaves a writable b inside a safe a is no risk, since only a writer of a could redirect b: that link
+# stays trusted, and so does a plain relative one (rel -> ../data/u).
+chmod 777 "$sym_home_dir/a/b"
+ln -s ../data/u "$sym_home_dir/home/rel"
+for sym_home_name in dotdot rel; do
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/.bash_profile"* ]]; then
+    sym_home_report+=" [trusted $sym_home_name with mode 777 a/b: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+chmod 755 "$sym_home_dir/a/b"
+# A dangling or looping link leads to no directory: the plain refusal, with no usermod remedy.
+ln -s "$sym_home_dir/nowhere" "$sym_home_dir/home/dangling"
+ln -s "$sym_home_dir/home/loop2" "$sym_home_dir/home/loop1"
+ln -s "$sym_home_dir/home/loop1" "$sym_home_dir/home/loop2"
+for sym_home_name in dangling loop1; do
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/$sym_home_name" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *"Refusing unsafe home directory: $sym_home_dir/home/$sym_home_name"* ||
+    "$sym_home_out" == *"usermod"* || "$sym_home_out" == *" is a symlink to "* ]]; then
+    sym_home_report+=" [$sym_home_name: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+rm -f "$sym_home_dir/home/dangling" "$sym_home_dir/home/loop1" "$sym_home_dir/home/loop2"
+if [[ $EUID -ne 0 ]]; then
+  # The case directory belongs to this user. The link target must belong to
+  # another UID; a rootless test environment can map / to this user.
+  foreign_home=/
+  [[ ! -O / && ! -w / ]] || foreign_home=/usr
+  foreign_uid="$(stat -c %u -- "$foreign_home")"
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_SEAM="" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *", and $sym_home_top/data is owned by uid $EUID, not by root;"* ]]; then
+    sym_home_report+=" [no seam: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+  ln -s "$foreign_home" "$sym_home_dir/home/root"
+  sym_home_rc=0
+  sym_home_out="$(SYM_HOME_HOME="$sym_home_dir/home/root" run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+  # A writable link parent hides the ownership failure. An explicit target cannot supply its own expected UID.
+  chmod g+w "$sym_home_dir/home"
+  sym_home_un_rc=0
+  sym_home_un_out="$(LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" TARGET_HOME="$sym_home_dir/home/root" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_un_rc=$?
+  # The same parent also holds a link to testuser's real home. A stale USER must not name the account to change.
+  sym_home_account_rc=0
+  sym_home_account_out="$(env -u TARGET_HOME HOME="$sym_home_link" USER=otheruser STUB_ID_USER=testuser \
+    LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || sym_home_account_rc=$?
+  chmod g-w "$sym_home_dir/home"
+  rm -f "$sym_home_dir/home/root"
+  if [[ $sym_home_rc -ne 1 || "$sym_home_out" != *" is a symlink to $foreign_home, and $foreign_home is owned by uid $foreign_uid, not uid $EUID;"* ]] ||
+    ! has_home_correction_advice "$sym_home_out"; then
+    sym_home_report+=" [link to $foreign_home: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+  if [[ $sym_home_un_rc -ne 1 || "$sym_home_un_out" != *", and $sym_home_top/home is writable by group or others;"* ]] ||
+    ! has_home_correction_advice "$sym_home_un_out"; then
+    sym_home_report+=" [explicit target owned by another user: rc=$sym_home_un_rc, out=$sym_home_un_out]"
+  fi
+  if [[ $sym_home_account_rc -ne 1 || "$sym_home_account_out" != *"with testuser logged out, run as root: usermod -d $sym_home_real testuser."* ]]; then
+    sym_home_report+=" [account home with stale USER: rc=$sym_home_account_rc, out=$sym_home_account_out]"
+  fi
+fi
+if [[ -z "$sym_home_report" ]]; then
+  pass "every writer refuses an unsafe home symlink before sudo or any write and recommends only a verified destination"
+else
+  fail "untrusted symlinked \$HOME refusal:$sym_home_report"
+fi
+
+# The same link with nothing a non-root user could change: every mode works on the real directory.
+sym_home_report=""
+sym_home_rc=0
+sym_home_out="$(run_sym_home --dry-run --no-packages --de i3)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/.bash_profile"* || -n "$(ls -A "$sym_home_real")" ]]; then
+  sym_home_report+=" [--dry-run: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_out="$(run_sym_home --no-packages --de i3)" || true
+if [[ ! -s "$sym_home_dir/sudo.log" || "$sym_home_out" == *"Refusing unsafe home directory"* ]]; then
+  sym_home_report+=" [live install does not reach sudo: out=$sym_home_out]"
+fi
+rm -f "$sym_home_dir/sudo.log"
+# A direct check_home_dir_safe call, before main's own follow, follows the link too.
+# shellcheck disable=SC2016 # expand inside the child shell
+sym_home_out="$(HOME="$sym_home_link" LIGHTXDM_TRUSTED_ROOT="$sym_home_dir" bash -c 'source "$1/install.sh" && check_home_dir_safe &&
+  printf "HOME=%s\n" "$HOME"' _ "$REPO_ROOT" 2>&1)" || true
+if [[ "$sym_home_out" != "HOME=$sym_home_real" ]]; then
+  sym_home_report+=" [check_home_dir_safe: out=$sym_home_out]"
+fi
+mkdir -p "$sym_home_real/.local/state/lightxdm"
+printf 'de=i3\nno_packages=1\n' >"$sym_home_real/.local/state/lightxdm/install-choices"
+for sym_home_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+  sym_home_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_home_out="$(run_sym_home $sym_home_args)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Dotfile: $sym_home_real/"* ||
+    ("$sym_home_args" == --update* && "$sym_home_out" != *"Updating with the saved choices"*) ]]; then
+    sym_home_report+=" [$sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-shell zsh)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 ]] || ! grep -Fqx '# >>> lightXDM TTY1 auto-start >>>' "$sym_home_real/.zprofile"; then
+  sym_home_report+=" [--setup-shell zsh: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-shell remove)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || -e "$sym_home_real/.zprofile" ]]; then
+  sym_home_report+=" [--setup-shell remove: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --setup-gpg gnome --dry-run)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"would create $sym_home_real/.gnupg/gpg-agent.conf"* ]]; then
+  sym_home_report+=" [--setup-gpg --dry-run: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+# Values under the link follow HOME to the real directory.
+for sym_home_case in \
+  "ZDOTDIR|.zdot|--setup-shell zsh --dry-run|would create $sym_home_real/.zdot/.zprofile" \
+  "XDG_CONFIG_HOME|.config|--setup-shell fish --dry-run|would create $sym_home_real/.config/fish/config.fish" \
+  "GNUPGHOME|.gnupg|--setup-gpg gnome --dry-run|would create $sym_home_real/.gnupg/gpg-agent.conf"; do
+  IFS='|' read -r sym_home_var sym_home_sub sym_home_args sym_home_want <<<"$sym_home_case"
+  sym_home_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  sym_home_out="$(export "$sym_home_var=$sym_home_link/$sym_home_sub" && run_sym_home $sym_home_args)" || sym_home_rc=$?
+  if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"$sym_home_want"* ]]; then
+    sym_home_report+=" [$sym_home_var $sym_home_args: rc=$sym_home_rc, out=$sym_home_out]"
+  fi
+done
+sym_home_out="$(export XDG_STATE_HOME="$sym_home_link/.local/state" && run_sym_home --status)" || true
+sym_home_want="$(export XDG_STATE_HOME="$sym_home_real/.local/state" && SYM_HOME_HOME="$sym_home_real" run_sym_home --status)" || true
+if [[ -z "$sym_home_want" || "$sym_home_out" != "$sym_home_want" ]]; then
+  sym_home_report+=" [XDG_STATE_HOME --status: out=$sym_home_out, want=$sym_home_want]"
+fi
+mkdir -p "$sym_home_real/.local/share/wayland-sessions"
+printf '%s\n' '[Desktop Entry]' 'Name=LinkWM' 'Exec=i3' 'Type=Application' >"$sym_home_real/.local/share/wayland-sessions/linkwm.desktop"
+# The user session directories come from XDG_DATA_HOME only when SESSION_ROOT is empty.
+sym_home_out="$(export XDG_DATA_HOME="$sym_home_link/.local/share" && SESSION_ROOT="" run_sym_home --list-sessions)" || true
+if [[ "$sym_home_out" != *"[wayland] LinkWM ($sym_home_real/.local/share/wayland-sessions/linkwm.desktop) — ready; scope: user"* ]]; then
+  sym_home_report+=" [XDG_DATA_HOME --list-sessions: out=$sym_home_out]"
+fi
+printf '# user edit\n' >"$sym_home_real/.bash_profile"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$sym_home_real/.bash_profile.lightxdm-new"
+sym_home_rc=0
+sym_home_out="$(run_sym_home --dotfile-updates diff)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"$sym_home_real/.bash_profile.lightxdm-new"* ]]; then
+  sym_home_report+=" [--dotfile-updates diff: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_rc=0
+sym_home_out="$(run_sym_home --init-template --de dwm)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || "$sym_home_out" != *"Created $sym_home_real/.config/lightxdm/.xinitrc-dwm"* ]]; then
+  sym_home_report+=" [--init-template: rc=$sym_home_rc, out=$sym_home_out]"
+fi
+sym_home_out="$(run_sym_home --status)" || true
+if [[ "$sym_home_out" != *"$sym_home_real/.bash_profile"* || "$sym_home_out" == *"symlinked directory"* ]]; then
+  sym_home_report+=" [--status: out=$sym_home_out]"
+fi
+# gpg finds the session's agent from the HOME and GNUPGHOME strings: the reload asks with the session's.
+sym_home_rc=0
+sym_home_out="$(export GNUPGHOME="$sym_home_link/.gnupg" PINENTRY_GNOME_BIN="$sym_home_dir/bin/pinentry-gnome3" && run_sym_home --setup-gpg gnome)" || sym_home_rc=$?
+if [[ $sym_home_rc -ne 0 || ! -f "$sym_home_real/.gnupg/gpg-agent.conf" ]] ||
+  ! grep -Fqx -- "--kill gpg-agent|$sym_home_link|$sym_home_link/.gnupg" "$sym_home_dir/gpgconf.log"; then
+  sym_home_report+=" [--setup-gpg reload: rc=$sym_home_rc, out=$sym_home_out, gpgconf=$(cat "$sym_home_dir/gpgconf.log" 2>/dev/null || true)]"
+fi
+if [[ -z "$sym_home_report" ]]; then
+  pass "every mode follows a symlinked \$HOME root alone controls to the real directory, with the variables under it"
+else
+  fail "trusted symlinked \$HOME:$sym_home_report"
+fi
+
+# --doctor reports a home symlink root alone does not control as a Home directory failure for every login shell, and
+# through one it does prints what it prints for the real directory; a symlinked ~/.bash_profile or ~/.config keeps its
+# own text. The seam makes $doctor_dir stand in for / and its owner for root.
+sym_doc_report=""
+chmod 755 "$doctor_dir"
+sym_doc_top="$(readlink -f "$doctor_dir")"
+for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
+  reset_doctor_gnome_fixture
+  mv "$doctor_home" "$doctor_dir/home_real"
+  ln -s "$doctor_dir/home_real" "$doctor_home"
+  sym_doc_real="$(readlink -f "$doctor_dir/home_real")"
+  chmod g+w "$doctor_dir"
+  sym_doc_rc=0
+  sym_doc_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+  chmod g-w "$doctor_dir"
+  if [[ $sym_doc_rc -ne 1 || "$sym_doc_out" == *"--recover"* || "$sym_doc_out" == *"--setup-shell"* ||
+    "$sym_doc_out" != *"Home directory: FAIL ($doctor_home is a symlink to $sym_doc_real, and $sym_doc_top is writable by group or others;"* ||
+    "$sym_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ]] ||
+    ! has_home_correction_advice "$sym_doc_out"; then
+    sym_doc_report+=" [$sym_doc_shell untrusted: rc=$sym_doc_rc, out=$sym_doc_out]"
+  fi
+  for sym_doc_args in "--doctor" "--doctor --json"; do
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_doc_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd $sym_doc_args 2>&1)" || true
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    sym_doc_want="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" doctor_home="$sym_doc_real" run_doctor_cmd $sym_doc_args 2>&1)" || true
+    if [[ -z "$sym_doc_want" || "$sym_doc_out" != "$sym_doc_want" ]]; then
+      sym_doc_report+=" [$sym_doc_shell trusted $sym_doc_args: out=$sym_doc_out, want=$sym_doc_want]"
+    fi
+  done
+  # Without ~/.wayland-session the Session launcher names --recover, which refuses that home as well.
+  rm -f "$doctor_dir/home_real/.wayland-session"
+  chmod g+w "$doctor_dir"
+  sym_doc_wl_out="$(FAKE_SHELL="$sym_doc_shell" LIGHTXDM_TRUSTED_ROOT="$doctor_dir" run_doctor_cmd --doctor 2>&1)" || true
+  chmod g-w "$doctor_dir"
+  if [[ "$sym_doc_wl_out" != *"Session launcher: FAIL (missing $doctor_home/.wayland-session for de=gnome — restore with: $CMD_INSTALL --recover once the Home directory check passes)"* ]]; then
+    sym_doc_report+=" [$sym_doc_shell untrusted without ~/.wayland-session: out=$sym_doc_wl_out]"
+  fi
+  rm -f "$doctor_home"
+  mv "$doctor_dir/home_real" "$doctor_home"
+done
+# Also when nothing is installed.
+mkdir -p "$doctor_dir/empty_real" "$doctor_dir/empty_state" "$doctor_dir/empty_etc"
+ln -s "$doctor_dir/empty_real" "$doctor_dir/empty_link"
+chmod g+w "$doctor_dir"
+sym_doc_rc=0
+sym_doc_out="$(LIGHTXDM_TRUSTED_ROOT="$doctor_dir" doctor_home="$doctor_dir/empty_link" doctor_state="$doctor_dir/empty_state" \
+  doctor_etc="$doctor_dir/empty_etc" run_doctor_cmd --doctor 2>&1)" || sym_doc_rc=$?
+chmod g-w "$doctor_dir"
+rm -rf -- "$doctor_dir/empty_link" "$doctor_dir/empty_real" "$doctor_dir/empty_state" "$doctor_dir/empty_etc"
+if [[ $sym_doc_rc -ne 1 ||
+  "$sym_doc_out" != *"Home directory: FAIL ($doctor_dir/empty_link is a symlink to $sym_doc_top/empty_real, and $sym_doc_top is writable by group or others;"* ]]; then
+  sym_doc_report+=" [empty home: rc=$sym_doc_rc, out=$sym_doc_out]"
+fi
+reset_doctor_gnome_fixture
+mv "$doctor_home/.bash_profile" "$doctor_dir/bash_profile_target"
+ln -s "$doctor_dir/bash_profile_target" "$doctor_home/.bash_profile"
+sym_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || true
+[[ "$sym_doc_out" == *"Login shell auto-start: FAIL"*"restore with: $CMD_INSTALL --recover"* && "$sym_doc_out" != *"usermod"* ]] ||
+  sym_doc_report+=" [symlinked ~/.bash_profile: out=$sym_doc_out]"
+reset_doctor_gnome_fixture
+mv "$doctor_home/.config" "$doctor_dir/config_target"
+ln -s "$doctor_dir/config_target" "$doctor_home/.config"
+sym_doc_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --doctor 2>&1)" || true
+[[ "$sym_doc_out" == *"(refused-symlink-dir) — inspect"*"--setup-shell fish"* && "$sym_doc_out" != *"usermod"* ]] ||
+  sym_doc_report+=" [symlinked ~/.config: out=$sym_doc_out]"
+reset_doctor_gnome_fixture
+rm -rf -- "$doctor_dir/bash_profile_target" "$doctor_dir/config_target"
+if [[ -z "$sym_doc_report" ]]; then
+  pass "--doctor fails the Home directory check for a home symlink root alone does not control and follows one it does"
+else
+  fail "--doctor symlinked home:$sym_doc_report"
+fi
+# --doctor fails the Home directory check for a missing, regular-file, empty or unset home, as the writers refuse it,
+# skips the Login shell check for every login shell, and words each remedy that names a writer command as applying
+# once that check passes. The install record stays readable through XDG_STATE_HOME; an enabled display manager adds
+# a --fix remedy, and a de=xfce record next to the GNOME PAM block another.
+miss_doc_report=""
+for miss_doc_row in missing:bash:gnome file:bash:gnome empty:bash:gnome unset:bash:gnome missing:zsh:xfce; do
+  IFS=: read -r miss_doc_kind miss_doc_shell miss_doc_de <<<"$miss_doc_row"
+  reset_doctor_gnome_fixture
+  [[ "$miss_doc_de" == gnome ]] || printf 'de=%s\nno_packages=1\n' "$miss_doc_de" >"$doctor_state/lightxdm/install-choices"
+  miss_doc_home="$doctor_dir/missing_home" miss_doc_shown="$doctor_dir/missing_home" miss_doc_unset=""
+  case "$miss_doc_kind" in
+    file)
+      miss_doc_home="$doctor_dir/file_home" miss_doc_shown="$doctor_dir/file_home"
+      : >"$miss_doc_home"
+      ;;
+    empty) miss_doc_home="" miss_doc_shown="<unset>" ;;
+    unset) miss_doc_shown="<unset>" miss_doc_unset=1 ;;
+  esac
+  miss_doc_rc=0
+  miss_doc_out="$(DOCTOR_UNSET_HOME="$miss_doc_unset" FAKE_SHELL="/usr/bin/$miss_doc_shell" FAKE_SDDM_STATE=enabled \
+    doctor_home="$miss_doc_home" run_doctor_cmd --doctor 2>&1)" || miss_doc_rc=$?
+  rm -f "$doctor_dir/file_home"
+  # With the qualified remedies taken out, no writer command may be left.
+  miss_doc_rest="${miss_doc_out//--recover once the Home directory check passes/}"
+  miss_doc_rest="${miss_doc_rest//--fix once the Home directory check passes/}"
+  if [[ $miss_doc_rc -ne 1 || "$miss_doc_out" != *"Home directory: FAIL ($miss_doc_shown)"* ||
+    "$miss_doc_out" != *"Login shell auto-start: skipped (home directory refused; see Home directory)"* ||
+    "$miss_doc_out" != *"Session launcher: FAIL (missing "*" — restore with: $CMD_INSTALL --recover once the Home directory check passes)"* ||
+    "$miss_doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix once the Home directory check passes (or: "* ||
+    "$miss_doc_rest" == *"--recover"* || "$miss_doc_rest" == *"--fix"* ]]; then
+    miss_doc_report+=" [$miss_doc_row: rc=$miss_doc_rc, out=$miss_doc_out]"
+  fi
+done
+# The remedies below name a writer command as well: one row each, on a missing home.
+for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices-dir:gnome template:mywm pacnew:gnome \
+  no-type-file:xfce no-user-gate:xfce no-block:xfce; do
+  IFS=: read -r miss_doc_kind miss_doc_de <<<"$miss_doc_row"
+  reset_doctor_gnome_fixture
+  [[ "$miss_doc_de" == gnome ]] || printf 'de=%s\nno_packages=1\n' "$miss_doc_de" >"$doctor_state/lightxdm/install-choices"
+  miss_doc_also=""
+  case "$miss_doc_kind" in
+    state-link)
+      mv "$doctor_state/lightxdm" "$doctor_dir/state_target"
+      ln -s "$doctor_dir/state_target" "$doctor_state/lightxdm"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd once the Home directory check passes)"
+      ;;
+    choices-link)
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices_target"
+      ln -s "$doctor_dir/choices_target" "$doctor_state/lightxdm/install-choices"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    state-file)
+      rm -r "$doctor_state/lightxdm"
+      : >"$doctor_state/lightxdm"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    choices-dir)
+      rm "$doctor_state/lightxdm/install-choices"
+      mkdir "$doctor_state/lightxdm/install-choices"
+      miss_doc_want="Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      miss_doc_also="Session launcher: FAIL (missing $doctor_dir/missing_home/.wayland-session or $doctor_dir/missing_home/.xinitrc — re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
+      ;;
+    template)
+      miss_doc_want="Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-mywm for de=mywm — run: $CMD_INSTALL --init-template --de mywm once the Home directory check passes)"
+      ;;
+    pacnew)
+      # The login now differs from both its backup and the recorded pam-login-base.
+      printf '# updated pambase\n' >>"$doctor_etc/pam.d/login"
+      : >"$doctor_etc/pam.d/login.pacnew"
+      miss_doc_want="PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade while $doctor_etc/pam.d/login.pacnew exists — restore with: $doctor_update_cmd once the Home directory check passes or $CMD_INSTALL --pam-only --de gnome)"
+      ;;
+    no-type-file)
+      rm "$doctor_etc/lightxdm/gnome-session-type.conf"
+      miss_doc_want="PAM GNOME session type: FAIL (missing $doctor_etc/lightxdm/gnome-session-type.conf referenced by $doctor_etc/pam.d/login — fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+    no-user-gate)
+      sed -i '/quiet user != testuser$/d' "$doctor_etc/pam.d/login"
+      miss_doc_want="PAM GNOME session type: FAIL (incomplete GNOME session-type block in $doctor_etc/pam.d/login — remove lightXDM's GNOME lines by hand or restore $doctor_etc/pam.d/login.lightxdm.bak, then fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+    no-block)
+      sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$doctor_etc/pam.d/login"
+      miss_doc_want="PAM GNOME session type: WARN (session-type file present without PAM block ($doctor_etc/lightxdm/gnome-session-type.conf) — fix with: $CMD_INSTALL --fix once the Home directory check passes)"
+      ;;
+  esac
+  miss_doc_out="$(doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || true
+  if [[ "$miss_doc_out" != *"$miss_doc_want"* || "$miss_doc_out" != *"$miss_doc_also"* ]]; then
+    miss_doc_report+=" [$miss_doc_row: out=$miss_doc_out]"
+  fi
+done
+rm -rf "$doctor_dir/state_target" "$doctor_dir/choices_target"
+# A safe home keeps the Login shell check and the plain remedies under bash -x too, and a missing one a Home directory
+# row with the check's message alone: install.sh traces to its own descriptor, so captured output holds no trace lines,
+# while the trace, main's call included, still goes to standard error.
+reset_doctor_gnome_fixture
+miss_doc_out="$(DOCTOR_XTRACE=1 FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>/dev/null)" || true
+if [[ "$miss_doc_out" == *"home directory refused"* || "$miss_doc_out" == *" once the Home directory check passes"* ||
+  "$miss_doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: "* ]]; then
+  miss_doc_report+=" [safe home under bash -x: out=$miss_doc_out]"
+fi
+miss_doc_out="$(PS4='+ ' DOCTOR_XTRACE=1 doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>"$doctor_dir/trace.err")" ||
+  true
+if [[ $'\n'"$miss_doc_out"$'\n' != *$'\n'"Home directory: FAIL ($doctor_dir/missing_home)"$'\n'* ]] ||
+  ! grep -qxF -e '+ main --doctor' "$doctor_dir/trace.err"; then
+  miss_doc_report+=" [missing home under bash -x: trace lines=$(grep -c -e '^+' "$doctor_dir/trace.err" || true) out=$miss_doc_out]"
+fi
+rm -f "$doctor_dir/trace.err"
+if [[ -z "$miss_doc_report" ]]; then
+  pass "--doctor fails the Home directory check for an unset, empty, missing or non-directory home and words writer remedies for after it passes"
+else
+  fail "--doctor refused home:$miss_doc_report"
+fi
+
+# --recover refuses a ~/.bash_profile or GPG helper that is not a regular file, so --doctor says to move it
+# aside first; the symlinked ~/.bash_profile above keeps its restore advice.
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.bash_profile" "$doctor_home/.gpg-agent-gnome"
+mkdir "$doctor_home/.bash_profile" "$doctor_home/.gpg-agent-gnome"
+nonreg_doc_rc=0
+nonreg_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || nonreg_doc_rc=$?
+reset_doctor_gnome_fixture
+if [[ $nonreg_doc_rc -eq 1 &&
+  "$nonreg_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — not a regular file ($doctor_home/.bash_profile) (not-regular) — move ~/.bash_profile aside, then run: $CMD_INSTALL --recover)"* &&
+  "$nonreg_doc_out" == *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file — move $doctor_home/.gpg-agent-gnome aside, then run: $CMD_INSTALL --recover)"* &&
+  "$nonreg_doc_out" != *"restore with:"* ]]; then
+  pass "--doctor tells to move a non-regular ~/.bash_profile or GPG helper aside before the --recover that refuses it"
+else
+  fail "--doctor non-regular ~/.bash_profile or GPG helper advice (rc=$nonreg_doc_rc, out=$nonreg_doc_out)"
+fi
+
+# --recover refuses an unreadable ~/.bash_profile too, so --doctor says to fix its permissions instead; once it
+# is readable, the doctor checks it again.
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_home/.bash_profile"
+  unr_doc_rc=0
+  unr_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || unr_doc_rc=$?
+  chmod 644 "$doctor_home/.bash_profile"
+  reset_doctor_gnome_fixture
+  printf -v unr_doc_fix 'chmod u+r -- %q' "$doctor_home/.bash_profile"
+  if [[ $unr_doc_rc -eq 1 &&
+    "$unr_doc_out" == *"Login shell auto-start: FAIL (/usr/bin/bash — unreadable ($doctor_home/.bash_profile) (unreadable) — fix with: $unr_doc_fix)"* ]]; then
+    pass "--doctor tells to fix the permissions of an unreadable ~/.bash_profile instead of the --recover that refuses it"
+  else
+    fail "--doctor unreadable ~/.bash_profile advice (rc=$unr_doc_rc, out=$unr_doc_out)"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor says what to fix by hand when a re-run cannot save install-choices
+# ---------------------------------------------------------------------------
+doc_cpath_ok=1
+doc_cpath_report=""
+home_state="$doctor_home/.local/state"
+
+# 1) ~/.local/state/lightxdm symlinked elsewhere: save_install_choices refuses it, so name it and ask for a real dir,
+# then --update (the choices kept behind the link come back with that directory)
+reset_doctor_gnome_fixture
+mkdir -p "$home_state" "$doctor_dir/state_elsewhere"
+cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/state_elsewhere/install-choices"
+ln -s "$doctor_dir/state_elsewhere" "$home_state/lightxdm"
+doc_rc=0
+doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run $doctor_update_cmd)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-state-dir rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_dir/state_elsewhere"
+
+# 2) ~/.local/state is a regular file: name it, not the missing lightxdm dir below it, in the Dotfile record row and
+# in --fix (before any sudo) too
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.local"
+: >"$home_state"
+doc_rc=0
+doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($home_state is not a directory)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $home_state is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-state-root rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+
+# 2b) ~/.local is a regular file: the same, one level up
+reset_doctor_gnome_fixture
+: >"$doctor_home/.local"
+doc_rc=0
+doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_home/.local is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_home/.local is not a directory)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_home/.local is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-local rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+
+# 3) A symlinked install-choices file under real directories: the re-run's mv -T replaces it
+reset_doctor_gnome_fixture
+mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-choices-file rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_dir/choices-target"
+
+# 4) install-choices is a directory: mv -T cannot replace it, so it must go first
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" dir-choices-file rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5)-7) XDG_STATE_HOME outside HOME: name the lightxdm dir or XDG_STATE_HOME itself (the Dotfile record row and
+# --fix keep naming the record when the lightxdm dir is the symlink)
+reset_doctor_gnome_fixture
+rm -rf "$doctor_state/lightxdm"
+: >"$doctor_state/lightxdm"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is not a directory)"* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-xdg-lightxdm-dir rc=$doc_rc out=[$doc_out];"
+fi
+
+reset_doctor_gnome_fixture
+mv "$doctor_state/lightxdm" "$doctor_dir/lightxdm_elsewhere"
+ln -s "$doctor_dir/lightxdm_elsewhere" "$doctor_state/lightxdm"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm/installed-dotfiles or its directory is a symlink; lightXDM ignores symlinks)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_state/lightxdm/installed-dotfiles or its directory is a symlink; lightXDM ignores symlinks."* ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-xdg-lightxdm-dir rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+rm -rf "$doctor_dir/lightxdm_elsewhere"
+
+reset_doctor_gnome_fixture
+: >"$doctor_dir/state_file"
+doc_rc=0
+doc_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_file is not a directory; make it a real directory"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_file is not a directory)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/state_file is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" file-xdg-state-home rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+rm -f "$doctor_dir/state_file"
+
+if [[ $doc_cpath_ok -eq 1 ]]; then
+  pass "install.sh --doctor names a symlinked or non-directory state path (as its Dotfile record row and --fix do) and a directory install-choices instead of only suggesting a re-run"
+else
+  fail "install.sh --doctor install-choices and dotfile record path hints:$doc_cpath_report"
+fi
+
+# ---------------------------------------------------------------------------
+# --update, --recover and --fix without --de name the state path that keeps install-choices from being read (as
+# --status does once), and then a state directory lightXDM cannot write it in, with its remedy, instead of asking
+# for an install (which replaces edited dotfiles, and could not save the choices there either) or for the removal of
+# a non-regular install-choices there; --status names that directory and --doctor fails on it, for a missing, symlinked
+# or desktop-less install-choices alike, and --doctor and --fix fail on a state directory lightXDM cannot search.
+# Where that directory is XDG_STATE_HOME or one above it the user cannot fix (/, /root), the remedy points
+# XDG_STATE_HOME elsewhere instead of a chmod of a system directory.
+# ---------------------------------------------------------------------------
+state_fault_ok=1
+state_fault_report=""
+# With install-choices under state root $2, each command stops before sudo with message $3 (and without text $5,
+# when given), and the --status row reads "$4 (<install-choices>)".
+check_state_fault() {
+  local label="$1" root="$2" want="$3" status_want="$4" unwanted="${5:-}" args out rc
+  for args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+    rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    out="$(doctor_state="$root" run_doctor_cmd $args 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"=> $want"* || "$out" == *"No saved install choices"* || -e "$doctor_dir/sudo.log" ||
+      (-n "$unwanted" && "$out" == *"$unwanted"*) ]]; then
+      state_fault_ok=0
+      state_fault_report+=" $label [$args] rc=$rc out=[$out];"
+    fi
+  done
+  rc=0
+  out="$(doctor_state="$root" run_doctor_cmd --status 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || $'\n'"$out" != *$'\n'"Install choices: $status_want ($root/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" $label [--status] rc=$rc out=[$out];"
+  fi
+}
+# True when --status --json output $1 gives install_choices.state $2.
+state_choices_json_is() {
+  JSON_OUT="$1" WANT="$2" PYTHONDONTWRITEBYTECODE=1 python3 -B -c \
+    'import json, os, sys; sys.exit(json.loads(os.environ["JSON_OUT"])["install_choices"]["state"] != os.environ["WANT"])' 2>/dev/null
+}
+
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/local_elsewhere/state/lightxdm"
+cp "$doctor_state/lightxdm/install-choices" "$doctor_dir/local_elsewhere/state/lightxdm/"
+ln -s "$doctor_dir/local_elsewhere" "$doctor_home/.local"
+state_fault_msg="$doctor_home/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+check_state_fault symlinked-local "$home_state" "$state_fault_msg" "symlink ignored: $doctor_home/.local is a symlink"
+# --fix --de, which reads the dotfile record there, refuses it with the same remedy.
+fx_rc=0
+fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" symlinked-local [--fix --de gnome] rc=$fx_rc out=[$fx_out];"
+fi
+rm -rf "$doctor_dir/local_elsewhere"
+
+reset_doctor_gnome_fixture
+: >"$doctor_home/.local"
+check_state_fault file-local "$home_state" "$doctor_home/.local is not a directory; make it a real directory, then re-run." \
+  "unsafe state path: $doctor_home/.local is not a directory"
+
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_state/lightxdm/install-choices"
+check_state_fault dir-choices "$doctor_state" \
+  "$doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run." "unreadable"
+
+# A regular file above XDG_STATE_HOME is named as not a directory, in --doctor's Dotfile record row (the Install
+# choices check adds no row of its own) and --fix --de too, with no chmod: that would only make the file executable
+# and hide the fault.
+reset_doctor_gnome_fixture
+: >"$doctor_dir/state_parent_file"
+state_fault_msg="$doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run."
+check_state_fault file-above-state "$doctor_dir/state_parent_file/state" "$state_fault_msg" \
+  "unsafe state path: $doctor_dir/state_parent_file is not a directory"
+doc_rc=0
+doc_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+# Under bash -x the message keeps a line of its own: the walk-up's trace lines stay out of the text --fix captures.
+fx_x_rc=0
+fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" ||
+  fx_x_rc=$?
+rm -f "$doctor_dir/state_parent_file"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* || "$doc_out" == *"Install choices:"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" file-above-state [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+if [[ $fx_x_rc -ne 1 || $'\n'"$fx_x_out"$'\n' != *$'\n'"=> ERROR: $state_fault_msg"$'\n'* ]]; then
+  state_fault_ok=0
+  state_fault_report+=" file-above-state [traced --fix --de gnome] rc=$fx_x_rc messages=[$(grep -e '^=> ' <<<"$fx_x_out" || true)];"
+fi
+
+# A quoted tilde makes XDG_STATE_HOME relative. Even a valid record there must be ignored.
+reset_doctor_gnome_fixture
+# shellcheck disable=SC2088 # the literal tilde is the case under test
+state_fault_rel='~/.local/state'
+mkdir -p "$doctor_dir/$state_fault_rel/lightxdm"
+cp -- "$doctor_state/lightxdm/install-choices" "$doctor_dir/$state_fault_rel/lightxdm/install-choices"
+for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+  up_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  up_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+  if [[ $up_rc -ne 1 ||
+    "$up_out" != *"=> No saved install choices in $home_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" relative-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+  fi
+done
+st_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --status 2>&1)" || true
+doc_rc=0
+doc_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(cd "$doctor_dir" && doctor_state="$state_fault_rel" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+if [[ $'\n'"$st_out" != *$'\n'"Install choices: not recorded ($home_state/lightxdm/install-choices)"$'\n'* ||
+  "$doc_out" == *"Dotfile record: FAIL"* || $fx_rc -ne 0 || -e "$doctor_dir/sudo.log" ]]; then
+  state_fault_ok=0
+  state_fault_report+=" relative-state [--status, --doctor, --fix --de gnome] rc=$doc_rc/$fx_rc status=[$st_out] out=[$doc_out] fix=[$fx_out];"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  # A custom XDG_STATE_HOME at 0600 and ~/.local/state at 0644 hide valid records: the walk-up names the
+  # directory, in --doctor's Dotfile record row (in the doctor's own form, with no Install choices row) and --fix
+  # --de too. The modes go back before each reset (rm -rf).
+  for state_fault_case in "$doctor_state 600" "$home_state 644"; do
+    read -r state_fault_dir state_fault_mode <<<"$state_fault_case"
+    reset_doctor_gnome_fixture
+    if [[ "$state_fault_dir" == "$home_state" ]]; then
+      mkdir -p "$home_state/lightxdm"
+      cp "$doctor_state/lightxdm/install-choices" "$home_state/lightxdm/"
+    fi
+    chmod "$state_fault_mode" "$state_fault_dir"
+    printf -v state_fault_msg 'Cannot search or write %s for %s/lightxdm/install-choices; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+      "$state_fault_dir" "$state_fault_dir" "$state_fault_dir" "$state_fault_dir"
+    check_state_fault "unsearchable-$state_fault_mode" "$state_fault_dir" "$state_fault_msg" \
+      "unsafe state path: $state_fault_dir cannot be searched"
+    state_fault_msg="${state_fault_msg/install-choices/installed-dotfiles}"
+    printf -v state_fault_doc 'Dotfile record: FAIL (%s is unsearchable — fix with: chmod u+rwx -- %q)' "$state_fault_dir" "$state_fault_dir"
+    doc_rc=0
+    doc_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    fx_rc=0
+    fx_out="$(doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+    # Under bash -x too, with the message on a line of its own.
+    fx_x_rc=0
+    fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$state_fault_dir" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_x_rc=$?
+    chmod 755 "$state_fault_dir"
+    if [[ $doc_rc -ne 1 || $'\n'"$doc_out"$'\n' != *$'\n'"$state_fault_doc"$'\n'* || "$doc_out" == *"Install choices:"* ||
+      $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unsearchable-$state_fault_mode [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+    fi
+    if [[ $fx_x_rc -ne 1 || $'\n'"$fx_x_out"$'\n' != *$'\n'"=> ERROR: $state_fault_msg"$'\n'* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unsearchable-$state_fault_mode [traced --fix --de gnome] rc=$fx_x_rc messages=[$(grep -e '^=> ' <<<"$fx_x_out" || true)];"
+    fi
+  done
+
+  reset_doctor_gnome_fixture
+  chmod 000 "$doctor_state/lightxdm/install-choices"
+  printf -v state_fault_msg 'Cannot read %s; fix permissions on %s (chmod u+r -- %q) and re-run.' \
+    "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices"
+  check_state_fault unreadable-choices "$doctor_state" "$state_fault_msg" "unreadable"
+  # In a state directory lightXDM cannot write too: the unreadable check runs before the write-mode walk-up, so the
+  # remedy stays chmod u+r, which is all the commands need to read the saved choices.
+  chmod 555 "$doctor_state/lightxdm"
+  check_state_fault unreadable-in-readonly "$doctor_state" "$state_fault_msg" "unreadable" "Cannot search or write"
+  chmod 755 "$doctor_state/lightxdm"
+  chmod 644 "$doctor_state/lightxdm/install-choices"
+
+  # A symlinked install-choices, even to an unreadable file, gets no chmod (it would follow the link): it is left
+  # to the ask for an install, which replaces it.
+  reset_doctor_gnome_fixture
+  mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+  chmod 000 "$doctor_dir/choices-target"
+  ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+  up_rc=0
+  up_out="$(run_doctor_cmd --update --dry-run 2>&1)" || up_rc=$?
+  st_out="$(run_doctor_cmd --status 2>&1)" || true
+  chmod 644 "$doctor_dir/choices-target"
+  rm -f "$doctor_dir/choices-target"
+  if [[ $up_rc -ne 1 || "$up_out" == *chmod* ||
+    "$up_out" != *"=> No saved install choices in $doctor_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ||
+    $'\n'"$st_out" != *$'\n'"Install choices: symlink ignored ($doctor_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-choices rc=$up_rc out=[$up_out] status=[$st_out];"
+  fi
+
+  # A state directory lightXDM cannot write is named before any ask for an install, which could not save the
+  # choices there either; --pam-only and --login-mode read them too. --status names it, and --doctor fails on it
+  # with the remedy and the install that saves the choices. The mode goes back before the next reset.
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_state/lightxdm/install-choices"
+  chmod 555 "$doctor_state/lightxdm"
+  printf -v state_fault_msg 'Cannot search or write %s for %s/install-choices; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+    "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm"
+  printf -v state_fault_doc 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>)' \
+    "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+  for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run" "--pam-only --dry-run" \
+    "--login-mode password --dry-run"; do
+    up_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+    if [[ $up_rc -ne 1 || "$up_out" != *"=> $state_fault_msg"* || "$up_out" == *"No saved install choices"* ||
+      -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" unwritable-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+    fi
+  done
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  st_rc=0
+  st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+  st_js="$(run_doctor_cmd --status --json 2>/dev/null)" || st_rc=$?
+  chmod 755 "$doctor_state/lightxdm"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || "$doc_out" != *"Doctor: FAIL"* || $st_rc -ne 0 ||
+    $'\n'"$st_out" != *$'\n'"Install choices: not recorded; $doctor_state/lightxdm cannot be written ($doctor_state/lightxdm/install-choices)"$'\n'* ]] ||
+    ! state_choices_json_is "$st_js" not-recorded; then
+    state_fault_ok=0
+    state_fault_report+=" unwritable-state [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out] json=[$st_js];"
+  fi
+
+  # The same with the state under the home, where the walk-up stays inside the home. Only the runs get that state: the
+  # reset keeps its own. The mode goes back before the next reset.
+  reset_doctor_gnome_fixture
+  mkdir -p "$home_state/lightxdm"
+  chmod 555 "$home_state/lightxdm"
+  printf -v state_fault_doc 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>)' \
+    "$home_state/lightxdm" "$home_state/lightxdm" "$CMD_INSTALL"
+  doc_rc=0
+  doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  st_rc=0
+  st_out="$(doctor_state="$home_state" run_doctor_cmd --status 2>&1)" || st_rc=$?
+  chmod 755 "$home_state/lightxdm"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || $st_rc -ne 0 ||
+    $'\n'"$st_out" != *$'\n'"Install choices: not recorded; $home_state/lightxdm cannot be written ($home_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" unwritable-home-state [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out];"
+  fi
+
+  # A symlinked install-choices, or one with no desktop recorded, there: the readers stop on that directory too, and
+  # the install that replaces the link or records a desktop could not save the choices, so --doctor fails naming the
+  # file's condition, then the directory with its remedy, and --status names the directory; the --json states stay.
+  # The mode goes back before the next reset, whose rm -rf could not empty the directory otherwise.
+  for state_fault_case in "symlink-ignored|is a symlink|symlink ignored" \
+    "readable|has no desktop recorded|readable, no desktop recorded"; do
+    IFS='|' read -r state_fault_kind state_fault_what state_fault_st <<<"$state_fault_case"
+    reset_doctor_gnome_fixture
+    if [[ "$state_fault_kind" == symlink-ignored ]]; then
+      mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/choices-target"
+      ln -s "$doctor_dir/choices-target" "$doctor_state/lightxdm/install-choices"
+    else
+      printf 'no_packages=0\n' >"$doctor_state/lightxdm/install-choices"
+    fi
+    chmod 555 "$doctor_state/lightxdm"
+    printf -v state_fault_doc 'Install choices: FAIL (%s %s and %s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then re-run %s --de <id>)' \
+      "$doctor_state/lightxdm/install-choices" "$state_fault_what" "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$CMD_INSTALL"
+    doc_rc=0
+    doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    st_rc=0
+    st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+    st_js="$(run_doctor_cmd --status --json 2>/dev/null)" || st_rc=$?
+    chmod 755 "$doctor_state/lightxdm"
+    rm -f "$doctor_dir/choices-target"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"$state_fault_doc"* || "$doc_out" != *"Doctor: FAIL"* || $st_rc -ne 0 ||
+      $'\n'"$st_out" != *$'\n'"Install choices: $state_fault_st; $doctor_state/lightxdm cannot be written ($doctor_state/lightxdm/install-choices)"$'\n'* ]] ||
+      ! state_choices_json_is "$st_js" "$state_fault_kind"; then
+      state_fault_ok=0
+      state_fault_report+=" unwritable-state-$state_fault_kind [--doctor, --status] rc=$doc_rc/$st_rc out=[$doc_out] status=[$st_out] json=[$st_js];"
+    fi
+  done
+
+  # A symlinked state directory keeps its own --status row, with no unwritable directory after it, even when the
+  # directory it points to cannot be written: it must become a real directory first. The mode goes back, and the
+  # target goes, before the next reset, whose rm -rf removes only the link.
+  reset_doctor_gnome_fixture
+  mv "$doctor_state/lightxdm" "$doctor_dir/ro-state-target"
+  ln -s "$doctor_dir/ro-state-target" "$doctor_state/lightxdm"
+  chmod 555 "$doctor_dir/ro-state-target"
+  st_rc=0
+  st_out="$(run_doctor_cmd --status 2>&1)" || st_rc=$?
+  chmod 755 "$doctor_dir/ro-state-target"
+  rm -rf "$doctor_dir/ro-state-target"
+  if [[ $st_rc -ne 0 ||
+    $'\n'"$st_out" != *$'\n'"Install choices: symlink ignored: $doctor_state/lightxdm is a symlink ($doctor_state/lightxdm/install-choices)"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-unwritable-state [--status] rc=$st_rc status=[$st_out];"
+  fi
+
+  # A directory install-choices there: rm cannot remove it from that directory, so the five commands name the
+  # directory first, with no ask to remove the file (a re-run asks once the directory can be written), and --doctor
+  # names the directory before the removal, which the install it names needs to save the choices (its mv -T cannot
+  # replace a directory). The mode goes back before the next reset, whose rm -rf could not empty the directory otherwise.
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_state/lightxdm/install-choices"
+  mkdir "$doctor_state/lightxdm/install-choices"
+  chmod 555 "$doctor_state/lightxdm"
+  printf -v state_fault_doc 'Install choices: FAIL (%s is not writable, so the install choices cannot be saved — fix with: chmod u+rwx -- %q, then remove %s (not a regular file) and re-run %s --de <id>)' \
+    "$doctor_state/lightxdm" "$doctor_state/lightxdm" "$doctor_state/lightxdm/install-choices" "$CMD_INSTALL"
+  for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run" "--pam-only --dry-run" \
+    "--login-mode password --dry-run" --doctor; do
+    state_fault_want="=> $state_fault_msg"
+    [[ "$state_fault_args" != --doctor ]] || state_fault_want="$state_fault_doc"
+    up_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+    if [[ $up_rc -ne 1 || "$up_out" != *"$state_fault_want"* || "$up_out" == *"remove it"* || -e "$doctor_dir/sudo.log" ]]; then
+      state_fault_ok=0
+      state_fault_report+=" dir-choices-in-readonly [$state_fault_args] rc=$up_rc out=[$up_out];"
+    fi
+  done
+  chmod 755 "$doctor_state/lightxdm"
+
+  # XDG_STATE_HOME at / (unwritable) or below /root (unsearchable), neither of which the user can chown back, gets no
+  # chmod of that system directory: the remedy points XDG_STATE_HOME at a directory they can write. Each call sets
+  # the state alone, as reset_doctor_gnome_fixture removes $doctor_state.
+  if [[ ! -w / && ! -e /lightxdm && ! -L /lightxdm ]]; then
+    for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run" "--pam-only --dry-run" \
+      "--login-mode password --dry-run"; do
+      up_rc=0
+      # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+      up_out="$(doctor_state=/ run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+      if [[ $up_rc -ne 1 || "$up_out" == *"fix permissions on /"* ||
+        "$up_out" != *"=> Cannot search or write / (owned by root) for //lightxdm/install-choices; point XDG_STATE_HOME at a directory you can write, then re-run."* ]]; then
+        state_fault_ok=0
+        state_fault_report+=" root-state [$state_fault_args] rc=$up_rc out=[$up_out];"
+      fi
+    done
+    doc_rc=0
+    doc_out="$(doctor_state=/ run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    if [[ $doc_rc -ne 1 ||
+      "$doc_out" != *"Install choices: FAIL (/ is not writable (owned by root), so the install choices cannot be saved — point XDG_STATE_HOME at a directory you can write, then re-run $CMD_INSTALL --de <id>)"* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" root-state [--doctor] rc=$doc_rc out=[$doc_out];"
+    fi
+    # A missing home with no XDG_STATE_HOME: the write-mode walk-up would climb out of the home to /, which the Home
+    # directory check covers, so --doctor names no state directory and --status keeps "not recorded".
+    doc_out="$(doctor_state="" doctor_home=/lightxdm/home run_doctor_cmd --doctor 2>&1)" || true
+    st_out="$(doctor_state="" doctor_home=/lightxdm/home run_doctor_cmd --status 2>&1)" || true
+    if [[ "$doc_out" != *"Home directory: FAIL (/lightxdm/home)"* || "$doc_out" == *"Install choices:"* ||
+      $'\n'"$st_out" != *$'\n'"Install choices: not recorded (/lightxdm/home/.local/state/lightxdm/install-choices)"$'\n'* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" missing-home-state [--doctor, --status] out=[$doc_out] status=[$st_out];"
+    fi
+  else
+    skip "an XDG_STATE_HOME at / pointed elsewhere, and no state directory named for a missing home (/ is writable or /lightxdm exists)"
+  fi
+  if [[ -d /root && ! -x /root ]]; then
+    doc_rc=0
+    doc_out="$(doctor_state=/root/state run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    fx_rc=0
+    fx_out="$(doctor_state=/root/state run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+    if [[ $doc_rc -ne 1 ||
+      "$doc_out" != *"Dotfile record: FAIL (/root is unsearchable (owned by root) — point XDG_STATE_HOME at a directory you can write)"* ||
+      $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: Cannot search or write /root (owned by root) for /root/state/lightxdm/installed-dotfiles; point XDG_STATE_HOME at a directory you can write, then re-run."* ]]; then
+      state_fault_ok=0
+      state_fault_report+=" state-below-root [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+    fi
+  else
+    skip "an XDG_STATE_HOME below /root pointed elsewhere (/root is missing or searchable)"
+  fi
+else
+  skip "install-choices in a state directory lightXDM cannot search or write, and an unreadable or symlinked one (running as root)"
+fi
+
+# A symlinked install-choices, even to a directory, is left to the ask for an install (which replaces it), not
+# taken for a directory install-choices.
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices"
+mkdir "$doctor_dir/choices-dir"
+ln -s "$doctor_dir/choices-dir" "$doctor_state/lightxdm/install-choices"
+for state_fault_args in "--update --dry-run" "--recover --dry-run" "--fix --dry-run"; do
+  up_rc=0
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+  if [[ $up_rc -ne 1 || "$up_out" == *"is not a regular file"* ||
+    "$up_out" != *"=> No saved install choices in $doctor_state/lightxdm/install-choices; run $CMD_INSTALL with your options first."* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" symlinked-choices-dir [$state_fault_args] rc=$up_rc out=[$up_out];"
+  fi
+done
+rmdir "$doctor_dir/choices-dir"
+
+if [[ $state_fault_ok -eq 1 ]]; then
+  pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status, also with a symlinked or desktop-less install-choices there and under the home); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a relative XDG_STATE_HOME uses the home default, and a symlinked install-choices, even to a directory, an ask for an install"
+else
+  fail "hidden install-choices paths:$state_fault_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor reports non-regular and missing launchers when install-choices lacks de
+# ---------------------------------------------------------------------------
+doc_node_ok=1
+doc_node_report=""
+
+# 1) Missing install-choices + ~/.wayland-session symlink to a directory fails loudly
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+mkdir -p "$doctor_home/dir-launcher"
+ln -s "$doctor_home/dir-launcher" "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL"* || "$doc_out" != *"symlink to a non-regular file"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" dir-wl-symlink-node rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Missing install-choices + ~/.xinitrc directory fails as non-regular file
+rm -rf "$doctor_home/.wayland-session" "$doctor_home/.xinitrc"
+mkdir -p "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rmdir "$doctor_home/.xinitrc"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/.xinitrc is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>)"* ||
+  "$doc_out" == *"restore with:"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" dir-xi-node rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2b) The same advice for a FIFO ~/.xinitrc and a FIFO ~/.wayland-session, which an install would block on
+for doc_node_fifo in .xinitrc .wayland-session; do
+  mkfifo "$doctor_home/$doc_node_fifo"
+  doc_rc=0
+  doc_out="$(DOCTOR_TIMEOUT=60 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  rm -f "$doctor_home/$doc_node_fifo"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL ($doctor_home/$doc_node_fifo is not a regular file — move it aside, then run: $CMD_INSTALL --de <id>)"* ||
+    "$doc_out" == *"Doctor: PASS"* ]]; then
+    doc_node_ok=0
+    doc_node_report+=" fifo-$doc_node_fifo-node rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
+# 3) install-choices without de= and no launchers reports missing launcher FAIL
+printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: WARN"* || "$doc_out" != *"Session launcher: FAIL (missing"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" empty-de-missing-launchers rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) Missing install-choices + valid ~/.xinitrc still passes cleanly
+rm -f "$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx)"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" valid-xi-node rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4b) A non-executable ~/.wayland-session beside a valid ~/.xinitrc: the login hook runs startx, so no chmod +x advice
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
+chmod 644 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx)"* || "$doc_out" == *"chmod +x"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" nonexec-wl-valid-xi-node rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Directory symlink at ~/.gpg-agent-gnome fails --doctor cleanly and keeps the restore advice (--recover
+# replaces a symlink)
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.gpg-agent-gnome"
+mkdir -p "$doctor_home/dir-gpg-helper"
+ln -s "$doctor_home/dir-gpg-helper" "$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL"* ||
+  "$doc_out" != *"symlink to a non-regular file — inspect or restore with: $CMD_INSTALL --recover)"* || "$doc_out" == *"Doctor: PASS"* ]]; then
+  doc_node_ok=0
+  doc_node_report+=" dir-helper-symlink rc=$doc_rc out=[$doc_out];"
+fi
+rm -rf "$doctor_home/dir-gpg-helper"
+
+if [[ $doc_node_ok -eq 1 ]]; then
+  pass "install.sh --doctor detects non-regular and missing session launchers even when install-choices lacks de"
+else
+  fail "install.sh --doctor empty-de launcher checks:$doc_node_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor default keyring / wallet mismatch warnings and quiet matches
+# ---------------------------------------------------------------------------
+doctor_default_ok=1
+doctor_default_report=""
+
+# 1) GNOME backend: absent ~/.local/share/keyrings/default adds no warning
+reset_doctor_gnome_fixture
+rm -rf "$doctor_home/.local/share/keyrings"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) GNOME backend: matching 'login' collection stays quiet (no warning)
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'login\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-match rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) GNOME backend: mismatched default keyring emits WARN with fix instructions
+printf 'Default_keyring\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default keyring is \"Default_keyring\""* ||
+  "$doc_out" != *"PAM unlocks login"* ||
+  "$doc_out" != *"seahorse"* ||
+  "$doc_out" != *"echo login > $doctor_home/.local/share/keyrings/default"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-mismatch rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) GNOME backend with custom XDG_DATA_HOME: mismatched keyring respects XDG_DATA_HOME
+mkdir -p "$doctor_dir/custom_data/keyrings"
+printf 'other_keyring\n' >"$doctor_dir/custom_data/keyrings/default"
+doc_rc=0
+doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default keyring is \"other_keyring\""* ||
+  "$doc_out" != *"echo login > $doctor_dir/custom_data/keyrings/default"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-xdg-mismatch rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) GNOME backend --doctor --json structured output
+doc_rc=0
+doc_js="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_gnome.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_gnome.err" ]] ||
+  ! JSON_OUT="$doc_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True
+assert d["warnings"] == 1
+assert d["issues"] == 0
+checks = {c["name"]: c for c in d["checks"]}
+assert "Default keyring" in checks
+assert checks["Default keyring"]["status"] == "warn"
+assert "seahorse" in checks["Default keyring"]["detail"]
+assert "echo login >" in checks["Default keyring"]["detail"]
+PY
+then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_gnome.err" 2>/dev/null) out=[$doc_js];"
+fi
+
+# 6) An unknown saved keyring= is dropped, as --update drops it, so de=gnome still checks the GNOME default
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+printf 'de=gnome\nno_packages=1\nkeyring=bogus\n' >"$doctor_state/lightxdm/install-choices"
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN (default keyring is \"other\" (PAM unlocks login)"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" unknown-saved-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+# Helper to set up clean KWallet fixture
+reset_doctor_gnome_fixture
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+mkdir -p "$doctor_root/usr/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_KWALLET_AUTH
+session    include      system-local-login
+$PAM_KWALLET_SESSION
+EOF
+
+# 6) KWallet backend: absent ~/.config/kwalletrc adds no warning
+rm -f "$doctor_home/.config/kwalletrc"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+# 7) KWallet backend: kwalletrc without Default Wallet stays quiet
+cat >"$doctor_home/.config/kwalletrc" <<'EOF'
+[Wallet]
+First Use=false
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-no-key rc=$doc_rc out=[$doc_out];"
+fi
+
+# 8) KWallet backend: matching 'Default Wallet=kdewallet' (with Enabled=true or absent) stays quiet
+cat >"$doctor_home/.config/kwalletrc" <<'EOF'
+[Wallet]
+Default Wallet=kdewallet
+First Use=false
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-match rc=$doc_rc out=[$doc_out];"
+fi
+
+cat >"$doctor_home/.config/kwalletrc" <<'EOF'
+[Wallet]
+Enabled=true
+Default Wallet=kdewallet
+First Use=false
+[Auto Allow]
+Enabled=false
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-enabled-true rc=$doc_rc out=[$doc_out];"
+fi
+
+# 8b) KWallet backend: 'Enabled=false' (any case) or 'Enabled=0' in [Wallet] emits WARN with fix instructions
+for kw_disabled_val in "false" "FALSE" "0"; do
+  cat >"$doctor_home/.config/kwalletrc" <<EOF
+[Wallet]
+Enabled=$kw_disabled_val
+First Use=false
+EOF
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+    "$doc_out" != *"KDE Wallet is disabled"* ||
+    "$doc_out" != *"kwalletmanager"* ||
+    "$doc_out" != *"System Settings"* ||
+    "$doc_out" != *"Enabled=true"* ||
+    "$doc_out" != *"$doctor_home/.config/kwalletrc"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_default_ok=0
+    doctor_default_report+=" kwallet-disabled-$kw_disabled_val rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
+# 9) KWallet backend: mismatched 'Default Wallet=mywallet' emits WARN with fix instructions
+cat >"$doctor_home/.config/kwalletrc" <<'EOF'
+[Wallet]
+Default Wallet=mywallet
+First Use=false
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default wallet is \"mywallet\""* ||
+  "$doc_out" != *"PAM unlocks kdewallet"* ||
+  "$doc_out" != *"kwalletmanager"* ||
+  "$doc_out" != *"set Default Wallet=kdewallet in $doctor_home/.config/kwalletrc"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-mismatch rc=$doc_rc out=[$doc_out];"
+fi
+
+# 10) KWallet backend with custom XDG_CONFIG_HOME: mismatched wallet respects XDG_CONFIG_HOME
+mkdir -p "$doctor_dir/custom_conf/autostart"
+cp "$doctor_home/$gpg_tty_entry" "$doctor_dir/custom_conf/autostart/"
+cat >"$doctor_dir/custom_conf/kwalletrc" <<'EOF'
+[Wallet]
+Default Wallet=otherwallet
+EOF
+doc_rc=0
+doc_out="$( ( export XDG_CONFIG_HOME="$doctor_dir/custom_conf"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default wallet is \"otherwallet\""* ||
+  "$doc_out" != *"set Default Wallet=kdewallet in $doctor_dir/custom_conf/kwalletrc"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-xdg-mismatch rc=$doc_rc out=[$doc_out];"
+fi
+
+# 11) KWallet backend --doctor --json structured output
+doc_rc=0
+doc_js="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_kwallet.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_kwallet.err" ]] ||
+  ! JSON_OUT="$doc_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True
+assert d["warnings"] == 1
+assert d["issues"] == 0
+checks = {c["name"]: c for c in d["checks"]}
+assert "Default keyring" in checks
+assert checks["Default keyring"]["status"] == "warn"
+assert "kwalletmanager" in checks["Default keyring"]["detail"]
+assert "Default Wallet=kdewallet" in checks["Default keyring"]["detail"]
+PY
+then
+  doctor_default_ok=0
+  doctor_default_report+=" kwallet-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_kwallet.err" 2>/dev/null) out=[$doc_js];"
+fi
+
+# 12) GNOME with no_keyring=0 after uninstall.sh --keyring-only (no PAM keyring lines, PAM_KEYRING_STATE absent): skips Default keyring warning
+reset_doctor_gnome_fixture
+printf 'de=gnome\nno_packages=1\nno_keyring=0\n' >"$doctor_state/lightxdm/install-choices"
+rm -f "$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+EOF
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" == *"Default keyring"* || "$doc_out" == *"WARN"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-keyring-removed rc=$doc_rc out=[$doc_out];"
+fi
+
+# 13) Same fixture with PAM_KEYRING_STATE present (gnome) still emits the Default keyring warning
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Default keyring: WARN"* ||
+  "$doc_out" != *"default keyring is \"other\""* ||
+  "$doc_out" != *"PAM unlocks login"* ]]; then
+  doctor_default_ok=0
+  doctor_default_report+=" gnome-record-present-warns rc=$doc_rc out=[$doc_out];"
+fi
+
+# Cleanup custom test directories
+rm -rf "$doctor_dir/custom_data" "$doctor_dir/custom_conf"
+
+if [[ $doctor_default_ok -eq 1 ]]; then
+  pass "install.sh --doctor warns when default GNOME keyring or KWallet wallet differs from PAM unlock collection"
+else
+  fail "install.sh --doctor default keyring/wallet checks:$doctor_default_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax
+# ---------------------------------------------------------------------------
+doc_shell_syntax_ok=1
+doc_shell_syntax_report=""
+
+# 1) Valid ~/.bash_profile (no shebang, with extglob) and valid shebangless ~/.gpg-agent-gnome keep --doctor unchanged
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  # shellcheck disable=SC2016  # literal template text written to a fixture
+  printf '\n# extglob test\nif [[ "${XDG_SESSION_TYPE:-}" == @(wayland|x11) ]]; then\n  :\nfi\n'
+} >"$doctor_home/.bash_profile"
+printf '# valid shebangless gpg helper\nexport GPG_TEST_VAR=1\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* || "$doc_out" == *"Shell syntax"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" valid-bp-and-helper rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Syntax-broken ~/.bash_profile (even without shebang and with TTY1 trigger) fails with parse error and --recover
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$doctor_home/.bash_profile"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.bash_profile"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ||
+  "$doc_out" == *"--update"* ||
+  "$doc_out" == *"lightxdm-update"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-bash-profile rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) Syntax-broken shebangless ~/.gpg-agent-gnome fails with parse error and --recover
+reset_doctor_gnome_fixture
+printf '# broken helper without shebang\nif true; then\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.gpg-agent-gnome"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-gpg-gnome rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) Syntax-broken shebangless ~/.gpg-agent-kwallet fails with parse error and --recover
+reset_doctor_gnome_fixture
+printf '# broken kwallet helper without shebang\nif true; then\n' >"$doctor_home/.gpg-agent-kwallet"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Shell syntax: FAIL"* ||
+  "$doc_out" != *"$doctor_home/.gpg-agent-kwallet"* ||
+  "$doc_out" != *"syntax error"* ||
+  "$doc_out" != *"--recover"* ]]; then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-gpg-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Multiple broken shell/helper files emit a single unique "Shell syntax" check in --doctor --json
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\nif true; then\n'
+} >"$doctor_home/.bash_profile"
+printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
+doc_rc=0
+doc_js_syntax="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_syntax.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_syntax.err" ]] ||
+  ! JSON_OUT="$doc_js_syntax" BP_PATH="$doctor_home/.bash_profile" GPG_PATH="$doctor_home/.gpg-agent-gnome" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+names = [c["name"] for c in d["checks"]]
+assert len(names) == len(set(names)), names
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Shell syntax"]["status"] == "fail", checks
+detail = checks["Shell syntax"]["detail"]
+assert os.environ["BP_PATH"] in detail, detail
+assert os.environ["GPG_PATH"] in detail, detail
+assert "syntax error" in detail, detail
+assert "--recover" in detail, detail
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail"), d
+PY
+then
+  doc_shell_syntax_ok=0
+  doc_shell_syntax_report+=" broken-multi-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_syntax.err" 2>/dev/null) out=[$doc_js_syntax];"
+fi
+
+# 6) Unreadable GPG helpers are skipped by bash -n and handled by Helper dotfiles, which says to fix their
+# permissions: --recover refuses the active one (~/.gpg-agent-gnome here) and leaves the inactive one as it is
+if [[ $EUID -ne 0 ]]; then
+  printf -v doc_q_gnome '%q' "$doctor_home/.gpg-agent-gnome"
+  printf -v doc_q_kwallet '%q' "$doctor_home/.gpg-agent-kwallet"
+  reset_doctor_gnome_fixture
+  printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
+  printf 'if true; then\n' >"$doctor_home/.gpg-agent-kwallet"
+  chmod 000 "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet" 2>/dev/null || true
+  if [[ $doc_rc -ne 1 || "$doc_out" == *"Shell syntax"* ||
+    "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is unreadable — fix with: chmod u+r -- $doc_q_gnome && chmod u+r -- $doc_q_kwallet)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" unreadable-gpg-gnome rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # 7) A helper that is not a regular file next to an unreadable one gets both remedies on one line
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.gpg-agent-gnome"
+  mkdir "$doctor_home/.gpg-agent-gnome"
+  printf '# kwallet helper\n' >"$doctor_home/.gpg-agent-kwallet"
+  chmod 000 "$doctor_home/.gpg-agent-kwallet"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-kwallet"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is not a regular file; $doctor_home/.gpg-agent-kwallet is unreadable — move $doctor_home/.gpg-agent-gnome aside and fix permissions on $doctor_home/.gpg-agent-kwallet (chmod u+r -- $doc_q_kwallet), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" non-regular-and-unreadable-gpg rc=$doc_rc out=[$doc_out];"
+  fi
+  # ...and a symlinked one keeps its --recover advice there
+  reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  printf '# kwallet helper\n' >"$doctor_dir/kwallet_target"
+  ln -s "$doctor_dir/kwallet_target" "$doctor_home/.gpg-agent-kwallet"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome"
+  rm -f "$doctor_dir/kwallet_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.gpg-agent-kwallet is a symlink; lightXDM skips symlinks — fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r -- $doc_q_gnome), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" unreadable-and-symlinked-gpg rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # 8) An unsearchable ~/.config/autostart or ~/.config, which --recover refuses too, gets the chmod that fixes it
+  for doc_helper_dir in "$doctor_home/.config/autostart" "$doctor_home/.config"; do
+    reset_doctor_gnome_fixture
+    mkdir -p "$doc_helper_dir"
+    chmod 600 "$doc_helper_dir"
+    doc_rc=0
+    doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    chmod 755 "$doc_helper_dir"
+    printf -v doc_q_dir '%q' "$doc_helper_dir"
+    if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doc_helper_dir is unsearchable — fix with: chmod u+rwx -- $doc_q_dir)"* ]]; then
+      doc_shell_syntax_ok=0
+      doc_shell_syntax_report+=" unsearchable-dir rc=$doc_rc out=[$doc_out];"
+    fi
+  done
+  # ...and under a home with a space, the text after 'fix with:' pastes as is: it makes an unreadable helper
+  # readable and ~/.config/autostart searchable, with no sudo for paths the user owns, and --doctor then
+  # passes them.
+  doc_sp_home="$doctor_dir/home sp"
+  doctor_home="$doc_sp_home" reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doc_sp_home/.gpg-agent-gnome"
+  mkdir -p "$doc_sp_home/.config/autostart"
+  chmod 000 "$doc_sp_home/.gpg-agent-gnome"
+  chmod 600 "$doc_sp_home/.config/autostart"
+  doc_rc=0
+  doc_out="$(doctor_home="$doc_sp_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_sp_fix="$(sed -n 's/^Helper dotfiles: FAIL (.* — fix with: \(.*\))$/\1/p' <<<"$doc_out")"
+  doc_sp_rc=0
+  doc_sp_eval="$(eval "$doc_sp_fix" 2>&1)" || doc_sp_rc=$?
+  doc_sp_after="$(doctor_home="$doc_sp_home" run_doctor_cmd --doctor 2>&1)" || true
+  if [[ $doc_rc -ne 1 || -z "$doc_sp_fix" || "$doc_sp_fix" == *sudo* || $doc_sp_rc -ne 0 || ! -r "$doc_sp_home/.gpg-agent-gnome" ||
+    ! -x "$doc_sp_home/.config/autostart" || "$doc_sp_after" == *"Helper dotfiles"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" paste-fix-space-home rc=$doc_rc fix=[$doc_sp_fix] eval-rc=$doc_sp_rc eval=[$doc_sp_eval] out=[$doc_out] after=[$doc_sp_after];"
+  fi
+  chmod 755 "$doc_sp_home/.config/autostart"
+  rm -rf "$doc_sp_home"
+fi
+# 9) A symlinked ~/.config/autostart or ~/.config stays a warning, whose advice is to make it a real directory and
+# then run --recover (which skips it until then); --fix refuses it. A symlinked ~/.config fails Auto-start pause too.
+for doc_link_dir in "$doctor_home/.config/autostart" "$doctor_home/.config"; do
+  reset_doctor_gnome_fixture
+  rm -rf "$doc_link_dir"
+  mkdir -p "$doctor_dir/dir_link_target"
+  ln -s "$doctor_dir/dir_link_target" "$doc_link_dir"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_fix_rc=0
+  doc_fix_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_fix_rc=$?
+  rm -rf "$doc_link_dir" "$doctor_dir/dir_link_target"
+  doc_link_rc=0
+  [[ $doc_link_dir != "$doctor_home/.config" ]] || doc_link_rc=1
+  if [[ $doc_rc -ne $doc_link_rc || $doc_fix_rc -ne 1 ||
+    "$doc_out" != *"Helper dotfiles: WARN ($doc_link_dir is not a real directory; lightXDM skips symlinks there — make $doc_link_dir a real directory (--fix refuses it until then), then run: $CMD_INSTALL --recover)"* ||
+    "$doc_fix_out" != *"ERROR: $doc_link_dir is not a real directory; lightXDM skips symlinks there."* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" symlinked-dir [$doc_link_dir] rc=$doc_rc fix-rc=$doc_fix_rc out=[$doc_out] fix=[$doc_fix_out];"
+  fi
+done
+# ...and next to a helper issue (an unreadable ~/.gpg-agent-gnome), making it real is the first step of the FAIL advice
+if [[ $EUID -ne 0 ]]; then
+  reset_doctor_gnome_fixture
+  printf '# gnome helper\n' >"$doctor_home/.gpg-agent-gnome"
+  chmod 000 "$doctor_home/.gpg-agent-gnome"
+  mkdir -p "$doctor_dir/dir_link_target"
+  rm -rf "$doctor_home/.config/autostart"
+  ln -s "$doctor_dir/dir_link_target" "$doctor_home/.config/autostart"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  chmod 744 "$doctor_home/.gpg-agent-gnome"
+  rm -rf "$doctor_home/.config/autostart" "$doctor_dir/dir_link_target"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is unreadable; $doctor_home/.config/autostart is not a real directory; lightXDM skips symlinks there — make $doctor_home/.config/autostart a real directory (--fix refuses it until then) and fix permissions on $doctor_home/.gpg-agent-gnome (chmod u+r -- $doc_q_gnome), then run: $CMD_INSTALL --recover)"* ]]; then
+    doc_shell_syntax_ok=0
+    doc_shell_syntax_report+=" symlinked-autostart-unreadable-gpg rc=$doc_rc out=[$doc_out];"
+  fi
+fi
+
+if [[ $doc_shell_syntax_ok -eq 1 ]]; then
+  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs and says how to fix unreadable helpers"
+else
+  fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
+fi
+
+# ---------------------------------------------------------------------------
+# A path someone else owns gets its owner named: a chown back when it lies below a home the user owns, and
+# no chown for $HOME itself, a path outside it or a symlink
+# ---------------------------------------------------------------------------
+if [[ $EUID -ne 0 ]]; then
+  own_report=""
+  reset_doctor_gnome_fixture
+  rm -rf "$doctor_home/.config/autostart"
+  ln -s /usr/share "$doctor_home/.config/autostart"
+  # A foreign home, a directory below it, and paths inside and outside this user's home.
+  # The owner shown by stat can be nobody on a rootless mount.
+  for own_row in "$foreign_home|$foreign_home/.config/autostart/x.desktop" "/usr|/usr/share/x.desktop" \
+    "$doctor_home|$doctor_home/.config/autostart/x.desktop" "$doctor_home|/usr/share/x.desktop"; do
+    own_row_rc=0
+    own_dir=/usr/share
+    [[ "${own_row#*|}" != "$foreign_home/.config/autostart/x.desktop" ]] || own_dir="$foreign_home"
+    own_expected="$(stat -c %U -- "$own_dir")"
+    # shellcheck disable=SC2016 # expand inside the child shell
+    own_row_out="$(HOME="${own_row%%|*}" USER=testuser XDG_STATE_HOME="$doctor_state" bash -c 'source "$1/install.sh" && check_dotfile_dir_writable "$2"' \
+      _ "$REPO_ROOT" "${own_row#*|}" 2>&1)" || own_row_rc=$?
+    if [[ $own_row_rc -ne 1 || "$own_row_out" == *chown* ||
+      "$own_row_out" != *" (owned by $own_expected) for ${own_row#*|}; fix permissions on "*" and re-run." ]]; then
+      own_report+=" [$own_row: rc=$own_row_rc out=$own_row_out]"
+    fi
+  done
+  rm -f "$doctor_home/.config/autostart"
+  # With no install recorded, --doctor names no chmod or chown for an unreadable autostart entry under a
+  # ~/.config or ~/.config/autostart symlinked out of the home: the remedy would act on the file there.
+  for own_link in "$doctor_home/.config" "$doctor_home/.config/autostart"; do
+    reset_doctor_gnome_fixture
+    rm -f "$doctor_state/lightxdm/install-choices" "$doctor_home/.wayland-session"
+    mkdir -p "$doctor_dir/own_out/autostart"
+    : >"$doctor_dir/own_out/autostart/lightxdm-gpg-agent-tty.desktop"
+    chmod 000 "$doctor_dir/own_out/autostart/lightxdm-gpg-agent-tty.desktop"
+    rm -rf "$own_link"
+    ln -s "$doctor_dir/own_out${own_link#"$doctor_home/.config"}" "$own_link"
+    own_link_rc=0
+    own_link_out="$(run_doctor_cmd --doctor 2>&1)" || own_link_rc=$?
+    rm -rf "$own_link" "$doctor_dir/own_out"
+    if [[ $own_link_rc -ne 1 || "$own_link_out" != *"Install state: FAIL"* || "$own_link_out" == *chmod* || "$own_link_out" == *chown* ]]; then
+      own_report+=" [unreadable entry under symlinked $own_link, no install: rc=$own_link_rc out=$own_link_out]"
+    fi
+  done
+  if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1 && [[ -d /root && ! -x /root ]]; then
+    # run_doctor_cmd's env runs install.sh in bwrap, with the root-owned /root over ~/.config/autostart and
+    # ~/.config/lightxdm, and for --doctor and --update over $doctor_state/lightxdm as well; the home has a space, so
+    # the exact chown pins check the quoting too.
+    own_home="$doctor_dir/home sp"
+    own_dir="$own_home/.config/autostart"
+    own_lxdm="$own_home/.config/lightxdm"
+    doctor_home="$own_home" reset_doctor_gnome_fixture
+    mkdir -p "$own_dir" "$doctor_dir/bwrap_bin" "$doctor_dir/bwrap_state_bin"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q --ro-bind /root %q /usr/bin/env "$@"\n' "$own_dir" "$own_lxdm" >"$doctor_dir/bwrap_bin/env"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind /root %q --ro-bind /root %q --ro-bind /root %q /usr/bin/env "$@"\n' \
+      "$own_dir" "$own_lxdm" "$doctor_state/lightxdm" >"$doctor_dir/bwrap_state_bin/env"
+    chmod +x "$doctor_dir/bwrap_bin/env" "$doctor_dir/bwrap_state_bin/env"
+    own_owner="$(bwrap --dev-bind / / --ro-bind /root "$own_dir" stat -c %U -- "$own_dir")" || own_owner=""
+    printf -v own_cmd 'sudo chown testuser: -- %q && chmod u+rwx -- %q' "$own_dir" "$own_dir"
+    printf -v own_lxdm_cmd 'sudo chown testuser: -- %q && chmod u+rx -- %q' "$own_lxdm" "$own_lxdm"
+    own_rc=0
+    own_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --recover --dry-run 2>&1)" || own_rc=$?
+    own_doc_rc=0
+    own_doc_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_state_bin:$PATH" run_doctor_cmd --doctor 2>&1)" || own_doc_rc=$?
+    if [[ -z "$own_owner" || $own_rc -ne 1 || $own_doc_rc -ne 1 ||
+      "$own_out" != *"Cannot search or write $own_dir (owned by $own_owner) for $own_dir/lightxdm-gpg-agent-tty.desktop; fix permissions on $own_dir ($own_cmd) and re-run."* ||
+      "$own_doc_out" != *"Helper dotfiles: FAIL ($own_dir is unsearchable (owned by $own_owner) — fix with: $own_cmd)"* ||
+      "$own_doc_out" != *"Auto-start pause: FAIL ($own_lxdm is unsearchable (owned by $own_owner) — fix with: $own_lxdm_cmd)"* ||
+      "$own_doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is unsearchable (owned by $own_owner) — fix permissions on $doctor_state/lightxdm)"* ]]; then
+      own_report+=" [root-owned ~/.config/autostart, ~/.config/lightxdm and state directory: owner=$own_owner rc=$own_rc/$own_doc_rc out=$own_out doctor=$own_doc_out]"
+    fi
+    # lightXDM's own state directory keeps its permission remedy in --update too: only XDG_STATE_HOME and the
+    # directories above it are pointed elsewhere.
+    own_st_rc=0
+    own_st_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_state_bin:$PATH" run_doctor_cmd --update --dry-run 2>&1)" || own_st_rc=$?
+    if [[ -z "$own_owner" || $own_st_rc -ne 1 ||
+      "$own_st_out" != *"=> Cannot search or write $doctor_state/lightxdm (owned by $own_owner) for $doctor_state/lightxdm/install-choices; fix permissions on $doctor_state/lightxdm and re-run."* ]]; then
+      own_report+=" [root-owned state directory: owner=$own_owner rc=$own_st_rc out=$own_st_out]"
+    fi
+    rm -rf "$doctor_dir/bwrap_bin" "$doctor_dir/bwrap_state_bin" "$own_home"
+  else
+    skip "install.sh names the owner of a root-owned ~/.config/autostart and chowns it back, and keeps the permission remedy for a root-owned lightXDM state directory (needs bwrap, unprivileged user namespaces and an unsearchable /root)"
+  fi
+  # A system file the user cannot read (root's, so nobody's in bwrap), bound over ~/.bash_profile: --recover
+  # --dry-run and --fix --dry-run name its owner and the chown that makes it readable, quoted for the space.
+  own_src=""
+  for own_try in /etc/shadow /etc/gshadow /etc/sudoers; do
+    if [[ -f "$own_try" && ! -r "$own_try" ]]; then
+      own_src="$own_try"
+      break
+    fi
+  done
+  if [[ -n "$own_src" ]] && command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1; then
+    own_home="$doctor_dir/home sp"
+    own_bp="$own_home/.bash_profile"
+    doctor_home="$own_home" reset_doctor_gnome_fixture
+    mkdir -p "$doctor_dir/bwrap_bin"
+    printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind %q %q /usr/bin/env "$@"\n' "$own_src" "$own_bp" >"$doctor_dir/bwrap_bin/env"
+    chmod +x "$doctor_dir/bwrap_bin/env"
+    own_bp_owner="$(bwrap --dev-bind / / --ro-bind "$own_src" "$own_bp" stat -c %U -- "$own_bp")" || own_bp_owner=""
+    printf -v own_bp_cmd 'sudo chown testuser: -- %q && chmod u+r -- %q' "$own_bp" "$own_bp"
+    own_bp_rc=0
+    own_bp_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --recover --dry-run 2>&1)" || own_bp_rc=$?
+    own_bp_fix_rc=0
+    own_bp_fix_out="$(doctor_home="$own_home" PATH="$doctor_dir/bwrap_bin:$PATH" run_doctor_cmd --fix --dry-run 2>&1)" || own_bp_fix_rc=$?
+    if [[ -z "$own_bp_owner" || $own_bp_rc -ne 1 || $own_bp_fix_rc -ne 1 ||
+      "$own_bp_out" != *"Cannot read $own_bp (owned by $own_bp_owner) to preserve it; fix permissions on $own_bp ($own_bp_cmd) and re-run."* ||
+      "$own_bp_fix_out" != *"ERROR: $own_bp is unreadable (owned by $own_bp_owner); fix permissions on $own_bp ($own_bp_cmd) before running --fix."* ]]; then
+      own_report+=" [$own_src over ~/.bash_profile: owner=$own_bp_owner rc=$own_bp_rc/$own_bp_fix_rc recover=$own_bp_out fix=$own_bp_fix_out]"
+    fi
+    rm -rf "$doctor_dir/bwrap_bin" "$own_home"
+  else
+    skip "install.sh names the owner of a root-owned ~/.bash_profile and chowns it back (needs an unreadable /etc/shadow, /etc/gshadow or /etc/sudoers, bwrap and unprivileged user namespaces)"
+  fi
+  if [[ -z "$own_report" ]]; then
+    pass "permission remedies name another owner, chown such a path back below a home the user owns, and never chown \$HOME, a path outside it or a symlink"
+  else
+    fail "permission remedies for paths another user owns:$own_report"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor validates ~/.config/lightxdm user template and warns on unapplied edits
+# ---------------------------------------------------------------------------
+doc_user_tmpl_ok=1
+doc_user_tmpl_report=""
+
+# 1) Broken user template fails Session template with fallback hint even when active launcher is valid
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/lightxdm"
+doc_user_tmpl="$doctor_home/.config/lightxdm/.wayland-session-gnome"
+printf -v doc_tmpl_move 'mv -T --backup=numbered -- %q %q' "$doc_user_tmpl" "$doc_user_tmpl.broken"
+printf '#!/usr/bin/env bash\nif broken; then\nexec /usr/bin/gnome-session\n' >"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"Invalid Bash syntax in $doc_user_tmpl"* ||
+  "$doc_out" != *"To fall back to the bundled gnome template, move the user template aside"* ||
+  "$doc_out" != *"$doc_tmpl_move)"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" broken-syntax-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# Broken command in user template also fails Session template with fallback hint
+printf '#!/usr/bin/env bash\nexec /usr/bin/missing-gnome-session\n' >"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"Missing command: /usr/bin/missing-gnome-session"* ||
+  "$doc_out" != *"move the user template aside"* ||
+  "$doc_out" != *"$doc_tmpl_move)"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" broken-cmd-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) Valid user template differing from active launcher warns with update command
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doc_user_tmpl"
+printf '\n# unapplied user template edit\n' >>"$doc_user_tmpl"
+chmod 755 "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
+  "$doc_out" != *"$doc_user_tmpl"* ||
+  "$doc_out" != *"$doctor_home/.wayland-session"* ||
+  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" unapplied-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 3) Matching user template and active launcher passes without Session template check or warning
+cp "$doc_user_tmpl" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"Session template"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" matching-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) User-edited launcher differing from user template does not warn (since --update leaves edited launchers alone)
+printf '\n# direct user edit to launcher\n' >>"$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"Session template"* || "$doc_out" == *"WARN"* || "$doc_out" == *"FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" edited-launcher-no-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+# 5) Unchanged launcher recorded in installed-dotfiles behind a newer user template warns with update command
+mkdir -p "$doctor_state/lightxdm"
+doc_recorded_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+printf '%s  .wayland-session\n' "${doc_recorded_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+printf '\n# newer user template edit\n' >>"$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
+  "$doc_out" != *"$doc_user_tmpl"* ||
+  "$doc_out" != *"$doctor_home/.wayland-session"* ||
+  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" recorded-unchanged-launcher-warn rc=$doc_rc out=[$doc_out];"
+fi
+
+# 6) User template symlinked to the active launcher itself fails Session template
+ln -sf "$doctor_home/.wayland-session" "$doc_user_tmpl"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"The template for gnome is ~/.wayland-session itself: $doc_user_tmpl"* ||
+  "$doc_out" != *"move the user template aside"* ||
+  "$doc_out" != *"$doc_tmpl_move)"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" self-linked-user-tmpl rc=$doc_rc out=[$doc_out];"
+fi
+
+# 7) Custom Wayland install without its user template resolves as Wayland (no shadow FAIL, no chmod -x advice, hint has --wayland)
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/gnome-session-type.conf" "$doctor_home/.config/lightxdm/.wayland-session-sway" "$doctor_home/.config/lightxdm/.xinitrc-sway" "$doctor_home/.xinitrc"
+cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+printf 'de=sway\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_resolved_sway="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template sway)"
+# Another custom id (an X11 window manager the user may try next) must not inherit sway's ~/.wayland-session.
+doc_resolved_dwm="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template dwm)"
+if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" other-custom-id-under-wayland resolved=$doc_resolved_dwm;"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_sway" != "$REPO_ROOT/dotfiles/.wayland-session-sway" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --wayland --de sway"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland for de=sway)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* ||
+  "$doc_out" == *"chmod -x ~/.wayland-session"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-wayland-no-user-tmpl resolved=$doc_resolved_sway rc=$doc_rc out=[$doc_out];"
+fi
+
+# 8) Custom X11 install without its user template stays X11 (hint omits --wayland, shadow FAIL preserved when ~/.wayland-session is executable)
+rm -f "$doctor_home/.wayland-session" "$doctor_home/.config/lightxdm/.wayland-session-dwm" "$doctor_home/.config/lightxdm/.xinitrc-dwm"
+printf 'de=dwm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+doc_resolved_dwm="$(HOME="$doctor_home" xinitrc_template dwm)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --de dwm"* ||
+  "$doc_out" == *"--wayland"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx for de=dwm)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* ||
+  "$doc_out" != *"Doctor: FAIL"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-x11-no-user-tmpl resolved=$doc_resolved_dwm rc=$doc_rc out=[$doc_out];"
+fi
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+doc_resolved_dwm_shadow="$(HOME="$doctor_home" xinitrc_template dwm)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_resolved_dwm_shadow" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
+  "$doc_out" != *"--init-template --de dwm"* ||
+  "$doc_out" == *"--init-template --wayland"* ||
+  "$doc_out" != *"Wayland launcher shadow: FAIL"* ||
+  "$doc_out" != *"chmod -x ~/.wayland-session"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-x11-shadow-no-user-tmpl resolved=$doc_resolved_dwm_shadow rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $doc_user_tmpl_ok -eq 1 ]]; then
+  pass "install.sh --doctor validates ~/.config/lightxdm user template and warns when edits are not applied"
+else
+  fail "install.sh --doctor user template checks:$doc_user_tmpl_report"
+fi
+
+# ---------------------------------------------------------------------------
+# install.sh --doctor warns on outdated unchanged bundled dotfiles and stays silent on up-to-date or user-edited files
+# ---------------------------------------------------------------------------
+doc_outdated_ok=1
+doc_outdated_report=""
+
+# 1) Up-to-date bundled dotfiles (~/.bash_profile, active launcher, GPG helper, autostart entry) give no Outdated dotfiles warning
+reset_doctor_gnome_fixture
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"Outdated dotfiles"* || "$doc_out" == *"WARN"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" up-to-date-silent rc=$doc_rc out=[$doc_out];"
+fi
+
+# 2) User-edited (modified) dotfiles stay silent in both prose and --json
+printf '\n# user custom bash_profile line\n' >>"$doctor_home/.bash_profile"
+printf '\n# user custom wayland launcher line\n' >>"$doctor_home/.wayland-session"
+printf '\n# user custom gpg helper line\n' >>"$doctor_home/.gpg-agent-gnome"
+printf '\n# user custom desktop entry comment\n' >>"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_mod="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_mod_dots.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_mod_dots.err" ||
+  "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"Outdated dotfiles"* || "$doc_out" == *"WARN"* ]] ||
+  ! JSON_OUT="$doc_js_mod" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "pass", d
+assert d["issues"] == 0 and d["warnings"] == 0, d
+assert all(c["name"] != "Outdated dotfiles" for c in d["checks"]), d["checks"]
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" modified-silent rc=$doc_rc out=[$doc_out] js=[$doc_js_mod];"
+fi
+
+# 3) Unchanged older bundled ~/.bash_profile (matches-recorded) emits one Outdated dotfiles warning with update_cmd
+reset_doctor_gnome_fixture
+{
+  cat "$REPO_ROOT/dotfiles/.bash_profile"
+  printf '\n# older recorded bundled bash_profile version\n'
+} >"$doctor_home/.bash_profile"
+old_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+printf '%s  .bash_profile\n' "${old_bp_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
+# The hint names lightxdm-update only when this PATH has it; pin that form so the git-clone
+# install.sh --update branch stays tested on a host without the AUR package.
+doc_update_hint="install.sh --update)"
+if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+  doc_update_hint="lightxdm-update)"
+fi
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_bp="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_bp_outdated.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_bp_outdated.err" ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
+  "$doc_out" != *"$doc_update_hint"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+  ! JSON_OUT="$doc_js_bp" BP_PATH="$doctor_home/.bash_profile" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+outdated = [c for c in d["checks"] if c["name"] == "Outdated dotfiles"]
+assert len(outdated) == 1, outdated
+assert outdated[0]["status"] == "warn", outdated[0]
+assert os.environ["BP_PATH"] in outdated[0]["detail"], outdated[0]
+assert ("--update" in outdated[0]["detail"] or "lightxdm-update" in outdated[0]["detail"]), outdated[0]
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" recorded-old-bp rc=$doc_rc out=[$doc_out] js=[$doc_js_bp];"
+fi
+
+# 3b) Without a saved desktop --update cannot run, so the hint names a plain install instead
+mv "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices.moved"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+mv "$doctor_state/lightxdm/install-choices.moved" "$doctor_state/lightxdm/install-choices"
+if [[ "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: "*"install.sh --no-packages --de <id>)"* ||
+  "$doc_out" == *"Outdated dotfiles: WARN"*"--update)"* || "$doc_out" == *"Outdated dotfiles: WARN"*"lightxdm-update)"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" no-saved-de-hint rc=$doc_rc out=[$doc_out];"
+fi
+
+# 4) Multiple outdated bundled dotfiles (launcher, active GPG helper for plasma, autostart entry) emit one combined warning;
+# lightxdm-update on PATH is named as update_cmd
+reset_doctor_gnome_fixture
+rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_KWALLET_AUTH
+session    include      system-local-login
+$PAM_KWALLET_SESSION
+EOF
+mkdir -p "$doctor_root/usr/lib" "$doctor_home/.config/autostart"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+{
+  cat "$REPO_ROOT/dotfiles/.wayland-session-plasma"
+  printf '\n# older recorded bundled plasma launcher\n'
+} >"$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+{
+  cat "$REPO_ROOT/dotfiles/.gpg-agent-gnome"
+  printf '\n# older recorded bundled kwallet gpg helper\n'
+} >"$doctor_home/.gpg-agent-kwallet"
+chmod 744 "$doctor_home/.gpg-agent-kwallet"
+{
+  cat "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop"
+  printf '\n# older recorded bundled autostart entry\n'
+} >"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+old_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
+old_gpg_sum="$(sha256sum <"$doctor_home/.gpg-agent-kwallet")"
+old_autostart_sum="$(sha256sum <"$doctor_home/.config/autostart/lightxdm-gpg-agent-tty.desktop")"
+cat >"$doctor_state/lightxdm/installed-dotfiles" <<EOF
+${old_wl_sum%% *}  .wayland-session
+${old_gpg_sum%% *}  .gpg-agent-kwallet
+${old_autostart_sum%% *}  .config/autostart/lightxdm-gpg-agent-tty.desktop
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_bin/lightxdm-update"
+chmod +x "$doctor_bin/lightxdm-update"
+doc_rc=0
+doc_js_multi="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_multi_outdated.err")" || doc_rc=$?
+rm -f "$doctor_bin/lightxdm-update"
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_multi_outdated.err" ]] ||
+  ! JSON_OUT="$doc_js_multi" DOC_HOME="$doctor_home" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+h = os.environ["DOC_HOME"]
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+outdated = [c for c in d["checks"] if c["name"] == "Outdated dotfiles"]
+assert len(outdated) == 1, outdated
+detail = outdated[0]["detail"]
+expected_paths = f"{h}/.wayland-session {h}/.gpg-agent-kwallet {h}/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+assert expected_paths in detail, detail
+assert "lightxdm-update" in detail, detail
+PY
+then
+  doc_outdated_ok=0
+  doc_outdated_report+=" recorded-multi-plasma rc=$doc_rc js=[$doc_js_multi];"
+fi
+
+# 5) Unchanged older bundled ~/.bash_profile matching template-history.sha256 (matches-past-template, no installed-dotfiles) warns
+doc_past_repo="$doctor_dir/past_repo"
+rm -rf "$doc_past_repo"
+mkdir -p "$doc_past_repo"
+cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/enable-autologin.sh" "$doc_past_repo/"
+cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/lib" "$doc_past_repo/"
+reset_doctor_gnome_fixture
+{
+  cat "$doc_past_repo/dotfiles/.bash_profile"
+  printf '\n# historical lightXDM template version\n'
+} >"$doctor_home/.bash_profile"
+past_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
+printf '%s  dotfiles/.bash_profile\n' "${past_bp_sum%% *}" >>"$doc_past_repo/dotfiles/template-history.sha256"
+rm -f "$doctor_state/lightxdm/installed-dotfiles"
+# lightxdm-update on PATH, as on a host with the AUR package: the hint names it instead of install.sh --update
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_bin/lightxdm-update"
+chmod +x "$doctor_bin/lightxdm-update"
+doc_rc=0
+doc_out="$(
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    HOME="$doctor_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$doctor_state" \
+    SESSION_ROOT="$doctor_root" \
+    LOGIN_FILE="$doctor_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$doctor_etc/getty@tty1.service.d" \
+    DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+    LOCALE_CONF="$LOCALE_CONF" \
+    NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" \
+    KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+    KBD_MODEL_MAP="$KBD_MODEL_MAP" \
+    VCONSOLE_CONF=/nonexistent \
+    X11_KEYBOARD_CONF=/nonexistent \
+    KXKB_CONF=/nonexistent \
+    GSETTINGS_BIN=/nonexistent \
+    XFCE_KEYBOARD_CONF=/nonexistent \
+    LXQT_KEYBOARD_CONF=/nonexistent \
+    SWAY_CONF=/nonexistent \
+    HYPRLAND_CONF=/nonexistent \
+    PATH="$doctor_bin:/usr/bin:/bin" \
+    bash "$doc_past_repo/install.sh" --doctor 2>&1
+)" || doc_rc=$?
+rm -rf "$doc_past_repo"
+rm -f "$doctor_bin/lightxdm-update"
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
+  ( "$doc_out" != *"install.sh --update)"* && "$doc_out" != *"lightxdm-update)"* ) ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doc_outdated_ok=0
+  doc_outdated_report+=" past-template-bp rc=$doc_rc out=[$doc_out];"
+fi
+
+if [[ $doc_outdated_ok -eq 1 ]]; then
+  pass "install.sh --doctor warns when unchanged bundled dotfiles are outdated and stays silent when up-to-date or user-edited"
+else
+  fail "install.sh --doctor outdated bundled dotfiles:$doc_outdated_report"
+fi
