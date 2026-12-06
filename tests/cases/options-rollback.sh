@@ -4042,3 +4042,409 @@ if [[ -z "$bth_report" ]]; then
 else
   fail "uninstall --dry-run target-home account validation:$bth_report"
 fi
+
+# Case 62: Under real root (unshare -r), uninstall.sh --dry-run and --dry-run --json drop
+# privileges to target_uid:target_gid via setpriv just like live uninstall_home, so mode-000
+# home dotfiles, backups, config directories, and state directories report comparison/access
+# failure with needs_root=false, withhold ownership release, and match live uninstall_home,
+# while accessible homes still preview and complete full rollback cleanly.
+if [[ $can_unshare -eq 0 ]]; then
+  skip "root uninstall --dry-run drops privileges to target_uid to match live uninstall_home (unshare -r unavailable)"
+else
+  rhp_dir="$TMP_DIR/root_home_preview"
+  rm -rf -- "$rhp_dir"
+  mkdir -p "$rhp_dir"
+  rhp_runner=(unshare -r bash)
+  [[ $EUID -ne 0 ]] || rhp_runner=(bash)
+
+  rhp_orig=$'# original user bash_profile\nexport RHP_ORIG=1\n'
+  rhp_edited=$'# edited user bash_profile\nexport RHP_EDITED=1\n'
+  printf '%s' "$rhp_orig" >"$rhp_dir/expected.orig"
+  printf '%s' "$rhp_edited" >"$rhp_dir/expected.edited"
+
+  rhp_setup_case() {
+    local case_dir="$1"
+    rm -rf -- "$case_dir"
+    mkdir -p "$case_dir/home" "$case_dir/state/lightxdm" "$case_dir/owner" "$case_dir/shared/getty.d"
+    chmod 755 -- "$case_dir/owner"
+    printf '1000\n' >"$case_dir/owner/owner-uid"
+    chmod 644 -- "$case_dir/owner/owner-uid"
+    printf '%s\n' "$case_dir/state" >"$case_dir/home/.lightxdm-state-home"
+    printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+      >"$case_dir/shared/login.lightxdm.bak"
+    printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+      'auth       optional   pam_gnome_keyring.so' \
+      'session    include      system-local-login' \
+      'session    optional   pam_gnome_keyring.so auto_start' >"$case_dir/shared/login"
+    printf 'gnome\n' >"$case_dir/shared/pam-keyring"
+    # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+      >"$case_dir/shared/getty.d/lightxdm-autologin.conf"
+    cp -- "$POLKIT_RULE_SRC" "$case_dir/shared/49-nopasswd.rules"
+  }
+
+  rhp_run() {
+    local case_dir="$1" err_file="$2"
+    shift 2
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+      HOME="$case_dir/home" TARGET_HOME="$case_dir/home" \
+      MACHINE_OWNER_FILE="$case_dir/owner/owner-uid" \
+      PATH="$STUB_BIN:$PATH" \
+      LOGIN_FILE="$case_dir/shared/login" \
+      GNOME_SESSION_TYPE_DEST="$case_dir/shared/missing-gnome" \
+      PAM_KEYRING_STATE="$case_dir/shared/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$case_dir/shared/missing-base" \
+      DM_STATE_FILE="$case_dir/shared/missing-dm" \
+      DISPLAY_MANAGER_LINK="$case_dir/shared/no-link" \
+      OVERRIDE_DIR="$case_dir/shared/getty.d" \
+      POLKIT_RULE="$case_dir/shared/49-nopasswd.rules" \
+      "${rhp_runner[@]}" "$REPO_ROOT/uninstall.sh" "$@" 2>"$err_file"
+  }
+
+  rhp_report=""
+
+  for rhp_case in dotfile-with-bak dotfile-absent-and-bare backup-mode000 config-dir-mode000 state-dir-mode000 accessible-control; do
+    rhp_case_dir="$rhp_dir/$rhp_case"
+    rhp_home="$rhp_case_dir/home"
+    rhp_state="$rhp_case_dir/state"
+    rhp_setup_case "$rhp_case_dir"
+    rhp_restore_paths=()
+    rhp_restore_modes=()
+
+    case "$rhp_case" in
+      dotfile-with-bak)
+        printf '%s' "$rhp_edited" >"$rhp_home/.bash_profile"
+        printf '%s' "$rhp_orig" >"$rhp_home/.bash_profile.lightxdm.bak"
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        chmod 000 -- "$rhp_home/.bash_profile"
+        rhp_restore_paths=("$rhp_home/.bash_profile")
+        rhp_restore_modes=(600)
+        ;;
+      dotfile-absent-and-bare)
+        cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$rhp_home/.xinitrc"
+        : >"$rhp_home/.xinitrc.lightxdm.absent"
+        cp -- "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$rhp_home/.wayland-session"
+        cat >"$rhp_home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .xinitrc\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        chmod 000 -- "$rhp_home/.xinitrc" "$rhp_home/.wayland-session" "$rhp_home/.zprofile"
+        rhp_restore_paths=("$rhp_home/.xinitrc" "$rhp_home/.wayland-session" "$rhp_home/.zprofile")
+        rhp_restore_modes=(600 600 600)
+        ;;
+      backup-mode000)
+        cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$rhp_home/.bash_profile"
+        printf '%s' "$rhp_orig" >"$rhp_home/.bash_profile.lightxdm.bak"
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        chmod 000 -- "$rhp_home/.bash_profile.lightxdm.bak"
+        rhp_restore_paths=("$rhp_home/.bash_profile.lightxdm.bak")
+        rhp_restore_modes=(600)
+        ;;
+      config-dir-mode000)
+        mkdir -p "$rhp_home/.config/autostart" "$rhp_home/.config/fish"
+        cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" \
+          "$rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        cat >"$rhp_home/.config/fish/config.fish" <<'EOF'
+# user fish config
+# >>> lightXDM TTY1 auto-start >>>
+echo fish
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .config/autostart/lightxdm-gpg-agent-tty.desktop\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        chmod 000 -- "$rhp_home/.config"
+        rhp_restore_paths=("$rhp_home/.config")
+        rhp_restore_modes=(755)
+        ;;
+      state-dir-mode000)
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        printf '.config/custom/hook.zsh\n' >"$rhp_state/lightxdm/installed-shell-hooks"
+        printf 'de=i3\nno_packages=1\n' >"$rhp_state/lightxdm/install-choices"
+        chmod 000 -- "$rhp_state/lightxdm"
+        rhp_restore_paths=("$rhp_state/lightxdm")
+        rhp_restore_modes=(755)
+        ;;
+      accessible-control)
+        cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$rhp_home/.bash_profile"
+        printf '%s' "$rhp_orig" >"$rhp_home/.bash_profile.lightxdm.bak"
+        cat >"$rhp_home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+        printf 'de=i3\nno_packages=1\n' >"$rhp_state/lightxdm/install-choices"
+        printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+          >"$rhp_state/lightxdm/installed-dotfiles"
+        ;;
+    esac
+
+    set +e
+    rhp_dry_out="$(rhp_run "$rhp_case_dir" "$rhp_case_dir/dry.err" --dry-run)"
+    rhp_dry_rc=$?
+    rhp_json_out="$(rhp_run "$rhp_case_dir" "$rhp_case_dir/json.err" --dry-run --json)"
+    rhp_json_rc=$?
+    rhp_live_out="$(rhp_run "$rhp_case_dir" "$rhp_case_dir/live.err")"
+    rhp_live_rc=$?
+    set -e
+
+    rhp_modes_after=()
+    for ((rhp_i = 0; rhp_i < ${#rhp_restore_paths[@]}; rhp_i++)); do
+      rhp_modes_after+=("$(stat -c '%a' -- "${rhp_restore_paths[$rhp_i]}" 2>/dev/null || true)")
+      chmod "${rhp_restore_modes[$rhp_i]}" -- "${rhp_restore_paths[$rhp_i]}" 2>/dev/null || true
+    done
+    rhp_dry_err="$(cat -- "$rhp_case_dir/dry.err")"
+    rhp_live_err="$(cat -- "$rhp_case_dir/live.err")"
+
+    case "$rhp_case" in
+      dotfile-with-bak)
+        if [[ $rhp_dry_rc -ne 0 ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot compare $rhp_home/.bash_profile against lightXDM templates; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+          [[ "$rhp_dry_out" != *"Skipped check on $rhp_home/.bash_profile (comparison failed; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched)."* ]] ||
+          [[ "$rhp_dry_out" != *"Would keep $rhp_state/lightxdm/installed-dotfiles for retry."* ]] ||
+          [[ "$rhp_dry_out" == *"Would restore $rhp_home/.bash_profile"* || "$rhp_dry_out" == *"Would save edited"* ||
+            "$rhp_dry_out" == *"without root"* || "$rhp_dry_out" == *"Would remove $rhp_home/.lightxdm-state-home."* ||
+            "$rhp_dry_out" == *"Would release machine login ownership"* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is False, d
+assert d["machine_owner_uid"] == 1000, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+bp = dots[".bash_profile"]
+assert bp["action"] == "unknown-compare-failed", bp
+assert bp["edited_backup"] is None, bp
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "keep" and sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == "keep" and sfiles.get(".lightxdm-state-home") != "remove", sfiles
+assert any(f"Cannot compare {home}/.bash_profile" in w for w in d["warnings"]), d["warnings"]
+assert not any(f"Would restore {home}/.bash_profile" in a or "Would save edited" in a or "without root" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_home" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -eq 0 || "${rhp_modes_after[0]}" != "0" ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot compare $rhp_home/.bash_profile against lightXDM templates; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+          [[ "$rhp_live_err" != *"Error: Home cleanup did not finish."* ]] ||
+          ! cmp -s -- "$rhp_home/.bash_profile" "$rhp_dir/expected.edited" ||
+          ! cmp -s -- "$rhp_home/.bash_profile.lightxdm.bak" "$rhp_dir/expected.orig" ||
+          compgen -G "$rhp_home/.bash_profile.lightxdm-edited*" >/dev/null ||
+          [[ ! -f "$rhp_state/lightxdm/installed-dotfiles" || ! -f "$rhp_home/.lightxdm-state-home" || ! -f "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc mode=${rhp_modes_after[0]} err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+      dotfile-absent-and-bare)
+        if [[ $rhp_dry_rc -ne 0 ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot read $rhp_home/.zprofile; skipping shell hook cleanup."* ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot compare $rhp_home/.xinitrc against lightXDM templates; leaving $rhp_home/.xinitrc untouched."* ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot compare $rhp_home/.wayland-session against lightXDM templates; leaving $rhp_home/.wayland-session untouched."* ]] ||
+          [[ "$rhp_dry_out" != *"Would keep $rhp_state/lightxdm/installed-dotfiles for retry."* ]] ||
+          [[ "$rhp_dry_out" == *"Would remove $rhp_home/.xinitrc."* || "$rhp_dry_out" == *"Would remove $rhp_home/.xinitrc.lightxdm.absent."* ||
+            "$rhp_dry_out" == *"Would remove $rhp_home/.wayland-session."* ||
+            "$rhp_dry_out" == *"Would remove managed lightXDM TTY1 auto-start hook from $rhp_home/.zprofile"* ||
+            "$rhp_dry_out" == *"without root"* || "$rhp_dry_out" == *"Would remove $rhp_home/.lightxdm-state-home."* ||
+            "$rhp_dry_out" == *"Would release machine login ownership"* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".xinitrc"]["action"] == "unknown-compare-failed" and dots[".xinitrc"]["remove_absent_marker"] is False, dots[".xinitrc"]
+assert dots[".wayland-session"]["action"] == "unknown-compare-failed", dots[".wayland-session"]
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "unknown-access-failed", hooks
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "keep" and sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == "keep" and sfiles.get(".lightxdm-state-home") != "remove", sfiles
+assert not any("without root" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_home" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -eq 0 || "${rhp_modes_after[*]}" != "0 0 0" ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot read $rhp_home/.zprofile; skipping shell hook cleanup."* ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot compare $rhp_home/.xinitrc against lightXDM templates; leaving $rhp_home/.xinitrc untouched."* ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot compare $rhp_home/.wayland-session against lightXDM templates; leaving $rhp_home/.wayland-session untouched."* ]] ||
+          [[ "$rhp_live_err" != *"Error: Home cleanup did not finish."* ]] ||
+          ! cmp -s -- "$rhp_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3" ||
+          [[ ! -f "$rhp_home/.xinitrc.lightxdm.absent" ]] ||
+          ! cmp -s -- "$rhp_home/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma" ||
+          ! grep -Fq "lightXDM TTY1 auto-start" "$rhp_home/.zprofile" ||
+          [[ ! -f "$rhp_state/lightxdm/installed-dotfiles" || ! -f "$rhp_home/.lightxdm-state-home" || ! -f "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc modes=${rhp_modes_after[*]} err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+      backup-mode000)
+        if [[ $rhp_dry_rc -ne 0 ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot compare $rhp_home/.bash_profile.lightxdm.bak against lightXDM templates; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+          [[ "$rhp_dry_out" != *"Skipped check on $rhp_home/.bash_profile.lightxdm.bak (comparison failed; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched)."* ]] ||
+          [[ "$rhp_dry_out" != *"Would keep $rhp_state/lightxdm/installed-dotfiles for retry."* ]] ||
+          [[ "$rhp_dry_out" == *"Would restore $rhp_home/.bash_profile"* || "$rhp_dry_out" == *"without root"* ||
+            "$rhp_dry_out" == *"Would remove $rhp_home/.lightxdm-state-home."* ||
+            "$rhp_dry_out" == *"Would release machine login ownership"* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+bp = dots[".bash_profile"]
+assert bp["action"] == "unknown-compare-failed" and bp["remove_past_backup"] is False, bp
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "keep" and sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == "keep" and sfiles.get(".lightxdm-state-home") != "remove", sfiles
+assert not any(f"Would restore {home}/.bash_profile" in a or "without root" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_home" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -eq 0 || "${rhp_modes_after[0]}" != "0" ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot compare $rhp_home/.bash_profile.lightxdm.bak against lightXDM templates; leaving $rhp_home/.bash_profile and $rhp_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+          [[ "$rhp_live_err" != *"Error: Home cleanup did not finish."* ]] ||
+          ! cmp -s -- "$rhp_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile" ||
+          ! cmp -s -- "$rhp_home/.bash_profile.lightxdm.bak" "$rhp_dir/expected.orig" ||
+          [[ ! -f "$rhp_state/lightxdm/installed-dotfiles" || ! -f "$rhp_home/.lightxdm-state-home" || ! -f "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc mode=${rhp_modes_after[0]} err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+      config-dir-mode000)
+        if [[ $rhp_dry_rc -ne 0 ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot read $rhp_home/.config/fish/config.fish; skipping shell hook cleanup."* ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot access parent directory of $rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop; skipping dotfile cleanup."* ]] ||
+          [[ "$rhp_dry_out" != *"Skipped check on $rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop (parent directory unsearchable)."* ]] ||
+          [[ "$rhp_dry_out" != *"Would keep $rhp_state/lightxdm/installed-dotfiles for retry."* ]] ||
+          [[ "$rhp_dry_out" == *"without root"* ||
+            "$rhp_dry_out" == *"Would remove $rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop."* ||
+            "$rhp_dry_out" == *"Would remove managed lightXDM TTY1 auto-start hook from $rhp_home/.config/fish/config.fish"* ||
+            "$rhp_dry_out" == *"Would remove $rhp_home/.lightxdm-state-home."* ||
+            "$rhp_dry_out" == *"Would release machine login ownership"* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".config/autostart/lightxdm-gpg-agent-tty.desktop"]["action"] == "unknown-access-failed", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.config/fish/config.fish"] == "unknown-access-failed", hooks
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "keep" and sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == "keep" and sfiles.get(".lightxdm-state-home") != "remove", sfiles
+assert not any("without root" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_home" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -eq 0 || "${rhp_modes_after[0]}" != "0" ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot read $rhp_home/.config/fish/config.fish; skipping shell hook cleanup."* ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot access parent directory of $rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop; skipping dotfile cleanup."* ]] ||
+          [[ "$rhp_live_err" != *"Error: Home cleanup did not finish."* ]] ||
+          ! cmp -s -- "$rhp_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" ||
+          ! grep -Fq "lightXDM TTY1 auto-start" "$rhp_home/.config/fish/config.fish" ||
+          [[ ! -f "$rhp_state/lightxdm/installed-dotfiles" || ! -f "$rhp_home/.lightxdm-state-home" || ! -f "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc mode=${rhp_modes_after[0]} err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+      state-dir-mode000)
+        if [[ $rhp_dry_rc -ne 0 ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot read $rhp_state/lightxdm/installed-dotfiles to locate installed GPG autostart entries."* ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot read $rhp_state/lightxdm/installed-shell-hooks; skipping custom shell hook lookup."* ]] ||
+          [[ "$rhp_dry_err" != *"Warning: Cannot read $rhp_state/lightxdm; skipping state file lookup."* ]] ||
+          [[ "$rhp_dry_out" == *"without root"* || "$rhp_dry_out" == *"Would remove $rhp_state/lightxdm"* ||
+            "$rhp_dry_out" == *"Would remove $rhp_home/.lightxdm-state-home."* ||
+            "$rhp_dry_out" == *"Would release machine login ownership"* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+state = sys.argv[2]
+assert d["needs_root"] is False, d
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "unknown-access-failed" and sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+for name in ("installed-shell-hooks", "startx-attempts", "install-choices", "installed-dotfiles"):
+    assert sfiles[name] == "unknown-access-failed", sfiles
+assert sfiles.get(".lightxdm-state-home") != "remove", sfiles
+assert not any("without root" in a or f"Would remove {state}/lightxdm" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -eq 0 || "${rhp_modes_after[0]}" != "0" ]] ||
+          [[ "$rhp_live_err" != *"Warning: Cannot read $rhp_state/lightxdm/installed-dotfiles to locate installed GPG autostart entries."* ]] ||
+          [[ "$rhp_live_err" != *"Error: Home cleanup did not finish."* ]] ||
+          [[ ! -f "$rhp_state/lightxdm/installed-dotfiles" || ! -f "$rhp_state/lightxdm/installed-shell-hooks" || ! -f "$rhp_state/lightxdm/install-choices" ]] ||
+          [[ ! -f "$rhp_home/.lightxdm-state-home" || ! -f "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc mode=${rhp_modes_after[0]} err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+      accessible-control)
+        if [[ $rhp_dry_rc -ne 0 || -s "$rhp_case_dir/dry.err" ]] ||
+          [[ "$rhp_dry_out" != *"Would restore $rhp_home/.bash_profile from backup."* ]] ||
+          [[ "$rhp_dry_out" != *"Would remove managed lightXDM TTY1 auto-start hook from $rhp_home/.zprofile"* ]] ||
+          [[ "$rhp_dry_out" != *"Would remove $rhp_state/lightxdm/install-choices."* ]] ||
+          [[ "$rhp_dry_out" != *"Would remove $rhp_state/lightxdm/installed-dotfiles."* ]] ||
+          [[ "$rhp_dry_out" != *"Would remove $rhp_state/lightxdm if empty."* ]] ||
+          [[ "$rhp_dry_out" != *"Would remove $rhp_home/.lightxdm-state-home."* ]] ||
+          [[ "$rhp_dry_out" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+          rhp_report+=" [$rhp_case-dry: rc=$rhp_dry_rc err=$rhp_dry_err out=$rhp_dry_out]"
+        fi
+        if [[ $rhp_json_rc -ne 0 || -s "$rhp_case_dir/json.err" ]] ||
+          { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is False, d
+assert d["warnings"] == [], d["warnings"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm" and sf["status"] == "remove" and sf["remove_dir_if_empty"] is True, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["install-choices"] == "remove" and sfiles["installed-dotfiles"] == "remove" and sfiles[".lightxdm-state-home"] == "remove", sfiles
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+' "$rhp_json_out" "$rhp_home" "$rhp_state"; }; then
+          rhp_report+=" [$rhp_case-json: rc=$rhp_json_rc err=$(cat -- "$rhp_case_dir/json.err") out=$rhp_json_out]"
+        fi
+        if [[ $rhp_live_rc -ne 0 ]] ||
+          ! cmp -s -- "$rhp_home/.bash_profile" "$rhp_dir/expected.orig" ||
+          [[ -e "$rhp_home/.bash_profile.lightxdm.bak" || ! -f "$rhp_home/.zprofile" ]] ||
+          grep -Fq "lightXDM TTY1 auto-start" "$rhp_home/.zprofile" ||
+          ! grep -Fxq "# user zsh config" "$rhp_home/.zprofile" ||
+          [[ -e "$rhp_state/lightxdm" || -e "$rhp_home/.lightxdm-state-home" || -e "$rhp_case_dir/owner/owner-uid" ]]; then
+          rhp_report+=" [$rhp_case-live: rc=$rhp_live_rc err=$rhp_live_err out=$rhp_live_out]"
+        fi
+        ;;
+    esac
+  done
+
+  if [[ -z "$rhp_report" ]]; then
+    pass "root uninstall --dry-run drops privileges to target_uid to match live uninstall_home on inaccessible home files, backups and state directories"
+  else
+    fail "root uninstall --dry-run privilege drop:$rhp_report"
+  fi
+fi

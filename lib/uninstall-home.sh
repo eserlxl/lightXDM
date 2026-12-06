@@ -303,6 +303,11 @@ resolve_uninstall_state_dir() {
   done
 }
 
+# True when an unprivileged dry-run caller may resolve an access failure by rerunning with sudo.
+dry_caller_is_unprivileged() {
+  [[ ${DRY_CALLER_IS_ROOT:-0} -eq 0 && $EUID -ne 0 ]]
+}
+
 # Set hook_record_status for state directory cleanup. A recorded path stays pending until its
 # managed block is removed or inspection confirms there is no hook.
 cleanup_shell_hooks() {
@@ -333,8 +338,12 @@ cleanup_shell_hooks() {
     hook_record_status=refused-symlink-dir
   elif [[ $rc -eq 3 ]]; then
     dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-    DRY_NEEDS_ROOT=true
-    hook_record_status=unknown-needs-root
+    if dry_caller_is_unprivileged; then
+      DRY_NEEDS_ROOT=true
+      hook_record_status=unknown-needs-root
+    else
+      hook_record_status=unknown-access-failed
+    fi
     failed=1
   elif [[ $rc -eq 0 ]]; then
     if [[ -L "$hooks_file" ]]; then
@@ -348,8 +357,12 @@ cleanup_shell_hooks() {
         done <<<"$contents"
       else
         dry_warn_err "Warning: Cannot read $hooks_file; skipping custom shell hook lookup."
-        [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-        hook_record_status=unknown-needs-root
+        if dry_caller_is_unprivileged; then
+          DRY_NEEDS_ROOT=true
+          hook_record_status=unknown-needs-root
+        else
+          hook_record_status=unknown-access-failed
+        fi
         failed=1
       fi
     fi
@@ -375,8 +388,14 @@ cleanup_shell_hooks() {
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
       failed=1
-      DRY_NEEDS_ROOT=true
-      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "unknown-needs-root"
+      if [[ $dry_run -eq 1 ]]; then
+        if dry_caller_is_unprivileged; then
+          DRY_NEEDS_ROOT=true
+          append_dry_shell_hook_json "$target" "unknown-needs-root"
+        else
+          append_dry_shell_hook_json "$target" "unknown-access-failed"
+        fi
+      fi
       continue
     elif [[ $rc -eq 0 && -L "$target" ]]; then
       dry_warn_err "Warning: Refusing symlinked shell config $target."
@@ -399,8 +418,14 @@ cleanup_shell_hooks() {
     ' "$target" 2>/dev/null)"; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
       failed=1
-      [[ $EUID -ne 0 ]] && DRY_NEEDS_ROOT=true
-      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "unknown-needs-root"
+      if [[ $dry_run -eq 1 ]]; then
+        if dry_caller_is_unprivileged; then
+          DRY_NEEDS_ROOT=true
+          append_dry_shell_hook_json "$target" "unknown-needs-root"
+        else
+          append_dry_shell_hook_json "$target" "unknown-access-failed"
+        fi
+      fi
       continue
     fi
     read -r bc ec bl el <<<"$marker_info"
@@ -540,7 +565,7 @@ cleanup_home_dotfiles() {
 
   _dotfile_backup_compare_failed() {
     local left="$1"
-    if [[ $dry_run -eq 1 && $EUID -ne 0 && ! -r "$path.lightxdm.bak" ]]; then
+    if [[ $dry_run -eq 1 && ! -r "$path.lightxdm.bak" ]] && dry_caller_is_unprivileged; then
       _dotfile_needs_root "$path.lightxdm.bak" "$left"
     else
       _dotfile_compare_failed "$path.lightxdm.bak" "$left"
@@ -571,7 +596,9 @@ cleanup_home_dotfiles() {
     if [[ $rc -eq 3 ]] || ! contents="$(cat -- "$path" 2>/dev/null)"; then
       dry_warn_err "Warning: Cannot read $path to locate installed GPG autostart entries."
       [[ $dry_run -eq 1 ]] || return 1
-      DRY_NEEDS_ROOT=true
+      if dry_caller_is_unprivileged; then
+        DRY_NEEDS_ROOT=true
+      fi
       dotfile_status=1
       continue
     fi
@@ -601,10 +628,16 @@ cleanup_home_dotfiles() {
         [[ $dry_run -eq 1 ]] && append_dry_dotfile_json "$dotfile" "$path" "refused-symlink-dir" false false false ""
       elif [[ $rc -eq 3 ]]; then
         if [[ $dry_run -eq 1 ]]; then
-          dry_action "Skipped check on $path (parent directory unsearchable without root)."
-          DRY_NEEDS_ROOT=true
+          if dry_caller_is_unprivileged; then
+            dry_action "Skipped check on $path (parent directory unsearchable without root)."
+            DRY_NEEDS_ROOT=true
+            append_dry_dotfile_json "$dotfile" "$path" "unknown-needs-root" false false false ""
+          else
+            dry_warn_err "Warning: Cannot access parent directory of $path; skipping dotfile cleanup."
+            dry_action "Skipped check on $path (parent directory unsearchable)."
+            append_dry_dotfile_json "$dotfile" "$path" "unknown-access-failed" false false false ""
+          fi
           dotfile_status=1
-          append_dry_dotfile_json "$dotfile" "$path" "unknown-needs-root" false false false ""
         else
           dry_warn_err "Warning: Cannot access parent directory of $path; skipping dotfile cleanup."
           return 1
@@ -639,7 +672,7 @@ cleanup_home_dotfiles() {
       dotfile_failed=0
       df_action="restore-from-backup"
       if [[ -e "$path" || -L "$path" ]]; then
-        if [[ $dry_run -eq 1 && $EUID -ne 0 && ! -L "$path" && ! -r "$path" ]]; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
           _dotfile_needs_root "$path" "$path and $path.lightxdm.bak"
         else
           match_rc=0
@@ -680,7 +713,7 @@ cleanup_home_dotfiles() {
       match_rc=-1
       df_action="remove-markers"
       if [[ -e "$path" || -L "$path" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
           dry_action "Skipped check on $path (unreadable without root)."
           DRY_NEEDS_ROOT=true
           df_action="unknown-needs-root"
@@ -732,7 +765,7 @@ cleanup_home_dotfiles() {
         fi
       fi
     elif [[ -e "$path" || -L "$path" ]]; then
-      if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
+      if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
         dry_action "Skipped check on $path (unreadable without root)."
         DRY_NEEDS_ROOT=true
         df_action="unknown-needs-root"
@@ -790,7 +823,7 @@ cleanup_home_dotfiles() {
 # Remove launch timestamps, install choices and dotfile hashes from the selected state directory.
 # cleanup_shell_hooks handles the hook record so unresolved paths survive for retry.
 cleanup_home_state_dir() {
-  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" keep_dotfile_record="${4:-0}" saved_state_home state_file rc=0
+  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" keep_dotfile_record="${4:-0}" saved_state_home state_file state_unknown_status rc=0
   local keep_state_dir=0
   local -a state_files=(startx-attempts install-choices installed-dotfiles)
   home="$(normalize_home_path "${TARGET_HOME:-}")"
@@ -808,11 +841,15 @@ cleanup_home_state_dir() {
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $state_dir; skipping state file lookup."
       if [[ $dry_run -eq 1 ]]; then
-        # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
-        DRY_NEEDS_ROOT=true
-        DRY_STATE_DIR_STATUS="unknown-needs-root"
+        state_unknown_status="unknown-access-failed"
+        if dry_caller_is_unprivileged; then
+          # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+          DRY_NEEDS_ROOT=true
+          state_unknown_status="unknown-needs-root"
+        fi
+        DRY_STATE_DIR_STATUS="$state_unknown_status"
         for state_file in "${state_files[@]}"; do
-          append_dry_state_file_json "$state_file" "$state_dir/$state_file" "unknown-needs-root"
+          append_dry_state_file_json "$state_file" "$state_dir/$state_file" "$state_unknown_status"
         done
       fi
       return 1
@@ -857,17 +894,109 @@ cleanup_home_state_dir() {
   fi
 }
 
-uninstall_home() {
+# shellcheck disable=SC2317,SC2329  # invoked inside the setpriv child shell
+write_dry_home_state() {
+  local item
+  printf 'needs_root\0%s\0' "$DRY_NEEDS_ROOT"
+  printf 'state_dir\0%s\0' "$DRY_STATE_DIR"
+  printf 'state_dir_status\0%s\0' "$DRY_STATE_DIR_STATUS"
+  printf 'state_dir_remove\0%s\0' "$DRY_STATE_DIR_REMOVE"
+  for item in "${DRY_ACTIONS[@]}"; do
+    printf 'action\0%s\0' "$item"
+  done
+  for item in "${DRY_WARNINGS[@]}"; do
+    printf 'warning\0%s\0' "$item"
+  done
+  for item in "${DRY_NOTES[@]}"; do
+    printf 'note\0%s\0' "$item"
+  done
+  for item in "${DRY_DOTFILE_JSON[@]}"; do
+    printf 'dotfile_json\0%s\0' "$item"
+  done
+  for item in "${DRY_SHELL_HOOK_JSON[@]}"; do
+    printf 'shell_hook_json\0%s\0' "$item"
+  done
+  for item in "${DRY_STATE_FILE_JSON[@]}"; do
+    printf 'state_file_json\0%s\0' "$item"
+  done
+}
+
+read_dry_home_state() {
+  local key val
+  while IFS= read -r -d '' key && IFS= read -r -d '' val; do
+    case "$key" in
+      needs_root)
+        if [[ "$val" == true ]]; then
+          DRY_NEEDS_ROOT=true
+        fi
+        ;;
+      state_dir) DRY_STATE_DIR="$val" ;;
+      state_dir_status) DRY_STATE_DIR_STATUS="$val" ;;
+      state_dir_remove)
+        if [[ "$val" == true ]]; then
+          DRY_STATE_DIR_REMOVE=true
+        else
+          DRY_STATE_DIR_REMOVE=false
+        fi
+        ;;
+      action) DRY_ACTIONS+=("$val") ;;
+      warning) DRY_WARNINGS+=("$val") ;;
+      note) DRY_NOTES+=("$val") ;;
+      dotfile_json) DRY_DOTFILE_JSON+=("$val") ;;
+      shell_hook_json) DRY_SHELL_HOOK_JSON+=("$val") ;;
+      state_file_json) DRY_STATE_FILE_JSON+=("$val") ;;
+    esac
+  done
+}
+
+run_in_target_home() {
+  local script="$1"
+  shift
   # Drop privileges for the cleanup functions themselves, including their shell redirections.
   local as_target=()
   if [[ $EUID -eq 0 ]]; then
     # shellcheck disable=SC2154  # target_uid and target_gid are scoped in uninstall.sh main
     as_target=(setpriv --reuid "$target_uid" --regid "$target_gid" --init-groups --reset-env --)
   fi
+  "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" \
+    ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" XDG_STATE_HOME="${XDG_STATE_HOME:-}" \
+    bash -ec "$script" bash "$SCRIPT_DIR/uninstall.sh" "$@"
+}
+
+uninstall_home() {
   # shellcheck disable=SC2016  # Expand $1 in the target user's shell.
-  "${as_target[@]}" env PATH="$PATH" HOME="$TARGET_HOME" TARGET_HOME="$TARGET_HOME" ZDOTDIR="${ZDOTDIR:-}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" XDG_STATE_HOME="${XDG_STATE_HOME:-}" \
-    bash -ec '
-      source "$1"
-      cleanup_home_dotfiles 0 --with-state
-    ' bash "$SCRIPT_DIR/uninstall.sh"
+  run_in_target_home '
+    source "$1"
+    cleanup_home_dotfiles 0 --with-state
+  '
+}
+
+preview_home_dotfiles() {
+  # Keep non-root runs and simulated-root sed fixtures in-process when real EUID is non-zero.
+  if (( EUID != 0 )); then
+    cleanup_home_dotfiles 1 --with-state
+    return
+  fi
+  local state_file state_wfd="" state_rfd="" rc=0
+  state_file="$(mktemp)" || return 1
+  if ! exec {state_wfd}>"$state_file" || ! exec {state_rfd}<"$state_file"; then
+    [[ -z "$state_wfd" ]] || exec {state_wfd}>&-
+    rm -f -- "$state_file"
+    return 1
+  fi
+  rm -f -- "$state_file"
+  # shellcheck disable=SC2016  # Expand $1 and $2 in the target user's shell.
+  run_in_target_home '
+    source "$1"
+    DRY_RUN_JSON="$2"
+    DRY_CALLER_IS_ROOT=1
+    rc=0
+    cleanup_home_dotfiles 1 --with-state 3>&- || rc=$?
+    write_dry_home_state >&3
+    exit "$rc"
+  ' "$DRY_RUN_JSON" 3>&"$state_wfd" || rc=$?
+  exec {state_wfd}>&-
+  read_dry_home_state <&"$state_rfd"
+  exec {state_rfd}<&-
+  return "$rc"
 }

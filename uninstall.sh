@@ -41,6 +41,7 @@ SHELL_HOOK_BEGIN="# >>> lightXDM TTY1 auto-start >>>"
 SHELL_HOOK_END="# <<< lightXDM TTY1 auto-start <<<"
 
 DRY_RUN_JSON=0
+DRY_CALLER_IS_ROOT=0
 DRY_NEEDS_ROOT=false
 DRY_ACTIONS=()
 DRY_WARNINGS=()
@@ -969,7 +970,7 @@ preview_uninstall() {
   fi
   if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
     local home_cleanup_status=0
-    cleanup_home_dotfiles 1 --with-state || home_cleanup_status=$?
+    preview_home_dotfiles || home_cleanup_status=$?
     if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 ]]; then
       dry_action "Would release machine login ownership after a successful uninstall."
     fi
