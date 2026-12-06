@@ -77,10 +77,23 @@ def _create_valid_fixture(root: Path) -> None:
         shutil.copyfile(REPO_ROOT / "bin" / launcher, root / "bin" / launcher)
     (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML, encoding="utf-8")
     (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-    (root / "install.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-    (root / "enable-autologin.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (root / "lib" / "status.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (root / "install.sh").write_text(
+        '#!/usr/bin/env bash\n'
+        '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
+        '. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"\n',
+        encoding="utf-8",
+    )
+    (root / "enable-autologin.sh").write_text(
+        '#!/usr/bin/env bash\n'
+        'SCRIPT_DIR="$(CDPATH=\'\' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
+        '. "$SCRIPT_DIR/lib/common.sh"\n',
+        encoding="utf-8",
+    )
     (root / "README.md").write_text("# lightXDM\n", encoding="utf-8")
     (root / "uninstall.sh").write_text(
+        '#!/usr/bin/env bash\n'
+        '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
         f"LIGHTXDM_OLD_POLKIT_HASHES=(\n  {FROZEN_POLKIT_SHA256}\n)\n",
         encoding="utf-8",
     )
@@ -192,12 +205,18 @@ class RepoIntegrityTests(unittest.TestCase):
             misplaced_lib = _run_integrity(root)
             self.assertNotEqual(misplaced_lib.returncode, 0)
             self.assertIn("missing runtime path: /usr/share/doc/lightxdm/lib/common.sh", misplaced_lib.stderr)
+            self.assertIn("missing runtime path: /usr/share/doc/lightxdm/lib/status.sh", misplaced_lib.stderr)
 
             yaml_path.write_text(
                 moved.replace("usr/share/$pkgname/lib", "usr/share/doc/$pkgname/lib"), encoding="utf-8"
             )
             relocated = _run_integrity(root)
-            self.assertEqual(relocated.returncode, 0, relocated.stderr)
+            self.assertNotEqual(relocated.returncode, 0)
+            self.assertNotIn("missing runtime path:", relocated.stderr)
+            self.assertIn(
+                "maps 'lib' to 'usr/share/doc/$pkgname/lib', expected 'usr/share/$pkgname/lib'",
+                relocated.stderr,
+            )
 
     def test_runtime_library_requires_its_mapping_and_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -208,13 +227,180 @@ class RepoIntegrityTests(unittest.TestCase):
             yaml_path.write_text(BASE_YAML.replace(lib_section, ""), encoding="utf-8")
             unmapped = _run_integrity(root)
             self.assertNotEqual(unmapped.returncode, 0)
+            self.assertIn("missing mandatory copy section for source: lib", unmapped.stderr)
             self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", unmapped.stderr)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/status.sh", unmapped.stderr)
 
             yaml_path.write_text(BASE_YAML, encoding="utf-8")
             (root / "lib" / "common.sh").unlink()
             missing = _run_integrity(root)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", missing.stderr)
+
+            (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "lib" / "status.sh").unlink()
+            missing_area = _run_integrity(root)
+            self.assertNotEqual(missing_area.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/status.sh", missing_area.stderr)
+
+    def test_sourced_lib_modules_checked_dynamically_for_all_entry_scripts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+
+            # uninstall.sh sourcing a new module via . "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"
+            uninstall = root / "uninstall.sh"
+            uninstall.write_text(
+                uninstall.read_text(encoding="utf-8")
+                + '. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-home.sh"\n',
+                encoding="utf-8",
+            )
+            missing_uninstall = _run_integrity(root)
+            self.assertNotEqual(missing_uninstall.returncode, 0)
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/uninstall-home.sh (from lib/uninstall-home.sh)",
+                missing_uninstall.stderr,
+            )
+            (root / "lib" / "uninstall-home.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            self.assertEqual(_run_integrity(root).returncode, 0)
+
+            # install.sh sourcing via `source` with `dirname --` and compound statements
+            install = root / "install.sh"
+            install.write_text(
+                install.read_text(encoding="utf-8")
+                + 'source "$(dirname -- "${BASH_SOURCE[0]}")/lib/doctor.sh"\n'
+                + '. "$(dirname "${BASH_SOURCE[0]}")/lib/repair.sh"\n',
+                encoding="utf-8",
+            )
+            missing_install = _run_integrity(root)
+            self.assertNotEqual(missing_install.returncode, 0)
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/doctor.sh (from lib/doctor.sh)",
+                missing_install.stderr,
+            )
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/repair.sh (from lib/repair.sh)",
+                missing_install.stderr,
+            )
+            (root / "lib" / "doctor.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "lib" / "repair.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            self.assertEqual(_run_integrity(root).returncode, 0)
+
+            # enable-autologin.sh sourcing via `${SCRIPT_DIR}/lib/<area>.sh`
+            autologin = root / "enable-autologin.sh"
+            autologin.write_text(
+                autologin.read_text(encoding="utf-8") + 'source "${SCRIPT_DIR}/lib/autologin-extra.sh"\n',
+                encoding="utf-8",
+            )
+            missing_auto = _run_integrity(root)
+            self.assertNotEqual(missing_auto.returncode, 0)
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/autologin-extra.sh (from lib/autologin-extra.sh)",
+                missing_auto.stderr,
+            )
+            (root / "lib" / "autologin-extra.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            self.assertEqual(_run_integrity(root).returncode, 0)
+
+            # Comments, heredocs, and quoted strings must not trigger false positives.
+            install.write_text(
+                install.read_text(encoding="utf-8")
+                + '# . "$(dirname "${BASH_SOURCE[0]}")/lib/phantom-comment.sh"\n'
+                + 'echo ok # . "$(dirname "${BASH_SOURCE[0]}")/lib/phantom-inline.sh"\n'
+                + "echo '. \"$(dirname \"${BASH_SOURCE[0]}\")/lib/phantom-quoted.sh\"'\n"
+                + "cat <<'EOF'\n"
+                + '. "$(dirname "${BASH_SOURCE[0]}")/lib/phantom-heredoc.sh"\n'
+                + "EOF\n",
+                encoding="utf-8",
+            )
+            clean = _run_integrity(root)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+
+    def test_excluding_sourced_lib_module_in_copy_rules_fails(self):
+        lib_block = "lib:\n  source: lib\n  destination: usr/share/$pkgname/lib\n"
+        self.assertIn(lib_block, BASE_YAML)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+
+            for exclude in ("  exclude: [status.sh]\n", "  exclude:\n    - status.sh\n"):
+                with self.subTest(exclude=exclude):
+                    yaml_path.write_text(BASE_YAML.replace(lib_block, lib_block + exclude), encoding="utf-8")
+                    excluded = _run_integrity(root)
+                    self.assertNotEqual(excluded.returncode, 0)
+                    self.assertIn(
+                        "missing runtime path: /usr/share/lightxdm/lib/status.sh (from lib/status.sh)",
+                        excluded.stderr,
+                    )
+                    self.assertNotIn("lib/common.sh", excluded.stderr)
+
+            yaml_path.write_text(
+                BASE_YAML.replace(lib_block, lib_block + '  exclude: ["*.sh"]\n'),
+                encoding="utf-8",
+            )
+            glob_excluded = _run_integrity(root)
+            self.assertNotEqual(glob_excluded.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", glob_excluded.stderr)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/status.sh", glob_excluded.stderr)
+
+            # Excluding a subdirectory that contains a sourced module also fails.
+            (root / "lib" / "nested").mkdir()
+            (root / "lib" / "nested" / "area.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            uninstall = root / "uninstall.sh"
+            uninstall.write_text(
+                uninstall.read_text(encoding="utf-8")
+                + '. "$(dirname "${BASH_SOURCE[0]}")/lib/nested/area.sh"\n',
+                encoding="utf-8",
+            )
+            yaml_path.write_text(
+                BASE_YAML.replace(lib_block, lib_block + "  exclude: [nested]\n"),
+                encoding="utf-8",
+            )
+            nested_excluded = _run_integrity(root)
+            self.assertNotEqual(nested_excluded.returncode, 0)
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/nested/area.sh (from lib/nested/area.sh)",
+                nested_excluded.stderr,
+            )
+
+            # Excluding an unsourced library file does not fail launcher path checks.
+            (root / "lib" / "unused.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            yaml_path.write_text(
+                BASE_YAML.replace(lib_block, lib_block + "  exclude: [unused.sh]\n"),
+                encoding="utf-8",
+            )
+            unsourced_ok = _run_integrity(root)
+            self.assertEqual(unsourced_ok.returncode, 0, unsourced_ok.stderr)
+
+    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
+    def test_untracked_sourced_lib_module_fails_in_git_checkout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            _init_fixture_git(root)
+
+            uninstall = root / "uninstall.sh"
+            uninstall.write_text(
+                uninstall.read_text(encoding="utf-8")
+                + '. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-home.sh"\n',
+                encoding="utf-8",
+            )
+            (root / "lib" / "uninstall-home.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            untracked = _run_integrity(root)
+            self.assertNotEqual(untracked.returncode, 0)
+            self.assertIn(
+                "missing runtime path: /usr/share/lightxdm/lib/uninstall-home.sh (from lib/uninstall-home.sh)",
+                untracked.stderr,
+            )
+
+            subprocess.run(
+                ["git", "add", "--intent-to-add", "--", "lib/uninstall-home.sh"],
+                cwd=root,
+                env=_fixture_env(root),
+                check=True,
+            )
+            tracked = _run_integrity(root)
+            self.assertEqual(tracked.returncode, 0, tracked.stderr)
 
     def test_package_keep_list_must_keep_readme_docs_and_dotfiles(self):
         full_keep = "  keep: [README.md, docs/, dotfiles/]\n"
@@ -309,6 +495,7 @@ class RepoIntegrityTests(unittest.TestCase):
             "dotfiles": ("usr/share/$pkgname/dotfiles", "usr/share/$pkgname/templates"),
             "bin": ("usr/bin", "usr/local/bin"),
             "pam": ("usr/share/$pkgname/pam", "usr/lib/$pkgname/pam"),
+            "lib": ("usr/share/$pkgname/lib", "usr/lib/$pkgname/lib"),
             "docs": ("usr/share/doc/$pkgname/docs", "usr/share/doc/$pkgname"),
         }
         for src, (old, new) in cases.items():

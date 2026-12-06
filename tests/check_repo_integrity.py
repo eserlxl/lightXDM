@@ -25,6 +25,7 @@ MANDATORY_COPY_SOURCES = {
     "bin": "usr/bin",
     "dotfiles": "usr/share/$pkgname/dotfiles",
     "pam": "usr/share/$pkgname/pam",
+    "lib": "usr/share/$pkgname/lib",
     "alpm": "usr/share/libalpm/hooks",
     "docs": "usr/share/doc/$pkgname/docs",
 }
@@ -58,6 +59,10 @@ MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)")
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 LAUNCHER_TARGET_RE = re.compile(
     r'^[ \t]*(?:exec[ \t]+bash|source|\.)[ \t]+"\$\{LIGHTXDM_DIR:-(/[^}\n]+)\}/([^"\n]+)"', re.MULTILINE
+)
+# The two ways entry scripts load a module: beside the script, or from SCRIPT_DIR.
+SOURCED_LIB_RE = re.compile(
+    r'^[ \t]*(?:\.|source)[ \t]+"(?:\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)|\$\{?SCRIPT_DIR\}?)/lib/([A-Za-z0-9_][A-Za-z0-9_./-]*\.sh)"'
 )
 
 
@@ -304,16 +309,51 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
     return pkgname, pam_source, pam_dest
 
 
+def _extract_sourced_lib_modules(script_path: Path) -> list[str]:
+    """Extract repo-relative lib/*.sh paths sourced by a shell entry script."""
+    if not script_path.is_file():
+        return []
+    modules: list[str] = []
+    seen: set[str] = set()
+    lines = script_path.read_text(encoding="utf-8").splitlines()
+    for _, logical_line in _logical_shell_lines(lines):
+        match = SOURCED_LIB_RE.match(logical_line)
+        if match:
+            mod = match.group(1)
+            raw_parts = mod.split("/")
+            if not _is_safe_rel_path(mod) or any(part in ("", ".", "..") for part in raw_parts):
+                continue
+            rel = PurePosixPath("lib", mod).as_posix()
+            if rel not in seen:
+                seen.add(rel)
+                modules.append(rel)
+    return modules
+
+
+def _matches_copy_exclude(rel: str, pattern: str) -> bool:
+    """Match a copy-tree exclude pattern against a source-relative POSIX path."""
+    dir_only = pattern.endswith("/")
+    cleaned = pattern.removeprefix("./").rstrip("/")
+    if not cleaned:
+        return False
+    if dir_only:
+        return fnmatchcase(rel, f"{cleaned}/*")
+    return fnmatchcase(rel, cleaned) or fnmatchcase(rel, f"{cleaned}/*")
+
+
 def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]) -> None:
-    """Check each launcher's script and shared library in its default runtime directory."""
+    """Check each launcher's entry script and sourced library modules in its default runtime directory."""
     required: dict[str, str] = {}
+    sourced_cache: dict[str, list[str]] = {}
     for name, script in LAUNCHER_SCRIPTS.items():
         launcher = root / "bin" / name
         match = LAUNCHER_TARGET_RE.search(launcher.read_text(encoding="utf-8")) if launcher.is_file() else None
         if match is None or match.group(2) != script:
             errors.append(f"Cannot determine the runtime path for {script} from bin/{name}")
             continue
-        for src in (script, "lib/common.sh"):
+        if script not in sourced_cache:
+            sourced_cache[script] = _extract_sourced_lib_modules(root / script)
+        for src in (script, *sourced_cache[script]):
             required[os.path.normpath(os.path.join(match.group(1), src))] = src
 
     for dest, src in required.items():
@@ -342,8 +382,8 @@ def check_installed_paths(
             if not path.is_relative_to(src_rel):
                 continue
             rel = path.relative_to(src_rel).as_posix()
-            # copy_tree excludes descendants matching find -path "$abs_src/$exclude/*".
-            if any(fnmatchcase(rel, f"{pattern}/*") for pattern in excludes):
+            # copy_tree excludes entries matching find -path "$abs_src/$exclude" or "$abs_src/$exclude/*".
+            if any(_matches_copy_exclude(rel, pattern) for pattern in excludes):
                 continue
             installs[installed_path(dest_rel, rel)] = path.as_posix()
     for cmd in post_package:
