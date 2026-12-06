@@ -1828,6 +1828,247 @@ PY
   fi
 done
 
+# Case 22b: a non-regular gpg-agent.conf (such as a FIFO) does not block desktop startup or GPG helper sourcing
+gpg_spec_dir="$TMP_DIR/gpg_special_conf"
+gpg_spec_bin="$gpg_spec_dir/bin"
+gpg_spec_home="$gpg_spec_dir/home"
+gpg_spec_runtime="$gpg_spec_dir/runtime"
+gpg_spec_log="$gpg_spec_dir/gpg-calls.log"
+gpg_launch_log="$gpg_spec_dir/launcher.log"
+mkdir -p "$gpg_spec_bin" "$gpg_spec_home/.gnupg" "$gpg_spec_runtime/gcr"
+
+cat >"$gpg_spec_bin/gpg-connect-agent" <<'EOF'
+#!/usr/bin/env bash
+printf 'gpg-connect-agent %s\n' "$*" >>"$GPG_SPEC_LOG"
+conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
+if [[ -e "$conf" ]]; then
+  # Model gpg-agent opening its configuration file on startup; blocks on a FIFO with no writer.
+  cat -- "$conf" >/dev/null
+fi
+exit 0
+EOF
+cat >"$gpg_spec_bin/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+printf 'gpgconf %s\n' "$*" >>"$GPG_SPEC_LOG"
+if [[ "${1:-}" == "--list-dirs" && "${2:-}" == "agent-ssh-socket" ]]; then
+  printf '%s\n' "$XDG_RUNTIME_DIR/S.gpg-agent.ssh"
+  exit 0
+fi
+EOF
+cat >"$gpg_spec_bin/startxfce4" <<'EOF'
+#!/usr/bin/env bash
+printf 'startxfce4|SSH_AUTH_SOCK=%s|GPG_TTY=%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" >>"$GPG_LAUNCH_LOG"
+EOF
+cat >"$gpg_spec_bin/startplasma-stub" <<'EOF'
+#!/usr/bin/env bash
+printf 'startplasma|SSH_AUTH_SOCK=%s|GPG_TTY=%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" >>"$GPG_LAUNCH_LOG"
+EOF
+chmod +x "$gpg_spec_bin/gpg-connect-agent" "$gpg_spec_bin/gpgconf" "$gpg_spec_bin/startxfce4" "$gpg_spec_bin/startplasma-stub"
+
+gpg_spec_existing="$gpg_spec_runtime/existing.sock"
+gpg_spec_gpg_sock="$gpg_spec_runtime/S.gpg-agent.ssh"
+gpg_spec_openssh="$gpg_spec_runtime/ssh-agent.socket"
+gpg_spec_gcr="$gpg_spec_runtime/gcr/ssh"
+make_gpg_spec_sockets() {
+  python3 - "$@" <<'PY'
+import os
+import socket
+import sys
+
+for path in sys.argv[1:]:
+    if os.path.lexists(path):
+        os.unlink(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
+        agent.bind(path)
+PY
+}
+make_gpg_spec_sockets "$gpg_spec_existing" "$gpg_spec_gpg_sock" "$gpg_spec_openssh" "$gpg_spec_gcr"
+
+cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$gpg_spec_home/.gpg-agent-gnome"
+cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$gpg_spec_home/.gpg-agent-kwallet"
+
+gpg_spec_wl="$gpg_spec_dir/.wayland-session-plasma"
+sed "s|^exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland\$|exec $gpg_spec_bin/startplasma-stub|" \
+  "$REPO_ROOT/dotfiles/.wayland-session-plasma" >"$gpg_spec_wl"
+chmod 755 "$gpg_spec_wl"
+gpg_spec_wl_swapped=0
+if grep -Fqx "exec $gpg_spec_bin/startplasma-stub" "$gpg_spec_wl"; then
+  gpg_spec_wl_swapped=1
+fi
+
+run_gpg_spec_helper() {
+  # shellcheck disable=SC2016  # Expand inside the child shell.
+  timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" \
+    PATH="$gpg_spec_bin:$PATH" "$@" bash -c '
+      source "$1"
+      printf "%s|%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" "${!_lightxdm_*}"
+    ' _ "$REPO_ROOT/dotfiles/.gpg-agent-gnome"
+}
+
+run_gpg_spec_x11_launcher() {
+  timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
+    SYS_XRESOURCES=/nonexistent SYS_XMODMAP=/nonexistent SYS_XPROFILE=/nonexistent \
+    XINITRC_D=/nonexistent POLKIT_GNOME_AGENT=/nonexistent \
+    PATH="$gpg_spec_bin:$PATH" "$@" bash "$REPO_ROOT/dotfiles/.xinitrc-xfce"
+}
+
+gpg_spec_conf="$gpg_spec_home/.gnupg/gpg-agent.conf"
+mkfifo "$gpg_spec_conf"
+
+: >"$gpg_spec_log"
+: >"$gpg_launch_log"
+set +e
+run_gpg_spec_x11_launcher SSH_AUTH_SOCK="$gpg_spec_existing"
+fifo_x11_inh_rc=$?
+set -e
+fifo_x11_inh_launch="$(cat "$gpg_launch_log")"
+fifo_x11_inh_gpg="$(cat "$gpg_spec_log")"
+
+: >"$gpg_spec_log"
+: >"$gpg_launch_log"
+set +e
+run_gpg_spec_x11_launcher
+fifo_x11_ssh_rc=$?
+set -e
+fifo_x11_ssh_launch="$(cat "$gpg_launch_log")"
+fifo_x11_ssh_gpg="$(cat "$gpg_spec_log")"
+
+: >"$gpg_spec_log"
+: >"$gpg_launch_log"
+set +e
+if [[ $gpg_spec_wl_swapped -eq 1 ]]; then
+  timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
+    SSH_AUTH_SOCK="$gpg_spec_existing" PATH="$gpg_spec_bin:$PATH" bash "$gpg_spec_wl"
+  fifo_wl_rc=$?
+else
+  fifo_wl_rc=1
+fi
+set -e
+fifo_wl_launch="$(cat "$gpg_launch_log")"
+fifo_wl_gpg="$(cat "$gpg_spec_log")"
+
+if [[ $fifo_x11_inh_rc -eq 0 &&
+  "$fifo_x11_inh_launch" == "startxfce4|SSH_AUTH_SOCK=$gpg_spec_existing|GPG_TTY=<unset>" &&
+  -z "$fifo_x11_inh_gpg" &&
+  $fifo_x11_ssh_rc -eq 0 &&
+  "$fifo_x11_ssh_launch" == "startxfce4|SSH_AUTH_SOCK=$gpg_spec_openssh|GPG_TTY=<unset>" &&
+  -z "$fifo_x11_ssh_gpg" &&
+  $fifo_wl_rc -eq 0 &&
+  "$fifo_wl_launch" == "startplasma|SSH_AUTH_SOCK=$gpg_spec_existing|GPG_TTY=<unset>" &&
+  -z "$fifo_wl_gpg" ]]; then
+  pass "bundled launchers reach their desktop command with a FIFO gpg-agent.conf and preserve SSH_AUTH_SOCK"
+else
+  fail "FIFO gpg-agent.conf launcher startup (x11_inh=$fifo_x11_inh_rc:$fifo_x11_inh_launch:$fifo_x11_inh_gpg | x11_ssh=$fifo_x11_ssh_rc:$fifo_x11_ssh_launch:$fifo_x11_ssh_gpg | wl=$fifo_wl_rc:$fifo_wl_launch:$fifo_wl_gpg)"
+fi
+
+# With a FIFO gpg-agent.conf, OpenSSH/GCR fallback still runs independently without starting gpg-agent.
+: >"$gpg_spec_log"
+set +e
+fifo_openssh_out="$(run_gpg_spec_helper)"
+fifo_openssh_rc=$?
+rm -f "$gpg_spec_openssh"
+fifo_gcr_out="$(run_gpg_spec_helper)"
+fifo_gcr_rc=$?
+rm -f "$gpg_spec_gcr"
+fifo_none_out="$(run_gpg_spec_helper)"
+fifo_none_rc=$?
+set -e
+fifo_fallback_gpg="$(cat "$gpg_spec_log")"
+if [[ $fifo_openssh_rc -eq 0 && "$fifo_openssh_out" == "$gpg_spec_openssh|<unset>|" &&
+  $fifo_gcr_rc -eq 0 && "$fifo_gcr_out" == "$gpg_spec_gcr|<unset>|" &&
+  $fifo_none_rc -eq 0 && "$fifo_none_out" == "<unset>|<unset>|" &&
+  -z "$fifo_fallback_gpg" ]]; then
+  pass ".gpg-agent-gnome preserves OpenSSH and GCR socket fallback when skipping a FIFO gpg-agent.conf"
+else
+  fail ".gpg-agent-gnome FIFO fallback (openssh=$fifo_openssh_rc:$fifo_openssh_out | gcr=$fifo_gcr_rc:$fifo_gcr_out | none=$fifo_none_rc:$fifo_none_out | gpg=$fifo_fallback_gpg)"
+fi
+
+make_gpg_spec_sockets "$gpg_spec_openssh" "$gpg_spec_gcr"
+
+# Symlink to FIFO, directory, broken symlink, and FIFO under custom GNUPGHOME all skip GPG setup cleanly.
+gpg_spec_nonreg_ok=1
+gpg_spec_nonreg_diag=""
+mkfifo "$gpg_spec_dir/target.fifo"
+mkdir -p "$gpg_spec_dir/custom-fifo-gnupg"
+mkfifo "$gpg_spec_dir/custom-fifo-gnupg/gpg-agent.conf"
+for gpg_nonreg_kind in fifo-symlink directory broken-symlink custom-gnupghome-fifo; do
+  rm -rf "$gpg_spec_conf"
+  gpg_nonreg_env=()
+  case "$gpg_nonreg_kind" in
+    fifo-symlink) ln -s "$gpg_spec_dir/target.fifo" "$gpg_spec_conf" ;;
+    directory) mkdir "$gpg_spec_conf" ;;
+    broken-symlink) ln -s "$gpg_spec_dir/missing.conf" "$gpg_spec_conf" ;;
+    custom-gnupghome-fifo)
+      printf 'enable-ssh-support\n' >"$gpg_spec_conf"
+      gpg_nonreg_env=(GNUPGHOME="$gpg_spec_dir/custom-fifo-gnupg")
+      ;;
+  esac
+  : >"$gpg_spec_log"
+  set +e
+  gpg_nonreg_inh="$(run_gpg_spec_helper "${gpg_nonreg_env[@]}" SSH_AUTH_SOCK="$gpg_spec_existing")"
+  gpg_nonreg_inh_rc=$?
+  gpg_nonreg_ssh="$(run_gpg_spec_helper "${gpg_nonreg_env[@]}")"
+  gpg_nonreg_ssh_rc=$?
+  set -e
+  gpg_nonreg_calls="$(cat "$gpg_spec_log")"
+  if [[ $gpg_nonreg_inh_rc -ne 0 || "$gpg_nonreg_inh" != "$gpg_spec_existing|<unset>|" ||
+    $gpg_nonreg_ssh_rc -ne 0 || "$gpg_nonreg_ssh" != "$gpg_spec_openssh|<unset>|" ||
+    -n "$gpg_nonreg_calls" ]]; then
+    gpg_spec_nonreg_ok=0
+    gpg_spec_nonreg_diag+=" [$gpg_nonreg_kind inh=$gpg_nonreg_inh_rc:$gpg_nonreg_inh ssh=$gpg_nonreg_ssh_rc:$gpg_nonreg_ssh calls=$gpg_nonreg_calls]"
+  fi
+done
+if [[ $gpg_spec_nonreg_ok -eq 1 ]]; then
+  pass ".gpg-agent-gnome skips GPG setup for symlinked FIFOs, directories, broken symlinks, and custom GNUPGHOME FIFOs"
+else
+  fail ".gpg-agent-gnome non-regular configs:$gpg_spec_nonreg_diag"
+fi
+
+# Absent config, regular config, and symlink to a regular config still start gpg-agent and refresh its TTY.
+rm -rf "$gpg_spec_conf"
+: >"$gpg_spec_log"
+set +e
+absent_spec_out="$(run_gpg_spec_helper)"
+absent_spec_rc=$?
+set -e
+absent_spec_gpg="$(cat "$gpg_spec_log")"
+
+printf 'enable-ssh-support\n' >"$gpg_spec_conf"
+: >"$gpg_spec_log"
+: >"$gpg_launch_log"
+set +e
+run_gpg_spec_x11_launcher SSH_AUTH_SOCK="$gpg_spec_existing"
+reg_x11_rc=$?
+set -e
+reg_x11_launch="$(cat "$gpg_launch_log")"
+reg_x11_gpg="$(cat "$gpg_spec_log")"
+
+printf 'enable-ssh-support\n' >"$gpg_spec_dir/real-gpg-agent.conf"
+rm -f "$gpg_spec_conf"
+ln -s "$gpg_spec_dir/real-gpg-agent.conf" "$gpg_spec_conf"
+: >"$gpg_spec_log"
+set +e
+reglink_out="$(run_gpg_spec_helper SSH_AUTH_SOCK="$gpg_spec_existing")"
+reglink_rc=$?
+set -e
+reglink_gpg="$(cat "$gpg_spec_log")"
+
+expected_absent_gpg=$'gpg-connect-agent /bye\ngpg-connect-agent updatestartuptty /bye'
+expected_reg_gpg=$'gpg-connect-agent /bye\ngpgconf --list-dirs agent-ssh-socket\ngpg-connect-agent updatestartuptty /bye'
+if [[ $absent_spec_rc -eq 0 && "$absent_spec_out" == "$gpg_spec_openssh|<unset>|" &&
+  "$absent_spec_gpg" == "$expected_absent_gpg" &&
+  $reg_x11_rc -eq 0 && "$reg_x11_launch" == "startxfce4|SSH_AUTH_SOCK=$gpg_spec_gpg_sock|GPG_TTY=<unset>" &&
+  "$reg_x11_gpg" == "$expected_reg_gpg" &&
+  $reglink_rc -eq 0 && "$reglink_out" == "$gpg_spec_gpg_sock|<unset>|" &&
+  "$reglink_gpg" == "$expected_reg_gpg" ]]; then
+  pass ".gpg-agent-gnome preserves normal GPG startup for absent, regular, and regular-symlink configs"
+else
+  fail ".gpg-agent-gnome absent/regular startup (absent=$absent_spec_rc:$absent_spec_out:$absent_spec_gpg | reg=$reg_x11_rc:$reg_x11_launch:$reg_x11_gpg | reglink=$reglink_rc:$reglink_out:$reglink_gpg)"
+fi
+
 # Case 23: budgie-desktop-git provides Budgie, i3-wm is installed by name, and nemo only mentions Cinnamon.
 detect_stub_dir="$TMP_DIR/pacman_i3_nemo"
 mkdir -p "$detect_stub_dir"
