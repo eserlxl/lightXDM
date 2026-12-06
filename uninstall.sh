@@ -2118,33 +2118,35 @@ main() {
     fi
 
     TARGET_HOME="$(normalize_home_path "$TARGET_HOME")"
-    # Follow a home symlink only root can change, as install.sh does, so the paths match what it wrote.
-    if [[ -L "$TARGET_HOME" ]]; then
-      # An explicit TARGET_HOME selects its owner. Verify any replacement against an independently
-      # known account UID or the non-root caller's UID.
-      local home_uid="${target_uid:-$EUID}"
-      if [[ -z "$target_uid" ]]; then
-        target_uid="$(stat -L -c %u -- "$TARGET_HOME" 2>/dev/null)" || true
-      elif [[ $EUID -ne 0 ]]; then
-        home_user="$(id -un 2>/dev/null)" || home_user=""
-      fi
-      if ! home_link_is_trusted "$TARGET_HOME" "$target_uid"; then
-        if [[ ! -d "$HOME_LINK_REAL" ]]; then
-          echo "Error: Refusing symlinked target home directory: $TARGET_HOME" >&2
-          exit 1
-        fi
-        home_fix="Correct the account's home directory to one owned by that user with parent directories controlled by root"
-        if [[ "$home_uid" != 0 ]] && (home_link_is_trusted "$HOME_LINK_REAL" "$home_uid"); then
-          if [[ -n "$home_user" ]]; then
-            printf -v home_fix 'Fix that, or point the home at the real directory: with %s logged out, run as root: usermod -d %q %q' \
-              "$home_user" "$HOME_LINK_REAL" "$home_user"
-          else
-            printf -v home_fix 'Fix that, or set TARGET_HOME=%q' "$HOME_LINK_REAL"
-          fi
-        fi
-        echo "Error: Refusing symlinked target home directory: $TARGET_HOME is a symlink to $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. $home_fix." >&2
+    # Follow a home path with a symlink only root can change, as install.sh does, so the paths match what it wrote.
+    # An explicit TARGET_HOME selects its owner. Verify any replacement against an independently
+    # known account UID or the non-root caller's UID.
+    local home_uid="${target_uid:-$EUID}" want_uid="$target_uid"
+    if [[ -z "$want_uid" && -z "$passwd_entry" ]]; then
+      want_uid="any"
+    fi
+    if ! home_link_is_trusted --if-linked "$TARGET_HOME" "$want_uid"; then
+      if [[ ! -d "$HOME_LINK_REAL" ]]; then
+        echo "Error: Refusing symlinked target home directory: $TARGET_HOME" >&2
         exit 1
       fi
+      if [[ -n "$target_uid" && $EUID -ne 0 && -z "$home_user" ]]; then
+        home_user="$(id -un 2>/dev/null)" || home_user=""
+      fi
+      home_fix="Correct the account's home directory to one owned by that user with parent directories controlled by root"
+      if [[ "$home_uid" != 0 ]] && (home_link_is_trusted "$HOME_LINK_REAL" "$home_uid"); then
+        if [[ -n "$home_user" ]]; then
+          printf -v home_fix 'Fix that, or point the home at the real directory: with %s logged out, run as root: usermod -d %q %q' \
+            "$home_user" "$HOME_LINK_REAL" "$home_user"
+        else
+          printf -v home_fix 'Fix that, or set TARGET_HOME=%q' "$HOME_LINK_REAL"
+        fi
+      fi
+      local link_rel="resolves through a symlink to"
+      [[ ! -L "$TARGET_HOME" ]] || link_rel="is a symlink to"
+      echo "Error: Refusing symlinked target home directory: $TARGET_HOME $link_rel $HOME_LINK_REAL, and $HOME_LINK_ISSUE; lightXDM follows a home symlink only when root alone controls it. $home_fix." >&2
+      exit 1
+    elif [[ -n "$HOME_LINK_REAL" ]]; then
       # Home cleanup reads shell hook and GPG autostart paths and the dotfile record.
       for env_name in ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME; do
         env_value="${!env_name-}"

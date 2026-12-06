@@ -9,20 +9,28 @@ log() {
 }
 
 # Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
-# by uid WANT_UID: the directory above the resolved one, each directory holding a symlink met on the way,
-# and each directory a '..' on the way returns to (the name it leaves was looked up there), with every
-# directory above them, must be owned by root and not writable by group or others.
+# by uid WANT_UID (or any readable owner when WANT_UID is "any"): the directory above the resolved one,
+# each directory holding a symlink met on the way, and each directory a '..' on the way returns to (the
+# name it leaves was looked up there), with every directory above them, must be owned by root and not
+# writable by group or others. With --if-linked, return 0 with an empty HOME_LINK_REAL when no symlink
+# participates along the path.
 # Sets HOME_LINK_REAL to the resolved path and, on a refusal, HOME_LINK_ISSUE to the reason. The test
 # seam LIGHTXDM_TRUSTED_ROOT names a directory that stands in for /, and its owner for root.
 home_link_is_trusted() {
-  local rest="$1" want_uid="$2" top=/ root_uid=0 real="" comp target owner dir hops=0
+  local only_if_linked=0
+  if [[ "${1:-}" == --if-linked ]]; then
+    only_if_linked=1
+    shift
+  fi
+  local rest="${1:-}" want_uid="${2:-}" top=/ root_uid=0 real="" comp target owner dir hops=0
   local -a dirs=()
   HOME_LINK_REAL="" HOME_LINK_ISSUE=""
-  if [[ -n "${LIGHTXDM_TRUSTED_ROOT:-}" ]]; then
-    if ! top="$(readlink -f -- "$LIGHTXDM_TRUSTED_ROOT" 2>/dev/null)" || ! root_uid="$(stat -c %u -- "$top" 2>/dev/null)"; then
-      HOME_LINK_ISSUE="$LIGHTXDM_TRUSTED_ROOT cannot be read"
-      return 1
+  if [[ -z "$rest" ]]; then
+    if ((only_if_linked)); then
+      return 0
     fi
+    HOME_LINK_ISSUE="it does not resolve to a directory"
+    return 1
   fi
   [[ "$rest" == /* ]] || rest="$PWD/$rest"
   # Resolve one component at a time, as the kernel does, to meet every symlink on the way.
@@ -46,14 +54,26 @@ home_link_is_trusted() {
     elif [[ -d "$real/$comp" || -z "$rest" ]]; then
       real+="/$comp"
     else
+      if ((only_if_linked && hops == 0)); then
+        return 0
+      fi
       HOME_LINK_ISSUE="it does not resolve to a directory"
       return 1
     fi
   done
+  if ((only_if_linked && hops == 0)); then
+    return 0
+  fi
   HOME_LINK_REAL="${real:-/}"
   if [[ ! -d "$HOME_LINK_REAL" ]]; then
     HOME_LINK_ISSUE="it does not resolve to a directory"
     return 1
+  fi
+  if [[ -n "${LIGHTXDM_TRUSTED_ROOT:-}" ]]; then
+    if ! top="$(readlink -f -- "$LIGHTXDM_TRUSTED_ROOT" 2>/dev/null)" || ! root_uid="$(stat -c %u -- "$top" 2>/dev/null)"; then
+      HOME_LINK_ISSUE="$LIGHTXDM_TRUSTED_ROOT cannot be read"
+      return 1
+    fi
   fi
   dir="${HOME_LINK_REAL%/*}"
   for dir in "${dir:-/}" "${dirs[@]}"; do
@@ -73,7 +93,7 @@ home_link_is_trusted() {
   if ! owner="$(stat -c %u -- "$HOME_LINK_REAL" 2>/dev/null)"; then
     HOME_LINK_ISSUE="$HOME_LINK_REAL cannot be read"
     return 1
-  elif [[ "$owner" != "$want_uid" ]]; then
+  elif [[ "$want_uid" != any && "$owner" != "$want_uid" ]]; then
     HOME_LINK_ISSUE="$HOME_LINK_REAL is owned by uid $owner, not uid $want_uid"
     return 1
   fi

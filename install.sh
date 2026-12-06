@@ -1964,17 +1964,19 @@ list_desktop_sessions() {
   fi
 }
 
-# Follow a symlinked $HOME that root alone controls (home_link_is_trusted): HOME, and the ZDOTDIR,
-# XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and GNUPGHOME values that name the link or lie under
-# it, move to the real directory, so every path lightXDM uses, prints or records is the real one, as in
-# uninstall.sh. Returns 0 when HOME is no symlink, and 1, changing nothing, when the link is not trusted.
+# Follow a $HOME whose path includes a symlink that root alone controls (home_link_is_trusted): HOME,
+# and the ZDOTDIR, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and GNUPGHOME values that name it
+# or lie under it, move to the real directory, so every path lightXDM uses, prints or records is the
+# real one, as in uninstall.sh. Returns 0 when no link participates, and 1, changing nothing, when a
+# link is not trusted.
 follow_home_link() {
   local home="${HOME:-}" name value
   while [[ "$home" == */ ]]; do
     home="${home%/}"
   done
-  [[ -n "$home" && -L "$home" ]] || return 0
-  home_link_is_trusted "$home" "$EUID" || return 1
+  [[ -n "$home" ]] || return 0
+  home_link_is_trusted --if-linked "$home" "$EUID" || return 1
+  [[ -n "$HOME_LINK_REAL" ]] || return 0
   HOME_LINK_SESSION_HOME="$HOME" HOME_LINK_SESSION_GNUPGHOME="${GNUPGHOME-}"
   for name in ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME GNUPGHOME; do
     value="${!name-}"
@@ -1987,13 +1989,17 @@ follow_home_link() {
 
 # Say why follow_home_link refused $HOME. Check the destination on its own before recommending it.
 home_link_refusal() {
-  local user
+  local user home="${HOME:-}" rel="resolves through a symlink to"
   if [[ ! -d "$HOME_LINK_REAL" ]]; then
     printf '%s\n' "$HOME"
     return 0
   fi
-  printf '%s is a symlink to %s, and %s; lightXDM follows a home symlink only when root alone controls it. ' \
-    "$HOME" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE"
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
+  [[ ! -L "$home" ]] || rel="is a symlink to"
+  printf '%s %s %s, and %s; lightXDM follows a home symlink only when root alone controls it. ' \
+    "$HOME" "$rel" "$HOME_LINK_REAL" "$HOME_LINK_ISSUE"
   if [[ $EUID -ne 0 ]] && (home_link_is_trusted "$HOME_LINK_REAL" "$EUID") && user="$(desktop_user)"; then
     printf 'Fix that, or point HOME at the real directory: with %s logged out, run as root: usermod -d %q %q\n' "$user" "$HOME_LINK_REAL" "$user"
   else
@@ -2024,9 +2030,10 @@ check_home_dir_safe() {
 # Refuse an unsafe $HOME (check_home_dir_safe) and a symlinked or non-directory ~/.config or
 # ~/.config/lightxdm, so a user session template is never written outside $HOME.
 check_user_template_dirs() {
-  local home="${HOME%/}"
-  [[ -n "$home" ]] || home="/"
+  local home
   check_home_dir_safe || return 1
+  home="${HOME%/}"
+  [[ -n "$home" ]] || home="/"
   if [[ -L "$home/.config" ]] || [[ -e "$home/.config" && ! -d "$home/.config" ]]; then
     log "Refusing unsafe directory path: $home/.config"
     return 1

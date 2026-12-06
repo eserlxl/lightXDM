@@ -3961,6 +3961,298 @@ else
   fail "trusted symlinked \$HOME:$sym_home_report"
 fi
 
+# Symlinked ancestors along $HOME and $TARGET_HOME follow the same trust policy as a final home link:
+# writable link or destination parents and wrong destination UIDs are refused before writes, while a
+# root-controlled intermediate link resolves to the real home for installer paths and uninstall previews.
+anc_home_dir="$TMP_DIR/symlinked_home_ancestor"
+mkdir -p "$anc_home_dir/links" "$anc_home_dir/data/u" "$anc_home_dir/etc/pam.d" "$anc_home_dir/etc/lightxdm" \
+  "$anc_home_dir/etc/getty.d" "$anc_home_dir/etc/polkit" "$anc_home_dir/bin"
+chmod 755 "$anc_home_dir" "$anc_home_dir/links" "$anc_home_dir/data" "$anc_home_dir/etc/lightxdm"
+ln -s "$anc_home_dir/data" "$anc_home_dir/links/home_link"
+anc_home_path="$anc_home_dir/links/home_link/u"
+anc_home_top="$(readlink -f "$anc_home_dir")"
+anc_home_real="$(readlink -f "$anc_home_dir/data/u")"
+printf '%s\n' '#%PAM-1.0' 'auth include system-local-login' >"$anc_home_dir/etc/pam.d/login"
+printf 'backup\n' >"$anc_home_dir/etc/pam.d/login.lightxdm.bak"
+cp "$sym_home_dir/bin/sudo" "$sym_home_dir/bin/gpgconf" "$sym_home_dir/bin/pinentry-gnome3" "$anc_home_dir/bin/"
+
+run_anc_install() {
+  env -u SUDO_USER HOME="${ANC_HOME_HOME:-$anc_home_path}" USER=testuser LIGHTXDM_TRUSTED_ROOT="${ANC_HOME_SEAM-$anc_home_dir}" \
+    SYM_HOME_SUDO_LOG="$anc_home_dir/sudo.log" SYM_HOME_GPGCONF_LOG="$anc_home_dir/gpgconf.log" \
+    LOGIN_FILE="$anc_home_dir/etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$anc_home_dir/etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$anc_home_dir/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$anc_home_dir/etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$anc_home_dir/etc/lightxdm/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$anc_home_dir/etc/getty.d" \
+    MACHINE_OWNER_FILE="$anc_home_dir/etc/lightxdm/owner-uid" \
+    PATH="$anc_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+run_anc_preflight() {
+  env -i HOME="$1" USER=testuser PATH="$preflight_bin" LIGHTXDM_TRUSTED_ROOT="$anc_home_dir" \
+    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+    "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" "${@:2}" 2>&1
+}
+run_anc_uninstall() {
+  env -u SUDO_USER LIGHTXDM_TRUSTED_ROOT="${ANC_HOME_SEAM-$anc_home_dir}" \
+    LOGIN_FILE="$anc_home_dir/etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$anc_home_dir/etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$anc_home_dir/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$anc_home_dir/etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$anc_home_dir/etc/lightxdm/disabled-display-managers" \
+    OVERRIDE_DIR="$anc_home_dir/etc/getty.d" \
+    POLKIT_RULE="$anc_home_dir/etc/polkit/49-nopasswd.rules" \
+    MACHINE_OWNER_FILE="$anc_home_dir/etc/lightxdm/owner-uid" \
+    bash "$REPO_ROOT/uninstall.sh" "$@" 2>&1
+}
+
+anc_refuse_report=""
+for anc_bad in "links g" "data g"; do
+  read -r anc_bad_dir anc_bad_who <<<"$anc_bad"
+  chmod "$anc_bad_who+w" "$anc_home_dir/$anc_bad_dir"
+  for anc_args in "--no-packages --de i3" "--dry-run --no-packages --de i3" "--setup-shell zsh --dry-run" \
+    "--pam-only" "--login-mode password --dry-run"; do
+    anc_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    anc_out="$(run_anc_install $anc_args)" || anc_rc=$?
+    if [[ $anc_rc -ne 1 || -e "$anc_home_dir/sudo.log" || -n "$(ls -A "$anc_home_real")" ||
+      "$anc_out" != *"Refusing unsafe home directory: $anc_home_path resolves through a symlink to $anc_home_real, and $anc_home_top/$anc_bad_dir is writable by group or others;"* ||
+      ( $EUID -ne 0 && "$anc_bad_dir" == links && "$anc_out" != *"run as root: usermod -d $anc_home_real testuser"* ) ]] ||
+      { [[ "$anc_bad_dir" == data ]] && ! has_home_correction_advice "$anc_out"; }; then
+      anc_refuse_report+=" [install $anc_bad_who+w $anc_bad_dir, $anc_args: rc=$anc_rc, out=$anc_out]"
+    fi
+  done
+  anc_pf_rc=0
+  anc_pf_out="$(run_anc_preflight "$anc_home_path" --preflight)" || anc_pf_rc=$?
+  if [[ $anc_pf_rc -ne 1 ||
+    "$anc_pf_out" != *"Home directory: FAIL ($anc_home_path resolves through a symlink to $anc_home_real, and $anc_home_top/$anc_bad_dir is writable by group or others;"* ]]; then
+    anc_refuse_report+=" [preflight $anc_bad_who+w $anc_bad_dir: rc=$anc_pf_rc, out=$anc_pf_out]"
+  fi
+  anc_un_exp_rc=0
+  anc_un_exp_out="$(TARGET_HOME="$anc_home_path" run_anc_uninstall --dry-run)" || anc_un_exp_rc=$?
+  if [[ $anc_un_exp_rc -ne 1 ||
+    "$anc_un_exp_out" != *"Error: Refusing symlinked target home directory: $anc_home_path resolves through a symlink to $anc_home_real, and $anc_home_top/$anc_bad_dir is writable by group or others;"* ||
+    ( $EUID -ne 0 && "$anc_bad_dir" == links && "$anc_un_exp_out" != *"set TARGET_HOME=$anc_home_real."* ) ]] ||
+    { [[ "$anc_bad_dir" == data ]] && ! has_home_correction_advice "$anc_un_exp_out"; }; then
+    anc_refuse_report+=" [uninstall explicit $anc_bad_who+w $anc_bad_dir: rc=$anc_un_exp_rc, out=$anc_un_exp_out]"
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    anc_un_rc=0
+    anc_un_out="$(unset TARGET_HOME; HOME="$anc_home_path" USER=otheruser STUB_ID_USER=testuser run_anc_uninstall --dry-run)" || anc_un_rc=$?
+    if [[ $anc_un_rc -ne 1 ||
+      "$anc_un_out" != *"Error: Refusing symlinked target home directory: $anc_home_path resolves through a symlink to $anc_home_real, and $anc_home_top/$anc_bad_dir is writable by group or others;"* ||
+      ( "$anc_bad_dir" == links && "$anc_un_out" != *"with testuser logged out, run as root: usermod -d $anc_home_real testuser."* ) ]] ||
+      { [[ "$anc_bad_dir" == data ]] && ! has_home_correction_advice "$anc_un_out"; }; then
+      anc_refuse_report+=" [uninstall HOME $anc_bad_who+w $anc_bad_dir: rc=$anc_un_rc, out=$anc_un_out]"
+    fi
+  fi
+  chmod "$anc_bad_who-w" "$anc_home_dir/$anc_bad_dir"
+done
+ln -s "$anc_home_dir/nowhere" "$anc_home_dir/links/dangling"
+anc_rc=0
+anc_out="$(ANC_HOME_HOME="$anc_home_dir/links/dangling/u" run_anc_install --dry-run --no-packages --de i3)" || anc_rc=$?
+anc_un_rc=0
+anc_un_out="$(TARGET_HOME="$anc_home_dir/links/dangling/u" run_anc_uninstall --dry-run)" || anc_un_rc=$?
+rm -f "$anc_home_dir/links/dangling"
+if [[ $anc_rc -ne 1 || "$anc_out" != *"Refusing unsafe home directory: $anc_home_dir/links/dangling/u"* ||
+  "$anc_out" == *"usermod"* || "$anc_out" == *"resolves through"* ||
+  $anc_un_rc -ne 1 || "$anc_un_out" != "Error: Refusing symlinked target home directory: $anc_home_dir/links/dangling/u" ]]; then
+  anc_refuse_report+=" [dangling ancestor: rc=$anc_rc/$anc_un_rc out=$anc_out un=$anc_un_out]"
+fi
+if [[ $EUID -ne 0 ]]; then
+  anc_rc=0
+  anc_out="$(ANC_HOME_SEAM="" run_anc_install --dry-run --no-packages --de i3)" || anc_rc=$?
+  if [[ $anc_rc -ne 1 || "$anc_out" != *", and $anc_home_top/data is owned by uid $EUID, not by root;"* ]]; then
+    anc_refuse_report+=" [no seam: rc=$anc_rc, out=$anc_out]"
+  fi
+  if [[ -d /usr && ! -O /usr ]]; then
+    anc_foreign_uid="$(stat -c %u -- /usr)"
+    ln -s / "$anc_home_dir/links/to_root"
+    anc_rc=0
+    anc_out="$(ANC_HOME_HOME="$anc_home_dir/links/to_root/usr" run_anc_install --dry-run --no-packages --de i3)" || anc_rc=$?
+    anc_un_rc=0
+    anc_un_out="$(unset TARGET_HOME; HOME="$anc_home_dir/links/to_root/usr" run_anc_uninstall --dry-run)" || anc_un_rc=$?
+    rm -f "$anc_home_dir/links/to_root"
+    if [[ $anc_rc -ne 1 ||
+      "$anc_out" != *"$anc_home_dir/links/to_root/usr resolves through a symlink to /usr, and /usr is owned by uid $anc_foreign_uid, not uid $EUID;"* ]] ||
+      ! has_home_correction_advice "$anc_out"; then
+      anc_refuse_report+=" [wrong uid install: rc=$anc_rc, out=$anc_out]"
+    fi
+    if [[ $anc_un_rc -ne 1 ||
+      "$anc_un_out" != *"$anc_home_dir/links/to_root/usr resolves through a symlink to /usr, and /usr is owned by uid $anc_foreign_uid, not uid $EUID;"* ]] ||
+      ! has_home_correction_advice "$anc_un_out"; then
+      anc_refuse_report+=" [wrong uid uninstall: rc=$anc_un_rc, out=$anc_un_out]"
+    fi
+  fi
+fi
+if [[ $can_unshare -eq 1 ]]; then
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$anc_home_real/.bash_profile"
+  : >"$anc_home_real/.bash_profile.lightxdm.absent"
+  mkdir -p "$anc_home_dir/sudo_bin"
+  cat >"$anc_home_dir/sudo_bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == passwd && "\${2:-}" == testuser ]] || exit 2
+printf 'testuser:x:4242:4242::%s:/bin/bash\n' "$anc_home_path"
+EOF
+  chmod +x "$anc_home_dir/sudo_bin/getent"
+  anc_un_rc=0
+  anc_un_out="$(
+    env -u TARGET_HOME PATH="$anc_home_dir/sudo_bin:$STUB_BIN:$PATH" \
+      SUDO_USER=testuser LIGHTXDM_TRUSTED_ROOT="$anc_home_dir" \
+      LOGIN_FILE="$anc_home_dir/etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$anc_home_dir/etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$anc_home_dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$anc_home_dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$anc_home_dir/etc/lightxdm/disabled-display-managers" \
+      OVERRIDE_DIR="$anc_home_dir/etc/getty.d" \
+      POLKIT_RULE="$anc_home_dir/etc/polkit/49-nopasswd.rules" \
+      MACHINE_OWNER_FILE="$anc_home_dir/etc/lightxdm/owner-uid" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )" || anc_un_rc=$?
+  if [[ $anc_un_rc -ne 1 || ! -f "$anc_home_real/.bash_profile" || ! -f "$anc_home_dir/etc/pam.d/login.lightxdm.bak" ||
+    "$anc_un_out" != *"$anc_home_path resolves through a symlink to $anc_home_real, and $anc_home_real is owned by uid 0, not uid 4242;"* ]] ||
+    ! has_home_correction_advice "$anc_un_out"; then
+    anc_refuse_report+=" [sudo wrong uid live uninstall: rc=$anc_un_rc, out=$anc_un_out]"
+  fi
+  chmod g+w "$anc_home_dir/links"
+  anc_un_rc=0
+  anc_un_out="$(
+    env PATH="$STUB_BIN:$PATH" \
+      TARGET_HOME="$anc_home_path" LIGHTXDM_TRUSTED_ROOT="$anc_home_dir" \
+      LOGIN_FILE="$anc_home_dir/etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$anc_home_dir/etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$anc_home_dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$anc_home_dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$anc_home_dir/etc/lightxdm/disabled-display-managers" \
+      OVERRIDE_DIR="$anc_home_dir/etc/getty.d" \
+      POLKIT_RULE="$anc_home_dir/etc/polkit/49-nopasswd.rules" \
+      MACHINE_OWNER_FILE="$anc_home_dir/etc/lightxdm/owner-uid" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )" || anc_un_rc=$?
+  chmod g-w "$anc_home_dir/links"
+  if [[ $anc_un_rc -ne 1 || ! -f "$anc_home_real/.bash_profile" || ! -f "$anc_home_dir/etc/pam.d/login.lightxdm.bak" ||
+    "$anc_un_out" != *"$anc_home_top/links is writable by group or others;"* ]]; then
+    anc_refuse_report+=" [writable ancestor live uninstall: rc=$anc_un_rc, out=$anc_un_out]"
+  fi
+  rm -f "$anc_home_real/.bash_profile" "$anc_home_real/.bash_profile.lightxdm.absent"
+fi
+if [[ -z "$anc_refuse_report" ]]; then
+  pass "install.sh and uninstall.sh refuse untrusted symlinked home ancestors and wrong destination UIDs before writes"
+else
+  fail "untrusted symlinked home ancestor refusal:$anc_refuse_report"
+fi
+
+anc_trust_report=""
+anc_rc=0
+anc_out="$(run_anc_install --dry-run --no-packages --de i3)" || anc_rc=$?
+if [[ $anc_rc -ne 0 || "$anc_out" != *"Dotfile: $anc_home_real/.bash_profile"* || -n "$(ls -A "$anc_home_real")" ]]; then
+  anc_trust_report+=" [--dry-run: rc=$anc_rc, out=$anc_out]"
+fi
+if [[ $EUID -ne 0 ]]; then
+  anc_rc=0
+  anc_out="$(run_anc_install --init-template --de dwm)" || anc_rc=$?
+  if [[ $anc_rc -ne 0 || "$anc_out" != *"Created $anc_home_real/.config/lightxdm/.xinitrc-dwm"* ||
+    ! -f "$anc_home_real/.config/lightxdm/.xinitrc-dwm" ]]; then
+    anc_trust_report+=" [--init-template: rc=$anc_rc, out=$anc_out]"
+  fi
+  anc_rc=0
+  anc_out="$(run_anc_install --setup-shell zsh)" || anc_rc=$?
+  if [[ $anc_rc -ne 0 ]] || ! grep -Fqx '# >>> lightXDM TTY1 auto-start >>>' "$anc_home_real/.zprofile"; then
+    anc_trust_report+=" [--setup-shell zsh: rc=$anc_rc, out=$anc_out]"
+  fi
+  rm -f "$anc_home_real/.zprofile"
+fi
+anc_rc=0
+anc_out="$(export ZDOTDIR="$anc_home_path/.zdot" && run_anc_install --setup-shell zsh --dry-run)" || anc_rc=$?
+if [[ $anc_rc -ne 0 || "$anc_out" != *"would create $anc_home_real/.zdot/.zprofile"* ]]; then
+  anc_trust_report+=" [ZDOTDIR --setup-shell --dry-run: rc=$anc_rc, out=$anc_out]"
+fi
+mkdir -p "$anc_home_real/.local/state/lightxdm" "$anc_home_real/.zdot"
+printf 'de=i3\nno_packages=1\n' >"$anc_home_real/.local/state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$anc_home_real/.bash_profile"
+: >"$anc_home_real/.bash_profile.lightxdm.absent"
+printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'true' '# <<< lightXDM TTY1 auto-start <<<' >"$anc_home_real/.zdot/.zprofile"
+anc_st_out="$(export XDG_STATE_HOME="$anc_home_path/.local/state" && run_anc_install --status)" || true
+anc_st_want="$(export XDG_STATE_HOME="$anc_home_real/.local/state" && ANC_HOME_HOME="$anc_home_real" run_anc_install --status)" || true
+if [[ -z "$anc_st_want" || "$anc_st_out" != "$anc_st_want" ]]; then
+  anc_trust_report+=" [XDG_STATE_HOME --status: out=$anc_st_out want=$anc_st_want]"
+fi
+for anc_pf_args in "--preflight" "--preflight --json"; do
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  anc_pf_out="$(run_anc_preflight "$anc_home_path" $anc_pf_args)" || true
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  anc_pf_want="$(run_anc_preflight "$anc_home_real" $anc_pf_args)" || true
+  if [[ -z "$anc_pf_want" || "$anc_pf_out" != "$anc_pf_want" ]]; then
+    anc_trust_report+=" [preflight $anc_pf_args: out=$anc_pf_out want=$anc_pf_want]"
+  fi
+done
+for anc_un_args in "--dry-run" "--dry-run --json"; do
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  anc_un_out="$(TARGET_HOME="$anc_home_path" ZDOTDIR="$anc_home_path/.zdot" run_anc_uninstall $anc_un_args)" || true
+  # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+  anc_un_want="$(TARGET_HOME="$anc_home_real" ZDOTDIR="$anc_home_real/.zdot" run_anc_uninstall $anc_un_args)" || true
+  if [[ -z "$anc_un_want" || "$anc_un_out" != "$anc_un_want" ||
+    "$anc_un_out" != *"$anc_home_real/.bash_profile"* || "$anc_un_out" != *"$anc_home_real/.zdot/.zprofile"* ]]; then
+    anc_trust_report+=" [uninstall $anc_un_args: out=$anc_un_out want=$anc_un_want]"
+  fi
+done
+if [[ $EUID -ne 0 ]]; then
+  anc_un_js="$(unset TARGET_HOME; HOME="$anc_home_path" ZDOTDIR="$anc_home_path/.zdot" run_anc_uninstall --dry-run --json)" || true
+  anc_un_js_want="$(unset TARGET_HOME; HOME="$anc_home_real" ZDOTDIR="$anc_home_real/.zdot" run_anc_uninstall --dry-run --json)" || true
+  if [[ -z "$anc_un_js_want" || "$anc_un_js" != "$anc_un_js_want" ]] ||
+    ! JSON_OUT="$anc_un_js" WANT_HOME="$anc_home_real" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["target_home"] == os.environ["WANT_HOME"], d
+PY
+  then
+    anc_trust_report+=" [uninstall HOME --dry-run --json: out=$anc_un_js want=$anc_un_js_want]"
+  fi
+  anc_un_live_rc=0
+  anc_un_live_out="$(unset TARGET_HOME; HOME="$anc_home_path" ZDOTDIR="$anc_home_path/.zdot" run_anc_uninstall)" || anc_un_live_rc=$?
+  if [[ $anc_un_live_rc -ne 0 || -e "$anc_home_real/.bash_profile" || -e "$anc_home_real/.zdot/.zprofile" ||
+    ! -L "$anc_home_dir/links/home_link" ]]; then
+    anc_trust_report+=" [uninstall live HOME: rc=$anc_un_live_rc, out=$anc_un_live_out]"
+  fi
+fi
+if [[ $can_unshare -eq 1 ]]; then
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$anc_home_real/.bash_profile"
+  : >"$anc_home_real/.bash_profile.lightxdm.absent"
+  printf '1000\n' >"$anc_home_dir/etc/lightxdm/owner-uid"
+  chmod 644 "$anc_home_dir/etc/lightxdm/owner-uid"
+  anc_un_root_rc=0
+  anc_un_root_out="$(
+    env PATH="$STUB_BIN:$PATH" \
+      TARGET_HOME="$anc_home_path" LIGHTXDM_TRUSTED_ROOT="$anc_home_dir" \
+      LOGIN_FILE="$anc_home_dir/etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$anc_home_dir/etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$anc_home_dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$anc_home_dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$anc_home_dir/etc/lightxdm/disabled-display-managers" \
+      OVERRIDE_DIR="$anc_home_dir/etc/getty.d" \
+      POLKIT_RULE="$anc_home_dir/etc/polkit/49-nopasswd.rules" \
+      MACHINE_OWNER_FILE="$anc_home_dir/etc/lightxdm/owner-uid" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )" || anc_un_root_rc=$?
+  if [[ $anc_un_root_rc -ne 0 || -e "$anc_home_real/.bash_profile" || ! -L "$anc_home_dir/links/home_link" ]]; then
+    anc_trust_report+=" [uninstall live root TARGET_HOME: rc=$anc_un_root_rc, out=$anc_un_root_out]"
+  fi
+fi
+# Ordinary directory homes without LIGHTXDM_TRUSTED_ROOT still work for both install and uninstall.
+anc_ord_rc=0
+anc_ord_out="$(ANC_HOME_HOME="$anc_home_real" ANC_HOME_SEAM="" run_anc_install --dry-run --no-packages --de i3)" || anc_ord_rc=$?
+anc_ord_un_rc=0
+anc_ord_un_out="$(ANC_HOME_SEAM="" TARGET_HOME="$anc_home_real" run_anc_uninstall --dry-run --json)" || anc_ord_un_rc=$?
+if [[ $anc_ord_rc -ne 0 || "$anc_ord_out" != *"Dotfile: $anc_home_real/.bash_profile"* ||
+  $anc_ord_un_rc -ne 0 || "$anc_ord_un_out" != *"\"target_home\": \"$anc_home_real\""* ]]; then
+  anc_trust_report+=" [ordinary home: rc=$anc_ord_rc/$anc_ord_un_rc out=$anc_ord_out un=$anc_ord_un_out]"
+fi
+if [[ -z "$anc_trust_report" ]]; then
+  pass "root-controlled symlinked home ancestors resolve to the real home across install.sh and uninstall.sh while ordinary directory homes still work"
+else
+  fail "trusted symlinked home ancestor:$anc_trust_report"
+fi
+
 # --doctor reports a home symlink root alone does not control as a Home directory failure for every login shell, and
 # through one it does prints what it prints for the real directory; a symlinked ~/.bash_profile or ~/.config keeps its
 # own text. The seam makes $doctor_dir stand in for / and its owner for root.
