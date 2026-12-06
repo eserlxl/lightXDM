@@ -1123,20 +1123,51 @@ restore_login_pam_backup() {
   fi
 }
 
-# Keep the original lines for retries and only pass the unit names to systemctl.
-read_dm_records() {
+# Validate and load DM_STATE_FILE into the caller's dm_units and dm_records arrays.
+# Symlinks (unlinked without reading) and absent paths succeed with empty arrays.
+# On failure, sets dm_state_issue for live errors or dry-run preview warnings.
+load_dm_state_records() {
+  dm_state_issue=""
+  dm_units=()
+  dm_records=()
+  if [[ -L "$DM_STATE_FILE" || ! -e "$DM_STATE_FILE" ]]; then
+    return 0
+  fi
+  if [[ ! -f "$DM_STATE_FILE" ]]; then
+    if [[ -d "$DM_STATE_FILE" ]]; then
+      dm_state_issue="$DM_STATE_FILE is a directory; expected a regular display manager state file."
+    else
+      dm_state_issue="$DM_STATE_FILE is not a regular file."
+    fi
+    return 1
+  fi
+  if [[ ! -r "$DM_STATE_FILE" ]]; then
+    dm_state_issue="Cannot read $DM_STATE_FILE."
+    return 1
+  fi
   local LC_ALL=C record unit
   while IFS= read -r record || [[ -n "$record" ]]; do
     [[ -n "$record" ]] || continue
     unit="${record%%$'\t'*}"
     # Same service-name check as valid_dm_unit in install.sh.
     if [[ "$unit" != ?*.service || "$unit" == -* || "$unit" == *[!a-zA-Z0-9:_.@\\-]* ]]; then
-      echo "Error: Invalid display manager unit name in $DM_STATE_FILE." >&2
+      dm_units=()
+      dm_records=()
+      dm_state_issue="Invalid display manager unit name in $DM_STATE_FILE."
       return 1
     fi
     dm_units+=("$unit")
     dm_records+=("$record")
   done < "$DM_STATE_FILE"
+}
+
+# Keep the original lines for retries and only pass the unit names to systemctl.
+read_dm_records() {
+  local dm_state_issue=""
+  if ! load_dm_state_records; then
+    echo "Error: $dm_state_issue" >&2
+    return 1
+  fi
 }
 
 # Recheck the conditions under which install.sh's linked_unit_file recorded this target.
@@ -1331,25 +1362,72 @@ moved_display_manager_hint() {
     "$moved" "$moved" "$DISPLAY_MANAGER_LINK"
 }
 
+preview_keep_home_state() {
+  local state_dir saved_state_home
+  resolve_uninstall_state_dir "$TARGET_HOME"
+  DRY_STATE_DIR="$state_dir"
+  DRY_STATE_DIR_STATUS=kept
+}
+
+# Stop the dry-run preview before PAM when the display-manager rollback record is damaged.
+preview_dm_state_blocked() {
+  local issue="$1"
+  preview_stopped=1
+  pam_status=kept
+  [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
+  pam_keyring_status=kept
+  gnome_session_status=kept
+  pam_login_base_status=kept
+  polkit_status=kept
+  autologin_status=kept
+  dm_status="needs-review"
+  preview_keep_home_state
+  dry_warn_err "Warning: $issue Uninstall would stop before making changes."
+}
+
 # Stop the dry-run preview at PAM when manual review is required so downstream steps stay kept.
 preview_pam_needs_review() {
   local issue="$1"
+  preview_stopped=1
   pam_status="needs-review"
   [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
   pam_keyring_status=kept
   if [[ $keyring_only -eq 0 ]]; then
     gnome_session_status=kept pam_login_base_status=kept
     polkit_status=kept autologin_status=kept dm_status=kept
-    local state_dir saved_state_home
-    resolve_uninstall_state_dir "$TARGET_HOME"
-    DRY_STATE_DIR="$state_dir"
-    DRY_STATE_DIR_STATUS=kept
+    preview_keep_home_state
   fi
+  dry_warn_err "Warning: $issue"
+}
+
+# Stop the dry-run preview at autologin when an unsafe getty path stops the live run after PAM.
+preview_autologin_refused() {
+  local issue="$1"
+  preview_stopped=1
+  autologin_status="refused-unsafe-path"
+  polkit_status=kept
+  dm_status=kept
+  preview_keep_home_state
   dry_warn_err "Warning: $issue"
 }
 
 # Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
 preview_shared_uninstall() {
+  local dm_state_issue="" dm_units=() dm_records=() dm_records_loaded=0
+  if [[ $keyring_only -eq 0 ]]; then
+    if [[ ! -L "$DM_STATE_FILE" && -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
+      load_dm_state_records || true
+      preview_dm_state_blocked "$dm_state_issue"
+      return 0
+    elif [[ ! -L "$DM_STATE_FILE" && -f "$DM_STATE_FILE" ]] && ! path_needs_sudo "$DM_STATE_FILE"; then
+      if ! load_dm_state_records; then
+        preview_dm_state_blocked "$dm_state_issue"
+        return 0
+      fi
+      dm_records_loaded=1
+    fi
+  fi
+
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
     pam_unknown=1
     pam_status="unknown-needs-root"
@@ -1364,8 +1442,12 @@ preview_shared_uninstall() {
       return 0
     fi
   fi
-  if [[ $pam_unknown -eq 0 && ! -e "$LOGIN_FILE" && -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
-    if ! validate_missing_login_pam_backup "$backup_file"; then
+  if [[ $pam_unknown -eq 0 && -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
+    if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
+      preview_pam_needs_review "$LOGIN_FILE is not a regular file."
+      return 0
+    fi
+    if [[ ! -e "$LOGIN_FILE" ]] && ! validate_missing_login_pam_backup "$backup_file"; then
       preview_pam_needs_review "$pam_backup_issue"
       return 0
     fi
@@ -1482,11 +1564,11 @@ preview_shared_uninstall() {
       clean_override_dir="${clean_override_dir%/}"
     done
     if [[ -L "$clean_override_dir" || ( -e "$clean_override_dir" && ! -d "$clean_override_dir" ) ]]; then
-      autologin_status="refused-unsafe-path"
-      dry_warn_err "Warning: $clean_override_dir must be a directory (refusing symlink or non-directory path); uninstall would stop at the autologin step, after the PAM restore."
+      preview_autologin_refused "$clean_override_dir must be a directory (refusing symlink or non-directory path); uninstall would stop at the autologin step, after the PAM restore."
+      return 0
     elif [[ -d "$clean_override_dir" && -d "$override_file" && ! -L "$override_file" ]]; then
-      autologin_status="refused-unsafe-path"
-      dry_warn_err "Warning: $override_file is a directory; expected a systemd drop-in file; uninstall would stop at the autologin step, after the PAM restore."
+      preview_autologin_refused "$override_file is a directory; expected a systemd drop-in file; uninstall would stop at the autologin step, after the PAM restore."
+      return 0
     elif path_needs_sudo "$override_file" || path_needs_sudo "$legacy_override"; then
       autologin_status="unknown-needs-root"
       DRY_NEEDS_ROOT=true
@@ -1592,9 +1674,8 @@ preview_shared_uninstall() {
     elif [[ -L "$DM_STATE_FILE" ]]; then
       dm_status="unlink-symlink"
       dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
-    elif [[ -f "$DM_STATE_FILE" ]]; then
-      local dm_unit dm_record dm_state dm_idx dm_kept dm_target dm_why dm_fix dm_units=() dm_records=()
-      read_dm_records || return 1
+    elif [[ $dm_records_loaded -eq 1 ]]; then
+      local dm_unit dm_record dm_state dm_idx dm_kept dm_target dm_why dm_fix
       for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
         dm_unit="${dm_units[$dm_idx]}"
         dm_record="${dm_records[$dm_idx]}"
@@ -1698,6 +1779,7 @@ preview_uninstall() {
   local -a autologin_remove_files=() autologin_keep_files=()
   local dm_status="kept-keyring-only" dm_hint=""
   local -a dm_reenable=() dm_skip=() dm_fail=()
+  local preview_stopped=0
 
   dry_note "$OWNER_NOTE"
   if [[ $shared_login -eq 1 ]]; then
@@ -1707,7 +1789,7 @@ preview_uninstall() {
     polkit_status=kept autologin_status=kept dm_status=kept
     [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   fi
-  if [[ $keyring_only -eq 0 && "$pam_status" != needs-review ]]; then
+  if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
     local home_cleanup_status=0
     cleanup_home_dotfiles 1 --with-state || home_cleanup_status=$?
     if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 ]]; then
@@ -2160,6 +2242,11 @@ main() {
     exit 0
   fi
 
+  local dm_units=() dm_records=()
+  if [[ $keyring_only -eq 0 ]]; then
+    read_dm_records || return 1
+  fi
+
   uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
 
   if [[ $keyring_only -eq 1 ]]; then
@@ -2219,8 +2306,7 @@ main() {
   if [[ -L "$DM_STATE_FILE" ]]; then
     rm -f -- "$DM_STATE_FILE"
   elif [[ -f "$DM_STATE_FILE" ]]; then
-    local dm_units=() dm_records=() dm_pending=() dm_left=() dm_unit dm_record dm_idx dm_kept
-    read_dm_records || return 1
+    local dm_pending=() dm_left=() dm_unit dm_record dm_idx dm_kept
     for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
       dm_unit="${dm_units[$dm_idx]}"
       dm_record="${dm_records[$dm_idx]}"
@@ -2287,6 +2373,9 @@ main() {
         echo "Warning: Could not update $DM_STATE_FILE." >&2
       fi
     fi
+  elif [[ -e "$DM_STATE_FILE" ]]; then
+    echo "Error: $DM_STATE_FILE is not a regular file." >&2
+    return 1
   fi
   # Judged from the units re-enabled: none when the record is a link or missing.
   moved_display_manager_hint "${re_enabled[@]}" >&2 || true

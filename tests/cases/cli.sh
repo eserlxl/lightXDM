@@ -1983,40 +1983,180 @@ else
   fail "uninstall.sh --dry-run expanded-\$TERM override.conf:$un_aw_exp_report"
 fi
 
-# uninstall.sh --dry-run --json reports the autologin path refusal (symlinked getty dir, with or without a trailing
-# slash, or a directory drop-in) that stops the live run after the PAM restore, instead of predicting the removal
+# uninstall.sh --dry-run (text and --json) shows reachable PAM work and stops at an unsafe getty path
+# (symlinked getty dir, with or without a trailing slash, non-directory getty path, or directory drop-in),
+# omitting Polkit, display managers, home cleanup, and ownership release
 un_unsafe_dir="$TMP_DIR/uninstall_unsafe_override"
-mkdir -p "$un_unsafe_dir/home" "$un_unsafe_dir/target.d" "$un_unsafe_dir/real.d/lightxdm-autologin.conf"
+mkdir -p "$un_unsafe_dir/home/.local/state/lightxdm" "$un_unsafe_dir/target.d" "$un_unsafe_dir/real.d/lightxdm-autologin.conf"
 cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_unsafe_dir/target.d/lightxdm-autologin.conf"
 ln -s "$un_unsafe_dir/target.d" "$un_unsafe_dir/link.d"
+: >"$un_unsafe_dir/file.d"
+printf 'gnome\n' >"$un_unsafe_dir/pam-keyring"
+cp "$POLKIT_RULE_SRC" "$un_unsafe_dir/polkit.rules"
+printf 'lightdm.service\n' >"$un_unsafe_dir/dm-state"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$un_unsafe_dir/home/.bash_profile"
+printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'true' '# <<< lightXDM TTY1 auto-start <<<' >"$un_unsafe_dir/home/.zprofile"
+printf 'de=i3\nno_packages=1\n' >"$un_unsafe_dir/home/.local/state/lightxdm/install-choices"
 un_unsafe_report=""
-for un_unsafe_case in "link.d:link.d" "link.d/:link.d" "real.d:real.d/lightxdm-autologin.conf"; do
+for un_unsafe_case in "link.d:link.d" "link.d/:link.d" "file.d:file.d" "real.d:real.d/lightxdm-autologin.conf"; do
+  : >"$dry_un_sys_log"
   set +e
   un_unsafe_js="$(
     env -u SUDO_USER HOME="$un_unsafe_dir/home" TARGET_HOME="$un_unsafe_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
-      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_unsafe_dir/missing" PAM_KEYRING_STATE="$un_unsafe_dir/missing" \
-      PAM_LOGIN_BASE_STATE="$un_unsafe_dir/missing" DM_STATE_FILE="$un_unsafe_dir/missing" \
-      OVERRIDE_DIR="$un_unsafe_dir/${un_unsafe_case%%:*}" POLKIT_RULE="$un_unsafe_dir/missing" \
+      DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_unsafe_dir/missing" \
+      PAM_KEYRING_STATE="$un_unsafe_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_unsafe_dir/missing" \
+      DM_STATE_FILE="$un_unsafe_dir/dm-state" DISPLAY_MANAGER_LINK="$un_unsafe_dir/no-link" \
+      OVERRIDE_DIR="$un_unsafe_dir/${un_unsafe_case%%:*}" POLKIT_RULE="$un_unsafe_dir/polkit.rules" \
       bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_unsafe_dir/err"
   )"
   un_unsafe_rc=$?
+  un_unsafe_txt="$(
+    env -u SUDO_USER HOME="$un_unsafe_dir/home" TARGET_HOME="$un_unsafe_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      DRY_UN_SYS_LOG="$dry_un_sys_log" LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_unsafe_dir/missing" \
+      PAM_KEYRING_STATE="$un_unsafe_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_unsafe_dir/missing" \
+      DM_STATE_FILE="$un_unsafe_dir/dm-state" DISPLAY_MANAGER_LINK="$un_unsafe_dir/no-link" \
+      OVERRIDE_DIR="$un_unsafe_dir/${un_unsafe_case%%:*}" POLKIT_RULE="$un_unsafe_dir/polkit.rules" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+  )"
+  un_unsafe_txt_rc=$?
   set -e
-  if [[ $un_unsafe_rc -ne 0 || -s "$un_unsafe_dir/err" ]] ||
+  if [[ $un_unsafe_rc -ne 0 || $un_unsafe_txt_rc -ne 0 || -s "$un_unsafe_dir/err" || -s "$dry_un_sys_log" ]] ||
+    [[ "$un_unsafe_txt" != *"Would restore $un_aw_dir/login from backup"* ||
+      "$un_unsafe_txt" != *"Would remove $un_unsafe_dir/pam-keyring."* ||
+      "$un_unsafe_txt" != *"Warning: $un_unsafe_dir/${un_unsafe_case#*:} "* ||
+      "$un_unsafe_txt" != *"uninstall would stop at the autologin step"* ||
+      "$un_unsafe_txt" == *"Polkit"* || "$un_unsafe_txt" == *"lightdm.service"* ||
+      "$un_unsafe_txt" == *".bash_profile"* || "$un_unsafe_txt" == *".zprofile"* ||
+      "$un_unsafe_txt" == *"install-choices"* || "$un_unsafe_txt" == *"Would release machine login ownership"* ]] ||
     ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 d = json.loads(sys.argv[1])
+bad_path, login, pam_kr = sys.argv[2], sys.argv[3], sys.argv[4]
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["pam_keyring_state"]["status"] == "remove", d["pam_keyring_state"]
 a = d["autologin"]
 assert a["status"] == "refused-unsafe-path", a
 assert a["remove_files"] == [] and a["keep_files"] == [], a
-assert any(w.startswith(f"Warning: {sys.argv[2]} ") and "uninstall would stop at the autologin step" in w for w in d["warnings"]), d["warnings"]
-' "$un_unsafe_js" "$un_unsafe_dir/${un_unsafe_case#*:}"; then
-    un_unsafe_report+=" [${un_unsafe_case%%:*}: rc=$un_unsafe_rc err=$(cat "$un_unsafe_dir/err") js=$un_unsafe_js]"
+assert d["polkit"]["status"] == "kept" and d["polkit"]["edited_backup"] is None, d["polkit"]
+dm = d["display_managers"]
+assert dm["status"] == "kept" and dm["reenable"] == [] and dm["skip"] == [] and dm["fail"] == [], dm
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+sf = d["state_files"]
+assert sf["status"] == "kept" and sf["remove_dir_if_empty"] is False and sf["files"] == [], sf
+assert d["actions"] == [
+    f"Would restore {login} from backup ({login}.lightxdm.bak) and remove backup.",
+    f"Would remove {pam_kr}.",
+], d["actions"]
+assert len(d["warnings"]) == 1, d["warnings"]
+assert d["warnings"][0].startswith(f"Warning: {bad_path} ") and "uninstall would stop at the autologin step" in d["warnings"][0], d["warnings"]
+' "$un_unsafe_js" "$un_unsafe_dir/${un_unsafe_case#*:}" "$un_aw_dir/login" "$un_unsafe_dir/pam-keyring"; then
+    un_unsafe_report+=" [${un_unsafe_case%%:*}: rc=$un_unsafe_rc/$un_unsafe_txt_rc err=$(cat "$un_unsafe_dir/err") txt=$un_unsafe_txt js=$un_unsafe_js]"
   fi
 done
 if [[ -z "$un_unsafe_report" ]]; then
-  pass "uninstall.sh --dry-run --json reports the autologin path refusal instead of predicting the removal"
+  pass "uninstall.sh --dry-run shows reachable PAM work and stops at an unsafe getty path without later actions"
 else
   fail "uninstall.sh --dry-run autologin path refusal:$un_unsafe_report"
+fi
+
+# uninstall.sh --dry-run stops before PAM when DM_STATE_FILE is a directory or has a malformed unit record,
+# while preserving symlink-record unlinking and --keyring-only previews
+un_dm_blk_dir="$TMP_DIR/uninstall_dm_blocker_preview"
+mkdir -p "$un_dm_blk_dir/home/.local/state/lightxdm" "$un_dm_blk_dir/getty.d" "$un_dm_blk_dir/dm-dir"
+cp "$un_aw_dir/flags_getty.d/lightxdm-autologin.conf" "$un_dm_blk_dir/getty.d/lightxdm-autologin.conf"
+printf 'gnome\n' >"$un_dm_blk_dir/pam-keyring"
+cp "$POLKIT_RULE_SRC" "$un_dm_blk_dir/polkit.rules"
+cp "$REPO_ROOT/dotfiles/.bash_profile" "$un_dm_blk_dir/home/.bash_profile"
+printf 'de=i3\nno_packages=1\n' >"$un_dm_blk_dir/home/.local/state/lightxdm/install-choices"
+printf 'lightdm.service\nnot-a-unit\n' >"$un_dm_blk_dir/dm-bad"
+ln -s "$un_dm_blk_dir/dm-bad" "$un_dm_blk_dir/dm-symlink"
+un_dm_blk_report=""
+for un_dm_blk_case in "dm-dir:is a directory" "dm-bad:Invalid display manager unit name"; do
+  un_dm_blk_path="$un_dm_blk_dir/${un_dm_blk_case%%:*}"
+  un_dm_blk_msg="${un_dm_blk_case#*:}"
+  set +e
+  un_dm_blk_js="$(
+    env -u SUDO_USER HOME="$un_dm_blk_dir/home" TARGET_HOME="$un_dm_blk_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_dm_blk_dir/missing" \
+      PAM_KEYRING_STATE="$un_dm_blk_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_dm_blk_dir/missing" \
+      DM_STATE_FILE="$un_dm_blk_path" DISPLAY_MANAGER_LINK="$un_dm_blk_dir/no-link" \
+      OVERRIDE_DIR="$un_dm_blk_dir/getty.d" POLKIT_RULE="$un_dm_blk_dir/polkit.rules" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_dm_blk_dir/err"
+  )"
+  un_dm_blk_rc=$?
+  un_dm_blk_txt="$(
+    env -u SUDO_USER HOME="$un_dm_blk_dir/home" TARGET_HOME="$un_dm_blk_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_dm_blk_dir/missing" \
+      PAM_KEYRING_STATE="$un_dm_blk_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_dm_blk_dir/missing" \
+      DM_STATE_FILE="$un_dm_blk_path" DISPLAY_MANAGER_LINK="$un_dm_blk_dir/no-link" \
+      OVERRIDE_DIR="$un_dm_blk_dir/getty.d" POLKIT_RULE="$un_dm_blk_dir/polkit.rules" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+  )"
+  un_dm_blk_txt_rc=$?
+  un_dm_blk_ko_js="$(
+    env -u SUDO_USER HOME="$un_dm_blk_dir/home" TARGET_HOME="$un_dm_blk_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_dm_blk_dir/missing" \
+      PAM_KEYRING_STATE="$un_dm_blk_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_dm_blk_dir/missing" \
+      DM_STATE_FILE="$un_dm_blk_path" DISPLAY_MANAGER_LINK="$un_dm_blk_dir/no-link" \
+      OVERRIDE_DIR="$un_dm_blk_dir/getty.d" POLKIT_RULE="$un_dm_blk_dir/polkit.rules" \
+      bash "$REPO_ROOT/uninstall.sh" --keyring-only --dry-run --json 2>"$un_dm_blk_dir/ko.err"
+  )"
+  un_dm_blk_ko_rc=$?
+  set -e
+  if [[ $un_dm_blk_rc -ne 0 || $un_dm_blk_txt_rc -ne 0 || $un_dm_blk_ko_rc -ne 0 || -s "$un_dm_blk_dir/err" || -s "$un_dm_blk_dir/ko.err" ]] ||
+    [[ "$un_dm_blk_txt" != *"$un_dm_blk_msg"* || "$un_dm_blk_txt" != *"Uninstall would stop before making changes."* ||
+      "$un_dm_blk_txt" == *"Would restore"* || "$un_dm_blk_txt" == *"Would remove"* ||
+      "$un_dm_blk_txt" == *"Would disable"* || "$un_dm_blk_txt" == *"Would re-enable"* ||
+      "$un_dm_blk_txt" == *"Would release machine login ownership"* ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+ko = json.loads(sys.argv[2])
+path, msg = sys.argv[3], sys.argv[4]
+assert d["display_managers"]["status"] == "needs-review", d["display_managers"]
+assert d["pam"]["status"] == "kept" and d["pam"]["keep_backup"] is True, d["pam"]
+assert d["pam_keyring_state"]["status"] == "kept", d["pam_keyring_state"]
+assert d["gnome_session_type"]["status"] == "kept", d["gnome_session_type"]
+assert d["pam_login_base_state"]["status"] == "kept", d["pam_login_base_state"]
+assert d["autologin"]["status"] == "kept", d["autologin"]
+assert d["polkit"]["status"] == "kept", d["polkit"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+assert d["state_files"]["status"] == "kept" and d["state_files"]["files"] == [], d["state_files"]
+assert d["actions"] == [], d["actions"]
+assert len(d["warnings"]) == 1 and path in d["warnings"][0] and msg in d["warnings"][0] and "Uninstall would stop before making changes." in d["warnings"][0], d["warnings"]
+assert ko["display_managers"]["status"] == "kept-keyring-only", ko["display_managers"]
+assert ko["pam"]["status"] == "restore-from-backup" and ko["pam_keyring_state"]["status"] == "remove", ko
+assert ko["warnings"] == [], ko["warnings"]
+' "$un_dm_blk_js" "$un_dm_blk_ko_js" "$un_dm_blk_path" "$un_dm_blk_msg"; then
+    un_dm_blk_report+=" [${un_dm_blk_case%%:*}: rc=$un_dm_blk_rc/$un_dm_blk_txt_rc/$un_dm_blk_ko_rc err=$(cat "$un_dm_blk_dir/err") ko_err=$(cat "$un_dm_blk_dir/ko.err") txt=$un_dm_blk_txt js=$un_dm_blk_js ko=$un_dm_blk_ko_js]"
+  fi
+done
+set +e
+un_dm_sym_js="$(
+  env -u SUDO_USER HOME="$un_dm_blk_dir/home" TARGET_HOME="$un_dm_blk_dir/home" PATH="$dry_un_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$un_aw_dir/login" GNOME_SESSION_TYPE_DEST="$un_dm_blk_dir/missing" \
+    PAM_KEYRING_STATE="$un_dm_blk_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$un_dm_blk_dir/missing" \
+    DM_STATE_FILE="$un_dm_blk_dir/dm-symlink" DISPLAY_MANAGER_LINK="$un_dm_blk_dir/no-link" \
+    OVERRIDE_DIR="$un_dm_blk_dir/getty.d" POLKIT_RULE="$un_dm_blk_dir/polkit.rules" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$un_dm_blk_dir/sym.err"
+)"
+un_dm_sym_rc=$?
+set -e
+if [[ $un_dm_sym_rc -ne 0 || -s "$un_dm_blk_dir/sym.err" ]] ||
+  ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["display_managers"]["status"] == "unlink-symlink", d["display_managers"]
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert any("Would unlink symlinked" in a for a in d["actions"]), d["actions"]
+assert any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$un_dm_sym_js"; then
+  un_dm_blk_report+=" [symlink: rc=$un_dm_sym_rc err=$(cat "$un_dm_blk_dir/sym.err") js=$un_dm_sym_js]"
+fi
+if [[ -z "$un_dm_blk_report" ]]; then
+  pass "uninstall.sh --dry-run stops before PAM on directory or malformed DM_STATE_FILE while keeping symlink and --keyring-only previews"
+else
+  fail "uninstall.sh --dry-run DM_STATE_FILE blocker preview:$un_dm_blk_report"
 fi
 
 # install.sh --list-sessions discovers X11 and Wayland freedesktop entries without root or side effects

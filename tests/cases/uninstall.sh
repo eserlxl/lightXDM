@@ -6242,3 +6242,226 @@ if [[ -z "$cmp_fail_report" ]]; then
 else
   fail "uninstall home-file comparison failure handling:$cmp_fail_report"
 fi
+
+# Case 56: Full owner rollback validates DM_STATE_FILE under the owner lock before mutating PAM,
+# home files or ownership, while keeping valid linked-unit records, symlink unlinking and --keyring-only.
+dm_blk_dir="$TMP_DIR/dm_record_blocker"
+rm -rf -- "$dm_blk_dir"
+mkdir -p "$dm_blk_dir"
+dm_blk_runner=()
+dm_blk_script="$REPO_ROOT/uninstall.sh"
+dm_blk_owner_uid=1000
+if [[ $EUID -eq 0 ]]; then
+  dm_blk_runner=(bash)
+elif [[ $can_unshare -eq 1 ]]; then
+  dm_blk_runner=(unshare -r bash)
+else
+  # Exercise the live rollback flow when unshare -r is unavailable, as sim_autologin does.
+  dm_blk_sim="$dm_blk_dir/sim"
+  mkdir -p "$dm_blk_sim"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/if \[\[ \$keyring_only -eq 1 \]\] || machine_owner_matches "\$EUID"; then/if false; then/' \
+    -e 's/if \[\[ \$EUID -ne 0 \]\]; then/if false; then/' \
+    "$REPO_ROOT/uninstall.sh" >"$dm_blk_sim/uninstall.sh"
+  ln -s "$REPO_ROOT/lib" "$dm_blk_sim/lib"
+  ln -s "$REPO_ROOT/dotfiles" "$dm_blk_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$dm_blk_sim/enable-autologin.sh"
+  dm_blk_runner=(bash)
+  dm_blk_script="$dm_blk_sim/uninstall.sh"
+  dm_blk_owner_uid="$EUID"
+fi
+
+dm_blk_setup_case() {
+  local case_dir="$1"
+  rm -rf -- "$case_dir"
+  mkdir -p "$case_dir/owner" "$case_dir/home/.local/state/lightxdm" "$case_dir/getty.d" \
+    "$case_dir/etc-units" "$case_dir/usr-units" "$case_dir/opt"
+  chmod 755 "$case_dir/owner"
+  printf '%s\n' "$dm_blk_owner_uid" >"$case_dir/owner/owner-uid"
+  chmod 644 "$case_dir/owner/owner-uid"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$case_dir/login.lightxdm.bak"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+    'auth       optional   pam_gnome_keyring.so' \
+    'session    include      system-local-login' \
+    'session    optional   pam_gnome_keyring.so auto_start' >"$case_dir/login"
+  cp -- "$case_dir/login" "$case_dir/login.before"
+  cp -- "$case_dir/login.lightxdm.bak" "$case_dir/login.bak.before"
+  printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$case_dir/gnome-session-type.conf"
+  printf 'gnome\n' >"$case_dir/pam-keyring"
+  printf 'base-ok\n' >"$case_dir/pam-login-base"
+  # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+    >"$case_dir/getty.d/lightxdm-autologin.conf"
+  cp -- "$POLKIT_RULE_SRC" "$case_dir/49-nopasswd.rules"
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$case_dir/home/.bash_profile"
+  printf '# original user bash_profile\n' >"$case_dir/home/.bash_profile.lightxdm.bak"
+  cp -- "$case_dir/home/.bash_profile" "$case_dir/bash_profile.before"
+  printf 'de=i3\nno_packages=1\n' >"$case_dir/home/.local/state/lightxdm/install-choices"
+}
+
+dm_blk_unchanged() {
+  local case_dir="$1"
+  cmp -s -- "$case_dir/login" "$case_dir/login.before" &&
+    cmp -s -- "$case_dir/login.lightxdm.bak" "$case_dir/login.bak.before" &&
+    [[ -f "$case_dir/gnome-session-type.conf" && -f "$case_dir/pam-keyring" && -f "$case_dir/pam-login-base" ]] &&
+    [[ -f "$case_dir/getty.d/lightxdm-autologin.conf" && -f "$case_dir/49-nopasswd.rules" ]] &&
+    cmp -s -- "$case_dir/home/.bash_profile" "$case_dir/bash_profile.before" &&
+    [[ -f "$case_dir/home/.bash_profile.lightxdm.bak" && -f "$case_dir/home/.local/state/lightxdm/install-choices" ]] &&
+    [[ -f "$case_dir/owner/owner-uid" && "$(<"$case_dir/owner/owner-uid")" == "$dm_blk_owner_uid" ]]
+}
+
+dm_blk_run() {
+  local case_dir="$1" dm_path="$2"
+  shift 2
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$case_dir/home" TARGET_HOME="$case_dir/home" \
+    MACHINE_OWNER_FILE="$case_dir/owner/owner-uid" \
+    LOGIN_FILE="$case_dir/login" \
+    GNOME_SESSION_TYPE_DEST="$case_dir/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$case_dir/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$case_dir/pam-login-base" \
+    OVERRIDE_DIR="$case_dir/getty.d" \
+    POLKIT_RULE="$case_dir/49-nopasswd.rules" \
+    DM_STATE_FILE="$dm_path" \
+    DISPLAY_MANAGER_LINK="$case_dir/no-dm-link" \
+    SYSTEMD_UNIT_DIRS="$case_dir/etc-units:$case_dir/usr-units" \
+    "${dm_blk_runner[@]}" "$dm_blk_script" "$@" 2>&1
+}
+
+dm_blk_report=""
+
+# 1) Directory or malformed unit record aborts before PAM, autologin, Polkit, home files or ownership change
+for dm_blk_kind in dir malformed; do
+  dm_blk_case="$dm_blk_dir/live_$dm_blk_kind"
+  dm_blk_setup_case "$dm_blk_case"
+  if [[ "$dm_blk_kind" == dir ]]; then
+    dm_blk_path="$dm_blk_case/dm-dir"
+    mkdir -p "$dm_blk_path"
+    dm_blk_want="Error: $dm_blk_path is a directory;"
+  else
+    dm_blk_path="$dm_blk_case/dm-bad"
+    printf 'sddm.service\nnot-a-unit\n' >"$dm_blk_path"
+    dm_blk_want="Error: Invalid display manager unit name in $dm_blk_path."
+  fi
+  : >"$STUB_LOG"
+  dm_blk_rc=0
+  dm_blk_out="$(dm_blk_run "$dm_blk_case" "$dm_blk_path")" || dm_blk_rc=$?
+  if [[ $dm_blk_rc -eq 0 || "$dm_blk_out" != *"$dm_blk_want"* || -s "$STUB_LOG" ]] ||
+    ! dm_blk_unchanged "$dm_blk_case" ||
+    [[ "$dm_blk_kind" == dir && ! -d "$dm_blk_path" ]] ||
+    [[ "$dm_blk_kind" == malformed && "$(cat -- "$dm_blk_path")" != $'sddm.service\nnot-a-unit' ]]; then
+    dm_blk_report+=" [$dm_blk_kind: rc=$dm_blk_rc log=$(cat "$STUB_LOG") out=$dm_blk_out]"
+  fi
+done
+
+# 2) Validation happens under the existing owner lock, so a busy lock fails before reading DM_STATE_FILE
+dm_blk_lock_case="$dm_blk_dir/live_lock"
+dm_blk_setup_case "$dm_blk_lock_case"
+printf 'not-a-unit\n' >"$dm_blk_lock_case/dm-bad"
+: >"$STUB_LOG"
+dm_blk_lock_rc=0
+dm_blk_lock_out="$(
+  flock -x "$dm_blk_lock_case/owner" \
+    env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$dm_blk_lock_case/home" TARGET_HOME="$dm_blk_lock_case/home" \
+      MACHINE_OWNER_FILE="$dm_blk_lock_case/owner/owner-uid" \
+      LOGIN_FILE="$dm_blk_lock_case/login" \
+      GNOME_SESSION_TYPE_DEST="$dm_blk_lock_case/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$dm_blk_lock_case/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$dm_blk_lock_case/pam-login-base" \
+      OVERRIDE_DIR="$dm_blk_lock_case/getty.d" \
+      POLKIT_RULE="$dm_blk_lock_case/49-nopasswd.rules" \
+      DM_STATE_FILE="$dm_blk_lock_case/dm-bad" \
+      DISPLAY_MANAGER_LINK="$dm_blk_lock_case/no-dm-link" \
+      SYSTEMD_UNIT_DIRS="$dm_blk_lock_case/etc-units:$dm_blk_lock_case/usr-units" \
+      "${dm_blk_runner[@]}" "$dm_blk_script" 2>&1
+)" || dm_blk_lock_rc=$?
+if [[ $dm_blk_lock_rc -eq 0 || "$dm_blk_lock_out" != *"Machine login configuration is busy."* ||
+  "$dm_blk_lock_out" == *"Invalid display manager unit name"* || -s "$STUB_LOG" ]] ||
+  ! dm_blk_unchanged "$dm_blk_lock_case"; then
+  dm_blk_report+=" [lock-order: rc=$dm_blk_lock_rc log=$(cat "$STUB_LOG") out=$dm_blk_lock_out]"
+fi
+
+# 3) Valid linked-unit records retain preview and live rollback behavior
+dm_blk_link_case="$dm_blk_dir/live_linked"
+dm_blk_setup_case "$dm_blk_link_case"
+printf '[Service]\nExecStart=/usr/bin/sddm\n' >"$dm_blk_link_case/opt/sddm.service"
+printf 'sddm.service\t%s\n' "$dm_blk_link_case/opt/sddm.service" >"$dm_blk_link_case/dm-linked"
+dm_blk_link_dry_rc=0
+dm_blk_link_dry="$(
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$dm_blk_link_case/home" TARGET_HOME="$dm_blk_link_case/home" \
+    MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" \
+    LOGIN_FILE="$dm_blk_link_case/login" \
+    GNOME_SESSION_TYPE_DEST="$dm_blk_link_case/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$dm_blk_link_case/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$dm_blk_link_case/pam-login-base" \
+    OVERRIDE_DIR="$dm_blk_link_case/getty.d" \
+    POLKIT_RULE="$dm_blk_link_case/49-nopasswd.rules" \
+    DM_STATE_FILE="$dm_blk_link_case/dm-linked" \
+    DISPLAY_MANAGER_LINK="$dm_blk_link_case/no-dm-link" \
+    SYSTEMD_UNIT_DIRS="$dm_blk_link_case/etc-units:$dm_blk_link_case/usr-units" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+)" || dm_blk_link_dry_rc=$?
+: >"$STUB_LOG"
+dm_blk_link_rc=0
+dm_blk_link_out="$(dm_blk_run "$dm_blk_link_case" "$dm_blk_link_case/dm-linked")" || dm_blk_link_rc=$?
+if [[ $dm_blk_link_dry_rc -ne 0 || $dm_blk_link_rc -ne 0 ]] ||
+  [[ "$dm_blk_link_dry" != *"Would link sddm.service to $dm_blk_link_case/opt/sddm.service before re-enabling it."* ||
+    "$dm_blk_link_dry" != *"Would re-enable display manager: sddm.service"* ||
+    "$dm_blk_link_dry" != *"Would release machine login ownership"* ]] ||
+  ! grep -Fxq -- "systemctl link -- $dm_blk_link_case/opt/sddm.service" "$STUB_LOG" ||
+  ! grep -Fxq -- "systemctl enable sddm.service" "$STUB_LOG" ||
+  [[ -e "$dm_blk_link_case/dm-linked" || -e "$dm_blk_link_case/owner/owner-uid" ]] ||
+  ! cmp -s -- "$dm_blk_link_case/login" "$dm_blk_link_case/login.bak.before" ||
+  [[ "$(<"$dm_blk_link_case/home/.bash_profile")" != "# original user bash_profile" ]]; then
+  dm_blk_report+=" [linked: dry_rc=$dm_blk_link_dry_rc rc=$dm_blk_link_rc log=$(cat "$STUB_LOG") dry=$dm_blk_link_dry out=$dm_blk_link_out]"
+fi
+
+# 4) Symlinked DM_STATE_FILE is still unlinked without reading its target (even if malformed)
+dm_blk_sym_case="$dm_blk_dir/live_symlink"
+dm_blk_setup_case "$dm_blk_sym_case"
+printf 'not-a-unit\n' >"$dm_blk_sym_case/target-bad"
+ln -s "$dm_blk_sym_case/target-bad" "$dm_blk_sym_case/dm-symlink"
+: >"$STUB_LOG"
+dm_blk_sym_rc=0
+dm_blk_sym_out="$(dm_blk_run "$dm_blk_sym_case" "$dm_blk_sym_case/dm-symlink")" || dm_blk_sym_rc=$?
+if [[ $dm_blk_sym_rc -ne 0 || -e "$dm_blk_sym_case/dm-symlink" || -L "$dm_blk_sym_case/dm-symlink" ]] ||
+  [[ "$(<"$dm_blk_sym_case/target-bad")" != "not-a-unit" || -e "$dm_blk_sym_case/owner/owner-uid" ]] ||
+  grep -Eq '^systemctl (enable|link) ' "$STUB_LOG" ||
+  ! cmp -s -- "$dm_blk_sym_case/login" "$dm_blk_sym_case/login.bak.before" ||
+  [[ "$(<"$dm_blk_sym_case/home/.bash_profile")" != "# original user bash_profile" ]]; then
+  dm_blk_report+=" [symlink: rc=$dm_blk_sym_rc log=$(cat "$STUB_LOG") out=$dm_blk_sym_out]"
+fi
+
+# 5) --keyring-only ignores directory or malformed DM_STATE_FILE and leaves non-PAM files and ownership untouched
+for dm_blk_ko_kind in dir malformed; do
+  dm_blk_ko_case="$dm_blk_dir/live_ko_$dm_blk_ko_kind"
+  dm_blk_setup_case "$dm_blk_ko_case"
+  if [[ "$dm_blk_ko_kind" == dir ]]; then
+    dm_blk_ko_path="$dm_blk_ko_case/dm-dir"
+    mkdir -p "$dm_blk_ko_path"
+  else
+    dm_blk_ko_path="$dm_blk_ko_case/dm-bad"
+    printf 'not-a-unit\n' >"$dm_blk_ko_path"
+  fi
+  : >"$STUB_LOG"
+  dm_blk_ko_rc=0
+  dm_blk_ko_out="$(dm_blk_run "$dm_blk_ko_case" "$dm_blk_ko_path" --keyring-only)" || dm_blk_ko_rc=$?
+  if [[ $dm_blk_ko_rc -ne 0 || -s "$STUB_LOG" || -e "$dm_blk_ko_case/pam-keyring" ]] ||
+    ! cmp -s -- "$dm_blk_ko_case/login" "$dm_blk_ko_case/login.bak.before" ||
+    [[ ! -f "$dm_blk_ko_case/getty.d/lightxdm-autologin.conf" || ! -f "$dm_blk_ko_case/49-nopasswd.rules" ]] ||
+    ! cmp -s -- "$dm_blk_ko_case/home/.bash_profile" "$dm_blk_ko_case/bash_profile.before" ||
+    [[ ! -f "$dm_blk_ko_case/home/.bash_profile.lightxdm.bak" || ! -f "$dm_blk_ko_case/owner/owner-uid" ]] ||
+    [[ "$dm_blk_ko_kind" == dir && ! -d "$dm_blk_ko_path" ]] ||
+    [[ "$dm_blk_ko_kind" == malformed && "$(<"$dm_blk_ko_path")" != "not-a-unit" ]]; then
+    dm_blk_report+=" [keyring-only-$dm_blk_ko_kind: rc=$dm_blk_ko_rc log=$(cat "$STUB_LOG") out=$dm_blk_ko_out]"
+  fi
+done
+
+if [[ -z "$dm_blk_report" ]]; then
+  pass "uninstall validates DM_STATE_FILE under the owner lock before mutation while keeping linked-unit, symlink and --keyring-only behavior"
+else
+  fail "uninstall DM_STATE_FILE pre-mutation validation:$dm_blk_report"
+fi
