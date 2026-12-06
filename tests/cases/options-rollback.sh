@@ -3488,3 +3488,278 @@ if [[ -z "$uop_report" ]]; then
 else
   fail "root uninstall --dry-run unowned shared login handling:$uop_report"
 fi
+
+# Case 60: Root uninstall (preview and live) stops before home cleanup when legacy override.conf,
+# managed Polkit state, or a non-regular shared state entry exists without a valid owner record,
+# while clean machines and foreign-only files still uninstall home files normally.
+uod_dir="$TMP_DIR/root_unowned_detect"
+rm -rf -- "$uod_dir"
+mkdir -p "$uod_dir/owner"
+chmod 755 -- "$uod_dir/owner"
+
+uod_root_runner=()
+uod_root_script="$REPO_ROOT/uninstall.sh"
+uod_path="$STUB_BIN:$PATH"
+if [[ $EUID -eq 0 ]]; then
+  uod_root_runner=(bash)
+elif [[ $can_unshare -eq 1 ]]; then
+  uod_root_runner=(unshare -r bash)
+else
+  uod_sim="$uod_dir/sim"
+  mkdir -p "$uod_sim/lib" "$uod_sim/bin"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/uninstall.sh" >"$uod_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/common.sh" >"$uod_sim/lib/common.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/uninstall-home.sh" >"$uod_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$uod_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$uod_sim/enable-autologin.sh"
+  cat >"$uod_sim/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && -n "${UOD_SIM_UID:-}" && "${2:-}" == "$UOD_SIM_UID" && -n "${TARGET_HOME:-}" ]]; then
+  printf 'testuser:x:%s:1001::%s:/bin/bash\n' "$UOD_SIM_UID" "$TARGET_HOME"
+  exit 0
+fi
+exec "$UOD_ORIG_STUB_BIN/getent" "$@"
+EOF
+  chmod +x "$uod_sim/bin/getent"
+  uod_path="$uod_sim/bin:$uod_path"
+  uod_root_runner=(bash)
+  uod_root_script="$uod_sim/uninstall.sh"
+fi
+if [[ $can_unshare -eq 0 ]]; then
+  mkdir -p "$uod_dir/bin"
+  cat >"$uod_dir/bin/setpriv" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1
+exec env -i "${@:8}"
+EOF
+  chmod +x "$uod_dir/bin/setpriv"
+  uod_path="$uod_dir/bin:$uod_path"
+fi
+printf -v uod_cmd_install 'bash %q' "${uod_root_script%/*}/install.sh"
+uod_owner_file="$uod_dir/owner/owner-uid"
+
+uod_setup_case() {
+  local case_dir="$1"
+  rm -rf -- "$case_dir"
+  mkdir -p "$case_dir/home/.local/state/lightxdm" "$case_dir/shared/getty.d"
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$case_dir/home/.bash_profile"
+  cat >"$case_dir/home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+  printf 'de=i3\nno_packages=1\n' >"$case_dir/home/.local/state/lightxdm/install-choices"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$case_dir/shared/login"
+}
+
+uod_run_root() {
+  local case_dir="$1" err_file="$2"
+  shift 2
+  env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$case_dir/home" TARGET_HOME="$case_dir/home" \
+    MACHINE_OWNER_FILE="$uod_owner_file" \
+    UOD_SIM_UID="$EUID" UOD_ORIG_STUB_BIN="$STUB_BIN" \
+    PATH="$uod_path" \
+    LOGIN_FILE="$case_dir/shared/login" \
+    GNOME_SESSION_TYPE_DEST="$case_dir/shared/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$case_dir/shared/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$case_dir/shared/pam-login-base" \
+    DM_STATE_FILE="$case_dir/shared/dm-state" \
+    DISPLAY_MANAGER_LINK="$case_dir/shared/no-link" \
+    OVERRIDE_DIR="$case_dir/shared/getty.d" \
+    POLKIT_RULE="$case_dir/shared/49-nopasswd.rules" \
+    "${uod_root_runner[@]}" "$uod_root_script" "$@" 2>"$err_file"
+}
+
+uod_want_warn="Warning: Shared login settings are still installed without a valid owner record at $uod_owner_file. Uninstall would stop before making changes."
+uod_want_err="Error: Shared login settings are still installed without a valid owner record at $uod_owner_file."
+uod_want_note="Machine login owner: unassigned."
+uod_want_guidance="sudo $uod_cmd_install --set-owner <user>."
+uod_report=""
+
+for uod_case in legacy-override legacy-override-expanded polkit-rule polkit-bak polkit-absent state-dir-dm state-dir-keyring state-fifo-base; do
+  uod_case_dir="$uod_dir/$uod_case"
+  uod_setup_case "$uod_case_dir"
+  uod_check_path=""
+  uod_check_kind="file"
+  case "$uod_case" in
+    legacy-override)
+      uod_check_path="$uod_case_dir/shared/getty.d/override.conf"
+      # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+        >"$uod_check_path"
+      ;;
+    legacy-override-expanded)
+      uod_check_path="$uod_case_dir/shared/getty.d/override.conf"
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I linux\n' \
+        >"$uod_check_path"
+      ;;
+    polkit-rule)
+      uod_check_path="$uod_case_dir/shared/49-nopasswd.rules"
+      cp -- "$POLKIT_RULE_SRC" "$uod_check_path"
+      ;;
+    polkit-bak)
+      uod_check_path="$uod_case_dir/shared/49-nopasswd.rules.lightxdm.bak"
+      printf '// original polkit rule\n' >"$uod_check_path"
+      ;;
+    polkit-absent)
+      uod_check_path="$uod_case_dir/shared/49-nopasswd.rules.lightxdm.absent"
+      : >"$uod_check_path"
+      printf '// user-edited polkit rule\n' >"$uod_case_dir/shared/49-nopasswd.rules"
+      ;;
+    state-dir-dm)
+      uod_check_path="$uod_case_dir/shared/dm-state"
+      uod_check_kind=dir
+      mkdir -p "$uod_check_path"
+      ;;
+    state-dir-keyring)
+      uod_check_path="$uod_case_dir/shared/pam-keyring"
+      uod_check_kind=dir
+      mkdir -p "$uod_check_path"
+      ;;
+    state-fifo-base)
+      uod_check_path="$uod_case_dir/shared/pam-login-base"
+      uod_check_kind=fifo
+      mkfifo "$uod_check_path"
+      ;;
+  esac
+
+  uod_home_files=(
+    "$uod_case_dir/home/.bash_profile"
+    "$uod_case_dir/home/.zprofile"
+    "$uod_case_dir/home/.local/state/lightxdm/install-choices"
+  )
+  uod_home_before="$(sha256sum -- "${uod_home_files[@]}")"
+  uod_file_before=""
+  if [[ "$uod_check_kind" == file ]]; then
+    uod_file_before="$(sha256sum -- "$uod_check_path")"
+  fi
+
+  : >"$STUB_LOG"
+  set +e
+  uod_dry_out="$(uod_run_root "$uod_case_dir" "$uod_case_dir/dry.err" --dry-run)"
+  uod_dry_rc=$?
+  uod_json_out="$(uod_run_root "$uod_case_dir" "$uod_case_dir/json.err" --dry-run --json)"
+  uod_json_rc=$?
+  uod_live_out="$(uod_run_root "$uod_case_dir" "$uod_case_dir/live.err")"
+  uod_live_rc=$?
+  set -e
+  uod_dry_err="$(cat "$uod_case_dir/dry.err")"
+  uod_live_err="$(cat "$uod_case_dir/live.err")"
+
+  if [[ $uod_dry_rc -ne 0 ]] ||
+    [[ "$uod_dry_err" != *"$uod_want_warn"* ]] ||
+    [[ "$uod_dry_out" != *"$uod_want_note"* || "$uod_dry_out" != *"$uod_want_guidance"* ||
+      "$uod_dry_out" != *"Then run the uninstall again from the owner's account."* ]] ||
+    [[ "$uod_dry_out" == *"Would remove"* || "$uod_dry_out" == *"Skipping shared rollback"* ||
+      "$uod_dry_out" == *".bash_profile"* || "$uod_dry_out" == *".zprofile"* ||
+      "$uod_dry_out" == *"install-choices"* ]]; then
+    uod_report+=" [$uod_case-dry: rc=$uod_dry_rc err=$uod_dry_err out=$uod_dry_out]"
+  fi
+
+  if [[ $uod_json_rc -ne 0 || -s "$uod_case_dir/json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, want_warn, want_note, want_guidance = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is False, d
+assert d["machine_owner_uid"] is None and d["needs_root"] is False, d
+for key in ("pam", "gnome_session_type", "pam_keyring_state", "pam_login_base_state", "polkit", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+sf = d["state_files"]
+assert sf["dir"] == f"{home}/.local/state/lightxdm", sf
+assert sf["status"] == "kept" and sf["remove_dir_if_empty"] is False and sf["files"] == [], sf
+assert d["actions"] == [], d["actions"]
+assert d["warnings"] == [want_warn], d["warnings"]
+assert len(d["notes"]) == 1, d["notes"]
+note = d["notes"][0]
+assert want_note in note and want_guidance in note and "Then run the uninstall again from the owner\x27s account." in note, note
+assert "Skipping shared rollback" not in note, note
+' "$uod_json_out" "$uod_case_dir/home" "$uod_want_warn" "$uod_want_note" "$uod_want_guidance"; }; then
+    uod_report+=" [$uod_case-json: rc=$uod_json_rc err=$(cat "$uod_case_dir/json.err") out=$uod_json_out]"
+  fi
+
+  if [[ $uod_live_rc -eq 0 ]] ||
+    [[ "$uod_live_err" != *"$uod_want_err"* || "$uod_live_err" != *"$uod_want_note"* ||
+      "$uod_live_err" != *"$uod_want_guidance"* ||
+      "$uod_live_err" != *"Then run the uninstall again from the owner's account."* ]] ||
+    [[ "$uod_live_out" == *"Home uninstall complete."* || "$uod_live_out" == *"Removing"* ]] ||
+    [[ "$(sha256sum -- "${uod_home_files[@]}" 2>/dev/null)" != "$uod_home_before" ]] ||
+    { [[ "$uod_check_kind" == file ]] && [[ "$(sha256sum -- "$uod_check_path" 2>/dev/null)" != "$uod_file_before" ]]; } ||
+    { [[ "$uod_check_kind" == dir ]] && [[ ! -d "$uod_check_path" ]]; } ||
+    { [[ "$uod_check_kind" == fifo ]] && [[ ! -p "$uod_check_path" ]]; } ||
+    [[ -s "$STUB_LOG" ]]; then
+    uod_report+=" [$uod_case-live: rc=$uod_live_rc err=$uod_live_err out=$uod_live_out log=$(cat "$STUB_LOG")]"
+  fi
+done
+
+# Controls: clean machine and foreign-only override.conf + foreign-only Polkit rule still uninstall home files normally.
+for uod_ctrl in clean foreign-only; do
+  uod_ctrl_dir="$uod_dir/ctrl_$uod_ctrl"
+  uod_setup_case "$uod_ctrl_dir"
+  if [[ "$uod_ctrl" == foreign-only ]]; then
+    printf '[Service]\nEnvironment=CUSTOM=1\n' >"$uod_ctrl_dir/shared/getty.d/override.conf"
+    printf '// foreign admin polkit rule\n' >"$uod_ctrl_dir/shared/49-nopasswd.rules"
+  fi
+
+  : >"$STUB_LOG"
+  set +e
+  uod_ctrl_dry="$(uod_run_root "$uod_ctrl_dir" "$uod_ctrl_dir/dry.err" --dry-run)"
+  uod_ctrl_dry_rc=$?
+  uod_ctrl_json="$(uod_run_root "$uod_ctrl_dir" "$uod_ctrl_dir/json.err" --dry-run --json)"
+  uod_ctrl_json_rc=$?
+  uod_ctrl_live="$(uod_run_root "$uod_ctrl_dir" "$uod_ctrl_dir/live.err")"
+  uod_ctrl_live_rc=$?
+  set -e
+  uod_ctrl_live_err="$(cat "$uod_ctrl_dir/live.err")"
+
+  if [[ $uod_ctrl_dry_rc -ne 0 || -s "$uod_ctrl_dir/dry.err" ]] ||
+    [[ "$uod_ctrl_dry" != *"Skipping shared rollback"* ]] ||
+    [[ "$uod_ctrl_dry" != *"Would remove $uod_ctrl_dir/home/.bash_profile."* ]] ||
+    [[ "$uod_ctrl_dry" != *"Would remove $uod_ctrl_dir/home/.local/state/lightxdm/install-choices."* ]]; then
+    uod_report+=" [ctrl-$uod_ctrl-dry: rc=$uod_ctrl_dry_rc err=$(cat "$uod_ctrl_dir/dry.err") out=$uod_ctrl_dry]"
+  fi
+
+  if [[ $uod_ctrl_json_rc -ne 0 || -s "$uod_ctrl_dir/json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["warnings"] == [], d["warnings"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "remove", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_if_empty"] is True, d["state_files"]
+' "$uod_ctrl_json" "$uod_ctrl_dir/home"; }; then
+    uod_report+=" [ctrl-$uod_ctrl-json: rc=$uod_ctrl_json_rc err=$(cat "$uod_ctrl_dir/json.err") out=$uod_ctrl_json]"
+  fi
+
+  if [[ $uod_ctrl_live_rc -ne 0 || -s "$STUB_LOG" ]] ||
+    [[ "$uod_ctrl_live_err" != *"Skipping shared rollback"* || "$uod_ctrl_live_err" == *"Shared login settings are still installed"* ]] ||
+    [[ "$uod_ctrl_live" != *"Home uninstall complete."* ]] ||
+    [[ -e "$uod_ctrl_dir/home/.bash_profile" || -e "$uod_ctrl_dir/home/.local/state/lightxdm/install-choices" ]] ||
+    [[ ! -f "$uod_ctrl_dir/home/.zprofile" ]] ||
+    grep -Fq "lightXDM TTY1 auto-start" "$uod_ctrl_dir/home/.zprofile" ||
+    ! grep -Fq "# user zsh config" "$uod_ctrl_dir/home/.zprofile" ||
+    { [[ "$uod_ctrl" == foreign-only ]] &&
+      { [[ "$(<"$uod_ctrl_dir/shared/getty.d/override.conf")" != $'[Service]\nEnvironment=CUSTOM=1' ]] ||
+        [[ "$(<"$uod_ctrl_dir/shared/49-nopasswd.rules")" != "// foreign admin polkit rule" ]]; }; }; then
+    uod_report+=" [ctrl-$uod_ctrl-live: rc=$uod_ctrl_live_rc err=$uod_ctrl_live_err out=$uod_ctrl_live log=$(cat "$STUB_LOG")]"
+  fi
+done
+
+if [[ -z "$uod_report" ]]; then
+  pass "root uninstall blocks unowned legacy override.conf, Polkit state, and non-regular state entries while preserving clean-machine home cleanup"
+else
+  fail "root uninstall unowned shared state detection:$uod_report"
+fi

@@ -274,6 +274,15 @@ check_tty1_getty() {
   return 1
 }
 
+# True when $1 is the exact three-line override.conf older lightXDM versions wrote.
+# Releases before 1.0 wrote $TERM expanded: one word, or nothing when TERM was unset.
+is_legacy_autologin_override() {
+  local file="$1" lines=() exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I ([$]TERM|[^-[:space:]$][^[:space:]$]*)?$'
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  mapfile -t lines <"$file"
+  [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
+}
+
 # Escape $1 for a double-quoted JSON string value (without surrounding quotes).
 json_escape() {
   local s="$1" out="" i ch code LC_ALL=C

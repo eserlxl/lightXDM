@@ -34,18 +34,6 @@ EOF
   exit 0
 }
 
-is_legacy_autologin_override() {
-  local file="$1"
-  if [[ ! -f "$file" || -L "$file" ]]; then
-    return 1
-  fi
-  local lines=()
-  # Releases before 1.0 wrote $TERM expanded: one word, or nothing when TERM was unset.
-  local exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I ([$]TERM|[^-[:space:]$][^[:space:]$]*)?$'
-  mapfile -t lines < "$file"
-  [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
-}
-
 inspect_login_keyring() {
   LOGIN_KEYRING_STATE="false"
   LOGIN_KEYRING_NOTE=""

@@ -761,10 +761,8 @@ preview_shared_uninstall() {
         autologin_remove_files+=("$override_file")
         autologin_seen=1
       fi
-      if [[ -f "$legacy_override" && ! -L "$legacy_override" && -r "$legacy_override" ]]; then
-        local legacy_lines=() exec_re='^ExecStart=-/usr/bin/agetty --autologin [^-[:space:]:][^[:space:]:]* --noclear %I ([$]TERM|[^-[:space:]$][^[:space:]$]*)?$'
-        mapfile -t legacy_lines < "$legacy_override"
-        if [[ ${#legacy_lines[@]} -eq 3 && "${legacy_lines[0]}" == "[Service]" && "${legacy_lines[1]}" == "ExecStart=" && "${legacy_lines[2]}" =~ $exec_re ]]; then
+      if [[ -f "$legacy_override" || -L "$legacy_override" ]]; then
+        if is_legacy_autologin_override "$legacy_override"; then
           dry_action "Would remove legacy autologin override: $legacy_override."
           autologin_remove_files+=("$legacy_override")
           autologin_seen=1
@@ -772,9 +770,6 @@ preview_shared_uninstall() {
           dry_action "Would keep $legacy_override (not written by lightXDM)."
           autologin_keep_files+=("$legacy_override")
         fi
-      elif [[ -L "$legacy_override" ]]; then
-        dry_action "Would keep $legacy_override (not written by lightXDM)."
-        autologin_keep_files+=("$legacy_override")
       fi
       local autologin_probe status_line remove_file skip_warn
       autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
@@ -1183,10 +1178,11 @@ warn_remaining_keyring_pam() {
 
 shared_login_state_present() {
   local file
-  for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$@" "$OVERRIDE_DIR/lightxdm-autologin.conf"; do
-    [[ -f "$file" || -L "$file" ]] && return 0
+  for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$@" \
+    "$OVERRIDE_DIR/lightxdm-autologin.conf" "${POLKIT_RULE}.lightxdm.bak" "${POLKIT_RULE}.lightxdm.absent"; do
+    [[ -e "$file" || -L "$file" ]] && return 0
   done
-  return 1
+  is_legacy_autologin_override "$OVERRIDE_DIR/override.conf" || is_lightxdm_polkit_rule "$POLKIT_RULE"
 }
 
 main() {
