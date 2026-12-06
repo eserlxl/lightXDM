@@ -559,9 +559,29 @@ if [[ "$1" == daemon-reload ]]; then
   exit "${LM_GETTY_RELOAD_RC:-0}"
 fi
 if [[ "$1" == show && " $* " == *" getty@tty1.service "* ]]; then
+  if [[ -n "${LM_GETTY_SHOW_RAW+x}" ]]; then
+    printf '%s' "$LM_GETTY_SHOW_RAW"
+    exit "${LM_GETTY_SHOW_RC:-0}"
+  fi
+  dropins="${LM_GETTY_DROPINS:-}"
+  if [[ -n "${LM_GETTY_EXEC+x}" ]]; then
+    exec_start="$LM_GETTY_EXEC"
+  else
+    exec_start='/usr/bin/agetty --noreset --noclear - linux'
+    if [[ -n "${OVERRIDE_DIR:-}" && -f "$OVERRIDE_DIR/lightxdm-autologin.conf" ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == ExecStart=* ]]; then
+          val="${line#ExecStart=}"
+          val="${val#-}"
+          val="${val//%I/tty1}"
+          exec_start="$val"
+        fi
+      done <"$OVERRIDE_DIR/lightxdm-autologin.conf"
+      [[ -n "$dropins" ]] || dropins="$OVERRIDE_DIR/lightxdm-autologin.conf"
+    fi
+  fi
   printf 'LoadState=%s\nFragmentPath=%s/getty@.service\nDropInPaths=%s\n' \
-    "${LM_GETTY_LOAD_STATE:-loaded}" "$SYSTEMD_RUN_DIR" "${LM_GETTY_DROPINS:-}"
-  exec_start="${LM_GETTY_EXEC-/usr/bin/agetty --noreset --noclear - linux}"
+    "${LM_GETTY_LOAD_STATE:-loaded}" "$SYSTEMD_RUN_DIR" "$dropins"
   if [[ -n "$exec_start" ]]; then
     printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
       "${exec_start%% *}" "$exec_start"
@@ -1160,6 +1180,161 @@ else
   fail "password switch with overridden autologin (rc=$lm_pw_rc, output=$lm_pw_out)"
 fi
 rm -f "$lm_instance" "$lm_template" "$lm_terminal"
+
+# An autologin switch must verify the loaded command and target account before committing PAM removal or saving choices.
+autologin_verify_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/autologin-verify-$1" check="$1"
+  local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  local instance="$dropins/zz-override.conf" template="$lm_case/getty@.service.d/zz-override login.conf"
+  local terminal="$dropins/90-terminal.conf" source="" paths="" exec_cmd="" show_rc=0 load_state=loaded
+  local expect_msg="" out="" rc=0 use_raw=0 raw_reply="" f=""
+  mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "${template%/*}" "$lm_case/systemd_run"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin" "$lm_case/bin"
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+  cp -- "$choices" "$lm_case/choices.before"
+  printf 'auth include system-local-login\nsession include system-local-login\n' >"$pam/stack"
+  ln -s stack "$pam/login"
+  cp -- "$pam/stack" "$pam/login.lightxdm.bak"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam/stack"
+  chmod 640 "$pam/stack"
+  ln "$pam/stack" "$lm_case/original-stack"
+  printf 'gnome\n' >"$record_dir/pam-keyring"
+  cat >"$terminal" <<'EOF'
+[Service]
+Environment=LANG=C \
+  ExecStart=example
+EOF
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM' >"$dropins/override.conf"
+  if [[ "$check" == password-template ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin olduser tty1\n' >"$dropins/lightxdm-autologin.conf"
+  fi
+  case "$check" in
+    password-instance)
+      source="$instance"
+      exec_cmd='/usr/bin/agetty --noreset --noclear - linux'
+      expect_msg='still requests a password instead of autologin for testuser'
+      ;;
+    password-template)
+      source="$template"
+      # shellcheck disable=SC2016  # systemd argv contains literal \u and ${TERM}.
+      exec_cmd='/sbin/agetty -o -p -- \u --noclear - ${TERM}'
+      expect_msg='still requests a password instead of autologin for testuser'
+      ;;
+    other-user-eq)
+      source="$instance"
+      # shellcheck disable=SC2016  # systemd expands $TERM.
+      exec_cmd='/usr/bin/agetty --autologin=admin --noclear tty1 $TERM'
+      expect_msg='enables autologin for admin instead of testuser'
+      ;;
+    other-user-short)
+      source="$template"
+      exec_cmd='/sbin/agetty -a otheruser tty1'
+      expect_msg='enables autologin for otheruser instead of testuser'
+      ;;
+    query-error)
+      show_rc=1
+      expect_msg='Cannot verify TTY1 autologin for testuser because systemctl could not inspect getty@tty1.service'
+      ;;
+    unreadable-reply)
+      use_raw=1
+      raw_reply=$'Failed to connect to bus\n'
+      expect_msg='Cannot verify TTY1 autologin for testuser because systemctl could not inspect getty@tty1.service'
+      ;;
+    empty-reply)
+      use_raw=1
+      raw_reply=""
+      expect_msg='Cannot verify TTY1 autologin for testuser because systemctl could not inspect getty@tty1.service'
+      ;;
+    empty-exec)
+      exec_cmd=""
+      expect_msg='Cannot verify TTY1 autologin for testuser from the effective ExecStart of getty@tty1.service'
+      ;;
+    custom-wrapper)
+      exec_cmd='/usr/local/bin/tty-login --autologin testuser tty1'
+      expect_msg='Cannot verify TTY1 autologin for testuser from the effective ExecStart of getty@tty1.service'
+      ;;
+    login-options-no-f)
+      # shellcheck disable=SC2016  # systemd argv contains literal \u and ${TERM}.
+      exec_cmd='/sbin/agetty -o -p -- \u --noclear --autologin testuser - ${TERM}'
+      expect_msg='Cannot verify TTY1 autologin for testuser from the effective ExecStart of getty@tty1.service'
+      ;;
+    duplicate-flag)
+      exec_cmd='/usr/bin/agetty --autologin testuser --autologin admin tty1'
+      expect_msg='Cannot verify TTY1 autologin for testuser from the effective ExecStart of getty@tty1.service'
+      ;;
+    bad-unit)
+      # shellcheck disable=SC2016  # systemd expands $TERM.
+      exec_cmd='/usr/bin/agetty --autologin testuser --noclear tty1 $TERM'
+      load_state=bad-setting
+      expect_msg='Cannot verify TTY1 autologin for testuser from the effective ExecStart of getty@tty1.service'
+      ;;
+    match-override)
+      source="$template"
+      # shellcheck disable=SC2016  # systemd argv contains literal \u and ${TERM}.
+      exec_cmd='/sbin/agetty -o -p -f -- \u --noclear --autologin=testuser - ${TERM}'
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin admin tty1\n' >"$instance"
+      ;;
+  esac
+  if [[ -n "$source" ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-%s\n' "$exec_cmd" >"$source"
+    paths="\"$source\" $terminal"
+    for f in "$source" "$terminal"; do
+      printf '# %s\n' "$f"
+      cat -- "$f"
+    done >"$lm_case/getty.cat"
+  fi
+  cp -a -- "$lm_case/etc" "$lm_case/etc.before"
+  cp -a -- "$dropins" "$lm_case/getty.before"
+  : >"$lm_case/getty.log"
+  export LM_GETTY_DROPINS="$paths" LM_GETTY_CAT="$lm_case/getty.cat" \
+    LM_GETTY_SHOW_RC="$show_rc" LM_GETTY_LOAD_STATE="$load_state" LM_SYSCTL_LOG="$lm_case/getty.log"
+  if [[ $use_raw -eq 1 ]]; then
+    unset LM_GETTY_EXEC
+    export LM_GETTY_SHOW_RAW="$raw_reply"
+  else
+    unset LM_GETTY_SHOW_RAW
+    export LM_GETTY_EXEC="$exec_cmd"
+  fi
+  out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" || rc=$?
+  if [[ "$check" == match-override ]]; then
+    if ! { [[ $rc -eq 0 && "$out" == *"Login mode switched to autologin for testuser"* &&
+      "$out" != *"overrides autologin"* && -f "$dropins/lightxdm-autologin.conf" &&
+      ! -e "$dropins/override.conf" && ! -e "$record_dir/pam-keyring" ]] &&
+      ! grep -Fq 'pam_gnome_keyring.so' "$pam/login" &&
+      grep -Fxq 'no_keyring=1' "$choices"; }; then
+      echo "rc=$rc out=$out"
+      return 1
+    fi
+    return 0
+  fi
+  local log_lines
+  log_lines="$(cat "$lm_case/getty.log")"
+  if [[ $rc -eq 0 || "$out" == *"Login mode switched"* || "$out" == *"Autologin enabled for"* ||
+    "$out" != *"$expect_msg"* ||
+    ( -n "$source" && ( "$out" != *"ExecStart is set in $source"* || "$out" == *"$terminal"* ) ) ||
+    "$log_lines" != *$'systemctl daemon-reload\nsystemctl show'*$'systemctl daemon-reload'* ]]; then
+    echo "rc=$rc log=$log_lines out=$out"
+    return 1
+  fi
+  diff -r --no-dereference -- "$lm_case/etc.before" "$lm_case/etc" &&
+    diff -r --no-dereference -- "$lm_case/getty.before" "$dropins" &&
+    [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
+    cmp -- "$choices" "$lm_case/choices.before"
+)
+for lm_auto_check in password-instance password-template other-user-eq other-user-short query-error unreadable-reply empty-reply empty-exec custom-wrapper login-options-no-f duplicate-flag bad-unit match-override; do
+  if output="$(autologin_verify_case "$lm_auto_check" 2>&1)"; then
+    if [[ "$lm_auto_check" == match-override ]]; then
+      pass "autologin switch succeeds when the effective getty matches the target account"
+    else
+      pass "autologin switch verification ($lm_auto_check) fails and restores prior managed files and choices"
+    fi
+  else
+    fail "autologin switch verification ($lm_auto_check): $output"
+  fi
+done
 
 rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
 cat >"$lm_case/etc/pam.d/login" <<EOF

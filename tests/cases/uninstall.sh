@@ -1183,6 +1183,167 @@ else
   done
 fi
 
+# Case 15c: standalone enable-autologin.sh verifies the loaded account when systemd is running,
+# rolls back managed files on mismatch or manager failure, and describes disk writes when offline.
+auto_live_case() (
+  local root="$TMP_DIR/autologin_verify" bin="$TMP_DIR/autologin_verify/bin"
+  local case_dir="" dropins="" log="" out="" rc=0 mode="" exec_cmd=""
+  local owner_uid="$((EUID == 0 ? 1000 : EUID))"
+  rm -rf "$root"
+  mkdir -p "$bin" "$root/run"
+  cat >"$bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\$1" == passwd && "\$2" == test.user ]] || exit 2
+printf 'test.user:x:%s:%s::%s:/bin/bash\n' "$owner_uid" "$owner_uid" "\$HOME"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$AUTO_SYSCTL_LOG"
+case "${1:-}" in
+  is-enabled)
+    echo enabled
+    exit 0
+    ;;
+  daemon-reload)
+    exit "${AUTO_RELOAD_RC:-0}"
+    ;;
+  show)
+    if [[ -n "${AUTO_SHOW_RAW+x}" ]]; then
+      printf '%s' "$AUTO_SHOW_RAW"
+      exit "${AUTO_SHOW_RC:-0}"
+    fi
+    printf 'LoadState=%s\nFragmentPath=%s/getty@.service\nDropInPaths=%s\n' \
+      "${AUTO_LOAD_STATE:-loaded}" "$SYSTEMD_RUN_DIR" "${AUTO_DROPINS:-}"
+    if [[ -n "${AUTO_EXEC:-}" ]]; then
+      printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
+        "${AUTO_EXEC%% *}" "$AUTO_EXEC"
+    else
+      echo 'ExecStart='
+    fi
+    exit "${AUTO_SHOW_RC:-0}"
+    ;;
+  cat)
+    [[ -n "${AUTO_CAT:-}" && -f "$AUTO_CAT" ]] && cat -- "$AUTO_CAT"
+    exit 0
+    ;;
+esac
+exit 1
+EOF
+  chmod +x "$bin/getent" "$bin/systemctl"
+
+  for mode in match-standard match-short match-login-opts fail-password fail-dot-user fail-unreadable offline; do
+    case_dir="$root/$mode"
+    dropins="$case_dir/getty.d"
+    log="$case_dir/systemctl.log"
+    mkdir -p "$case_dir"
+    : >"$log"
+    printf '#%%PAM-1.0\n' >"$case_dir/login"
+    if [[ "$mode" != fail-dot-user ]]; then
+      mkdir -p "$dropins"
+      # shellcheck disable=SC2016  # systemd expands $TERM.
+      printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM' >"$dropins/override.conf"
+    fi
+    if [[ "$mode" == fail-password ]]; then
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin olduser tty1\n' >"$dropins/lightxdm-autologin.conf"
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --noreset --noclear - linux\n' >"$dropins/zz-password.conf"
+      {
+        printf '# %s\n' "$dropins/zz-password.conf"
+        cat -- "$dropins/zz-password.conf"
+      } >"$case_dir/getty.cat"
+    elif [[ "$mode" == offline ]]; then
+      printf '[Service]\nExecStart=/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
+    fi
+    if [[ -d "$dropins" ]]; then
+      cp -a -- "$dropins" "$case_dir/getty.before"
+    fi
+    rc=0
+    case "$mode" in
+      match-standard)
+        # shellcheck disable=SC2016  # systemd expands $TERM.
+        exec_cmd='/usr/bin/agetty --autologin test.user --noclear tty1 $TERM'
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_EXEC="$exec_cmd" AUTO_DROPINS="$dropins/lightxdm-autologin.conf" \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        [[ $rc -eq 0 && -f "$dropins/lightxdm-autologin.conf" && ! -e "$dropins/override.conf" &&
+          "$out" == *"Autologin enabled for user test.user on tty1. Change will take effect at the next login or reboot."* ]] || { echo "$mode: rc=$rc out=$out"; return 1; }
+        ;;
+      match-short)
+        # shellcheck disable=SC2016  # systemd expands $TERM.
+        exec_cmd='/sbin/agetty -a test.user --noclear %I $TERM'
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_EXEC="$exec_cmd" AUTO_DROPINS="$dropins/lightxdm-autologin.conf" \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        [[ $rc -eq 0 && "$out" == *"Autologin enabled for user test.user on tty1."* ]] || { echo "$mode: rc=$rc out=$out"; return 1; }
+        ;;
+      match-login-opts)
+        # shellcheck disable=SC2016  # systemd argv contains literal \u and ${TERM}.
+        exec_cmd='/sbin/agetty -o -p -f -- \u --noclear --autologin=test.user - ${TERM}'
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_EXEC="$exec_cmd" AUTO_DROPINS="$dropins/lightxdm-autologin.conf" \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        [[ $rc -eq 0 && "$out" == *"Autologin enabled for user test.user on tty1."* ]] || { echo "$mode: rc=$rc out=$out"; return 1; }
+        ;;
+      fail-password)
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_EXEC='/usr/bin/agetty --noreset --noclear - linux' \
+          AUTO_DROPINS="$dropins/zz-password.conf" AUTO_CAT="$case_dir/getty.cat" \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        if ! { [[ $rc -ne 0 && "$out" == *"still requests a password instead of autologin for test.user"* &&
+          "$out" == *"ExecStart is set in $dropins/zz-password.conf"* &&
+          "$out" != *"Autologin enabled for"* &&
+          "$(<"$log")" == *$'daemon-reload\nshow'*$'daemon-reload'* ]] &&
+          diff -r --no-dereference -- "$case_dir/getty.before" "$dropins"; }; then
+          echo "$mode: rc=$rc log=$(<"$log") out=$out"
+          return 1
+        fi
+        ;;
+      fail-dot-user)
+        # Literal comparison must reject testXuser when the target user is test.user, and remove the created directory.
+        # shellcheck disable=SC2016  # systemd expands $TERM.
+        exec_cmd='/usr/bin/agetty --autologin testXuser --noclear tty1 $TERM'
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_EXEC="$exec_cmd" \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        if [[ $rc -eq 0 || -e "$dropins" ||
+          "$out" != *"enables autologin for testXuser instead of test.user"* ||
+          "$out" == *"Autologin enabled for"* ]]; then
+          echo "$mode: rc=$rc out=$out"
+          return 1
+        fi
+        ;;
+      fail-unreadable)
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_SHOW_RAW=$'Access denied\n' AUTO_SHOW_RC=1 \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        if ! { [[ $rc -ne 0 && "$out" == *"Cannot verify TTY1 autologin for test.user because systemctl could not inspect getty@tty1.service"* &&
+          "$out" != *"Autologin enabled for"* ]] &&
+          diff -r --no-dereference -- "$case_dir/getty.before" "$dropins"; }; then
+          echo "$mode: rc=$rc out=$out"
+          return 1
+        fi
+        ;;
+      offline)
+        out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$case_dir/no-run" \
+          AUTO_SYSCTL_LOG="$log" AUTO_RELOAD_RC=1 AUTO_SHOW_RC=1 \
+          bash "$sim_autologin" test.user 2>&1)" || rc=$?
+        [[ $rc -eq 0 && -f "$dropins/lightxdm-autologin.conf" && ! -e "$dropins/override.conf" &&
+          "$(cat "$log")" == $'is-enabled getty@tty1.service\ndaemon-reload' &&
+          "$out" == *"Warning: $dropins/zz-later.conf overrides autologin"* &&
+          "$out" == *"$dropins/lightxdm-autologin.conf"* &&
+          "$out" == *"systemd is not running"* &&
+          "$out" == *"written to disk"* &&
+          "$out" == *"not verified"* &&
+          "$out" != *"on tty1. Change will take effect at the next login or reboot."* ]] || { echo "$mode: rc=$rc log=$(cat "$log") out=$out"; return 1; }
+        ;;
+    esac
+  done
+)
+if output="$(auto_live_case 2>&1)"; then
+  pass "standalone enable-autologin.sh verifies live effective account with rollback and describes offline disk writes"
+else
+  fail "standalone enable-autologin.sh live/offline verification: $output"
+fi
+
 # Case 16: configure_pam creates LOGIN_FILE.lightxdm.bak once and preserves it across reruns
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 write_stock_login

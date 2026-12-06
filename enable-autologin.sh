@@ -97,11 +97,18 @@ dropin_enables_autologin() {
   [[ $enabled -eq 1 ]]
 }
 
-verify_tty1_password_login() {
-  local unit=getty@tty1.service properties name value load_state="" fragment="" dropins query_ok=1 LC_ALL=C
+verify_tty1_login() {
+  local want_user="${1:-}"
+  local unit=getty@tty1.service properties line name value load_state="" fragment="" dropins query_ok=1 LC_ALL=C
   local -a starts=()
   properties="$(systemctl show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart "$unit")" || query_ok=0
-  while IFS='=' read -r name value; do
+  while IFS= read -r line; do
+    if [[ "$line" != *=* ]]; then
+      query_ok=0
+      continue
+    fi
+    name="${line%%=*}"
+    value="${line#*=}"
     case "$name" in
       LoadState) load_state="$value" ;;
       FragmentPath) fragment="$value" ;;
@@ -113,24 +120,49 @@ verify_tty1_password_login() {
 
   # systemctl show joins argv with spaces, including older getty templates' -o argument.
   # Confirm a direct console agetty with ordinary login arguments. A wrapper or custom
-  # login program can bypass the password prompt without using --autologin.
+  # login program can bypass the password prompt without using --autologin, or request
+  # a password or another account despite --autologin.
   local exec_re='^\{ path=(/usr)?/s?bin/agetty ; argv\[\]=[^ ;]+ ([^;]+) ; ignore_errors=(yes|no) ; [^{}]* \}$'
-  local option='(--(noclear|noreset|noissue|keep-baud)|-o (-p )?-- \\u)'
+  local pw_option='(--(noclear|noreset|noissue|keep-baud)|-o (-p )?-- \\u)'
+  local auto_option='(--(noclear|noreset|noissue|keep-baud)|-o ((-p )?-f|-f -p) -- \\u)'
+  local auto_flag='(--autologin[ =]|-a )([^-[:space:]][^[:space:]]*)'
   # shellcheck disable=SC2016  # the term pattern matches a literal $TERM or ${TERM} argument
   local speed='[0-9]+(,[0-9]+)*' term='(\$TERM|\$\{TERM\}|[[:alnum:]][[:alnum:]_.+-]*)'
-  local port='(-|tty1|%I)' args_re
-  args_re="^($option )*(($speed )?$port|$port $speed)( $term)?$"
-  if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]] &&
-    [[ ${BASH_REMATCH[2]} =~ $args_re ]]; then
-    return 0
+  local port='(-|tty1|%I)' pw_args_re auto_args_re args="" effective_user="" is_password=0
+  pw_args_re="^($pw_option )*(($speed )?$port|$port $speed)( $term)?$"
+  auto_args_re="^($auto_option )*$auto_flag ($auto_option )*(($speed )?$port|$port $speed)( $term)?$"
+  if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]]; then
+    args="${BASH_REMATCH[2]}"
+    if [[ -z "$want_user" ]]; then
+      if [[ "$args" =~ $pw_args_re ]]; then
+        return 0
+      fi
+    elif [[ "$args" =~ $auto_args_re && "ExecStart= $args" =~ $AUTOLOGIN_EXEC_RE ]]; then
+      effective_user="${BASH_REMATCH[3]}"
+      if [[ "$effective_user" == "$want_user" ]]; then
+        return 0
+      fi
+    elif [[ "$args" =~ $pw_args_re ]]; then
+      is_password=1
+    fi
   fi
 
-  if [[ $query_ok -ne 1 ]]; then
-    echo "Error: Cannot verify TTY1 password login because systemctl could not inspect $unit." >&2
-  elif [[ "ExecStart=${starts[*]}" =~ $AUTOLOGIN_EXEC_RE ]]; then
-    echo "Error: The effective ExecStart of $unit still enables autologin." >&2
+  if [[ -z "$want_user" ]]; then
+    if [[ $query_ok -ne 1 ]]; then
+      echo "Error: Cannot verify TTY1 password login because systemctl could not inspect $unit." >&2
+    elif [[ "ExecStart=${starts[*]}" =~ $AUTOLOGIN_EXEC_RE ]]; then
+      echo "Error: The effective ExecStart of $unit still enables autologin." >&2
+    else
+      echo "Error: Cannot verify TTY1 password login from the effective ExecStart of $unit." >&2
+    fi
+  elif [[ $query_ok -ne 1 ]]; then
+    echo "Error: Cannot verify TTY1 autologin for $want_user because systemctl could not inspect $unit." >&2
+  elif [[ -n "$effective_user" ]]; then
+    echo "Error: The effective ExecStart of $unit enables autologin for $effective_user instead of $want_user." >&2
+  elif [[ $is_password -eq 1 ]]; then
+    echo "Error: The effective ExecStart of $unit still requests a password instead of autologin for $want_user." >&2
   else
-    echo "Error: Cannot verify TTY1 password login from the effective ExecStart of $unit." >&2
+    echo "Error: Cannot verify TTY1 autologin for $want_user from the effective ExecStart of $unit." >&2
   fi
   # With a single loaded command, the last [Service] ExecStart in systemctl cat
   # names its source. Keep the manager's paths for units we cannot attribute.
@@ -318,7 +350,7 @@ disable_autologin() {
       echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
       return 1
     fi
-    verify_tty1_password_login
+    verify_tty1_login
     return
   fi
   local drop_in LC_ALL=C
@@ -340,9 +372,13 @@ disable_autologin() {
   return 0
 }
 
-reload_autologin() {
+autologin_is_offline() {
   # Standalone enable also supports preparing an offline system.
-  systemctl daemon-reload || [[ "$1" != --remove-keyring && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
+  [[ "${1:-}" != --remove-keyring && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
+}
+
+reload_autologin() {
+  systemctl daemon-reload || autologin_is_offline "${1:-}"
 }
 
 restore_autologin_file() {
@@ -445,11 +481,16 @@ publish_autologin() (
   if [[ "$cleanup" == --remove-keyring ]]; then
     restore_count=${#paths[@]}
     uninstall_login_pam 1 "$pam_backup" || return 1
-    warn_remaining_keyring_pam
   fi
   if ! reload_autologin "$cleanup"; then
     echo "Error: Could not reload the TTY1 autologin configuration." >&2
     return 1
+  fi
+  if ! autologin_is_offline "$cleanup"; then
+    verify_tty1_login "$user" || return 1
+  fi
+  if [[ "$cleanup" == --remove-keyring ]]; then
+    warn_remaining_keyring_pam
   fi
 )
 
@@ -561,14 +602,18 @@ change_autologin() {
 
   validate_override_paths 1 || exit 1
   publish_autologin "$target_user" "${2:-}" || return 1
-  local drop_in LC_ALL=C
-  for drop_in in "$OVERRIDE_DIR"/*.conf; do
-    if [[ -f "$drop_in" && "$drop_in" > "$OVERRIDE_FILE" ]] &&
-      grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
-      echo "Warning: $drop_in overrides autologin with a later ExecStart= setting."
-    fi
-  done
-  echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
+  if autologin_is_offline "${2:-}"; then
+    local drop_in LC_ALL=C
+    for drop_in in "$OVERRIDE_DIR"/*.conf; do
+      if [[ -f "$drop_in" && "$drop_in" > "$OVERRIDE_FILE" ]] &&
+        grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
+        echo "Warning: $drop_in overrides autologin with a later ExecStart= setting."
+      fi
+    done
+    echo "Autologin enabled for user $target_user in $OVERRIDE_FILE (systemd is not running; drop-in written to disk, effective getty@tty1.service command not verified)."
+  else
+    echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
+  fi
   warn_keyring_unlock
 }
 
