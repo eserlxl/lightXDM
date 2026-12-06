@@ -7167,3 +7167,219 @@ if [[ -z "$unr_bak_report" ]]; then
 else
   fail "uninstall unreadable dotfile backup handling:$unr_bak_report"
 fi
+
+# Case 58: Dry-run previews propagate home access failures (unsearchable ~/.config or
+# ~/.config/autostart, unreadable installed-dotfiles, and unsearchable state_dir) so
+# installed-dotfiles, .lightxdm-state-home and machine login ownership stay preserved,
+# while accessible homes keep existing preview output and JSON schemas unchanged.
+inacc_dir="$TMP_DIR/dry_inaccessible_home"
+inacc_owner_dir="$inacc_dir/owner"
+inacc_owner_file="$inacc_owner_dir/owner-uid"
+rm -rf -- "$inacc_dir"
+mkdir -p "$inacc_owner_dir"
+chmod 755 "$inacc_owner_dir"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$inacc_owner_file"
+chmod 644 "$inacc_owner_file"
+
+inacc_run_dry() {
+  local home="$1" err_file="$2"
+  shift 2
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$home" TARGET_HOME="$home" \
+    MACHINE_OWNER_FILE="$inacc_owner_file" \
+    PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$inacc_dir/missing-login" \
+    GNOME_SESSION_TYPE_DEST="$inacc_dir/missing-gnome" \
+    PAM_KEYRING_STATE="$inacc_dir/missing-kr" \
+    PAM_LOGIN_BASE_STATE="$inacc_dir/missing-base" \
+    DM_STATE_FILE="$inacc_dir/missing-dm" \
+    OVERRIDE_DIR="$inacc_dir/missing-getty" \
+    POLKIT_RULE="$inacc_dir/missing-polkit" \
+    bash "$REPO_ROOT/uninstall.sh" "$@" 2>"$err_file"
+}
+
+inacc_report=""
+
+if [[ $EUID -ne 0 ]]; then
+  for inacc_case in config-dir autostart-dir installed-dotfiles state-dir; do
+    inacc_home="$inacc_dir/${inacc_case}_home"
+    inacc_state="$inacc_dir/${inacc_case}_state"
+    mkdir -p "$inacc_home/.config/autostart" "$inacc_state/lightxdm"
+    printf '%s\n' "$inacc_state" >"$inacc_home/.lightxdm-state-home"
+    printf '0000000000000000000000000000000000000000000000000000000000000000  .config/autostart/lightxdm-gpg-agent-tty.desktop\n' \
+      >"$inacc_state/lightxdm/installed-dotfiles"
+    cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" \
+      "$inacc_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+
+    case "$inacc_case" in
+      config-dir)
+        inacc_restore_path="$inacc_home/.config"
+        inacc_restore_mode=755
+        inacc_want_state_status=keep
+        inacc_want_record_status=keep
+        inacc_want_dotfile_action=unknown-needs-root
+        ;;
+      autostart-dir)
+        inacc_restore_path="$inacc_home/.config/autostart"
+        inacc_restore_mode=755
+        inacc_want_state_status=keep
+        inacc_want_record_status=keep
+        inacc_want_dotfile_action=unknown-needs-root
+        ;;
+      installed-dotfiles)
+        inacc_restore_path="$inacc_state/lightxdm/installed-dotfiles"
+        inacc_restore_mode=600
+        inacc_want_state_status=keep
+        inacc_want_record_status=keep
+        inacc_want_dotfile_action=remove
+        ;;
+      state-dir)
+        inacc_restore_path="$inacc_state/lightxdm"
+        inacc_restore_mode=755
+        inacc_want_state_status=unknown-needs-root
+        inacc_want_record_status=unknown-needs-root
+        inacc_want_dotfile_action=remove
+        ;;
+    esac
+    chmod 000 -- "$inacc_restore_path"
+
+    set +e
+    inacc_dry_out="$(inacc_run_dry "$inacc_home" "$inacc_dir/${inacc_case}.dry.err" --dry-run)"
+    inacc_dry_rc=$?
+    inacc_json_out="$(inacc_run_dry "$inacc_home" "$inacc_dir/${inacc_case}.json.err" --dry-run --json)"
+    inacc_json_rc=$?
+    # shellcheck disable=SC2016  # expand inside the child shell
+    inacc_live_out="$(
+      env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$inacc_home" TARGET_HOME="$inacc_home" \
+        bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1
+    )"
+    inacc_live_rc=$?
+    inacc_helper_out=""
+    if [[ "$inacc_case" == state-dir ]]; then
+      # shellcheck disable=SC2016  # expand inside the child shell
+      inacc_helper_out="$(
+        env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+          HOME="$inacc_home" TARGET_HOME="$inacc_home" \
+          bash -c '
+            source "$1/uninstall.sh"
+            DRY_RUN_JSON=1
+            DRY_NEEDS_ROOT=false
+            DRY_STATE_FILE_JSON=()
+            set +e
+            cleanup_home_state_dir 1 absent "$2" 0
+            rc=$?
+            printf "%d|%s|%s|%s|%d\n" "$rc" "$DRY_NEEDS_ROOT" "$DRY_STATE_DIR_STATUS" "$DRY_STATE_DIR_REMOVE" "${#DRY_STATE_FILE_JSON[@]}"
+          ' _ "$REPO_ROOT" "$inacc_state/lightxdm" 2>/dev/null
+      )"
+    fi
+    set -e
+    chmod "$inacc_restore_mode" -- "$inacc_restore_path"
+    inacc_dry_err="$(cat "$inacc_dir/${inacc_case}.dry.err")"
+
+    if [[ $inacc_dry_rc -ne 0 ]] ||
+      [[ "$inacc_dry_out" == *"Would remove $inacc_state/lightxdm/installed-dotfiles."* ]] ||
+      [[ "$inacc_dry_out" == *"Would remove $inacc_home/.lightxdm-state-home."* ]] ||
+      [[ "$inacc_dry_out" == *"Would release machine login ownership after a successful uninstall."* ]] ||
+      { [[ "$inacc_want_record_status" == keep ]] &&
+        [[ "$inacc_dry_out" != *"Would keep $inacc_state/lightxdm/installed-dotfiles for retry."* ]]; } ||
+      { [[ "$inacc_case" == config-dir || "$inacc_case" == autostart-dir ]] &&
+        [[ "$inacc_dry_out" != *"Skipped check on $inacc_home/.config/autostart/lightxdm-gpg-agent-tty.desktop (parent directory unsearchable without root)."* ]]; } ||
+      { [[ "$inacc_case" == installed-dotfiles ]] &&
+        [[ "$inacc_dry_err" != *"Warning: Cannot read $inacc_state/lightxdm/installed-dotfiles to locate installed GPG autostart entries."* ]]; } ||
+      { [[ "$inacc_case" == state-dir ]] &&
+        [[ "$inacc_dry_err" != *"Warning: Cannot read $inacc_state/lightxdm; skipping state file lookup."* ]]; }; then
+      inacc_report+=" [$inacc_case-dry: rc=$inacc_dry_rc err=$inacc_dry_err out=$inacc_dry_out]"
+    fi
+
+    if [[ $inacc_json_rc -ne 0 || -s "$inacc_dir/${inacc_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, state, case_name = sys.argv[2], sys.argv[3], sys.argv[4]
+want_state, want_rec, want_df = sys.argv[5], sys.argv[6], sys.argv[7]
+assert d["needs_root"] is True, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".config/autostart/lightxdm-gpg-agent-tty.desktop"]["action"] == want_df, dots
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm", sf
+assert sf["status"] == want_state, sf
+assert sf["remove_dir_if_empty"] is False, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == want_rec, sfiles
+assert sfiles.get(".lightxdm-state-home") != "remove", sfiles
+if case_name == "state-dir":
+    for name in ("installed-shell-hooks", "startx-attempts", "install-choices", "installed-dotfiles"):
+        assert sfiles[name] == "unknown-needs-root", sfiles
+assert not any(f"Would remove {state}/lightxdm/installed-dotfiles." == a for a in d["actions"]), d["actions"]
+assert not any(f"Would remove {home}/.lightxdm-state-home." == a for a in d["actions"]), d["actions"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$inacc_json_out" "$inacc_home" "$inacc_state" "$inacc_case" \
+        "$inacc_want_state_status" "$inacc_want_record_status" "$inacc_want_dotfile_action"; }; then
+      inacc_report+=" [$inacc_case-json: rc=$inacc_json_rc err=$(cat "$inacc_dir/${inacc_case}.json.err") out=$inacc_json_out]"
+    fi
+
+    if [[ "$inacc_case" == state-dir && "$inacc_helper_out" != "1|true|unknown-needs-root|false|3" ]]; then
+      inacc_report+=" [state-dir-helper: out=$inacc_helper_out]"
+    fi
+
+    if [[ $inacc_live_rc -eq 0 ]] ||
+      [[ ! -f "$inacc_state/lightxdm/installed-dotfiles" || ! -f "$inacc_home/.lightxdm-state-home" ]]; then
+      inacc_report+=" [$inacc_case-live: rc=$inacc_live_rc out=$inacc_live_out]"
+    fi
+  done
+fi
+
+# Accessible home control case: preview output and JSON schema remain unchanged.
+inacc_ok_home="$inacc_dir/accessible_home"
+inacc_ok_state="$inacc_dir/accessible_state"
+mkdir -p "$inacc_ok_home/.config/autostart" "$inacc_ok_state/lightxdm"
+printf '%s\n' "$inacc_ok_state" >"$inacc_ok_home/.lightxdm-state-home"
+printf '0000000000000000000000000000000000000000000000000000000000000000  .config/autostart/lightxdm-gpg-agent-tty.desktop\n' \
+  >"$inacc_ok_state/lightxdm/installed-dotfiles"
+cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" \
+  "$inacc_ok_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+
+set +e
+inacc_ok_dry_out="$(inacc_run_dry "$inacc_ok_home" "$inacc_dir/ok.dry.err" --dry-run)"
+inacc_ok_dry_rc=$?
+inacc_ok_json_out="$(inacc_run_dry "$inacc_ok_home" "$inacc_dir/ok.json.err" --dry-run --json)"
+inacc_ok_json_rc=$?
+set -e
+
+if [[ $inacc_ok_dry_rc -ne 0 || -s "$inacc_dir/ok.dry.err" ]] ||
+  [[ "$inacc_ok_dry_out" != *"Would remove $inacc_ok_home/.config/autostart/lightxdm-gpg-agent-tty.desktop."* ]] ||
+  [[ "$inacc_ok_dry_out" != *"Would remove $inacc_ok_state/lightxdm/installed-dotfiles."* ]] ||
+  [[ "$inacc_ok_dry_out" != *"Would remove $inacc_ok_state/lightxdm if empty."* ]] ||
+  [[ "$inacc_ok_dry_out" != *"Would remove $inacc_ok_home/.lightxdm-state-home."* ]] ||
+  [[ "$inacc_ok_dry_out" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+  inacc_report+=" [accessible-dry: rc=$inacc_ok_dry_rc err=$(cat "$inacc_dir/ok.dry.err") out=$inacc_ok_dry_out]"
+fi
+
+if [[ $inacc_ok_json_rc -ne 0 || -s "$inacc_dir/ok.json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+state = sys.argv[2]
+assert d["mode"] == "uninstall-dry-run", d
+assert d["needs_root"] is False, d
+assert d["warnings"] == [], d["warnings"]
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".config/autostart/lightxdm-gpg-agent-tty.desktop"]["action"] == "remove", dots
+sf = d["state_files"]
+assert sf["dir"] == f"{state}/lightxdm", sf
+assert sf["status"] == "remove", sf
+assert sf["remove_dir_if_empty"] is True, sf
+sfiles = {x["name"]: x["status"] for x in sf["files"]}
+assert sfiles["installed-dotfiles"] == "remove", sfiles
+assert sfiles[".lightxdm-state-home"] == "remove", sfiles
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+' "$inacc_ok_json_out" "$inacc_ok_state"; }; then
+  inacc_report+=" [accessible-json: rc=$inacc_ok_json_rc err=$(cat "$inacc_dir/ok.json.err") out=$inacc_ok_json_out]"
+fi
+
+if [[ -z "$inacc_report" ]]; then
+  pass "uninstall --dry-run keeps state records and ownership when home paths are inaccessible and preserves accessible preview output"
+else
+  fail "uninstall --dry-run inaccessible home path handling:$inacc_report"
+fi

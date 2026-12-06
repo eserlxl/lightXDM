@@ -736,6 +736,7 @@ cleanup_home_dotfiles() {
       dry_warn_err "Warning: Cannot read $path to locate installed GPG autostart entries."
       [[ $dry_run -eq 1 ]] || return 1
       DRY_NEEDS_ROOT=true
+      dotfile_status=1
       continue
     fi
     while IFS= read -r line; do
@@ -766,6 +767,7 @@ cleanup_home_dotfiles() {
         if [[ $dry_run -eq 1 ]]; then
           dry_action "Skipped check on $path (parent directory unsearchable without root)."
           DRY_NEEDS_ROOT=true
+          dotfile_status=1
           append_dry_dotfile_json "$dotfile" "$path" "unknown-needs-root" false false false ""
         else
           dry_warn_err "Warning: Cannot access parent directory of $path; skipping dotfile cleanup."
@@ -968,12 +970,14 @@ cleanup_home_state_dir() {
       DRY_STATE_DIR_STATUS="refused-symlink-dir"
     elif [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $state_dir; skipping state file lookup."
-      [[ $dry_run -eq 1 ]] || return 1
-      DRY_NEEDS_ROOT=true
-      DRY_STATE_DIR_STATUS="unknown-needs-root"
-      for state_file in "${state_files[@]}"; do
-        append_dry_state_file_json "$state_file" "$state_dir/$state_file" "unknown-needs-root"
-      done
+      if [[ $dry_run -eq 1 ]]; then
+        DRY_NEEDS_ROOT=true
+        DRY_STATE_DIR_STATUS="unknown-needs-root"
+        for state_file in "${state_files[@]}"; do
+          append_dry_state_file_json "$state_file" "$state_dir/$state_file" "unknown-needs-root"
+        done
+      fi
+      return 1
     elif [[ $dry_run -eq 1 ]]; then
       for state_file in "${state_files[@]}"; do
         append_dry_state_file_json "$state_file" "$state_dir/$state_file" "absent"
