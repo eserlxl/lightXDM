@@ -1,0 +1,1443 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/doctor.sh: Installer doctor reporting and check helpers
+
+# Emit a diagnostic check as prose immediately when $1==0, or buffer (name, status, detail) when $1==1.
+diag_record_check() {
+  local json_mode="$1" name="$2" status="$3" detail="$4" prose_override="${5-}"
+  if [[ $json_mode -eq 1 ]]; then
+    _DIAG_CHECKS+=("$name" "$status" "$detail")
+    return 0
+  fi
+  if [[ -n "$prose_override" ]]; then
+    printf '%s: %s\n' "$name" "$prose_override"
+    return 0
+  fi
+  local label="$status"
+  case "$status" in
+    warn) label="WARN" ;;
+    fail) label="FAIL" ;;
+  esac
+  if [[ -n "$detail" ]]; then
+    printf '%s: %s (%s)\n' "$name" "$label" "$detail"
+  else
+    printf '%s: %s\n' "$name" "$label"
+  fi
+}
+
+# Record the same next-boot check for --preflight and --doctor.
+diag_tty1_getty() {
+  local state="" detail=""
+  if tty1_getty_ready state detail; then
+    diag_record_check "$1" "getty@tty1.service" "ok" "$state"
+  else
+    diag_record_check "$1" "getty@tty1.service" "fail" "$state — $detail"
+    return 1
+  fi
+}
+
+# Print "checks" JSON array property from flat (name, status, detail) triples in $@.
+print_diag_checks_json() {
+  local count=0 comma=""
+  printf '  "checks": [\n'
+  while [[ $# -ge 3 ]]; do
+    printf '%s    {"name": %s, "status": %s, "detail": %s}' \
+      "$comma" "$(json_str "$1")" "$(json_str "$2")" "$(json_str "$3")"
+    comma=$',\n'
+    shift 3
+    count=$((count + 1))
+  done
+  if [[ $count -gt 0 ]]; then
+    printf '\n'
+  fi
+  printf '  ]\n'
+}
+
+# Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
+run_doctor() {
+  local json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+  _DIAG_CHECKS=()
+
+  local LC_ALL=C issues=0 warnings=0 diag_msg=""
+  local install_cmd update_cmd recover_cmd
+  install_cmd="$(script_cmd install.sh)"
+  if command -v lightxdm-update >/dev/null 2>&1; then
+    update_cmd="lightxdm-update"
+  else
+    update_cmd="$install_cmd --update"
+  fi
+
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
+  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
+  local home_reason="" home_wait=""
+  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
+    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
+    issues=$((issues + 1))
+    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed.
+    home_wait=" once the Home directory check passes"
+  fi
+  # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
+  # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it. When
+  # that check's remedy unmasks a display manager masked for this boot only, they run once it is unmasked: the unit is
+  # then enabled, which they disable (and the check fails until they do).
+  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait=""
+  if command -v systemctl >/dev/null 2>&1; then
+    local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
+    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
+    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
+      dm_state_bad="$dm_state_dir is not a directory"
+    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE is not a regular file"
+    elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+      dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+        [[ -n "$dm_unit" ]] || continue
+        local dm_short="${dm_unit%.service}"
+        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+          enabled_dms+=("$dm_short")
+        fi
+      done < <(recorded_dm_units "$dm_state_content")
+    elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
+      dm_state_unreadable=1
+    fi
+    if ! display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
+      display_manager_losses dm_unit_what "${enabled_dms[@]}"
+      dm_unit_fix="point the unit link directly at a regular file with the same unit name before retrying"
+    fi
+  fi
+  if [[ -n "$dm_unit_what" ]]; then
+    dm_wait=" once the Display managers check passes"
+    [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
+    [[ -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
+  fi
+
+  local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
+  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  choices_file="$(install_choices_file)"
+  state_path_is_safe "$choices_file" || choices_parent_rc=$?
+  if read_install_choices "$choices_file"; then
+    choices_kind="readable"
+    de="$SAVED_CHOICES_DE"
+    no_packages="$SAVED_CHOICES_NO_PACKAGES"
+    saved_keyring="$SAVED_CHOICES_KEYRING"
+    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || choices_no_keyring=1
+  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
+    choices_kind="symlink-ignored"
+    # A re-run replaces a symlinked install-choices file in a state directory lightXDM can write (one it cannot write,
+    # where every reader stops as well, is named first with its remedy), but save_install_choices refuses a symlinked
+    # or non-directory parent, so those need fixing by hand first. A state path made a real directory again can bring
+    # back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does not stop on
+    # display-manager.service; only the install's mv -T replaces a symlinked install-choices, which --update never
+    # reads through.
+    if [[ $choices_parent_rc -eq 1 ]]; then
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s%s' "$PATH_ISSUE_AT" "$update_cmd" "$home_wait"
+    elif check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is a symlink and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+        "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $choices_parent_rc -eq 2 ]]; then
+    choices_kind="not-dir"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
+    choices_kind="not-regular"
+    # The re-run's mv -T cannot replace a directory here, and removing it needs the state directory writable first.
+    if check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then remove %s (not a regular file) and re-run %s --de <id>%s' \
+        "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$choices_file" ]]; then
+    choices_kind="unreadable"
+    printf -v diag_msg '%s is unreadable; fix permissions on %s' "$choices_file" "$choices_file"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && check_dotfile_dir_writable "$choices_file" search 2>/dev/null &&
+    ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # A missing install-choices in a state directory lightXDM can search but not write, where --update and the other
+    # readers stop: the install that saves the choices needs the directory writable first. Under a home that is no
+    # directory the walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
+    printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+  # --recover needs a saved desktop; without one it exits "No saved install choices", so name --de.
+  recover_cmd="$install_cmd --recover"
+  [[ -n "$de" ]] || recover_cmd+=" --de <id>"
+  recover_cmd+="$home_wait"
+
+  local installed_any=0
+  if [[ "$choices_kind" != "not-recorded" || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
+    -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
+    installed_any=1
+  fi
+  if [[ $installed_any -eq 0 ]]; then
+    printf -v diag_msg 'lightXDM is not installed for %s — run: %s --preflight' "$HOME" "$install_cmd"
+    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ "$choices_kind" == "readable" && -n "$de" ]]; then
+    if [[ "$no_packages" == 1 ]]; then
+      printf -v diag_msg 'de=%s, --no-packages' "$de"
+    else
+      printf -v diag_msg 'de=%s' "$de"
+    fi
+    diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
+  elif [[ "$choices_kind" == "readable" ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # Every reader stops on a state directory lightXDM cannot write, where an install could not record a desktop either.
+    printf -v diag_msg '%s has no desktop recorded and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ "$choices_kind" == "readable" ]]; then
+    printf -v diag_msg '%s has no desktop recorded' "$choices_file"
+    diag_record_check "$json_mode" "Install choices" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
+  de="${2:-$de}"
+  local template="" expected_mode="" active_launcher=""
+  if [[ -n "$de" ]]; then
+    if template="$(xinitrc_template "$de" 2>/dev/null)"; then
+      local init_wayland_flag=""
+      if [[ "${template##*/}" == .wayland-session-* ]]; then
+        expected_mode="wayland"
+        is_builtin_de_id "$de" || init_wayland_flag=" --wayland"
+      else
+        expected_mode="x11"
+      fi
+      if [[ ! -f "$template" ]]; then
+        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template%s --de %s%s' "$template" "$de" "$install_cmd" "$init_wayland_flag" "$de" "$home_wait"
+        diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      fi
+    else
+      printf -v diag_msg 'cannot resolve template for de=%s — check ~/.config/lightxdm/ for conflicting .wayland-session-%s and .xinitrc-%s' "$de" "$de" "$de"
+      diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
+  fi
+
+  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+  if [[ "$expected_mode" == wayland ]]; then
+    if [[ -L "$wl" ]]; then
+      if [[ ! -e "$wl" ]]; then
+        printf -v diag_msg 'broken symlink %s — restore with: %s' "$wl" "$recover_cmd"
+        diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ ! -f "$wl" ]]; then
+        printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s' "$wl" "$recover_cmd"
+        diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ ! -x "$wl" ]]; then
+        printf -v diag_msg '%s is not executable — fix with: chmod +x ~/.wayland-session' "$wl"
+        diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        printf -v diag_msg '%s is a symlink; --update ignores symlinks' "$wl"
+        diag_record_check "$json_mode" "Session launcher" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        active_launcher="$wl"
+      fi
+    elif [[ -e "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s' "$wl" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ ! -f "$wl" ]]; then
+      printf -v diag_msg 'missing %s for de=%s — restore with: %s' "$wl" "$de" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ ! -x "$wl" ]]; then
+      printf -v diag_msg '%s exists but is not executable — fix with: chmod +x ~/.wayland-session' "$wl"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    else
+      printf -v diag_msg '%s, Wayland for de=%s' "$wl" "$de"
+      diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
+      active_launcher="$wl"
+    fi
+  elif [[ "$expected_mode" == x11 ]]; then
+    if [[ -f "$wl" && -x "$wl" ]]; then
+      printf -v diag_msg '%s is executable and shadows X11 %s for de=%s — remove %s or run: chmod -x ~/.wayland-session' "$wl" "$xi" "$de" "$wl"
+      diag_record_check "$json_mode" "Wayland launcher shadow" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -e "$wl" && ! -L "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is not a regular file, so --recover and installs stop on it — move it aside' "$wl"
+      diag_record_check "$json_mode" "Wayland launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
+    if [[ -L "$xi" ]]; then
+      if [[ ! -e "$xi" ]]; then
+        printf -v diag_msg 'broken symlink %s — restore with: %s' "$xi" "$recover_cmd"
+        diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ ! -f "$xi" ]]; then
+        printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s' "$xi" "$recover_cmd"
+        diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        printf -v diag_msg '%s is a symlink; --update ignores symlinks' "$xi"
+        diag_record_check "$json_mode" "Session launcher" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        active_launcher="$xi"
+      fi
+    elif [[ -e "$xi" && ! -f "$xi" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s' "$xi" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ ! -f "$xi" ]]; then
+      printf -v diag_msg 'missing %s for de=%s — restore with: %s' "$xi" "$de" "$recover_cmd"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    else
+      active_launcher="$xi"
+    fi
+    if ! session_command_exists startx; then
+      diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
+      issues=$((issues + 1))
+    elif [[ -n "$active_launcher" && ! -L "$xi" ]]; then
+      printf -v diag_msg '%s via startx for de=%s' "$xi" "$de"
+      diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
+    fi
+  elif [[ $installed_any -eq 1 ]]; then
+    if [[ -L "$wl" && ! -e "$wl" ]]; then
+      printf -v diag_msg 'broken symlink %s — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -L "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is a symlink to a non-regular file — remove or run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -e "$wl" && ! -f "$wl" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$wl" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -f "$wl" && -x "$wl" ]]; then
+      if [[ -L "$wl" ]]; then
+        printf -v diag_msg '%s is a symlink; --update ignores symlinks' "$wl"
+        diag_record_check "$json_mode" "Session launcher" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      else
+        printf -v diag_msg '%s, Wayland' "$wl"
+        diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
+      fi
+      active_launcher="$wl"
+    elif [[ -f "$wl" && ! -f "$xi" ]]; then
+      printf -v diag_msg '%s exists but is not executable — fix with: chmod +x ~/.wayland-session' "$wl"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -L "$xi" && ! -e "$xi" ]]; then
+      printf -v diag_msg 'broken symlink %s — restore with: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -L "$xi" && ! -f "$xi" ]]; then
+      printf -v diag_msg '%s is a symlink to a non-regular file — restore with: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -e "$xi" && ! -f "$xi" ]]; then
+      printf -v diag_msg '%s is not a regular file — move it aside, then run: %s --de <id>%s' "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -f "$xi" ]]; then
+      if ! session_command_exists startx; then
+        diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
+        issues=$((issues + 1))
+      else
+        if [[ -L "$xi" ]]; then
+          printf -v diag_msg '%s is a symlink; --update ignores symlinks' "$xi"
+          diag_record_check "$json_mode" "Session launcher" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        else
+          printf -v diag_msg '%s via startx' "$xi"
+          diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
+        fi
+        active_launcher="$xi"
+      fi
+    else
+      printf -v diag_msg 'missing %s or %s — re-run %s --de <id>%s' "$wl" "$xi" "$install_cmd" "${dm_wait:-$home_wait}"
+      diag_record_check "$json_mode" "Session launcher" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
+  fi
+
+  if [[ -n "$active_launcher" ]]; then
+    if [[ ! -r "$active_launcher" ]]; then
+      perm_fix u+r "$active_launcher"
+      printf -v diag_msg '%s is not readable%s — %s' "$active_launcher" "$PERM_OWNER" "$PERM_ADVICE"
+      diag_record_check "$json_mode" "Session checks" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    else
+      local diag_err="" cmd_ok=1
+      if ! diag_err="$(check_template_syntax "$active_launcher" 2>&1)"; then
+        diag_record_check "$json_mode" "Session syntax" "fail" "${diag_err#=> }"
+        issues=$((issues + 1))
+        cmd_ok=0
+      fi
+      if ! diag_err="$(check_session_commands "$active_launcher" 2>&1)"; then
+        diag_record_check "$json_mode" "Session command" "fail" "${diag_err#=> }"
+        issues=$((issues + 1))
+        cmd_ok=0
+      fi
+      if [[ $cmd_ok -eq 1 ]]; then
+        printf -v diag_msg 'syntax and command verified for %s' "$active_launcher"
+        diag_record_check "$json_mode" "Session checks" "ok" "$diag_msg"
+      fi
+    fi
+  fi
+
+  if [[ -f "$template" && "$template" == "$HOME/.config/lightxdm/"* ]]; then
+    local tmpl_err=""
+    if ! tmpl_err="$(check_template_syntax "$template" 2>&1)" ||
+      ! tmpl_err="$(check_template_not_self "$de" "$template" 2>&1)" ||
+      ! tmpl_err="$(check_session_commands "$template" 2>&1)"; then
+      case "$de" in
+        plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
+          printf -v diag_msg '%s — To fall back to the bundled %s template, move the user template aside: %s' \
+            "${tmpl_err#=> }" "$de" "$(move_aside_cmd "$template" .broken)"
+          ;;
+        *)
+          printf -v diag_msg '%s — Fix %s (custom desktop %s has no bundled fallback).' \
+            "${tmpl_err#=> }" "$template" "$de"
+          ;;
+      esac
+      diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -n "$active_launcher" && -r "$active_launcher" ]] &&
+      [[ "$(sha256sum <"$active_launcher")" != "$(sha256sum <"$template")" ]] &&
+      dotfile_unchanged "$active_launcher" "$template"; then
+      printf -v diag_msg '%s differs from %s — apply with: %s%s' "$template" "$active_launcher" "$update_cmd" "$home_wait"
+      diag_record_check "$json_mode" "Session template" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
+  local syntax_file="" syntax_err="" syntax_issues=()
+  for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
+    if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then
+      if ! syntax_err="$(LC_ALL=C bash -O extglob -n -- "$syntax_file" 2>&1)"; then
+        syntax_issues+=("Invalid Bash syntax in $syntax_file: ${syntax_err//$'\n'/ }")
+      fi
+    fi
+  done
+  if [[ ${#syntax_issues[@]} -gt 0 ]]; then
+    local syntax_joined=""
+    printf -v syntax_joined '%s; ' "${syntax_issues[@]}"
+    printf -v diag_msg '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
+    diag_record_check "$json_mode" "Shell syntax" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  if [[ $installed_any -eq 1 ]]; then
+    local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
+    # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
+    # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
+    if [[ -n "$home_wait" ]]; then
+      doc_hook_kind="refused-home"
+    elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+      doc_hook_kind="ambiguous"
+    fi
+    case "$doc_hook_kind" in
+      refused-home)
+        diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
+        ;;
+      ambiguous)
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$SHELL_HOOK_STATUS_TEXT"
+        issues=$((issues + 1))
+        ;;
+      bash)
+        case "$SHELL_HOOK_STATUS_STATE" in
+          configured)
+            printf -v diag_msg '%s via ~/.bash_profile' "$login_shell"
+            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            ;;
+          missing | missing-trigger)
+            # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+            printf -v diag_msg '~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: %s' "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          not-regular)
+            # --recover refuses it until it is moved aside.
+            printf -v diag_msg '%s (%s) — move ~/.bash_profile aside, then run: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          unreadable)
+            # --recover refuses it too; once it is readable, the trigger and Shell syntax checks name
+            # --recover if it still needs restoring.
+            perm_fix u+r "$HOME/.bash_profile"
+            printf -v diag_msg '%s (%s)%s — %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$PERM_OWNER" "$PERM_ADVICE"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          *)
+            printf -v diag_msg '%s (%s) — inspect ~/.bash_profile or restore with: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+        esac
+        ;;
+      zsh | fish)
+        if [[ "$doc_hook_kind" == "zsh" ]]; then
+          doc_env_name="ZDOTDIR"
+          doc_env_val="${ZDOTDIR:-}"
+        else
+          doc_env_name="XDG_CONFIG_HOME"
+          doc_env_val="${XDG_CONFIG_HOME:-}"
+        fi
+        case "$SHELL_HOOK_STATUS_STATE" in
+          outside-home)
+            printf -v diag_msg '%s uses %s (%s) outside HOME — move %s inside HOME to manage or detect automatically' "$doc_hook_kind" "$doc_env_name" "$doc_env_val" "$doc_env_name"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          managed)
+            if managed_shell_hook_is_current "$doc_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
+              printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
+              diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            else
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s (or: %s --setup-shell %s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$dm_wait" "$install_cmd" "$doc_hook_kind"
+              else
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
+              diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
+              warnings=$((warnings + 1))
+            fi
+            ;;
+          custom)
+            printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
+            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            ;;
+          malformed)
+            printf -v diag_msg '%s TTY1 auto-start markers in %s are incomplete or malformed — remove broken markers in %s before running: %s --setup-shell %s' \
+              "$doc_hook_kind" "$doc_hook_display" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          symlink | not-regular | unreadable | unsearchable | refused-symlink-dir)
+            printf -v diag_msg '%s shell hook at %s cannot be trusted or read (%s) — inspect %s and configure with: %s --setup-shell %s' \
+              "$doc_hook_kind" "$doc_hook_display" "$SHELL_HOOK_STATUS_STATE" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          *)
+            if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$dm_wait"
+              else
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
+            else
+              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — add the block printed by: %s --shell-snippet %s' \
+                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            fi
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+        esac
+        ;;
+      unknown)
+        if [[ ! -L "$HOME/.bash_profile" ]] && shell_has_tty1_hook bash; then
+          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+          diag_record_check "$json_mode" "Login shell auto-start" "ok" "~/.bash_profile present"
+        elif [[ -L "$HOME/.bash_profile" ]]; then
+          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+          diag_record_check "$json_mode" "Login shell auto-start" "warn" "~/.bash_profile is a symlink; could not verify non-symlinked hook"
+          warnings=$((warnings + 1))
+        else
+          diag_record_check "$json_mode" "Login shell auto-start" "warn" "login shell unknown; could not verify TTY1 shell auto-start hook"
+          warnings=$((warnings + 1))
+        fi
+        ;;
+      unsupported)
+        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
+        diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        ;;
+    esac
+  fi
+
+  # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
+  # already: the pause advice and the recent-launch warning name it for them. The saved desktop or the active
+  # launcher's last exec line tells: a bundled launcher's command names its desktop when none is saved, and uwsm start
+  # counts with any target (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers,
+  # read -a joins a path's printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
+  local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
+  if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
+    while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
+      [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
+    done <"$wl"
+  fi
+  # shellcheck disable=SC2162
+  read -a pause_words <<<"$pause_exec" || :
+  pause_names=" ${pause_words[*]##*/} "
+  if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
+    ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
+    pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
+  fi
+
+  if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
+    issues=$((issues + 1))
+  elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
+    perm_fix u+rx "$HOME/.config"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    issues=$((issues + 1))
+  elif [[ -L "$HOME/.config/lightxdm" || ( -e "$HOME/.config/lightxdm" && ! -d "$HOME/.config/lightxdm" ) ]]; then
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is not a real directory; lightXDM skips symlinks there"
+    issues=$((issues + 1))
+  elif [[ -d "$HOME/.config/lightxdm" && ! -x "$HOME/.config/lightxdm" ]]; then
+    perm_fix u+rx "$HOME/.config/lightxdm"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    issues=$((issues + 1))
+  elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    # The remedy --recover and --fix give when they refuse a marker they cannot delete (check_pause_marker_removable);
+    # the permission fix comes first, as touching session-journal needs it too.
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    local PAUSE_RESUME="" PAUSE_FIRST="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start' pause_first=""
+    pause_marker_remedy
+    if [[ -n "$PAUSE_FIRST" ]]; then
+      pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
+      pause_first="first $PAUSE_FIRST; "
+    fi
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
+    elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
+      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+        pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
+      fi
+      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$PAUSE_RESUME"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
+    else
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: $PAUSE_RESUME"
+    fi
+    issues=$((issues + 1))
+  else
+    local attempts_file
+    attempts_file="$(user_state_file startx-attempts)"
+    local recent_count=0
+    if state_path_is_safe "$attempts_file" && [[ -f "$attempts_file" && ! -L "$attempts_file" && -r "$attempts_file" ]]; then
+      local now attempt_lines=() attempt_ts
+      printf -v now '%(%s)T' -1
+      mapfile -t attempt_lines 2>/dev/null <"$attempts_file" || :
+      for attempt_ts in "${attempt_lines[@]}"; do
+        if [[ -n "$attempt_ts" && ${#attempt_ts} -le 18 && "$attempt_ts" != *[!0123456789]* ]] &&
+          ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= 30)); then
+          recent_count=$((recent_count + 1))
+        fi
+      done
+    fi
+    if [[ $recent_count -gt 0 ]]; then
+      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count" "$pause_user_log"
+      diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Auto-start status" "ok" "not paused"
+    fi
+  fi
+
+  local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
+  gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
+  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
+  for candidate_dot in "${candidates[@]}"; do
+    home_target_parent_is_safe "$candidate_dot" || continue
+    if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
+      pending_files+=("${candidate_dot}.lightxdm-new")
+    fi
+  done
+  if [[ ${#pending_files[@]} -gt 0 ]]; then
+    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd" "$home_wait"
+    diag_record_check "$json_mode" "Pending dotfile updates" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local outdated_files=() doc_gpg_helper
+  doc_gpg_helper="$(gpg_helper_file "$de")"
+  local doc_dot_targets=("$HOME/.bash_profile")
+  local doc_dot_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
+  if [[ -n "$active_launcher" && -n "$template" && -f "$template" && "$template" != "$HOME/.config/lightxdm/"* ]]; then
+    doc_dot_targets+=("$active_launcher")
+    doc_dot_sources+=("$template")
+  fi
+  doc_dot_targets+=("$doc_gpg_helper" ${gpg_entry:+"$gpg_entry"})
+  doc_dot_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
+  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
+  local doc_dot_idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
+  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
+  local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+  for ((doc_dot_idx = 0; doc_dot_idx < ${#doc_dot_targets[@]}; doc_dot_idx++)); do
+    inspect_dotfile_status "${doc_dot_targets[$doc_dot_idx]}" "${doc_dot_sources[$doc_dot_idx]}"
+    case "$DOTFILE_STATUS_STATE" in
+      matches-recorded | matches-past-template)
+        outdated_files+=("${doc_dot_targets[$doc_dot_idx]}")
+        ;;
+    esac
+  done
+  if [[ ${#outdated_files[@]} -gt 0 ]]; then
+    # --update needs a saved desktop; without one, a plain install records it and refreshes the same files.
+    local outdated_cmd="$update_cmd$home_wait"
+    [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>${dm_wait:-$home_wait}"
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$outdated_cmd"
+    diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
+  local helper_restore_cmd="$recover_cmd"
+  if [[ $installed_any -eq 1 ]]; then
+    # --recover installs the autostart entry only into a real directory there, and --fix refuses to run until then.
+    if [[ -n "$entry_error" ]]; then
+      diag_record_check "$json_mode" "GPG autostart directory" "fail" "$entry_error"
+      issues=$((issues + 1))
+    elif ! home_target_parent_is_safe "$gpg_entry"; then
+      helper_bad_dir=1
+      helper_warns+=("$PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there")
+      helper_steps+=("make $PATH_ISSUE_AT a real directory (--fix refuses it until then)")
+    elif [[ -z "$home_wait" ]] && ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
+      helper_bad_dir=1
+      helper_dir="$PATH_ISSUE_AT"
+    fi
+  fi
+  if [[ -n "$helper_dir" ]]; then
+    helper_issues+=("$helper_dir is unsearchable$PERM_OWNER")
+    helper_steps+=("fix permissions on $helper_dir${PERM_FIX:+ ($PERM_FIX)}")
+    [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
+  fi
+  for helper_dot in "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" ${gpg_entry:+"$gpg_entry"}; do
+    if [[ "$helper_dot" == "$gpg_entry" ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
+      continue
+    fi
+    if [[ -L "$helper_dot" ]]; then
+      if [[ ! -e "$helper_dot" ]]; then
+        helper_issues+=("$helper_dot is a broken symlink")
+      elif [[ ! -f "$helper_dot" ]]; then
+        helper_issues+=("$helper_dot is a symlink to a non-regular file")
+      else
+        helper_warns+=("$helper_dot is a symlink; lightXDM skips symlinks")
+      fi
+    elif [[ -e "$helper_dot" && ! -f "$helper_dot" ]]; then
+      helper_issues+=("$helper_dot is not a regular file")
+      helper_move+=("$helper_dot")
+    elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
+      perm_fix u+r "$helper_dot"
+      helper_issues+=("$helper_dot is unreadable$PERM_OWNER")
+      helper_steps+=("fix permissions on $helper_dot${PERM_FIX:+ ($PERM_FIX)}")
+      [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
+    elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
+      ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
+      helper_issues+=("$helper_dot is missing")
+      helper_restore_cmd="$install_cmd --fix"
+      [[ -n "$de" ]] || helper_restore_cmd+=" --de <id>"
+      helper_restore_cmd+="$dm_wait"
+    fi
+  done
+  if [[ ${#helper_issues[@]} -gt 0 ]]; then
+    local helper_joined="" helper_advice=""
+    printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
+    # --recover refuses a helper that is not a regular file until it is moved aside, and an unreadable
+    # helper or a directory it cannot search until its permissions are fixed; when only permissions are
+    # wrong (no symlink either), the files are intact once they are fixed and need no --recover, so the
+    # fix commands, joined with && to paste as one line, are the advice (when each path has one).
+    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps=("move ${helper_move[*]} aside" "${helper_steps[@]}")
+    if [[ ${#helper_fixes[@]} -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
+      printf -v helper_advice '%s && ' "${helper_fixes[@]}"
+      helper_advice="fix with: ${helper_advice% && }"
+    elif [[ ${#helper_steps[@]} -eq 0 ]]; then
+      helper_advice="inspect or restore with: $helper_restore_cmd"
+    else
+      printf -v helper_advice '%s and ' "${helper_steps[@]}"
+      helper_advice="${helper_advice% and }, then run: $helper_restore_cmd"
+    fi
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
+    diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ ${#helper_warns[@]} -gt 0 ]]; then
+    local helper_joined="" helper_advice="inspect or restore with: $recover_cmd"
+    printf -v helper_joined '%s; ' "${helper_warns[@]}"
+    # With no issue, the one step there can be is making a directory real.
+    [[ ${#helper_steps[@]} -eq 0 ]] || helper_advice="${helper_steps[0]}, then run: $recover_cmd"
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
+    diag_record_check "$json_mode" "Helper dotfiles" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local record_file="" record_dir="" record_parent_rc=0
+  record_file="$(dotfile_record_file)"
+  record_dir="${record_file%/*}"
+  state_path_is_safe "$record_file" || record_parent_rc=$?
+  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state or $XDG_STATE_HOME above the record's dir.
+  if [[ $record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$record_dir" ]]; then
+    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks' "$PATH_ISSUE_AT"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $record_parent_rc -eq 1 || -L "$record_file" ]]; then
+    printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$record_file"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then
+    printf -v diag_msg '%s is not a directory' "${PATH_ISSUE_AT:-$record_dir}"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then
+    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search, in the
+    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and its PERM_* name it and the remedy (for
+    # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere). A file the
+    # walk-up finds instead (above $XDG_STATE_HOME) keeps the writers' sentence: the Install choices check prints no
+    # row there, so this is the doctor's only remedy for it.
+    if [[ -d "$PATH_ISSUE_AT" ]]; then
+      diag_msg="$PATH_ISSUE_AT is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    else
+      diag_msg="$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+    fi
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$record_file" && ! -f "$record_file" ]]; then
+    printf -v diag_msg '%s is not a regular file' "$record_file"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -f "$record_file" && ! -r "$record_file" ]]; then
+    printf -v diag_msg '%s is unreadable' "$record_file"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  inspect_gpg_setup_status
+  case "$GPG_SETUP_STATUS_STATE" in
+    managed)
+      if [[ "$GPG_SETUP_STATUS_SSH_BAD" == 1 ]]; then
+        # gpg-agent refuses the whole file while an enable-ssh-support line with trailing text is in it, wherever it lies.
+        printf -v diag_msg '%s has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
+        diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
+      elif [[ "$GPG_SETUP_STATUS_PIN_BARE" == 1 ]]; then
+        # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
+        printf -v diag_msg '%s has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
+        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the
+        # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone, which
+        # helps only when it names an executable file.
+        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
+          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
+        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
+          gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
+        fi
+        printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
+          "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      fi
+      ;;
+    malformed)
+      printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto%s' \
+        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$home_wait"
+      diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+    not-regular | unreadable | unsearchable)
+      diag_record_check "$json_mode" "GPG agent setup" "fail" "$GPG_SETUP_STATUS_TEXT"
+      issues=$((issues + 1))
+      ;;
+    symlink | refused-symlink-dir | outside-home)
+      diag_record_check "$json_mode" "GPG agent setup" "warn" "$GPG_SETUP_STATUS_TEXT"
+      warnings=$((warnings + 1))
+      ;;
+  esac
+
+  local pam_record="" pam_expected="" pam_mismatch=0 keyring_configured=0 builtin_backend=""
+  builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
+  if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
+    case "$pam_record" in
+      gnome | kwallet)
+        if [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then
+          printf -v diag_msg '%s records %s, expected %s for de=%s — repair with: %s %s' \
+            "$PAM_KEYRING_STATE" "$pam_record" "$builtin_backend" "$de" "$install_cmd" "$(pam_restore_hint "$de" "$builtin_backend")"
+          diag_record_check "$json_mode" "PAM keyring state" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+          pam_mismatch=1
+          pam_expected="$builtin_backend"
+        else
+          pam_expected="$pam_record"
+        fi
+        ;;
+      *)
+        printf -v diag_msg '%s has unexpected value %s' "$PAM_KEYRING_STATE" "${pam_record:-empty}"
+        diag_record_check "$json_mode" "PAM keyring state" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        ;;
+    esac
+  elif [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
+    printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$PAM_KEYRING_STATE"
+    diag_record_check "$json_mode" "PAM keyring state" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif pam_path_needs_sudo "$PAM_KEYRING_STATE" 1; then
+    printf -v diag_msg '%s: unknown (needs root)' "$PAM_KEYRING_STATE"
+    diag_record_check "$json_mode" "PAM keyring state" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local login_content="" LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+  inspect_login_pam_path 1
+  if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
+    local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0 has_gnome_session_line=0
+    missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
+    missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
+    if grep -Fxq -- '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' <<<"$login_content" ||
+      grep -Fxq -- 'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' <<<"$login_content" ||
+      grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST" <<<"$login_content"; then
+      has_gnome_session_line=1
+    fi
+
+    if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]] &&
+      { [[ -n "$pam_expected" || $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 || $has_gnome_session_line -eq 1 ||
+        -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
+      # As --update decides (start_update_run): pacman's log can rule out a merge.
+      if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
+        if [[ -n "$de" ]]; then
+          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+        else
+          printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s %s' \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+        fi
+        diag_record_check "$json_mode" "PAM .pacnew" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines' "$LOGIN_FILE"
+        diag_record_check "$json_mode" "PAM .pacnew" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
+    fi
+
+    local keyring_issue=0
+    if [[ "$pam_expected" == gnome && -n "$missing_gnome" ]]; then
+      if [[ $pam_mismatch -eq 1 ]]; then
+        printf -v diag_msg 'expected gnome keyring lines for de=%s missing from %s — restore with: %s %s' "$de" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" gnome)"
+      else
+        printf -v diag_msg 'recorded gnome keyring lines missing from %s — restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" gnome)"
+      fi
+      diag_record_check "$json_mode" "PAM keyring" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      keyring_issue=1
+    elif [[ "$pam_expected" == kwallet && -n "$missing_kwallet" ]]; then
+      if [[ $pam_mismatch -eq 1 ]]; then
+        printf -v diag_msg 'expected kwallet5 lines for de=%s missing from %s — restore with: %s %s' "$de" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" kwallet)"
+      else
+        printf -v diag_msg 'recorded kwallet5 lines missing from %s — restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" kwallet)"
+      fi
+      diag_record_check "$json_mode" "PAM keyring" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      keyring_issue=1
+    elif [[ -n "$builtin_backend" ]]; then
+      if { [[ "$builtin_backend" == gnome && $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; } ||
+        { [[ "$builtin_backend" == kwallet && $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; then
+        printf -v diag_msg 'partial keyring PAM lines in %s — missing auth or session line; restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$builtin_backend")"
+        diag_record_check "$json_mode" "PAM keyring" "fail" "$diag_msg"
+        issues=$((issues + 1))
+        keyring_issue=1
+      fi
+    elif { [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; } || { [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; then
+      local partial_backend="$pam_expected"
+      if [[ -z "$partial_backend" ]]; then
+        if [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" && $has_gnome_line -eq 0 ]]; then
+          partial_backend="kwallet"
+        elif [[ $has_gnome_line -eq 1 && -n "$missing_gnome" && $has_kwallet_line -eq 0 ]]; then
+          partial_backend="gnome"
+        fi
+      fi
+      printf -v diag_msg 'partial keyring PAM lines in %s — missing auth or session line; restore with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$partial_backend")"
+      diag_record_check "$json_mode" "PAM keyring" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      keyring_issue=1
+    fi
+
+    if [[ -n "$builtin_backend" ]]; then
+      if [[ "$builtin_backend" != gnome && $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; then
+        printf -v diag_msg 'partial gnome PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
+          "$LOGIN_FILE" "$de" "$builtin_backend"
+        diag_record_check "$json_mode" "PAM foreign keyring" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
+      if [[ "$builtin_backend" != kwallet && $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; then
+        printf -v diag_msg 'partial kwallet PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
+          "$LOGIN_FILE" "$de" "$builtin_backend"
+        diag_record_check "$json_mode" "PAM foreign keyring" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
+    fi
+
+    local missing_keyring_mods=()
+    if [[ -z "$missing_gnome" ]]; then
+      keyring_configured=1
+      if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/pam_gnome_keyring.so" ]]; then
+        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_gnome_keyring.so missing — install gnome-keyring")
+      fi
+    fi
+    if [[ -z "$missing_kwallet" ]]; then
+      keyring_configured=1
+      if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/pam_kwallet5.so" ]]; then
+        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_kwallet5.so missing — install kwallet-pam")
+      fi
+    fi
+    if [[ ${#missing_keyring_mods[@]} -gt 0 ]]; then
+      diag_msg="${missing_keyring_mods[0]}"
+      if [[ ${#missing_keyring_mods[@]} -gt 1 ]]; then
+        printf -v diag_msg '%s; %s' "${missing_keyring_mods[0]}" "${missing_keyring_mods[1]}"
+      fi
+      diag_record_check "$json_mode" "PAM keyring module" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      keyring_issue=1
+    fi
+    if [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
+      diag_record_check "$json_mode" "PAM keyring" "ok" "$LOGIN_FILE"
+    fi
+
+    local expected_backend=""
+    if ! keyring_unlock_removed; then
+      if [[ "${choices_no_keyring:-0}" -ne 1 ]]; then
+        expected_backend="${pam_expected:-${saved_keyring:-$builtin_backend}}"
+        if [[ -z "$expected_backend" ]]; then
+          if [[ $has_kwallet_line -eq 1 && $has_gnome_line -eq 0 ]]; then
+            expected_backend="kwallet"
+          elif [[ $has_gnome_line -eq 1 && $has_kwallet_line -eq 0 ]]; then
+            expected_backend="gnome"
+          fi
+        fi
+      elif [[ -n "$pam_expected" ]]; then
+        expected_backend="$pam_expected"
+      fi
+    fi
+    if [[ "$expected_backend" == gnome ]]; then
+      local gnome_default_file="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings/default"
+      if [[ -e "$gnome_default_file" || -L "$gnome_default_file" ]]; then
+        local gnome_def=""
+        if [[ -f "$gnome_default_file" && -r "$gnome_default_file" ]]; then
+          IFS=$' \t\r\n' read -r gnome_def <"$gnome_default_file" || true
+        fi
+        if [[ "$gnome_def" != "login" ]]; then
+          printf -v diag_msg 'default keyring is "%s" (PAM unlocks login) — make login the default (seahorse, or echo login > %s)' \
+            "${gnome_def:-empty}" "$gnome_default_file"
+          diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        fi
+      fi
+    elif [[ "$expected_backend" == kwallet ]]; then
+      local kwallet_rc="${XDG_CONFIG_HOME:-$HOME/.config}/kwalletrc"
+      if [[ -f "$kwallet_rc" && -r "$kwallet_rc" ]]; then
+        local in_wallet=0 kwallet_def="" has_kwallet_def=0 kwallet_enabled="" kline=""
+        while IFS= read -r kline || [[ -n "$kline" ]]; do
+          kline="${kline%$'\r'}"
+          case "$kline" in
+            "[Wallet]"* | "[wallet]"*) in_wallet=1 ;;
+            "["*"]"*) in_wallet=0 ;;
+            "Default Wallet="* | "Default Wallet ="* | "default wallet="* | "default wallet ="*)
+              if [[ $in_wallet -eq 1 ]]; then
+                has_kwallet_def=1
+                kwallet_def="${kline#*=}"
+                kwallet_def="${kwallet_def#"${kwallet_def%%[![:space:]]*}"}"
+                kwallet_def="${kwallet_def%"${kwallet_def##*[![:space:]]}"}"
+              fi
+              ;;
+            "Enabled="* | "Enabled ="* | "enabled="* | "enabled ="*)
+              if [[ $in_wallet -eq 1 ]]; then
+                kwallet_enabled="${kline#*=}"
+                kwallet_enabled="${kwallet_enabled#"${kwallet_enabled%%[![:space:]]*}"}"
+                kwallet_enabled="${kwallet_enabled%"${kwallet_enabled##*[![:space:]]}"}"
+              fi
+              ;;
+          esac
+        done <"$kwallet_rc"
+        case "$kwallet_enabled" in
+          [fF][aA][lL][sS][eE] | 0)
+            printf -v diag_msg 'KDE Wallet is disabled (PAM unlocks kdewallet) — enable KDE Wallet (kwalletmanager / System Settings, or set Enabled=true in %s)' \
+              "$kwallet_rc"
+            diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
+            warnings=$((warnings + 1))
+            ;;
+        esac
+        if [[ $has_kwallet_def -eq 1 && "$kwallet_def" != "kdewallet" ]]; then
+          printf -v diag_msg 'default wallet is "%s" (PAM unlocks kdewallet) — make kdewallet the default (kwalletmanager, or set Default Wallet=kdewallet in %s)' \
+            "${kwallet_def:-empty}" "$kwallet_rc"
+          diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        fi
+      fi
+    fi
+
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    inspect_gnome_pam_status "$login_content" "$real_user" "$de"
+    case "$GNOME_PAM_STATUS_ID" in
+      configured)
+        diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
+        ;;
+      stale-non-gnome)
+        # The message ends with its --fix remedy.
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG${dm_wait:-$home_wait}"
+        warnings=$((warnings + 1))
+        ;;
+      other-user)
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+          warnings=$((warnings + 1))
+        else
+          diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
+        fi
+        ;;
+      symlink-ignored)
+        printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$GNOME_SESSION_TYPE_DEST"
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+        issues=$((issues + 1))
+        ;;
+      not-regular)
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$GNOME_PAM_STATUS_MSG"
+        issues=$((issues + 1))
+        ;;
+      block-present-needs-root)
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
+        warnings=$((warnings + 1))
+        ;;
+      late-block | invalid-session-type)
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$GNOME_PAM_STATUS_MSG — restore with: $install_cmd $(gnome_pam_restore_cmd "$de")"
+        issues=$((issues + 1))
+        ;;
+      block-present-missing-file)
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+        else
+          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
+        fi
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+        issues=$((issues + 1))
+        ;;
+      edited-block)
+        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then restore with: %s %s" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+        else
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
+        fi
+        diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+        issues=$((issues + 1))
+        ;;
+      file-without-block)
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+          issues=$((issues + 1))
+        elif [[ -z "$de" ]]; then
+          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        else
+          printf -v diag_msg '%s — fix with: %s --fix%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "${dm_wait:-$home_wait}"
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        fi
+        ;;
+      unknown-needs-root)
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — fix with: %s %s' \
+            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+          issues=$((issues + 1))
+        else
+          printf -v diag_msg '%s: %s' "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG"
+          diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        fi
+        ;;
+      not-configured)
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
+          issues=$((issues + 1))
+        fi
+        ;;
+    esac
+
+    local pam_backup="${LOGIN_FILE}.lightxdm.bak"
+    if [[ -L "$pam_backup" ]]; then
+      if [[ ! -e "$pam_backup" ]]; then
+        printf -v diag_msg '%s is a broken symlink; lightXDM ignores symlinks' "$pam_backup"
+      else
+        printf -v diag_msg '%s is a symlink; lightXDM refuses symlinked PAM backups' "$pam_backup"
+      fi
+      diag_record_check "$json_mode" "PAM backup" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif pam_path_needs_sudo "$pam_backup" 2; then
+      printf -v diag_msg '%s: unknown (needs root) — inspect separately with sudo' "$pam_backup"
+      diag_record_check "$json_mode" "PAM backup" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    elif [[ -e "$pam_backup" && ! -f "$pam_backup" ]]; then
+      printf -v diag_msg '%s is not a regular file' "$pam_backup"
+      diag_record_check "$json_mode" "PAM backup" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
+  elif [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
+    printf -v diag_msg '%s — remove or fix it so %s is a regular file again (reinstall util-linux with sudo pacman -S util-linux, or restore %s.lightxdm.bak), then re-run %s %s' "$LOGIN_PATH_REASON" "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+    diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
+    printf -v diag_msg '%s is missing — reinstall util-linux (sudo pacman -S util-linux) or restore %s.lightxdm.bak, then re-run %s %s' "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+    diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  else
+    printf -v diag_msg '%s: unknown (needs root) — inspect PAM lines separately with sudo' "$LOGIN_FILE"
+    diag_record_check "$json_mode" "PAM login" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    diag_tty1_getty "$json_mode" || issues=$((issues + 1))
+
+    if [[ -n "$dm_state_bad" ]]; then
+      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+        printf -v diag_msg '%s enabled (%s)' "${enabled_dms[*]}" "$dm_state_bad"
+      else
+        diag_msg="$dm_state_bad"
+      fi
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -n "$dm_unit_what" ]]; then
+      # --fix stops until the unit file, mask or unrestorable link has been dealt with.
+      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
+      printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
+      # Like --fix, the manual command links external unit files back after disabling them.
+      # Only the install and --fix record the units for uninstall.
+      for dm_relink_unit in "${enabled_dms[@]}"; do
+        ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
+      done
+      [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
+      # --fix records the unit so uninstall.sh can re-enable it; it needs a saved desktop.
+      if [[ -n "$de" ]]; then
+        printf -v diag_msg '%s enabled — disable with: %s --fix%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$home_wait" "${dm_disable_units% }" "$dm_relink"
+      else
+        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
+      fi
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ $dm_state_unreadable -eq 1 ]]; then
+      printf -v diag_msg '%s: unknown (needs root)' "$DM_STATE_FILE"
+      diag_record_check "$json_mode" "Display managers" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
+    fi
+  else
+    diag_record_check "$json_mode" "systemd checks" "warn" "systemctl not available"
+    warnings=$((warnings + 1))
+  fi
+
+  local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
+  local auto_needs_root=0 auto_login_needs_root=0 auto_other_notes=() auto_warn
+  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+    [[ -n "$auto_line" ]] || continue
+    if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \(.*\)$ ]]; then
+      auto_state="enabled"
+      auto_user="${BASH_REMATCH[1]}"
+    elif [[ "$auto_line" == disabled ]]; then
+      auto_state="disabled"
+    elif [[ "$auto_line" == Warning:\ * ]]; then
+      auto_warnings+=("${auto_line#Warning: }")
+    elif [[ "$auto_line" == Note:\ * ]]; then
+      auto_notes+=("$auto_line")
+    fi
+  done <<<"$autologin_out"
+  local note_item
+  for note_item in "${auto_notes[@]}"; do
+    if autologin_note_needs_root "$note_item"; then
+      auto_needs_root=1
+    elif [[ "$note_item" == "Note: cannot read $LOGIN_FILE;"* ]]; then
+      auto_login_needs_root=1
+    else
+      auto_other_notes+=("${note_item#Note: }")
+    fi
+  done
+  local has_keyring_auto_warn=0
+  for auto_warn in "${auto_warnings[@]}"; do
+    if [[ "$auto_warn" == *"PAM keyring"* ]]; then
+      has_keyring_auto_warn=1
+      break
+    fi
+  done
+  local auto_details=("${auto_warnings[@]}")
+  if [[ "$auto_state" == enabled ]]; then
+    # An encrypted systemd-homed home is unlocked by the login password, which
+    # passwordless autologin never supplies; flag it even for drop-ins written
+    # before enable-autologin.sh learned to warn about it.
+    if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
+      auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $(script_cmd install.sh) --login-mode password")
+    fi
+    if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
+      if [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
+        printf -v diag_msg 'enabled for %s while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo %s --disable' "$auto_user" "$(script_cmd enable-autologin.sh)"
+        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        auto_state="handled"
+      else
+        auto_details+=("PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
+      fi
+    fi
+    if [[ "$auto_state" == enabled ]]; then
+      [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
+      [[ $auto_login_needs_root -eq 1 && -z "$pam_expected" && $keyring_configured -eq 0 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
+      [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
+      if [[ ${#auto_details[@]} -gt 0 ]]; then
+        local auto_joined=""
+        printf -v auto_joined '%s; ' "${auto_details[@]}"
+        printf -v diag_msg 'enabled for %s — %s' "$auto_user" "${auto_joined%; }"
+        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      else
+        printf -v diag_msg 'enabled for %s' "$auto_user"
+        diag_record_check "$json_mode" "Autologin" "ok" "$diag_msg"
+      fi
+    fi
+  elif [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 1 && $auto_login_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
+    printf -v diag_msg '%s: unknown (needs root)' "$AUTOLOGIN_DROPIN_DIR"
+    diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  else
+    [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
+    [[ $auto_login_needs_root -eq 1 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
+    [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
+    if [[ ${#auto_details[@]} -gt 0 ]]; then
+      local auto_joined=""
+      printf -v auto_joined '%s; ' "${auto_details[@]}"
+      printf -v diag_msg 'disabled — %s' "${auto_joined%; }"
+      diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Autologin" "ok" "disabled"
+    fi
+  fi
+
+  if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local missing_locale=""
+  if ! check_system_locale missing_locale; then
+    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
+    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if ! check_kernel_modules diag_msg; then
+    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local doctor_wayland_target=0
+  if [[ -n "$de" ]]; then
+    is_wayland_target "$de" && doctor_wayland_target=1
+  elif [[ "$active_launcher" == "$wl" ]]; then
+    doctor_wayland_target=1
+  fi
+  if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
+    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local doctor_x11_target=0
+  if [[ -n "$de" ]]; then
+    is_x11_target "$de" && doctor_x11_target=1
+  elif [[ "$expected_mode" == x11 || "$active_launcher" == "$xi" ]]; then
+    doctor_x11_target=1
+  fi
+  if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+    diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local summary_msg=""
+  if [[ $issues -eq 0 && $warnings -eq 0 ]]; then
+    summary_msg="Doctor: PASS"
+  elif [[ $issues -eq 0 ]]; then
+    printf -v summary_msg 'Doctor: PASS (0 issue(s), %d warning(s))' "$warnings"
+  elif [[ $warnings -gt 0 ]]; then
+    printf -v summary_msg 'Doctor: FAIL (%d issue(s), %d warning(s) found above)' "$issues" "$warnings"
+  else
+    printf -v summary_msg 'Doctor: FAIL (%d issue(s) found above)' "$issues"
+  fi
+
+  if [[ $json_mode -eq 1 ]]; then
+    local healthy_bool="false" doc_status="fail"
+    if [[ $issues -eq 0 ]]; then
+      healthy_bool="true"
+      if [[ $warnings -gt 0 ]]; then
+        doc_status="warn"
+      else
+        doc_status="pass"
+      fi
+    fi
+    printf '{\n'
+    printf '  "mode": "doctor",\n'
+    printf '  "healthy": %s,\n' "$healthy_bool"
+    printf '  "status": %s,\n' "$(json_str "$doc_status")"
+    printf '  "issues": %d,\n' "$issues"
+    printf '  "warnings": %d,\n' "$warnings"
+    printf '  "de": %s,\n' "$(json_str_or_null "$de")"
+    printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+    if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
+      print_diag_checks_json "${_DIAG_CHECKS[@]}"
+    else
+      print_diag_checks_json
+    fi
+    printf '}\n'
+  else
+    printf '%s\n' "$summary_msg"
+  fi
+  [[ $issues -eq 0 ]]
+}

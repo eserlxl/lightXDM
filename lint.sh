@@ -10,6 +10,9 @@ scripts=(
   install.sh
   lib/common.sh
   lib/x11-startup.sh
+  lib/status.sh
+  lib/doctor.sh
+  lib/repair.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install

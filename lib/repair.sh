@@ -1,0 +1,760 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/repair.sh: Installer recovery and repair
+
+# Resolve and validate the target desktop and session template for --recover and --fix.
+validate_repair_target_de() {
+  local caller_flag="$1" target_de="$2" template="" is_builtin=0
+  if [[ -z "$target_de" ]]; then
+    target_de="$(saved_install_de)" || return 1
+  fi
+  case "$target_de" in
+    plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) is_builtin=1 ;;
+    *)
+      if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+        log "Unsupported desktop environment for $caller_flag: $target_de"
+        return 1
+      fi
+      ;;
+  esac
+
+  template="$(xinitrc_template "$target_de")" || return 1
+  if [[ ! -f "$template" ]]; then
+    local init_wayland_flag=""
+    [[ "${template##*/}" == .wayland-session-* ]] && ! is_builtin_de_id "$target_de" && init_wayland_flag=" --wayland"
+    log "Missing session template for $target_de: $template"
+    log "Create a custom template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
+    return 1
+  fi
+  if ! check_template_syntax "$template" ||
+    ! check_template_not_self "$target_de" "$template" ||
+    ! check_session_commands "$template"; then
+    if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
+      if [[ $is_builtin -eq 1 ]]; then
+        log "To fall back to the bundled $target_de template, move the user template aside and re-run $caller_flag: $(move_aside_cmd "$template" .broken)"
+      else
+        log "Fix $template and re-run $caller_flag (custom desktop $target_de has no bundled fallback)."
+      fi
+    fi
+    return 1
+  fi
+  REPAIR_TARGET_DE="$target_de"
+  REPAIR_TEMPLATE="$template"
+}
+
+# Set PAUSE_RESUME to the command that clears the TTY1 pause marker and PAUSE_FIRST to the permission fix it needs
+# first ("" when none): rm cannot delete a real directory there, so it is moved aside, empty or not, and neither works
+# in a ~/.config/lightxdm lightXDM cannot write (perm_fix also sets PERM_OWNER).
+pause_marker_remedy() {
+  local marker="$HOME/.config/lightxdm/no-autostart"
+  PAUSE_RESUME="rm ~/.config/lightxdm/no-autostart" PAUSE_FIRST=""
+  if [[ -d "$marker" && ! -L "$marker" ]]; then
+    printf -v PAUSE_RESUME 'mv -- %q %q' "$marker" "$marker.lightxdm-moved"
+  fi
+  if [[ ! -w "${marker%/*}" ]]; then
+    perm_fix u+rwx "${marker%/*}"
+    PAUSE_FIRST="fix permissions on ${marker%/*}${PERM_FIX:+ ($PERM_FIX)}"
+  fi
+}
+
+# Refuse a pause marker run_recover could not delete before --recover or --fix changes anything, naming the remedy
+# --doctor gives. run_recover leaves a marker in a symlinked config directory alone, so that one passes.
+check_pause_marker_removable() {
+  # shellcheck disable=SC2034  # scoped for pause_marker_remedy (PAUSE_FIRST read by doctor/install_main)
+  local marker="$HOME/.config/lightxdm/no-autostart" PAUSE_RESUME="" PAUSE_FIRST=""
+  [[ ( -e "$marker" || -L "$marker" ) && ! -L "$HOME/.config" && ! -L "$HOME/.config/lightxdm" ]] || return 0
+  check_dotfile_dir_writable "$marker" || return 1
+  if [[ -d "$marker" && ! -L "$marker" ]]; then
+    pause_marker_remedy
+    log "ERROR: $marker is a directory; move it aside, then re-run: $PAUSE_RESUME"
+    return 1
+  fi
+}
+
+# Recover user session dotfiles and clear boot-loop pauses cleanly without sudo or package changes.
+run_recover() {
+  local LC_ALL=C target_de="$1" preview="${2:-0}" setup_shell="${3:-}" resolved_setup_shell=""
+  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE=""
+  validate_repair_target_de "--recover" "$target_de" || return 1
+  target_de="$REPAIR_TARGET_DE"
+  if [[ -n "$setup_shell" ]]; then
+    if [[ "$setup_shell" == "remove" ]]; then
+      log "--setup-shell remove must be run standalone (not combined with --recover)."
+      return 1
+    fi
+    validate_setup_shell "$setup_shell" "$preview" || return 1
+    resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
+  fi
+  check_pause_marker_removable || return 1
+
+  # Force fresh preservation/restoration semantics in copy_dotfile rather than --update skipping edits.
+  local UPDATE_RUN=0
+  if [[ $preview -eq 1 ]]; then
+    printf 'Recovering lightXDM home session for de=%s (dry run; no files changed)\n' "$target_de"
+  else
+    log "Recovering lightXDM home session dotfiles for $target_de (preserving any existing originals/edits)..."
+  fi
+  copy_dotfiles "$target_de" "$preview" || return 1
+
+  local candidates=() candidate_dot gpg_entry
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
+  for candidate_dot in "${candidates[@]}"; do
+    if ! home_target_parent_is_safe "$candidate_dot"; then
+      log "WARNING: Refusing to modify ${candidate_dot}.lightxdm-new inside unsafe directory $PATH_ISSUE_AT."
+      continue
+    fi
+    if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'Remove pending update: %s.lightxdm-new\n' "$candidate_dot"
+      else
+        rm -f -- "${candidate_dot}.lightxdm-new" || log "WARNING: could not remove ${candidate_dot}.lightxdm-new; remove it by hand."
+      fi
+    fi
+  done
+
+  local pause_marker="$HOME/.config/lightxdm/no-autostart"
+  if [[ -e "$pause_marker" || -L "$pause_marker" ]]; then
+    if [[ -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ]]; then
+      log "WARNING: Refusing to modify $pause_marker inside a symlinked config directory."
+    elif [[ $preview -eq 1 ]]; then
+      printf 'Remove auto-start pause marker: %s\n' "$pause_marker"
+    else
+      rm -f -- "$pause_marker" || return 1
+      log "Removed auto-start pause marker $pause_marker"
+    fi
+  fi
+
+  local attempts_file attempts_parent_rc=0
+  attempts_file="$(user_state_file startx-attempts)"
+  if [[ -e "$attempts_file" || -L "$attempts_file" ]]; then
+    state_path_is_safe "$attempts_file" || attempts_parent_rc=$?
+    if [[ $attempts_parent_rc -eq 1 ]]; then
+      log "WARNING: Refusing to clear $attempts_file inside a symlinked state directory."
+    elif [[ $attempts_parent_rc -eq 2 ]]; then
+      log "WARNING: Refusing to clear $attempts_file inside a non-directory state path."
+    elif [[ $preview -eq 1 ]]; then
+      printf 'Clear crash-loop attempt counter: %s\n' "$attempts_file"
+    else
+      rm -f -- "$attempts_file" || log "WARNING: could not clear the crash-loop attempt counter $attempts_file; remove it by hand."
+    fi
+  fi
+
+  if [[ -n "$setup_shell" ]]; then
+    apply_shell_hook "$setup_shell" "$preview" || return 1
+  fi
+
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  if [[ ( "$SHELL_HOOK_STATUS_KIND" == "zsh" || "$SHELL_HOOK_STATUS_KIND" == "fish" ) && "$resolved_setup_shell" != "$SHELL_HOOK_STATUS_KIND" ]]; then
+    case "$SHELL_HOOK_STATUS_STATE" in
+      outside-home)
+        log "Note: Login shell is $login_shell with configured shell directory outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually ($(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND)."
+        ;;
+      custom) ;;
+      ambiguous) log "Note: $SHELL_HOOK_STATUS_TEXT" ;;
+      managed)
+        if ! managed_shell_hook_is_current "$SHELL_HOOK_STATUS_KIND" "$SHELL_HOOK_STATUS_PATH"; then
+          log "Note: Login shell is $login_shell with an older managed TTY1 hook in $SHELL_HOOK_STATUS_DISPLAY; update it with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
+        fi
+        ;;
+      symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
+        log "Note: Login shell is $login_shell and shell hook at $SHELL_HOOK_STATUS_DISPLAY cannot be trusted or read ($SHELL_HOOK_STATUS_STATE); inspect it and update with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
+        ;;
+      *)
+        if validate_setup_shell "$SHELL_HOOK_STATUS_KIND" 0 >/dev/null 2>&1; then
+          log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; run: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
+        else
+          log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; add the block printed by: $(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND"
+        fi
+        ;;
+    esac
+  fi
+
+  if [[ $preview -eq 0 ]]; then
+    log "Home recovery complete for $target_de. Run '$(script_cmd install.sh) --doctor' to verify PAM and systemd health."
+  fi
+}
+
+# Read-only ($1=1) or sudo-enabled ($1=0) PAM inspection for --fix, setting FIX_* caller state.
+inspect_fix_pam_state() {
+  local probe_preview="${1:-1}" target_de="$2" real_user="$3"
+  FIX_NEED_PAM_KEYRING=0
+  FIX_PAM_BACKEND=""
+  FIX_NEED_GNOME_PAM=0
+  FIX_NEED_PAM_PROBE=0
+
+  if [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
+    log "ERROR: $PAM_KEYRING_STATE or its directory is a symlink; lightXDM ignores symlinks."
+    return 1
+  fi
+  if [[ -L "$(dirname -- "$GNOME_SESSION_TYPE_DEST")" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+    log "ERROR: $GNOME_SESSION_TYPE_DEST or its directory is a symlink; lightXDM ignores symlinks."
+    return 1
+  fi
+
+  local pam_record="" pam_expected="" pam_mismatch=0 builtin_backend=""
+  builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
+  if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null)"; then
+    case "$pam_record" in
+      gnome | kwallet)
+        if [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then
+          pam_mismatch=1
+          pam_expected="$builtin_backend"
+        else
+          pam_expected="$pam_record"
+        fi
+        ;;
+    esac
+  elif [[ $probe_preview -eq 1 ]] && pam_path_needs_sudo "$PAM_KEYRING_STATE" 1; then
+    FIX_NEED_PAM_PROBE=1
+  fi
+
+  local login_content="" LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+  inspect_login_pam_path "$probe_preview"
+  if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null)"; then
+    local missing_gnome="" missing_kwallet="" has_gnome_line=0 has_kwallet_line=0
+    missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" "$probe_preview" || true)"
+    missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" "$probe_preview" || true)"
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
+    if [[ -n "$builtin_backend" ]]; then
+      if [[ $pam_mismatch -eq 1 ]] ||
+        { [[ "$builtin_backend" == gnome ]] && { [[ "$pam_expected" == gnome && -n "$missing_gnome" ]] || [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; }; } ||
+        { [[ "$builtin_backend" == kwallet ]] && { [[ "$pam_expected" == kwallet && -n "$missing_kwallet" ]] || [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; }; then
+        FIX_NEED_PAM_KEYRING=1
+        FIX_PAM_BACKEND="$builtin_backend"
+      fi
+    elif [[ "$pam_expected" == gnome && -n "$missing_gnome" ]]; then
+      FIX_NEED_PAM_KEYRING=1
+      FIX_PAM_BACKEND="gnome"
+    elif [[ "$pam_expected" == kwallet && -n "$missing_kwallet" ]]; then
+      FIX_NEED_PAM_KEYRING=1
+      FIX_PAM_BACKEND="kwallet"
+    elif { [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; } || { [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; then
+      FIX_NEED_PAM_KEYRING=1
+      if [[ -n "$pam_expected" ]]; then
+        FIX_PAM_BACKEND="$pam_expected"
+      elif [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" && $has_gnome_line -eq 0 ]]; then
+        FIX_PAM_BACKEND="kwallet"
+      else
+        FIX_PAM_BACKEND="gnome"
+      fi
+    fi
+
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    inspect_gnome_pam_status "$login_content" "$real_user" "$target_de" "$probe_preview"
+    case "$GNOME_PAM_STATUS_ID" in
+      configured | other-user) ;;
+      stale-non-gnome | late-block | invalid-session-type)
+        FIX_NEED_GNOME_PAM=1
+        ;;
+      block-present-needs-root)
+        if [[ $probe_preview -eq 1 ]]; then
+          FIX_NEED_PAM_PROBE=1
+        elif sudo test -L "$GNOME_SESSION_TYPE_DEST"; then
+          log "ERROR: $GNOME_SESSION_TYPE_DEST is a symlink; lightXDM ignores symlinks."
+          return 1
+        elif ! sudo test -f "$GNOME_SESSION_TYPE_DEST"; then
+          FIX_NEED_GNOME_PAM=1
+        else
+          log "ERROR: Could not read $GNOME_SESSION_TYPE_DEST."
+          return 1
+        fi
+        ;;
+      block-present-missing-file)
+        FIX_NEED_GNOME_PAM=1
+        ;;
+      edited-block)
+        log "ERROR: Edited lightXDM GNOME block in $LOGIN_FILE; remove lightXDM's GNOME lines by hand or restore ${LOGIN_FILE}.lightxdm.bak."
+        return 1
+        ;;
+      not-regular)
+        log "ERROR: $GNOME_PAM_STATUS_MSG; inspect or remove it before running --fix."
+        return 1
+        ;;
+      file-without-block)
+        FIX_NEED_GNOME_PAM=1
+        ;;
+      unknown-needs-root)
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          FIX_NEED_GNOME_PAM=1
+        elif [[ $probe_preview -eq 1 ]]; then
+          FIX_NEED_PAM_PROBE=1
+        elif sudo test -L "$GNOME_SESSION_TYPE_DEST"; then
+          log "ERROR: $GNOME_SESSION_TYPE_DEST is a symlink; lightXDM ignores symlinks."
+          return 1
+        elif sudo test -e "$GNOME_SESSION_TYPE_DEST"; then
+          FIX_NEED_GNOME_PAM=1
+        fi
+        ;;
+      not-configured)
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          FIX_NEED_GNOME_PAM=1
+        fi
+        ;;
+    esac
+  elif [[ "$LOGIN_PATH_STATE" == "needs-root" ]]; then
+    FIX_NEED_PAM_PROBE=1
+  elif [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
+    log "ERROR: $LOGIN_PATH_REASON; lightXDM requires a valid regular file."
+    return 1
+  elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
+    log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it. Reinstall util-linux (sudo pacman -S util-linux) or restore ${LOGIN_FILE}.lightxdm.bak."
+    return 1
+  fi
+  return 0
+}
+
+# Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
+run_fix() {
+  local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
+  # shellcheck disable=SC2034  # UPDATE_RUN and display_manager_disabled are read by install.sh helpers
+  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
+  plan_install_owner 0 "$preview" || return 1
+  validate_repair_target_de "--fix" "$target_de" || return 1
+  target_de="$REPAIR_TARGET_DE"
+  local real_user="$DESKTOP_USER"
+  log "$OWNER_NOTE"
+  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
+  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
+
+  local template="$REPAIR_TEMPLATE" expected_mode="x11"
+  if [[ "${template##*/}" == .wayland-session-* ]]; then
+    expected_mode="wayland"
+  fi
+
+  local need_home_recover=0 need_shell_hook=""
+  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+
+  if [[ "$expected_mode" == wayland ]]; then
+    if [[ ( -L "$wl" && ( ! -e "$wl" || ! -f "$wl" ) ) || ! -f "$wl" || ! -x "$wl" || ! -r "$wl" ]] ||
+      ! check_template_syntax "$wl" >/dev/null 2>&1 ||
+      ! check_session_commands "$wl" >/dev/null 2>&1; then
+      need_home_recover=1
+    fi
+  else
+    if [[ -f "$wl" && -x "$wl" ]]; then
+      need_home_recover=1
+    elif [[ ( -L "$xi" && ( ! -e "$xi" || ! -f "$xi" ) ) || ! -f "$xi" || ! -r "$xi" ]] ||
+      ! check_template_syntax "$xi" >/dev/null 2>&1 ||
+      ! check_session_commands "$xi" >/dev/null 2>&1; then
+      need_home_recover=1
+    fi
+  fi
+
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+    log "ERROR: $SHELL_HOOK_STATUS_TEXT"
+    return 1
+  fi
+  case "$SHELL_HOOK_STATUS_KIND" in
+    bash) [[ "$SHELL_HOOK_STATUS_STATE" == configured ]] || need_home_recover=1 ;;
+    unknown)
+      local trigger_rc=0
+      if [[ -L "$HOME/.bash_profile" ]]; then
+        need_home_recover=1
+      else
+        shell_has_tty1_hook bash || trigger_rc=$?
+        if [[ $trigger_rc -gt 1 ]]; then
+          log "ERROR: Ambiguous TTY1 trigger in $HOME/.bash_profile. Please inspect the profile before running --fix."
+          return 1
+        fi
+        [[ $trigger_rc -eq 0 ]] || need_home_recover=1
+      fi
+      ;;
+    zsh | fish)
+      case "$SHELL_HOOK_STATUS_STATE" in
+        outside-home)
+          log "ERROR: $SHELL_HOOK_STATUS_TEXT; move $SHELL_HOOK_STATUS_DISPLAY inside HOME or configure manually before running --fix."
+          return 1
+          ;;
+        managed)
+          if ! managed_shell_hook_is_current "$SHELL_HOOK_STATUS_KIND" "$SHELL_HOOK_STATUS_PATH"; then
+            need_shell_hook="$SHELL_HOOK_STATUS_KIND"
+          fi
+          ;;
+        custom) ;;
+        *)
+          need_shell_hook="$SHELL_HOOK_STATUS_KIND"
+          ;;
+      esac
+      ;;
+  esac
+
+  # A dangling marker link pauses nothing (the gates test -e), so it starts no recovery; --recover still removes it.
+  if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    need_home_recover=1
+  fi
+
+  if [[ -n "$need_shell_hook" ]]; then
+    validate_setup_shell "$need_shell_hook" "$preview" || return 1
+  fi
+
+  local fix_dir="" gpg_entry
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  for fix_dir in "$HOME/.config" "$HOME/.config/lightxdm"; do
+    if [[ -L "$fix_dir" || ( -e "$fix_dir" && ! -d "$fix_dir" ) ]]; then
+      log "ERROR: $fix_dir is not a real directory; lightXDM skips symlinks there."
+      return 1
+    elif [[ -d "$fix_dir" && ! -x "$fix_dir" ]]; then
+      log "ERROR: $fix_dir is unsearchable; fix permissions before running --fix."
+      return 1
+    fi
+  done
+  if ! home_target_parent_is_safe "$gpg_entry"; then
+    log "ERROR: $PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there."
+    return 1
+  elif ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
+    log "ERROR: $PATH_ISSUE_AT is unsearchable; fix permissions before running --fix."
+    return 1
+  fi
+
+  local fix_record="" fix_record_dir="" fix_record_parent_rc=0 fix_msg=""
+  fix_record="$(dotfile_record_file)"
+  fix_record_dir="${fix_record%/*}"
+  state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
+  # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it. A symlink or a
+  # non-directory there, and a directory lightXDM cannot search, get the remedy --update and a bare --fix give.
+  if [[ $fix_record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$fix_record_dir" ]]; then
+    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+    return 1
+  elif [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
+    log "ERROR: $fix_record or its directory is a symlink; lightXDM ignores symlinks."
+    return 1
+  elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
+    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
+    return 1
+  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" search 2>&1)"; then
+    log "ERROR: ${fix_msg#=> }"
+    return 1
+  elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then
+    log "ERROR: $fix_record is not a regular file."
+    return 1
+  elif [[ -f "$fix_record" && ! -r "$fix_record" ]]; then
+    log "ERROR: $fix_record is unreadable; fix permissions before running --fix."
+    return 1
+  fi
+
+  local active_gpg_helper inactive_gpg_helper="$HOME/.gpg-agent-kwallet" missing_gpg=()
+  active_gpg_helper="$(gpg_helper_file "$target_de")"
+  if [[ "$target_de" == plasma ]]; then
+    inactive_gpg_helper="$HOME/.gpg-agent-gnome"
+  fi
+  # Only X11 mode reads ~/.xinitrc; both modes read an existing ~/.wayland-session (X11 moves it aside).
+  local fix_dot="" fix_launchers=("$wl")
+  [[ "$expected_mode" == wayland ]] || fix_launchers+=("$xi")
+  for fix_dot in \
+    "${fix_launchers[@]}" "$HOME/.bash_profile" \
+    "$active_gpg_helper" "$inactive_gpg_helper" "$gpg_entry"; do
+    if [[ -f "$fix_dot" && ! -L "$fix_dot" && ! -r "$fix_dot" ]]; then
+      perm_fix u+r "$fix_dot"
+      log "ERROR: $fix_dot is unreadable$PERM_OWNER; fix permissions on $fix_dot${PERM_FIX:+ ($PERM_FIX)} before running --fix."
+      return 1
+    elif [[ -e "$fix_dot" && ! -L "$fix_dot" && ! -f "$fix_dot" ]]; then
+      log "ERROR: $fix_dot is not a regular file; inspect or remove it before running --fix."
+      return 1
+    fi
+  done
+  if [[ -L "$inactive_gpg_helper" && ( ! -e "$inactive_gpg_helper" || ! -f "$inactive_gpg_helper" ) ]]; then
+    log "ERROR: $inactive_gpg_helper is a broken or non-regular symlink; inspect or remove it before running --fix."
+    return 1
+  elif [[ -f "$inactive_gpg_helper" && -r "$inactive_gpg_helper" ]] &&
+    ! LC_ALL=C bash -O extglob -n -- "$inactive_gpg_helper" >/dev/null 2>&1; then
+    log "ERROR: Invalid Bash syntax in $inactive_gpg_helper; inspect or remove it before running --fix."
+    return 1
+  fi
+  for fix_dot in "$HOME/.bash_profile" "$active_gpg_helper" "$gpg_entry"; do
+    if [[ -L "$fix_dot" && ( ! -e "$fix_dot" || ! -f "$fix_dot" ) ]]; then
+      need_home_recover=1
+    elif [[ "$fix_dot" != "$HOME/.bash_profile" && ! -e "$fix_dot" ]]; then
+      check_dotfile_copyable "$fix_dot" || return 1
+      missing_gpg+=("$fix_dot")
+    fi
+  done
+  for fix_dot in "$HOME/.bash_profile" "$active_gpg_helper"; do
+    if [[ -f "$fix_dot" && -r "$fix_dot" ]] &&
+      ! LC_ALL=C bash -O extglob -n -- "$fix_dot" >/dev/null 2>&1; then
+      need_home_recover=1
+    fi
+  done
+  # run_recover stops at a pause marker it cannot delete: refuse it here, before sudo and the Xauthority repairs.
+  if [[ $need_home_recover -eq 1 ]]; then
+    check_pause_marker_removable || return 1
+  fi
+
+  local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
+  local FIX_NEED_PAM_PROBE=0
+  [[ $shared_login -eq 0 ]] || inspect_fix_pam_state 1 "$target_de" "$real_user" || return 1
+
+  local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0
+  local enabled_dms=() extra_dm_units=() dm_unit dm_state_content
+  if [[ $shared_login -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      need_disable_dms=1
+    fi
+    _login_mode_check_state_target "$DM_STATE_FILE" 0 || return 1
+    if [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+      dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+        [[ -n "$dm_unit" ]] || continue
+        local dm_short="${dm_unit%.service}"
+        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+          extra_dm_units+=("$dm_unit")
+        fi
+      done < <(recorded_dm_units "$dm_state_content")
+    elif { [[ ! -e "$DM_STATE_FILE" || -f "$DM_STATE_FILE" ]] && pam_path_needs_sudo "$DM_STATE_FILE" 1; }; then
+      need_dm_state_probe=1
+    fi
+    if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
+      check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
+      need_disable_dms=1
+    fi
+    local getty_state="" getty_detail=""
+    if ! tty1_getty_ready getty_state getty_detail; then
+      case "$getty_state" in
+        masked) need_getty_unmask=1 ;;
+        disabled) need_getty_enable=1 ;;
+        *)
+          if [[ $need_disable_dms -eq 1 ]]; then
+            log "getty@tty1.service: $getty_state — $getty_detail"
+            return 1
+          fi
+          ;;
+      esac
+    fi
+  fi
+
+  local xauth_file=""
+  local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0
+  local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
+  if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
+    resolve_xauthority_file xauth_file
+    inspect_xauthority_locks "$xauth_file"
+    if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
+      xauth_has_unrepairable=1
+    elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+      xauth_rm_broken=1
+    elif [[ -L "$xauth_file" ]]; then
+      # Inspect the link target for diagnostics. Its owner handles repairs manually.
+      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" || ! xauthority_permissions_ok "$xauth_file"; then
+        xauth_has_unrepairable=1
+      fi
+    elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
+      # Directory, FIFO, socket, or device: never touch it; print check_xauthority's advice.
+      xauth_has_unrepairable=1
+    elif [[ -f "$xauth_file" ]]; then
+      if xauthority_file_is_owned "$xauth_file"; then
+        if ! xauthority_permissions_ok "$xauth_file"; then
+          xauth_chmod=1
+        fi
+      elif [[ -n "$real_user" ]] && xauthority_can_chown "$xauth_file"; then
+        xauth_chown=1
+      else
+        xauth_has_unrepairable=1
+      fi
+    fi
+
+    [[ -z "$XAUTH_LOCK_ADVICE" ]] || xauth_has_unrepairable=1
+
+    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
+      need_xauth_fix=1
+    fi
+  fi
+
+  local need_sudo=0
+  if [[ $FIX_NEED_PAM_KEYRING -eq 1 || $FIX_NEED_GNOME_PAM -eq 1 || $FIX_NEED_PAM_PROBE -eq 1 ||
+    $need_getty_unmask -eq 1 || $need_getty_enable -eq 1 || $need_disable_dms -eq 1 ||
+    $need_dm_state_probe -eq 1 || $xauth_chown -eq 1 ]]; then
+    need_sudo=1
+  fi
+
+  if [[ $preview -eq 1 ]]; then
+    if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
+      $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
+      printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
+      return 0
+    fi
+    printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
+    if [[ $xauth_rm_broken -eq 1 ]]; then
+      printf 'Xauthority: remove broken symlink (rm -f %q)\n' "$xauth_file"
+    elif [[ $xauth_chmod -eq 1 ]]; then
+      printf 'Xauthority: fix permissions (chmod 600 %q)\n' "$xauth_file"
+    elif [[ $xauth_chown -eq 1 ]]; then
+      printf 'Xauthority: fix ownership (sudo chown %s: %q)\n' "$real_user" "$xauth_file"
+    fi
+    if [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
+      local q_locks=""
+      printf -v q_locks ' %q' "${XAUTH_STALE_LOCKS[@]}"
+      printf 'Xauthority: recheck stale lock(s) before removal:%s\n' "$q_locks"
+    fi
+    if [[ $xauth_has_unrepairable -eq 1 ]]; then
+      local xauth_advice=""
+      check_xauthority xauth_advice || true
+      if [[ -n "$xauth_advice" ]]; then
+        printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"
+      fi
+    fi
+    if [[ $need_home_recover -eq 1 ]]; then
+      run_recover "$target_de" 1 "$need_shell_hook" || return 1
+    else
+      copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
+      if [[ -n "$need_shell_hook" ]]; then
+        apply_shell_hook "$need_shell_hook" 1 || return 1
+      fi
+    fi
+    if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
+      printf 'PAM probe: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$LOGIN_FILE"
+    else
+      if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
+        configure_pam "$target_de" 1 "${FIX_PAM_BACKEND:-gnome}" || return 1
+      fi
+      if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
+        configure_gnome_session_type "$target_de" "$real_user" 1 1 || return 1
+      fi
+    fi
+    if [[ $need_getty_unmask -eq 1 ]]; then
+      printf 'Systemd: sudo systemctl unmask getty@tty1.service\n'
+    fi
+    if [[ $need_getty_unmask -eq 1 || $need_getty_enable -eq 1 ]]; then
+      printf 'Systemd: ensure getty@tty1.service is enabled (sudo systemctl enable getty@tty1.service)\n'
+    fi
+    if [[ $need_disable_dms -eq 1 ]]; then
+      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+        disable_display_managers 1 || return 1
+      fi
+      for dm_unit in "${extra_dm_units[@]}"; do
+        record_and_disable_unit "$dm_unit" 1 || return 1
+      done
+    fi
+    if [[ $need_dm_state_probe -eq 1 ]]; then
+      printf 'Display-manager state: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$DM_STATE_FILE"
+    fi
+    return 0
+  fi
+
+  if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
+    if [[ $xauth_has_unrepairable -eq 1 ]]; then
+      local xauth_advice=""
+      check_xauthority xauth_advice || true
+      [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
+    fi
+    log "Nothing to fix for $target_de; verifying with doctor..."
+    local healthy_status=0
+    run_doctor "" "$target_de" || healthy_status=$?
+    return "$healthy_status"
+  fi
+
+  if [[ $need_sudo -eq 1 ]]; then
+    check_root || return $?
+    authenticate_sudo "$non_interactive" "$real_user"
+    if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
+      inspect_fix_pam_state 0 "$target_de" "$real_user" || return 1
+    fi
+    if [[ $need_dm_state_probe -eq 1 ]]; then
+      _login_mode_check_state_target "$DM_STATE_FILE" 1 || return 1
+      if sudo test -f "$DM_STATE_FILE"; then
+        dm_state_content="$(sudo cat -- "$DM_STATE_FILE" 2>/dev/null)" || return 1
+        while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+          [[ -n "$dm_unit" ]] || continue
+          local dm_short="${dm_unit%.service}"
+          if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+            [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+            extra_dm_units+=("$dm_unit")
+          fi
+        done < <(recorded_dm_units "$dm_state_content")
+        if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
+          check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
+          need_disable_dms=1
+        fi
+      fi
+    fi
+  fi
+
+  local xauth_lock_rc=0
+  if [[ $need_xauth_fix -eq 1 ]]; then
+    clear_xauthority_locks "$xauth_file" "${XAUTH_LOCK_STAMPS[@]}" || xauth_lock_rc=$?
+  fi
+  if [[ $xauth_lock_rc -eq 2 ]]; then
+    log "Xauthority: $xauth_file is busy or its locks changed — retry after the writer finishes"
+  elif [[ $xauth_lock_rc -ne 0 ]]; then
+    return "$xauth_lock_rc"
+  elif [[ $xauth_rm_broken -eq 1 && -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+    log "Removing broken Xauthority symlink $xauth_file..."
+    rm -f -- "$xauth_file" || return 1
+  elif [[ $xauth_chmod -eq 1 || $xauth_chown -eq 1 ]]; then
+    # Recheck after a possible sudo prompt and lock cleanup, including ownership after chown.
+    if [[ $xauth_chown -eq 1 ]] && xauthority_can_chown "$xauth_file" && ! xauthority_file_is_owned "$xauth_file"; then
+      log "Fixing ownership of $xauth_file..."
+      sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
+    fi
+    if [[ -f "$xauth_file" && ! -L "$xauth_file" ]] && xauthority_file_is_owned "$xauth_file" && ! xauthority_permissions_ok "$xauth_file"; then
+      log "Fixing permissions on $xauth_file..."
+      chmod -h 600 -- "$xauth_file" || return 1
+    fi
+  fi
+  if [[ $xauth_has_unrepairable -eq 1 ]]; then
+    local xauth_advice=""
+    check_xauthority xauth_advice || true
+    [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
+  fi
+
+  if [[ $need_home_recover -eq 1 ]]; then
+    run_recover "$target_de" 0 "$need_shell_hook" || return 1
+  else
+    for fix_dot in "${missing_gpg[@]}"; do
+      if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
+        log "Restoring missing $fix_dot"
+        copy_gpg_dotfiles 0 "$fix_dot" || return 1
+      fi
+    done
+    if [[ -n "$need_shell_hook" ]]; then
+      apply_shell_hook "$need_shell_hook" 0 || return 1
+    fi
+  fi
+
+  if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
+    configure_pam "$target_de" 0 "${FIX_PAM_BACKEND:-gnome}" || return 1
+  fi
+  if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
+    configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
+  fi
+  if [[ $need_getty_unmask -eq 1 ]]; then
+    log "Unmasking getty@tty1.service..."
+    sudo systemctl unmask getty@tty1.service || return 1
+    if ! tty1_getty_ready getty_state getty_detail; then
+      if [[ "$getty_state" != disabled ]]; then
+        log "getty@tty1.service: $getty_state — $getty_detail"
+        return 1
+      fi
+      need_getty_enable=1
+    fi
+  fi
+  if [[ $need_getty_enable -eq 1 ]]; then
+    log "Enabling getty@tty1.service..."
+    sudo systemctl enable getty@tty1.service || return 1
+  fi
+  if [[ $need_disable_dms -eq 1 ]]; then
+    # The repair or privileged state-file probe may have changed what the preview could verify.
+    check_tty1_getty || return 1
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      disable_display_managers 0 || return 1
+    fi
+    for dm_unit in "${extra_dm_units[@]}"; do
+      if [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+        record_and_disable_unit "$dm_unit" 0 || return 1
+      fi
+    done
+  fi
+
+  local doctor_status=0
+  run_doctor "" "$target_de" || doctor_status=$?
+  return "$doctor_status"
+}

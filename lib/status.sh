@@ -1,0 +1,1181 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/status.sh: Installer status inspection
+
+# Inspect managed home dotfile $1 compared against resolved template $2 into DOTFILE_STATUS_* globals.
+inspect_dotfile_status() {
+  local target="$1" source="${2:-}"
+  DOTFILE_STATUS_STATE=""
+  DOTFILE_STATUS_SYMLINK_TARGET=""
+  DOTFILE_STATUS_PENDING_UPDATE=""
+  DOTFILE_STATUS_BACKUP=""
+  if ! home_target_parent_is_safe "$target"; then
+    DOTFILE_STATUS_STATE="unsafe-parent"
+    return 0
+  fi
+  if [[ -e "${target}.lightxdm-new" || -L "${target}.lightxdm-new" ]]; then
+    DOTFILE_STATUS_PENDING_UPDATE="${target}.lightxdm-new"
+  fi
+  if [[ -L "$target" ]]; then
+    DOTFILE_STATUS_STATE="symlink"
+    DOTFILE_STATUS_SYMLINK_TARGET="$(readlink "$target" 2>/dev/null || echo '?')"
+    return 0
+  fi
+  if [[ ! -e "$target" ]]; then
+    DOTFILE_STATUS_STATE="missing"
+    if [[ -e "${target}.lightxdm.bak" || -L "${target}.lightxdm.bak" ]]; then
+      DOTFILE_STATUS_BACKUP="${target}.lightxdm.bak"
+    fi
+    return 0
+  fi
+  if [[ ! -f "$target" ]]; then
+    DOTFILE_STATUS_STATE="not-regular"
+    return 0
+  fi
+  if [[ ! -r "$target" ]]; then
+    DOTFILE_STATUS_STATE="unreadable"
+    return 0
+  fi
+  DOTFILE_STATUS_STATE="$(dotfile_match_state "$target" "$source")" || DOTFILE_STATUS_STATE="modified"
+}
+
+# Print one status line for managed home dotfile $1 compared against resolved template $2 (when known).
+dotfile_status_line() {
+  local target="$1" source="${2:-}" suffix=""
+  local DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
+  local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+  inspect_dotfile_status "$target" "$source"
+  [[ -z "$DOTFILE_STATUS_PENDING_UPDATE" ]] || suffix=" (pending update: $DOTFILE_STATUS_PENDING_UPDATE)"
+  [[ -z "$DOTFILE_STATUS_BACKUP" ]] || suffix+=" (backup present: $DOTFILE_STATUS_BACKUP)"
+  case "$DOTFILE_STATUS_STATE" in
+    unsafe-parent) printf '  %s: unsafe parent directory (skipped)%s\n' "$target" "$suffix" ;;
+    symlink) printf '  %s: symlink -> %s%s\n' "$target" "$DOTFILE_STATUS_SYMLINK_TARGET" "$suffix" ;;
+    missing) printf '  %s: missing%s\n' "$target" "$suffix" ;;
+    not-regular) printf '  %s: not a regular file%s\n' "$target" "$suffix" ;;
+    unreadable) printf '  %s: unreadable%s\n' "$target" "$suffix" ;;
+    up-to-date) printf '  %s: up-to-date%s\n' "$target" "$suffix" ;;
+    matches-recorded) printf '  %s: matches recorded install%s\n' "$target" "$suffix" ;;
+    matches-past-template) printf '  %s: matches past lightXDM template%s\n' "$target" "$suffix" ;;
+    modified) printf '  %s: modified%s\n' "$target" "$suffix" ;;
+  esac
+}
+
+# A session include or substack can run pam_systemd even when login does not name it directly.
+gnome_pam_precedes_registration() {
+  # shellcheck disable=SC2016  # $0 is the original line in awk.
+  pam_rules_awk '
+    $0 == marker { late = registered; next }
+    parse_rule() && (type == "@include" || (type == "session" &&
+        (control == "include" || control == "substack" || module == "pam_systemd.so"))) {
+      registered = 1
+    }
+    END { exit late }
+  ' -v marker="$1"
+}
+
+# Report whether pam_env assigns Wayland, propagating read errors so doctor can report an unreadable file.
+read_gnome_pam_session_type() (
+  set -o pipefail
+  read_pam_state_file "$GNOME_SESSION_TYPE_DEST" "$1" | LC_ALL=C awk '
+    {
+      sub(/#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      $0 = continued $0
+      if (sub(/\\$/, "")) { continued = $0; next }
+      continued = ""
+    }
+    $1 ~ /^XDG_SESSION_TYPE=/ { value = "" }
+    $1 == "XDG_SESSION_TYPE" {
+      sub(/^[[:blank:]]*XDG_SESSION_TYPE/, "")
+      fallback = override = ""
+      while (match($0, /^[[:blank:]]+(DEFAULT|OVERRIDE)=("[^"]*"|[^"[:blank:]][^[:blank:]]*)?/)) {
+        option = substr($0, 1, RLENGTH)
+        $0 = substr($0, RLENGTH + 1)
+        val = substr(option, index(option, "=") + 1)
+        if (val == "") continue
+        if (option ~ /^[[:blank:]]+DEFAULT=/) fallback = val
+        else override = val
+      }
+      # pam_env ignores malformed rules. A nonempty OVERRIDE takes precedence on a valid rule.
+      if ($0 == "") value = (override == "" || override == "\"\"" ? fallback : override)
+    }
+    END { print (value == "wayland" || value == "\"wayland\"" ? "wayland" : "invalid") }
+  '
+)
+
+# Inspect the GNOME TTY1 block for desktop user $2 and optional DE $3. Only live repair ($4=0) may use sudo.
+inspect_gnome_pam_status() {
+  local login_content="$1" real_user="$2" target_de="${3:-}" preview="${4:-1}" session_type
+  GNOME_PAM_REQUIRED=0
+  needs_gnome_session_type "$target_de" && GNOME_PAM_REQUIRED=1
+  local gnome_marker gnome_tty_gate gnome_env_line has_gnome_block=0 gnome_dest_dir=""
+  local gnome_block=()
+  mapfile -t gnome_block < <(gnome_session_type_block "$real_user")
+  gnome_marker="${gnome_block[0]}"
+  gnome_tty_gate="${gnome_block[1]}"
+  gnome_env_line="${gnome_block[3]}"
+  GNOME_PAM_STATUS_ID="not-configured"
+  GNOME_PAM_STATUS_MSG="not configured"
+
+  gnome_dest_dir="$(dirname -- "$GNOME_SESSION_TYPE_DEST")"
+  if [[ -L "$gnome_dest_dir" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+    GNOME_PAM_STATUS_ID="symlink-ignored"
+    GNOME_PAM_STATUS_MSG="symlink ignored ($GNOME_SESSION_TYPE_DEST)"
+    return 0
+  fi
+  if [[ -e "$gnome_dest_dir" && ! -d "$gnome_dest_dir" ]]; then
+    GNOME_PAM_STATUS_ID="not-regular"
+    GNOME_PAM_STATUS_MSG="$gnome_dest_dir is not a directory"
+    return 0
+  fi
+  if [[ -e "$GNOME_SESSION_TYPE_DEST" && ! -f "$GNOME_SESSION_TYPE_DEST" ]]; then
+    GNOME_PAM_STATUS_ID="not-regular"
+    GNOME_PAM_STATUS_MSG="$GNOME_SESSION_TYPE_DEST is not a regular file"
+    return 0
+  fi
+
+  if grep -Fxq -- "$gnome_marker" <<<"$login_content"; then
+    has_gnome_block=1
+  fi
+  if [[ $has_gnome_block -eq 1 ]]; then
+    local user_re='[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*'
+    local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != (${user_re})$"
+    local check_line check_tty check_user check_env block_valid=1 gated_user=""
+    while IFS= read -r check_line || [[ -n "$check_line" ]]; do
+      [[ "$check_line" == "$gnome_marker" ]] || continue
+      if ! {
+        IFS= read -r check_tty && [[ "$check_tty" == "$gnome_tty_gate" ]] &&
+          IFS= read -r check_user && [[ "$check_user" =~ $user_gate_re ]] &&
+          { gated_user="${BASH_REMATCH[1]}"; true; } &&
+          { IFS= read -r check_env || [[ -n "$check_env" ]]; } && [[ "$check_env" == "$gnome_env_line" ]]
+      }; then
+        block_valid=0
+        break
+      fi
+    done <<<"$login_content"
+    if [[ $block_valid -eq 1 ]]; then
+      if session_type="$(read_gnome_pam_session_type "$preview" 2>/dev/null)"; then
+        GNOME_PAM_STATUS_ID="configured"
+        GNOME_PAM_STATUS_MSG="configured ($GNOME_SESSION_TYPE_DEST)"
+        if [[ -n "$target_de" && $GNOME_PAM_REQUIRED -eq 0 ]]; then
+          if [[ -z "$real_user" || "$gated_user" == "$real_user" ]]; then
+            GNOME_PAM_STATUS_ID="stale-non-gnome"
+            GNOME_PAM_STATUS_MSG="configured for $gated_user on de=$target_de ($GNOME_SESSION_TYPE_DEST) — fix with: $(script_cmd install.sh) --fix"
+          fi
+        elif [[ -n "$real_user" && "$gated_user" != "$real_user" ]]; then
+          GNOME_PAM_STATUS_ID="other-user"
+          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd "$target_de")"
+        elif ! gnome_pam_precedes_registration "$gnome_marker" <<<"$login_content"; then
+          GNOME_PAM_STATUS_ID="late-block"
+          GNOME_PAM_STATUS_MSG="GNOME block in $LOGIN_FILE follows a PAM rule that can perform session registration"
+        elif [[ "$session_type" != wayland ]]; then
+          GNOME_PAM_STATUS_ID="invalid-session-type"
+          GNOME_PAM_STATUS_MSG="$GNOME_SESSION_TYPE_DEST does not set XDG_SESSION_TYPE to wayland"
+        fi
+      elif pam_path_needs_sudo "$GNOME_SESSION_TYPE_DEST" 1; then
+        GNOME_PAM_STATUS_ID="block-present-needs-root"
+        GNOME_PAM_STATUS_MSG="block present ($GNOME_SESSION_TYPE_DEST: unknown, needs root)"
+      else
+        GNOME_PAM_STATUS_ID="block-present-missing-file"
+        GNOME_PAM_STATUS_MSG="block present (missing $GNOME_SESSION_TYPE_DEST)"
+      fi
+    else
+      GNOME_PAM_STATUS_ID="edited-block"
+      GNOME_PAM_STATUS_MSG="edited block in $LOGIN_FILE"
+    fi
+  elif [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+    GNOME_PAM_STATUS_ID="file-without-block"
+    GNOME_PAM_STATUS_MSG="session-type file present without PAM block ($GNOME_SESSION_TYPE_DEST)"
+  elif pam_path_needs_sudo "$GNOME_SESSION_TYPE_DEST" 1; then
+    GNOME_PAM_STATUS_ID="unknown-needs-root"
+    GNOME_PAM_STATUS_MSG="unknown (needs root)"
+  fi
+}
+
+# True when an enable-autologin.sh --status Note reports an unreadable drop-in dir or *.conf file.
+autologin_note_needs_root() {
+  local autologin_dir="${AUTOLOGIN_DROPIN_DIR%/}"
+  [[ -n "$autologin_dir" ]] || autologin_dir="/"
+  case "$1" in
+    "Note: cannot read $AUTOLOGIN_DROPIN_DIR;"* | \
+      "Note: cannot read $autologin_dir;"* | \
+      "Note: cannot read $AUTOLOGIN_DROPIN_DIR/"*.conf";"* | \
+      "Note: cannot read $autologin_dir/"*.conf";"* )
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# Return 0 for a launcher in command position, 1 for none, or 2 for a profile that needs inspection.
+# An alias or abbr definition starts nothing.
+# shellcheck disable=SC2016  # The patterns match literal shell text.
+shell_file_has_trigger() {
+  local file="$1" profile bundled=""
+  profile=$'\n'"$(<"$file")"$'\n' || return 2
+  # The shipped hooks dispatch through a variable. Treat a complete copy as a launch at its
+  # original position so a copy inside a string, function or here-document still has that context.
+  if [[ "$profile" == *'exec "$_lightxdm_launcher"'* ]]; then
+    case "${file##*/}" in
+      .bash_profile) bundled="$(<"$SCRIPT_DIR/dotfiles/.bash_profile")" || return 2 ;;
+      .zprofile) bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled="" ;;
+      config.fish) bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled="" ;;
+    esac
+    if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
+      profile="${profile//$'\n'"$bundled"$'\n'/$'\n'startx$'\n'}"
+    elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
+      return 0
+    fi
+  fi
+
+  local LC_ALL=C line rest word head brackets=0 compound=0 found=1
+  local launcher='^(/([[:alnum:]_.+-]+/)*)?(startx|xinit|\.wayland-session)$'
+  local home_var='\$(HOME|\{HOME\})'
+  local wayland="^(([.~]|${home_var}|\"${home_var}\")/\\.wayland-session|\"${home_var}/\\.wayland-session\")$"
+  local mention='(^|[^[:alnum:]_.-])(startx|xinit|\.wayland-session)([^[:alnum:]_.-]|$)'
+  local single="'[^']*'" escaped_single="'([^'\\\\]|\\\\.)*'" double='"([^"\\]|\\.)*"'
+  [[ "${file##*/}" != config.fish ]] || single="$escaped_single"
+  # Keep quoted and escaped characters in their word. Simple parenthesized words such as
+  # $(tty) stay together too. Anything outside this grammar needs inspection.
+  local bare="[^[:space:];&|<>()'\"\`\\\\]" group="\\([^()'\"\`\\\\#]*\\)"
+  local separator='[[:space:]]+|&&|\|\||<<|[;&|<>]'
+  local token="^($separator)|^(($bare|$double|$single|\\\$$escaped_single|\\\\.|$group)+)([[:space:];&|<>]|$)"
+  local launch_in_group='\([^()]*(startx|xinit|\.wayland-session)([^[:alnum:]_.-]|$)'
+  while IFS= read -r line; do
+    head=""
+    while [[ -n "$line" ]]; do
+      if [[ "$line" == '#'* ]]; then
+        [[ "$line" == *$'\n'* ]] || break
+        line="${line#*$'\n'}"
+        head=""
+        continue
+      fi
+      if ! [[ "$line" =~ $token ]]; then
+        # A quoted or backslash-continued word can extend onto the next line.
+        IFS= read -r -d '' rest || :
+        line+=$'\n'"$rest"
+        [[ "$line" =~ $token ]] || return 2
+      fi
+      word="${BASH_REMATCH[1]:-${BASH_REMATCH[2]}}"
+      line="${line:${#word}}"
+      word="${word//\\$'\n'/}"
+      if [[ $brackets -eq 1 ]]; then
+        [[ "$word" != ']]' ]] || brackets=0
+        continue
+      fi
+      case "$word" in
+        '' | [[:space:]]*) [[ "$word" != *$'\n'* ]] || head=""; continue ;;
+        '&&' | '||' | ';') head=""; continue ;;
+        '<<') return 2 ;;
+        '&' | '|' | '<' | '>') head="$word"; continue ;;
+      esac
+      if [[ "$word" != "'"* && "$word" == *'$('* &&
+        ( "$word" != *'$('*')'* || "$word" =~ $launch_in_group ) ]]; then
+        return 2
+      fi
+      if [[ "$head" =~ ^(if|elif|while|until)$ ]]; then
+        [[ ! "$word" =~ $mention ]] || return 2
+        head=""
+      fi
+      if [[ -z "$head" && ( "$word" =~ ^(then|do)$ || "$word" =~ ^[a-zA-Z_][a-zA-Z_0-9]*= ) ]]; then
+        continue
+      elif [[ -z "$head" || "$head" == exec ]]; then
+        head="$word"
+        if [[ "$word" =~ $launcher || "$word" =~ $wayland ]]; then
+          [[ $compound -eq 0 ]] || return 2
+          found=0
+          head=: # remaining words are launcher arguments
+        elif [[ "$word" == eval || "$word" == '$'* || "$word" == '"$'* || "$word" =~ $mention ]]; then
+          return 2
+        else
+          case "$word" in
+            '[[') brackets=1 ;;
+            # Function bodies and case patterns can look like commands on later lines.
+            function | case | switch | *'()'*) compound=1 ;;
+          esac
+        fi
+      elif [[ "$head" == command && "$word" =~ ^-[vVq]$ ]]; then
+        head='test'
+      elif [[ "$head" =~ ^(command|builtin)$ && "${word##*/}" =~ ^(echo|printf)$ ]]; then
+        head="$word"
+      else
+        case "${head##*/}" in
+          : | echo | printf | alias | abbr | test | '[' | export | set | for) ;;
+          *) [[ ! "$word" =~ $mention ]] || return 2 ;;
+        esac
+        [[ "$word" != '()' ]] || compound=1
+      fi
+    done
+  done <<<"$profile"
+  [[ $brackets -eq 0 ]] || return 2
+  return "$found"
+}
+
+# Print the state of a readable regular profile. Setup also needs the reason it cannot edit one.
+shell_hook_file_state() {
+  local file="$1" kind="$2" quiet="${3:-0}" rc=0
+  if [[ "$kind" != bash ]]; then
+    check_shell_hook_markers "$file" "$quiet" || rc=$?
+    case "$rc" in
+      1) echo malformed; return ;;
+      2) echo managed; return ;;
+    esac
+  fi
+  shell_file_has_trigger "$file" || rc=$?
+  case "$rc" in
+    0) [[ "$kind" == bash ]] && echo configured || echo custom ;;
+    1) echo missing-trigger ;;
+    *)
+      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. Please inspect the profile before running --setup-shell."
+      echo ambiguous
+      ;;
+  esac
+}
+
+# Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
+inspect_shell_hook_status() {
+  local shell_user="${1-$(desktop_user)}" passwd_line="" login_shell=""
+  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" detail=""
+  if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
+    passwd_line="$(getent passwd "$shell_user" 2>/dev/null || true)"
+    login_shell="${passwd_line##*:}"
+  fi
+  SHELL_HOOK_STATUS_LOGIN_SHELL="$login_shell"
+  SHELL_HOOK_STATUS_KIND="unknown"
+  SHELL_HOOK_STATUS_PATH=""
+  SHELL_HOOK_STATUS_DISPLAY=""
+  SHELL_HOOK_STATUS_STATE="unknown"
+  SHELL_HOOK_STATUS_TEXT="unknown"
+
+  case "$login_shell" in
+    "")
+      return 0
+      ;;
+    *bash)
+      SHELL_HOOK_STATUS_KIND="bash"
+      rel=".bash_profile"
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      SHELL_HOOK_STATUS_DISPLAY="~/.bash_profile"
+      ;;
+    *zsh)
+      SHELL_HOOK_STATUS_KIND="zsh"
+      if ! rel="$(shell_hook_relpath zsh 0)"; then
+        SHELL_HOOK_STATUS_DISPLAY="\$ZDOTDIR/.zprofile"
+        SHELL_HOOK_STATUS_STATE="outside-home"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — $SHELL_HOOK_STATUS_DISPLAY (outside HOME)"
+        return 0
+      fi
+      SHELL_HOOK_STATUS_DISPLAY="$(shell_hook_display_path zsh)"
+      ;;
+    *fish)
+      SHELL_HOOK_STATUS_KIND="fish"
+      if ! rel="$(shell_hook_relpath fish 0)"; then
+        SHELL_HOOK_STATUS_DISPLAY="\$XDG_CONFIG_HOME/fish/config.fish"
+        SHELL_HOOK_STATUS_STATE="outside-home"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — $SHELL_HOOK_STATUS_DISPLAY (outside HOME)"
+        return 0
+      fi
+      SHELL_HOOK_STATUS_DISPLAY="$(shell_hook_display_path fish)"
+      ;;
+    *)
+      SHELL_HOOK_STATUS_KIND="unsupported"
+      SHELL_HOOK_STATUS_STATE="unsupported"
+      SHELL_HOOK_STATUS_TEXT="$login_shell — unsupported (manual hook needed)"
+      return 0
+      ;;
+  esac
+
+  if [[ -z "${HOME:-}" ]]; then
+    SHELL_HOOK_STATUS_STATE="missing"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
+    return 0
+  fi
+  [[ -n "$home" ]] || home="/"
+  [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+  SHELL_HOOK_STATUS_PATH="$target"
+
+  if [[ -L "$home" ]]; then
+    SHELL_HOOK_STATUS_STATE="refused-symlink-dir"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — symlinked directory ($target)"
+    return 0
+  elif [[ ! -d "$home" ]]; then
+    SHELL_HOOK_STATUS_STATE="missing"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
+    return 0
+  elif [[ ! -x "$home" ]]; then
+    SHELL_HOOK_STATUS_STATE="unsearchable"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — unsearchable directory ($target)"
+    return 0
+  fi
+
+  if [[ "$rel" == */* ]]; then
+    IFS=/ read -ra segs <<<"${rel%/*}"
+    for seg in "${segs[@]}"; do
+      [[ -n "$seg" ]] || continue
+      parent+="/$seg"
+      [[ "$home" == "/" ]] && dir_check="$parent" || dir_check="${home}${parent}"
+      if [[ -L "$dir_check" ]]; then
+        SHELL_HOOK_STATUS_STATE="refused-symlink-dir"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — symlinked directory ($target)"
+        return 0
+      elif [[ ! -e "$dir_check" ]]; then
+        SHELL_HOOK_STATUS_STATE="missing"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
+        return 0
+      elif [[ ! -d "$dir_check" ]]; then
+        SHELL_HOOK_STATUS_STATE="not-regular"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — parent is not a directory ($target)"
+        return 0
+      elif [[ ! -x "$dir_check" ]]; then
+        SHELL_HOOK_STATUS_STATE="unsearchable"
+        SHELL_HOOK_STATUS_TEXT="$login_shell — unsearchable directory ($target)"
+        return 0
+      fi
+    done
+  fi
+
+  if [[ -L "$target" ]]; then
+    SHELL_HOOK_STATUS_STATE="symlink"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — symlink ($target)"
+  elif [[ ! -e "$target" ]]; then
+    SHELL_HOOK_STATUS_STATE="missing"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
+  elif [[ ! -f "$target" ]]; then
+    SHELL_HOOK_STATUS_STATE="not-regular"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — not a regular file ($target)"
+  elif [[ ! -r "$target" ]]; then
+    SHELL_HOOK_STATUS_STATE="unreadable"
+    SHELL_HOOK_STATUS_TEXT="$login_shell — unreadable ($target)"
+  else
+    SHELL_HOOK_STATUS_STATE="$(shell_hook_file_state "$target" "$SHELL_HOOK_STATUS_KIND" 1)"
+    case "$SHELL_HOOK_STATUS_STATE" in
+      malformed) detail="malformed markers" ;;
+      missing-trigger) detail="missing TTY1 trigger" ;;
+      ambiguous) detail="ambiguous TTY1 trigger — inspect the profile" ;;
+      *) detail="$SHELL_HOOK_STATUS_STATE" ;;
+    esac
+    SHELL_HOOK_STATUS_TEXT="$login_shell — $detail ($SHELL_HOOK_STATUS_DISPLAY)"
+  fi
+}
+
+# Return 0 when managed shell hook file $2 contains the current snippet for shell $1 (zsh|fish).
+managed_shell_hook_is_current() {
+  local shell_kind="$1" target="$2" expected="" actual="" line="" inside=0 found=0
+  [[ -f "$target" && ! -L "$target" && -r "$target" ]] || return 1
+  expected="$(print_shell_snippet "$shell_kind" 2>/dev/null && printf .)" || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "$SHELL_HOOK_BEGIN" ]]; then
+      inside=1
+      found=1
+    elif [[ "$line" == "$SHELL_HOOK_END" ]]; then
+      break
+    elif [[ $inside -eq 1 ]]; then
+      actual+="${line}"$'\n'
+    fi
+  done <"$target" || return 1
+  [[ $found -eq 1 && "${actual}." == "$expected" ]]
+}
+
+# Inspect the regular user's GPG agent pinentry/SSH configuration into GPG_SETUP_STATUS_* without writing or using sudo.
+inspect_gpg_setup_status() {
+  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
+  local line="" inside=0 gnome_pin="" qt_pin="" managed_pin=""
+  GPG_SETUP_STATUS_PATH=""
+  # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+  GPG_SETUP_STATUS_DISPLAY="~/.gnupg/gpg-agent.conf"
+  GPG_SETUP_STATUS_STATE="missing"
+  GPG_SETUP_STATUS_PINENTRY=""
+  GPG_SETUP_STATUS_PINENTRY_OK="null"
+  GPG_SETUP_STATUS_SSH="null"
+  GPG_SETUP_STATUS_BACKEND=""
+  GPG_SETUP_STATUS_PIN_OUTSIDE=0
+  GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  GPG_SETUP_STATUS_PIN_BARE=0
+  GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0
+  GPG_SETUP_STATUS_SSH_BAD=0
+  GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
+
+  if ! rel="$(_gpg_conf_relpath 0)"; then
+    GPG_SETUP_STATUS_DISPLAY="\$GNUPGHOME/gpg-agent.conf"
+    GPG_SETUP_STATUS_STATE="outside-home"
+    GPG_SETUP_STATUS_TEXT="outside HOME ($GPG_SETUP_STATUS_DISPLAY)"
+    return 0
+  fi
+  if [[ "$rel" != ".gnupg/gpg-agent.conf" ]]; then
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    GPG_SETUP_STATUS_DISPLAY="~/${rel}"
+  fi
+  if [[ -z "${HOME:-}" ]]; then
+    GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
+    return 0
+  fi
+  [[ -n "$home" ]] || home="/"
+  [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+  GPG_SETUP_STATUS_PATH="$target"
+  GPG_SETUP_STATUS_TEXT="not configured ($GPG_SETUP_STATUS_DISPLAY)"
+
+  if [[ -L "$home" ]]; then
+    GPG_SETUP_STATUS_STATE="refused-symlink-dir"
+    GPG_SETUP_STATUS_TEXT="symlinked directory ($target)"
+    return 0
+  elif [[ ! -d "$home" ]]; then
+    return 0
+  elif [[ ! -x "$home" ]]; then
+    GPG_SETUP_STATUS_STATE="unsearchable"
+    GPG_SETUP_STATUS_TEXT="unsearchable directory ($target)"
+    return 0
+  fi
+
+  if [[ "$rel" == */* ]]; then
+    IFS=/ read -ra segs <<<"${rel%/*}"
+    for seg in "${segs[@]}"; do
+      [[ -n "$seg" ]] || continue
+      parent+="/$seg"
+      [[ "$home" == "/" ]] && dir_check="$parent" || dir_check="${home}${parent}"
+      if [[ -L "$dir_check" ]]; then
+        GPG_SETUP_STATUS_STATE="refused-symlink-dir"
+        GPG_SETUP_STATUS_TEXT="symlinked directory ($target)"
+        return 0
+      elif [[ ! -e "$dir_check" ]]; then
+        return 0
+      elif [[ ! -d "$dir_check" ]]; then
+        GPG_SETUP_STATUS_STATE="not-regular"
+        GPG_SETUP_STATUS_TEXT="parent is not a directory ($target)"
+        return 0
+      elif [[ ! -x "$dir_check" ]]; then
+        GPG_SETUP_STATUS_STATE="unsearchable"
+        GPG_SETUP_STATUS_TEXT="unsearchable directory ($target)"
+        return 0
+      fi
+    done
+  fi
+
+  if [[ -L "$target" ]]; then
+    GPG_SETUP_STATUS_STATE="symlink"
+    GPG_SETUP_STATUS_TEXT="symlink ($target)"
+    return 0
+  elif [[ ! -e "$target" ]]; then
+    return 0
+  elif [[ ! -f "$target" ]]; then
+    GPG_SETUP_STATUS_STATE="not-regular"
+    GPG_SETUP_STATUS_TEXT="not a regular file ($target)"
+    return 0
+  elif [[ ! -r "$target" ]]; then
+    GPG_SETUP_STATUS_STATE="unreadable"
+    GPG_SETUP_STATUS_TEXT="unreadable ($target)"
+    return 0
+  fi
+
+  _check_fenced_block_markers "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" 1 || marker_rc=$?
+  GPG_SETUP_STATUS_SSH="false"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
+      inside=1
+      continue
+    elif [[ "$line" == "$GPG_CONF_END" ]]; then
+      inside=0
+      continue
+    fi
+    # gpg-agent takes enable-ssh-support with trailing blanks only: any other trailing text makes it refuse the whole
+    # file ('argument not expected', or 'invalid option' for enable-ssh-support#x).
+    if [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
+      GPG_SETUP_STATUS_SSH="true"
+    elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
+      GPG_SETUP_STATUS_SSH_BAD=1
+    fi
+    # An outside pinentry-program is never replaced by --setup-gpg.
+    if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
+      GPG_SETUP_STATUS_PIN_OUTSIDE=1
+    fi
+    if [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]+(.*[^[:space:]]) ]]; then
+      # gpg-agent applies options in order, so the last pinentry-program line wins, block or not. Its value is read
+      # as gpg-agent 2.4 does: '#' and inner spaces belong to it, a leading double quote and the trailing one go,
+      # a leading ~/ is the home directory (known limit: a leading ~name/ is not expanded here), and an empty value
+      # ("") runs gpg-agent's default pinentry, which gpgconf lists.
+      GPG_SETUP_STATUS_PINENTRY="${BASH_REMATCH[1]}"
+      if [[ "$GPG_SETUP_STATUS_PINENTRY" == \"* ]]; then
+        GPG_SETUP_STATUS_PINENTRY="${GPG_SETUP_STATUS_PINENTRY#\"}"
+        GPG_SETUP_STATUS_PINENTRY="${GPG_SETUP_STATUS_PINENTRY%\"}"
+      fi
+      [[ "$GPG_SETUP_STATUS_PINENTRY" != \~/* ]] || GPG_SETUP_STATUS_PINENTRY="${home%/}/${GPG_SETUP_STATUS_PINENTRY#\~/}"
+      if [[ -z "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+        GPG_SETUP_STATUS_PINENTRY="$(gpgconf --list-components 2>/dev/null | sed -n 's/^pinentry:[^:]*://p')"
+        [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]] || GPG_SETUP_STATUS_PINENTRY="/usr/bin/pinentry"
+      fi
+      GPG_SETUP_STATUS_PIN_OVERRIDDEN=$((1 - inside))
+      if [[ $inside -eq 1 ]]; then
+        managed_pin="$GPG_SETUP_STATUS_PINENTRY"
+      elif [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+        GPG_SETUP_STATUS_PIN_OUTSIDE_OK=1
+      else
+        GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0
+      fi
+    elif [[ "$line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+      GPG_SETUP_STATUS_PIN_BARE=1
+    fi
+  done <"$target"
+
+  if [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+    if [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+      GPG_SETUP_STATUS_PINENTRY_OK="true"
+    else
+      GPG_SETUP_STATUS_PINENTRY_OK="false"
+    fi
+    gnome_pin="${PINENTRY_GNOME_BIN:-/usr/bin/pinentry-gnome3}"
+    qt_pin="${PINENTRY_QT_BIN:-/usr/bin/pinentry-qt}"
+    # The backend is the one --setup-gpg wrote (the Reproduce line), so it comes from the block's own line.
+    if [[ "$managed_pin" == "$qt_pin" || "$managed_pin" == *pinentry-qt* || "$managed_pin" == *kwallet* ]]; then
+      GPG_SETUP_STATUS_BACKEND="kwallet"
+    elif [[ "$managed_pin" == "$gnome_pin" || "$managed_pin" == *pinentry-gnome* ]]; then
+      GPG_SETUP_STATUS_BACKEND="gnome"
+    fi
+  fi
+  # gpg-agent does not start at all with a pinentry-program line without a value ('missing argument'), wherever it lies.
+  [[ $GPG_SETUP_STATUS_PIN_BARE -eq 0 ]] || GPG_SETUP_STATUS_PINENTRY_OK="false"
+  # Nor with an enable-ssh-support line it refuses, so no other enable-ssh-support line takes effect either.
+  [[ $GPG_SETUP_STATUS_SSH_BAD -eq 0 ]] || GPG_SETUP_STATUS_SSH="false"
+
+  if [[ $marker_rc -eq 1 ]]; then
+    GPG_SETUP_STATUS_STATE="malformed"
+    GPG_SETUP_STATUS_TEXT="malformed markers ($GPG_SETUP_STATUS_DISPLAY)"
+  elif [[ $marker_rc -eq 2 ]]; then
+    GPG_SETUP_STATUS_STATE="managed"
+    GPG_SETUP_STATUS_TEXT="managed"
+    [[ $GPG_SETUP_STATUS_PIN_OVERRIDDEN -eq 0 ]] || GPG_SETUP_STATUS_TEXT+=", overridden by a pinentry-program line outside the block"
+    GPG_SETUP_STATUS_TEXT+=" (${GPG_SETUP_STATUS_PINENTRY:-missing pinentry-program}; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
+    if [[ $GPG_SETUP_STATUS_PIN_BARE -eq 1 ]]; then
+      GPG_SETUP_STATUS_TEXT+=" [pinentry-program line without a value]"
+    elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
+      GPG_SETUP_STATUS_TEXT+=" [pinentry missing or not executable]"
+    fi
+    [[ $GPG_SETUP_STATUS_SSH_BAD -eq 0 ]] || GPG_SETUP_STATUS_TEXT+=" [enable-ssh-support line with trailing text]"
+  else
+    GPG_SETUP_STATUS_STATE="unmanaged"
+    if [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+      GPG_SETUP_STATUS_TEXT="unmanaged ($GPG_SETUP_STATUS_PINENTRY; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
+    else
+      GPG_SETUP_STATUS_TEXT="unmanaged ($GPG_SETUP_STATUS_DISPLAY)"
+    fi
+  fi
+}
+
+# Report the current lightXDM installation state without modifying files or invoking sudo.
+show_install_status() {
+  local LC_ALL=C json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status "$real_user"
+
+  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
+  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE/PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  inspect_gpg_setup_status
+
+  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
+  local choices_parent_rc=0
+  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  choices_file="$(install_choices_file)"
+  state_path_is_safe "$choices_file" || choices_parent_rc=$?
+  if read_install_choices "$choices_file"; then
+    choices_kind="readable"
+    de="$SAVED_CHOICES_DE"
+    no_packages="$SAVED_CHOICES_NO_PACKAGES"
+    if [[ -n "$de" ]]; then
+      choices_state="de=$de"
+      if [[ "$no_packages" == 1 ]]; then
+        choices_state+=", --no-packages"
+      elif [[ "$no_packages" == 0 ]]; then
+        choices_state+=", packages recorded"
+      fi
+    else
+      choices_state="readable, no desktop recorded"
+      # Every reader stops on a state directory lightXDM cannot write, so it is named, as --doctor does.
+      check_dotfile_dir_writable "$choices_file" 2>/dev/null || choices_state+="; $PATH_ISSUE_AT cannot be written"
+    fi
+  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
+    choices_kind="symlink-ignored"
+    # The row ends with the file, so only a symlinked directory above it is named here; when install-choices itself
+    # is the link, a state directory lightXDM cannot write is named after it.
+    choices_state="symlink ignored${PATH_ISSUE_AT:+: $PATH_ISSUE_AT is a symlink}"
+    [[ $choices_parent_rc -eq 1 ]] || check_dotfile_dir_writable "$choices_file" 2>/dev/null ||
+      choices_state+="; $PATH_ISSUE_AT cannot be written"
+  elif [[ $choices_parent_rc -eq 2 ]]; then
+    choices_kind="unreadable"
+    choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
+  elif [[ -e "$choices_file" ]]; then
+    choices_kind="unreadable"
+    choices_state="unreadable"
+  elif ! check_dotfile_dir_writable "$choices_file" search 2>/dev/null; then
+    choices_state="unsafe state path: $PATH_ISSUE_AT cannot be searched"
+    [[ -d "$PATH_ISSUE_AT" ]] || choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
+  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # Where --update and the other readers stop: an install could not save the choices there either (as --doctor
+    # words it, not for a parent of a home that is no directory).
+    choices_state="not recorded; $PATH_ISSUE_AT cannot be written"
+  fi
+
+  local template="" template_source="" template_text="" session_dotfile="" session_source=""
+  if [[ -n "$de" ]]; then
+    if template="$(xinitrc_template "$de" 2>/dev/null)"; then
+      if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
+        template_source="user"
+        template_text="$template (user template)"
+      elif [[ -f "$template" ]]; then
+        template_source="bundled"
+        template_text="$template"
+      else
+        template_source="missing"
+        template_text="missing ($template)"
+      fi
+      if [[ "${template##*/}" == .wayland-session-* ]]; then
+        session_dotfile="$HOME/.wayland-session"
+      else
+        session_dotfile="$HOME/.xinitrc"
+      fi
+      [[ -f "$template" ]] && session_source="$template"
+    else
+      template=""
+      template_source="error"
+      template_text="error resolving template for $de (check ~/.config/lightxdm/)"
+    fi
+  fi
+
+  local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
+  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
+    launcher_type="wayland"
+    launcher_path="$HOME/.wayland-session"
+    launcher="$HOME/.wayland-session (Wayland)"
+  elif session_command_exists startx; then
+    launcher_type="x11"
+    launcher_path="$HOME/.xinitrc"
+    launcher="startx ($HOME/.xinitrc)"
+  fi
+
+  # Both markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
+  # state is unknown; a non-directory parent (rc 2) means neither marker can exist.
+  local autostart_paused=0 session_journal=0 config_parent_rc=0 config_skipped_at=""
+  home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
+  if [[ $config_parent_rc -eq 1 ]]; then
+    config_skipped_at="$PATH_ISSUE_AT"
+  elif [[ $config_parent_rc -eq 0 ]]; then
+    # -e, as the shipped login gates test: a dangling or looping marker link pauses nothing and enables no journal.
+    if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+      autostart_paused=1
+    fi
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+      session_journal=1
+    fi
+  fi
+
+  local attempts_file
+  attempts_file="$(user_state_file startx-attempts)"
+  local recent_count=0
+  if state_path_is_safe "$attempts_file" && [[ -f "$attempts_file" && ! -L "$attempts_file" && -r "$attempts_file" ]]; then
+    local now attempt_lines=() attempt_ts
+    printf -v now '%(%s)T' -1
+    mapfile -t attempt_lines 2>/dev/null <"$attempts_file" || :
+    for attempt_ts in "${attempt_lines[@]}"; do
+      if [[ -n "$attempt_ts" && ${#attempt_ts} -le 18 && "$attempt_ts" != *[!0123456789]* ]] &&
+        ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= 30)); then
+        recent_count=$((recent_count + 1))
+      fi
+    done
+  fi
+
+  local dotfile_targets=("$HOME/.bash_profile")
+  local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
+  if [[ -n "$session_dotfile" ]]; then
+    dotfile_targets+=("$session_dotfile")
+    dotfile_sources+=("$session_source")
+  else
+    if [[ -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ]]; then
+      dotfile_targets+=("$HOME/.wayland-session")
+      dotfile_sources+=("")
+    fi
+    if [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" || ! ( -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ) ]]; then
+      dotfile_targets+=("$HOME/.xinitrc")
+      dotfile_sources+=("")
+    fi
+  fi
+  dotfile_targets+=("$(gpg_helper_file "$de")")
+  dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
+  local gpg_entry
+  if gpg_entry="$(gpg_autostart_file 2>/dev/null)"; then
+    dotfile_targets+=("$gpg_entry")
+    dotfile_sources+=("$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
+  fi
+
+  local pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
+  if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
+    case "$pam_record" in
+      gnome | kwallet)
+        pam_record_kind="$pam_record"
+        pam_record_state="$pam_record"
+        ;;
+      *)
+        pam_record_kind="invalid"
+        pam_record_raw="$pam_record"
+        pam_record_state="invalid (${pam_record:-empty})"
+        ;;
+    esac
+  elif [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
+    pam_record_kind="symlink-ignored"
+    pam_record_state="symlink ignored"
+  elif pam_path_needs_sudo "$PAM_KEYRING_STATE" 1; then
+    pam_record_kind="unknown-needs-root"
+    pam_record_state="unknown (needs root)"
+  fi
+
+  local keyring_status_id="none" keyring_status="none"
+  local gnome_status_id="not-configured" gnome_status="not configured"
+  local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+  inspect_login_pam_path 1
+  if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
+    local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0
+    missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
+    missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
+    pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
+    pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
+    if [[ -z "$missing_gnome" && -z "$missing_kwallet" ]]; then
+      keyring_status_id="configured-both"
+      keyring_status="configured (gnome and kwallet)"
+    elif [[ -z "$missing_gnome" ]]; then
+      keyring_status_id="configured-gnome"
+      keyring_status="configured (gnome)"
+    elif [[ -z "$missing_kwallet" ]]; then
+      keyring_status_id="configured-kwallet"
+      keyring_status="configured (kwallet)"
+    elif [[ $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 ]]; then
+      keyring_status_id="partial"
+      keyring_status="partial (missing auth or session line)"
+    fi
+
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    inspect_gnome_pam_status "$login_content" "$real_user" "$de"
+    gnome_status_id="$GNOME_PAM_STATUS_ID"
+    gnome_status="$GNOME_PAM_STATUS_MSG"
+  elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
+    keyring_status_id="missing-login-file"
+    keyring_status="missing"
+    gnome_status_id="missing-login-file"
+    gnome_status="missing ($LOGIN_FILE)"
+  elif [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
+    keyring_status_id="invalid-login-file"
+    keyring_status="invalid ($LOGIN_PATH_REASON)"
+    gnome_status_id="invalid-login-file"
+    gnome_status="invalid ($LOGIN_PATH_REASON)"
+  else
+    keyring_status_id="unknown-needs-root"
+    keyring_status="unknown (needs root)"
+    gnome_status_id="unknown-needs-root"
+    gnome_status="unknown (needs root)"
+  fi
+
+  local pacnew_waiting=0 pacnew_replaced=0
+  if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
+    pacnew_waiting=1
+  fi
+  # As --update decides (start_update_run): pacman's log can rule out a merge.
+  if [[ ( ( "$pam_record_kind" == gnome || "$pam_record_kind" == kwallet ) && "$keyring_status_id" == none ) ||
+    $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
+    pacnew_replaced=1
+  fi
+
+  local getty_state
+  getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
+  [[ -n "$getty_state" ]] || getty_state="unknown"
+
+  local dm_mode="none" dm_state_content="" dm_unit dm_state dm_units=() dm_unit_states=() dm_list=()
+  if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
+    dm_mode="symlink-ignored"
+  elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+    dm_state_content="$(cat -- "$DM_STATE_FILE")"
+    while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+      [[ -n "$dm_unit" ]] || continue
+      dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
+      dm_units+=("$dm_unit")
+      dm_unit_states+=("${dm_state:-unknown}")
+      if [[ "$dm_state" == enabled ]]; then
+        dm_list+=("$dm_unit (re-enabled)")
+      elif [[ -n "$dm_state" ]]; then
+        dm_list+=("$dm_unit ($dm_state)")
+      else
+        dm_list+=("$dm_unit")
+      fi
+    done < <(recorded_dm_units "$dm_state_content")
+    if [[ ${#dm_units[@]} -gt 0 ]]; then
+      dm_mode="recorded"
+    fi
+  elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
+    dm_mode="unknown-needs-root"
+  fi
+
+  local autologin_out
+  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+
+  # The install command that makes the saved choices again: the arguments --update reruns with
+  # (read-only preview, no sudo), plus --autologin when this user's lightXDM autologin drop-in is
+  # active and keyring unlock is off (install.sh refuses --autologin without --no-keyring),
+  # --setup-shell <zsh|fish> when the shell hook state is managed, and --setup-gpg <backend>
+  # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed.
+  local reproduce_output="" reproduce_text="" reproduce_arg reproduce_line reproduce_no_keyring=0
+  local reproduce_args=()
+  if [[ "$choices_kind" == readable && -n "$de" ]] &&
+    reproduce_output="$(
+      (
+        # shellcheck disable=SC2034  # read by saved_install_args in install.sh
+        UPDATE_RESTORE_PAM="$pacnew_replaced"
+        saved_install_args 1
+      ) 2>/dev/null
+    )" && [[ -n "$reproduce_output" ]]; then
+    mapfile -t reproduce_args <<<"$reproduce_output"
+    for reproduce_arg in "${reproduce_args[@]}"; do
+      [[ "$reproduce_arg" == --no-keyring ]] && reproduce_no_keyring=1
+    done
+    if [[ $reproduce_no_keyring -eq 1 ]]; then
+      while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
+        if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then
+          reproduce_args+=(--autologin)
+          break
+        fi
+      done <<<"$autologin_out"
+    fi
+    if [[ "$SHELL_HOOK_STATUS_STATE" == "managed" && ( "$SHELL_HOOK_STATUS_KIND" == "zsh" || "$SHELL_HOOK_STATUS_KIND" == "fish" ) ]]; then
+      reproduce_args+=(--setup-shell "$SHELL_HOOK_STATUS_KIND")
+    fi
+    if [[ "$GPG_SETUP_STATUS_STATE" == "managed" && -n "$GPG_SETUP_STATUS_BACKEND" ]]; then
+      reproduce_args+=(--setup-gpg "$GPG_SETUP_STATUS_BACKEND")
+      if [[ "$GPG_SETUP_STATUS_SSH" == "true" ]]; then
+        reproduce_args+=(--gpg-ssh)
+      fi
+    fi
+    printf -v reproduce_text ' %q' "${reproduce_args[@]}"
+  fi
+
+  if [[ $json_mode -eq 1 ]]; then
+    local no_pkg_json="null" autostart_json="false" journal_json="false"
+    local pacnew_json="false" pacnew_replaced_json="false"
+    [[ "$no_packages" == 1 ]] && no_pkg_json="true"
+    [[ "$no_packages" == 0 ]] && no_pkg_json="false"
+    [[ $autostart_paused -eq 1 ]] && autostart_json="true"
+    [[ $session_journal -eq 1 ]] && journal_json="true"
+    # A skipped symlinked parent leaves both markers unknown, as the text says; a non-directory one holds neither.
+    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null"
+    [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
+    [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
+
+    local auto_state="unknown" auto_user="" auto_file="" auto_line
+    local auto_warnings=() auto_notes=()
+    while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+      [[ -n "$auto_line" ]] || continue
+      if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ ]]; then
+        auto_state="enabled"
+        auto_user="${BASH_REMATCH[1]}"
+        auto_file="${BASH_REMATCH[2]}"
+      elif [[ "$auto_line" == disabled ]]; then
+        auto_state="disabled"
+      elif [[ "$auto_line" == Warning:\ * ]]; then
+        auto_warnings+=("$auto_line")
+      elif [[ "$auto_line" == Note:\ * ]]; then
+        auto_notes+=("$auto_line")
+      fi
+    done <<<"$autologin_out"
+    if [[ "$auto_state" == disabled ]]; then
+      local note_item
+      for note_item in "${auto_notes[@]}"; do
+        if autologin_note_needs_root "$note_item"; then
+          auto_state="unknown-needs-root"
+          break
+        fi
+      done
+    fi
+
+    printf '{\n'
+    printf '  "install_choices": {\n'
+    printf '    "file": %s,\n' "$(json_str "$choices_file")"
+    printf '    "state": %s,\n' "$(json_str "$choices_kind")"
+    printf '    "de": %s,\n' "$(json_str_or_null "$de")"
+    printf '    "no_packages": %s,\n' "$no_pkg_json"
+    if [[ ${#reproduce_args[@]} -gt 0 ]]; then
+      printf '    "reproduce_args": ['
+      local reproduce_idx
+      for ((reproduce_idx = 0; reproduce_idx < ${#reproduce_args[@]}; reproduce_idx++)); do
+        [[ $reproduce_idx -gt 0 ]] && printf ', '
+        json_str "${reproduce_args[$reproduce_idx]}"
+      done
+      printf ']\n'
+    else
+      printf '    "reproduce_args": null\n'
+    fi
+    printf '  },\n'
+
+    printf '  "session_template": {\n'
+    printf '    "de": %s,\n' "$(json_str_or_null "$de")"
+    printf '    "source": %s,\n' "$(json_str_or_null "$template_source")"
+    printf '    "path": %s,\n' "$(json_str_or_null "$template")"
+    printf '    "dotfile": %s\n' "$(json_str_or_null "$session_dotfile")"
+    printf '  },\n'
+
+    printf '  "tty1": {\n'
+    printf '    "launcher_type": %s,\n' "$(json_str "$launcher_type")"
+    printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
+    printf '    "autostart_paused": %s,\n' "$autostart_json"
+    printf '    "session_journal": %s,\n' "$journal_json"
+    printf '    "recent_launch_attempts_30s": %d\n' "$recent_count"
+    printf '  },\n'
+
+    printf '  "shell_hook": {\n'
+    printf '    "login_shell": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_LOGIN_SHELL")"
+    printf '    "kind": %s,\n' "$(json_str "$SHELL_HOOK_STATUS_KIND")"
+    printf '    "path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_PATH")"
+    printf '    "display_path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_DISPLAY")"
+    printf '    "state": %s\n' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
+    printf '  },\n'
+
+    printf '  "dotfiles": [\n'
+    local idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET="" DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+    for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
+      inspect_dotfile_status "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
+      [[ $idx -gt 0 ]] && printf ',\n'
+      printf '    {\n'
+      printf '      "path": %s,\n' "$(json_str "${dotfile_targets[$idx]}")"
+      printf '      "state": %s,\n' "$(json_str "$DOTFILE_STATUS_STATE")"
+      printf '      "symlink_target": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_SYMLINK_TARGET")"
+      printf '      "pending_update": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_PENDING_UPDATE")"
+      printf '      "backup": %s\n' "$(json_str_or_null "$DOTFILE_STATUS_BACKUP")"
+      printf '    }'
+    done
+    printf '\n  ],\n'
+
+    printf '  "pam": {\n'
+    printf '    "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
+    printf '    "keyring_record_file": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
+    printf '    "keyring_record": %s,\n' "$(json_str "$pam_record_kind")"
+    if [[ "$pam_record_kind" == invalid ]]; then
+      printf '    "keyring_record_raw": %s,\n' "$(json_str "$pam_record_raw")"
+    else
+      printf '    "keyring_record_raw": null,\n'
+    fi
+    printf '    "keyring_status": %s,\n' "$(json_str "$keyring_status_id")"
+    printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
+    printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
+    printf '    "pacnew_waiting": %s,\n' "$pacnew_json"
+    printf '    "pacnew_package_replaced": %s\n' "$pacnew_replaced_json"
+    printf '  },\n'
+
+    printf '  "getty_tty1_state": %s,\n' "$(json_str "$getty_state")"
+
+    printf '  "disabled_display_managers": {\n'
+    printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
+    printf '    "state": %s,\n' "$(json_str "$dm_mode")"
+    printf '    "units": ['
+    for ((idx = 0; idx < ${#dm_units[@]}; idx++)); do
+      [[ $idx -gt 0 ]] && printf ', '
+      printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
+    done
+    printf ']\n'
+    printf '  },\n'
+
+    printf '  "autologin": {\n'
+    printf '    "state": %s,\n' "$(json_str "$auto_state")"
+    printf '    "user": %s,\n' "$(json_str_or_null "$auto_user")"
+    printf '    "file": %s,\n' "$(json_str_or_null "$auto_file")"
+    printf '    "warnings": ['
+    for ((idx = 0; idx < ${#auto_warnings[@]}; idx++)); do
+      [[ $idx -gt 0 ]] && printf ', '
+      json_str "${auto_warnings[$idx]}"
+    done
+    printf '],\n'
+    printf '    "notes": ['
+    for ((idx = 0; idx < ${#auto_notes[@]}; idx++)); do
+      [[ $idx -gt 0 ]] && printf ', '
+      json_str "${auto_notes[$idx]}"
+    done
+    printf ']\n'
+    printf '  },\n'
+
+    printf '  "gpg_setup": {\n'
+    printf '    "path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PATH")"
+    printf '    "display_path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_DISPLAY")"
+    printf '    "state": %s,\n' "$(json_str "$GPG_SETUP_STATUS_STATE")"
+    printf '    "pinentry_program": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PINENTRY")"
+    printf '    "pinentry_executable": %s,\n' "$GPG_SETUP_STATUS_PINENTRY_OK"
+    printf '    "ssh_support": %s\n' "$GPG_SETUP_STATUS_SSH"
+    printf '  }\n'
+    printf '}\n'
+    return 0
+  fi
+
+  printf 'Install choices: %s (%s)\n' "$choices_state" "$choices_file"
+  [[ -z "$reproduce_text" ]] || printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
+  [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
+  printf 'TTY1 launcher: %s\n' "$launcher"
+  if [[ $autostart_paused -eq 1 ]]; then
+    printf 'TTY1 auto-start: paused (%s exists)\n' "$HOME/.config/lightxdm/no-autostart"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'TTY1 auto-start: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  else
+    printf 'TTY1 auto-start: not paused\n'
+  fi
+  if [[ $session_journal -eq 1 ]]; then
+    printf 'Session journal: enabled (%s exists)\n' "$HOME/.config/lightxdm/session-journal"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'Session journal: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  else
+    printf 'Session journal: disabled\n'
+  fi
+  if ((recent_count > 0)); then
+    printf 'Recent TTY1 launch attempts (30s): %s\n' "$recent_count"
+  fi
+  printf 'Login shell: %s\n' "$SHELL_HOOK_STATUS_TEXT"
+  printf 'GPG agent setup: %s\n' "$GPG_SETUP_STATUS_TEXT"
+  printf 'Dotfiles:\n'
+  local idx
+  for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
+    dotfile_status_line "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
+  done
+  printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
+  printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
+  printf 'PAM GNOME session type: %s\n' "$gnome_status"
+  if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
+    # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
+    local pacnew_update_cmd
+    if command -v lightxdm-update >/dev/null 2>&1; then
+      pacnew_update_cmd="lightxdm-update"
+    else
+      pacnew_update_cmd="$(script_cmd install.sh) --update"
+    fi
+    if [[ $pacnew_waiting -eq 1 && $pacnew_replaced -eq 1 ]]; then
+      printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_update_cmd"
+    elif [[ $pacnew_replaced -eq 1 ]]; then
+      printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
+    else
+      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
+    fi
+  fi
+  if [[ "$getty_state" == masked ]]; then
+    printf 'getty@tty1.service: masked (unmask with: sudo systemctl unmask getty@tty1.service)\n'
+  else
+    printf 'getty@tty1.service: %s\n' "$getty_state"
+  fi
+  case "$dm_mode" in
+    symlink-ignored) printf 'Disabled display managers: symlink ignored (%s)\n' "$DM_STATE_FILE" ;;
+    recorded) printf 'Disabled display managers: %s\n' "${dm_list[*]}" ;;
+    unknown-needs-root) printf 'Disabled display managers: unknown (needs root)\n' ;;
+    none) printf 'Disabled display managers: none recorded\n' ;;
+  esac
+  if [[ -n "$autologin_out" ]]; then
+    printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"
+  else
+    printf 'TTY1 autologin: unknown\n'
+  fi
+}
