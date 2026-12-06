@@ -112,8 +112,12 @@ append_dry_state_file_json() {
   DRY_STATE_FILE_JSON+=("$obj")
 }
 
+# Return 0 for equal contents, 1 for different contents, or 2 if either file cannot be compared.
 files_match() {
-  [[ "$(sha256sum < "$1")" == "$(sha256sum < "$2")" ]]
+  local sum1 sum2
+  sum1="$({ sha256sum < "$1"; } 2>/dev/null)" || return 2
+  sum2="$({ sha256sum < "$2"; } 2>/dev/null)" || return 2
+  [[ "$sum1" == "$sum2" ]]
 }
 
 # True when $1 needs root access to inspect (unreadable entry or unsearchable parent directory;
@@ -296,15 +300,37 @@ resolve_uninstall_dotfile() {
   fi
 }
 
-# Restore or remove user dotfiles
+# Return 0 if $1 matches a past bundled template for dotfile $2, 1 if it does not, or 2 on comparison failure.
+past_lightxdm_template_status() {
+  local file="$1" dotfile="$2" sum rc=0
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  [[ -r "$file" ]] || return 2
+  sum="$({ sha256sum < "$file"; } 2>/dev/null)" || return 2
+  [[ -n "$sum" ]] || return 2
+  is_past_lightxdm_template "$file" "$dotfile" 2>/dev/null || rc=$?
+  if [[ $rc -eq 0 || $rc -eq 1 ]]; then
+    return "$rc"
+  fi
+  return 2
+}
+
+# Return 0 if home dotfile $1 matches a lightXDM template, 1 if it does not, or 2 on comparison failure.
 matches_lightxdm_template() {
   local dotfile="$1"
   local mode="${2:-}"
-  local home path
+  local home path rc=0 compare_failed=0
   home="$(normalize_home_path "${TARGET_HOME:-}")"
-  resolve_uninstall_dotfile "$dotfile" "$home" path || return 1
-  if [[ ! -f "$path" || -L "$path" || ! -r "$path" ]]; then
+  resolve_uninstall_dotfile "$dotfile" "$home" path || rc=$?
+  if [[ $rc -eq 3 ]]; then
+    return 2
+  elif [[ $rc -ne 0 ]]; then
     return 1
+  fi
+  if [[ ! -f "$path" || -L "$path" ]]; then
+    return 1
+  fi
+  if [[ ! -r "$path" ]]; then
+    return 2
   fi
   local templates=()
   case "$dotfile" in
@@ -319,34 +345,69 @@ matches_lightxdm_template() {
       ;;
     .wayland-session)
       templates=("$SCRIPT_DIR"/dotfiles/.wayland-session-*)
-      if [[ "$mode" != "--bundled-only" ]] && home_dir_is_safe ".config/lightxdm"; then
-        templates+=("$home"/.config/lightxdm/.wayland-session-*)
+      if [[ "$mode" != "--bundled-only" ]]; then
+        rc=0
+        home_dir_is_safe ".config/lightxdm" || rc=$?
+        if [[ $rc -eq 0 ]]; then
+          templates+=("$home"/.config/lightxdm/.wayland-session-*)
+        elif [[ $rc -eq 3 ]]; then
+          compare_failed=1
+        fi
       fi
       ;;
     *)
       templates=("$SCRIPT_DIR"/dotfiles/.xinitrc-*)
-      if [[ "$mode" != "--bundled-only" ]] && home_dir_is_safe ".config/lightxdm"; then
-        templates+=("$home"/.config/lightxdm/.xinitrc-*)
+      if [[ "$mode" != "--bundled-only" ]]; then
+        rc=0
+        home_dir_is_safe ".config/lightxdm" || rc=$?
+        if [[ $rc -eq 0 ]]; then
+          templates+=("$home"/.config/lightxdm/.xinitrc-*)
+        elif [[ $rc -eq 3 ]]; then
+          compare_failed=1
+        fi
       fi
       ;;
   esac
   local tmpl path_sum="" recorded_sum=""
   for tmpl in "${templates[@]}"; do
     [[ "$tmpl" -ef "$path" ]] && continue
-    if [[ -f "$tmpl" && -r "$tmpl" ]] && files_match "$path" "$tmpl"; then
-      return 0
+    if [[ -f "$tmpl" ]]; then
+      if [[ ! -r "$tmpl" ]]; then
+        compare_failed=1
+        continue
+      fi
+      rc=0
+      files_match "$path" "$tmpl" || rc=$?
+      if [[ $rc -eq 0 ]]; then
+        return 0
+      elif [[ $rc -ne 1 ]]; then
+        compare_failed=1
+      fi
     fi
   done
   if [[ "$mode" != "--bundled-only" ]]; then
     recorded_sum="${3:-$(recorded_dotfile_sum "$dotfile" "${4:-}")}"
     if [[ -n "$recorded_sum" ]]; then
-      path_sum="$(sha256sum < "$path")"
-      if [[ "${path_sum%% *}" == "$recorded_sum" ]]; then
-        return 0
+      if path_sum="$({ sha256sum < "$path"; } 2>/dev/null)" && [[ -n "$path_sum" ]]; then
+        if [[ "${path_sum%% *}" == "$recorded_sum" ]]; then
+          return 0
+        fi
+      else
+        compare_failed=1
       fi
     fi
   fi
-  is_past_lightxdm_template "$path" "$dotfile"
+  rc=0
+  past_lightxdm_template_status "$path" "$dotfile" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    return 0
+  elif [[ $rc -ne 1 ]]; then
+    compare_failed=1
+  fi
+  if [[ $compare_failed -ne 0 ]]; then
+    return 2
+  fi
+  return 1
 }
 
 SHELL_HOOK_BEGIN="# >>> lightXDM TTY1 auto-start >>>"
@@ -613,12 +674,23 @@ cleanup_shell_hooks() {
 }
 
 cleanup_home_dotfiles() {
-  local dry_run="${1:-0}" home dotfile path past_backup rc
-  local hook_status=0 hook_record_status=absent state_dir saved_state_home
+  local dry_run="${1:-0}" home dotfile path past_backup past_backup_rc rc match_rc
+  local hook_status=0 dotfile_status=0 dotfile_failed hook_record_status=absent state_dir saved_state_home
   local df_action df_rm_new df_rm_past df_rm_absent df_edited_backup
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
   resolve_uninstall_state_dir "$home"
+
+  _dotfile_compare_failed() {
+    local target="$1" left="$2"
+    dry_warn_err "Warning: Cannot compare $target against lightXDM templates; leaving $left untouched."
+    if [[ $dry_run -eq 1 ]]; then
+      dry_action "Skipped check on $target (comparison failed; leaving $left untouched)."
+    fi
+    df_action="unknown-compare-failed"
+    dotfile_status=1
+    dotfile_failed=1
+  }
   local entry=autostart/lightxdm-gpg-agent-tty.desktop line key config_rel LC_ALL=C
   local dotfiles=(.bash_profile .xinitrc .wayland-session .gpg-agent-kwallet .gpg-agent-gnome ".config/$entry")
   local -A autostart_sums=([".config/$entry"]="")
@@ -696,56 +768,95 @@ cleanup_home_dotfiles() {
       fi
     fi
     past_backup=0
+    past_backup_rc=1
     # A backup equal to an older bundled template is a lightXDM file an earlier install backed up
     # as the user's original: drop it and treat the dotfile as one lightXDM created.
-    if [[ -r "$path.lightxdm.bak" ]] && is_past_lightxdm_template "$path.lightxdm.bak" "$dotfile"; then
-      df_rm_past=true
-      if [[ $dry_run -eq 1 ]]; then
-        dry_action "Would remove $path.lightxdm.bak (a file from an earlier lightXDM version)."
-      else
-        echo "Removing $path.lightxdm.bak (a file from an earlier lightXDM version)..."
-        rm -f -- "$path.lightxdm.bak"
+    if [[ -f "$path.lightxdm.bak" && ! -L "$path.lightxdm.bak" && -r "$path.lightxdm.bak" ]]; then
+      past_backup_rc=0
+      past_lightxdm_template_status "$path.lightxdm.bak" "$dotfile" || past_backup_rc=$?
+      if [[ $past_backup_rc -eq 0 ]]; then
+        past_backup=1
       fi
-      past_backup=1
     fi
     if [[ $past_backup -eq 0 ]] && [[ -e "$path.lightxdm.bak" || -L "$path.lightxdm.bak" ]]; then
-      local backup_msg="Would restore $path from backup."
+      dotfile_failed=0
       df_action="restore-from-backup"
       if [[ -e "$path" || -L "$path" ]]; then
         if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
-          backup_msg="Would restore $path from backup (existing file unreadable without root to check edits)."
+          dry_warn_err "Warning: Cannot read $path to compare against lightXDM templates; leaving $path and $path.lightxdm.bak untouched."
+          dry_action "Skipped check on $path (unreadable without root)."
           DRY_NEEDS_ROOT=true
-          df_action="restore-from-backup-unreadable"
-        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir"; then
-          if [[ $dry_run -eq 0 ]]; then
-            rm -f -- "$path"
+          df_action="unknown-needs-root"
+          dotfile_status=1
+          dotfile_failed=1
+        else
+          match_rc=0
+          matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir" || match_rc=$?
+          if [[ $match_rc -ne 0 && $match_rc -ne 1 ]]; then
+            _dotfile_compare_failed "$path" "$path and $path.lightxdm.bak"
+          elif [[ $past_backup_rc -eq 2 ]]; then
+            _dotfile_compare_failed "$path.lightxdm.bak" "$path and $path.lightxdm.bak"
+          elif [[ $match_rc -eq 0 ]]; then
+            if [[ $dry_run -eq 0 ]]; then
+              rm -f -- "$path"
+            fi
+          else
+            DRY_LAST_EDITED_DEST=""
+            save_edited_dotfile "$path" "$dry_run"
+            df_edited_backup="$DRY_LAST_EDITED_DEST"
+            df_action="save-edited-and-restore-from-backup"
+          fi
+        fi
+      elif [[ $past_backup_rc -eq 2 ]]; then
+        _dotfile_compare_failed "$path.lightxdm.bak" "$path.lightxdm.bak"
+      fi
+      if [[ $dotfile_failed -eq 0 ]]; then
+        if [[ $dry_run -eq 1 ]]; then
+          dry_action "Would restore $path from backup."
+          if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
+            dry_action "Would remove $path.lightxdm.absent."
+            df_rm_absent=true
           fi
         else
-          DRY_LAST_EDITED_DEST=""
-          save_edited_dotfile "$path" "$dry_run"
-          df_edited_backup="$DRY_LAST_EDITED_DEST"
-          df_action="save-edited-and-restore-from-backup"
+          echo "Restoring $path from backup..."
+          mv -T -- "$path.lightxdm.bak" "$path"
+          rm -f -- "$path.lightxdm.absent"
         fi
-      fi
-      if [[ $dry_run -eq 1 ]]; then
-        dry_action "$backup_msg"
-        if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
-          dry_action "Would remove $path.lightxdm.absent."
-          df_rm_absent=true
-        fi
-      else
-        echo "Restoring $path from backup..."
-        mv -T -- "$path.lightxdm.bak" "$path"
-        rm -f -- "$path.lightxdm.absent"
       fi
     elif [[ $past_backup -eq 1 || -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
+      dotfile_failed=0
+      match_rc=-1
       df_action="remove-markers"
       if [[ -e "$path" || -L "$path" ]]; then
         if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
           dry_action "Skipped check on $path (unreadable without root)."
           DRY_NEEDS_ROOT=true
           df_action="unknown-needs-root"
-        elif matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir"; then
+          dotfile_status=1
+          dotfile_failed=1
+        else
+          match_rc=0
+          matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir" || match_rc=$?
+          if [[ $match_rc -ne 0 && $match_rc -ne 1 ]]; then
+            if [[ $past_backup -eq 1 ]]; then
+              _dotfile_compare_failed "$path" "$path and $path.lightxdm.bak"
+            else
+              _dotfile_compare_failed "$path" "$path"
+            fi
+          fi
+        fi
+      fi
+      if [[ $dotfile_failed -eq 0 ]]; then
+        if [[ $past_backup -eq 1 ]]; then
+          df_rm_past=true
+          if [[ $dry_run -eq 1 ]]; then
+            dry_action "Would remove $path.lightxdm.bak (a file from an earlier lightXDM version)."
+          else
+            echo "Removing $path.lightxdm.bak (a file from an earlier lightXDM version)..."
+            rm -f -- "$path.lightxdm.bak"
+          fi
+        fi
+        if [[ $match_rc -eq 0 ]]; then
           df_action="remove"
           if [[ $dry_run -eq 1 ]]; then
             dry_action "Would remove $path."
@@ -753,40 +864,47 @@ cleanup_home_dotfiles() {
             echo "Removing $path..."
             rm -f -- "$path"
           fi
-        else
+        elif [[ $match_rc -eq 1 ]]; then
           DRY_LAST_EDITED_DEST=""
           save_edited_dotfile "$path" "$dry_run"
           df_edited_backup="$DRY_LAST_EDITED_DEST"
           df_action="save-edited"
         fi
-      fi
-      if [[ $dry_run -eq 1 ]]; then
-        if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
-          dry_action "Would remove $path.lightxdm.absent."
-          df_rm_absent=true
+        if [[ $dry_run -eq 1 ]]; then
+          if [[ -e "$path.lightxdm.absent" || -L "$path.lightxdm.absent" ]]; then
+            dry_action "Would remove $path.lightxdm.absent."
+            df_rm_absent=true
+          fi
+        else
+          rm -f -- "$path.lightxdm.absent"
         fi
-      else
-        rm -f -- "$path.lightxdm.absent"
       fi
     elif [[ -e "$path" || -L "$path" ]]; then
       if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
         dry_action "Skipped check on $path (unreadable without root)."
         DRY_NEEDS_ROOT=true
         df_action="unknown-needs-root"
-      elif matches_lightxdm_template "$dotfile" --bundled-only; then
-        df_action="remove"
-        if [[ $dry_run -eq 1 ]]; then
-          dry_action "Would remove $path."
-        else
-          echo "Removing $path..."
-          rm -f -- "$path"
-        fi
+        dotfile_status=1
       else
-        df_action="keep"
-        if [[ $dry_run -eq 1 ]]; then
-          dry_action "Would keep $path (not an unmodified lightXDM template)."
+        match_rc=0
+        matches_lightxdm_template "$dotfile" --bundled-only || match_rc=$?
+        if [[ $match_rc -eq 0 ]]; then
+          df_action="remove"
+          if [[ $dry_run -eq 1 ]]; then
+            dry_action "Would remove $path."
+          else
+            echo "Removing $path..."
+            rm -f -- "$path"
+          fi
+        elif [[ $match_rc -eq 1 ]]; then
+          df_action="keep"
+          if [[ $dry_run -eq 1 ]]; then
+            dry_action "Would keep $path (not an unmodified lightXDM template)."
+          else
+            echo "Keeping $path (not an unmodified lightXDM template)."
+          fi
         else
-          echo "Keeping $path (not an unmodified lightXDM template)."
+          _dotfile_compare_failed "$path" "$path"
         fi
       fi
     elif [[ "$df_rm_new" == true ]]; then
@@ -797,10 +915,10 @@ cleanup_home_dotfiles() {
     fi
   done
   if [[ "${2:-}" == --with-state ]]; then
-    cleanup_home_state_dir "$dry_run" "$hook_record_status" "$state_dir" || return $?
-    # An unresolved hook needs the locator again on the next uninstall.
+    cleanup_home_state_dir "$dry_run" "$hook_record_status" "$state_dir" "$dotfile_status" || return $?
+    # An unresolved hook or dotfile needs the locator again on the next uninstall.
     local locator="${home%/}/.lightxdm-state-home" current=()
-    if [[ $hook_status -eq 0 && ( "$hook_record_status" == absent || "$hook_record_status" == remove ) &&
+    if [[ $hook_status -eq 0 && $dotfile_status -eq 0 && ( "$hook_record_status" == absent || "$hook_record_status" == remove ) &&
       -n "$saved_state_home" && ! -L "$locator" && -f "$locator" && -r "$locator" ]] &&
       mapfile -t -n 2 current <"$locator" && [[ ${#current[@]} -eq 1 && "${current[0]}" == "$saved_state_home" ]]; then
       if [[ $dry_run -eq 1 ]]; then
@@ -811,13 +929,17 @@ cleanup_home_dotfiles() {
       fi
     fi
   fi
-  return "$hook_status"
+  if [[ $hook_status -ne 0 ]]; then
+    return "$hook_status"
+  fi
+  return "$dotfile_status"
 }
 
 # Remove launch timestamps, install choices and dotfile hashes from the selected state directory.
 # cleanup_shell_hooks handles the hook record so unresolved paths survive for retry.
 cleanup_home_state_dir() {
-  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" saved_state_home state_file rc=0
+  local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" keep_dotfile_record="${4:-0}" saved_state_home state_file rc=0
+  local keep_state_dir=0
   local -a state_files=(startx-attempts install-choices installed-dotfiles)
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
@@ -845,9 +967,18 @@ cleanup_home_state_dir() {
     fi
     return 0
   fi
+  if [[ "$hook_record_status" != absent && "$hook_record_status" != remove ]]; then
+    keep_state_dir=1
+  fi
   for state_file in "${state_files[@]}"; do
     if [[ -f "$state_dir/$state_file" && ! -L "$state_dir/$state_file" ]]; then
-      if [[ $dry_run -eq 1 ]]; then
+      if [[ "$state_file" == installed-dotfiles && $keep_dotfile_record -ne 0 ]]; then
+        keep_state_dir=1
+        if [[ $dry_run -eq 1 ]]; then
+          dry_action "Would keep $state_dir/$state_file for retry."
+          append_dry_state_file_json "$state_file" "$state_dir/$state_file" "keep"
+        fi
+      elif [[ $dry_run -eq 1 ]]; then
         dry_action "Would remove $state_dir/$state_file."
         append_dry_state_file_json "$state_file" "$state_dir/$state_file" "remove"
       else
@@ -857,7 +988,7 @@ cleanup_home_state_dir() {
       append_dry_state_file_json "$state_file" "$state_dir/$state_file" "absent"
     fi
   done
-  if [[ "$hook_record_status" != absent && "$hook_record_status" != remove ]]; then
+  if [[ $keep_state_dir -eq 1 ]]; then
     DRY_STATE_DIR_STATUS="keep"
   elif [[ $dry_run -eq 1 ]]; then
     dry_action "Would remove $state_dir if empty."

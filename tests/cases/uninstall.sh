@@ -5996,3 +5996,249 @@ EOF
     fail "enable-autologin.sh --disable foreign override.conf (near=$st_dis_near:$out_dis_near [$log_dis_near] | link=$st_dis_link:$out_dis_link)"
   fi
 fi
+
+# Case 55: Home-file matching distinguishes equality, difference, and comparison failure;
+# a failing comparison preserves edited home files and their original backups and reports uncertainty in preview.
+cmp_fail_dir="$TMP_DIR/home_compare_fail"
+cmp_fail_bin="$cmp_fail_dir/fail_bin"
+cmp_fail_home="$cmp_fail_dir/home"
+cmp_fail_owner_dir="$cmp_fail_dir/owner"
+cmp_fail_owner_file="$cmp_fail_owner_dir/owner-uid"
+rm -rf -- "$cmp_fail_dir"
+mkdir -p "$cmp_fail_bin" "$cmp_fail_home/.local/state/lightxdm" "$cmp_fail_owner_dir"
+chmod 755 "$cmp_fail_owner_dir"
+printf '999999\n' >"$cmp_fail_owner_file"
+chmod 644 "$cmp_fail_owner_file"
+cat >"$cmp_fail_bin/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+echo "sha256sum: simulated read failure" >&2
+exit 1
+EOF
+chmod +x "$cmp_fail_bin/sha256sum"
+
+cmp_fail_edited=$'# edited user bash profile\nexport USER_CUSTOM=1\n'
+cmp_fail_orig=$'# original user bash profile\nexport USER_ORIG=1\n'
+cmp_fail_xinit=$'# edited user xinitrc\nexec awesome\n'
+cmp_fail_wl=$'# custom user wayland session\nexec sway\n'
+printf '%s' "$cmp_fail_edited" >"$cmp_fail_dir/expected.edited"
+printf '%s' "$cmp_fail_orig" >"$cmp_fail_dir/expected.orig"
+printf '%s' "$cmp_fail_xinit" >"$cmp_fail_dir/expected.xinit"
+printf '%s' "$cmp_fail_wl" >"$cmp_fail_dir/expected.wl"
+
+cmp_fail_report=""
+
+# 1) Direct tri-state checks on files_match and matches_lightxdm_template
+printf '%s' "$cmp_fail_edited" >"$cmp_fail_home/.bash_profile"
+printf '%s' "$cmp_fail_orig" >"$cmp_fail_home/other_profile"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$cmp_fail_home/stock_profile"
+cmp_fail_helper_out="$(
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env TARGET_HOME="$cmp_fail_home" CMP_FAIL_BIN="$cmp_fail_bin" bash -c '
+    source "$1/uninstall.sh"
+    set +e
+    files_match "$TARGET_HOME/stock_profile" "$1/dotfiles/.bash_profile"; rc_eq=$?
+    files_match "$TARGET_HOME/.bash_profile" "$1/dotfiles/.bash_profile"; rc_neq=$?
+    PATH="$CMP_FAIL_BIN:$PATH" files_match "$TARGET_HOME/.bash_profile" "$1/dotfiles/.bash_profile"; rc_fail=$?
+    matches_lightxdm_template ".bash_profile"; rc_m_neq=$?
+    PATH="$CMP_FAIL_BIN:$PATH" matches_lightxdm_template ".bash_profile"; rc_m_fail=$?
+    cp -- "$1/dotfiles/.bash_profile" "$TARGET_HOME/.bash_profile"
+    matches_lightxdm_template ".bash_profile"; rc_m_eq=$?
+    printf "%d %d %d %d %d %d\n" "$rc_eq" "$rc_neq" "$rc_fail" "$rc_m_eq" "$rc_m_neq" "$rc_m_fail"
+  ' _ "$REPO_ROOT" 2>&1
+)" || true
+if [[ "$cmp_fail_helper_out" != "0 1 2 0 1 2" ]]; then
+  cmp_fail_report+=" [tri-state=$cmp_fail_helper_out]"
+fi
+if [[ $EUID -ne 0 ]]; then
+  chmod 000 "$cmp_fail_home/.bash_profile"
+  cmp_fail_unr_out="$(
+    # shellcheck disable=SC2016  # expand inside the child shell
+    env TARGET_HOME="$cmp_fail_home" bash -c '
+      source "$1/uninstall.sh"
+      set +e
+      files_match "$TARGET_HOME/.bash_profile" "$1/dotfiles/.bash_profile"; rc_f=$?
+      matches_lightxdm_template ".bash_profile"; rc_m=$?
+      printf "%d %d\n" "$rc_f" "$rc_m"
+    ' _ "$REPO_ROOT" 2>&1
+  )" || true
+  chmod 600 "$cmp_fail_home/.bash_profile"
+  if [[ "$cmp_fail_unr_out" != "2 2" ]]; then
+    cmp_fail_report+=" [unreadable=$cmp_fail_unr_out]"
+  fi
+fi
+rm -f -- "$cmp_fail_home/other_profile" "$cmp_fail_home/stock_profile"
+
+# 2) Failing comparison: preview reports uncertainty (prose and JSON), live cleanup preserves candidate and backup
+printf '%s' "$cmp_fail_edited" >"$cmp_fail_home/.bash_profile"
+printf '%s' "$cmp_fail_orig" >"$cmp_fail_home/.bash_profile.lightxdm.bak"
+printf '%s' "$cmp_fail_xinit" >"$cmp_fail_home/.xinitrc"
+: >"$cmp_fail_home/.xinitrc.lightxdm.absent"
+printf '%s' "$cmp_fail_wl" >"$cmp_fail_home/.wayland-session"
+printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+  >"$cmp_fail_home/.local/state/lightxdm/installed-dotfiles"
+
+set +e
+cmp_fail_dry_out="$(
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$cmp_fail_home" TARGET_HOME="$cmp_fail_home" \
+    PATH="$cmp_fail_bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$cmp_fail_dir/missing-login" \
+    GNOME_SESSION_TYPE_DEST="$cmp_fail_dir/missing-gnome" \
+    PAM_KEYRING_STATE="$cmp_fail_dir/missing-kr" \
+    PAM_LOGIN_BASE_STATE="$cmp_fail_dir/missing-base" \
+    DM_STATE_FILE="$cmp_fail_dir/missing-dm" \
+    OVERRIDE_DIR="$cmp_fail_dir/missing-getty" \
+    POLKIT_RULE="$cmp_fail_dir/missing-polkit" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1
+)"
+cmp_fail_dry_rc=$?
+cmp_fail_json_out="$(
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$cmp_fail_home" TARGET_HOME="$cmp_fail_home" \
+    PATH="$cmp_fail_bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$cmp_fail_dir/missing-login" \
+    GNOME_SESSION_TYPE_DEST="$cmp_fail_dir/missing-gnome" \
+    PAM_KEYRING_STATE="$cmp_fail_dir/missing-kr" \
+    PAM_LOGIN_BASE_STATE="$cmp_fail_dir/missing-base" \
+    DM_STATE_FILE="$cmp_fail_dir/missing-dm" \
+    OVERRIDE_DIR="$cmp_fail_dir/missing-getty" \
+    POLKIT_RULE="$cmp_fail_dir/missing-polkit" \
+    bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$cmp_fail_dir/json.err"
+)"
+cmp_fail_json_rc=$?
+set -e
+
+if [[ $cmp_fail_dry_rc -ne 0 ]] ||
+  [[ "$cmp_fail_dry_out" != *"Warning: Cannot compare $cmp_fail_home/.bash_profile against lightXDM templates; leaving $cmp_fail_home/.bash_profile and $cmp_fail_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+  [[ "$cmp_fail_dry_out" != *"Skipped check on $cmp_fail_home/.bash_profile (comparison failed"* ]] ||
+  [[ "$cmp_fail_dry_out" == *"Would restore $cmp_fail_home/.bash_profile from backup."* ]] ||
+  [[ "$cmp_fail_dry_out" == *"Would remove $cmp_fail_home/.xinitrc."* ]] ||
+  [[ "$cmp_fail_dry_out" == *"Would remove $cmp_fail_home/.xinitrc.lightxdm.absent."* ]] ||
+  [[ "$cmp_fail_dry_out" == *"Would remove $cmp_fail_home/.wayland-session."* ]] ||
+  [[ "$cmp_fail_dry_out" == *"Would release machine login ownership"* ]]; then
+  cmp_fail_report+=" [dry-prose: rc=$cmp_fail_dry_rc out=$cmp_fail_dry_out]"
+fi
+
+if [[ $cmp_fail_json_rc -ne 0 || -s "$cmp_fail_dir/json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".bash_profile"]["action"] == "unknown-compare-failed", dots[".bash_profile"]
+assert dots[".bash_profile"]["edited_backup"] is None, dots[".bash_profile"]
+assert dots[".bash_profile"]["remove_past_backup"] is False, dots[".bash_profile"]
+assert dots[".bash_profile"]["remove_absent_marker"] is False, dots[".bash_profile"]
+assert dots[".xinitrc"]["action"] == "unknown-compare-failed", dots[".xinitrc"]
+assert dots[".xinitrc"]["remove_absent_marker"] is False, dots[".xinitrc"]
+assert dots[".wayland-session"]["action"] == "unknown-compare-failed", dots[".wayland-session"]
+assert any(f"{home}/.bash_profile" in w and "Cannot compare" in w for w in d["warnings"]), d["warnings"]
+assert any(f"{home}/.xinitrc" in w and "Cannot compare" in w for w in d["warnings"]), d["warnings"]
+assert any(f"{home}/.wayland-session" in w and "Cannot compare" in w for w in d["warnings"]), d["warnings"]
+assert not any(f"Would restore {home}/.bash_profile" in a for a in d["actions"]), d["actions"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+assert d["state_files"]["status"] == "keep", d["state_files"]
+sfiles = {x["name"]: x["status"] for x in d["state_files"]["files"]}
+assert sfiles["installed-dotfiles"] == "keep", sfiles
+' "$cmp_fail_json_out" "$cmp_fail_home"; }; then
+  cmp_fail_report+=" [dry-json: rc=$cmp_fail_json_rc err=$(cat "$cmp_fail_dir/json.err") out=$cmp_fail_json_out]"
+fi
+
+set +e
+# shellcheck disable=SC2016  # expand inside the child shell
+cmp_fail_live_out="$(
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$cmp_fail_home" TARGET_HOME="$cmp_fail_home" \
+    PATH="$cmp_fail_bin:$STUB_BIN:$PATH" \
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1
+)"
+cmp_fail_live_rc=$?
+set -e
+if [[ $cmp_fail_live_rc -eq 0 ]] ||
+  [[ "$cmp_fail_live_out" != *"Warning: Cannot compare $cmp_fail_home/.bash_profile against lightXDM templates; leaving $cmp_fail_home/.bash_profile and $cmp_fail_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+  ! cmp -s -- "$cmp_fail_home/.bash_profile" "$cmp_fail_dir/expected.edited" ||
+  ! cmp -s -- "$cmp_fail_home/.bash_profile.lightxdm.bak" "$cmp_fail_dir/expected.orig" ||
+  compgen -G "$cmp_fail_home/.bash_profile.lightxdm-edited*" >/dev/null ||
+  ! cmp -s -- "$cmp_fail_home/.xinitrc" "$cmp_fail_dir/expected.xinit" ||
+  [[ ! -f "$cmp_fail_home/.xinitrc.lightxdm.absent" ]] ||
+  ! cmp -s -- "$cmp_fail_home/.wayland-session" "$cmp_fail_dir/expected.wl" ||
+  [[ ! -f "$cmp_fail_home/.local/state/lightxdm/installed-dotfiles" ]]; then
+  cmp_fail_report+=" [live-helper: rc=$cmp_fail_live_rc out=$cmp_fail_live_out]"
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  set +e
+  cmp_fail_cli_out="$(
+    env -u TARGET_HOME -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$cmp_fail_home" \
+      PATH="$cmp_fail_bin:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$cmp_fail_owner_file" \
+      bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )"
+  cmp_fail_cli_rc=$?
+  set -e
+  if [[ $cmp_fail_cli_rc -eq 0 || "$cmp_fail_cli_out" == *"Home uninstall complete."* ]] ||
+    [[ "$cmp_fail_cli_out" != *"Warning: Cannot compare $cmp_fail_home/.bash_profile"* ]] ||
+    ! cmp -s -- "$cmp_fail_home/.bash_profile" "$cmp_fail_dir/expected.edited" ||
+    ! cmp -s -- "$cmp_fail_home/.bash_profile.lightxdm.bak" "$cmp_fail_dir/expected.orig" ||
+    compgen -G "$cmp_fail_home/.bash_profile.lightxdm-edited*" >/dev/null; then
+    cmp_fail_report+=" [live-cli: rc=$cmp_fail_cli_rc out=$cmp_fail_cli_out]"
+  fi
+fi
+
+# 3) Successful equal and unequal comparisons retain their existing rollback behavior
+cmp_eq_home="$cmp_fail_dir/home_equal"
+cmp_neq_home="$cmp_fail_dir/home_unequal"
+mkdir -p "$cmp_eq_home" "$cmp_neq_home"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$cmp_eq_home/.bash_profile"
+printf '%s' "$cmp_fail_orig" >"$cmp_eq_home/.bash_profile.lightxdm.bak"
+printf '%s' "$cmp_fail_edited" >"$cmp_neq_home/.bash_profile"
+printf '%s' "$cmp_fail_orig" >"$cmp_neq_home/.bash_profile.lightxdm.bak"
+
+set +e
+cmp_eq_dry="$(env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$cmp_eq_home" TARGET_HOME="$cmp_eq_home" \
+  LOGIN_FILE="$cmp_fail_dir/missing-login" GNOME_SESSION_TYPE_DEST="$cmp_fail_dir/missing-gnome" \
+  PAM_KEYRING_STATE="$cmp_fail_dir/missing-kr" PAM_LOGIN_BASE_STATE="$cmp_fail_dir/missing-base" \
+  DM_STATE_FILE="$cmp_fail_dir/missing-dm" OVERRIDE_DIR="$cmp_fail_dir/missing-getty" POLKIT_RULE="$cmp_fail_dir/missing-polkit" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+cmp_eq_dry_rc=$?
+# shellcheck disable=SC2016  # expand inside the child shell
+cmp_eq_live="$(env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$cmp_eq_home" TARGET_HOME="$cmp_eq_home" \
+  bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)"
+cmp_eq_live_rc=$?
+
+cmp_neq_dry="$(env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$cmp_neq_home" TARGET_HOME="$cmp_neq_home" \
+  LOGIN_FILE="$cmp_fail_dir/missing-login" GNOME_SESSION_TYPE_DEST="$cmp_fail_dir/missing-gnome" \
+  PAM_KEYRING_STATE="$cmp_fail_dir/missing-kr" PAM_LOGIN_BASE_STATE="$cmp_fail_dir/missing-base" \
+  DM_STATE_FILE="$cmp_fail_dir/missing-dm" OVERRIDE_DIR="$cmp_fail_dir/missing-getty" POLKIT_RULE="$cmp_fail_dir/missing-polkit" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
+cmp_neq_dry_rc=$?
+# shellcheck disable=SC2016  # expand inside the child shell
+cmp_neq_live="$(env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$cmp_neq_home" TARGET_HOME="$cmp_neq_home" \
+  bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)"
+cmp_neq_live_rc=$?
+set -e
+
+if [[ $cmp_eq_dry_rc -ne 0 || $cmp_eq_live_rc -ne 0 ]] ||
+  [[ "$cmp_eq_dry" != *"Would restore $cmp_eq_home/.bash_profile from backup."* ]] ||
+  [[ "$cmp_eq_dry" == *"Would save edited"* ]] ||
+  ! cmp -s -- "$cmp_eq_home/.bash_profile" "$cmp_fail_dir/expected.orig" ||
+  [[ -e "$cmp_eq_home/.bash_profile.lightxdm.bak" ]] ||
+  compgen -G "$cmp_eq_home/.bash_profile.lightxdm-edited*" >/dev/null; then
+  cmp_fail_report+=" [equal: dry_rc=$cmp_eq_dry_rc live_rc=$cmp_eq_live_rc dry=$cmp_eq_dry live=$cmp_eq_live]"
+fi
+
+if [[ $cmp_neq_dry_rc -ne 0 || $cmp_neq_live_rc -ne 0 ]] ||
+  [[ "$cmp_neq_dry" != *"Would save edited $cmp_neq_home/.bash_profile to $cmp_neq_home/.bash_profile.lightxdm-edited."* ]] ||
+  [[ "$cmp_neq_dry" != *"Would restore $cmp_neq_home/.bash_profile from backup."* ]] ||
+  ! cmp -s -- "$cmp_neq_home/.bash_profile" "$cmp_fail_dir/expected.orig" ||
+  ! cmp -s -- "$cmp_neq_home/.bash_profile.lightxdm-edited" "$cmp_fail_dir/expected.edited" ||
+  [[ -e "$cmp_neq_home/.bash_profile.lightxdm.bak" ]]; then
+  cmp_fail_report+=" [unequal: dry_rc=$cmp_neq_dry_rc live_rc=$cmp_neq_live_rc dry=$cmp_neq_dry live=$cmp_neq_live]"
+fi
+
+if [[ -z "$cmp_fail_report" ]]; then
+  pass "uninstall preserves edited home files and backups when comparison fails and keeps equal/unequal rollback behavior"
+else
+  fail "uninstall home-file comparison failure handling:$cmp_fail_report"
+fi
