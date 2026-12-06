@@ -691,6 +691,25 @@ cleanup_home_dotfiles() {
     dotfile_status=1
     dotfile_failed=1
   }
+
+  _dotfile_needs_root() {
+    local target="$1" left="$2"
+    dry_warn_err "Warning: Cannot read $target to compare against lightXDM templates; leaving $left untouched."
+    dry_action "Skipped check on $target (unreadable without root)."
+    DRY_NEEDS_ROOT=true
+    df_action="unknown-needs-root"
+    dotfile_status=1
+    dotfile_failed=1
+  }
+
+  _dotfile_backup_compare_failed() {
+    local left="$1"
+    if [[ $dry_run -eq 1 && $EUID -ne 0 && ! -r "$path.lightxdm.bak" ]]; then
+      _dotfile_needs_root "$path.lightxdm.bak" "$left"
+    else
+      _dotfile_compare_failed "$path.lightxdm.bak" "$left"
+    fi
+  }
   local entry=autostart/lightxdm-gpg-agent-tty.desktop line key config_rel LC_ALL=C
   local dotfiles=(.bash_profile .xinitrc .wayland-session .gpg-agent-kwallet .gpg-agent-gnome ".config/$entry")
   local -A autostart_sums=([".config/$entry"]="")
@@ -771,7 +790,7 @@ cleanup_home_dotfiles() {
     past_backup_rc=1
     # A backup equal to an older bundled template is a lightXDM file an earlier install backed up
     # as the user's original: drop it and treat the dotfile as one lightXDM created.
-    if [[ -f "$path.lightxdm.bak" && ! -L "$path.lightxdm.bak" && -r "$path.lightxdm.bak" ]]; then
+    if [[ -f "$path.lightxdm.bak" && ! -L "$path.lightxdm.bak" ]]; then
       past_backup_rc=0
       past_lightxdm_template_status "$path.lightxdm.bak" "$dotfile" || past_backup_rc=$?
       if [[ $past_backup_rc -eq 0 ]]; then
@@ -782,20 +801,15 @@ cleanup_home_dotfiles() {
       dotfile_failed=0
       df_action="restore-from-backup"
       if [[ -e "$path" || -L "$path" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]]; then
-          dry_warn_err "Warning: Cannot read $path to compare against lightXDM templates; leaving $path and $path.lightxdm.bak untouched."
-          dry_action "Skipped check on $path (unreadable without root)."
-          DRY_NEEDS_ROOT=true
-          df_action="unknown-needs-root"
-          dotfile_status=1
-          dotfile_failed=1
+        if [[ $dry_run -eq 1 && $EUID -ne 0 && ! -L "$path" && ! -r "$path" ]]; then
+          _dotfile_needs_root "$path" "$path and $path.lightxdm.bak"
         else
           match_rc=0
           matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir" || match_rc=$?
           if [[ $match_rc -ne 0 && $match_rc -ne 1 ]]; then
             _dotfile_compare_failed "$path" "$path and $path.lightxdm.bak"
           elif [[ $past_backup_rc -eq 2 ]]; then
-            _dotfile_compare_failed "$path.lightxdm.bak" "$path and $path.lightxdm.bak"
+            _dotfile_backup_compare_failed "$path and $path.lightxdm.bak"
           elif [[ $match_rc -eq 0 ]]; then
             if [[ $dry_run -eq 0 ]]; then
               rm -f -- "$path"
@@ -808,7 +822,7 @@ cleanup_home_dotfiles() {
           fi
         fi
       elif [[ $past_backup_rc -eq 2 ]]; then
-        _dotfile_compare_failed "$path.lightxdm.bak" "$path.lightxdm.bak"
+        _dotfile_backup_compare_failed "$path.lightxdm.bak"
       fi
       if [[ $dotfile_failed -eq 0 ]]; then
         if [[ $dry_run -eq 1 ]]; then

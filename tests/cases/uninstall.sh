@@ -6867,3 +6867,303 @@ if [[ -z "$dm_blk_report" ]]; then
 else
   fail "uninstall DM_STATE_FILE pre-mutation validation:$dm_blk_report"
 fi
+
+# Case 57: Unreadable regular dotfile backups are never restored without verifying template history;
+# non-root --dry-run reports unknown-needs-root (unknown-compare-failed as root or on hash failure),
+# live runs preserve the dotfile, backup, installed-dotfiles and .lightxdm-state-home, and readable
+# backups preserve restore and past-template removal behavior.
+unr_bak_dir="$TMP_DIR/unreadable_dotfile_bak"
+unr_bak_owner_dir="$unr_bak_dir/owner"
+unr_bak_owner_file="$unr_bak_owner_dir/owner-uid"
+unr_bak_self_owner_dir="$unr_bak_dir/self_owner"
+unr_bak_self_owner_file="$unr_bak_self_owner_dir/owner-uid"
+unr_bak_fail_bin="$unr_bak_dir/bak_fail_bin"
+rm -rf -- "$unr_bak_dir"
+mkdir -p "$unr_bak_owner_dir" "$unr_bak_self_owner_dir" "$unr_bak_fail_bin"
+chmod 755 "$unr_bak_owner_dir" "$unr_bak_self_owner_dir"
+printf '999999\n' >"$unr_bak_owner_file"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$unr_bak_self_owner_file"
+chmod 644 "$unr_bak_owner_file" "$unr_bak_self_owner_file"
+cat >"$unr_bak_fail_bin/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+tmp="$(mktemp)"
+trap 'rm -f -- "$tmp"' EXIT
+cat >"$tmp"
+if grep -Fq "LIGHTXDM_FAIL_BAK_HASH" "$tmp"; then
+  echo "sha256sum: simulated backup read failure" >&2
+  exit 1
+fi
+command -p sha256sum <"$tmp"
+EOF
+chmod +x "$unr_bak_fail_bin/sha256sum"
+
+unr_bak_orig=$'# original user bash_profile\nexport ORIG_BAK=1\n'
+unr_bak_edited=$'# edited user bash_profile\nexport EDITED_BAK=1\n'
+unr_bak_hashfail=$'# LIGHTXDM_FAIL_BAK_HASH\nexport FAIL_HASH=1\n'
+printf '%s' "$unr_bak_orig" >"$unr_bak_dir/expected.orig"
+printf '%s' "$unr_bak_edited" >"$unr_bak_dir/expected.edited"
+printf '%s' "$unr_bak_hashfail" >"$unr_bak_dir/expected.hashfail"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$unr_bak_dir/expected.stock"
+
+unr_bak_run_dry() {
+  local script="$1" home="$2" extra_path="$3" err_file="$4"
+  shift 4
+  env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$home" TARGET_HOME="$home" \
+    MACHINE_OWNER_FILE="$unr_bak_self_owner_file" \
+    PATH="${extra_path:+$extra_path:}$STUB_BIN:$PATH" \
+    LOGIN_FILE="$unr_bak_dir/missing-login" \
+    GNOME_SESSION_TYPE_DEST="$unr_bak_dir/missing-gnome" \
+    PAM_KEYRING_STATE="$unr_bak_dir/missing-kr" \
+    PAM_LOGIN_BASE_STATE="$unr_bak_dir/missing-base" \
+    DM_STATE_FILE="$unr_bak_dir/missing-dm" \
+    OVERRIDE_DIR="$unr_bak_dir/missing-getty" \
+    POLKIT_RULE="$unr_bak_dir/missing-polkit" \
+    bash "$script" "$@" 2>"$err_file"
+}
+
+unr_bak_report=""
+
+# 1) Mode-000 regular .lightxdm.bak with $path present (stock and edited) and $path absent
+if [[ $EUID -ne 0 ]]; then
+  unr_bak_sim="$unr_bak_dir/sim_root"
+  mkdir -p "$unr_bak_sim"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/uninstall.sh" >"$unr_bak_sim/uninstall.sh"
+  ln -s "$REPO_ROOT/lib" "$unr_bak_sim/lib"
+  ln -s "$REPO_ROOT/dotfiles" "$unr_bak_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$unr_bak_sim/enable-autologin.sh"
+
+  for unr_bak_case in present-stock present-edited absent; do
+    ub_home="$unr_bak_dir/mode000_${unr_bak_case}_home"
+    ub_state="$unr_bak_dir/mode000_${unr_bak_case}_state"
+    mkdir -p "$ub_home" "$ub_state/lightxdm"
+    printf '%s\n' "$ub_state" >"$ub_home/.lightxdm-state-home"
+    printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+      >"$ub_state/lightxdm/installed-dotfiles"
+    if [[ "$unr_bak_case" == present-stock ]]; then
+      cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_home/.bash_profile"
+      ub_expected="$unr_bak_dir/expected.stock"
+      ub_left="$ub_home/.bash_profile and $ub_home/.bash_profile.lightxdm.bak"
+    elif [[ "$unr_bak_case" == present-edited ]]; then
+      printf '%s' "$unr_bak_edited" >"$ub_home/.bash_profile"
+      ub_expected="$unr_bak_dir/expected.edited"
+      ub_left="$ub_home/.bash_profile and $ub_home/.bash_profile.lightxdm.bak"
+    else
+      ub_expected=""
+      ub_left="$ub_home/.bash_profile.lightxdm.bak"
+    fi
+    printf '%s' "$unr_bak_orig" >"$ub_home/.bash_profile.lightxdm.bak"
+    chmod 000 -- "$ub_home/.bash_profile.lightxdm.bak"
+
+    set +e
+    ub_dry_out="$(unr_bak_run_dry "$REPO_ROOT/uninstall.sh" "$ub_home" "" "$unr_bak_dir/${unr_bak_case}.dry.err" --dry-run)"
+    ub_dry_rc=$?
+    ub_json_out="$(unr_bak_run_dry "$REPO_ROOT/uninstall.sh" "$ub_home" "" "$unr_bak_dir/${unr_bak_case}.json.err" --dry-run --json)"
+    ub_json_rc=$?
+    ub_root_json_out="$(unr_bak_run_dry "$unr_bak_sim/uninstall.sh" "$ub_home" "" "$unr_bak_dir/${unr_bak_case}.root.err" --dry-run --json)"
+    ub_root_json_rc=$?
+    set -e
+    ub_dry_err="$(cat "$unr_bak_dir/${unr_bak_case}.dry.err")"
+    if [[ $ub_dry_rc -ne 0 ]] ||
+      [[ "$ub_dry_err" != *"Warning: Cannot read $ub_home/.bash_profile.lightxdm.bak to compare against lightXDM templates; leaving $ub_left untouched."* ]] ||
+      [[ "$ub_dry_out" != *"Skipped check on $ub_home/.bash_profile.lightxdm.bak (unreadable without root)."* ]] ||
+      [[ "$ub_dry_out" == *"Would restore $ub_home/.bash_profile from backup."* ]] ||
+      [[ "$ub_dry_out" == *"Would remove $ub_home/.lightxdm-state-home."* ]] ||
+      [[ "$ub_dry_out" == *"Would release machine login ownership"* ]]; then
+      unr_bak_report+=" [$unr_bak_case-dry: rc=$ub_dry_rc err=$ub_dry_err out=$ub_dry_out]"
+    fi
+
+    if [[ $ub_json_rc -ne 0 || -s "$unr_bak_dir/${unr_bak_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, left = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is True, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+bp = dots[".bash_profile"]
+assert bp["action"] == "unknown-needs-root", bp
+assert bp["remove_past_backup"] is False, bp
+assert bp["remove_absent_marker"] is False, bp
+assert bp["edited_backup"] is None, bp
+assert any(f"{home}/.bash_profile.lightxdm.bak" in w and f"leaving {left} untouched" in w for w in d["warnings"]), d["warnings"]
+assert not any(f"Would restore {home}/.bash_profile" in a for a in d["actions"]), d["actions"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+assert d["state_files"]["status"] == "keep", d["state_files"]
+sfiles = {x["name"]: x["status"] for x in d["state_files"]["files"]}
+assert sfiles["installed-dotfiles"] == "keep", sfiles
+assert sfiles.get(".lightxdm-state-home") != "remove", sfiles
+' "$ub_json_out" "$ub_home" "$ub_left"; }; then
+      unr_bak_report+=" [$unr_bak_case-json: rc=$ub_json_rc err=$(cat "$unr_bak_dir/${unr_bak_case}.json.err") out=$ub_json_out]"
+    fi
+
+    if [[ $ub_root_json_rc -ne 0 || -s "$unr_bak_dir/${unr_bak_case}.root.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".bash_profile"]["action"] == "unknown-compare-failed", dots[".bash_profile"]
+assert not any(f"Would restore {home}/.bash_profile" in a for a in d["actions"]), d["actions"]
+' "$ub_root_json_out" "$ub_home"; }; then
+      unr_bak_report+=" [$unr_bak_case-root-json: rc=$ub_root_json_rc err=$(cat "$unr_bak_dir/${unr_bak_case}.root.err") out=$ub_root_json_out]"
+    fi
+
+    set +e
+    # shellcheck disable=SC2016  # expand inside the child shell
+    ub_live_out="$(
+      env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$ub_home" TARGET_HOME="$ub_home" \
+        bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" \
+        2>"$unr_bak_dir/${unr_bak_case}.live.err"
+    )"
+    ub_live_rc=$?
+    ub_cli_out="$(
+      env -u TARGET_HOME -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$ub_home" \
+        MACHINE_OWNER_FILE="$unr_bak_owner_file" \
+        bash "$REPO_ROOT/uninstall.sh" 2>"$unr_bak_dir/${unr_bak_case}.cli.err"
+    )"
+    ub_cli_rc=$?
+    set -e
+    ub_live_err="$(cat "$unr_bak_dir/${unr_bak_case}.live.err")"
+    ub_cli_err="$(cat "$unr_bak_dir/${unr_bak_case}.cli.err")"
+    ub_bak_mode="$(stat -c '%a' -- "$ub_home/.bash_profile.lightxdm.bak" 2>/dev/null || true)"
+    chmod 600 -- "$ub_home/.bash_profile.lightxdm.bak" 2>/dev/null || true
+
+    if [[ $ub_live_rc -eq 0 || $ub_cli_rc -eq 0 ]] ||
+      [[ "$ub_live_err" != *"Warning: Cannot compare $ub_home/.bash_profile.lightxdm.bak against lightXDM templates; leaving $ub_left untouched."* ]] ||
+      [[ "$ub_cli_err" != *"Warning: Cannot compare $ub_home/.bash_profile.lightxdm.bak against lightXDM templates; leaving $ub_left untouched."* ]] ||
+      [[ "$ub_cli_out" == *"Home uninstall complete."* ]] ||
+      [[ "$ub_bak_mode" != "0" ]] ||
+      ! cmp -s -- "$ub_home/.bash_profile.lightxdm.bak" "$unr_bak_dir/expected.orig" ||
+      compgen -G "$ub_home/.bash_profile.lightxdm-edited*" >/dev/null ||
+      [[ ! -f "$ub_state/lightxdm/installed-dotfiles" || ! -f "$ub_home/.lightxdm-state-home" ]] ||
+      { [[ -n "$ub_expected" ]] && ! cmp -s -- "$ub_home/.bash_profile" "$ub_expected"; } ||
+      { [[ -z "$ub_expected" ]] && { [[ -e "$ub_home/.bash_profile" || -L "$ub_home/.bash_profile" ]]; }; }; then
+      unr_bak_report+=" [$unr_bak_case-live: live_rc=$ub_live_rc cli_rc=$ub_cli_rc mode=$ub_bak_mode live_err=$ub_live_err cli_err=$ub_cli_err live_out=$ub_live_out cli_out=$ub_cli_out]"
+    fi
+  done
+fi
+
+# 2) Hash failure on a readable regular .lightxdm.bak reports unknown-compare-failed (not needs-root) and leaves files untouched
+for unr_bak_hf_case in present absent; do
+  ub_hf_home="$unr_bak_dir/hashfail_${unr_bak_hf_case}_home"
+  ub_hf_state="$unr_bak_dir/hashfail_${unr_bak_hf_case}_state"
+  mkdir -p "$ub_hf_home" "$ub_hf_state/lightxdm"
+  printf '%s\n' "$ub_hf_state" >"$ub_hf_home/.lightxdm-state-home"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+    >"$ub_hf_state/lightxdm/installed-dotfiles"
+  if [[ "$unr_bak_hf_case" == present ]]; then
+    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_hf_home/.bash_profile"
+    ub_hf_left="$ub_hf_home/.bash_profile and $ub_hf_home/.bash_profile.lightxdm.bak"
+  else
+    ub_hf_left="$ub_hf_home/.bash_profile.lightxdm.bak"
+  fi
+  printf '%s' "$unr_bak_hashfail" >"$ub_hf_home/.bash_profile.lightxdm.bak"
+
+  set +e
+  ub_hf_json="$(unr_bak_run_dry "$REPO_ROOT/uninstall.sh" "$ub_hf_home" "$unr_bak_fail_bin" "$unr_bak_dir/hf_${unr_bak_hf_case}.json.err" --dry-run --json)"
+  ub_hf_json_rc=$?
+  # shellcheck disable=SC2016  # expand inside the child shell
+  ub_hf_live_out="$(
+    env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$ub_hf_home" TARGET_HOME="$ub_hf_home" \
+      PATH="$unr_bak_fail_bin:$STUB_BIN:$PATH" \
+      bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" \
+      2>"$unr_bak_dir/hf_${unr_bak_hf_case}.live.err"
+  )"
+  ub_hf_live_rc=$?
+  set -e
+  ub_hf_live_err="$(cat "$unr_bak_dir/hf_${unr_bak_hf_case}.live.err")"
+
+  if [[ $ub_hf_json_rc -ne 0 || -s "$unr_bak_dir/hf_${unr_bak_hf_case}.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+assert dots[".bash_profile"]["action"] == "unknown-compare-failed", dots[".bash_profile"]
+assert not any(f"Would restore {home}/.bash_profile" in a for a in d["actions"]), d["actions"]
+assert d["state_files"]["status"] == "keep", d["state_files"]
+' "$ub_hf_json" "$ub_hf_home"; } ||
+    [[ $ub_hf_live_rc -eq 0 ]] ||
+    [[ "$ub_hf_live_err" != *"Warning: Cannot compare $ub_hf_home/.bash_profile.lightxdm.bak against lightXDM templates; leaving $ub_hf_left untouched."* ]] ||
+    ! cmp -s -- "$ub_hf_home/.bash_profile.lightxdm.bak" "$unr_bak_dir/expected.hashfail" ||
+    [[ ! -f "$ub_hf_state/lightxdm/installed-dotfiles" || ! -f "$ub_hf_home/.lightxdm-state-home" ]] ||
+    { [[ "$unr_bak_hf_case" == present ]] && ! cmp -s -- "$ub_hf_home/.bash_profile" "$unr_bak_dir/expected.stock"; } ||
+    { [[ "$unr_bak_hf_case" == absent ]] && { [[ -e "$ub_hf_home/.bash_profile" || -L "$ub_hf_home/.bash_profile" ]]; }; }; then
+    unr_bak_report+=" [hashfail-$unr_bak_hf_case: json_rc=$ub_hf_json_rc live_rc=$ub_hf_live_rc err=$ub_hf_live_err out=$ub_hf_live_out json=$ub_hf_json]"
+  fi
+done
+
+# 3) Readable backups keep existing restore and past-template removal behavior (present and absent)
+for unr_bak_ok_case in restore-present restore-absent past-present past-absent; do
+  ub_ok_home="$unr_bak_dir/ok_${unr_bak_ok_case}_home"
+  ub_ok_state="$unr_bak_dir/ok_${unr_bak_ok_case}_state"
+  mkdir -p "$ub_ok_home" "$ub_ok_state/lightxdm"
+  printf '%s\n' "$ub_ok_state" >"$ub_ok_home/.lightxdm-state-home"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+    >"$ub_ok_state/lightxdm/installed-dotfiles"
+  case "$unr_bak_ok_case" in
+    restore-present)
+      cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_ok_home/.bash_profile"
+      printf '%s' "$unr_bak_orig" >"$ub_ok_home/.bash_profile.lightxdm.bak"
+      ub_ok_want_action="restore-from-backup"
+      ub_ok_want_rm_past="False"
+      ;;
+    restore-absent)
+      printf '%s' "$unr_bak_orig" >"$ub_ok_home/.bash_profile.lightxdm.bak"
+      ub_ok_want_action="restore-from-backup"
+      ub_ok_want_rm_past="False"
+      ;;
+    past-present)
+      cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_ok_home/.bash_profile"
+      cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_ok_home/.bash_profile.lightxdm.bak"
+      ub_ok_want_action="remove"
+      ub_ok_want_rm_past="True"
+      ;;
+    past-absent)
+      cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$ub_ok_home/.bash_profile.lightxdm.bak"
+      ub_ok_want_action="remove-markers"
+      ub_ok_want_rm_past="True"
+      ;;
+  esac
+
+  set +e
+  ub_ok_json="$(unr_bak_run_dry "$REPO_ROOT/uninstall.sh" "$ub_ok_home" "" "$unr_bak_dir/ok_${unr_bak_ok_case}.json.err" --dry-run --json)"
+  ub_ok_json_rc=$?
+  # shellcheck disable=SC2016  # expand inside the child shell
+  ub_ok_live="$(
+    env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$ub_ok_home" TARGET_HOME="$ub_ok_home" \
+      bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1
+  )"
+  ub_ok_live_rc=$?
+  set -e
+
+  if [[ $ub_ok_json_rc -ne 0 || -s "$unr_bak_dir/ok_${unr_bak_ok_case}.json.err" || $ub_ok_live_rc -ne 0 ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_action, want_rm_past = sys.argv[2], sys.argv[3] == "True"
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+bp = dots[".bash_profile"]
+assert bp["action"] == want_action, bp
+assert bp["remove_past_backup"] is want_rm_past, bp
+' "$ub_ok_json" "$ub_ok_want_action" "$ub_ok_want_rm_past"; } ||
+    [[ -e "$ub_ok_home/.bash_profile.lightxdm.bak" || -e "$ub_ok_state/lightxdm/installed-dotfiles" || -e "$ub_ok_home/.lightxdm-state-home" ]] ||
+    { [[ "$unr_bak_ok_case" == restore-* ]] && ! cmp -s -- "$ub_ok_home/.bash_profile" "$unr_bak_dir/expected.orig"; } ||
+    { [[ "$unr_bak_ok_case" == past-* ]] && { [[ -e "$ub_ok_home/.bash_profile" || -L "$ub_ok_home/.bash_profile" ]]; }; }; then
+    unr_bak_report+=" [ok-$unr_bak_ok_case: json_rc=$ub_ok_json_rc live_rc=$ub_ok_live_rc live=$ub_ok_live json=$ub_ok_json]"
+  fi
+done
+
+if [[ -z "$unr_bak_report" ]]; then
+  pass "uninstall refuses restoring unreadable dotfile backups while preserving readable restore and past-template removal"
+else
+  fail "uninstall unreadable dotfile backup handling:$unr_bak_report"
+fi
