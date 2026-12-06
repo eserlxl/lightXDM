@@ -3763,3 +3763,282 @@ if [[ -z "$uod_report" ]]; then
 else
   fail "root uninstall unowned shared state detection:$uod_report"
 fi
+
+# Case 61: uninstall.sh --dry-run [--json] rejects TARGET_HOME owned by UID 0, an unmapped UID,
+# or an account with GID 0 (matching live mode) without emitting a shared rollback or home cleanup
+# plan, while keeping valid user TARGET_HOME previews and direct-root --keyring-only --dry-run.
+bth_dir="$TMP_DIR/dry_bad_target_home"
+rm -rf -- "$bth_dir"
+mkdir -p "$bth_dir/home/.local/state/lightxdm" "$bth_dir/owner" "$bth_dir/shared/getty.d" "$bth_dir/bin"
+chmod 755 -- "$bth_dir/owner"
+
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$bth_dir/home/.bash_profile"
+printf '# original bash_profile\n' >"$bth_dir/home/.bash_profile.lightxdm.bak"
+cat >"$bth_dir/home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+printf 'de=i3\nno_packages=1\n' >"$bth_dir/home/.local/state/lightxdm/install-choices"
+
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+  >"$bth_dir/shared/login.lightxdm.bak"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+  'auth       optional   pam_gnome_keyring.so' \
+  'session    include      system-local-login' \
+  'session    optional   pam_gnome_keyring.so auto_start' >"$bth_dir/shared/login"
+printf 'gnome\n' >"$bth_dir/shared/pam-keyring"
+printf 'sddm.service\n' >"$bth_dir/shared/dm-state"
+# shellcheck disable=SC2016  # $TERM is literal systemd syntax
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+  >"$bth_dir/shared/getty.d/lightxdm-autologin.conf"
+cp -- "$POLKIT_RULE_SRC" "$bth_dir/shared/49-nopasswd.rules"
+
+cat >"$bth_dir/bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${BTH_STAT_UID:-}" && $# -eq 4 && "$1 $2 $3" == "-c %u --" && "$4" == "${TARGET_HOME:-}" ]]; then
+  printf '%s\n' "$BTH_STAT_UID"
+  exit 0
+fi
+exec "$BTH_ORIG_STUB_BIN/stat" "$@"
+EOF
+cat >"$bth_dir/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  case "${2:-}" in
+    0)
+      printf 'root:x:0:0:root:/root:/bin/bash\n'
+      exit 0
+      ;;
+    98765)
+      exit 2
+      ;;
+    "${BTH_VALID_UID:-}")
+      if [[ -n "${BTH_VALID_UID:-}" && -n "${TARGET_HOME:-}" ]]; then
+        printf 'testuser:x:%s:%s::%s:/bin/bash\n' "$BTH_VALID_UID" "${BTH_VALID_GID:-1001}" "$TARGET_HOME"
+        exit 0
+      fi
+      ;;
+  esac
+fi
+exec "$BTH_ORIG_STUB_BIN/getent" "$@"
+EOF
+chmod +x "$bth_dir/bin/stat" "$bth_dir/bin/getent"
+
+bth_root_uid=1000
+bth_root_real_uid0=1
+bth_root_runner=()
+bth_root_script="$REPO_ROOT/uninstall.sh"
+if [[ $EUID -eq 0 ]]; then
+  bth_root_runner=(bash)
+elif [[ $can_unshare -eq 1 ]]; then
+  bth_root_runner=(unshare -r bash)
+else
+  bth_sim="$bth_dir/sim"
+  mkdir -p "$bth_sim/lib"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/uninstall.sh" >"$bth_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/common.sh" >"$bth_sim/lib/common.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/uninstall-home.sh" >"$bth_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$bth_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$bth_sim/enable-autologin.sh"
+  bth_root_runner=(bash)
+  bth_root_script="$bth_sim/uninstall.sh"
+  bth_root_uid="$EUID"
+  bth_root_real_uid0=0
+fi
+
+bth_root_owner_file="$bth_dir/owner/root-owner-uid"
+printf '%s\n' "$bth_root_uid" >"$bth_root_owner_file"
+chmod 644 -- "$bth_root_owner_file"
+bth_nonroot_owner_file="$bth_dir/owner/nonroot-owner-uid"
+if [[ $EUID -ne 0 ]]; then
+  printf '%s\n' "$EUID" >"$bth_nonroot_owner_file"
+  chmod 644 -- "$bth_nonroot_owner_file"
+fi
+
+bth_run() {
+  local mode="$1" target_home="$2" stat_uid="$3" valid_gid="$4" err_file="$5"
+  shift 5
+  local -a runner=(bash) env_args=(-u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID -u BTH_STAT_UID)
+  local script="$REPO_ROOT/uninstall.sh" owner_file="$bth_nonroot_owner_file" valid_uid="$EUID"
+  if [[ "$mode" == root ]]; then
+    runner=("${bth_root_runner[@]}")
+    script="$bth_root_script"
+    owner_file="$bth_root_owner_file"
+    valid_uid="$bth_root_uid"
+  fi
+  if [[ -n "$target_home" ]]; then
+    env_args+=(TARGET_HOME="$target_home")
+  else
+    env_args+=(-u TARGET_HOME)
+  fi
+  if [[ -n "$stat_uid" ]]; then
+    if [[ "$mode" == root && $bth_root_real_uid0 -eq 1 ]]; then
+      env_args+=(STUB_HOME_UID="$stat_uid")
+    else
+      env_args+=(BTH_STAT_UID="$stat_uid")
+    fi
+  fi
+  env "${env_args[@]}" \
+    HOME="$bth_dir/home" \
+    MACHINE_OWNER_FILE="$owner_file" \
+    BTH_ORIG_STUB_BIN="$STUB_BIN" \
+    BTH_VALID_UID="$valid_uid" \
+    BTH_VALID_GID="$valid_gid" \
+    PATH="$bth_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$bth_dir/shared/login" \
+    GNOME_SESSION_TYPE_DEST="$bth_dir/shared/missing-gnome" \
+    PAM_KEYRING_STATE="$bth_dir/shared/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$bth_dir/shared/missing-base" \
+    DM_STATE_FILE="$bth_dir/shared/dm-state" \
+    DISPLAY_MANAGER_LINK="$bth_dir/shared/no-link" \
+    OVERRIDE_DIR="$bth_dir/shared/getty.d" \
+    POLKIT_RULE="$bth_dir/shared/49-nopasswd.rules" \
+    "${runner[@]}" "$script" "$@" 2>"$err_file"
+}
+
+bth_tracked_files=(
+  "$bth_dir/home/.bash_profile"
+  "$bth_dir/home/.bash_profile.lightxdm.bak"
+  "$bth_dir/home/.zprofile"
+  "$bth_dir/home/.local/state/lightxdm/install-choices"
+  "$bth_dir/shared/login"
+  "$bth_dir/shared/login.lightxdm.bak"
+  "$bth_dir/shared/pam-keyring"
+  "$bth_dir/shared/dm-state"
+  "$bth_dir/shared/getty.d/lightxdm-autologin.conf"
+  "$bth_dir/shared/49-nopasswd.rules"
+)
+bth_hashes_before="$(sha256sum -- "${bth_tracked_files[@]}")"
+bth_report=""
+
+bth_modes=(root)
+if [[ $EUID -ne 0 ]]; then
+  bth_modes=(nonroot root)
+fi
+
+for bth_mode in "${bth_modes[@]}"; do
+  for bth_case in uid0 unmapped gid0; do
+    bth_stat_uid=""
+    bth_gid="1001"
+    bth_want_err="Error: Could not resolve a non-root UID and GID for $bth_dir/home."
+    case "$bth_case" in
+      uid0) bth_stat_uid="0" ;;
+      unmapped)
+        bth_stat_uid="98765"
+        bth_want_err="Error: Could not resolve the account owning $bth_dir/home."
+        ;;
+      gid0) bth_gid="0" ;;
+    esac
+    for bth_fmt in dry json; do
+      bth_args=(--dry-run)
+      [[ "$bth_fmt" != json ]] || bth_args+=(--json)
+      bth_err_file="$bth_dir/${bth_mode}-${bth_case}-${bth_fmt}.err"
+      : >"$STUB_LOG"
+      set +e
+      bth_out="$(bth_run "$bth_mode" "$bth_dir/home" "$bth_stat_uid" "$bth_gid" "$bth_err_file" "${bth_args[@]}")"
+      bth_rc=$?
+      set -e
+      bth_err="$(cat -- "$bth_err_file")"
+      if [[ $bth_rc -eq 0 || -n "$bth_out" || -s "$STUB_LOG" ]] ||
+        [[ "$bth_err" != *"$bth_want_err"* ]] ||
+        [[ "$bth_err" == *"Dry run:"* || "$bth_err" == *"Would restore"* ||
+          "$bth_err" == *"Would remove"* || "$bth_err" == *"Would disable"* ||
+          "$bth_err" == *"Would re-enable"* || "$bth_err" == *"Would release"* ]]; then
+        bth_report+=" [$bth_mode-$bth_case-$bth_fmt: rc=$bth_rc err=$bth_err out=$bth_out log=$(cat "$STUB_LOG")]"
+      fi
+    done
+  done
+
+  # Control: a valid user TARGET_HOME still previews shared rollback and home cleanup cleanly.
+  bth_valid_uid="$bth_root_uid"
+  [[ "$bth_mode" != nonroot ]] || bth_valid_uid="$EUID"
+  : >"$STUB_LOG"
+  set +e
+  bth_ok_dry="$(bth_run "$bth_mode" "$bth_dir/home" "" "1001" "$bth_dir/${bth_mode}-ok-dry.err" --dry-run)"
+  bth_ok_dry_rc=$?
+  bth_ok_json="$(bth_run "$bth_mode" "$bth_dir/home" "" "1001" "$bth_dir/${bth_mode}-ok-json.err" --dry-run --json)"
+  bth_ok_json_rc=$?
+  set -e
+  if [[ $bth_ok_dry_rc -ne 0 || -s "$bth_dir/${bth_mode}-ok-dry.err" ]] ||
+    grep -Eq '^systemctl (enable|disable|link|daemon-reload)' "$STUB_LOG" ||
+    [[ "$bth_ok_dry" != *"Dry run: no files or systemd units will be modified."* ||
+      "$bth_ok_dry" != *"Would restore $bth_dir/shared/login from backup"* ||
+      "$bth_ok_dry" != *"Would restore $bth_dir/home/.bash_profile from backup."* ||
+      "$bth_ok_dry" != *"Would remove managed lightXDM TTY1 auto-start hook from $bth_dir/home/.zprofile"* ||
+      "$bth_ok_dry" != *"Would remove $bth_dir/home/.local/state/lightxdm/install-choices."* ||
+      "$bth_ok_dry" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+    bth_report+=" [$bth_mode-valid-dry: rc=$bth_ok_dry_rc err=$(cat "$bth_dir/${bth_mode}-ok-dry.err") out=$bth_ok_dry]"
+  fi
+  if [[ $bth_ok_json_rc -ne 0 || -s "$bth_dir/${bth_mode}-ok-json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, owner_uid = sys.argv[2], int(sys.argv[3])
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is False, d
+assert d["target_home"] == home and d["machine_owner_uid"] == owner_uid, d
+assert d["warnings"] == [], d["warnings"]
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["polkit"]["status"] == "remove", d["polkit"]
+assert d["autologin"]["status"] == "disable", d["autologin"]
+assert d["display_managers"]["status"] == "reenable", d["display_managers"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+assert d["state_files"]["status"] == "remove", d["state_files"]
+assert any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$bth_ok_json" "$bth_dir/home" "$bth_valid_uid"; }; then
+    bth_report+=" [$bth_mode-valid-json: rc=$bth_ok_json_rc err=$(cat "$bth_dir/${bth_mode}-ok-json.err") out=$bth_ok_json]"
+  fi
+done
+
+# Control: direct-root --keyring-only --dry-run [--json] inspects no TARGET_HOME and keeps existing output.
+: >"$STUB_LOG"
+set +e
+bth_ko_dry="$(bth_run root "" "" "1001" "$bth_dir/root-ko-dry.err" --keyring-only --dry-run)"
+bth_ko_dry_rc=$?
+bth_ko_json="$(bth_run root "" "" "1001" "$bth_dir/root-ko-json.err" --keyring-only --dry-run --json)"
+bth_ko_json_rc=$?
+set -e
+if [[ $bth_ko_dry_rc -ne 0 || -s "$bth_dir/root-ko-dry.err" || -s "$STUB_LOG" ]] ||
+  [[ "$bth_ko_dry" != *"Would restore $bth_dir/shared/login from backup"* ||
+    "$bth_ko_dry" != *"Would remove $bth_dir/shared/pam-keyring."* ||
+    "$bth_ko_dry" != *"Dry run (--keyring-only): dotfiles, autologin, the Polkit rule and display managers would stay unchanged."* ||
+    "$bth_ko_dry" == *".bash_profile"* || "$bth_ko_dry" == *"sddm.service"* ]]; then
+  bth_report+=" [root-ko-dry: rc=$bth_ko_dry_rc err=$(cat "$bth_dir/root-ko-dry.err") out=$bth_ko_dry log=$(cat "$STUB_LOG")]"
+fi
+if [[ $bth_ko_json_rc -ne 0 || -s "$bth_dir/root-ko-json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+owner_uid = int(sys.argv[2])
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is True, d
+assert d["target_home"] is None and d["machine_owner_uid"] == owner_uid, d
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["pam_keyring_state"]["status"] == "remove", d["pam_keyring_state"]
+assert d["polkit"]["status"] == "kept-keyring-only", d["polkit"]
+assert d["autologin"]["status"] == "kept-keyring-only", d["autologin"]
+assert d["display_managers"]["status"] == "kept-keyring-only", d["display_managers"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], d
+assert d["state_files"]["dir"] is None and d["state_files"]["status"] == "kept-keyring-only", d["state_files"]
+' "$bth_ko_json" "$bth_root_uid"; }; then
+  bth_report+=" [root-ko-json: rc=$bth_ko_json_rc err=$(cat "$bth_dir/root-ko-json.err") out=$bth_ko_json]"
+fi
+
+if [[ "$(sha256sum -- "${bth_tracked_files[@]}")" != "$bth_hashes_before" ]]; then
+  bth_report+=" [files-modified]"
+fi
+
+if [[ -z "$bth_report" ]]; then
+  pass "uninstall --dry-run rejects UID 0, unmapped UID, and GID 0 TARGET_HOME while preserving valid and direct-root --keyring-only previews"
+else
+  fail "uninstall --dry-run target-home account validation:$bth_report"
+fi

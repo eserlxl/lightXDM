@@ -1329,10 +1329,7 @@ main() {
       log "UID $EUID does not own $TARGET_HOME."
       return 1
     fi
-    if [[ $dry_run -eq 1 && -z "$target_uid" ]]; then
-      target_uid="$(stat -c %u -- "$TARGET_HOME")" || return 1
-    fi
-    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+    if [[ $EUID -eq 0 || -z "$target_uid" ]]; then
       # An explicit TARGET_HOME selects its owner, even when sudo was invoked by another user.
       if [[ -z "$passwd_entry" ]]; then
         if ! target_uid="$(stat -c %u -- "$TARGET_HOME")" || ! passwd_entry="$(getent passwd "$target_uid")"; then
