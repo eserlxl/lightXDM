@@ -150,6 +150,8 @@ run_main_with_stubs() (
 
 source tests/cases/uninstall.sh
 
+source tests/cases/options-rollback.sh
+
 source tests/cases/sessions.sh
 
 source tests/cases/packages.sh

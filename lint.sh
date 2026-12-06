@@ -13,6 +13,7 @@ scripts=(
   lib/status.sh
   lib/doctor.sh
   lib/repair.sh
+  lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install
@@ -24,6 +25,7 @@ scripts=(
   tests/fixtures.sh
   tests/cases/pam.sh
   tests/cases/uninstall.sh
+  tests/cases/options-rollback.sh
   tests/cases/sessions.sh
   tests/cases/packages.sh
   tests/cases/cli.sh

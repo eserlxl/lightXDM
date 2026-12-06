@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -85,9 +85,9 @@ lightXDM/
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh` and `lib/repair.sh` are already extracted.
-`uninstall.sh` sources `lib/common.sh` and plans to move its target-home cleanup into
-`lib/uninstall-home.sh` while keeping PAM, autologin, Polkit, display-manager rollback, preview
-collectors and `main` in `uninstall.sh`.
+`uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
+keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
+`uninstall.sh`.
 
 A module holds functions only, moved from its entry script unchanged; the entry script keeps its
 settings, constants, shared arrays/preview globals and `main` (guarded by
@@ -98,20 +98,20 @@ directory" if one is missing.
 
 ### Packaging, lint and fixtures
 
-Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`) are already extracted.
-The planned moves are uninstall target-home cleanup (`lib/uninstall-home.sh`) and the next
+Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`) and uninstall target-home
+cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are the next
 `install.sh` wave (`lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`).
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
   `lib/` as `0644` to `/usr/share/lightxdm/lib/<area>.sh`. Keeping `uninstall.sh`, `lib/common.sh`
-  and the planned `lib/uninstall-home.sh` world-readable is required because `uninstall_home`
+  and `lib/uninstall-home.sh` world-readable is required because `uninstall_home`
   re-sources `uninstall.sh` after dropping root. `check_launcher_paths` in
   `tests/check_repo_integrity.py` parses each entry script's `. .../lib/<area>.sh` source lines and
   verifies every sourced module is installed under `/usr/share/lightxdm/lib/`.
-- **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh` and
-  `lib/repair.sh` are listed in `scripts=()` in `lint.sh`; add each planned module
-  (`lib/uninstall-home.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`) individually to
+- **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
+  `lib/repair.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in `lint.sh`; add each
+  planned module (`lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`) individually to
   `scripts=()` when extracted (checked by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
@@ -134,7 +134,10 @@ The planned moves are uninstall target-home cleanup (`lib/uninstall-home.sh`) an
     `--keyring-only`).
   - `tests/cases/uninstall.sh`: `$tty1_bin` (`sed`-patched `enable-autologin.sh` + symlinked
     `lib/`), `$dm_blk_sim` (`sed`-patched `uninstall.sh` + symlinked `lib/`, `dotfiles/`,
-    `enable-autologin.sh`).
+    `enable-autologin.sh`), `$unr_bak_sim` (`sed`-patched `uninstall.sh` and
+    `lib/uninstall-home.sh` + symlinked `lib/common.sh`, `dotfiles/`, `enable-autologin.sh`),
+    `$uop_sim` (`sed`-patched `uninstall.sh`, `lib/common.sh` and `lib/uninstall-home.sh` +
+    symlinked `dotfiles/`, `enable-autologin.sh`).
   - Static checks kept on the entry scripts: `LIGHTXDM_KEYRING_LINES` stays in both `install.sh`
     and `uninstall.sh` (`tests/cases/sessions.sh`), and `LIGHTXDM_OLD_POLKIT_HASHES` stays in
     `uninstall.sh` (`tests/check_repo_integrity.py`).
@@ -238,7 +241,7 @@ The planned moves are uninstall target-home cleanup (`lib/uninstall-home.sh`) an
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
 | `run_fix` | `install_main` (`--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local |
 
-### `lib/uninstall-home.sh` (planned: uninstall target-home cleanup)
+### `lib/uninstall-home.sh` (extracted: uninstall target-home cleanup)
 
 - **Source point:** `uninstall.sh`, after `lib/common.sh`, entry-script settings (`SCRIPT_DIR`,
   `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` hoisted above the source line, `DRY_*` preview globals),
@@ -269,8 +272,7 @@ The planned moves are uninstall target-home cleanup (`lib/uninstall-home.sh`) an
   It must keep sourcing `"$SCRIPT_DIR/uninstall.sh"` (not `lib/uninstall-home.sh` directly) so the
   target-user shell loads `SCRIPT_DIR`, `lib/common.sh`, `SHELL_HOOK_*`, `DRY_*`, `dry_*` and
   `lib/uninstall-home.sh` without running `main`.
-- **Package & lint:** `/usr/share/lightxdm/lib/uninstall-home.sh`; add `lib/uninstall-home.sh` to
-  `lint.sh` `scripts=()`.
+- **Package & lint:** `/usr/share/lightxdm/lib/uninstall-home.sh`; listed in `lint.sh` `scripts=()`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
@@ -289,7 +291,7 @@ The planned moves are uninstall target-home cleanup (`lib/uninstall-home.sh`) an
 | `resolve_home_subpath` | `resolve_uninstall_state_dir`, `cleanup_shell_hooks`, `cleanup_home_dotfiles` | None |
 | `resolve_uninstall_state_dir` | `recorded_dotfile_sum`, `cleanup_home_dotfiles`, `cleanup_home_state_dir`, `preview_keep_home_state` (`uninstall.sh`) | Reads `XDG_STATE_HOME`; writes caller-local `state_dir`, `saved_state_home` |
 | `cleanup_shell_hooks` (with nested `_add_shell_hook_rel`) | `cleanup_home_dotfiles` | Reads `TARGET_HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`, `EUID`; writes caller-local `hook_record_status` and `DRY_NEEDS_ROOT`; calls `dry_action`, `dry_warn_err`, `append_dry_shell_hook_json`, `append_dry_state_file_json` |
-| `cleanup_home_dotfiles` (with nested `_dotfile_compare_failed`) | `preview_uninstall` (`1 --with-state`), `uninstall_home` (`0 --with-state`), `tests/cases/uninstall.sh`, `tests/cases/packages.sh` | Reads `TARGET_HOME`, `XDG_CONFIG_HOME`, `DRY_LAST_EDITED_DEST`; writes `DRY_NEEDS_ROOT`, `DRY_LAST_EDITED_DEST`; scopes `state_dir`, `saved_state_home`, `hook_record_status` local; calls `dry_action`, `dry_warn_err`, `append_dry_dotfile_json`, `append_dry_state_file_json` |
+| `cleanup_home_dotfiles` (with nested `_dotfile_compare_failed`, `_dotfile_needs_root`, `_dotfile_backup_compare_failed`) | `preview_uninstall` (`1 --with-state`), `uninstall_home` (`0 --with-state`), `tests/cases/uninstall.sh`, `tests/cases/packages.sh` | Reads `TARGET_HOME`, `XDG_CONFIG_HOME`, `DRY_LAST_EDITED_DEST`; writes `DRY_NEEDS_ROOT`, `DRY_LAST_EDITED_DEST`; scopes `state_dir`, `saved_state_home`, `hook_record_status` local; calls `dry_action`, `dry_warn_err`, `append_dry_dotfile_json`, `append_dry_state_file_json` |
 | `cleanup_home_state_dir` | `cleanup_home_dotfiles` (`--with-state`), `tests/cases/packages.sh` | Reads `TARGET_HOME`; scopes `saved_state_home` local; writes `DRY_STATE_DIR`, `DRY_STATE_DIR_STATUS`, `DRY_STATE_DIR_REMOVE`, `DRY_NEEDS_ROOT`; calls `dry_action`, `dry_warn_err`, `append_dry_state_file_json` |
 | `uninstall_home` | `main` (`uninstall.sh`, non-owner and owner live paths), `tests/cases/uninstall.sh`, `tests/cases/packages.sh` | Reads caller-local `target_uid`, `target_gid` (SC2154 standalone), `EUID`, `SCRIPT_DIR`, `PATH`, `TARGET_HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` |
 
