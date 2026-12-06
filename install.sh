@@ -2953,12 +2953,7 @@ read_pam_file() {
 check_login_pam_auth() (
   local preview="$1" file="${2:-$LOGIN_FILE}" problem
   set -o pipefail
-  if ! problem="$(read_pam_file "$file" "$preview" | pam_rules_awk '
-    !found && parse_rule() {
-      if (type == "@include" || (type == "auth" && !(control == "optional" && is_keyring(module)))) found = 1
-    }
-    END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
-  ')"; then
+  if ! problem="$(read_pam_file "$file" "$preview" | pam_auth_stack_problem)"; then
     if [[ $preview -eq 1 ]]; then
       printf '  unknown (needs root)\n'
     else

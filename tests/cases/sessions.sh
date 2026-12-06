@@ -1273,6 +1273,243 @@ else
   done
 fi
 
+# Case 60b: invalid PAM backups for a missing or dangling LOGIN_FILE produce a review diagnostic and survive,
+# while a valid backup with an unterminated last line restores byte-for-byte.
+for ml_invalid_case in empty comment-only optional-keyring-only legacy-keyring-only; do
+  for login_state in missing dangling; do
+    ml_dir="$TMP_DIR/missing_login_invalid_${ml_invalid_case}_${login_state}"
+    ml_home="$ml_dir/home"
+    ml_login="$ml_dir/login"
+    ml_backup="${ml_login}.lightxdm.bak"
+    ml_gnome_conf="$ml_dir/lightxdm/gnome-session-type.conf"
+    ml_base_state="$ml_dir/lightxdm/pam-login-base"
+    ml_keyring_state="$ml_dir/lightxdm/pam-keyring"
+    ml_autologin="$ml_dir/lightxdm-autologin.conf"
+    ml_polkit="$ml_dir/49-nopasswd.rules"
+    ml_dm_state="$ml_dir/lightxdm/disabled-display-managers"
+    mkdir -p "$ml_home" "$(dirname "$ml_dm_state")"
+    ml_expected_problem="missing an active authentication rule"
+    case "$ml_invalid_case" in
+      empty)
+        : >"$ml_backup"
+        ml_expected_problem="empty"
+        ;;
+      comment-only)
+        printf '#%%PAM-1.0\n# auth       include      system-local-login\n' >"$ml_backup"
+        ;;
+      optional-keyring-only)
+        printf '%s\n%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_KWALLET_AUTH" 'session    include      system-local-login' >"$ml_backup"
+        ;;
+      legacy-keyring-only)
+        ml_backup="${ml_login}.lightxde.bak.1751000000"
+        printf '%s\n%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >"$ml_backup"
+        ;;
+    esac
+    ml_backup_hash="$(sha256sum < "$ml_backup")"
+    if [[ "$login_state" == "dangling" ]]; then
+      ln -s "$ml_dir/nonexistent_target" "$ml_login"
+    fi
+    printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$ml_gnome_conf"
+    printf 'base\n' >"$ml_base_state"
+    printf 'gnome\n' >"$ml_keyring_state"
+    # shellcheck disable=SC2016  # $TERM is literal in systemd drop-in
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$ml_autologin"
+    cp "$POLKIT_RULE_SRC" "$ml_polkit"
+    printf 'sddm.service\n' >"$ml_dm_state"
+    ml_env=(
+      env -u SUDO_USER
+      HOME="$ml_home"
+      TARGET_HOME="$ml_home"
+      LOGIN_FILE="$ml_login"
+      GNOME_SESSION_TYPE_DEST="$ml_gnome_conf"
+      PAM_LOGIN_BASE_STATE="$ml_base_state"
+      PAM_KEYRING_STATE="$ml_keyring_state"
+      OVERRIDE_DIR="$ml_dir"
+      POLKIT_RULE="$ml_polkit"
+      DM_STATE_FILE="$ml_dm_state"
+      DISPLAY_MANAGER_LINK="$ml_dir/display-manager.service"
+    )
+
+    ml_preview_text="" ml_preview_json="" ml_preview_ko_json=""
+    ml_preview_text_rc=0 ml_preview_json_rc=0 ml_preview_ko_rc=0
+    ml_preview_text="$("${ml_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || ml_preview_text_rc=$?
+    ml_preview_json="$("${ml_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$ml_dir/preview.err")" || ml_preview_json_rc=$?
+    ml_preview_ko_json="$("${ml_env[@]}" TARGET_HOME= bash "$REPO_ROOT/uninstall.sh" --keyring-only --dry-run --json 2>"$ml_dir/preview-ko.err")" || ml_preview_ko_rc=$?
+
+    ml_preview_ok=1
+    if [[ $ml_preview_text_rc -ne 0 || $ml_preview_json_rc -ne 0 || $ml_preview_ko_rc -ne 0 ]] ||
+      [[ -s "$ml_dir/preview.err" || -s "$ml_dir/preview-ko.err" ]] ||
+      [[ "$ml_preview_text" != *"Warning: PAM backup $ml_backup is $ml_expected_problem"* ||
+        "$ml_preview_text" != *"Review $ml_backup before uninstalling."* ||
+        "$ml_preview_text" == *"Would restore"* || "$ml_preview_text" == *"Would remove"* ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+full = json.loads(sys.argv[1])
+ko = json.loads(sys.argv[2])
+backup = sys.argv[3]
+problem = sys.argv[4]
+for d, is_ko in ((full, False), (ko, True)):
+    pam = d["pam"]
+    assert pam["status"] == "needs-review", pam
+    assert pam["backup_file"] == backup, pam
+    assert pam["keep_backup"] is True, pam
+    assert pam["lightxdm_lines_to_remove"] == 0, pam
+    assert d["actions"] == [], d["actions"]
+    assert d["pam_keyring_state"]["status"] == "kept", d
+    assert any(problem in w and "Review" in w for w in d["warnings"]), d["warnings"]
+    if is_ko:
+        assert d["gnome_session_type"]["status"] == "kept-keyring-only", d
+        assert d["pam_login_base_state"]["status"] == "kept-keyring-only", d
+        assert d["polkit"]["status"] == "kept-keyring-only", d
+        assert d["autologin"]["status"] == "kept-keyring-only", d
+        assert d["display_managers"]["status"] == "kept-keyring-only", d
+    else:
+        assert d["gnome_session_type"]["status"] == "kept", d
+        assert d["pam_login_base_state"]["status"] == "kept", d
+        assert d["polkit"]["status"] == "kept", d
+        assert d["autologin"]["status"] == "kept", d
+        assert d["display_managers"]["status"] == "kept", d
+        assert d["state_files"]["status"] == "kept", d
+' "$ml_preview_json" "$ml_preview_ko_json" "$ml_backup" "$ml_expected_problem"; then
+      ml_preview_ok=0
+    fi
+
+    ml_live_ok=1
+    ml_live_out=""
+    for ml_ko_mode in 0 1; do
+      ml_live_rc=0
+      # shellcheck disable=SC2016  # expand inside the child shell sourcing uninstall.sh
+      ml_live_out="$("${ml_env[@]}" bash -c 'source "$1/uninstall.sh"; uninstall_login_pam "$2" "$(login_pam_backup)"' _ "$REPO_ROOT" "$ml_ko_mode" 2>&1)" || ml_live_rc=$?
+      if [[ $ml_live_rc -eq 0 || "$ml_live_out" != *"Error: PAM backup $ml_backup is $ml_expected_problem"* ||
+        "$ml_live_out" != *"Review $ml_backup before uninstalling."* ]] ||
+        [[ ! -f "$ml_backup" || -L "$ml_backup" || "$(sha256sum < "$ml_backup")" != "$ml_backup_hash" ]] ||
+        [[ ! -f "$ml_gnome_conf" || ! -f "$ml_base_state" || ! -f "$ml_keyring_state" ]] ||
+        [[ "$login_state" == "missing" && ( -e "$ml_login" || -L "$ml_login" ) ]] ||
+        [[ "$login_state" == "dangling" && ( ! -L "$ml_login" || -e "$ml_login" || -e "$ml_dir/nonexistent_target" ) ]]; then
+        ml_live_ok=0
+      fi
+    done
+
+    ml_cli_ok=1
+    ml_cli_out=""
+    if [[ ${#ml_runner[@]} -gt 0 ]]; then
+      (
+        export HOME="$ml_home"
+        export USER="${USER:-testuser}"
+        copy_dotfiles "i3" 2>/dev/null
+      )
+      for ml_cli_mode in full keyring-only; do
+        ml_cli_args=()
+        if [[ "$ml_cli_mode" == "keyring-only" ]]; then
+          ml_cli_args=(--keyring-only)
+        fi
+        ml_cli_rc=0
+        ml_cli_out="$("${ml_env[@]}" "${ml_runner[@]}" "$REPO_ROOT/uninstall.sh" "${ml_cli_args[@]}" 2>&1)" || ml_cli_rc=$?
+        if [[ $ml_cli_rc -eq 0 || "$ml_cli_out" != *"Error: PAM backup $ml_backup is $ml_expected_problem"* ||
+          "$ml_cli_out" != *"Review $ml_backup before uninstalling."* || "$ml_cli_out" == *"Uninstall complete."* ]] ||
+          [[ ! -f "$ml_backup" || -L "$ml_backup" || "$(sha256sum < "$ml_backup")" != "$ml_backup_hash" ]] ||
+          [[ ! -f "$ml_gnome_conf" || ! -f "$ml_base_state" || ! -f "$ml_keyring_state" ]] ||
+          [[ ! -f "$ml_autologin" || ! -f "$ml_polkit" || ! -f "$ml_dm_state" || ! -f "$ml_home/.bash_profile" ]] ||
+          [[ "$login_state" == "missing" && ( -e "$ml_login" || -L "$ml_login" ) ]] ||
+          [[ "$login_state" == "dangling" && ( ! -L "$ml_login" || -e "$ml_login" || -e "$ml_dir/nonexistent_target" ) ]]; then
+          ml_cli_ok=0
+        fi
+      done
+    fi
+
+    if [[ $ml_preview_ok -eq 1 && $ml_live_ok -eq 1 && $ml_cli_ok -eq 1 ]]; then
+      pass "uninstall.sh flags $ml_invalid_case PAM backup for review and preserves it when $login_state LOGIN_FILE is restored"
+    else
+      fail "uninstall.sh $ml_invalid_case PAM backup on $login_state LOGIN_FILE (preview=$ml_preview_ok text=$ml_preview_text json=$ml_preview_json ko=$ml_preview_ko_json live=$ml_live_ok out=$ml_live_out cli=$ml_cli_ok cli_out=$ml_cli_out)"
+    fi
+  done
+done
+
+for login_state in missing dangling; do
+  ml_dir="$TMP_DIR/missing_login_unterminated_${login_state}"
+  ml_home="$ml_dir/home"
+  ml_login="$ml_dir/login"
+  ml_backup="${ml_login}.lightxdm.bak"
+  ml_expected="$ml_dir/expected_login"
+  ml_gnome_conf="$ml_dir/lightxdm/gnome-session-type.conf"
+  ml_base_state="$ml_dir/lightxdm/pam-login-base"
+  ml_keyring_state="$ml_dir/lightxdm/pam-keyring"
+  ml_autologin="$ml_dir/lightxdm-autologin.conf"
+  ml_polkit="$ml_dir/49-nopasswd.rules"
+  ml_dm_state="$ml_dir/lightxdm/disabled-display-managers"
+  mkdir -p "$ml_home" "$(dirname "$ml_dm_state")"
+  printf '#%%PAM-1.0\nauth       include      system-local-login' >"$ml_expected"
+  cp -p "$ml_expected" "$ml_backup"
+  ml_backup_hash="$(sha256sum < "$ml_expected")"
+  if [[ "$login_state" == "dangling" ]]; then
+    ln -s "$ml_dir/nonexistent_target" "$ml_login"
+  fi
+  ml_env=(
+    env -u SUDO_USER
+    HOME="$ml_home"
+    TARGET_HOME="$ml_home"
+    LOGIN_FILE="$ml_login"
+    GNOME_SESSION_TYPE_DEST="$ml_gnome_conf"
+    PAM_LOGIN_BASE_STATE="$ml_base_state"
+    PAM_KEYRING_STATE="$ml_keyring_state"
+    OVERRIDE_DIR="$ml_dir"
+    POLKIT_RULE="$ml_polkit"
+    DM_STATE_FILE="$ml_dm_state"
+    DISPLAY_MANAGER_LINK="$ml_dir/display-manager.service"
+  )
+
+  ml_preview_rc=0
+  ml_preview_json="$("${ml_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$ml_dir/preview.err")" || ml_preview_rc=$?
+  ml_valid_ok=1
+  if [[ $ml_preview_rc -ne 0 || -s "$ml_dir/preview.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["pam"]["keep_backup"] is False, d["pam"]
+assert d["warnings"] == [], d["warnings"]
+assert any("Would restore" in a for a in d["actions"]), d["actions"]
+' "$ml_preview_json"; then
+    ml_valid_ok=0
+  fi
+
+  ml_live_rc=0
+  # shellcheck disable=SC2016  # expand inside the child shell sourcing uninstall.sh
+  ml_live_out="$("${ml_env[@]}" bash -c 'source "$1/uninstall.sh"; uninstall_login_pam 0 "$(login_pam_backup)"' _ "$REPO_ROOT" 2>&1)" || ml_live_rc=$?
+  if [[ $ml_live_rc -ne 0 || ! -f "$ml_login" || -L "$ml_login" || -e "$ml_backup" || -e "$ml_dir/nonexistent_target" ]] ||
+    ! cmp -s "$ml_login" "$ml_expected" || [[ "$(sha256sum < "$ml_login")" != "$ml_backup_hash" ]] ||
+    [[ -z "$(tail -c 1 -- "$ml_login")" ]]; then
+    ml_valid_ok=0
+  fi
+
+  ml_cli_out=""
+  if [[ ${#ml_runner[@]} -gt 0 ]]; then
+    rm -f "$ml_login" "$ml_backup"
+    cp -p "$ml_expected" "$ml_backup"
+    if [[ "$login_state" == "dangling" ]]; then
+      ln -s "$ml_dir/nonexistent_target" "$ml_login"
+    fi
+    # shellcheck disable=SC2016  # $TERM is literal in systemd drop-in
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$ml_autologin"
+    cp "$POLKIT_RULE_SRC" "$ml_polkit"
+    printf 'sddm.service\n' >"$ml_dm_state"
+    ml_cli_rc=0
+    ml_cli_out="$("${ml_env[@]}" "${ml_runner[@]}" "$REPO_ROOT/uninstall.sh" 2>&1)" || ml_cli_rc=$?
+    if [[ $ml_cli_rc -ne 0 || "$ml_cli_out" != *"Uninstall complete."* ||
+      ! -f "$ml_login" || -L "$ml_login" || -e "$ml_backup" || -e "$ml_dir/nonexistent_target" ]] ||
+      ! cmp -s "$ml_login" "$ml_expected" || [[ "$(sha256sum < "$ml_login")" != "$ml_backup_hash" ]] ||
+      [[ -z "$(tail -c 1 -- "$ml_login")" ]]; then
+      ml_valid_ok=0
+    fi
+  fi
+
+  if [[ $ml_valid_ok -eq 1 ]]; then
+    pass "uninstall.sh restores $login_state LOGIN_FILE byte-for-byte from a valid backup with an unterminated last line"
+  else
+    fail "uninstall.sh unterminated valid backup on $login_state LOGIN_FILE (preview_rc=$ml_preview_rc json=$ml_preview_json live_rc=$ml_live_rc live_out=$ml_live_out cli_out=$ml_cli_out)"
+  fi
+done
+
 # --de followed by another flag prints usage instead of taking the flag as the id
 for flag_after_de in --help --list-packages --no-packages --no-keyring --no-polkit-rule; do
   : >"$STUB_LOG"

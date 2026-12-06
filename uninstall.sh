@@ -949,6 +949,21 @@ plan_gnome_pam_removal() {
   done
 }
 
+# Check that a backup restoring a missing or dangling LOGIN_FILE still has an active authentication
+# rule. Sets pam_backup_issue and returns 1 when the backup must be reviewed instead of restored.
+validate_missing_login_pam_backup() {
+  local backup="$1" problem
+  pam_backup_issue=""
+  if ! problem="$(pam_auth_stack_problem < "$backup")"; then
+    pam_backup_issue="Cannot read $backup to validate the PAM backup before restoring $LOGIN_FILE. Review $backup before uninstalling."
+    return 1
+  fi
+  if [[ -n "$problem" ]]; then
+    pam_backup_issue="PAM backup $backup is $problem; refusing to restore $LOGIN_FILE from it. Review $backup before uninstalling."
+    return 1
+  fi
+}
+
 # A retry or a full uninstall after --keyring-only still needs the original marker
 # as evidence that its block predates installation.
 restore_login_pam_backup() {
@@ -1185,6 +1200,23 @@ moved_display_manager_hint() {
     "$moved" "$moved" "$DISPLAY_MANAGER_LINK"
 }
 
+# Stop the dry-run preview at PAM when manual review is required so downstream steps stay kept.
+preview_pam_needs_review() {
+  local issue="$1"
+  pam_status="needs-review"
+  [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
+  pam_keyring_status=kept
+  if [[ $keyring_only -eq 0 ]]; then
+    gnome_session_status=kept pam_login_base_status=kept
+    polkit_status=kept autologin_status=kept dm_status=kept
+    local state_dir saved_state_home
+    resolve_uninstall_state_dir "$TARGET_HOME"
+    DRY_STATE_DIR="$state_dir"
+    DRY_STATE_DIR_STATUS=kept
+  fi
+  dry_warn_err "Warning: $issue"
+}
+
 # Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
 preview_shared_uninstall() {
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
@@ -1194,20 +1226,20 @@ preview_shared_uninstall() {
     dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
   fi
 
-  local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
   if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
     if ! plan_gnome_pam_removal "$backup_file"; then
-      pam_status="needs-review"
-      [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
-      gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
-      polkit_status=kept autologin_status=kept dm_status=kept
-      local state_dir saved_state_home
-      resolve_uninstall_state_dir "$TARGET_HOME"
-      DRY_STATE_DIR="$state_dir"
-      DRY_STATE_DIR_STATUS=kept
-      dry_warn_err "Warning: $gnome_pam_issue"
+      preview_pam_needs_review "$gnome_pam_issue"
       return 0
     fi
+  fi
+  if [[ $pam_unknown -eq 0 && ! -e "$LOGIN_FILE" && -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
+    if ! validate_missing_login_pam_backup "$backup_file"; then
+      preview_pam_needs_review "$pam_backup_issue"
+      return 0
+    fi
+  fi
+  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
     # Each block adds one -e pair and removes four lines.
     gnome_hits=$(( ${#gnome_pam_sed[@]} * 4 / 2 ))
     if [[ $gnome_hits -gt 0 ]]; then
@@ -1701,7 +1733,16 @@ restore_login_pam() (
       echo "Error: $LOGIN_FILE is not a regular file." >&2
       return 1
     fi
-    if [[ ! -e "$LOGIN_FILE" ]] || pam_matches_backup_stream "$backup_file" < "$edited"; then
+    if [[ ! -e "$LOGIN_FILE" ]]; then
+      local pam_backup_issue=""
+      if ! validate_missing_login_pam_backup "$backup_file"; then
+        echo "Error: $pam_backup_issue" >&2
+        return 1
+      fi
+      restore_login_pam_backup "$backup_file"
+      return
+    fi
+    if pam_matches_backup_stream "$backup_file" < "$edited"; then
       restore_login_pam_backup "$backup_file"
       return
     elif [[ $? -ne 1 ]]; then

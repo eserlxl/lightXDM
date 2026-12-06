@@ -380,6 +380,17 @@ pam_has_keyring_rule() {
   ' -v want_module="${1:-}" -v want_type="${2:-}"
 }
 
+# Print "empty" or "missing an active authentication rule" when a pam.d stream lacks an
+# authentication rule independent of optional keyring hooks; print nothing when valid.
+pam_auth_stack_problem() {
+  pam_rules_awk '
+    !found && parse_rule() {
+      if (type == "@include" || (type == "auth" && !(control == "optional" && is_keyring(module)))) found = 1
+    }
+    END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
+  '
+}
+
 # Publish a complete edit or restore a backup at LOGIN_FILE. The installer passes sudo for
 # access to the PAM directory. Uninstall also restores missing files and replaces dangling links.
 publish_login_pam_file() (

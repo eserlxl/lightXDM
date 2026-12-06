@@ -2350,7 +2350,8 @@ scope=system
 for arg do
   [[ "$arg" != *"$dir/user home/"* ]] || scope=home
 done
-printf '%s %s:%s %s %s\n' "$scope" "$EUID" "$(command -p id -g)" "$tool" "${!#}" >>"$dir/ids"
+# Keep one line per call: an inline awk program as the last argument spans several lines.
+printf '%s %s:%s %s %s\n' "$scope" "$EUID" "$(command -p id -g)" "$tool" "${!#%%$'\n'*}" >>"$dir/ids"
 [[ "$tool ${!#}" != "$(<"$dir/fail-on")" ]] || exit 42
 PATH="${PATH#"${0%/*}:"}"
 exec "$tool" "$@"
@@ -2367,7 +2368,7 @@ EOF
     printf 'original\n' >"$identity_home/.bash_profile.lightxdm.bak"
     : >"$identity_home/.bash_profile.lightxdm-new"
     printf 'zsh/.zprofile\n' >"$identity_state/installed-shell-hooks"
-    printf 'stock PAM\n' >"$identity_dir/etc/login.lightxdm.bak"
+    printf 'auth include system-local-login\n' >"$identity_dir/etc/login.lightxdm.bak"
     printf 'stock Polkit\n' >"$identity_dir/etc/polkit.lightxdm.bak"
     printf 'sddm.service\n' >"$identity_dir/etc/dm"
     : >"$identity_dir/ids"
