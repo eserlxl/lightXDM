@@ -641,20 +641,8 @@ run_doctor() {
     fi
     issues=$((issues + 1))
   else
-    local attempts_file
-    attempts_file="$(user_state_file startx-attempts)"
     local recent_count=0
-    if state_path_is_safe "$attempts_file" && [[ -f "$attempts_file" && ! -L "$attempts_file" && -r "$attempts_file" ]]; then
-      local now attempt_lines=() attempt_ts
-      printf -v now '%(%s)T' -1
-      mapfile -t attempt_lines 2>/dev/null <"$attempts_file" || :
-      for attempt_ts in "${attempt_lines[@]}"; do
-        if [[ -n "$attempt_ts" && ${#attempt_ts} -le 18 && "$attempt_ts" != *[!0123456789]* ]] &&
-          ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= 30)); then
-          recent_count=$((recent_count + 1))
-        fi
-      done
-    fi
+    recent_count="$(recent_launch_attempts_count)"
     if [[ $recent_count -gt 0 ]]; then
       printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count" "$pause_user_log"
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"

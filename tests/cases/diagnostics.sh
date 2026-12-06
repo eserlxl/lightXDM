@@ -376,8 +376,13 @@ EOF
 chmod +x "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
 
 run_doctor_cmd() {
+  local -a doctor_runtime_env=(-u XDG_RUNTIME_DIR)
+  if [[ -n "${DOCTOR_RUNTIME_DIR+x}" ]]; then
+    doctor_runtime_env=(XDG_RUNTIME_DIR="$DOCTOR_RUNTIME_DIR")
+  fi
   # DOCTOR_TIMEOUT bounds a run that could block on a FIFO launcher.
   ${DOCTOR_TIMEOUT:+timeout "$DOCTOR_TIMEOUT"} env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+    "${doctor_runtime_env[@]}" \
     HOME="$doctor_home" \
     USER="testuser" \
     XDG_STATE_HOME="$doctor_state" \
@@ -6082,4 +6087,209 @@ if [[ $doc_outdated_ok -eq 1 ]]; then
   pass "install.sh --doctor warns when unchanged bundled dotfiles are outdated and stays silent when up-to-date or user-edited"
 else
   fail "install.sh --doctor outdated bundled dotfiles:$doc_outdated_report"
+fi
+
+# ---------------------------------------------------------------------------
+# Runtime launch counter ($XDG_RUNTIME_DIR/lightxdm-startx-attempts) in --doctor, --recover, and --fix
+# ---------------------------------------------------------------------------
+rt_diag_dir="$doctor_dir/runtime_attempts"
+rt_diag_valid="$rt_diag_dir/runtime_700"
+rt_diag_badmode="$rt_diag_dir/runtime_badmode"
+rt_diag_sym_parent_real="$rt_diag_dir/parent_real"
+rt_diag_sym_parent="$rt_diag_dir/parent_link"
+rt_diag_sym_rt="$rt_diag_dir/runtime_link"
+rt_diag_sym_target_dir="$rt_diag_dir/runtime_sym_target"
+rt_diag_dangling_dir="$rt_diag_dir/runtime_dangling"
+rt_diag_dir_target="$rt_diag_dir/runtime_dir_target"
+rt_diag_report=""
+
+rm -rf "$rt_diag_dir"
+mkdir -p "$rt_diag_sym_parent_real" "$rt_diag_dir/target_store"
+mkdir -m 700 "$rt_diag_valid" "$rt_diag_badmode" "$rt_diag_sym_parent_real/runtime" \
+  "$rt_diag_sym_target_dir" "$rt_diag_dangling_dir" "$rt_diag_dir_target"
+ln -s "$rt_diag_sym_parent_real" "$rt_diag_sym_parent"
+ln -s "$rt_diag_valid" "$rt_diag_sym_rt"
+printf -v rt_diag_now '%(%s)T' -1
+
+# 1) Recent timestamps only in valid mode-700 XDG_RUNTIME_DIR warn in --doctor and --doctor --json
+reset_doctor_gnome_fixture
+printf '%s\n%s\n%s\n' "$((rt_diag_now - 600))" "$((rt_diag_now - 4))" "$rt_diag_now" >"$rt_diag_valid/lightxdm-startx-attempts"
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --doctor 2>&1)" || rt_rc=$?
+rt_js_rc=0
+rt_js_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --doctor --json 2>"$rt_diag_dir/doc.err")" || rt_js_rc=$?
+if [[ $rt_rc -ne 0 || $rt_js_rc -ne 0 || -s "$rt_diag_dir/doc.err" || -e "$doctor_dir/sudo.log" ||
+  "$rt_out" != *"Auto-start status: WARN (2 launch attempt(s) in last 30s"* ||
+  "$rt_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+  ! JSON_OUT="$rt_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert d["healthy"] is True and d["issues"] == 0 and d["warnings"] == 1, d
+assert checks["Auto-start status"]["status"] == "warn", checks
+assert "2 launch attempt(s) in last 30s" in checks["Auto-start status"]["detail"], checks
+PY
+then
+  rt_diag_report+=" [doctor-runtime-only rc=$rt_rc/$rt_js_rc out=$rt_out js=$rt_js_out]"
+fi
+
+# 2) Combined persistent + runtime timestamps (with trailing slash on XDG_RUNTIME_DIR)
+printf '%s\n%s\n' "$((rt_diag_now - 120))" "$((rt_diag_now - 1))" >"$doctor_state/lightxdm/startx-attempts"
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid/" run_doctor_cmd --doctor 2>&1)" || rt_rc=$?
+rt_js_rc=0
+rt_js_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid/" run_doctor_cmd --doctor --json 2>"$rt_diag_dir/doc_comb.err")" || rt_js_rc=$?
+if [[ $rt_rc -ne 0 || $rt_js_rc -ne 0 || -s "$rt_diag_dir/doc_comb.err" ||
+  "$rt_out" != *"Auto-start status: WARN (3 launch attempt(s) in last 30s"* ]] ||
+  ! JSON_OUT="$rt_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Auto-start status"]["status"] == "warn", checks
+assert "3 launch attempt(s) in last 30s" in checks["Auto-start status"]["detail"], checks
+PY
+then
+  rt_diag_report+=" [doctor-combined rc=$rt_rc/$rt_js_rc out=$rt_out js=$rt_js_out]"
+fi
+
+# 3) --recover --dry-run previews clearing the runtime file, and live --recover removes it
+rm -f "$doctor_state/lightxdm/startx-attempts"
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --recover --dry-run 2>&1)" || rt_rc=$?
+if [[ $rt_rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_out" != *"Clear crash-loop attempt counter: $rt_diag_valid/lightxdm-startx-attempts"* ]]; then
+  rt_diag_report+=" [recover-dry rc=$rt_rc out=$rt_out]"
+fi
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --recover 2>&1)" || rt_rc=$?
+rt_doc_rc=0
+rt_doc_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --doctor 2>&1)" || rt_doc_rc=$?
+if [[ $rt_rc -ne 0 || $rt_doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || -e "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_doc_out" != *"Auto-start status: ok (not paused)"* || "$rt_doc_out" != *"Doctor: PASS" ]]; then
+  rt_diag_report+=" [recover-live rc=$rt_rc/$rt_doc_rc out=$rt_out doc=$rt_doc_out]"
+fi
+
+# 4) --fix --dry-run previews and live --fix removes runtime-only recent counter without overwriting valid user edits
+reset_doctor_gnome_fixture
+printf '# user custom comment\n' >>"$doctor_home/.wayland-session"
+printf -v rt_diag_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_diag_now - 3))" "$rt_diag_now" >"$rt_diag_valid/lightxdm-startx-attempts"
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --fix --dry-run 2>&1)" || rt_rc=$?
+if [[ $rt_rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_out" != *"Fix plan for de=gnome"* ||
+  "$rt_out" != *"Clear crash-loop attempt counter: $rt_diag_valid/lightxdm-startx-attempts"* ]]; then
+  rt_diag_report+=" [fix-runtime-only-dry rc=$rt_rc out=$rt_out]"
+fi
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --fix 2>&1)" || rt_rc=$?
+if [[ $rt_rc -ne 0 || -e "$doctor_dir/sudo.log" || -e "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_out" != *"Auto-start status: ok (not paused)"* || "$rt_out" != *"Doctor: PASS" ]] ||
+  ! grep -Fq '# user custom comment' "$doctor_home/.wayland-session"; then
+  rt_diag_report+=" [fix-runtime-only-live rc=$rt_rc out=$rt_out]"
+fi
+
+# 5) --fix with pause marker + runtime-only counter previews and clears both
+reset_doctor_gnome_fixture
+: >"$doctor_home/.config/lightxdm/no-autostart"
+printf -v rt_diag_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_diag_now - 3))" "$rt_diag_now" >"$rt_diag_valid/lightxdm-startx-attempts"
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --fix --dry-run 2>&1)" || rt_rc=$?
+if [[ $rt_rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  ! -f "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_out" != *"Remove auto-start pause marker: $doctor_home/.config/lightxdm/no-autostart"* ||
+  "$rt_out" != *"Clear crash-loop attempt counter: $rt_diag_valid/lightxdm-startx-attempts"* ]]; then
+  rt_diag_report+=" [fix-paused-dry rc=$rt_rc out=$rt_out]"
+fi
+rt_rc=0
+rt_out="$(DOCTOR_RUNTIME_DIR="$rt_diag_valid" run_doctor_cmd --fix 2>&1)" || rt_rc=$?
+if [[ $rt_rc -ne 0 || -e "$doctor_dir/sudo.log" || -e "$doctor_home/.config/lightxdm/no-autostart" ||
+  -e "$rt_diag_valid/lightxdm-startx-attempts" ||
+  "$rt_out" != *"Auto-start status: ok (not paused)"* || "$rt_out" != *"Doctor: PASS" ]]; then
+  rt_diag_report+=" [fix-paused-live rc=$rt_rc out=$rt_out]"
+fi
+
+# 6) Unsafe runtime directories and targets are ignored without error or deletion across --doctor, --recover, and --fix
+printf -v rt_diag_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_valid/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_badmode/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_sym_parent_real/runtime/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_dir/target_store/attempts"
+ln -s "$rt_diag_dir/target_store/attempts" "$rt_diag_sym_target_dir/lightxdm-startx-attempts"
+ln -s "$rt_diag_dir/missing_attempts" "$rt_diag_dangling_dir/lightxdm-startx-attempts"
+mkdir -p "$rt_diag_dir_target/lightxdm-startx-attempts"
+
+check_rt_diag_unsafe() {
+  local label="$1" rt_val="$2" keep_path="${3:-}"
+  local doc_rc=0 doc_out doc_js_rc=0 doc_js_out
+  local rec_dry_rc=0 rec_dry_out rec_rc=0 rec_out
+  local fix_dry_rc=0 fix_dry_out fix_rc=0 fix_out
+  if [[ -n "$keep_path" && -f "$keep_path" && ! -L "$keep_path" ]]; then
+    printf -v rt_diag_now '%(%s)T' -1
+    printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$keep_path"
+  fi
+  reset_doctor_gnome_fixture
+  doc_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_js_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --doctor --json 2>"$rt_diag_dir/unsafe_doc.err")" || doc_js_rc=$?
+  rec_dry_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --recover --dry-run 2>&1)" || rec_dry_rc=$?
+  rec_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --recover 2>&1)" || rec_rc=$?
+  fix_dry_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --fix --dry-run 2>&1)" || fix_dry_rc=$?
+  fix_out="$(DOCTOR_RUNTIME_DIR="$rt_val" run_doctor_cmd --fix 2>&1)" || fix_rc=$?
+  if [[ $doc_rc -ne 0 || $doc_js_rc -ne 0 || -s "$rt_diag_dir/unsafe_doc.err" ||
+    $rec_dry_rc -ne 0 || $rec_rc -ne 0 || $fix_dry_rc -ne 0 || $fix_rc -ne 0 ||
+    -e "$doctor_dir/sudo.log" ||
+    "$doc_out" != *"Auto-start status: ok (not paused)"* || "$doc_out" != *"Doctor: PASS" ||
+    "$rec_dry_out" == *"Clear crash-loop attempt counter:"* ||
+    "$fix_dry_out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ||
+    "$fix_out" != *"Auto-start status: ok (not paused)"* || "$fix_out" != *"Doctor: PASS" ]] ||
+    ! JSON_OUT="$doc_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert d["healthy"] is True and d["issues"] == 0 and d["warnings"] == 0, d
+assert checks["Auto-start status"]["status"] == "ok", checks
+PY
+  then
+    rt_diag_report+=" [unsafe-$label rc=$doc_rc/$doc_js_rc/$rec_dry_rc/$rec_rc/$fix_dry_rc/$fix_rc doc=$doc_out rec=$rec_dry_out/$rec_out fix=$fix_dry_out/$fix_out]"
+  fi
+  if [[ -n "$keep_path" && ! ( -e "$keep_path" || -L "$keep_path" ) ]]; then
+    rt_diag_report+=" [unsafe-$label deleted $keep_path]"
+  fi
+}
+
+for rt_diag_mode in 755 777 750 1700; do
+  chmod "$rt_diag_mode" "$rt_diag_badmode"
+  check_rt_diag_unsafe "mode-$rt_diag_mode" "$rt_diag_badmode" "$rt_diag_badmode/lightxdm-startx-attempts"
+done
+chmod 700 "$rt_diag_badmode"
+check_rt_diag_unsafe "symlink-dir" "$rt_diag_sym_rt" "$rt_diag_valid/lightxdm-startx-attempts"
+check_rt_diag_unsafe "symlink-dir-slash" "$rt_diag_sym_rt/" "$rt_diag_valid/lightxdm-startx-attempts"
+check_rt_diag_unsafe "symlink-ancestor" "$rt_diag_sym_parent/runtime" "$rt_diag_sym_parent_real/runtime/lightxdm-startx-attempts"
+printf -v rt_diag_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_dir/target_store/attempts"
+check_rt_diag_unsafe "symlink-target" "$rt_diag_sym_target_dir" "$rt_diag_sym_target_dir/lightxdm-startx-attempts"
+check_rt_diag_unsafe "dangling-target" "$rt_diag_dangling_dir" "$rt_diag_dangling_dir/lightxdm-startx-attempts"
+check_rt_diag_unsafe "dir-target" "$rt_diag_dir_target" "$rt_diag_dir_target/lightxdm-startx-attempts"
+check_rt_diag_unsafe "relative-path" "relative_runtime_dir" ""
+check_rt_diag_unsafe "newline-path" "$rt_diag_valid"$'\n'"extra" "$rt_diag_valid/lightxdm-startx-attempts"
+if [[ $EUID -eq 0 ]]; then
+  rt_diag_other="$rt_diag_dir/runtime_other_owner"
+  mkdir -m 700 "$rt_diag_other"
+  printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_other/lightxdm-startx-attempts"
+  chown 65534:65534 "$rt_diag_other"
+  check_rt_diag_unsafe "wrong-owner-root" "$rt_diag_other" "$rt_diag_other/lightxdm-startx-attempts"
+else
+  for rt_diag_foreign in /root /tmp /usr; do
+    if [[ -d "$rt_diag_foreign" && ! -O "$rt_diag_foreign" ]]; then
+      check_rt_diag_unsafe "foreign-$rt_diag_foreign" "$rt_diag_foreign" ""
+    fi
+  done
+fi
+rm -rf "$rt_diag_dir"
+
+if [[ -z "$rt_diag_report" ]]; then
+  pass "install.sh --doctor, --recover, and --fix handle safe mode-700 XDG_RUNTIME_DIR launch counters and ignore unsafe runtime paths"
+else
+  fail "install.sh runtime launch counter diagnostics/recovery:$rt_diag_report"
 fi

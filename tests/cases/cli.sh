@@ -3448,6 +3448,124 @@ else
   fail "install.sh --status --json:$js_report"
 fi
 
+# --- install.sh --status [--json] includes safe $XDG_RUNTIME_DIR/lightxdm-startx-attempts ---
+rt_st_dir="$TMP_DIR/status_runtime_attempts"
+rt_st_home="$rt_st_dir/home"
+rt_st_valid="$rt_st_dir/runtime_700"
+rt_st_badmode="$rt_st_dir/runtime_badmode"
+rt_st_sym_parent_real="$rt_st_dir/parent_real"
+rt_st_sym_parent="$rt_st_dir/parent_link"
+rt_st_sym_rt="$rt_st_dir/runtime_link"
+rt_st_sym_target_dir="$rt_st_dir/runtime_sym_target"
+rt_st_dangling_dir="$rt_st_dir/runtime_dangling"
+rt_st_dir_target="$rt_st_dir/runtime_dir_target"
+rt_st_report=""
+mkdir -p "$rt_st_home/.local/state/lightxdm" "$rt_st_sym_parent_real" "$rt_st_dir/target_store"
+mkdir -m 700 "$rt_st_valid" "$rt_st_badmode" "$rt_st_sym_parent_real/runtime" \
+  "$rt_st_sym_target_dir" "$rt_st_dangling_dir" "$rt_st_dir_target"
+ln -s "$rt_st_sym_parent_real" "$rt_st_sym_parent"
+ln -s "$rt_st_valid" "$rt_st_sym_rt"
+printf -v rt_st_now '%(%s)T' -1
+printf '%s\n%s\n%s\n' "$((rt_st_now - 600))" "$((rt_st_now - 5))" "$rt_st_now" >"$rt_st_valid/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_badmode/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_sym_parent_real/runtime/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_dir/target_store/attempts"
+ln -s "$rt_st_dir/target_store/attempts" "$rt_st_sym_target_dir/lightxdm-startx-attempts"
+ln -s "$rt_st_dir/missing_attempts" "$rt_st_dangling_dir/lightxdm-startx-attempts"
+mkdir -p "$rt_st_dir_target/lightxdm-startx-attempts"
+
+run_rt_status() {
+  local rt_val="$1"
+  shift
+  env -u XDG_STATE_HOME -u XDG_RUNTIME_DIR \
+    USER="${USER:-tester}" \
+    HOME="$rt_st_home" \
+    XDG_RUNTIME_DIR="$rt_val" \
+    PATH="$js_dir/bin:$STUB_BIN:$PATH" \
+    LOGIN_FILE="$js_dir/empty_etc/login" \
+    PAM_KEYRING_STATE="$js_dir/empty_etc/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$js_dir/empty_etc/gnome-session-type.conf" \
+    DM_STATE_FILE="$js_dir/empty_etc/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$js_dir/empty_getty" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+check_rt_status() {
+  local label="$1" rt_val="$2" want_count="$3"
+  local txt_out txt_rc=0 js_out js_rc=0
+  set +e
+  txt_out="$(run_rt_status "$rt_val" --status 2>"$rt_st_dir/txt.err")"
+  txt_rc=$?
+  js_out="$(run_rt_status "$rt_val" --status --json 2>"$rt_st_dir/js.err")"
+  js_rc=$?
+  set -e
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$rt_st_dir/txt.err" || -s "$rt_st_dir/js.err" ]]; then
+    rt_st_report+=" [$label rc=$txt_rc/$js_rc txt_err=$(cat "$rt_st_dir/txt.err") js_err=$(cat "$rt_st_dir/js.err")]"
+    return
+  fi
+  if [[ "$want_count" -gt 0 ]]; then
+    if [[ "$txt_out" != *"Recent TTY1 launch attempts (30s): $want_count"* ]]; then
+      rt_st_report+=" [$label text missing count=$want_count out=$txt_out]"
+    fi
+  elif [[ "$txt_out" == *"Recent TTY1 launch attempts (30s):"* ]]; then
+    rt_st_report+=" [$label text unexpected attempts line out=$txt_out]"
+  fi
+  if ! JSON_OUT="$js_out" WANT="$want_count" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["recent_launch_attempts_30s"] == int(os.environ["WANT"]), d["tty1"]
+PY
+  then
+    rt_st_report+=" [$label json count!=$want_count out=$js_out]"
+  fi
+}
+
+# 1) Runtime-only timestamps in valid mode-700 XDG_RUNTIME_DIR
+check_rt_status "runtime-only" "$rt_st_valid" 2
+
+# 2) Combined persistent + runtime timestamps (also with trailing slash on XDG_RUNTIME_DIR)
+printf '%s\n%s\n' "$((rt_st_now - 120))" "$((rt_st_now - 2))" >"$rt_st_home/.local/state/lightxdm/startx-attempts"
+check_rt_status "combined-trailing-slash" "$rt_st_valid/" 3
+rm -f "$rt_st_home/.local/state/lightxdm/startx-attempts"
+
+# 3) Unsafe runtime directories and targets are ignored with count 0 and no error
+printf -v rt_st_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_badmode/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_sym_parent_real/runtime/lightxdm-startx-attempts"
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_dir/target_store/attempts"
+for rt_st_mode in 755 777 750 1700; do
+  chmod "$rt_st_mode" "$rt_st_badmode"
+  check_rt_status "mode-$rt_st_mode" "$rt_st_badmode" 0
+done
+chmod 700 "$rt_st_badmode"
+check_rt_status "symlink-dir" "$rt_st_sym_rt" 0
+check_rt_status "symlink-dir-slash" "$rt_st_sym_rt/" 0
+check_rt_status "symlink-ancestor" "$rt_st_sym_parent/runtime" 0
+check_rt_status "symlink-target" "$rt_st_sym_target_dir" 0
+check_rt_status "dangling-target" "$rt_st_dangling_dir" 0
+check_rt_status "dir-target" "$rt_st_dir_target" 0
+check_rt_status "relative-path" "relative_runtime_dir" 0
+check_rt_status "newline-path" "$rt_st_valid"$'\n'"extra" 0
+if [[ $EUID -eq 0 ]]; then
+  rt_st_other="$rt_st_dir/runtime_other_owner"
+  mkdir -m 700 "$rt_st_other"
+  printf '%s\n%s\n' "$((rt_st_now - 2))" "$rt_st_now" >"$rt_st_other/lightxdm-startx-attempts"
+  chown 65534:65534 "$rt_st_other"
+  check_rt_status "wrong-owner-root" "$rt_st_other" 0
+else
+  for rt_st_foreign in /root /tmp /usr; do
+    if [[ -d "$rt_st_foreign" && ! -O "$rt_st_foreign" ]]; then
+      check_rt_status "foreign-$rt_st_foreign" "$rt_st_foreign" 0
+    fi
+  done
+fi
+
+if [[ -z "$rt_st_report" ]]; then
+  pass "install.sh --status [--json] counts recent attempts from safe mode-700 XDG_RUNTIME_DIR and ignores unsafe runtime dirs"
+else
+  fail "install.sh --status runtime attempts:$rt_st_report"
+fi
+
 # --- install.sh --shell-snippet ---
 snippet_test_dir="$TMP_DIR/shell_snippet_test"
 snippet_home="$snippet_test_dir/home"

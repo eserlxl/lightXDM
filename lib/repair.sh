@@ -72,6 +72,31 @@ check_pause_marker_removable() {
   fi
 }
 
+# Preview ($1=1) or clear ($1=0) both persistent and safe runtime crash-loop attempt counters.
+clear_launch_attempt_counters() {
+  local preview="${1:-0}" attempts_file attempts_parent_rc=0 runtime_file=""
+  attempts_file="$(user_state_file startx-attempts)"
+  if [[ -e "$attempts_file" || -L "$attempts_file" ]]; then
+    state_path_is_safe "$attempts_file" || attempts_parent_rc=$?
+    if [[ $attempts_parent_rc -eq 1 ]]; then
+      log "WARNING: Refusing to clear $attempts_file inside a symlinked state directory."
+    elif [[ $attempts_parent_rc -eq 2 ]]; then
+      log "WARNING: Refusing to clear $attempts_file inside a non-directory state path."
+    elif [[ $preview -eq 1 ]]; then
+      printf 'Clear crash-loop attempt counter: %s\n' "$attempts_file"
+    else
+      rm -f -- "$attempts_file" || log "WARNING: could not clear the crash-loop attempt counter $attempts_file; remove it by hand."
+    fi
+  fi
+  if runtime_file="$(runtime_attempts_file)" && [[ -f "$runtime_file" ]]; then
+    if [[ $preview -eq 1 ]]; then
+      printf 'Clear crash-loop attempt counter: %s\n' "$runtime_file"
+    else
+      rm -f -- "$runtime_file" || log "WARNING: could not clear the crash-loop attempt counter $runtime_file; remove it by hand."
+    fi
+  fi
+}
+
 # Recover user session dotfiles and clear boot-loop pauses cleanly without sudo or package changes.
 run_recover() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" setup_shell="${3:-}" resolved_setup_shell=""
@@ -126,20 +151,7 @@ run_recover() {
     fi
   fi
 
-  local attempts_file attempts_parent_rc=0
-  attempts_file="$(user_state_file startx-attempts)"
-  if [[ -e "$attempts_file" || -L "$attempts_file" ]]; then
-    state_path_is_safe "$attempts_file" || attempts_parent_rc=$?
-    if [[ $attempts_parent_rc -eq 1 ]]; then
-      log "WARNING: Refusing to clear $attempts_file inside a symlinked state directory."
-    elif [[ $attempts_parent_rc -eq 2 ]]; then
-      log "WARNING: Refusing to clear $attempts_file inside a non-directory state path."
-    elif [[ $preview -eq 1 ]]; then
-      printf 'Clear crash-loop attempt counter: %s\n' "$attempts_file"
-    else
-      rm -f -- "$attempts_file" || log "WARNING: could not clear the crash-loop attempt counter $attempts_file; remove it by hand."
-    fi
-  fi
+  clear_launch_attempt_counters "$preview"
 
   if [[ -n "$setup_shell" ]]; then
     apply_shell_hook "$setup_shell" "$preview" || return 1
@@ -487,6 +499,13 @@ run_fix() {
   if [[ $need_home_recover -eq 1 ]]; then
     check_pause_marker_removable || return 1
   fi
+  local need_clear_attempts=0 fix_recent_attempts=0
+  if [[ $need_home_recover -eq 0 ]]; then
+    fix_recent_attempts="$(recent_launch_attempts_count)"
+    if [[ $fix_recent_attempts -gt 0 ]]; then
+      need_clear_attempts=1
+    fi
+  fi
 
   local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
   local FIX_NEED_PAM_PROBE=0
@@ -577,7 +596,7 @@ run_fix() {
   fi
 
   if [[ $preview -eq 1 ]]; then
-    if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
+    if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
       $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
       printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
       return 0
@@ -606,6 +625,9 @@ run_fix() {
       run_recover "$target_de" 1 "$need_shell_hook" || return 1
     else
       copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
+      if [[ $need_clear_attempts -eq 1 ]]; then
+        clear_launch_attempt_counters 1
+      fi
       if [[ -n "$need_shell_hook" ]]; then
         apply_shell_hook "$need_shell_hook" 1 || return 1
       fi
@@ -640,7 +662,7 @@ run_fix() {
     return 0
   fi
 
-  if [[ $need_home_recover -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
+  if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
     if [[ $xauth_has_unrepairable -eq 1 ]]; then
       local xauth_advice=""
       check_xauthority xauth_advice || true
@@ -715,6 +737,9 @@ run_fix() {
         copy_gpg_dotfiles 0 "$fix_dot" || return 1
       fi
     done
+    if [[ $need_clear_attempts -eq 1 ]]; then
+      clear_launch_attempt_counters 0
+    fi
     if [[ -n "$need_shell_hook" ]]; then
       apply_shell_hook "$need_shell_hook" 0 || return 1
     fi

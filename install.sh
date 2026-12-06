@@ -2501,6 +2501,61 @@ user_state_file() {
   printf '%s/lightxdm/%s\n' "$root" "$1"
 }
 
+# Resolve the fallback runtime launch counter only when XDG_RUNTIME_DIR passes the same safety rules
+# as dotfiles/.bash_profile (absolute, no newline, no symlinked ancestors, owned mode-700 directory,
+# and a non-symlink target that is absent or a regular file).
+runtime_attempts_file() {
+  local raw="${XDG_RUNTIME_DIR:-}" dir file parent mode home="${HOME:-}"
+  [[ -n "$raw" && "$raw" == /* && "$raw" != *$'\n'* ]] || return 1
+  dir="$raw"
+  while [[ "$dir" == */ ]]; do
+    dir="${dir%/}"
+  done
+  [[ -n "$dir" && "$dir" == /* && "$dir/" != */../* && ! -L "$dir" ]] || return 1
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
+  parent="$dir"
+  while [[ -n "$parent" && "$parent" != "$home" ]]; do
+    [[ ! -L "$parent" ]] || return 1
+    parent="${parent%/*}"
+    while [[ "$parent" == */ ]]; do
+      parent="${parent%/}"
+    done
+  done
+  [[ -d "$dir" && -O "$dir" && -x "$dir" ]] || return 1
+  mode="$(stat -c %a -- "$dir" 2>/dev/null)" || return 1
+  [[ "$mode" == "700" ]] || return 1
+  file="$dir/lightxdm-startx-attempts"
+  [[ ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
+  printf '%s\n' "$file"
+}
+
+# Count recent TTY1 launch timestamps (within 30s) across the persistent and safe runtime counters.
+recent_launch_attempts_count() {
+  local persistent runtime_file="" now count=0 file attempt_ts
+  local -a files=() attempt_lines=()
+  persistent="$(user_state_file startx-attempts)"
+  if state_path_is_safe "$persistent" && [[ -f "$persistent" && ! -L "$persistent" && -r "$persistent" ]]; then
+    files+=("$persistent")
+  fi
+  if runtime_file="$(runtime_attempts_file)" && [[ -f "$runtime_file" && -r "$runtime_file" ]]; then
+    files+=("$runtime_file")
+  fi
+  printf -v now '%(%s)T' -1
+  for file in "${files[@]}"; do
+    attempt_lines=()
+    mapfile -t attempt_lines 2>/dev/null <"$file" || :
+    for attempt_ts in "${attempt_lines[@]}"; do
+      if [[ -n "$attempt_ts" && ${#attempt_ts} -le 18 && "$attempt_ts" != *[!0123456789]* ]] &&
+        ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= 30)); then
+        count=$((count + 1))
+      fi
+    done
+  done
+  printf '%d\n' "$count"
+}
+
 # sudo can clear XDG_STATE_HOME. Keep the location with the target user, independently of the
 # machine owner and of whether the default state directory is writable.
 remember_state_home() {
