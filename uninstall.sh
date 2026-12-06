@@ -971,7 +971,7 @@ preview_uninstall() {
   if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
     local home_cleanup_status=0
     preview_home_dotfiles || home_cleanup_status=$?
-    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 ]]; then
+    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 && $pam_unknown -eq 0 && "$dm_status" != unknown-needs-root ]]; then
       dry_action "Would release machine login ownership after a successful uninstall."
     fi
   fi

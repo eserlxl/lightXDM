@@ -714,11 +714,11 @@ cleanup_home_dotfiles() {
       df_action="remove-markers"
       if [[ -e "$path" || -L "$path" ]]; then
         if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
-          dry_action "Skipped check on $path (unreadable without root)."
-          DRY_NEEDS_ROOT=true
-          df_action="unknown-needs-root"
-          dotfile_status=1
-          dotfile_failed=1
+          if [[ $past_backup -eq 1 ]]; then
+            _dotfile_needs_root "$path" "$path and $path.lightxdm.bak"
+          else
+            _dotfile_needs_root "$path" "$path"
+          fi
         else
           match_rc=0
           matches_lightxdm_template "$dotfile" "" "${autostart_sums[$dotfile]:-}" "$state_dir" || match_rc=$?
@@ -766,10 +766,7 @@ cleanup_home_dotfiles() {
       fi
     elif [[ -e "$path" || -L "$path" ]]; then
       if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
-        dry_action "Skipped check on $path (unreadable without root)."
-        DRY_NEEDS_ROOT=true
-        df_action="unknown-needs-root"
-        dotfile_status=1
+        _dotfile_needs_root "$path" "$path"
       else
         match_rc=0
         matches_lightxdm_template "$dotfile" --bundled-only || match_rc=$?

@@ -4448,3 +4448,280 @@ assert any(a == "Would release machine login ownership after a successful uninst
     fail "root uninstall --dry-run privilege drop:$rhp_report"
   fi
 fi
+
+# Case 63: Non-root dry-run emits consistent warnings and unknown-needs-root across backup,
+# past-backup, absent-marker, and unmarked unreadable dotfiles (while simulated root reports
+# unknown-compare-failed with needs_root=false), and preview_uninstall omits ownership release
+# whenever PAM or DM state is unknown-needs-root while preserving it when all state is readable.
+upw_dir="$TMP_DIR/unreadable_preview_warnings"
+rm -rf -- "$upw_dir"
+mkdir -p "$upw_dir/owner"
+chmod 755 -- "$upw_dir/owner"
+upw_owner_file="$upw_dir/owner/owner-uid"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$upw_owner_file"
+chmod 644 -- "$upw_owner_file"
+
+upw_run_dry() {
+  local script="$1" home="$2" login_file="$3" dm_file="$4" err_file="$5"
+  shift 5
+  env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+    HOME="$home" TARGET_HOME="$home" \
+    MACHINE_OWNER_FILE="$upw_owner_file" \
+    PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$login_file" \
+    GNOME_SESSION_TYPE_DEST="$upw_dir/missing-gnome" \
+    PAM_KEYRING_STATE="$upw_dir/missing-kr" \
+    PAM_LOGIN_BASE_STATE="$upw_dir/missing-base" \
+    DM_STATE_FILE="$dm_file" \
+    DISPLAY_MANAGER_LINK="$upw_dir/no-link" \
+    OVERRIDE_DIR="$upw_dir/missing-getty" \
+    POLKIT_RULE="$upw_dir/missing-polkit" \
+    bash "$script" "$@" 2>"$err_file"
+}
+
+upw_report=""
+
+if [[ $EUID -ne 0 ]]; then
+  upw_sim="$upw_dir/sim_root"
+  mkdir -p "$upw_sim/lib"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/uninstall.sh" >"$upw_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$upw_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/common.sh" "$upw_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$upw_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$upw_sim/enable-autologin.sh"
+
+  # 1) Unreadable dotfiles across backup, past-backup, absent-marker, and unmarked branches
+  upw_df_home="$upw_dir/df_home"
+  upw_df_state="$upw_dir/df_state"
+  mkdir -p "$upw_df_home" "$upw_df_state/lightxdm"
+  printf '%s\n' "$upw_df_state" >"$upw_df_home/.lightxdm-state-home"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+    >"$upw_df_state/lightxdm/installed-dotfiles"
+  printf '# edited bash_profile\n' >"$upw_df_home/.bash_profile"
+  printf '# original bash_profile\n' >"$upw_df_home/.bash_profile.lightxdm.bak"
+  cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$upw_df_home/.gpg-agent-gnome"
+  cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$upw_df_home/.gpg-agent-gnome.lightxdm.bak"
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$upw_df_home/.xinitrc"
+  : >"$upw_df_home/.xinitrc.lightxdm.absent"
+  cp -- "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$upw_df_home/.wayland-session"
+  chmod 000 -- "$upw_df_home/.bash_profile" "$upw_df_home/.gpg-agent-gnome" \
+    "$upw_df_home/.xinitrc" "$upw_df_home/.wayland-session"
+
+  set +e
+  upw_df_dry="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_df_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/df.dry.err" --dry-run)"
+  upw_df_dry_rc=$?
+  upw_df_json="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_df_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/df.json.err" --dry-run --json)"
+  upw_df_json_rc=$?
+  upw_sim_dry="$(upw_run_dry "$upw_sim/uninstall.sh" "$upw_df_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/sim.dry.err" --dry-run)"
+  upw_sim_dry_rc=$?
+  upw_sim_json="$(upw_run_dry "$upw_sim/uninstall.sh" "$upw_df_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/sim.json.err" --dry-run --json)"
+  upw_sim_json_rc=$?
+  set -e
+
+  chmod 600 -- "$upw_df_home/.bash_profile" "$upw_df_home/.gpg-agent-gnome" \
+    "$upw_df_home/.xinitrc" "$upw_df_home/.wayland-session"
+  upw_df_dry_err="$(cat -- "$upw_dir/df.dry.err")"
+  upw_sim_dry_err="$(cat -- "$upw_dir/sim.dry.err")"
+
+  if [[ $upw_df_dry_rc -ne 0 ]] ||
+    [[ "$upw_df_dry_err" != *"Warning: Cannot read $upw_df_home/.bash_profile to compare against lightXDM templates; leaving $upw_df_home/.bash_profile and $upw_df_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+    [[ "$upw_df_dry_err" != *"Warning: Cannot read $upw_df_home/.gpg-agent-gnome to compare against lightXDM templates; leaving $upw_df_home/.gpg-agent-gnome and $upw_df_home/.gpg-agent-gnome.lightxdm.bak untouched."* ]] ||
+    [[ "$upw_df_dry_err" != *"Warning: Cannot read $upw_df_home/.xinitrc to compare against lightXDM templates; leaving $upw_df_home/.xinitrc untouched."* ]] ||
+    [[ "$upw_df_dry_err" != *"Warning: Cannot read $upw_df_home/.wayland-session to compare against lightXDM templates; leaving $upw_df_home/.wayland-session untouched."* ]] ||
+    [[ "$upw_df_dry" != *"Skipped check on $upw_df_home/.bash_profile (unreadable without root)."* ]] ||
+    [[ "$upw_df_dry" != *"Skipped check on $upw_df_home/.gpg-agent-gnome (unreadable without root)."* ]] ||
+    [[ "$upw_df_dry" != *"Skipped check on $upw_df_home/.xinitrc (unreadable without root)."* ]] ||
+    [[ "$upw_df_dry" != *"Skipped check on $upw_df_home/.wayland-session (unreadable without root)."* ]] ||
+    [[ "$upw_df_dry" == *"Would restore $upw_df_home/.bash_profile"* ||
+      "$upw_df_dry" == *"Would remove $upw_df_home/.gpg-agent-gnome"* ||
+      "$upw_df_dry" == *"Would remove $upw_df_home/.xinitrc"* ||
+      "$upw_df_dry" == *"Would remove $upw_df_home/.wayland-session"* ||
+      "$upw_df_dry" == *"Would keep $upw_df_home/.wayland-session"* ||
+      "$upw_df_dry" == *"Would release machine login ownership"* ]]; then
+    upw_report+=" [nonroot-df-dry: rc=$upw_df_dry_rc err=$upw_df_dry_err out=$upw_df_dry]"
+  fi
+
+  if [[ $upw_df_json_rc -ne 0 || -s "$upw_dir/df.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["needs_root"] is True, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+for name in (".bash_profile", ".gpg-agent-gnome", ".xinitrc", ".wayland-session"):
+    entry = dots[name]
+    assert entry["action"] == "unknown-needs-root", (name, entry)
+    assert entry["remove_past_backup"] is False, (name, entry)
+    assert entry["remove_absent_marker"] is False, (name, entry)
+    assert entry["edited_backup"] is None, (name, entry)
+want_warnings = [
+    f"Warning: Cannot read {home}/.bash_profile to compare against lightXDM templates; leaving {home}/.bash_profile and {home}/.bash_profile.lightxdm.bak untouched.",
+    f"Warning: Cannot read {home}/.gpg-agent-gnome to compare against lightXDM templates; leaving {home}/.gpg-agent-gnome and {home}/.gpg-agent-gnome.lightxdm.bak untouched.",
+    f"Warning: Cannot read {home}/.xinitrc to compare against lightXDM templates; leaving {home}/.xinitrc untouched.",
+    f"Warning: Cannot read {home}/.wayland-session to compare against lightXDM templates; leaving {home}/.wayland-session untouched.",
+]
+for w in want_warnings:
+    assert w in d["warnings"], (w, d["warnings"])
+assert d["state_files"]["status"] == "keep", d["state_files"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$upw_df_json" "$upw_df_home"; }; then
+    upw_report+=" [nonroot-df-json: rc=$upw_df_json_rc err=$(cat -- "$upw_dir/df.json.err") out=$upw_df_json]"
+  fi
+
+  if [[ $upw_sim_dry_rc -ne 0 ]] ||
+    [[ "$upw_sim_dry_err" != *"Warning: Cannot compare $upw_df_home/.bash_profile against lightXDM templates; leaving $upw_df_home/.bash_profile and $upw_df_home/.bash_profile.lightxdm.bak untouched."* ]] ||
+    [[ "$upw_sim_dry_err" != *"Warning: Cannot compare $upw_df_home/.gpg-agent-gnome against lightXDM templates; leaving $upw_df_home/.gpg-agent-gnome and $upw_df_home/.gpg-agent-gnome.lightxdm.bak untouched."* ]] ||
+    [[ "$upw_sim_dry_err" != *"Warning: Cannot compare $upw_df_home/.xinitrc against lightXDM templates; leaving $upw_df_home/.xinitrc untouched."* ]] ||
+    [[ "$upw_sim_dry_err" != *"Warning: Cannot compare $upw_df_home/.wayland-session against lightXDM templates; leaving $upw_df_home/.wayland-session untouched."* ]] ||
+    [[ "$upw_sim_dry" == *"without root"* || "$upw_sim_dry" == *"Would release machine login ownership"* ]]; then
+    upw_report+=" [simroot-df-dry: rc=$upw_sim_dry_rc err=$upw_sim_dry_err out=$upw_sim_dry]"
+  fi
+
+  if [[ $upw_sim_json_rc -ne 0 || -s "$upw_dir/sim.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["needs_root"] is False, d
+dots = {x["dotfile"]: x for x in d["dotfiles"]}
+for name in (".bash_profile", ".gpg-agent-gnome", ".xinitrc", ".wayland-session"):
+    entry = dots[name]
+    assert entry["action"] == "unknown-compare-failed", (name, entry)
+    assert entry["remove_past_backup"] is False, (name, entry)
+    assert entry["remove_absent_marker"] is False, (name, entry)
+    assert entry["edited_backup"] is None, (name, entry)
+want_warnings = [
+    f"Warning: Cannot compare {home}/.bash_profile against lightXDM templates; leaving {home}/.bash_profile and {home}/.bash_profile.lightxdm.bak untouched.",
+    f"Warning: Cannot compare {home}/.gpg-agent-gnome against lightXDM templates; leaving {home}/.gpg-agent-gnome and {home}/.gpg-agent-gnome.lightxdm.bak untouched.",
+    f"Warning: Cannot compare {home}/.xinitrc against lightXDM templates; leaving {home}/.xinitrc untouched.",
+    f"Warning: Cannot compare {home}/.wayland-session against lightXDM templates; leaving {home}/.wayland-session untouched.",
+]
+for w in want_warnings:
+    assert w in d["warnings"], (w, d["warnings"])
+assert d["state_files"]["status"] == "keep", d["state_files"]
+assert not any("without root" in a or "Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$upw_sim_json" "$upw_df_home"; }; then
+    upw_report+=" [simroot-df-json: rc=$upw_sim_json_rc err=$(cat -- "$upw_dir/sim.json.err") out=$upw_sim_json]"
+  fi
+
+  # 2) Non-root dry-run with accessible home and unreadable LOGIN_FILE, LOGIN_FILE.lightxdm.bak, or DM_STATE_FILE
+  #    must omit machine login ownership release.
+  upw_own_home="$upw_dir/own_home"
+  mkdir -p "$upw_own_home/.local/state/lightxdm" "$upw_dir/shared"
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upw_own_home/.bash_profile"
+  printf '# original bash_profile\n' >"$upw_own_home/.bash_profile.lightxdm.bak"
+  printf 'de=i3\nno_packages=1\n' >"$upw_own_home/.local/state/lightxdm/install-choices"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$upw_dir/shared/login.lightxdm.bak"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+    'auth       optional   pam_gnome_keyring.so' \
+    'session    include      system-local-login' \
+    'session    optional   pam_gnome_keyring.so auto_start' >"$upw_dir/shared/login"
+  printf 'sddm.service\n' >"$upw_dir/shared/dm-state"
+
+  for upw_case in unreadable-login unreadable-login-bak unreadable-dm; do
+    case "$upw_case" in
+      unreadable-login)
+        upw_target="$upw_dir/shared/login"
+        upw_want_pam="unknown-needs-root"
+        upw_want_dm="reenable"
+        upw_want_action="PAM ($upw_dir/shared/login): unknown (needs root"
+        ;;
+      unreadable-login-bak)
+        upw_target="$upw_dir/shared/login.lightxdm.bak"
+        upw_want_pam="unknown-needs-root"
+        upw_want_dm="reenable"
+        upw_want_action="PAM ($upw_dir/shared/login): unknown (needs root"
+        ;;
+      unreadable-dm)
+        upw_target="$upw_dir/shared/dm-state"
+        upw_want_pam="restore-from-backup"
+        upw_want_dm="unknown-needs-root"
+        upw_want_action="Disabled display managers ($upw_dir/shared/dm-state): unknown (needs root)."
+        ;;
+    esac
+    chmod 000 -- "$upw_target"
+    set +e
+    upw_dry_out="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_own_home" "$upw_dir/shared/login" "$upw_dir/shared/dm-state" "$upw_dir/${upw_case}.dry.err" --dry-run)"
+    upw_dry_rc=$?
+    upw_json_out="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_own_home" "$upw_dir/shared/login" "$upw_dir/shared/dm-state" "$upw_dir/${upw_case}.json.err" --dry-run --json)"
+    upw_json_rc=$?
+    set -e
+    chmod 600 -- "$upw_target"
+
+    if [[ $upw_dry_rc -ne 0 || -s "$upw_dir/${upw_case}.dry.err" ]] ||
+      [[ "$upw_dry_out" != *"$upw_want_action"* ]] ||
+      [[ "$upw_dry_out" != *"Would restore $upw_own_home/.bash_profile from backup."* ]] ||
+      [[ "$upw_dry_out" == *"Would release machine login ownership"* ]]; then
+      upw_report+=" [$upw_case-dry: rc=$upw_dry_rc err=$(cat -- "$upw_dir/${upw_case}.dry.err") out=$upw_dry_out]"
+    fi
+
+    if [[ $upw_json_rc -ne 0 || -s "$upw_dir/${upw_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_pam, want_dm = sys.argv[2], sys.argv[3]
+assert d["needs_root"] is True, d
+assert d["pam"]["status"] == want_pam, d["pam"]
+assert d["display_managers"]["status"] == want_dm, d["display_managers"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+assert d["state_files"]["status"] == "remove", d["state_files"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$upw_json_out" "$upw_want_pam" "$upw_want_dm"; }; then
+      upw_report+=" [$upw_case-json: rc=$upw_json_rc err=$(cat -- "$upw_dir/${upw_case}.json.err") out=$upw_json_out]"
+    fi
+  done
+fi
+
+# Control: readable LOGIN_FILE, DM_STATE_FILE, and home dotfiles still emit ownership release.
+upw_ctrl_home="$upw_dir/ctrl_home"
+mkdir -p "$upw_ctrl_home/.local/state/lightxdm" "$upw_dir/ctrl_shared"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upw_ctrl_home/.bash_profile"
+printf '# original bash_profile\n' >"$upw_ctrl_home/.bash_profile.lightxdm.bak"
+printf 'de=i3\nno_packages=1\n' >"$upw_ctrl_home/.local/state/lightxdm/install-choices"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+  >"$upw_dir/ctrl_shared/login.lightxdm.bak"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+  'auth       optional   pam_gnome_keyring.so' \
+  'session    include      system-local-login' \
+  'session    optional   pam_gnome_keyring.so auto_start' >"$upw_dir/ctrl_shared/login"
+printf 'sddm.service\n' >"$upw_dir/ctrl_shared/dm-state"
+
+set +e
+upw_ctrl_dry="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_ctrl_home" "$upw_dir/ctrl_shared/login" "$upw_dir/ctrl_shared/dm-state" "$upw_dir/ctrl.dry.err" --dry-run)"
+upw_ctrl_dry_rc=$?
+upw_ctrl_json="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_ctrl_home" "$upw_dir/ctrl_shared/login" "$upw_dir/ctrl_shared/dm-state" "$upw_dir/ctrl.json.err" --dry-run --json)"
+upw_ctrl_json_rc=$?
+set -e
+
+if [[ $upw_ctrl_dry_rc -ne 0 || -s "$upw_dir/ctrl.dry.err" ]] ||
+  [[ "$upw_ctrl_dry" != *"Would restore $upw_dir/ctrl_shared/login from backup"* ]] ||
+  [[ "$upw_ctrl_dry" != *"Would re-enable display manager: sddm.service"* ]] ||
+  [[ "$upw_ctrl_dry" != *"Would restore $upw_ctrl_home/.bash_profile from backup."* ]] ||
+  [[ "$upw_ctrl_dry" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+  upw_report+=" [ctrl-dry: rc=$upw_ctrl_dry_rc err=$(cat -- "$upw_dir/ctrl.dry.err") out=$upw_ctrl_dry]"
+fi
+
+if [[ $upw_ctrl_json_rc -ne 0 || -s "$upw_dir/ctrl.json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is False, d
+assert d["warnings"] == [], d["warnings"]
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["display_managers"]["status"] == "reenable", d["display_managers"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+' "$upw_ctrl_json"; }; then
+  upw_report+=" [ctrl-json: rc=$upw_ctrl_json_rc err=$(cat -- "$upw_dir/ctrl.json.err") out=$upw_ctrl_json]"
+fi
+
+if [[ -z "$upw_report" ]]; then
+  pass "uninstall --dry-run warns consistently on unreadable dotfiles and omits ownership release when PAM or DM state is unknown-needs-root"
+else
+  fail "uninstall --dry-run unreadable dotfile warnings and unknown-state ownership:$upw_report"
+fi
