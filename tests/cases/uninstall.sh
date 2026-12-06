@@ -7383,3 +7383,269 @@ if [[ -z "$inacc_report" ]]; then
 else
   fail "uninstall --dry-run inaccessible home path handling:$inacc_report"
 fi
+
+# Case 59: Root --dry-run [--json] stops before home cleanup when shared login state is present
+# without a valid owner record, matching live root uninstall while preserving non-root and
+# clean-machine root previews.
+uop_dir="$TMP_DIR/root_unowned_preview"
+rm -rf -- "$uop_dir"
+mkdir -p "$uop_dir/home/.local/state/lightxdm" "$uop_dir/owner" "$uop_dir/shared/getty.d" "$uop_dir/empty/getty.d"
+chmod 755 -- "$uop_dir/owner"
+
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$uop_dir/home/.bash_profile"
+cat >"$uop_dir/home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+printf 'de=i3\nno_packages=1\n' >"$uop_dir/home/.local/state/lightxdm/install-choices"
+
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+  >"$uop_dir/shared/login.lightxdm.bak"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+  'auth       optional   pam_gnome_keyring.so' \
+  'session    include      system-local-login' \
+  'session    optional   pam_gnome_keyring.so auto_start' >"$uop_dir/shared/login"
+printf 'gnome\n' >"$uop_dir/shared/pam-keyring"
+printf 'sddm.service\n' >"$uop_dir/shared/dm-state"
+# shellcheck disable=SC2016  # $TERM is literal systemd syntax
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+  >"$uop_dir/shared/getty.d/lightxdm-autologin.conf"
+cp -- "$POLKIT_RULE_SRC" "$uop_dir/shared/49-nopasswd.rules"
+cp -- "$uop_dir/shared/login.lightxdm.bak" "$uop_dir/empty/login"
+
+uop_root_runner=()
+uop_root_script="$REPO_ROOT/uninstall.sh"
+if [[ $EUID -eq 0 ]]; then
+  uop_root_runner=(bash)
+elif [[ $can_unshare -eq 1 ]]; then
+  uop_root_runner=(unshare -r bash)
+else
+  # Exercise the root dry-run owner guard when unshare -r is unavailable, as Case 56 does.
+  uop_sim="$uop_dir/sim"
+  mkdir -p "$uop_sim/lib"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/uninstall.sh" >"$uop_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/common.sh" >"$uop_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$uop_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$uop_sim/enable-autologin.sh"
+  uop_root_runner=(bash)
+  uop_root_script="$uop_sim/uninstall.sh"
+fi
+printf -v uop_cmd_install 'bash %q' "${uop_root_script%/*}/install.sh"
+
+uop_run() {
+  local mode="$1" state_root="$2" owner_file="$3" err_file="$4" target_home="$5"
+  shift 5
+  local -a runner=(bash)
+  local script="$REPO_ROOT/uninstall.sh"
+  if [[ "$mode" == root ]]; then
+    runner=("${uop_root_runner[@]}")
+    script="$uop_root_script"
+  fi
+  env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+    HOME="$uop_dir/home" TARGET_HOME="$target_home" \
+    MACHINE_OWNER_FILE="$owner_file" \
+    PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$state_root/login" \
+    GNOME_SESSION_TYPE_DEST="$state_root/missing-gnome" \
+    PAM_KEYRING_STATE="$state_root/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$state_root/missing-base" \
+    DM_STATE_FILE="$state_root/dm-state" \
+    DISPLAY_MANAGER_LINK="$state_root/no-link" \
+    OVERRIDE_DIR="$state_root/getty.d" \
+    POLKIT_RULE="$state_root/49-nopasswd.rules" \
+    "${runner[@]}" "$script" "$@" 2>"$err_file"
+}
+
+uop_tracked_files=(
+  "$uop_dir/home/.bash_profile"
+  "$uop_dir/home/.zprofile"
+  "$uop_dir/home/.local/state/lightxdm/install-choices"
+  "$uop_dir/shared/login"
+  "$uop_dir/shared/login.lightxdm.bak"
+  "$uop_dir/shared/pam-keyring"
+  "$uop_dir/shared/dm-state"
+  "$uop_dir/shared/getty.d/lightxdm-autologin.conf"
+  "$uop_dir/shared/49-nopasswd.rules"
+)
+uop_hashes_before="$(sha256sum -- "${uop_tracked_files[@]}")"
+uop_owner_file="$uop_dir/owner/owner-uid"
+uop_report=""
+
+for uop_case in missing corrupt unsafe-mode symlink; do
+  rm -f -- "$uop_owner_file" "$uop_dir/owner/target"
+  case "$uop_case" in
+    missing)
+      uop_want_note="Machine login owner: unassigned."
+      uop_want_guidance="sudo $uop_cmd_install --set-owner <user>."
+      ;;
+    corrupt)
+      printf 'not-a-uid\n' >"$uop_owner_file"
+      chmod 644 -- "$uop_owner_file"
+      uop_want_note="Cannot read a single non-root UID from $uop_owner_file."
+      uop_want_guidance="After correcting the owner record, run sudo $uop_cmd_install --set-owner <user>."
+      ;;
+    unsafe-mode)
+      printf '1000\n' >"$uop_owner_file"
+      chmod 666 -- "$uop_owner_file"
+      uop_want_note="Unsafe machine login owner record $uop_owner_file."
+      uop_want_guidance="After correcting the owner record, run sudo $uop_cmd_install --set-owner <user>."
+      ;;
+    symlink)
+      printf '1000\n' >"$uop_dir/owner/target"
+      chmod 644 -- "$uop_dir/owner/target"
+      ln -s "$uop_dir/owner/target" "$uop_owner_file"
+      uop_want_note="Unsafe machine login owner record $uop_owner_file."
+      uop_want_guidance="After correcting the owner record, run sudo $uop_cmd_install --set-owner <user>."
+      ;;
+  esac
+
+  set +e
+  uop_dry_out="$(uop_run root "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.dry.err" "$uop_dir/home" --dry-run)"
+  uop_dry_rc=$?
+  uop_json_out="$(uop_run root "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.json.err" "$uop_dir/home" --dry-run --json)"
+  uop_json_rc=$?
+  set -e
+  uop_dry_err="$(cat "$uop_dir/${uop_case}.dry.err")"
+  uop_want_warn="Warning: Shared login settings are still installed without a valid owner record at $uop_owner_file. Uninstall would stop before making changes."
+
+  if [[ $uop_dry_rc -ne 0 ]] ||
+    [[ "$uop_dry_err" != *"$uop_want_warn"* ]] ||
+    [[ "$uop_dry_out" != *"$uop_want_note"* || "$uop_dry_out" != *"$uop_want_guidance"* ||
+      "$uop_dry_out" != *"Then run the uninstall again from the owner's account."* ]] ||
+    [[ "$uop_dry_out" == *"Would remove"* || "$uop_dry_out" == *"Skipping shared rollback"* ||
+      "$uop_dry_out" == *".bash_profile"* || "$uop_dry_out" == *".zprofile"* ||
+      "$uop_dry_out" == *"install-choices"* ]]; then
+    uop_report+=" [root-$uop_case-dry: rc=$uop_dry_rc err=$uop_dry_err out=$uop_dry_out]"
+  fi
+
+  if [[ $uop_json_rc -ne 0 || -s "$uop_dir/${uop_case}.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, want_warn, want_note, want_guidance = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is False, d
+assert d["machine_owner_uid"] is None and d["needs_root"] is False, d
+for key in ("pam", "gnome_session_type", "pam_keyring_state", "pam_login_base_state", "polkit", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+sf = d["state_files"]
+assert sf["dir"] == f"{home}/.local/state/lightxdm", sf
+assert sf["status"] == "kept" and sf["remove_dir_if_empty"] is False and sf["files"] == [], sf
+assert d["actions"] == [], d["actions"]
+assert d["warnings"] == [want_warn], d["warnings"]
+assert len(d["notes"]) == 1, d["notes"]
+note = d["notes"][0]
+assert want_note in note and want_guidance in note and "--set-owner <user>" in note, note
+assert "Then run the uninstall again from the owner\x27s account." in note, note
+assert "Skipping shared rollback" not in note, note
+' "$uop_json_out" "$uop_dir/home" "$uop_want_warn" "$uop_want_note" "$uop_want_guidance"; }; then
+    uop_report+=" [root-$uop_case-json: rc=$uop_json_rc err=$(cat "$uop_dir/${uop_case}.json.err") out=$uop_json_out]"
+  fi
+
+  if [[ "$uop_case" == missing ]]; then
+    set +e
+    uop_ko_json="$(uop_run root "$uop_dir/shared" "$uop_owner_file" "$uop_dir/ko.json.err" "" --keyring-only --dry-run --json)"
+    uop_ko_rc=$?
+    set -e
+    if [[ $uop_ko_rc -ne 0 || -s "$uop_dir/ko.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_warn, want_guidance = sys.argv[2], sys.argv[3]
+assert d["keyring_only"] is True and d["target_home"] is None, d
+assert d["state_files"]["dir"] is None and d["state_files"]["status"] == "kept-keyring-only", d["state_files"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [] and d["actions"] == [], d
+assert d["warnings"] == [want_warn], d["warnings"]
+assert len(d["notes"]) == 1 and want_guidance in d["notes"][0], d["notes"]
+' "$uop_ko_json" "$uop_want_warn" "$uop_want_guidance"; }; then
+      uop_report+=" [root-missing-ko-json: rc=$uop_ko_rc err=$(cat "$uop_dir/ko.json.err") out=$uop_ko_json]"
+    fi
+  fi
+done
+
+# Root control with no shared login state present: home cleanup preview is preserved.
+rm -f -- "$uop_owner_file"
+set +e
+uop_empty_dry="$(uop_run root "$uop_dir/empty" "$uop_owner_file" "$uop_dir/empty.dry.err" "$uop_dir/home" --dry-run)"
+uop_empty_dry_rc=$?
+uop_empty_json="$(uop_run root "$uop_dir/empty" "$uop_owner_file" "$uop_dir/empty.json.err" "$uop_dir/home" --dry-run --json)"
+uop_empty_json_rc=$?
+set -e
+if [[ $uop_empty_dry_rc -ne 0 || -s "$uop_dir/empty.dry.err" ]] ||
+  [[ "$uop_empty_dry" != *"Skipping shared rollback"* ]] ||
+  [[ "$uop_empty_dry" != *"Would remove $uop_dir/home/.bash_profile."* ]] ||
+  [[ "$uop_empty_dry" != *"Would remove managed lightXDM TTY1 auto-start hook from $uop_dir/home/.zprofile"* ]] ||
+  [[ "$uop_empty_dry" != *"Would remove $uop_dir/home/.local/state/lightxdm/install-choices."* ]]; then
+  uop_report+=" [root-no-shared-dry: rc=$uop_empty_dry_rc err=$(cat "$uop_dir/empty.dry.err") out=$uop_empty_dry]"
+fi
+if [[ $uop_empty_json_rc -ne 0 || -s "$uop_dir/empty.json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["warnings"] == [], d["warnings"]
+for key in ("pam", "gnome_session_type", "pam_keyring_state", "pam_login_base_state", "polkit", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "remove", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_if_empty"] is True, d["state_files"]
+' "$uop_empty_json" "$uop_dir/home"; }; then
+  uop_report+=" [root-no-shared-json: rc=$uop_empty_json_rc err=$(cat "$uop_dir/empty.json.err") out=$uop_empty_json]"
+fi
+
+# Non-root control with shared login state present: home cleanup preview is preserved.
+if [[ $EUID -ne 0 ]]; then
+  for uop_nr_case in missing corrupt; do
+    rm -f -- "$uop_owner_file"
+    if [[ "$uop_nr_case" == corrupt ]]; then
+      printf 'not-a-uid\n' >"$uop_owner_file"
+      chmod 644 -- "$uop_owner_file"
+    fi
+    set +e
+    uop_nr_dry="$(uop_run nonroot "$uop_dir/shared" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.dry.err" "$uop_dir/home" --dry-run)"
+    uop_nr_dry_rc=$?
+    uop_nr_json="$(uop_run nonroot "$uop_dir/shared" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.json.err" "$uop_dir/home" --dry-run --json)"
+    uop_nr_json_rc=$?
+    set -e
+    if [[ $uop_nr_dry_rc -ne 0 || -s "$uop_dir/nr-${uop_nr_case}.dry.err" ]] ||
+      [[ "$uop_nr_dry" != *"Skipping shared rollback"* ]] ||
+      [[ "$uop_nr_dry" != *"Would remove $uop_dir/home/.bash_profile."* ]] ||
+      [[ "$uop_nr_dry" != *"Would remove $uop_dir/home/.local/state/lightxdm/install-choices."* ]]; then
+      uop_report+=" [nonroot-$uop_nr_case-dry: rc=$uop_nr_dry_rc err=$(cat "$uop_dir/nr-${uop_nr_case}.dry.err") out=$uop_nr_dry]"
+    fi
+    if [[ $uop_nr_json_rc -ne 0 || -s "$uop_dir/nr-${uop_nr_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["warnings"] == [], d["warnings"]
+for key in ("pam", "gnome_session_type", "pam_keyring_state", "pam_login_base_state", "polkit", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "remove", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_if_empty"] is True, d["state_files"]
+' "$uop_nr_json" "$uop_dir/home"; }; then
+      uop_report+=" [nonroot-$uop_nr_case-json: rc=$uop_nr_json_rc err=$(cat "$uop_dir/nr-${uop_nr_case}.json.err") out=$uop_nr_json]"
+    fi
+  done
+fi
+
+if [[ "$(sha256sum -- "${uop_tracked_files[@]}")" != "$uop_hashes_before" ]]; then
+  uop_report+=" [files-modified]"
+fi
+
+if [[ -z "$uop_report" ]]; then
+  pass "root uninstall --dry-run stops before home cleanup when shared login lacks a valid owner while preserving non-root and clean-machine previews"
+else
+  fail "root uninstall --dry-run unowned shared login handling:$uop_report"
+fi

@@ -1387,6 +1387,17 @@ preview_keep_home_state() {
   DRY_STATE_DIR_STATUS=kept
 }
 
+# Stop the dry-run preview before home cleanup when shared login lacks a valid owner.
+preview_owner_blocked() {
+  local issue="$1"
+  preview_stopped=1
+  pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+  polkit_status=kept autologin_status=kept dm_status=kept
+  [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
+  [[ $keyring_only -eq 1 ]] || preview_keep_home_state
+  dry_warn_err "Warning: $issue Uninstall would stop before making changes."
+}
+
 # Stop the dry-run preview before PAM when the display-manager rollback record is damaged.
 preview_dm_state_blocked() {
   local issue="$1"
@@ -1774,7 +1785,7 @@ preview_shared_uninstall() {
 }
 
 preview_uninstall() {
-  local keyring_only="$1" backup_file="$2"
+  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}"
   DRY_NEEDS_ROOT=false
   DRY_ACTIONS=()
   DRY_WARNINGS=()
@@ -1802,6 +1813,8 @@ preview_uninstall() {
   dry_note "$OWNER_NOTE"
   if [[ $shared_login -eq 1 ]]; then
     preview_shared_uninstall
+  elif [[ -n "$owner_blocked_issue" ]]; then
+    preview_owner_blocked "$owner_blocked_issue"
   else
     pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
     polkit_status=kept autologin_status=kept dm_status=kept
@@ -2230,16 +2243,22 @@ main() {
       check_state_file_parents "$state_file" || return 1
     done
   fi
+  local owner_blocked_issue=""
   if [[ $shared_login -eq 0 ]]; then
-    if [[ $probe_unowned -eq 1 && $dry_run -eq 0 ]] && shared_login_state_present "${state_files[@]}"; then
-      log "Error: Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
+    if [[ $probe_unowned -eq 1 ]] && shared_login_state_present "${state_files[@]}"; then
+      owner_blocked_issue="Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
       if [[ "$MACHINE_OWNER_UID" != none ]]; then
         OWNER_NOTE+=" After correcting the owner record, run sudo $(script_cmd install.sh) --set-owner <user>."
       fi
-      log "$OWNER_NOTE Then run the uninstall again from the owner's account."
-      return 1
+      OWNER_NOTE+=" Then run the uninstall again from the owner's account."
+      if [[ $dry_run -eq 0 ]]; then
+        log "Error: $owner_blocked_issue"
+        log "$OWNER_NOTE"
+        return 1
+      fi
+    else
+      OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
     fi
-    OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
   fi
   if [[ $dry_run -eq 0 ]]; then
     log "$OWNER_NOTE"
@@ -2258,7 +2277,7 @@ main() {
 
   if [[ $dry_run -eq 1 ]]; then
     DRY_RUN_JSON="$json_mode"
-    preview_uninstall "$keyring_only" "$BACKUP_FILE"
+    preview_uninstall "$keyring_only" "$BACKUP_FILE" "$owner_blocked_issue"
     exit 0
   fi
 
