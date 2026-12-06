@@ -6150,8 +6150,14 @@ run_guided_wizard() {
     fi
   fi
 
-  local chosen_keyring="" chosen_no_keyring=0 chosen_login=--password-login
-  if [[ "$chosen_kind" == custom ]]; then
+  local shared_login=0 claim_owner=0 install_uid="" OWNER_NOTE=""
+  plan_install_owner 1 1 || return 1
+
+  local chosen_keyring="" chosen_no_keyring="" chosen_login=""
+  if [[ $shared_login -eq 0 ]]; then
+    printf '\n%s\nSkipping login and keyring settings (home files only).\n' "$OWNER_NOTE"
+  elif [[ "$chosen_kind" == custom ]]; then
+    chosen_login=--password-login
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_entry"
       printf '  1) Password login at TTY1 + GNOME Keyring auto-unlock (default)\n'
@@ -6176,6 +6182,7 @@ run_guided_wizard() {
       esac
     done
   else
+    chosen_login=--password-login
     local unlock_label="GNOME Keyring"
     [[ "$chosen_de" == plasma ]] && unlock_label="KWallet"
     while true; do
@@ -6256,8 +6263,8 @@ run_guided_wizard() {
   else
     guided_args+=(--de "$chosen_de")
   fi
-  [[ $chosen_no_keyring -eq 1 ]] && guided_args+=(--no-keyring)
-  guided_args+=("$chosen_login")
+  [[ "$chosen_no_keyring" == 1 ]] && guided_args+=(--no-keyring)
+  [[ -n "$chosen_login" ]] && guided_args+=("$chosen_login")
   [[ -n "$chosen_setup_shell" ]] && guided_args+=(--setup-shell "$chosen_setup_shell")
 
   local cmd_preview="" arg=""

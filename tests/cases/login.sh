@@ -489,6 +489,158 @@ else
   fail "install.sh --guided onboarding checks:$guided_report"
 fi
 
+# Non-owner and unowned --guided runs skip Step 2 and shared login flags while fresh-machine installs keep them.
+guided_owner_case() (
+  local root="$guided_case/owner_cases" other_uid="$((EUID + 1))"
+  local sec="$root/secondary" unowned="$root/unowned" fresh="$root/fresh"
+  local out="" rc=0
+  mkdir -p "$sec"/{etc/lightxdm,etc/pam.d,getty.d,home_dry,home_custom,home_live} \
+    "$unowned"/{etc/lightxdm,etc/pam.d,getty.d,home_dry,home_live} \
+    "$fresh"/{etc/pam.d,getty.d,home}
+  chmod 755 "$sec/etc/lightxdm" "$unowned/etc/lightxdm"
+  printf '%s\n' "$other_uid" >"$sec/etc/lightxdm/owner-uid"
+  chmod 644 "$sec/etc/lightxdm/owner-uid"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$sec/etc/pam.d/login"
+  cp "$sec/etc/pam.d/login" "$unowned/etc/pam.d/login"
+  cp "$sec/etc/pam.d/login" "$unowned/etc/pam.d/login.lightxdm.bak"
+  printf 'gnome\n' >"$unowned/etc/lightxdm/pam-keyring"
+  cp "$sec/etc/pam.d/login" "$fresh/etc/pam.d/login"
+  local sec_before="" unowned_before=""
+  sec_before="$(sha256sum -- "$sec/etc/lightxdm/owner-uid" "$sec/etc/pam.d/login")"
+  unowned_before="$(sha256sum -- "$unowned/etc/pam.d/login" "$unowned/etc/pam.d/login.lightxdm.bak" "$unowned/etc/lightxdm/pam-keyring")"
+  : >"$guided_case/sudo.log"
+
+  local -a sec_env=(
+    env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR
+    USER=testuser PATH="$guided_case/bin:$PATH"
+    GUIDED_PKGS="" DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service"
+    MACHINE_OWNER_FILE="$sec/etc/lightxdm/owner-uid"
+    LOGIN_FILE="$sec/etc/pam.d/login"
+    DM_STATE_FILE="$sec/etc/lightxdm/disabled-display-managers"
+    PAM_KEYRING_STATE="$sec/etc/lightxdm/pam-keyring"
+    PAM_LOGIN_BASE_STATE="$sec/etc/lightxdm/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$sec/etc/lightxdm/gnome-session-type.conf"
+    AUTOLOGIN_DROPIN_DIR="$sec/getty.d" OVERRIDE_DIR="$sec/getty.d"
+  )
+  # 1. Secondary account: built-in desktop --guided --dry-run (input only for Step 1).
+  rc=0
+  out="$(printf '4\n' | "${sec_env[@]}" HOME="$sec/home_dry" GUIDED_SHELL=/bin/bash \
+    SESSION_ROOT="$guided_case/empty_sess" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
+    "$out" != *"Machine login owner: UID $other_uid"* ||
+    "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
+    "$out" != *"Skipping login and keyring settings (home files only)."* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Packages: skipped (home files only)"* ||
+    "$out" != *"Guided dry run complete; no changes were made."* ||
+    -e "$sec/home_dry/.xinitrc" || -s "$guided_case/sudo.log" ]]; then
+    echo "secondary builtin dry-run failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2. Secondary account: custom Wayland session + zsh hook --guided --dry-run (input for Step 1 and Step 3 only).
+  rc=0
+  out="$(printf '1\n\n' | "${sec_env[@]}" HOME="$sec/home_custom" PATH="$guided_case/bin" \
+    GUIDED_SHELL=/usr/bin/zsh SESSION_ROOT="$guided_case/sess" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
+    "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --setup-shell zsh"$'\n'* ||
+    "$out" != *"Packages: skipped (home files only)"* ||
+    "$out" != *"Shell hook (zsh): would create $sec/home_custom/.zprofile"* ||
+    "$out" != *"Guided dry run complete; no changes were made."* ||
+    -e "$sec/home_custom/.config/lightxdm/.wayland-session-hyprland" || -s "$guided_case/sudo.log" ]]; then
+    echo "secondary custom dry-run failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 3. Secondary account: live --guided home-only install (Step 1 + confirm 'y', zero sudo).
+  rc=0
+  out="$(printf '4\ny\n' | "${sec_env[@]}" HOME="$sec/home_live" GUIDED_SHELL=/bin/bash \
+    SESSION_ROOT="$guided_case/empty_sess" bash "$REPO_ROOT/install.sh" --guided 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Configured the xfce home files for testuser."* ||
+    ! -f "$sec/home_live/.xinitrc" || ! -f "$sec/home_live/.bash_profile" ||
+    ! -f "$sec/home_live/.local/state/lightxdm/install-choices" ||
+    "$(sha256sum -- "$sec/etc/lightxdm/owner-uid" "$sec/etc/pam.d/login")" != "$sec_before" ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "secondary live failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 4. Unowned existing install: --guided --dry-run and live --guided stay home-only without writing owner-uid.
+  local -a unowned_env=(
+    env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR
+    USER=testuser PATH="$guided_case/bin:$PATH"
+    GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess"
+    DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service"
+    MACHINE_OWNER_FILE="$unowned/etc/lightxdm/owner-uid"
+    LOGIN_FILE="$unowned/etc/pam.d/login"
+    DM_STATE_FILE="$unowned/etc/lightxdm/disabled-display-managers"
+    PAM_KEYRING_STATE="$unowned/etc/lightxdm/pam-keyring"
+    PAM_LOGIN_BASE_STATE="$unowned/etc/lightxdm/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$unowned/etc/lightxdm/gnome-session-type.conf"
+    AUTOLOGIN_DROPIN_DIR="$unowned/getty.d" OVERRIDE_DIR="$unowned/getty.d"
+  )
+  rc=0
+  out="$(printf '4\n' | "${unowned_env[@]}" HOME="$unowned/home_dry" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
+    "$out" != *"Machine login owner: unassigned."* ||
+    "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
+    "$out" != *"Skipping login and keyring settings (home files only)."* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Packages: skipped (home files only)"* ||
+    -e "$unowned/etc/lightxdm/owner-uid" || -s "$guided_case/sudo.log" ]]; then
+    echo "unowned dry-run failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(printf '4\ny\n' | "${unowned_env[@]}" HOME="$unowned/home_live" \
+    bash "$REPO_ROOT/install.sh" --guided 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
+    "$out" != *"Configured the xfce home files for testuser."* ||
+    ! -f "$unowned/home_live/.xinitrc" || ! -f "$unowned/home_live/.local/state/lightxdm/install-choices" ||
+    -e "$unowned/etc/lightxdm/owner-uid" ||
+    "$(sha256sum -- "$unowned/etc/pam.d/login" "$unowned/etc/pam.d/login.lightxdm.bak" "$unowned/etc/lightxdm/pam-keyring")" != "$unowned_before" ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "unowned live failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 5. Fresh-machine first install: keeps Step 2, keeps --password-login, and writes no owner record during the wizard.
+  rc=0
+  out="$(printf '4\n1\n' | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+    HOME="$fresh/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+    GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+    DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+    MACHINE_OWNER_FILE="$fresh/etc/lightxdm/owner-uid" \
+    LOGIN_FILE="$fresh/etc/pam.d/login" \
+    DM_STATE_FILE="$fresh/etc/lightxdm/disabled-display-managers" \
+    PAM_KEYRING_STATE="$fresh/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$fresh/etc/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$fresh/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$fresh/getty.d" OVERRIDE_DIR="$fresh/getty.d" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Step 2 — Login and keyring unlock for xfce:"* ||
+    "$out" == *"Skipping login and keyring"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Machine login owner: this install would assign testuser (UID $EUID)."* ||
+    "$out" != *"Guided dry run complete; no changes were made."* ||
+    -e "$fresh/etc/lightxdm" || -e "$fresh/etc/lightxdm/owner-uid" || -s "$guided_case/sudo.log" ]]; then
+    echo "fresh machine dry-run failed (rc=$rc): $out"
+    return 1
+  fi
+)
+if guided_owner_out="$(guided_owner_case 2>&1)"; then
+  pass "install.sh --guided skips Step 2 and shared login flags for secondary/unowned accounts while keeping them on fresh installs"
+else
+  fail "install.sh --guided ownership handling: $guided_owner_out"
+fi
+
 # --login-mode <password|autologin>: option validation, dry-run previews, preflight guards, and live password <-> autologin round-trips
 lm_case="$TMP_DIR/login_mode"
 mkdir -p "$lm_case/home/.config/lightxdm" "$lm_case/home/.local/state/lightxdm" \
