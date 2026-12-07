@@ -4620,6 +4620,53 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($anc_msg, then re-
 fi
 rm -rf "$doctor_dir/state_anc_target" "$doctor_dir/state_anc"
 
+# 9) The same walk through the commands users run, three levels below a symlinked ancestor whose target holds a valid
+# state (what a reader would take if the walk stopped at the nearest parent) and below a regular file: --status names
+# the ancestor in its Install choices row, and --doctor, --fix and a live install fail naming it. Nothing is written
+# behind the link or into the file, and no ~/.lightxdm-state-home is left. The remedy wording is not pinned here.
+for anc_kind in sym_anc file_anc; do
+  reset_doctor_gnome_fixture
+  anc_path="$doctor_dir/$anc_kind"
+  rm -rf "$doctor_dir/sym_anc_target" "$anc_path"
+  if [[ "$anc_kind" == sym_anc ]]; then
+    mkdir -p "$doctor_dir/sym_anc_target/a/b/c/lightxdm"
+    cp -- "$doctor_state/lightxdm/install-choices" "$doctor_dir/sym_anc_target/a/b/c/lightxdm/install-choices"
+    ln -s "$doctor_dir/sym_anc_target" "$anc_path"
+    anc_issue="$anc_path is a symlink"
+    anc_status="symlink ignored: $anc_issue"
+    anc_before="$(find "$doctor_dir/sym_anc_target" -printf '%P %y %s %T@\n' | LC_ALL=C sort)"
+  else
+    printf 'not a directory\n' >"$anc_path"
+    anc_issue="$anc_path is not a directory"
+    anc_status="unsafe state path: $anc_issue"
+    anc_before="$(cat -- "$anc_path")"
+  fi
+  anc_state="$anc_path/a/b/c"
+  st_rc=0
+  st_out="$(doctor_state="$anc_state" run_doctor_cmd --status 2>&1)" || st_rc=$?
+  doc_rc=0
+  doc_out="$(doctor_state="$anc_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  fx_rc=0
+  fx_out="$(doctor_state="$anc_state" run_doctor_cmd --fix --de gnome 2>&1)" || fx_rc=$?
+  in_rc=0
+  in_out="$(doctor_state="$anc_state" run_doctor_cmd --non-interactive --no-packages --de gnome 2>&1)" || in_rc=$?
+  if [[ "$anc_kind" == sym_anc ]]; then
+    anc_after="$(find "$doctor_dir/sym_anc_target" -printf '%P %y %s %T@\n' | LC_ALL=C sort)"
+  else
+    anc_after="$( [[ -f "$anc_path" && ! -L "$anc_path" ]] && cat -- "$anc_path")" || anc_after="<not a regular file>"
+  fi
+  if [[ $st_rc -ne 0 || $'\n'"$st_out" != *$'\n'"Install choices: $anc_status ($anc_state/lightxdm/install-choices)"$'\n'* ||
+    $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($anc_issue"* || "$doc_out" != *"Doctor: FAIL"* ||
+    $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $anc_issue"* ||
+    $in_rc -ne 1 || "$in_out" != *"=> $anc_issue"* ||
+    "$anc_after" != "$anc_before" || -e "$doctor_dir/sudo.log" ||
+    -e "$doctor_home/.lightxdm-state-home" || -L "$doctor_home/.lightxdm-state-home" ]]; then
+    doc_cpath_ok=0
+    doc_cpath_report+=" $anc_kind-xdg-state-ancestor rc=$st_rc/$doc_rc/$fx_rc/$in_rc status=[$st_out] out=[$doc_out] fix=[$fx_out] install=[$in_out] before=[$anc_before] after=[$anc_after];"
+  fi
+  rm -rf "$doctor_dir/sym_anc_target" "$anc_path"
+done
+
 if [[ $doc_cpath_ok -eq 1 ]]; then
   pass "install.sh --doctor names a symlinked or non-directory state path (as its Dotfile record row and --fix do) and a directory install-choices instead of only suggesting a re-run"
 else
