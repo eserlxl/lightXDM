@@ -18,6 +18,7 @@ scripts=(
   lib/sessions.sh
   lib/checks.sh
   lib/preflight.sh
+  lib/guided.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh

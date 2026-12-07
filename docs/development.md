@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -85,9 +85,8 @@ lightXDM/
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
-`lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh` and `lib/preflight.sh` are already extracted;
-`lib/guided.sh` and `lib/login-mode.sh` are designed below for the rest of the third extraction
-wave.
+`lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh` and `lib/guided.sh` are
+already extracted; `lib/login-mode.sh` is designed below for the rest of the third extraction wave.
 `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
 keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
 `uninstall.sh`.
@@ -104,10 +103,10 @@ directory" if one is missing.
 Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), installer shell-hook
 management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`), installer session
 discovery/templates (`lib/sessions.sh`), installer environment/target/Xauthority checks
-(`lib/checks.sh`), installer pre-install readiness checks (`lib/preflight.sh`) and uninstall
-target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining Wave 3 modules
-(`lib/guided.sh`, `lib/login-mode.sh`) are designed below for mechanical extraction from
-`install.sh`.
+(`lib/checks.sh`), installer pre-install readiness checks (`lib/preflight.sh`), installer guided
+onboarding (`lib/guided.sh`) and uninstall target-home cleanup (`lib/uninstall-home.sh`) are
+already extracted. The remaining Wave 3 module (`lib/login-mode.sh`) is designed below for
+mechanical extraction from `install.sh`.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -125,7 +124,8 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
   under `pam/` and is packaged under `/usr/share/lightxdm/pam/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
-  `lib/preflight.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in `lint.sh` (checked
+  `lib/preflight.sh`, `lib/guided.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in
+  `lint.sh` (checked
   by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
@@ -202,7 +202,7 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
 
 ### `lib/doctor.sh` (extracted: installer doctor reporting and check helpers)
 
-- **Source point:** `install.sh`, where `run_doctor` stood — after `run_guided_wizard` and
+- **Source point:** `install.sh`, where `run_doctor` stood — after `lib/guided.sh` and
   immediately before `lib/repair.sh` (`diag_record_check`, `diag_tty1_getty` and
   `print_diag_checks_json` move here from right after `_DIAG_CHECKS=()`; all top-level sourcing
   finishes before `main "$@"` invokes `run_preflight_checks`, `run_doctor` or `run_fix`).
@@ -493,7 +493,7 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
 - **Source point:** `install.sh`, where `read_desktop_keyboard_layout`..`check_xauthority` stood —
   immediately after `_resolve_env_shell_hook_relpath` (kept in `install.sh` alongside
   `_normalize_abs_dir_path` because `lib/shell-hooks.sh` and `lib/gpg.sh` share them) and before
-  `lib/preflight.sh`, planned `lib/guided.sh`, and existing `lib/doctor.sh`. All top-level
+  `lib/preflight.sh`, `lib/guided.sh`, and `lib/doctor.sh`. All top-level
   sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & constants:** References no `install.sh` top-level `readonly` constants
   directly; reads `EUID`, `EPOCHSECONDS`, and env overrides `HOME`, `XDG_CONFIG_HOME`,
@@ -527,8 +527,8 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
 | `resolve_wayland_target` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `HOME`; calls `is_wayland_target` |
 | `is_x11_target` | `check_console_keymap`, `resolve_x11_target`, `light_locker_target`, `run_doctor` (`lib/doctor.sh`) | None (calls `is_builtin_de_id`, `xinitrc_template` in `lib/sessions.sh`) |
 | `resolve_x11_target` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `HOME`; calls `is_x11_target` |
-| `light_locker_target` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (planned `lib/guided.sh`), `install_main` (`install.sh`) | None (calls `is_x11_target`) |
-| `light_locker_note` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (planned `lib/guided.sh`), `install_main` (`install.sh`) | Reads `LIGHT_LOCKER_BIN`; writes caller variable named in `$1` (`printf -v`); calls `doc_path` (`lib/common.sh`) |
+| `light_locker_target` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `install_main` (`install.sh`) | None (calls `is_x11_target`) |
+| `light_locker_note` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `install_main` (`install.sh`) | Reads `LIGHT_LOCKER_BIN`; writes caller variable named in `$1` (`printf -v`); calls `doc_path` (`lib/common.sh`) |
 | `check_kernel_modules` | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `KERNEL_MODULES_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout |
 | `nvidia_drm_modeset_is_off` | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `NVIDIA_DRM_MODESET` |
 | `resolve_xauthority_file` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`; writes caller variable named in `$1` (`printf -v`) |
@@ -543,8 +543,8 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
 ### `lib/preflight.sh` (extracted: pre-install readiness checks)
 
 - **Source point:** `install.sh`, where `run_preflight` and `run_preflight_checks` stood —
-  right after `lib/checks.sh` and immediately before planned `lib/guided.sh` and existing
-  `lib/doctor.sh` (between `_resolve_env_shell_hook_relpath` and `lib/doctor.sh`). All top-level
+  right after `lib/checks.sh` and immediately before `lib/guided.sh` and `lib/doctor.sh`
+  (between `_resolve_env_shell_hook_relpath` and `lib/doctor.sh`). All top-level
   sourcing finishes before `main "$@"` runs.
 - **Entry-script settings, shared diagnostic array & caller-scoped arrays:** `_DIAG_CHECKS=()`
   stays declared at top level in `install.sh` (right after `print_json_string_array`), shared with
@@ -555,7 +555,7 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
   `XDG_STATE_HOME` and check env overrides via helpers in `install.sh`, `lib/sessions.sh` and
   `lib/checks.sh`). `run_preflight_checks` populates its caller's `detected_des` and
   `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}` arrays (scoped local in `run_preflight` for
-  standalone `--preflight`, and in `run_guided_wizard` in planned `lib/guided.sh` so the guided
+  standalone `--preflight`, and in `run_guided_wizard` in `lib/guided.sh` so the guided
   menu reuses preflight discovery without re-scanning).
 - **Preview outputs & privileges:** Read-only and never runs `sudo` (flags `EUID -eq 0` as a
   `User/sudo` blocker). Emits prose check lines plus `Next step:` and `Preflight: PASS|FAIL ...`,
@@ -579,11 +579,11 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (planned `lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh` and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `pacman_sync_db_stale`, `install_choices_file`, `state_path_is_safe`, `read_install_choices`, `check_active_autologin_dropin`, `keyring_unlock_removed`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `detect_de`, `print_json_string_array`) |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh` and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `pacman_sync_db_stale`, `install_choices_file`, `state_path_is_safe`, `read_install_choices`, `check_active_autologin_dropin`, `keyring_unlock_removed`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `detect_de`, `print_json_string_array`) |
 
-### `lib/guided.sh` (planned: interactive guided onboarding wizard)
+### `lib/guided.sh` (extracted: interactive guided onboarding wizard)
 
-- **Source point:** `install.sh`, where `run_guided_wizard` currently stands — right after
+- **Source point:** `install.sh`, where `run_guided_wizard` stood — right after
   `lib/preflight.sh` and immediately before `lib/doctor.sh` (completing the three consecutive
   Wave 3 modules placed between `_resolve_env_shell_hook_relpath` and `lib/doctor.sh`). All
   top-level sourcing finishes before `main "$@"` runs.
@@ -600,7 +600,7 @@ target-home cleanup (`lib/uninstall-home.sh`) are already extracted. The remaini
   optional zsh/fish `--setup-shell` choice. Never invokes `sudo` itself: builds `guided_args=()`,
   runs `main "${guided_args[@]}" --dry-run`, stops on `--guided --dry-run` (`$dry_run == 1`), and
   runs live `main "${guided_args[@]}"` only after explicit `y`/`yes` confirmation.
-- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/guided.sh`; add to `lint.sh` `scripts=()`.
+- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/guided.sh`; listed in `lint.sh` `scripts=()`.
   Standalone ShellCheck requires `SC2034` annotations on four `local` blocks in `run_guided_wizard`
   populated by cross-module helpers whose other fields are unread here:
   - `SAVED_CHOICES_{NO_PACKAGES,PACKAGES,KEYRING,NO_KEYRING}` (scoped for `read_install_choices` in
