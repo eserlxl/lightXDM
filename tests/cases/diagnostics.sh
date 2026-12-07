@@ -6293,3 +6293,224 @@ if [[ -z "$rt_diag_report" ]]; then
 else
   fail "install.sh runtime launch counter diagnostics/recovery:$rt_diag_report"
 fi
+
+# ---------------------------------------------------------------------------
+# Machine-login ownership in --status [--json] reproduce arguments
+# ---------------------------------------------------------------------------
+status_owner_reproduce_case() (
+  local root="$TMP_DIR/status_owner_reproduce"
+  local bin_dir="$root/bin" etc_dir="$root/etc" getty_dir="$root/getty.d"
+  local nonowner_home="$root/nonowner_home" nonowner_nokey_home="$root/nonowner_nokey_home"
+  local nonowner_xfce_home="$root/nonowner_xfce_home" owner_sway_home="$root/owner_sway_home"
+  local owner_gnome_home="$root/owner_gnome_home"
+  local owner_file="$etc_dir/lightxdm/owner-uid" sudo_log="$root/sudo.log"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local other_uid="$((caller_uid + 1))"
+  local -a actor_env=(-u SUDO_UID)
+  if [[ $EUID -eq 0 ]]; then
+    actor_env=(SUDO_UID="$caller_uid")
+  fi
+
+  rm -rf -- "$root"
+  mkdir -p "$bin_dir" "$etc_dir/pam.d" "$etc_dir/lightxdm" "$getty_dir" \
+    "$nonowner_home/.config/lightxdm" "$nonowner_home/.local/state/lightxdm" \
+    "$nonowner_nokey_home/.config/lightxdm" "$nonowner_nokey_home/.local/state/lightxdm" \
+    "$nonowner_xfce_home/.local/state/lightxdm" \
+    "$owner_sway_home/.config/lightxdm" "$owner_sway_home/.local/state/lightxdm" \
+    "$owner_gnome_home/.local/state/lightxdm"
+  chmod 755 "$etc_dir/lightxdm"
+
+  cat >"$bin_dir/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STATUS_OWN_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin_dir/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  *) printf 'disabled\n'; exit 1 ;;
+esac
+EOF
+  cat >"$bin_dir/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && "${2:-}" == testuser ]]; then
+  printf 'testuser:x:%s:%s::%s:/bin/bash\n' "${STATUS_OWN_UID:-1000}" "${STATUS_OWN_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$bin_dir/sudo" "$bin_dir/systemctl" "$bin_dir/getent"
+
+  # Machine owner's shared PAM keyring state: configured for gnome-keyring.
+  printf 'gnome\n' >"$etc_dir/lightxdm/pam-keyring"
+  cat >"$etc_dir/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_GNOME_KEYRING_AUTH
+session    include      system-local-login
+$PAM_GNOME_KEYRING_SESSION
+EOF
+  cat >"$etc_dir/pam.d/login-nokey" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+
+  # Custom sway template and saved choices for non-owner (kwallet / no_keyring) and owner (kwallet / gnome).
+  printf '#!/usr/bin/env bash\nexec sway\n' >"$nonowner_home/.config/lightxdm/.wayland-session-sway"
+  cp "$nonowner_home/.config/lightxdm/.wayland-session-sway" "$nonowner_nokey_home/.config/lightxdm/.wayland-session-sway"
+  cp "$nonowner_home/.config/lightxdm/.wayland-session-sway" "$owner_sway_home/.config/lightxdm/.wayland-session-sway"
+  chmod 755 "$nonowner_home/.config/lightxdm/.wayland-session-sway" \
+    "$nonowner_nokey_home/.config/lightxdm/.wayland-session-sway" \
+    "$owner_sway_home/.config/lightxdm/.wayland-session-sway"
+
+  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$nonowner_home/.local/state/lightxdm/install-choices"
+  printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$nonowner_nokey_home/.local/state/lightxdm/install-choices"
+  printf 'de=xfce\nno_packages=1\n' >"$nonowner_xfce_home/.local/state/lightxdm/install-choices"
+  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$owner_sway_home/.local/state/lightxdm/install-choices"
+  printf 'de=gnome\nno_packages=1\n' >"$owner_gnome_home/.local/state/lightxdm/install-choices"
+
+  run_status_own() {
+    local home="$1" login_file="$2" pam_state="$3"
+    shift 3
+    env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      "${actor_env[@]}" \
+      HOME="$home" \
+      USER="testuser" \
+      STATUS_OWN_UID="$caller_uid" \
+      STATUS_OWN_SUDO_LOG="$sudo_log" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$pam_state" \
+      PAM_LOGIN_BASE_STATE="$etc_dir/lightxdm/missing-pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc_dir/lightxdm/missing-gnome.conf" \
+      DM_STATE_FILE="$etc_dir/lightxdm/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$getty_dir" \
+      PATH="$bin_dir:$STUB_BIN:$PATH" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  local txt_out="" js_out="" txt_rc=0 js_rc=0 err_file="$root/json.err"
+
+  # 1. Non-owner with a saved kwallet choice on a gnome-keyring machine sees --keyring kwallet.
+  printf '%s\n' "$other_uid" >"$owner_file"
+  chmod 644 "$owner_file"
+  : >"$sudo_log"
+  txt_rc=0
+  txt_out="$(run_status_own "$nonowner_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status 2>&1)" || txt_rc=$?
+  js_rc=0
+  js_out="$(run_status_own "$nonowner_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de sway --no-packages --keyring kwallet"$'\n'* ||
+    "$txt_out" == *"Reproduce with:"*"--keyring gnome"* ||
+    "$txt_out" != *"PAM keyring record: gnome"* ||
+    "$txt_out" != *"PAM keyring ($etc_dir/pam.d/login): configured (gnome)"* ]] ||
+    ! JSON_OUT="$js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == ["--de", "sway", "--no-packages", "--keyring", "kwallet"], d["install_choices"]
+assert d["pam"]["keyring_record"] == "gnome", d["pam"]
+assert d["pam"]["keyring_status"] == "configured-gnome", d["pam"]
+PY
+  then
+    echo "non-owner kwallet on gnome-keyring machine failed (rc=$txt_rc/$js_rc, sudo=$(<"$sudo_log"), err=$(<"$err_file")): txt=$txt_out json=$js_out"
+    return 1
+  fi
+
+  # 2. Non-owner with no_keyring=1 on a gnome-keyring machine sees --no-keyring, and non-owner
+  #    without no_keyring=1 on a no-keyring machine does not inherit --no-keyring from PAM.
+  : >"$sudo_log"
+  txt_rc=0
+  txt_out="$(run_status_own "$nonowner_nokey_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status 2>&1)" || txt_rc=$?
+  js_rc=0
+  js_out="$(run_status_own "$nonowner_nokey_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de sway --no-packages --no-keyring"$'\n'* ]] ||
+    ! JSON_OUT="$js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == ["--de", "sway", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "non-owner no_keyring=1 failed (rc=$txt_rc/$js_rc): txt=$txt_out json=$js_out"
+    return 1
+  fi
+
+  : >"$sudo_log"
+  txt_rc=0
+  txt_out="$(run_status_own "$nonowner_xfce_home" "$etc_dir/pam.d/login-nokey" "$etc_dir/lightxdm/missing-pam-keyring" --status 2>&1)" || txt_rc=$?
+  js_rc=0
+  js_out="$(run_status_own "$nonowner_xfce_home" "$etc_dir/pam.d/login-nokey" "$etc_dir/lightxdm/missing-pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages"$'\n'* ||
+    "$txt_out" == *"Reproduce with:"*"--no-keyring"* ]] ||
+    ! JSON_OUT="$js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == ["--de", "xfce", "--no-packages"], d["install_choices"]
+PY
+  then
+    echo "non-owner on no-keyring machine failed (rc=$txt_rc/$js_rc): txt=$txt_out json=$js_out"
+    return 1
+  fi
+
+  # 3. Owner on the same gnome-keyring machine keeps the PAM-derived reproduce args and JSON shape.
+  printf '%s\n' "$caller_uid" >"$owner_file"
+  chmod 644 "$owner_file"
+  : >"$sudo_log"
+  txt_rc=0
+  txt_out="$(run_status_own "$owner_sway_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status 2>&1)" || txt_rc=$?
+  js_rc=0
+  js_out="$(run_status_own "$owner_sway_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de sway --no-packages --keyring gnome"$'\n'* ]] ||
+    ! JSON_OUT="$js_out" EXPECTED_FILE="$owner_sway_home/.local/state/lightxdm/install-choices" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert set(d.keys()) == {
+    "install_choices", "session_template", "tty1", "shell_hook", "dotfiles",
+    "pam", "getty_tty1_state", "disabled_display_managers", "autologin", "gpg_setup",
+}, sorted(d.keys())
+assert d["install_choices"] == {
+    "file": os.environ["EXPECTED_FILE"],
+    "state": "readable",
+    "de": "sway",
+    "no_packages": True,
+    "reproduce_args": ["--de", "sway", "--no-packages", "--keyring", "gnome"],
+}, d["install_choices"]
+PY
+  then
+    echo "owner custom-de output failed (rc=$txt_rc/$js_rc): txt=$txt_out json=$js_out"
+    return 1
+  fi
+
+  : >"$sudo_log"
+  txt_rc=0
+  txt_out="$(run_status_own "$owner_gnome_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status 2>&1)" || txt_rc=$?
+  js_rc=0
+  js_out="$(run_status_own "$owner_gnome_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de gnome --no-packages"$'\n'* ]] ||
+    ! JSON_OUT="$js_out" EXPECTED_FILE="$owner_gnome_home/.local/state/lightxdm/install-choices" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"] == {
+    "file": os.environ["EXPECTED_FILE"],
+    "state": "readable",
+    "de": "gnome",
+    "no_packages": True,
+    "reproduce_args": ["--de", "gnome", "--no-packages"],
+}, d["install_choices"]
+PY
+  then
+    echo "owner builtin-de output failed (rc=$txt_rc/$js_rc): txt=$txt_out json=$js_out"
+    return 1
+  fi
+)
+if status_owner_repro_out="$(status_owner_reproduce_case 2>&1)"; then
+  pass "install.sh --status [--json] uses saved keyring choices for non-owners and keeps owner reproduce output unchanged"
+else
+  fail "install.sh --status machine-login ownership reproduce args: $status_owner_repro_out"
+fi
+rm -rf "$TMP_DIR/status_owner_reproduce"

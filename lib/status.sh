@@ -920,9 +920,15 @@ show_install_status() {
   if [[ "$choices_kind" == readable && -n "$de" ]] &&
     reproduce_output="$(
       (
+        local status_actor_uid=""
         # shellcheck disable=SC2034  # read by saved_install_args in install.sh
         UPDATE_RESTORE_PAM="$pacnew_replaced"
-        saved_install_args 1
+        inspect_machine_owner
+        if status_actor_uid="$(login_actor_uid 2>/dev/null)" && machine_owner_matches "$status_actor_uid"; then
+          saved_install_args 1
+        else
+          shared_login=0 saved_install_args 1
+        fi
       ) 2>/dev/null
     )" && [[ -n "$reproduce_output" ]]; then
     mapfile -t reproduce_args <<<"$reproduce_output"
