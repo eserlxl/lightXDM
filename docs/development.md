@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -85,8 +85,8 @@ lightXDM/
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
-`lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh` and `lib/guided.sh` are
-already extracted; `lib/login-mode.sh` is designed below for the rest of the third extraction wave.
+`lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh` and
+`lib/login-mode.sh` are already extracted (completing the third extraction wave).
 `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
 keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
 `uninstall.sh`.
@@ -104,9 +104,8 @@ Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), insta
 management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`), installer session
 discovery/templates (`lib/sessions.sh`), installer environment/target/Xauthority checks
 (`lib/checks.sh`), installer pre-install readiness checks (`lib/preflight.sh`), installer guided
-onboarding (`lib/guided.sh`) and uninstall target-home cleanup (`lib/uninstall-home.sh`) are
-already extracted. The remaining Wave 3 module (`lib/login-mode.sh`) is designed below for
-mechanical extraction from `install.sh`.
+onboarding (`lib/guided.sh`), installer login-mode switching/path checks (`lib/login-mode.sh`) and
+uninstall target-home cleanup (`lib/uninstall-home.sh`) are already extracted.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -124,8 +123,8 @@ mechanical extraction from `install.sh`.
   under `pam/` and is packaged under `/usr/share/lightxdm/pam/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
-  `lib/preflight.sh`, `lib/guided.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in
-  `lint.sh` (checked
+  `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh` and `lib/uninstall-home.sh` are listed
+  in `scripts=()` in `lint.sh` (checked
   by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
@@ -388,7 +387,7 @@ mechanical extraction from `install.sh`.
 
 - **Source point:** `install.sh`, where `_gpg_conf_relpath`..`apply_gpg_setup` stood — immediately
   after `lib/shell-hooks.sh` and `GPG_CONF_BEGIN`/`GPG_CONF_END` (kept in `install.sh`), and before
-  `_login_mode_has_custom_env`. The shared path and fenced-block helpers (`_normalize_abs_dir_path`,
+  `lib/login-mode.sh`. The shared path and fenced-block helpers (`_normalize_abs_dir_path`,
   `_resolve_env_shell_hook_relpath`, `_check_home_relpath_safe`, `_check_fenced_block_markers`,
   `_write_managed_fenced_block`) stay in `install.sh` so `lib/gpg.sh`, `lib/shell-hooks.sh`,
   `lib/status.sh` and `gpg_autostart_file` share them without duplicating helpers across modules.
@@ -469,7 +468,7 @@ mechanical extraction from `install.sh`.
 | `is_builtin_de_id` | `builtin_session_entry_id`, `suggest_custom_session_id`, `check_reused_session_template`, `needs_gnome_session_type`, `save_install_choices`, `saved_install_args`, `is_wayland_target`, `is_x11_target`, `install_main`, `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
 | `builtin_session_entry_id` | `list_desktop_sessions`, `init_xinitrc_template`, `prepare_install_session`, `collect_ready_custom_sessions` | Reads caller-local `SESSION_ENTRY_EXEC_LINE`, `SESSION_ENTRY_DESKTOP` |
 | `suggest_custom_session_id` | `list_desktop_sessions`, `init_xinitrc_template`, `prepare_install_session`, `collect_ready_custom_sessions`, `run_preflight_checks`, `run_guided_wizard` | None |
-| `normalize_dir_path` | `resolve_user_xdg_data_dir`, `resolve_session_scan_dirs`, `session_entry_is_wayland`, `_login_mode_check_dropin_paths` (`install.sh`) | None |
+| `normalize_dir_path` | `resolve_user_xdg_data_dir`, `resolve_session_scan_dirs`, `session_entry_is_wayland`, `_login_mode_check_dropin_paths` (`lib/login-mode.sh`) | None |
 | `resolve_user_xdg_data_dir` | `resolve_session_scan_dirs`, `session_entry_is_wayland` | Reads `XDG_DATA_HOME`, `HOME` |
 | `resolve_session_scan_dirs` | `resolve_session_name_arg`, `unwrap_uwsm_start_exec`, `list_desktop_sessions`, `collect_ready_custom_sessions` (`tests/cases/login.sh` traces call count) | Reads `SESSION_ROOT`, `XSESSIONS_DIR`, `WAYLAND_SESSIONS_DIR`, `USER_XSESSIONS_DIR`, `USER_WAYLAND_SESSIONS_DIR` (and `XDG_DATA_HOME`/`HOME`); writes caller-local `_SESSION_XSESSIONS_DIR`, `_SESSION_WAYLAND_DIR`, `_SESSION_USER_XSESSIONS_DIR`, `_SESSION_USER_WAYLAND_DIR`, `_SESSION_SCAN_TYPES`, `_SESSION_SCAN_SCOPES`, `_SESSION_SCAN_DIRS` |
 | `resolve_session_name_arg` | `install_main` (`--from-session`, `--install-session`) | Scopes `_SESSION_*` local; writes caller-local `RESOLVED_SESSION_ENTRY` (SC2034 standalone) |
@@ -620,10 +619,10 @@ mechanical extraction from `install.sh`.
 | --- | --- | --- |
 | `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), and `resolve_desktop_user`, `read_install_choices`, `plan_install_owner`, `main` (`install.sh`) |
 
-### `lib/login-mode.sh` (planned: login-mode switching and privileged system path checks)
+### `lib/login-mode.sh` (extracted: login-mode switching and privileged system path checks)
 
 - **Source point:** `install.sh`, where `_login_mode_has_custom_env`..`configure_password_login`
-  currently stand — immediately after `lib/gpg.sh` and immediately before `run_dotfile_updates`. All
+  stood — immediately after `lib/gpg.sh` and immediately before `run_dotfile_updates`. All
   top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller variables:** Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE`
   (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`,
@@ -658,7 +657,7 @@ mechanical extraction from `install.sh`.
     `check_install_directory` run after `sudo` authentication during live installs (`install_main`
     and `configure_gnome_session_type --check`), while `_login_mode_check_state_target` is also
     called by `run_fix` (`lib/repair.sh`, `use_sudo=0` before `sudo` and `use_sudo=1` after).
-- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/login-mode.sh`; add to `lint.sh`
+- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/login-mode.sh`; listed in `lint.sh`
   `scripts=()`. Standalone ShellCheck requires four annotations:
   - `# shellcheck disable=SC2154` on `[[ $shared_login -eq 1 ]]` in `run_login_mode` (`shared_login`
     is scoped in `main` and updated by `plan_install_owner`, matching `lib/repair.sh`).

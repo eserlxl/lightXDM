@@ -1,0 +1,534 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/login-mode.sh: Login-mode switching and privileged system path checks
+
+_login_mode_has_custom_env() {
+  [[ "$MACHINE_OWNER_FILE" != "/etc/lightxdm/owner-uid" || "$LOGIN_FILE" != "/etc/pam.d/login" ||
+    "$PAM_KEYRING_STATE" != "/etc/lightxdm/pam-keyring" ||
+    "$PAM_LOGIN_BASE_STATE" != "/etc/lightxdm/pam-login-base" ||
+    "$GNOME_SESSION_TYPE_DEST" != "/etc/lightxdm/gnome-session-type.conf" ||
+    "$AUTOLOGIN_DROPIN_DIR" != "/etc/systemd/system/getty@tty1.service.d" ||
+    "$DM_STATE_FILE" != "/etc/lightxdm/disabled-display-managers" ||
+    "${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" != "/etc/polkit-1/rules.d/49-nopasswd.rules" ||
+    -n "${SYSTEMD_RUN_DIR:-}" ]]
+}
+
+# Show uninstall.sh --keyring-only --dry-run output inside a --login-mode preview: drop its own dry-run
+# headers and autologin hint, and point its needs-root note at a command that inspects as root.
+_login_mode_print_keyring_only_preview() {
+  local ko_line=""
+  while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
+    case "$ko_line" in
+      "" | "Machine login owner:"* | "Dry run: no files or systemd units will be modified." | \
+        "Dry run complete: no files or systemd units were modified." | \
+        "Dry run (--keyring-only):"* | \
+        "To log in on TTY1 without a password, run:"*) ;;
+      "PAM ($LOGIN_FILE): unknown (needs root"*)
+        printf 'PAM (%s): unknown (needs root — inspect with: sudo %s --keyring-only --dry-run).\n' "$LOGIN_FILE" "$(script_cmd uninstall.sh)"
+        ;;
+      *) printf '%s\n' "$ko_line" ;;
+    esac
+  done <<<"$1"
+}
+
+# Run uninstall.sh --keyring-only for a --login-mode switch. Its "autologin unchanged" summary and
+# enable-autologin.sh hint describe a standalone run; this run is changing the login mode itself.
+_login_mode_keyring_only() {
+  local ko_out="" ko_rc=0
+  ko_out="$(_login_mode_sudo_script "$SCRIPT_DIR/uninstall.sh" --keyring-only 2>&1)" || ko_rc=$?
+  grep -Ev '^(To log in on TTY1 without a password, run:|Done \(--keyring-only\):)' <<<"$ko_out" || true
+  return "$ko_rc"
+}
+
+_login_mode_sudo_script() {
+  if _login_mode_has_custom_env; then
+    local -a env_vars=(
+      "MACHINE_OWNER_FILE=$MACHINE_OWNER_FILE"
+      "LOGIN_FILE=$LOGIN_FILE"
+      "PAM_KEYRING_STATE=$PAM_KEYRING_STATE"
+      "PAM_LOGIN_BASE_STATE=$PAM_LOGIN_BASE_STATE"
+      "GNOME_SESSION_TYPE_DEST=$GNOME_SESSION_TYPE_DEST"
+      "OVERRIDE_DIR=$AUTOLOGIN_DROPIN_DIR"
+      "DM_STATE_FILE=$DM_STATE_FILE"
+      "POLKIT_RULE=${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
+    )
+    [[ -n "${SYSTEMD_RUN_DIR:-}" ]] && env_vars+=("SYSTEMD_RUN_DIR=$SYSTEMD_RUN_DIR")
+    sudo env "${env_vars[@]}" bash "$@" <&"${owner_lock_fd:-0}"
+  else
+    sudo bash "$@" <&"${owner_lock_fd:-0}"
+  fi
+}
+
+_lm_test_path() {
+  local use_sudo="$1" flag="$2" path="$3" probe
+  probe="$(dirname -- "$path")"
+  while [[ "$probe" != "/" && "$probe" != "." && ! -e "$probe" && ! -L "$probe" ]]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [[ -d "$probe" && -x "$probe" ]]; then
+    test "$flag" "$path"
+  elif [[ -L "$probe" || ( -e "$probe" && ! -d "$probe" ) ]]; then
+    return 1
+  elif [[ $use_sudo -eq 1 ]]; then
+    sudo test "$flag" "$path"
+  else
+    return 1
+  fi
+}
+
+# A missing directory can be created only beneath an existing directory.
+check_install_directory() {
+  local dir="$1"
+  while ! _lm_test_path 1 -d "$dir"; do
+    if _lm_test_path 1 -e "$dir" || _lm_test_path 1 -L "$dir"; then
+      log "ERROR: $dir is not a directory."
+      return 1
+    fi
+    [[ "$dir" != / && "$dir" != . ]] || return 1
+    dir="$(dirname -- "$dir")" || return 1
+  done
+  if [[ "${2:-}" == --writable && ( ! -w "$dir" || ! -x "$dir" ) ]] &&
+    ! { sudo test -w "$dir" && sudo test -x "$dir"; }; then
+    log "ERROR: Cannot write to $dir."
+    return 1
+  fi
+}
+
+# PAM publishes beside the resolved login file. A new backup goes beside the original path.
+check_login_pam_edit_dirs() {
+  local target="$LOGIN_FILE" backup="${LOGIN_FILE}.lightxdm.bak"
+  if [[ -L "$target" || ! -f "$target" ]]; then
+    if ! _lm_test_path 1 -f "$backup" || _lm_test_path 1 -L "$backup"; then
+      check_install_directory "$(dirname -- "$backup")" --writable || return 1
+    fi
+    IFS= read -r -d '' target < <(sudo readlink -ez -- "$LOGIN_FILE") || return 1
+  fi
+  check_install_directory "$(dirname -- "$target")" --writable
+}
+
+_login_mode_check_dropin_paths() {
+  local use_sudo="${1:-0}" check_legacy="${2:-0}" drop_in="" dir
+  dir="$(normalize_dir_path "$AUTOLOGIN_DROPIN_DIR")"
+  if _lm_test_path "$use_sudo" -L "$dir" ||
+    { _lm_test_path "$use_sudo" -e "$dir" && ! _lm_test_path "$use_sudo" -d "$dir"; }; then
+    log "ERROR: $dir must be a directory (refusing symlink or non-directory path)."
+    return 1
+  fi
+  if _lm_test_path "$use_sudo" -d "$AUTOLOGIN_DROPIN_DIR"; then
+    drop_in="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+    if _lm_test_path "$use_sudo" -d "$drop_in" && ! _lm_test_path "$use_sudo" -L "$drop_in"; then
+      log "ERROR: $drop_in is a directory; expected a systemd drop-in file."
+      return 1
+    fi
+    if [[ $check_legacy -eq 1 ]]; then
+      drop_in="$AUTOLOGIN_DROPIN_DIR/override.conf"
+      if _lm_test_path "$use_sudo" -d "$drop_in" && ! _lm_test_path "$use_sudo" -L "$drop_in"; then
+        log "ERROR: $drop_in is a directory; expected a systemd drop-in file."
+        return 1
+      fi
+    fi
+  elif [[ $check_legacy -eq 1 && $use_sudo -eq 1 ]]; then
+    check_install_directory "$dir" --writable || return 1
+  fi
+}
+
+_login_mode_check_state_target() {
+  local target="$1" use_sudo="${2:-0}" dir
+  dir="$(dirname -- "$target")"
+  if _lm_test_path "$use_sudo" -L "$dir" || _lm_test_path "$use_sudo" -L "$target"; then
+    log "ERROR: $target or its directory is a symlink; lightXDM ignores symlinks."
+    return 1
+  fi
+  if _lm_test_path "$use_sudo" -e "$dir" && ! _lm_test_path "$use_sudo" -d "$dir"; then
+    log "ERROR: $dir exists and is not a directory."
+    return 1
+  fi
+  if _lm_test_path "$use_sudo" -e "$target" && ! _lm_test_path "$use_sudo" -f "$target"; then
+    log "ERROR: $target exists and is not a regular file."
+    return 1
+  fi
+}
+
+# Resolve the keyring backend for --login-mode password or --pam-only:
+# built-in desktop backend, explicit --keyring, install-choices (its keyring for the saved desktop,
+# or gnome when install-choices names another desktop or records no_keyring), PAM_KEYRING_STATE,
+# active login PAM lines, or default gnome.
+_resolve_password_keyring_backend() {
+  local target_de="$1" explicit_keyring="${2:-}" probe_preview="${3:-1}"
+  local builtin_backend="" rec="" pam_txt=""
+  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
+  if [[ -n "$builtin_backend" ]]; then
+    printf '%s\n' "$builtin_backend"
+    return 0
+  fi
+  if [[ -n "$explicit_keyring" ]]; then
+    printf '%s\n' "$explicit_keyring"
+    return 0
+  fi
+  if read_install_choices; then
+    if [[ -n "$SAVED_CHOICES_DE" && "$SAVED_CHOICES_DE" != "$target_de" ]]; then
+      printf 'gnome\n'
+      return 0
+    fi
+    if [[ -n "$SAVED_CHOICES_KEYRING" ]]; then
+      printf '%s\n' "$SAVED_CHOICES_KEYRING"
+      return 0
+    fi
+    if [[ -n "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      printf 'gnome\n'
+      return 0
+    fi
+  fi
+  rec="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null || true)"
+  if [[ "$rec" == "gnome" || "$rec" == "kwallet" ]]; then
+    printf '%s\n' "$rec"
+    return 0
+  fi
+  pam_txt="$(read_pam_file "$LOGIN_FILE" "$probe_preview" 2>/dev/null || true)"
+  if pam_has_keyring_rule pam_kwallet5.so <<<"$pam_txt" &&
+    ! pam_has_keyring_rule pam_gnome_keyring.so <<<"$pam_txt"; then
+    printf 'kwallet\n'
+    return 0
+  fi
+  printf 'gnome\n'
+}
+
+# Switch an existing lightXDM setup between password+PAM keyring unlock and passwordless TTY1 autologin
+# without modifying dotfiles, packages, shell hooks, or display managers.
+run_login_mode() {
+  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}"
+  if [[ $preview -eq 0 ]]; then
+    check_root || return $?
+  fi
+  plan_install_owner 0 "$preview" || return 1
+  local real_user="$DESKTOP_USER"
+  if [[ -z "$real_user" || "$real_user" == -* || "$real_user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
+    log "ERROR: Invalid user name: $real_user"
+    return 1
+  fi
+  log "$OWNER_NOTE"
+  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
+  [[ $shared_login -eq 1 ]] || return 1
+  check_install_choices_path "$(install_choices_file)" "$target_de" || return 1
+
+  if [[ "$target_mode" == "autologin" ]]; then
+    check_tty1_getty || return 1
+    if command -v getent >/dev/null 2>&1; then
+      local passwd_entry="" pw_name="" pw_uid="" pw_shell=""
+      passwd_entry="$(getent passwd "$real_user" 2>/dev/null || true)"
+      passwd_entry="${passwd_entry%%$'\n'*}"
+      if [[ -z "$passwd_entry" ]]; then
+        log "User '$real_user' does not exist."
+        return 1
+      fi
+      IFS=: read -r pw_name _ pw_uid _ _ _ pw_shell <<<"$passwd_entry"
+      if [[ "$pw_name" != "$real_user" ]]; then
+        log "User '$real_user' does not exist."
+        return 1
+      fi
+      if [[ ! "$pw_uid" =~ ^[0-9]+$ || "$pw_uid" =~ ^0+$ ]]; then
+        log "Refusing to enable autologin for root (UID 0)."
+        return 1
+      fi
+      if [[ "$pw_shell" == *nologin || "$pw_shell" == *false ]]; then
+        log "User '$real_user' has non-interactive shell '$pw_shell'."
+        return 1
+      fi
+    fi
+    if [[ ! -f "$SCRIPT_DIR/uninstall.sh" || ! -f "$SCRIPT_DIR/enable-autologin.sh" ]]; then
+      log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
+      return 1
+    fi
+    _login_mode_check_dropin_paths 0 1 || return 1
+    if [[ -d "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]; then
+      log "ERROR: $PAM_KEYRING_STATE is a directory; expected a regular state file."
+      return 1
+    fi
+    if [[ $preview -eq 1 ]]; then
+      printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
+      local ko_preview_out=""
+      ko_preview_out="$(env \
+        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
+        LOGIN_FILE="$LOGIN_FILE" \
+        PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
+        PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
+        GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
+        OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
+        DM_STATE_FILE="$DM_STATE_FILE" \
+        POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
+        bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
+      _login_mode_print_keyring_only_preview "$ko_preview_out"
+      printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
+      printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
+      if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
+        printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
+      else
+        local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in="" remove_legacy=0
+        if [[ -f "$legacy_override" && ! -L "$legacy_override" ]]; then
+          if [[ ! -r "$legacy_override" ]]; then
+            printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$legacy_override"
+          elif is_legacy_autologin_override "$legacy_override"; then
+            printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
+            remove_legacy=1
+          fi
+        fi
+        for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
+          # enable-autologin.sh removes the legacy file before it scans for later ExecStart= drop-ins.
+          [[ $remove_legacy -eq 1 && "$drop_in" == "$legacy_override" ]] && continue
+          if [[ -f "$drop_in" ]]; then
+            if [[ ! -r "$drop_in" ]]; then
+              if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
+                printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$drop_in"
+              fi
+            elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
+              grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
+              printf 'Warning: %s overrides autologin with a later ExecStart= setting.\n' "$drop_in"
+            fi
+          fi
+        done
+      fi
+      return 0
+    fi
+
+    authenticate_sudo "$non_interactive" "$real_user"
+    _login_mode_check_dropin_paths 1 1 || return 1
+    if _lm_test_path 1 -d "$PAM_KEYRING_STATE" && ! _lm_test_path 1 -L "$PAM_KEYRING_STATE"; then
+      log "ERROR: $PAM_KEYRING_STATE is a directory; expected a regular state file."
+      return 1
+    fi
+    local prior_keyring=""
+    # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      # Read while the record and the keyring lines are still there (installs before the record have only the lines).
+      prior_keyring="$(_resolve_password_keyring_backend "$SAVED_CHOICES_DE" "" 0)"
+    fi
+    # Run the owner-checked writer and PAM cleanup together under the inherited machine lock.
+    # shellcheck disable=SC2016  # Expand the arguments in the privileged shell.
+    _login_mode_sudo_script -c '
+      source "$1/uninstall.sh" && source "$1/enable-autologin.sh" &&
+        change_autologin "$2" --remove-keyring
+    ' bash "$SCRIPT_DIR" "$real_user" || return 1
+    update_install_choices_keyring "$prior_keyring" 1 "$target_de" || return 1
+    log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
+    return 0
+  fi
+
+  if [[ $de_specified -eq 1 ]]; then
+    case "$target_de" in
+      plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
+      *)
+        if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+          log "Unsupported desktop environment: $target_de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
+          return 1
+        fi
+        local custom_template=""
+        custom_template="$(xinitrc_template "$target_de")" || return 1
+        if [[ ! -f "$custom_template" ]]; then
+          local init_wayland_flag=""
+          [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
+          log "No custom session template found for $target_de: $custom_template"
+          log "Create its template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
+          return 1
+        fi
+        ;;
+    esac
+  else
+    target_de="$(saved_install_de)" || return 1
+  fi
+
+  local builtin_backend=""
+  builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
+  if [[ -n "$keyring" && -n "$builtin_backend" ]]; then
+    log "--keyring is only for custom ids; $target_de already has a keyring backend."
+    return 1
+  fi
+
+  check_tty1_getty || return 1
+  if [[ $preview -eq 0 ]]; then
+    check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
+    authenticate_sudo "$non_interactive" "$real_user"
+  fi
+  local resolved_keyring=""
+  if [[ $no_keyring -eq 0 ]]; then
+    resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" "$preview")"
+  elif [[ $preview -eq 0 ]]; then
+    # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices && [[ "$target_de" == "$SAVED_CHOICES_DE" && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
+      # Older installs record the backend only in PAM. Read it before removing the keyring lines.
+      resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "" 0)"
+    fi
+  fi
+  if [[ $preview -eq 1 ]]; then
+    printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' \
+      "$target_de" "${resolved_keyring:-none (--no-keyring)}"
+  fi
+  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" || return 1
+  if needs_gnome_session_type "$target_de"; then
+    configure_gnome_session_type "$target_de" "$real_user" "$preview" "$no_keyring" || return 1
+  fi
+  [[ $preview -eq 0 ]] || return 0
+  update_install_choices_keyring "$resolved_keyring" "$no_keyring" "$target_de" || return 1
+  if [[ $no_keyring -eq 1 ]]; then
+    log "Login mode switched to password login without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+  else
+    log "Login mode switched to password login with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+  fi
+}
+
+check_password_login_paths() {
+  local target_de="$1" no_keyring="$2" use_sudo="$3"
+  if [[ ! -f "$SCRIPT_DIR/enable-autologin.sh" || ( $no_keyring -eq 1 && ! -f "$SCRIPT_DIR/uninstall.sh" ) ]]; then
+    log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
+    return 1
+  fi
+  _login_mode_check_dropin_paths "$use_sudo" 0 || return 1
+  _login_mode_check_state_target "$PAM_KEYRING_STATE" "$use_sudo" || return 1
+  if needs_gnome_session_type "$target_de"; then
+    _login_mode_check_state_target "$GNOME_SESSION_TYPE_DEST" "$use_sudo" || return 1
+  fi
+}
+
+# Check only the system destinations this install will use, after sudo authentication.
+check_install_login_paths() {
+  local de="$1" no_keyring="$2" install_login="$3" user="$4" keyring="${5:-}"
+  case "$install_login" in
+    --autologin) _login_mode_check_dropin_paths 1 1 || return 1 ;;
+    --password-login) check_password_login_paths "$de" "$no_keyring" 1 || return 1 ;;
+  esac
+  if [[ $no_keyring -eq 0 || "$install_login" == --password-login ]]; then
+    require_login_pam_file || return 1
+    if [[ $no_keyring -eq 0 ]]; then
+      check_login_pam_auth 0 || return 1
+      check_install_pam_state_target "$PAM_KEYRING_STATE" || return 1
+      # shellcheck disable=SC2034  # scoped for select_keyring_pam_rules and plan_keyring_pam_edits in install.sh
+      local module auth_line session_line backend removals additions
+      select_keyring_pam_rules "$de" "$keyring"
+      plan_keyring_pam_edits 0 || return 1
+      if [[ -n "$removals$additions" ]]; then
+        check_login_pam_edit_dirs || return 1
+      fi
+    fi
+    backup_login_pam_file --check || return 1
+  fi
+  configure_gnome_session_type "$de" "$user" 0 "$no_keyring" --check
+}
+
+# The PAM writers replace a symlink at the final path, but never write through a linked directory.
+check_install_pam_state_target() {
+  local target="$1"
+  check_state_file_parents "$target" 1 || return 1
+  check_install_directory "$(dirname -- "$target")" || return 1
+  if _lm_test_path 1 -d "$target" && ! _lm_test_path 1 -L "$target"; then
+    log "ERROR: $target is a directory; expected a regular file."
+    return 1
+  fi
+}
+
+# Remove managed autologin and verify the loaded getty before changing keyring PAM.
+configure_password_login() {
+  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5"
+  if [[ $preview -eq 1 ]]; then
+    check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
+    local auto_status_out="" auto_line="" auto_file="" auto_needs_root=0
+    local -a auto_warnings=() auto_notes=()
+    auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+    while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+      [[ -n "$auto_line" ]] || continue
+      if [[ "$auto_line" =~ ^enabled\ for\ [^[:space:]]+\ \((.*)\)$ ]]; then
+        auto_file="${BASH_REMATCH[1]}"
+      elif [[ "$auto_line" == Warning:\ * ]]; then
+        # --disable removes these drop-ins, and a later ExecStart= only matters while autologin stays on.
+        [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
+          "$auto_line" == *"overrides autologin with a later ExecStart="* ||
+          "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf still enables autologin." ]] && continue
+        if [[ "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/override.conf still enables autologin." ]] &&
+          is_legacy_autologin_override "$AUTOLOGIN_DROPIN_DIR/override.conf"; then
+          continue
+        fi
+        auto_warnings+=("$auto_line")
+      elif [[ "$auto_line" == Note:\ * ]] && autologin_note_needs_root "$auto_line"; then
+        [[ "$auto_line" == *"cannot read $LOGIN_FILE;"* ]] || auto_notes+=("$auto_line")
+        auto_needs_root=1
+      fi
+    done <<<"$auto_status_out"
+    if [[ -n "$auto_file" ]]; then
+      printf 'TTY1 autologin: disable (%s)\n' "$auto_file"
+    elif [[ -L "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" && ! -e "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
+      printf 'TTY1 autologin: remove broken symlink (%s/lightxdm-autologin.conf)\n' "$AUTOLOGIN_DROPIN_DIR"
+    elif [[ $auto_needs_root -eq 1 ]]; then
+      printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"
+    else
+      printf 'TTY1 autologin: already disabled (no lightXDM drop-in)\n'
+    fi
+    local note_item=""
+    for note_item in "${auto_notes[@]}"; do
+      printf '%s\n' "$note_item"
+    done
+    local warn_item=""
+    for warn_item in "${auto_warnings[@]}"; do
+      printf '%s\n' "$warn_item"
+    done
+    if [[ $no_keyring -eq 1 ]]; then
+      printf 'PAM keyring: skipped (--no-keyring)\n'
+      local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+      inspect_login_pam_path 1
+      if [[ "$LOGIN_PATH_STATE" == "invalid" ]]; then
+        log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."
+        return 1
+      elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
+        log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
+        return 1
+      fi
+      local ko_preview_out=""
+      ko_preview_out="$(env \
+        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
+        LOGIN_FILE="$LOGIN_FILE" \
+        PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
+        PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
+        GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
+        OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
+        DM_STATE_FILE="$DM_STATE_FILE" \
+        POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
+        bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
+      _login_mode_print_keyring_only_preview "$ko_preview_out"
+    else
+      configure_pam "$target_de" 1 "$keyring" 0 || return 1
+    fi
+    return 0
+  fi
+
+  require_login_pam_file || return 1
+  if [[ $no_keyring -eq 0 ]] || needs_gnome_session_type "$target_de"; then
+    check_login_pam_auth 0 || return 1
+  fi
+  if [[ $no_keyring -eq 0 ]]; then
+    ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1
+  fi
+  if needs_gnome_session_type "$target_de"; then
+    ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" 0 || return 1
+    local login_check_txt=""
+    login_check_txt="$(read_pam_file "$LOGIN_FILE" 0)" || return 1
+    # shellcheck disable=SC2034  # scoped for inspect_gnome_pam_status in lib/status.sh
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    inspect_gnome_pam_status "$login_check_txt" "$real_user" "$target_de"
+    if [[ "$GNOME_PAM_STATUS_ID" == "edited-block" ]]; then
+      log "ERROR: Edited lightXDM GNOME block in $LOGIN_FILE; remove lightXDM's GNOME lines by hand or restore ${LOGIN_FILE}.lightxdm.bak."
+      return 1
+    elif [[ "$GNOME_PAM_STATUS_ID" == "not-regular" || "$GNOME_PAM_STATUS_ID" == "symlink-ignored" ]]; then
+      log "ERROR: $GNOME_PAM_STATUS_MSG"
+      return 1
+    fi
+  fi
+  check_password_login_paths "$target_de" "$no_keyring" 1 || return 1
+  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable --require-password || return 1
+  if [[ $no_keyring -eq 1 ]]; then
+    _login_mode_keyring_only
+  else
+    configure_pam "$target_de" 0 "$keyring" 0
+  fi
+}
