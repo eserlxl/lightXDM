@@ -17,7 +17,7 @@ A custom compositor without XDG autostart support needs `gpg-connect-agent updat
 
 Run `bash install.sh --doctor` to check for a missing autostart entry or GPG helper for the installed desktop. If those files are all that need repair, `bash install.sh --fix` restores them individually and preserves edits to the launcher. Use `bash install.sh --fix --dry-run` to preview the repair.
 
-Uninstall reads the recorded autostart paths and also checks the old `~/.config/autostart` location. If you set a custom `XDG_STATE_HOME`, pass it through sudo so uninstall can read the record there, for example with `sudo XDG_STATE_HOME="$XDG_STATE_HOME" bash uninstall.sh`.
+Uninstall reads the recorded autostart paths and also checks the old `~/.config/autostart` location. Current installs save a custom `XDG_STATE_HOME` in `~/.lightxdm-state-home` so uninstall discovers the record automatically even after `sudo` clears the environment. For older installations without that file, pass the original absolute `XDG_STATE_HOME` through `sudo`, for example `sudo XDG_STATE_HOME="$XDG_STATE_HOME" bash uninstall.sh`.
 
 These scripts do not enable a `pinentry-program` or desktop keyring integration by default; run `bash install.sh --setup-gpg auto` (with optional `--gpg-ssh` and `--dry-run`) to configure them automatically, or edit `~/.gnupg/gpg-agent.conf` manually.
 
