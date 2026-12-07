@@ -6181,3 +6181,75 @@ if [[ $preflight_ok -eq 1 ]]; then
 else
   fail "install.sh --preflight:$preflight_report"
 fi
+
+# --- install.sh --list-packages login-flag guard ---
+lp_flag_dir="$TMP_DIR/list_packages_login_flags"
+lp_flag_home="$lp_flag_dir/home"
+lp_flag_bin="$lp_flag_dir/bin"
+lp_flag_err="$lp_flag_dir/err"
+lp_flag_log="$lp_flag_dir/stub.log"
+mkdir -p "$lp_flag_home" "$lp_flag_bin"
+cat >"$lp_flag_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_LOG"
+exit 1
+EOF
+chmod +x "$lp_flag_bin/sudo"
+
+lp_flag_report=""
+lp_flag_err_msg="--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
+for lp_flag_case in \
+  "--list-packages --de i3 --no-keyring --autologin|$lp_flag_err_msg" \
+  "--no-keyring --autologin --list-packages --de i3|$lp_flag_err_msg" \
+  "--list-packages --de i3 --autologin|--autologin requires --no-keyring" \
+  "--list-packages --de i3 --password-login|$lp_flag_err_msg" \
+  "--list-packages --de i3 --no-keyring --password-login|$lp_flag_err_msg" \
+  "--password-login --list-packages --de i3|$lp_flag_err_msg"; do
+  IFS='|' read -r lp_flag_args_str lp_flag_expect_err <<<"$lp_flag_case"
+  read -r -a lp_flag_argv <<<"$lp_flag_args_str"
+  : >"$lp_flag_log"
+  : >"$lp_flag_err"
+  set +e
+  lp_flag_out="$(
+    HOME="$lp_flag_home" STUB_LOG="$lp_flag_log" PATH="$lp_flag_bin:$STUB_BIN:$PATH" \
+      bash "$REPO_ROOT/install.sh" "${lp_flag_argv[@]}" 2>"$lp_flag_err"
+  )"
+  lp_flag_rc=$?
+  set -e
+  lp_flag_err_text="$(<"$lp_flag_err")"
+  if [[ $lp_flag_rc -ne 1 || -n "$lp_flag_out" || -s "$lp_flag_log" ||
+    -n "$(ls -A "$lp_flag_home")" ||
+    "$lp_flag_err_text" != *"$lp_flag_expect_err"* ||
+    "$lp_flag_err_text" != *"Usage: "* ]]; then
+    lp_flag_report+=" [reject($lp_flag_args_str): rc=$lp_flag_rc, out=$lp_flag_out, err=$lp_flag_err_text, log=$(<"$lp_flag_log")]"
+  fi
+done
+
+for lp_flag_plain_case in \
+  "--list-packages --de i3|i3" \
+  "--list-packages --de i3 --no-keyring|i3 --no-keyring"; do
+  IFS='|' read -r lp_flag_args_str lp_flag_fn_args_str <<<"$lp_flag_plain_case"
+  read -r -a lp_flag_argv <<<"$lp_flag_args_str"
+  read -r -a lp_flag_fn_argv <<<"$lp_flag_fn_args_str"
+  lp_flag_expected="$(list_packages "${lp_flag_fn_argv[@]}")"
+  : >"$lp_flag_log"
+  : >"$lp_flag_err"
+  set +e
+  lp_flag_out="$(
+    HOME="$lp_flag_home" STUB_LOG="$lp_flag_log" PATH="$lp_flag_bin:$STUB_BIN:$PATH" \
+      bash "$REPO_ROOT/install.sh" "${lp_flag_argv[@]}" 2>"$lp_flag_err"
+  )"
+  lp_flag_rc=$?
+  set -e
+  if [[ $lp_flag_rc -ne 0 || -s "$lp_flag_err" || -s "$lp_flag_log" ||
+    -n "$(ls -A "$lp_flag_home")" || -z "$lp_flag_expected" ||
+    "$lp_flag_out" != "$lp_flag_expected" ]]; then
+    lp_flag_report+=" [plain($lp_flag_args_str): rc=$lp_flag_rc, out=$lp_flag_out, err=$(<"$lp_flag_err"), log=$(<"$lp_flag_log")]"
+  fi
+done
+
+if [[ -z "$lp_flag_report" ]]; then
+  pass "install.sh --list-packages rejects --autologin and --password-login with usage on stderr and leaves plain calls unchanged"
+else
+  fail "install.sh --list-packages login-flag guard:$lp_flag_report"
+fi

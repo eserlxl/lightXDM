@@ -6695,8 +6695,8 @@ EOF
   fi
 
   if [[ $list_only -eq 1 ]]; then
-    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || "$install_login" == --password-login ]]; then
-      log "--list-packages cannot be combined with --setup-shell, --setup-gpg or --password-login."
+    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_login" ]]; then
+      log "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
       echo "$usage" >&2
       exit 1
     fi
