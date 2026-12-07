@@ -782,14 +782,21 @@ run_doctor() {
   record_file="$(dotfile_record_file)"
   record_dir="${record_file%/*}"
   state_path_is_safe "$record_file" || record_parent_rc=$?
-  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME or, when XDG_STATE_HOME
-  # lies outside HOME, any directory above it from /.
+  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME, the lightxdm directory
+  # or, when XDG_STATE_HOME lies outside HOME, any directory above it from /.
   if [[ $record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$record_dir" ]]; then
     printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks' "$PATH_ISSUE_AT"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
-  elif [[ $record_parent_rc -eq 1 || -L "$record_file" ]]; then
-    printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$record_file"
+  elif [[ $record_parent_rc -eq 1 ]]; then
+    printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run' \
+      "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$record_file")"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -L "$record_file" ]]; then
+    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
+    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix%s%s' \
+      "$record_file" "$record_file" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then

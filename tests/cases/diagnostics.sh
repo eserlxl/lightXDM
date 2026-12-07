@@ -4552,8 +4552,8 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/ligh
   doc_cpath_report+=" dir-choices-file rc=$doc_rc out=[$doc_out];"
 fi
 
-# 5)-7) XDG_STATE_HOME outside HOME: name the lightxdm dir or XDG_STATE_HOME itself (the Dotfile record row and
-# --fix keep naming the record when the lightxdm dir is the symlink)
+# 5)-7) XDG_STATE_HOME outside HOME: name the lightxdm dir or XDG_STATE_HOME itself, with its remedy (the Dotfile
+# record row and --fix too when the lightxdm dir is the symlink)
 reset_doctor_gnome_fixture
 rm -rf "$doctor_state/lightxdm"
 : >"$doctor_state/lightxdm"
@@ -4573,12 +4573,31 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 fx_rc=0
 fx_out="$(run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm/installed-dotfiles or its directory is a symlink; lightXDM ignores symlinks)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_state/lightxdm/installed-dotfiles or its directory is a symlink; lightXDM ignores symlinks."* ]]; then
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_state/lightxdm is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."* ||
+  -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" symlinked-xdg-lightxdm-dir rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
 rm -rf "$doctor_dir/lightxdm_elsewhere"
+
+# The installed-dotfiles record itself is the symlink: lightXDM never reads through it and replaces it, so removing
+# the link is the remedy, and --fix stops with it before sudo.
+reset_doctor_gnome_fixture
+rm -f "$doctor_state/lightxdm/installed-dotfiles"
+ln -s "$doctor_dir/record_link_target" "$doctor_state/lightxdm/installed-dotfiles"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+printf -v doc_rec_rm 'rm -- %q' "$doctor_state/lightxdm/installed-dotfiles"
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm/installed-dotfiles is a symlink; lightXDM ignores symlinks — remove it ($doc_rec_rm), then re-run $CMD_INSTALL --fix)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_state/lightxdm/installed-dotfiles is a symlink; lightXDM ignores symlinks — remove it ($doc_rec_rm), then re-run $CMD_INSTALL --fix."* ||
+  -e "$doctor_dir/sudo.log" || -e "$doctor_dir/record_link_target" ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-dotfile-record rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+fi
+rm -f "$doctor_state/lightxdm/installed-dotfiles"
 
 reset_doctor_gnome_fixture
 : >"$doctor_dir/state_file"

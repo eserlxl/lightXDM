@@ -3961,9 +3961,19 @@ rm -f "$fix_state/lightxdm/installed-dotfiles"
 ln -s "$fix_dir/sym_dots_rec" "$fix_state/lightxdm/installed-dotfiles"
 fx_rc=0
 fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
-if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"is a symlink"* ]]; then
+printf -v fx_rec_msg 'ERROR: %s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix.' \
+  "$fix_state/lightxdm/installed-dotfiles" "$fix_state/lightxdm/installed-dotfiles" "$CMD_INSTALL"
+if [[ $fx_rc -ne 1 || -s "$fix_sudo_log" || "$fx_out" != *"$fx_rec_msg"* || -e "$fix_dir/sym_dots_rec" ]]; then
   fix_ok=0
   fix_report+=" sym-dotfile-record rc=$fx_rc out=[$fx_out];"
+fi
+# Following the remedy clears the stop: --fix runs past the record and leaves no link there.
+rm -- "$fix_state/lightxdm/installed-dotfiles"
+fx_rc=0
+fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || "$fx_out" == *"$fx_rec_msg"* || -L "$fix_state/lightxdm/installed-dotfiles" ]]; then
+  fix_ok=0
+  fix_report+=" sym-dotfile-record-remedy rc=$fx_rc out=[$fx_out];"
 fi
 
 reset_fix_fixture i3

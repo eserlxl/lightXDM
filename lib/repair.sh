@@ -431,13 +431,17 @@ run_fix() {
   fix_record="$(dotfile_record_file)"
   fix_record_dir="${fix_record%/*}"
   state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
-  # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it. A symlink or a
-  # non-directory there, and a directory lightXDM cannot search, get the remedy --update and a bare --fix give.
-  if [[ $fix_record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$fix_record_dir" ]]; then
+  # Name the path at fault as --doctor does: ~/.local, ~/.local/state, $XDG_STATE_HOME or the lightxdm directory can
+  # be it. A symlink or a non-directory there, and a directory lightXDM cannot search, get the remedy --update and a
+  # bare --fix give.
+  if [[ $fix_record_parent_rc -eq 1 ]]; then
     log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$fix_record"), then re-run."
     return 1
-  elif [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
-    log "ERROR: $fix_record or its directory is a symlink; lightXDM ignores symlinks."
+  elif [[ -L "$fix_record" ]]; then
+    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
+    printf -v fix_msg 'ERROR: %s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix.' \
+      "$fix_record" "$fix_record" "$(script_cmd install.sh)"
+    log "$fix_msg"
     return 1
   elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
     log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
