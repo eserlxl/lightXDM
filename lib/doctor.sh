@@ -178,11 +178,6 @@ run_doctor() {
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   fi
-  # --recover needs a saved desktop; without one it exits "No saved install choices", so name --de.
-  recover_cmd="$install_cmd --recover"
-  [[ -n "$de" ]] || recover_cmd+=" --de <id>"
-  recover_cmd+="$home_wait"
-
   local installed_any=0
   if [[ "$choices_kind" != "not-recorded" || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
     -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
@@ -211,8 +206,18 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
+  local saved_de="$de"
   # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
   de="${2:-$de}"
+  local fix_de_arg="" refresh_cmd="$update_cmd$home_wait"
+  # --recover, --fix and --update rely on saved install choices; without one, name --de or fall back to a plain install.
+  recover_cmd="$install_cmd --recover"
+  if [[ -z "$saved_de" ]]; then
+    recover_cmd+=" --de ${de:-<id>}"
+    [[ -z "$de" ]] || fix_de_arg=" --de $de"
+    refresh_cmd="$install_cmd --no-packages --de ${de:-<id>}${dm_wait:-$home_wait}"
+  fi
+  recover_cmd+="$home_wait"
   local template="" expected_mode="" active_launcher=""
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
@@ -422,7 +427,7 @@ run_doctor() {
     elif [[ -n "$active_launcher" && -r "$active_launcher" ]] &&
       [[ "$(sha256sum <"$active_launcher")" != "$(sha256sum <"$template")" ]] &&
       dotfile_unchanged "$active_launcher" "$template"; then
-      printf -v diag_msg '%s differs from %s — apply with: %s%s' "$template" "$active_launcher" "$update_cmd" "$home_wait"
+      printf -v diag_msg '%s differs from %s — apply with: %s' "$template" "$active_launcher" "$refresh_cmd"
       diag_record_check "$json_mode" "Session template" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
@@ -518,8 +523,8 @@ run_doctor() {
               diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             else
               if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s (or: %s --setup-shell %s)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$dm_wait" "$install_cmd" "$doc_hook_kind"
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s%s (or: %s --setup-shell %s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$fix_de_arg" "$dm_wait" "$install_cmd" "$doc_hook_kind"
               else
                 printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
@@ -547,8 +552,8 @@ run_doctor() {
           *)
             if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
               if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$dm_wait"
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s%s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$fix_de_arg" "$dm_wait"
               else
                 printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
@@ -690,10 +695,7 @@ run_doctor() {
     esac
   done
   if [[ ${#outdated_files[@]} -gt 0 ]]; then
-    # --update needs a saved desktop; without one, a plain install records it and refreshes the same files.
-    local outdated_cmd="$update_cmd$home_wait"
-    [[ -n "$de" ]] || outdated_cmd="$install_cmd --no-packages --de <id>${dm_wait:-$home_wait}"
-    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$outdated_cmd"
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$refresh_cmd"
     diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
@@ -743,7 +745,7 @@ run_doctor() {
       ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
       helper_issues+=("$helper_dot is missing")
       helper_restore_cmd="$install_cmd --fix"
-      [[ -n "$de" ]] || helper_restore_cmd+=" --de <id>"
+      [[ -n "$saved_de" ]] || helper_restore_cmd+=" --de ${de:-<id>}"
       helper_restore_cmd+="$dm_wait"
     fi
   done
@@ -924,7 +926,7 @@ run_doctor() {
         -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
       # As --update decides (start_update_run): pacman's log can rule out a merge.
       if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
-        if [[ -n "$de" ]]; then
+        if [[ -n "$saved_de" ]]; then
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
             "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
         else
@@ -1103,7 +1105,7 @@ run_doctor() {
         ;;
       stale-non-gnome)
         # The message ends with its --fix remedy.
-        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG${dm_wait:-$home_wait}"
+        diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG$fix_de_arg${dm_wait:-$home_wait}"
         warnings=$((warnings + 1))
         ;;
       other-user)
@@ -1135,7 +1137,7 @@ run_doctor() {
         if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
           printf -v diag_msg 'missing %s referenced by %s — restore with: %s %s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
         else
-          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
+          printf -v diag_msg 'missing %s referenced by %s — fix with: %s --fix%s%s' "$GNOME_SESSION_TYPE_DEST" "$LOGIN_FILE" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -1145,8 +1147,8 @@ run_doctor() {
           printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then restore with: %s %s" \
             "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
         else
-          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s" \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "${dm_wait:-$home_wait}"
+          printf -v diag_msg "incomplete GNOME session-type block in %s — remove lightXDM's GNOME lines by hand or restore %s.lightxdm.bak, then fix with: %s --fix%s%s" \
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
         fi
         diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
         issues=$((issues + 1))
@@ -1161,7 +1163,7 @@ run_doctor() {
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         else
-          printf -v diag_msg '%s — fix with: %s --fix%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "${dm_wait:-$home_wait}"
+          printf -v diag_msg '%s — fix with: %s --fix%s%s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
@@ -1244,9 +1246,9 @@ run_doctor() {
         ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
       done
       [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
-      # --fix records the unit so uninstall.sh can re-enable it; it needs a saved desktop.
+      # --fix records the unit so uninstall.sh can re-enable it; without a saved desktop, name --de.
       if [[ -n "$de" ]]; then
-        printf -v diag_msg '%s enabled — disable with: %s --fix%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$home_wait" "${dm_disable_units% }" "$dm_relink"
+        printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
       else
         printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
       fi
@@ -1303,7 +1305,9 @@ run_doctor() {
     # passwordless autologin never supplies; flag it even for drop-ins written
     # before enable-autologin.sh learned to warn about it.
     if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
-      auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $(script_cmd install.sh) --login-mode password")
+      local homed_cmd="$install_cmd --login-mode password"
+      [[ -n "$saved_de" ]] || homed_cmd+=" --de ${de:-<id>}"
+      auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $homed_cmd")
     fi
     if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
       if [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
@@ -1385,6 +1389,10 @@ run_doctor() {
     doctor_x11_target=1
   fi
   if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+    if [[ -n "$fix_de_arg" ]]; then
+      local xauth_fix_from=" — run $install_cmd --fix to "
+      diag_msg="${diag_msg//"$xauth_fix_from"/" — run $install_cmd --fix$fix_de_arg to "}"
+    fi
     diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi

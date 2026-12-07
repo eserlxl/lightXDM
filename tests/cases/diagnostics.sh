@@ -6514,3 +6514,430 @@ else
   fail "install.sh --status machine-login ownership reproduce args: $status_owner_repro_out"
 fi
 rm -rf "$TMP_DIR/status_owner_reproduce"
+
+# ---------------------------------------------------------------------------
+# --fix --de xfce without saved install-choices prints only remedies that run
+# without install-choices, while runs with saved choices keep existing output
+# ---------------------------------------------------------------------------
+fix_no_choices_remedies_case() (
+  local root="$TMP_DIR/fix_no_choices_remedies"
+  local home="$root/home" state="$root/state" etc="$root/etc" sysroot="$root/sysroot" bin="$root/bin"
+  local owner_file="$etc/lightxdm/owner-uid" sudo_log="$root/sudo.log"
+  local login_file="$etc/pam.d/login" gnome_conf="$etc/lightxdm/gnome-session-type.conf"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local other_uid="$((caller_uid + 1))"
+  local -a actor_env=(-u SUDO_UID)
+  if [[ $EUID -eq 0 ]]; then
+    actor_env=(SUDO_UID="$caller_uid")
+  fi
+
+  rm -rf -- "$root"
+  mkdir -p "$sysroot/usr/lib/security" "$bin"
+  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -gn) printf 'users\n' ;;
+  -nG) printf 'users wheel\n' ;;
+  *) printf '%s\n' "${FIX_NC_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FIX_NC_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  is-enabled:sddm.service) printf '%s\n' "${FIX_NC_SDDM_STATE:-disabled}" ;;
+  is-enabled:*) printf 'disabled\n' ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\nsddm.service %s\n' "${FIX_NC_SDDM_STATE:-disabled}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:%s\n' "${2:-testuser}" "${FIX_NC_UID:-1000}" "${FIX_NC_UID:-1000}" "${HOME:-/tmp}" "${FIX_NC_SHELL:-/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -Qqo) printf 'pambase\n' ;;
+  -Qii) printf '%s [unmodified]\n' "${LOGIN_FILE:-/etc/pam.d/login}" ;;
+  -T) exit 0 ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
+  cat >"$bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${FIX_NC_HOMED:-0}" == 1 && "${1:-}" == inspect ]]; then
+  echo "User $2 (60001)"
+  exit 0
+fi
+exit 1
+EOF
+  cat >"$bin/locale" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-a" ]]; then
+  printf 'C\nC.utf8\nPOSIX\nen_US.utf8\n'
+  exit 0
+fi
+exit 1
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/lightxdm-update"
+  chmod +x "$bin/id" "$bin/sudo" "$bin/systemctl" "$bin/getent" "$bin/pacman" \
+    "$bin/startx" "$bin/startxfce4" "$bin/homectl" "$bin/locale" "$bin/lightxdm-update"
+
+  reset_fix_nc_fixture() {
+    rm -rf -- "$home" "$state" "$etc" "$sudo_log" "$root/gpg-target" "$root/xauth"
+    mkdir -p "$home/.config/lightxdm" "$home/.config/autostart" "$state/lightxdm" \
+      "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d"
+    chmod 755 "$etc/lightxdm"
+    printf '%s\n' "$other_uid" >"$owner_file"
+    chmod 644 "$owner_file"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+    chmod 755 "$home/.xinitrc"
+    install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+    install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/$gpg_tty_entry"
+    printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+    cp "$REPO_ROOT/pam/gnome-session-type.conf" "$gnome_conf"
+    cat >"$login_file" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$gnome_conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+    sha256sum <"$login_file" | awk '{print $1}' >"$etc/lightxdm/pam-login-base"
+    cat >"$login_file.lightxdm.bak" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+  }
+
+  run_fix_nc() {
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR \
+      -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u ZDOTDIR -u GNUPGHOME -u XAUTHORITY \
+      "${actor_env[@]}" \
+      HOME="$home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$login_file" \
+      GNOME_SESSION_TYPE_DEST="$gnome_conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      OVERRIDE_DIR="$etc/getty@tty1.service.d" \
+      FIX_NC_UID="$caller_uid" \
+      FIX_NC_SUDO_LOG="$sudo_log" \
+      XAUTHORITY_FILE="${FIX_NC_XAUTH:-}" \
+      LOCALE_CONF="$LOCALE_CONF" \
+      NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" \
+      KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+      KBD_MODEL_MAP="$KBD_MODEL_MAP" \
+      VCONSOLE_CONF=/nonexistent \
+      X11_KEYBOARD_CONF=/nonexistent \
+      KXKB_CONF=/nonexistent \
+      GSETTINGS_BIN=/nonexistent \
+      XFCE_KEYBOARD_CONF=/nonexistent \
+      LXQT_KEYBOARD_CONF=/nonexistent \
+      SWAY_CONF=/nonexistent \
+      HYPRLAND_CONF=/nonexistent \
+      LIGHT_LOCKER_BIN=/nonexistent \
+      PACMAN_LOG_FILE="$root/nonexistent-pacman.log" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  run_fix_nc_doctor() {
+    # shellcheck disable=SC2016 # $1 and $2 are expanded by the inner bash -c shell
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR \
+      -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u ZDOTDIR -u GNUPGHOME -u XAUTHORITY \
+      "${actor_env[@]}" \
+      HOME="$home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$login_file" \
+      GNOME_SESSION_TYPE_DEST="$gnome_conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      OVERRIDE_DIR="$etc/getty@tty1.service.d" \
+      FIX_NC_UID="$caller_uid" \
+      FIX_NC_SUDO_LOG="$sudo_log" \
+      XAUTHORITY_FILE="${FIX_NC_XAUTH:-}" \
+      LOCALE_CONF="$LOCALE_CONF" \
+      NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET" \
+      KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR" \
+      KBD_MODEL_MAP="$KBD_MODEL_MAP" \
+      VCONSOLE_CONF=/nonexistent \
+      X11_KEYBOARD_CONF=/nonexistent \
+      KXKB_CONF=/nonexistent \
+      GSETTINGS_BIN=/nonexistent \
+      XFCE_KEYBOARD_CONF=/nonexistent \
+      LXQT_KEYBOARD_CONF=/nonexistent \
+      SWAY_CONF=/nonexistent \
+      HYPRLAND_CONF=/nonexistent \
+      LIGHT_LOCKER_BIN=/nonexistent \
+      PACMAN_LOG_FILE="$root/nonexistent-pacman.log" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash -c 'source "$1/install.sh"; run_doctor "" "$2"' _ "$REPO_ROOT" "$1"
+  }
+
+  local out="" rc=0 bp_sum="" xi_sum="" dry_args="" dry_out="" dry_rc=0
+
+  # 1. End-to-end --fix --de xfce without install-choices: session template, outdated dotfiles,
+  #    symlinked helper, stale non-GNOME PAM, enabled DM, and systemd-homed autologin all print
+  #    remedies with --de xfce (never bare --fix, --recover, --login-mode password, or lightxdm-update).
+  reset_fix_nc_fixture
+  printf '\n# older recorded bundled bash_profile version\n' >>"$home/.bash_profile"
+  bp_sum="$(sha256sum <"$home/.bash_profile")"
+  xi_sum="$(sha256sum <"$home/.xinitrc")"
+  printf '%s  .bash_profile\n%s  .xinitrc\n' "${bp_sum%% *}" "${xi_sum%% *}" >"$state/lightxdm/installed-dotfiles"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.config/lightxdm/.xinitrc-xfce"
+  printf '\n# unapplied user template edit\n' >>"$home/.config/lightxdm/.xinitrc-xfce"
+  chmod 755 "$home/.config/lightxdm/.xinitrc-xfce"
+  cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$root/gpg-target"
+  chmod 744 "$root/gpg-target"
+  ln -sf "$root/gpg-target" "$home/.gpg-agent-gnome"
+  cat >"$etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \u' --noclear --autologin testuser %I $TERM
+EOF
+
+  rc=0
+  out="$(FIX_NC_SDDM_STATE=enabled FIX_NC_HOMED=1 run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -s "$sudo_log" ||
+    "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: $CMD_INSTALL --no-packages --de xfce)"* ||
+    "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de xfce)"* ||
+    "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover --de xfce)"* ||
+    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce)"* ||
+    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service))"* ||
+    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce)"* ||
+    "$out" == *"lightxdm-update"* || "$out" == *"--update"* || "$out" == *"--de <id>"* ||
+    "$out" == *"--fix)"* || "$out" == *"--fix ("* ]]; then
+    echo "fix without choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # Every remedy printed above runs cleanly without install-choices (--dry-run).
+  for dry_args in "--no-packages --de xfce --dry-run" "--recover --de xfce --dry-run" "--fix --de xfce --dry-run"; do
+    dry_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    dry_out="$(run_fix_nc $dry_args 2>&1)" || dry_rc=$?
+    if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
+      echo "printed remedy [$dry_args] failed without choices (rc=$dry_rc): $dry_out"
+      return 1
+    fi
+  done
+  printf '%s\n' "$caller_uid" >"$owner_file"
+  dry_rc=0
+  dry_out="$(run_fix_nc --login-mode password --de xfce --dry-run 2>&1)" || dry_rc=$?
+  printf '%s\n' "$other_uid" >"$owner_file"
+  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
+    echo "printed remedy [--login-mode password --de xfce --dry-run] failed without choices (rc=$dry_rc): $dry_out"
+    return 1
+  fi
+
+  # Same fixture with saved install-choices keeps the existing bare commands and lightxdm-update.
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(FIX_NC_SDDM_STATE=enabled FIX_NC_HOMED=1 run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -s "$sudo_log" ||
+    "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: lightxdm-update)"* ||
+    "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: lightxdm-update)"* ||
+    "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover)"* ||
+    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix)"* ||
+    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service))"* ||
+    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password)"* ||
+    "$out" == *"--de xfce"* ]]; then
+    echo "fix with saved choices changed output (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2. Remaining PAM GNOME session-type variants and PAM .pacnew via --fix --de xfce.
+  reset_fix_nc_fixture
+  rm -f "$gnome_conf"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+    echo "block-present-missing-file without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix)"* ]]; then
+    echo "block-present-missing-file with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  reset_fix_nc_fixture
+  sed -i '/gnome-session-type\.conf/d' "$login_file"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+    echo "edited-block without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix)"* ]]; then
+    echo "edited-block with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  reset_fix_nc_fixture
+  sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$login_file"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+    echo "file-without-block without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix)"* ]]; then
+    echo "file-without-block with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  reset_fix_nc_fixture
+  cat >"$login_file" <<'EOF'
+#%PAM-1.0
+# updated pambase
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+  : >"$login_file.pacnew"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only --de xfce)"* ||
+    "$out" == *"lightxdm-update"* || "$out" == *"--update"* ]]; then
+    echo "pacnew without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf '%s\n' "$caller_uid" >"$owner_file"
+  dry_rc=0
+  dry_out="$(run_fix_nc --pam-only --de xfce --dry-run 2>&1)" || dry_rc=$?
+  printf '%s\n' "$other_uid" >"$owner_file"
+  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
+    echo "printed remedy [--pam-only --de xfce --dry-run] failed without choices (rc=$dry_rc): $dry_out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only --de xfce)"* ]]; then
+    echo "pacnew with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 3. Direct run_doctor "" xfce for branches --fix repairs upfront (missing/outdated zsh hook,
+  #    missing helper dotfile, and stale Xauthority lock).
+  reset_fix_nc_fixture
+  rc=0
+  out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Login shell auto-start: FAIL (zsh login shell lacks TTY1 auto-start block in ~/.zprofile — run: $CMD_INSTALL --setup-shell zsh (or: $CMD_INSTALL --fix --de xfce))"* ]]; then
+    echo "missing zsh without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Login shell auto-start: FAIL (zsh login shell lacks TTY1 auto-start block in ~/.zprofile — run: $CMD_INSTALL --setup-shell zsh (or: $CMD_INSTALL --fix))"* ]]; then
+    echo "missing zsh with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  rm -f "$state/lightxdm/install-choices"
+  printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'exec startx' '# <<< lightXDM TTY1 auto-start <<<' >"$home/.zprofile"
+  rc=0
+  out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Login shell auto-start: WARN (zsh TTY1 auto-start block in ~/.zprofile is outdated — refresh with: $CMD_INSTALL --fix --de xfce (or: $CMD_INSTALL --setup-shell zsh))"* ]]; then
+    echo "outdated zsh without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Login shell auto-start: WARN (zsh TTY1 auto-start block in ~/.zprofile is outdated — refresh with: $CMD_INSTALL --fix (or: $CMD_INSTALL --setup-shell zsh))"* ]]; then
+    echo "outdated zsh with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  reset_fix_nc_fixture
+  rm -f "$home/.gpg-agent-gnome"
+  rc=0
+  out="$(run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Helper dotfiles: FAIL ($home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+    echo "missing helper without choices failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rc=0
+  out="$(run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Helper dotfiles: FAIL ($home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix)"* ]]; then
+    echo "missing helper with choices failed (rc=$rc): $out"
+    return 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    reset_fix_nc_fixture
+    mkdir -p "$root/xauth"
+    : >"$root/xauth/locked_xauth-c"
+    age_xauthority_lock "$root/xauth/locked_xauth-c"
+    rc=0
+    out="$(FIX_NC_XAUTH="$root/xauth/locked_xauth" run_fix_nc_doctor xfce 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Xauthority: WARN (possibly stale xauth lock $root/xauth/locked_xauth-c — run $CMD_INSTALL --fix --de xfce to recheck before removal)"* ]]; then
+      echo "stale xauth without choices failed (rc=$rc): $out"
+      return 1
+    fi
+    printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+    rc=0
+    out="$(FIX_NC_XAUTH="$root/xauth/locked_xauth" run_fix_nc_doctor xfce 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Xauthority: WARN (possibly stale xauth lock $root/xauth/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal)"* ]]; then
+      echo "stale xauth with choices failed (rc=$rc): $out"
+      return 1
+    fi
+  fi
+
+  if [[ -s "$sudo_log" ]]; then
+    echo "unexpected sudo invocation: $(<"$sudo_log")"
+    return 1
+  fi
+)
+if fix_no_choices_out="$(fix_no_choices_remedies_case 2>&1)"; then
+  pass "install.sh --fix --de xfce without saved install-choices prints only remedies that run as printed and keeps output with saved choices unchanged"
+else
+  fail "install.sh --fix without saved install-choices remedies: $fix_no_choices_out"
+fi
+rm -rf "$TMP_DIR/fix_no_choices_remedies"
