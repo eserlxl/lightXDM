@@ -80,6 +80,24 @@ When = PostTransaction
 Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh
 """
 
+VALID_MODULE_DOCS = """\
+# Development
+
+## Project Structure
+```
+lightXDM/
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh)
+├── docs/
+```
+
+- **Lint entries:** `lib/common.sh` and `lib/status.sh` are listed
+  in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
+
+### `lib/common.sh` (shared helpers)
+
+### `lib/status.sh` (extracted: installer status inspection)
+"""
+
 
 def _create_valid_fixture(root: Path) -> None:
     """Populate a minimal valid repository tree under root."""
@@ -104,6 +122,7 @@ def _create_valid_fixture(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "README.md").write_text("# lightXDM\n", encoding="utf-8")
+    (root / "docs" / "development.md").write_text(VALID_MODULE_DOCS, encoding="utf-8")
     (root / "uninstall.sh").write_text(
         '#!/usr/bin/env bash\n'
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
@@ -137,6 +156,16 @@ def _create_valid_fixture(root: Path) -> None:
         "py_vm_output=\"$(PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s \"$REPO_ROOT/tests\" -p \"test_*.py\" 2>&1)\"\n",
         encoding="utf-8",
     )
+
+
+def _write_lib_module(root: Path, name: str) -> None:
+    """Create lib/<name> and list it in each module list of the fixture's docs/development.md."""
+    (root / "lib" / name).write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    doc = root / "docs" / "development.md"
+    text = doc.read_text(encoding="utf-8")
+    text = text.replace("(common.sh, ", f"(common.sh, {name}, ", 1)
+    text = text.replace("- **Lint entries:** ", f"- **Lint entries:** `lib/{name}`, ", 1)
+    doc.write_text(f"{text}\n### `lib/{name}`\n", encoding="utf-8")
 
 
 def _fixture_env(root: Path) -> dict[str, str]:
@@ -183,7 +212,7 @@ class RepoIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _create_valid_fixture(root)
-            (root / "docs").rmdir()
+            shutil.rmtree(root / "docs")
             proc = _run_integrity(root)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("source directory missing: docs", proc.stderr)
@@ -271,7 +300,7 @@ class RepoIntegrityTests(unittest.TestCase):
                 "missing runtime path: /usr/share/lightxdm/lib/uninstall-home.sh (from lib/uninstall-home.sh)",
                 missing_uninstall.stderr,
             )
-            (root / "lib" / "uninstall-home.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            _write_lib_module(root, "uninstall-home.sh")
             self.assertEqual(_run_integrity(root).returncode, 0)
 
             # install.sh sourcing via `source` with `dirname --` and compound statements
@@ -292,8 +321,8 @@ class RepoIntegrityTests(unittest.TestCase):
                 "missing runtime path: /usr/share/lightxdm/lib/repair.sh (from lib/repair.sh)",
                 missing_install.stderr,
             )
-            (root / "lib" / "doctor.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-            (root / "lib" / "repair.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            _write_lib_module(root, "doctor.sh")
+            _write_lib_module(root, "repair.sh")
             self.assertEqual(_run_integrity(root).returncode, 0)
 
             # enable-autologin.sh sourcing via `${SCRIPT_DIR}/lib/<area>.sh`
@@ -308,7 +337,7 @@ class RepoIntegrityTests(unittest.TestCase):
                 "missing runtime path: /usr/share/lightxdm/lib/autologin-extra.sh (from lib/autologin-extra.sh)",
                 missing_auto.stderr,
             )
-            (root / "lib" / "autologin-extra.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            _write_lib_module(root, "autologin-extra.sh")
             self.assertEqual(_run_integrity(root).returncode, 0)
 
             # Comments, heredocs, and quoted strings must not trigger false positives.
@@ -374,7 +403,7 @@ class RepoIntegrityTests(unittest.TestCase):
             )
 
             # Excluding an unsourced library file does not fail launcher path checks.
-            (root / "lib" / "unused.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            _write_lib_module(root, "unused.sh")
             yaml_path.write_text(
                 BASE_YAML.replace(lib_block, lib_block + "  exclude: [unused.sh]\n"),
                 encoding="utf-8",
@@ -395,7 +424,7 @@ class RepoIntegrityTests(unittest.TestCase):
                 + '. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-home.sh"\n',
                 encoding="utf-8",
             )
-            (root / "lib" / "uninstall-home.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            _write_lib_module(root, "uninstall-home.sh")
             untracked = _run_integrity(root)
             self.assertNotEqual(untracked.returncode, 0)
             self.assertIn(
@@ -1012,6 +1041,55 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
 
     @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
+    def test_module_docs_list_every_lib_module(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            complete = _run_integrity(root)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
+
+            (root / "lib" / "x.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            undocumented = _run_integrity(root)
+            self.assertNotEqual(undocumented.returncode, 0)
+            self.assertIn("docs/development.md Project Structure lib/ comment does not list x.sh", undocumented.stderr)
+            self.assertIn("docs/development.md Lint entries bullet does not list lib/x.sh", undocumented.stderr)
+            self.assertIn("docs/development.md has no '### `lib/x.sh`' section", undocumented.stderr)
+            (root / "lib" / "x.sh").unlink()
+
+            doc = root / "docs" / "development.md"
+            dropped = {
+                "Project Structure lib/ comment does not list status.sh": ("common.sh, status.sh)", "common.sh)"),
+                "Lint entries bullet does not list lib/status.sh": (
+                    "`lib/common.sh` and `lib/status.sh` are listed",
+                    "`lib/common.sh` is listed",
+                ),
+                "has no '### `lib/status.sh`' section": ("### `lib/status.sh`", "### lib status"),
+            }
+            for expected, (old, new) in dropped.items():
+                with self.subTest(expected=expected):
+                    self.assertIn(old, VALID_MODULE_DOCS)
+                    doc.write_text(VALID_MODULE_DOCS.replace(old, new), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(f"docs/development.md {expected}", proc.stderr)
+                    self.assertEqual(proc.stderr.count("docs/development.md"), 1, proc.stderr)
+
+            # A module named after the Lint entries bullet does not count as a lint entry.
+            doc.write_text(
+                VALID_MODULE_DOCS.replace(
+                    "  in `scripts=()`", "\nSee `lib/status.sh`.\n  in `scripts=()`"
+                ).replace("`lib/common.sh` and `lib/status.sh` are listed", "`lib/common.sh` is listed"),
+                encoding="utf-8",
+            )
+            outside_bullet = _run_integrity(root)
+            self.assertNotEqual(outside_bullet.returncode, 0)
+            self.assertIn("Lint entries bullet does not list lib/status.sh", outside_bullet.stderr)
+
+            doc.unlink()
+            missing = _run_integrity(root)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Missing module documentation: docs/development.md", missing.stderr)
+
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

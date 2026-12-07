@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Validate lightXDM packaging manifests, frozen SHA-256 files, and bytecode-free Python calls."""
+"""Validate lightXDM packaging manifests, frozen SHA-256 files, bytecode-free Python calls, and module docs."""
 
 from __future__ import annotations
 
@@ -73,6 +73,14 @@ LAUNCHER_TARGET_RE = re.compile(
 SOURCED_LIB_RE = re.compile(
     r'^[ \t]*(?:\.|source)[ \t]+"(?:\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)|\$\{?SCRIPT_DIR\}?)/lib/([A-Za-z0-9_][A-Za-z0-9_./-]*\.sh)"'
 )
+MODULE_DOCS_PATH = "docs/development.md"
+# lib/x11-startup.sh renders the bundled X11 launchers rather than holding functions extracted from
+# install.sh, so the "Script modules" text describes it instead of a heading of its own.
+MODULE_DOCS_NO_HEADING = {"x11-startup.sh"}
+STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
+MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
+LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
+MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
 HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
 HOOK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
@@ -1000,6 +1008,51 @@ def check_no_bytecode_artifacts(root: Path, errors: list[str]) -> None:
                 errors.append(f"Unexpected Python bytecode file present: {rel}")
 
 
+def check_module_docs(root: Path, errors: list[str]) -> None:
+    """Check that docs/development.md names every tracked lib/*.sh module in each of its module lists."""
+    doc_path = root / MODULE_DOCS_PATH
+    if not doc_path.is_file():
+        errors.append(f"Missing module documentation: {MODULE_DOCS_PATH}")
+        return
+    try:
+        package_files = _package_source_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        errors.append(f"Cannot list lib modules: {exc}")
+        return
+    modules = sorted(path.name for path in package_files if path.parent == Path("lib") and path.suffix == ".sh")
+
+    structure: set[str] | None = None
+    lint_entries: set[str] | None = None
+    headings: set[str] = set()
+    in_lint_bullet = False
+    for line in doc_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("- **Lint entries:**"):
+            in_lint_bullet = True
+            lint_entries = set()
+        elif in_lint_bullet and (not line.strip() or not line.startswith(" ")):
+            in_lint_bullet = False
+        if in_lint_bullet and lint_entries is not None:
+            lint_entries.update(LINT_ENTRY_MODULE_RE.findall(line))
+        match = STRUCTURE_LIB_LINE_RE.match(line)
+        if match and structure is None:
+            structure = set(MODULE_NAME_RE.findall(match.group(1)))
+        match = MODULE_HEADING_RE.match(line)
+        if match:
+            headings.add(match.group(1))
+
+    if structure is None:
+        errors.append(f"{MODULE_DOCS_PATH} Project Structure has no commented lib/ line")
+    if lint_entries is None:
+        errors.append(f"{MODULE_DOCS_PATH} has no '- **Lint entries:**' bullet")
+    for name in modules:
+        if structure is not None and name not in structure:
+            errors.append(f"{MODULE_DOCS_PATH} Project Structure lib/ comment does not list {name}")
+        if lint_entries is not None and name not in lint_entries:
+            errors.append(f"{MODULE_DOCS_PATH} Lint entries bullet does not list lib/{name}")
+        if name not in headings and name not in MODULE_DOCS_NO_HEADING:
+            errors.append(f"{MODULE_DOCS_PATH} has no '### `lib/{name}`' section")
+
+
 def check_repo_integrity(root: Path) -> list[str]:
     """Run all repository integrity checks against root and return a list of error strings."""
     errors: list[str] = []
@@ -1008,13 +1061,17 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_frozen_checksums(root, errors)
     check_python_invocations(root, errors)
     check_no_bytecode_artifacts(root, errors)
+    check_module_docs(root, errors)
     return errors
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for repository integrity checks."""
     parser = argparse.ArgumentParser(
-        description="Verify aurgen manifest, ALPM hook path, frozen SHA-256 checksums, and -B Python hygiene."
+        description=(
+            "Verify aurgen manifest, ALPM hook path, frozen SHA-256 checksums, -B Python hygiene, "
+            "and the lib/ module lists in docs/development.md."
+        )
     )
     parser.add_argument(
         "--root",
