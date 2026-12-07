@@ -37,9 +37,6 @@ record_shell_hook() {
   local -a lines=() kept=()
   file="$(shell_hook_record_file)"
   dir="${file%/*}"
-  # Even a default or already recorded hook writes its launch counter under this root.
-  remember_state_home "$dir"
-  [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
   state_path_is_safe "$file" || parent_rc=$?
   if [[ $parent_rc -eq 1 ]]; then
     log "WARNING: Refusing symlinked state directory for shell hook record: $dir"
@@ -48,13 +45,16 @@ record_shell_hook() {
     log "WARNING: Refusing non-directory state path for shell hook record: $dir"
     return 0
   fi
+  # Even a default or already recorded hook writes its launch counter under this root.
+  remember_state_home "$dir"
+  [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
   read_record_lines "$file" lines || return 1
   for line in "${lines[@]}"; do
     [[ -n "$line" ]] || continue
     [[ "$line" != "$rel" ]] || return 0
     kept+=("$line")
   done
-  if ! { mkdir -p -- "$dir" && state_path_is_safe "$file" &&
+  if ! { ensure_user_state_dir "$dir" && state_path_is_safe "$file" &&
     tmp="$(mktemp "$dir/.installed-shell-hooks.XXXXXX")" &&
     { if [[ ${#kept[@]} -gt 0 ]]; then printf '%s\n' "${kept[@]}" "$rel"; else printf '%s\n' "$rel"; fi; } >"$tmp" &&
     chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then

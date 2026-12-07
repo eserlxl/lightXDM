@@ -2661,6 +2661,18 @@ remember_state_home() {
   fi
 }
 
+# Create the user's lightxdm state directory mode 0700 regardless of umask, leaving an existing directory as it is.
+ensure_user_state_dir() {
+  local dir="$1" parent="${1%/*}"
+  if [[ -d "$dir" && ! -L "$dir" ]]; then
+    return 0
+  fi
+  if [[ -n "$parent" && "$parent" != "$dir" ]]; then
+    mkdir -p -- "$parent" || return 1
+  fi
+  mkdir -m 700 -- "$dir" 2>/dev/null || [[ -d "$dir" && ! -L "$dir" ]]
+}
+
 # Where lightXDM keeps the hash of what it last wrote into each home dotfile, so --update can tell
 # its own unchanged copy from the user's edit.
 dotfile_record_file() {
@@ -2701,7 +2713,7 @@ record_dotfile() {
   for line in "${lines[@]}"; do
     [[ "${line:66}" == "$rel" ]] || kept+=("$line")
   done
-  mkdir -p -- "$dir" || return 1
+  ensure_user_state_dir "$dir" || return 1
   state_path_is_safe "$file" || return 1
   if ! { tmp="$(mktemp "$dir/.installed-dotfiles.XXXXXX")" &&
     printf '%s\n' "${kept[@]}" "${sum%% *}  $rel" >"$tmp" &&
@@ -4353,7 +4365,7 @@ save_install_choices() {
   if ! is_builtin_de_id "$1" && needs_gnome_session_type "$1"; then
     content+=$'gnome_session_type=1\n'
   fi
-  if ! { state_path_is_safe "$file" && mkdir -p -- "$dir" && state_path_is_safe "$file" &&
+  if ! { state_path_is_safe "$file" && ensure_user_state_dir "$dir" && state_path_is_safe "$file" &&
     tmp="$(mktemp "$dir/.install-choices.XXXXXX")" &&
     printf '%s' "$content" >"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
     [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true

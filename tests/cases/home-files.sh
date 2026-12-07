@@ -4798,3 +4798,167 @@ assert any("cannot read " in n and "pub_pamd/login" in n for n in d["autologin"]
     fail "enable-autologin.sh unsearchable LOGIN_FILE status (direct=$auto_direct_rc:$auto_direct_out | sym=$auto_sym_rc:$auto_sym_out | miss=$auto_miss_rc:$auto_miss_out | json=$auto_sym_json)"
   fi
 fi
+
+# User state directories created under umask 002 end up 0700 so the login crash-loop guard
+# accepts them; pre-existing directories keep their mode; unsafe XDG_STATE_HOME is never remembered.
+state_umask_dir="$TMP_DIR/state_dir_umask"
+state_umask_report="$state_umask_dir/report"
+mkdir -p "$state_umask_dir/bin"
+cat >"$state_umask_dir/bin/tty" <<'EOF'
+#!/usr/bin/env bash
+printf '/dev/tty1\n'
+EOF
+cat >"$state_umask_dir/bin/startx" <<'EOF'
+#!/usr/bin/env bash
+printf 'startx\n' >>"$HOME/launch.log"
+EOF
+chmod +x "$state_umask_dir/bin/tty" "$state_umask_dir/bin/startx"
+: >"$state_umask_report"
+
+if (
+  umask 002
+  # 1. Fresh state directories created by each writer under umask 002 are mode 0700,
+  # and dotfiles/.bash_profile writes the persistent crash-loop counter there instead of skipping it.
+  for writer in dotfile choices hook default; do
+    case_home="$state_umask_dir/$writer/home"
+    case_rt="$state_umask_dir/$writer/runtime"
+    mkdir -p "$case_home"
+    mkdir -m 700 "$case_rt"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$case_home/.bash_profile"
+    export HOME="$case_home"
+    if [[ "$writer" == default ]]; then
+      unset XDG_STATE_HOME
+      case_state="$case_home/.local/state"
+    else
+      case_state="$state_umask_dir/$writer/xdg/state"
+      export XDG_STATE_HOME="$case_state"
+    fi
+    case "$writer" in
+      dotfile | default)
+        record_dotfile "$case_home/.bash_profile" >/dev/null 2>&1 || {
+          printf 'writer %s failed\n' "$writer" >"$state_umask_report"
+          exit 1
+        }
+        ;;
+      choices)
+        save_install_choices i3 1 >/dev/null 2>&1 || {
+          printf 'writer %s failed\n' "$writer" >"$state_umask_report"
+          exit 1
+        }
+        ;;
+      hook)
+        record_shell_hook "custom/.zprofile" >/dev/null 2>&1 || {
+          printf 'writer %s failed\n' "$writer" >"$state_umask_report"
+          exit 1
+        }
+        ;;
+    esac
+    dir_mode="$(stat -c '%a' -- "$case_state/lightxdm" 2>/dev/null || true)"
+    if [[ "$dir_mode" != "700" ]]; then
+      printf '%s created state dir with mode %s (expected 700)\n' "$writer" "$dir_mode" >"$state_umask_report"
+      exit 1
+    fi
+    if [[ "$writer" == default ]]; then
+      if [[ -e "$case_home/.lightxdm-state-home" || -L "$case_home/.lightxdm-state-home" ]]; then
+        printf 'default writer unexpectedly created .lightxdm-state-home\n' >"$state_umask_report"
+        exit 1
+      fi
+    elif [[ ! -f "$case_home/.lightxdm-state-home" || "$(<"$case_home/.lightxdm-state-home")" != "$case_state" ]]; then
+      printf '%s did not remember safe XDG_STATE_HOME\n' "$writer" >"$state_umask_report"
+      exit 1
+    fi
+    # Include a valid XDG_RUNTIME_DIR too, so a refused persistent directory would silently
+    # fall back to the runtime counter instead of writing startx-attempts.
+    env_args=(HOME="$case_home" XDG_RUNTIME_DIR="$case_rt" PATH="$state_umask_dir/bin:/usr/bin:/bin" TERM=dumb)
+    [[ "$writer" == default ]] || env_args+=(XDG_STATE_HOME="$case_state")
+    launch_rc=0
+    # shellcheck disable=SC2016 # expanded inside the isolated child shell
+    env -i "${env_args[@]}" bash -iu -c '
+      exec 2>"$HOME/profile.err"
+      PATH=$2
+      : >"$HOME/launch.log"
+      source "$1"
+    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$state_umask_dir/bin:/usr/bin:/bin" >/dev/null 2>&1 || launch_rc=$?
+    attempts_file="$case_state/lightxdm/startx-attempts"
+    if [[ $launch_rc -ne 0 || ! -f "$case_home/launch.log" || "$(<"$case_home/launch.log")" != "startx" ||
+      -s "$case_home/profile.err" || ! -s "$attempts_file" || -e "$case_rt/lightxdm-startx-attempts" ]]; then
+      printf '%s launcher counter check failed (rc=%s log=%s err=%s persistent=%s rt=%s)\n' \
+        "$writer" "$launch_rc" "$(cat "$case_home/launch.log" 2>/dev/null || true)" \
+        "$(cat "$case_home/profile.err" 2>/dev/null || true)" \
+        "$(cat "$attempts_file" 2>/dev/null || echo MISSING)" \
+        "$(cat "$case_rt/lightxdm-startx-attempts" 2>/dev/null || echo absent)" >"$state_umask_report"
+      exit 1
+    fi
+  done
+
+  # 2. Pre-existing lightxdm state directories keep their existing mode across all three writers.
+  keep_home="$state_umask_dir/keep/home"
+  keep_state="$state_umask_dir/keep/state"
+  mkdir -p "$keep_home" "$keep_state/lightxdm"
+  chmod 755 -- "$keep_state/lightxdm"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$keep_home/.bash_profile"
+  export HOME="$keep_home" XDG_STATE_HOME="$keep_state"
+  record_dotfile "$keep_home/.bash_profile" >/dev/null 2>&1 || {
+    printf 'keep record_dotfile failed\n' >"$state_umask_report"
+    exit 1
+  }
+  save_install_choices i3 1 >/dev/null 2>&1 || {
+    printf 'keep save_install_choices failed\n' >"$state_umask_report"
+    exit 1
+  }
+  record_shell_hook "custom/.zprofile" >/dev/null 2>&1 || {
+    printf 'keep record_shell_hook failed\n' >"$state_umask_report"
+    exit 1
+  }
+  keep_mode="$(stat -c '%a' -- "$keep_state/lightxdm" 2>/dev/null || true)"
+  if [[ "$keep_mode" != "755" || ! -f "$keep_state/lightxdm/installed-dotfiles" ||
+    ! -f "$keep_state/lightxdm/install-choices" || ! -f "$keep_state/lightxdm/installed-shell-hooks" ]]; then
+    printf 'existing state dir mode changed or records missing (mode=%s)\n' "$keep_mode" >"$state_umask_report"
+    exit 1
+  fi
+
+  # 3. Unsafe XDG_STATE_HOME (symlink root, file root, symlinked lightxdm dir) is never recorded
+  # in ~/.lightxdm-state-home, while a safe custom XDG_STATE_HOME is still remembered for default hooks.
+  mkdir -p "$state_umask_dir/unsafe/target" "$state_umask_dir/unsafe/real_root"
+  ln -s "$state_umask_dir/unsafe/target" "$state_umask_dir/unsafe/sym_root"
+  printf 'not a dir\n' >"$state_umask_dir/unsafe/file_root"
+  ln -s "$state_umask_dir/unsafe/target" "$state_umask_dir/unsafe/real_root/lightxdm"
+  for unsafe_kind in sym_root file_root real_root; do
+    unsafe_home="$state_umask_dir/unsafe/home_$unsafe_kind"
+    mkdir -p "$unsafe_home"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$unsafe_home/.bash_profile"
+    export HOME="$unsafe_home" XDG_STATE_HOME="$state_umask_dir/unsafe/$unsafe_kind"
+    record_shell_hook ".zprofile" >/dev/null 2>&1 || true
+    record_shell_hook "custom/.zprofile" >/dev/null 2>&1 || true
+    record_dotfile "$unsafe_home/.bash_profile" >/dev/null 2>&1 || true
+    save_install_choices i3 1 >/dev/null 2>&1 || true
+    if [[ -e "$unsafe_home/.lightxdm-state-home" || -L "$unsafe_home/.lightxdm-state-home" ]]; then
+      printf 'unsafe %s was recorded in .lightxdm-state-home (%s)\n' \
+        "$unsafe_kind" "$(cat "$unsafe_home/.lightxdm-state-home" 2>/dev/null || true)" >"$state_umask_report"
+      exit 1
+    fi
+  done
+  if [[ -e "$state_umask_dir/unsafe/target/lightxdm" || -e "$state_umask_dir/unsafe/target/installed-shell-hooks" ||
+    -e "$state_umask_dir/unsafe/target/installed-dotfiles" || -e "$state_umask_dir/unsafe/target/install-choices" ]]; then
+    printf 'unsafe symlink target was written to\n' >"$state_umask_report"
+    exit 1
+  fi
+
+  safe_def_home="$state_umask_dir/safe_default/home"
+  safe_def_state="$state_umask_dir/safe_default/state"
+  mkdir -p "$safe_def_home"
+  export HOME="$safe_def_home" XDG_STATE_HOME="$safe_def_state"
+  record_shell_hook ".zprofile" >/dev/null 2>&1 || {
+    printf 'safe default hook failed\n' >"$state_umask_report"
+    exit 1
+  }
+  if [[ ! -f "$safe_def_home/.lightxdm-state-home" || "$(<"$safe_def_home/.lightxdm-state-home")" != "$safe_def_state" ||
+    -e "$safe_def_state/lightxdm/installed-shell-hooks" ]]; then
+    printf 'safe default hook did not record safe XDG_STATE_HOME\n' >"$state_umask_report"
+    exit 1
+  fi
+); then
+  pass "user state dir is created 0700 under umask 002 for crash-loop counter, preserves existing modes, and never remembers unsafe XDG_STATE_HOME"
+else
+  fail "user state dir umask 002 / safety ($(<"$state_umask_report"))"
+fi
