@@ -98,6 +98,14 @@ run_preflight_checks() {
     existing_de="$SAVED_CHOICES_DE"
     [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || existing_no_keyring=1
   fi
+  # The installer's verdict on the state path (install_main refuses the same paths). Under a failing home the
+  # walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
+  local choices_reason="" choices_path_ok=1
+  if [[ -z "$home_wait" ]] && ! choices_reason="$(check_install_choices_path "$choices_file" 2>&1)"; then
+    choices_path_ok=0
+    diag_record_check "$json_mode" "State directory" "fail" "${choices_reason#=> }"
+    blockers=$((blockers + 1))
+  fi
 
   local enabled_dms=()
   if [[ $have_systemctl -eq 1 ]]; then
@@ -235,6 +243,8 @@ run_preflight_checks() {
       printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     fi
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ $choices_path_ok -eq 0 ]]; then
+    : # The State directory check above names the path at fault.
   elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
     printf -v diag_msg 'symlink ignored at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"

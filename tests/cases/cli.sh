@@ -6153,28 +6153,81 @@ then
   preflight_report+=" [session_root decoy isolation rc=$pf_decoy_ignored_rc/$pf_decoy_ignored_js_rc/$pf_decoy_active_rc/$pf_decoy_active_js_rc/$pf_decoy_nostartx_js_rc ignored=$pf_decoy_ignored active=$pf_decoy_active nostartx=$pf_decoy_nostartx_js]"
 fi
 
-# A readable install-choices behind a symlinked ~/.local/state is ignored, not unreadable
+# A state path the install refuses (check_install_choices_path) is a preflight blocker with the installer's own text,
+# in place of the "Existing setup" note; a symlinked install-choices in a writable state directory, which the install
+# replaces, stays a note and passes. Each row: label|HOME|XDG_STATE_HOME (empty: unset)|expected rc|expected State
+# directory detail (empty: no such row)|expected Existing setup detail (empty: no such row).
+run_pf_state() {
+  env -i HOME="$1" ${2:+"XDG_STATE_HOME=$2"} USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" "${@:3}"
+}
+pf_state_rows=()
+# A readable install-choices behind a symlinked ~/.local/state: the install refuses the link.
 pf_symstate_home="$preflight_dir/symstate_home"
 mkdir -p "$pf_symstate_home/.local" "$preflight_dir/symstate_target/lightxdm"
 printf 'de=xfce\nno_packages=1\n' >"$preflight_dir/symstate_target/lightxdm/install-choices"
 ln -s "$preflight_dir/symstate_target" "$pf_symstate_home/.local/state"
-set +e
-pf_symstate_out="$(env -i HOME="$pf_symstate_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
-  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
-pf_symstate_rc=$?
-pf_symstate_js="$(env -i HOME="$pf_symstate_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
-  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)"
-pf_symstate_js_rc=$?
-set -e
-if [[ $pf_symstate_rc -ne 0 || $pf_symstate_js_rc -ne 0 ||
-  "$pf_symstate_out" != *"Existing setup: symlink ignored at $pf_symstate_home/.local/state/lightxdm/install-choices"* ||
-  "$pf_symstate_js" != *'"name": "Existing setup", "status": "info", "detail": "symlink ignored at '* ||
-  "$pf_symstate_out$pf_symstate_js" == *"unreadable"* ]]; then
-  preflight_ok=0
-  preflight_report+=" [symlinked state root rc=$pf_symstate_rc/$pf_symstate_js_rc out=$pf_symstate_out json=$pf_symstate_js]"
+pf_state_rows+=("symlinked state|$pf_symstate_home||1|$pf_symstate_home/.local/state is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run.|")
+# A regular file in place of ~/.local.
+pf_state_file_home="$preflight_dir/state_file_home"
+mkdir -p "$pf_state_file_home"
+: >"$pf_state_file_home/.local"
+pf_state_rows+=("file ancestor|$pf_state_file_home||1|$pf_state_file_home/.local is not a directory; make it a real directory, then re-run.|")
+# An out-of-HOME XDG_STATE_HOME below a symlinked directory: the user repoints XDG_STATE_HOME.
+pf_state_xdg_home="$preflight_dir/state_xdg_home"
+mkdir -p "$pf_state_xdg_home" "$preflight_dir/state_xdg_real/state"
+ln -s "$preflight_dir/state_xdg_real" "$preflight_dir/state_xdg_link"
+pf_state_rows+=("out-of-HOME symlinked parent|$pf_state_xdg_home|$preflight_dir/state_xdg_link/state|1|$preflight_dir/state_xdg_link is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run.|")
+# A symlinked install-choices in a writable state directory passes: the install replaces the link.
+pf_state_link_home="$preflight_dir/state_link_home"
+mkdir -p "$pf_state_link_home/.local/state/lightxdm"
+printf 'de=xfce\nno_packages=1\n' >"$preflight_dir/state_link_choices"
+ln -s "$preflight_dir/state_link_choices" "$pf_state_link_home/.local/state/lightxdm/install-choices"
+pf_state_rows+=("symlinked choices file|$pf_state_link_home||0||symlink ignored at $pf_state_link_home/.local/state/lightxdm/install-choices — inspect with: $CMD_INSTALL --status")
+# A state directory lightXDM can search but not write: the install could not save the choices. Root writes anyway.
+pf_state_ro_home="$preflight_dir/state_ro_home"
+pf_state_ro_dir="$pf_state_ro_home/.local/state/lightxdm"
+mkdir -p "$pf_state_ro_dir"
+if [[ $EUID -ne 0 ]]; then
+  chmod 0500 "$pf_state_ro_dir"
+  printf -v pf_state_ro_fix 'chmod u+rwx -- %q' "$pf_state_ro_dir"
+  pf_state_rows+=("unwritable state directory|$pf_state_ro_home||1|Cannot search or write $pf_state_ro_dir for $pf_state_ro_dir/install-choices; fix permissions on $pf_state_ro_dir ($pf_state_ro_fix) and re-run.|")
 fi
+for pf_state_row in "${pf_state_rows[@]}"; do
+  IFS='|' read -r pf_state_label pf_state_home pf_state_xdg pf_state_want_rc pf_state_want pf_state_want_setup <<<"$pf_state_row"
+  pf_state_rc=0
+  pf_state_out="$(run_pf_state "$pf_state_home" "$pf_state_xdg" --preflight 2>&1)" || pf_state_rc=$?
+  pf_state_js_rc=0
+  pf_state_js="$(run_pf_state "$pf_state_home" "$pf_state_xdg" --preflight --json 2>"$preflight_dir/js_state.err")" ||
+    pf_state_js_rc=$?
+  if [[ $pf_state_want_rc -eq 1 ]]; then
+    pf_state_want_out="State directory: FAIL ($pf_state_want)"
+    pf_state_want_summary="Preflight: FAIL (1 blocker(s) found above)"
+  else
+    pf_state_want_out="Existing setup: $pf_state_want_setup"
+    pf_state_want_summary="Preflight: PASS (ready to run lightXDM installer)"
+  fi
+  if [[ $pf_state_rc -ne $pf_state_want_rc || $pf_state_js_rc -ne $pf_state_want_rc || -s "$preflight_dir/js_state.err" ||
+    "$pf_state_out" != *"$pf_state_want_out"* || "$pf_state_out" != *"$pf_state_want_summary"* ||
+    "$pf_state_out$pf_state_js" == *"unreadable"* ]] ||
+    ! JSON_OUT="$pf_state_js" WANT_RC="$pf_state_want_rc" WANT="$pf_state_want" WANT_SETUP="$pf_state_want_setup" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+fail = os.environ["WANT_RC"] == "1"
+assert d["ready"] is (not fail) and d["blockers"] == (1 if fail else 0), d
+rows = lambda name: [(c["status"], c["detail"]) for c in d["checks"] if c["name"] == name]
+want, setup = os.environ["WANT"], os.environ["WANT_SETUP"]
+assert rows("State directory") == ([("fail", want)] if want else []), d["checks"]
+assert rows("Existing setup") == ([("info", setup)] if setup else []), d["checks"]
+PY
+  then
+    preflight_ok=0
+    preflight_report+=" [state path $pf_state_label: rc=$pf_state_rc/$pf_state_js_rc out=$pf_state_out json=$pf_state_js err=$(<"$preflight_dir/js_state.err")]"
+  fi
+done
+chmod 0755 "$pf_state_ro_dir"
 
 if [[ $preflight_ok -eq 1 ]]; then
   pass "install.sh --preflight validates host readiness, shell hints, and next steps cleanly without sudo or side effects"
