@@ -1013,7 +1013,7 @@ fi
 # Non-root live round-trip simulation using copied scripts (covers real configure_pam, configure_gnome_session_type, uninstall --keyring-only, enable-autologin)
 mkdir -p "$lm_case/sim/pam" "$lm_case/sim/dotfiles"
 cp "$REPO_ROOT/install.sh" "$lm_case/sim/install.sh"
-cp -r "$REPO_ROOT/lib" "$lm_case/sim/"
+cp -R "$REPO_ROOT/lib" "$lm_case/sim/"
 cp "$REPO_ROOT/pam/gnome-session-type.conf" "$lm_case/sim/pam/gnome-session-type.conf"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/uninstall.sh" >"$lm_case/sim/uninstall.sh"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$lm_case/sim/enable-autologin.sh"

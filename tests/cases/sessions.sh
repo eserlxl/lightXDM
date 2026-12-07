@@ -459,7 +459,7 @@ done
 # Generate a custom launcher without any bundled templates, then run it after removing the installer.
 xinit_installer="$xinit_test_dir/installer"
 mkdir "$xinit_installer"
-cp -r -- "$REPO_ROOT/install.sh" "$REPO_ROOT/lib" "$xinit_installer/"
+cp -R -- "$REPO_ROOT/install.sh" "$REPO_ROOT/lib" "$xinit_installer/"
 if HOME="$xinit_home" bash "$xinit_installer/install.sh" --init-template --de dwm; then
   xinit_specs+=("dwm|dwm|dwm|<unset>|gpg-agent-gnome|1|1|dwm")
 else
@@ -1706,7 +1706,7 @@ done
 
 no_kr_custom_dir="$TMP_DIR/no_kr_custom"
 mkdir -p "$no_kr_custom_dir"
-cp -r "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$no_kr_custom_dir/"
+cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$no_kr_custom_dir/"
 cp "$no_kr_custom_dir/dotfiles/.xinitrc-i3" "$no_kr_custom_dir/dotfiles/.xinitrc-dwm"
 
 for combo_spec in \
@@ -2862,7 +2862,7 @@ printf '#!/bin/sh\nexec i3 --shmlog-size=0\n' >"$ut_override_home/.config/lightx
 ut_i3_override_hash="$(sha256sum < "$ut_override_home/.config/lightxdm/.xinitrc-i3")"
 ut_missing_bundled_dir="$user_tmpl_dir/missing_bundled"
 mkdir -p "$ut_missing_bundled_dir"
-cp -r "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$ut_missing_bundled_dir/"
+cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$ut_missing_bundled_dir/"
 rm "$ut_missing_bundled_dir/dotfiles/.xinitrc-i3"
 
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$POLKIT_RULE_DEST" "${POLKIT_RULE_DEST}.lightxdm.bak" "${POLKIT_RULE_DEST}.lightxdm.absent"
@@ -5289,7 +5289,7 @@ spaced_root="$TMP_DIR/dir with space/lightxdm"
 spaced_home="$TMP_DIR/spaced_home"
 mkdir -p "$spaced_root" "$spaced_home"
 cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$spaced_root/"
-cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/pam" "$REPO_ROOT/lib" "$spaced_root/"
+cp -R -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/pam" "$REPO_ROOT/lib" "$spaced_root/"
 set +e
 spaced_out="$(cd / && HOME="$spaced_home" PATH="$sudo_pw_dir:$PATH" bash "$spaced_root/install.sh" --init-template --de plasma 2>&1)"
 spaced_cmd="${spaced_out##*then run: }"

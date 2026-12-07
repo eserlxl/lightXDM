@@ -4379,9 +4379,9 @@ login_file_replaced_by_package() {
   [[ "$sum" != "$backup_sum" && "${sum%% *}" != "$base" ]] || return 1
   owner="$(pacman -Qqo -- "$LOGIN_FILE" 2>/dev/null)" && [[ -n "$owner" ]] || return 1
   if [[ -r "$LOGIN_FILE" ]]; then
-    LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null | grep -Fq -- "$LOGIN_FILE [unmodified]"
+    grep -Fq -- "$LOGIN_FILE [unmodified]" < <(LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)
   elif [[ $preview -eq 0 ]]; then
-    sudo env LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null | grep -Fq -- "$LOGIN_FILE [unmodified]"
+    grep -Fq -- "$LOGIN_FILE [unmodified]" < <(sudo env LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)
   else
     return 1
   fi

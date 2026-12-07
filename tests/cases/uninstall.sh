@@ -412,7 +412,7 @@ fi
 # Case 10b: a missing session template stops main before any installation step
 missing_template_dir="$TMP_DIR/missing_template"
 mkdir -p "$missing_template_dir"
-cp -r "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$missing_template_dir/"
+cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$missing_template_dir/"
 rm "$missing_template_dir/dotfiles/.xinitrc-i3"
 for missing_template_mode in packages no-packages; do
   missing_template_args=(--de i3)

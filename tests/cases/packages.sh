@@ -3719,7 +3719,7 @@ dmu_status=$?
 set -e
 [[ $dmu_status -eq 0 && "$dmu_out" == *$'Display manager: ly@tty1.service\n'* ]] ||
   dmu_report+=" [linked template instance --dry-run: status=$dmu_status, output=$dmu_out]"
-rm -rf -- "${dmu_dir:?}/etc" "$dmu_dir/run" "$dmu_dir/opt" "$dmu_dir/opt-1.2" "$dmu_dir/bin/systemctl"
+rm -rf -- "${dmu_dir:?}/etc" "${dmu_dir:?}/run" "${dmu_dir:?}/opt" "${dmu_dir:?}/opt-1.2" "$dmu_dir/bin/systemctl"
 dmu_reset
 # The unit appears after a clean install: --update and its --dry-run go on as before.
 dmu_out="$(dmu_run --de xfce --non-interactive)" || dmu_report+=" [clean install failed: $dmu_out]"
@@ -4306,7 +4306,7 @@ else
   rm -rf "$past_dir"
   mkdir -p "$past_repo"
   cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$past_repo/"
-  cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$REPO_ROOT/lib" "$past_repo/"
+  cp -R -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$REPO_ROOT/lib" "$past_repo/"
   # An older ~/.bash_profile template and the removed separate kwallet helper exist only in the list
   { cat "$past_repo/dotfiles/.bash_profile"; echo "# older lightXDM template line"; } >"$past_dir/old_bash_profile"
   { echo "#!/bin/bash"; echo "# old kwallet header"; tail -n +3 "$past_repo/dotfiles/.gpg-agent-gnome"; } >"$past_dir/old_gpg_agent_kwallet"

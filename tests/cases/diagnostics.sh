@@ -1224,7 +1224,7 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (disabling sddm.se
   doctor_ok=0
   doctor_report+=" chained-dm-hand-hint rc=$doc_rc out=[$doc_out];"
 fi
-rm -rf -- "$doctor_dir/opt" "$doctor_dir/opt-1.2"
+rm -rf -- "${doctor_dir:?}/opt" "${doctor_dir:?}/opt-1.2"
 
 # An enabled lightdm with no state file: --fix records the unit for uninstall.sh, so the hint names it;
 # without a saved desktop --fix cannot run, so only the hand command is offered
@@ -1264,7 +1264,7 @@ for doc_dm_case in de no-de; do
     doctor_report+=" linked-dm-hand-hint-$doc_dm_case rc=$doc_rc out=[$doc_out];"
   fi
 done
-rm -rf -- "$doctor_dir/opt"
+rm -rf -- "${doctor_dir:?}/opt"
 
 # A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: the
 # Display managers check fails with the move-aside remedy
@@ -6031,7 +6031,7 @@ doc_past_repo="$doctor_dir/past_repo"
 rm -rf "$doc_past_repo"
 mkdir -p "$doc_past_repo"
 cp -- "$REPO_ROOT/install.sh" "$REPO_ROOT/enable-autologin.sh" "$doc_past_repo/"
-cp -r -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/lib" "$doc_past_repo/"
+cp -R -- "$REPO_ROOT/dotfiles" "$REPO_ROOT/lib" "$doc_past_repo/"
 reset_doctor_gnome_fixture
 {
   cat "$doc_past_repo/dotfiles/.bash_profile"

@@ -364,7 +364,7 @@ fi
 # Case 43a: custom session templates work with --no-packages in either option order
 custom_template_dir="$TMP_DIR/custom_template"
 mkdir -p "$custom_template_dir"
-cp -r "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$custom_template_dir/"
+cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$custom_template_dir/"
 cp "$custom_template_dir/dotfiles/.xinitrc-i3" "$custom_template_dir/dotfiles/.xinitrc-dwm"
 for custom_order in packages-first de-first; do
   custom_args=(--no-packages --de dwm)
