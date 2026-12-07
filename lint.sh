@@ -23,6 +23,7 @@ scripts=(
   lib/desktops.sh
   lib/pam.sh
   lib/choices.sh
+  lib/dotfiles.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh
