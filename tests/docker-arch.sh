@@ -261,13 +261,33 @@ sys.exit(0 if rc == 0 else 1)
 PY
 }
 
-# 1. configure_pam plasma + PAM auth/session checks
-if HOME="/home/$test_user" USER="$test_user" bash "$REPO_ROOT/install.sh" --dry-run --de plasma &&
-  cmp -s /etc/pam.d/login "$orig_login"; then
-  pass "--dry-run previews the install and leaves /etc/pam.d/login byte-identical"
+# 1. Assign machine ownership to the test user, so root matches the owner: the --dry-run below then
+# takes the shared-login path and previews PAM, and the root uninstall later removes shared state.
+test_uid="$(id -u -- "$test_user")"
+if bash "$REPO_ROOT/install.sh" --set-owner "$test_user" &&
+  [[ -f /etc/lightxdm/owner-uid && ! -L /etc/lightxdm/owner-uid && "$(</etc/lightxdm/owner-uid)" == "$test_uid" ]]; then
+  pass "install.sh --set-owner assigns /etc/lightxdm/owner-uid to $test_user (UID $test_uid)"
 else
+  fail "install.sh --set-owner failed or did not write UID $test_uid to /etc/lightxdm/owner-uid"
+fi
+
+# 2. --dry-run previews the shared PAM plan against the real /etc/pam.d/login without changing it
+if dry_out="$(HOME="/home/$test_user" USER="$test_user" bash "$REPO_ROOT/install.sh" --dry-run --de plasma)" &&
+  cmp -s /etc/pam.d/login "$orig_login"; then
+  printf '%s\n' "$dry_out"
+  pass "--dry-run previews the install and leaves /etc/pam.d/login byte-identical"
+  if [[ "$dry_out" == *"PAM keyring:"* && "$dry_out" == *pam_kwallet5.so* &&
+    "$dry_out" != *"Shared login configuration is skipped"* ]]; then
+    pass "--dry-run as the owner previews the shared pam_kwallet5.so plan for /etc/pam.d/login"
+  else
+    fail "--dry-run as the owner did not preview the shared PAM keyring plan (home files only?)"
+  fi
+else
+  printf '%s\n' "${dry_out:-}"
   fail "--dry-run failed or changed /etc/pam.d/login before the real install"
 fi
+
+# 3. configure_pam plasma + PAM auth/session checks
 configure_pam plasma
 if grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_kwallet5\.so$' /etc/pam.d/login &&
   grep -Eq '^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_kwallet5\.so force_run$' /etc/pam.d/login; then
@@ -289,7 +309,7 @@ else
 fi
 faillock --user "$test_user" --reset >/dev/null 2>&1 || true
 
-# 2. Restore original /etc/pam.d/login, then configure_pam gnome + PAM auth/session checks
+# 4. Restore original /etc/pam.d/login, then configure_pam gnome + PAM auth/session checks
 cp "$orig_login" /etc/pam.d/login
 rm -f /etc/pam.d/login.lightxdm.bak
 
@@ -354,16 +374,7 @@ else
   fail "GNOME PAM block session matrix: $matrix_out"
 fi
 
-# 3. Assign machine ownership to the test user before root uninstall
-test_uid="$(id -u -- "$test_user")"
-if bash "$REPO_ROOT/install.sh" --set-owner "$test_user" &&
-  [[ -f /etc/lightxdm/owner-uid && ! -L /etc/lightxdm/owner-uid && "$(</etc/lightxdm/owner-uid)" == "$test_uid" ]]; then
-  pass "install.sh --set-owner assigns /etc/lightxdm/owner-uid to $test_user (UID $test_uid)"
-else
-  fail "install.sh --set-owner failed or did not write UID $test_uid to /etc/lightxdm/owner-uid"
-fi
-
-# 4. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
+# 5. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
 if TARGET_HOME="/home/$test_user" bash "$REPO_ROOT/uninstall.sh"; then
   pass "uninstall.sh succeeds as root"
 else
@@ -373,7 +384,7 @@ fi
 # cmp is in diffutils, which the base image lacks; sha256sum is in coreutils.
 if [[ "$(sha256sum </etc/pam.d/login)" == "$(sha256sum <"$orig_login")" &&
   ! -e /etc/pam.d/login.lightxdm.bak && ! -e "$GNOME_SESSION_TYPE_DEST" &&
-  ! -e /etc/lightxdm/owner-uid && ! -e "$PAM_KEYRING_STATE" ]]; then
+  ! -e /etc/lightxdm/owner-uid && ! -e "$PAM_KEYRING_STATE" && ! -e "$PAM_LOGIN_BASE_STATE" ]]; then
   pass "uninstall.sh restores /etc/pam.d/login byte-identical to original and removes lightXDM state files"
 else
   fail "uninstall.sh did not restore /etc/pam.d/login byte-identical to original or left lightXDM state files behind"
