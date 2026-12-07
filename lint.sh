@@ -15,6 +15,7 @@ scripts=(
   lib/repair.sh
   lib/shell-hooks.sh
   lib/gpg.sh
+  lib/sessions.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh

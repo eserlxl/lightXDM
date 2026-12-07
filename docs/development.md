@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -84,8 +84,8 @@ lightXDM/
 `install.sh` is moving into modules under `lib/`, one per feature area: common, json, checks,
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
-`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh` and
-`lib/gpg.sh` are already extracted. `uninstall.sh` sources `lib/common.sh` and
+`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
+`lib/gpg.sh` and `lib/sessions.sh` are already extracted. `uninstall.sh` sources `lib/common.sh` and
 `lib/uninstall-home.sh` (target-home cleanup) while keeping PAM, autologin, Polkit, display-manager
 rollback, preview collectors and `main` in `uninstall.sh`.
 
@@ -99,9 +99,9 @@ directory" if one is missing.
 ### Packaging, lint and fixtures
 
 Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), installer shell-hook
-management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`) and uninstall target-home
-cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining planned move in this
-`install.sh` wave is `lib/sessions.sh`.
+management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`), installer session
+discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
+(`lib/uninstall-home.sh`) are already extracted.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -111,9 +111,9 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining planned m
   `tests/check_repo_integrity.py` parses each entry script's `. .../lib/<area>.sh` source lines and
   verifies every sourced module is installed under `/usr/share/lightxdm/lib/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
-  `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh` and `lib/uninstall-home.sh` are listed in
-  `scripts=()` in `lint.sh`; add the remaining planned module (`lib/sessions.sh`) to `scripts=()`
-  when extracted (checked by its `git ls-files` completeness check). `lint.sh` checks
+  `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh` and
+  `lib/uninstall-home.sh` are listed in `scripts=()` in `lint.sh` (checked by its `git ls-files`
+  completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` via `source-path=SCRIPTDIR`). Cross-module
@@ -383,7 +383,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining planned m
 | `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (`["kind"]`, `["note"]`, `["backend"]` quoted for standalone SC2154); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
 | `apply_gpg_setup` | `install_main` (standalone `--setup-gpg`, combined dry-run preview and live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`) |
 
-### `lib/sessions.sh` (planned: freedesktop session discovery, custom templates and launcher checks)
+### `lib/sessions.sh` (extracted: freedesktop session discovery, custom templates and launcher checks)
 
 - **Source point:** `install.sh`, where `session_entry_source`..`check_session_commands` stood —
   right after `check_user_template_dirs` and `. "$(dirname "${BASH_SOURCE[0]}")/lib/x11-startup.sh"`,
@@ -407,14 +407,14 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining planned m
   `list_desktop_sessions` prints prose or a `--json` report (`mode`, `count`, `ready_count`,
   `directories`, `sessions`, `warnings`) using `json_str`/`json_str_or_null` (`lib/common.sh`) and
   `print_json_string_array` (`install.sh`).
-- **Package & lint:** `/usr/share/lightxdm/lib/sessions.sh`; add `lib/sessions.sh` to `lint.sh`
-  `scripts=()`. Standalone ShellCheck requires `SC2034` annotations on cross-module outputs read
-  only in `install.sh`: `SAVED_CHOICES_{NO_PACKAGES,PACKAGES,KEYRING,NO_KEYRING}` in
-  `xinitrc_template`, `RESOLVED_SESSION_ENTRY` in `resolve_session_name_arg`, and
+- **Package & lint:** `/usr/share/lightxdm/lib/sessions.sh`; listed in `lint.sh` `scripts=()`.
+  Standalone ShellCheck requires `SC2034` annotations on cross-module outputs read only in
+  `install.sh`: `SAVED_CHOICES_{NO_PACKAGES,PACKAGES,KEYRING,NO_KEYRING}` in `xinitrc_template`,
+  `RESOLVED_SESSION_ENTRY` in `resolve_session_name_arg`, and
   `INSTALL_SESSION_{DE,WAYLAND,DEST,TEMPLATE_EXISTS,GNOME_TEMPLATE}` in `prepare_install_session`
   (`_CUSTOM_SESSION_*` in `collect_ready_custom_sessions` carry a leading `_` so standalone
-  ShellCheck does not flag them; keep existing inline directives in `desktop_action_group_declared`,
-  `read_session_program` and `unwrap_uwsm_start_exec`).
+  ShellCheck does not flag them; existing inline directives in `desktop_action_group_declared`,
+  `read_session_program` and `unwrap_uwsm_start_exec` are kept).
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
