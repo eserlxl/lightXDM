@@ -198,7 +198,7 @@ machine_login_is_fresh() {
 }
 
 plan_install_owner() {
-  local allow_claim="$1" preview="$2" dir="${MACHINE_OWNER_FILE%/*}"
+  local allow_claim="$1" preview="$2"
   # --update reuses this decision and descriptor when it applies the saved choices.
   [[ -z "${install_uid:-}" ]] || return 0
   resolve_desktop_user || return 1
@@ -207,35 +207,52 @@ plan_install_owner() {
   if [[ "$MACHINE_OWNER_UID" != none || "${UPDATE_RUN:-0}" == 1 || ! "$install_uid" =~ ^[1-9][0-9]*$ ]]; then
     allow_claim=0
   fi
-  if [[ $preview -eq 0 ]]; then
-    if [[ $allow_claim -eq 1 && ! -d "$dir" ]]; then
-      # A configured home cannot claim the machine. For a possible first install,
-      # create the lock directory before reading PAM or the rollback records.
-      local choices
-      choices="$(install_choices_file)"
-      if [[ -e "$choices" || -L "$choices" ]]; then
-        allow_claim=0
-      else
-        check_root || return 1
-        authenticate_sudo "$non_interactive" "$DESKTOP_USER"
-        sudo_ready=1
-        sudo install -d -m755 -- "$dir" || return 1
-      fi
-    fi
-    if machine_owner_matches "$install_uid" || [[ $allow_claim -eq 1 ]]; then
-      lock_machine_owner || return 1
-    fi
+  if [[ $preview -eq 0 ]] && machine_owner_matches "$install_uid"; then
+    lock_machine_owner || return 1
   fi
-  shared_login=0 claim_owner=0
+  shared_login=0 claim_owner=0 claim_pending=0
   if machine_owner_matches "$install_uid"; then
     shared_login=1
   elif [[ "$MACHINE_OWNER_UID" == none && $allow_claim -eq 1 ]]; then
+    local fresh_rc=0
+    machine_login_is_fresh 0 || fresh_rc=$?
+    if [[ $preview -eq 0 && ( $fresh_rc -eq 0 || $fresh_rc -eq 2 ) ]]; then
+      # Defer sudo, creating the owner directory, locking, and any elevated PAM probe
+      # until the pre-sudo checks pass.
+      claim_pending=1
+    elif [[ $fresh_rc -eq 0 ]]; then
+      shared_login=1 claim_owner=1
+      OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
+    else
+      OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
+    fi
+  else
+    OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
+  fi
+}
+
+claim_install_owner() {
+  local dir="${MACHINE_OWNER_FILE%/*}"
+  [[ ${claim_pending:-0} -eq 1 ]] || return 0
+  claim_pending=0
+  if [[ ! -d "$dir" ]]; then
+    # For a possible first install, create the lock directory before reading PAM or the rollback records.
+    check_root || return 1
+    authenticate_sudo "$non_interactive" "$DESKTOP_USER"
+    sudo_ready=1
+    sudo install -d -m755 -- "$dir" || return 1
+  fi
+  lock_machine_owner || return 1
+  shared_login=0 claim_owner=0
+  if machine_owner_matches "$install_uid"; then
+    shared_login=1
+  elif [[ "$MACHINE_OWNER_UID" == none ]]; then
     local use_sudo=0 fresh_rc=0
-    if [[ $preview -eq 0 && ${sudo_ready:-0} -eq 1 ]]; then
+    if [[ ${sudo_ready:-0} -eq 1 ]]; then
       use_sudo=1
     fi
     machine_login_is_fresh "$use_sudo" || fresh_rc=$?
-    if [[ $fresh_rc -eq 2 && $preview -eq 0 && ${sudo_ready:-0} -eq 0 ]]; then
+    if [[ $fresh_rc -eq 2 && ${sudo_ready:-0} -eq 0 ]]; then
       check_root || return 1
       authenticate_sudo "$non_interactive" "$DESKTOP_USER"
       sudo_ready=1
@@ -6083,7 +6100,7 @@ run_guided_wizard() {
     fi
   fi
 
-  local shared_login=0 claim_owner=0 install_uid="" OWNER_NOTE=""
+  local shared_login=0 claim_owner=0 claim_pending=0 install_uid="" OWNER_NOTE=""
   plan_install_owner 1 1 || return 1
 
   local chosen_keyring="" chosen_no_keyring="" chosen_login=""
@@ -7124,7 +7141,7 @@ run_dotfile_updates() {
 # --- Main ---
 
 main() {
-  local install_uid="" shared_login=1 claim_owner=0 owner_lock_fd="" sudo_ready=0 rc
+  local install_uid="" shared_login=1 claim_owner=0 claim_pending=0 owner_lock_fd="" sudo_ready=0 rc
   install_main "$@"
   rc=$?
   [[ -z "$owner_lock_fd" ]] || exec {owner_lock_fd}<&-
@@ -8123,7 +8140,7 @@ EOF
   fi
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
-  if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
+  if [[ $shared_login -eq 0 && $claim_pending -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1
   fi
@@ -8183,8 +8200,13 @@ EOF
     validate_setup_shell "$setup_shell" || exit 1
   fi
   # Before sudo: --pam-only disables no display manager.
-  if [[ $shared_login -eq 1 && $pam_only -eq 0 ]]; then
+  if [[ ( $shared_login -eq 1 || $claim_pending -eq 1 ) && $pam_only -eq 0 ]]; then
     check_display_manager_unit_file || exit 1
+  fi
+  claim_install_owner || return 1
+  if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
+    log "$OWNER_NOTE The requested login change requires the machine login owner."
+    return 1
   fi
 
   log "$OWNER_NOTE"

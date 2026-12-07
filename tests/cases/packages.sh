@@ -932,6 +932,175 @@ else
   fail "first-install freshness with restricted PAM and getty paths (output=$output)"
 fi
 
+# Pre-sudo checks (--setup-shell validation and display-manager unit check) must stop a live
+# first install before sudo is called or /etc/lightxdm is created, while keeping non-owner
+# installs unblocked and allowing valid first installs to claim ownership as before.
+first_install_presudo_defer_case() (
+  local root="$TMP_DIR/first-install-presudo-defer"
+  local sudo_log="$root/sudo.log"
+  local out="" c="" rc=0 other_uid=$((EUID + 1))
+  mkdir -p "$root/bin"
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  cat >"$root/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:testuser | passwd:"$EUID") printf 'testuser:x:%s:%s::%s:/bin/bash\n' "$EUID" "$EUID" "$HOME" ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PRESUDO_SUDO_LOG:?}"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+IFS=: read -r -a priv_files <<<"${PRESUDO_PRIV_FILES:-}"
+locked_files=()
+for f in "${priv_files[@]}"; do
+  if [[ -n "$f" && -f "$f" && ! -L "$f" && "$(command -p stat -c %a -- "$f")" == 0 ]]; then
+    locked_files+=("$f")
+    chmod 600 -- "$f"
+  fi
+done
+"$@"
+rc=$?
+for f in "${locked_files[@]}"; do
+  if [[ -f "$f" && ! -L "$f" ]]; then
+    chmod 000 -- "$f"
+  fi
+done
+exit "$rc"
+EOF
+  chmod +x "$root/bin/getent" "$root/bin/sudo"
+
+  run_case() {
+    local dir="$1" pfiles="$2" unit_dirs="$3" dm_state="$4"
+    shift 4
+    : >"$sudo_log"
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      -u XSESSIONS_DIR -u WAYLAND_SESSIONS_DIR -u USER_XSESSIONS_DIR -u USER_WAYLAND_SESSIONS_DIR \
+      HOME="$dir/home" USER=testuser PATH="$root/bin:$STUB_BIN:$PATH" \
+      STUB_LOG="$root/stub.log" \
+      PRESUDO_SUDO_LOG="$sudo_log" PRESUDO_PRIV_FILES="$pfiles" \
+      MACHINE_OWNER_FILE="$dir/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$dir/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$dir/etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$dir/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dir/getty.d" \
+      OVERRIDE_DIR="$dir/getty.d" \
+      DISPLAY_MANAGER_LINK="$dir/display-manager.service" \
+      SYSTEMD_UNIT_DIRS="$unit_dirs" \
+      STUB_SYSTEMCTL_STATE="$dm_state" \
+      POLKIT_RULE="$dir/polkit" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Clean machine (no /etc/lightxdm): invalid --setup-shell fails with no sudo and no owner dir.
+  c="$root/invalid_setup_shell"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "" --de xfce --no-packages --setup-shell bogus 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Invalid option for --setup-shell: bogus"* ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm" || -n "$(ls -A "$c/home")" ]]; then
+    echo "p1 invalid --setup-shell: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+
+  # 2. Clean machine (no /etc/lightxdm): runtime-masked display-manager unit fails with no sudo and no owner dir.
+  c="$root/masked_dm"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$c/units/sddm.service"
+  ln -s -- "$c/units/sddm.service" "$c/display-manager.service"
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "masked-runtime" --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"masked for this boot only and starts again at the next boot"* ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm" || -n "$(ls -A "$c/home")" ]]; then
+    echo "p2 masked DM: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+
+  # 3. Pre-existing empty /etc/lightxdm with restricted LOGIN_FILE (fresh_rc=2 path): both pre-sudo checks fail with no sudo.
+  c="$root/restricted_existing_dir"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  chmod 755 -- "$c/etc/lightxdm"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  chmod 000 -- "$c/etc/pam.d/login"
+
+  rc=0
+  out="$(run_case "$c" "$c/etc/pam.d/login" "$c/units" "" --de xfce --no-packages --setup-shell bogus 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Invalid option for --setup-shell: bogus"* ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -n "$(ls -A "$c/home")" ]]; then
+    echo "p3a restricted invalid --setup-shell: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+
+  printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$c/units/sddm.service"
+  ln -s -- "$c/units/sddm.service" "$c/display-manager.service"
+  rc=0
+  out="$(run_case "$c" "$c/etc/pam.d/login" "$c/units" "masked-runtime" --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"masked for this boot only and starts again at the next boot"* ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -n "$(ls -A "$c/home")" ]]; then
+    echo "p3b restricted masked DM: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+
+  # 4. Non-owner install skips the display-manager check and succeeds home-only without sudo.
+  c="$root/non_owner_masked_dm"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  chmod 755 -- "$c/etc/lightxdm"
+  printf '%s\n' "$other_uid" >"$c/etc/lightxdm/owner-uid"
+  chmod 644 -- "$c/etc/lightxdm/owner-uid"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$c/units/sddm.service"
+  ln -s -- "$c/units/sddm.service" "$c/display-manager.service"
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "masked-runtime" --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Shared login configuration is skipped"* ||
+    -s "$sudo_log" || "$(<"$c/etc/lightxdm/owner-uid")" != "$other_uid" || ! -x "$c/home/.xinitrc" ]] ||
+    ! cmp -s -- "$c/etc/pam.d/login" "$TMP_DIR/gnome-original"; then
+    echo "p4 non-owner masked DM: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+
+  # 5. Clean machine: --dry-run stays sudo-free and creates no owner dir, then a valid live install claims ownership.
+  c="$root/valid_first_install"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "" --dry-run --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would assign testuser (UID $EUID)"* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+    echo "p5 dry-run: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "" --de xfce --no-packages 2>&1)" || rc=$?
+  if ! { [[ $rc -eq 0 && -s "$sudo_log" && -f "$c/etc/lightxdm/owner-uid" &&
+    "$(<"$c/etc/lightxdm/owner-uid")" == "$EUID" &&
+    "$(command -p stat -c %a -- "$c/etc/lightxdm/owner-uid")" == 644 &&
+    "$(<"$c/etc/lightxdm/pam-keyring")" == "gnome" && -x "$c/home/.xinitrc" ]] &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login" &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$c/etc/pam.d/login" &&
+    cmp -s -- "$c/etc/pam.d/login.lightxdm.bak" "$TMP_DIR/gnome-original"; }; then
+    echo "p5 valid first install: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "first-install ownership claim waits for pre-sudo checks (running as root)"
+elif output="$(first_install_presudo_defer_case 2>&1)"; then
+  pass "live first install defers sudo and /etc/lightxdm creation until pre-sudo checks pass, keeps non-owner installs unblocked, and still claims ownership on valid installs"
+else
+  fail "first-install ownership claim waits for pre-sudo checks (output=$output)"
+fi
+
 for gnome_bad_user in '' '-testuser' 'test user' 'test/user' 'test;user' "test\$user" 'test[user]' $'test\nuser' $'us\u00e9r'; do
   set +e
   output="$(configure_gnome_session_type gnome "$gnome_bad_user" 2>&1)"
