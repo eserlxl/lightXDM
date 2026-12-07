@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -84,10 +84,10 @@ lightXDM/
 `install.sh` is moving into modules under `lib/`, one per feature area: common, json, checks,
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
-`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh` and `lib/shell-hooks.sh`
-are already extracted. `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh`
-(target-home cleanup) while keeping PAM, autologin, Polkit, display-manager rollback, preview
-collectors and `main` in `uninstall.sh`.
+`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh` and
+`lib/gpg.sh` are already extracted. `uninstall.sh` sources `lib/common.sh` and
+`lib/uninstall-home.sh` (target-home cleanup) while keeping PAM, autologin, Polkit, display-manager
+rollback, preview collectors and `main` in `uninstall.sh`.
 
 A module holds functions only, moved from its entry script unchanged; the entry script keeps its
 settings, constants, shared arrays/preview globals and `main` (guarded by
@@ -99,9 +99,9 @@ directory" if one is missing.
 ### Packaging, lint and fixtures
 
 Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), installer shell-hook
-management (`lib/shell-hooks.sh`) and uninstall target-home cleanup (`lib/uninstall-home.sh`) are
-already extracted. The remaining planned moves in this `install.sh` wave are `lib/gpg.sh` and
-`lib/sessions.sh`.
+management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`) and uninstall target-home
+cleanup (`lib/uninstall-home.sh`) are already extracted. The remaining planned move in this
+`install.sh` wave is `lib/sessions.sh`.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -111,8 +111,8 @@ already extracted. The remaining planned moves in this `install.sh` wave are `li
   `tests/check_repo_integrity.py` parses each entry script's `. .../lib/<area>.sh` source lines and
   verifies every sourced module is installed under `/usr/share/lightxdm/lib/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
-  `lib/repair.sh`, `lib/shell-hooks.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in
-  `lint.sh`; add each planned module (`lib/gpg.sh`, `lib/sessions.sh`) individually to `scripts=()`
+  `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh` and `lib/uninstall-home.sh` are listed in
+  `scripts=()` in `lint.sh`; add the remaining planned module (`lib/sessions.sh`) to `scripts=()`
   when extracted (checked by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
@@ -343,7 +343,7 @@ already extracted. The remaining planned moves in this `install.sh` wave are `li
 | `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `install_main` (`--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user`, `state_path_is_safe` (`install.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
 | `apply_shell_hook` | `install_main` (standalone `--setup-shell`, combined preview and live install), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 
-### `lib/gpg.sh` (planned: GPG pinentry and agent configuration)
+### `lib/gpg.sh` (extracted: GPG pinentry and agent configuration)
 
 - **Source point:** `install.sh`, where `_gpg_conf_relpath`..`apply_gpg_setup` stood — immediately
   after `lib/shell-hooks.sh` and `GPG_CONF_BEGIN`/`GPG_CONF_END` (kept in `install.sh`), and before
@@ -364,14 +364,14 @@ already extracted. The remaining planned moves in this `install.sh` wave are `li
   `0700` when absent, atomically write `gpg-agent.conf` with mode `0600` (preserving reference mode
   on partial block removal), and reload `gpg-agent` via `gpgconf --kill gpg-agent` under the
   session's original `HOME`/`GNUPGHOME`.
-- **Package & lint:** `/usr/share/lightxdm/lib/gpg.sh`; add `lib/gpg.sh` to `lint.sh` `scripts=()`.
-  Standalone ShellCheck flags two cross-module sites:
+- **Package & lint:** `/usr/share/lightxdm/lib/gpg.sh`; listed in `lint.sh` `scripts=()`.
+  Standalone ShellCheck handles two cross-module sites:
   - `resolve_setup_gpg` scopes `SAVED_CHOICES_*` local for `read_install_choices` (`install.sh`),
-    reading only `SAVED_CHOICES_KEYRING` here (`SC2034` on the other four, matching `lib/status.sh`
-    and `lib/doctor.sh`).
-  - `validate_setup_gpg` assigns unquoted associative keys `[kind]`, `[note]`, `[backend]` on its
-    `local -n edit="$1"` nameref, triggering `SC2154` standalone because ShellCheck cannot see
-    `local -A gpg_edit=()` in `install_main` (quote those subscripts or annotate `SC2154`).
+    reading only `SAVED_CHOICES_KEYRING` here (`# shellcheck disable=SC2034` on the `local`
+    declaration, matching `lib/status.sh` and `lib/doctor.sh`).
+  - `validate_setup_gpg` quotes associative subscripts `["kind"]`, `["note"]`, `["backend"]` on
+    its `local -n edit="$1"` nameref assignments so standalone ShellCheck does not emit `SC2154`
+    without seeing `local -A gpg_edit` in `install_main`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
@@ -380,7 +380,7 @@ already extracted. The remaining planned moves in this `install.sh` wave are `li
 | `_check_gpg_pinentry_bin` | `validate_setup_gpg`, `apply_gpg_setup` | None |
 | `resolve_setup_gpg` | `validate_setup_gpg`, `run_verify_session`, `install_main` (`--check-keyring auto`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; scopes `SAVED_CHOICES_*` local for `read_install_choices` (`SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_NO_KEYRING` unread in module, SC2034 standalone); calls `builtin_de_keyring_backend`, `install_choices_file`, `install_choices_readable`, `read_pam_state_file`, `read_install_choices`, `detect_de` (`install.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `_reload_gpg_agent` | `apply_gpg_setup` | Reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_GNUPGHOME` (restores session env locally for `gpgconf --kill gpg-agent`) |
-| `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (unquoted `[kind]`, `[note]`, `[backend]` trigger SC2154 standalone); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
+| `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (`["kind"]`, `["note"]`, `["backend"]` quoted for standalone SC2154); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
 | `apply_gpg_setup` | `install_main` (standalone `--setup-gpg`, combined dry-run preview and live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`) |
 
 ### `lib/sessions.sh` (planned: freedesktop session discovery, custom templates and launcher checks)
