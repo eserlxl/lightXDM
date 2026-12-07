@@ -994,6 +994,11 @@ home_target_parent_is_safe() {
 }
 
 state_path_is_safe() {
+  # An absolute XDG state directory can live outside HOME. Walk its parents from / in that case.
+  if [[ "$1" == /* && "$1" != "${HOME%/}/"* ]]; then
+    HOME=/ _path_parent_issue "$1" state
+    return
+  fi
   _path_parent_issue "$1" state
 }
 

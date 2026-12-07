@@ -5231,3 +5231,149 @@ if output="$(gpg_auto_builtin_conflict_case 2>&1)"; then
 else
   fail "install.sh --setup-gpg auto built-in DE conflicting keyring= resolution (output=$output)"
 fi
+
+# state_path_is_safe walks every ancestor from / for an out-of-HOME state path, matching
+# home_target_parent_is_safe and uninstall's state resolution, while real out-of-HOME and in-HOME paths pass.
+state_path_outside_home_ancestors_case() (
+  local root="$TMP_DIR/state_path_outside_home_ancestors"
+  local home="$root/home"
+  local sym_target="$root/sym_target"
+  local sym_anc="$root/sym_anc"
+  local prefix_sym="$root/home_other/sym"
+  local file_anc="$root/file_anc"
+  local real_out="$root/real_out/a/b/c"
+  local home_link="$root/home_link"
+  local state_file="" hook_out="" rc=0
+
+  rm -rf -- "$root"
+  mkdir -p "$home/.local/state/lightxdm" "$home/custom/a/b/c/lightxdm" \
+    "$sym_target/a/b/c/lightxdm" "$root/home_other" "$real_out/lightxdm" || return 1
+  ln -s "$sym_target" "$sym_anc" || return 1
+  ln -s "$sym_target" "$prefix_sym" || return 1
+  ln -s "$sym_target" "$home/bad_sym" || return 1
+  ln -s "$home" "$home_link" || return 1
+  printf 'not a directory\n' >"$file_anc" || return 1
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile" || return 1
+
+  export HOME="$home"
+
+  # 1. Out-of-HOME XDG_STATE_HOME three levels below a symlinked ancestor (existing and missing subdirs).
+  export XDG_STATE_HOME="$sym_anc/a/b/c"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 1 || "$PATH_ISSUE_AT" != "$sym_anc" || "$HOME" != "$home" ]]; then
+    echo "out-of-HOME symlink ancestor (existing): rc=$rc issue=$PATH_ISSUE_AT home=$HOME"
+    return 1
+  fi
+
+  # State writers refuse to write or remember XDG_STATE_HOME through the symlinked ancestor.
+  if save_install_choices i3 1 >/dev/null 2>&1; then
+    echo "save_install_choices unexpectedly succeeded through symlinked ancestor"
+    return 1
+  fi
+  if record_dotfile "$home/.bash_profile" >/dev/null 2>&1; then
+    echo "record_dotfile unexpectedly succeeded through symlinked ancestor"
+    return 1
+  fi
+  hook_out="$(record_shell_hook "custom/.zprofile" 2>&1)" || return 1
+  if [[ "$hook_out" != *"Refusing symlinked state directory"* ]] ||
+    [[ -e "$sym_target/a/b/c/lightxdm/install-choices" ||
+      -e "$sym_target/a/b/c/lightxdm/installed-dotfiles" ||
+      -e "$sym_target/a/b/c/lightxdm/installed-shell-hooks" ||
+      -e "$home/.lightxdm-state-home" || -L "$home/.lightxdm-state-home" ]]; then
+    echo "writer leaked state or .lightxdm-state-home through symlinked ancestor (hook_out=$hook_out)"
+    return 1
+  fi
+
+  export XDG_STATE_HOME="$sym_anc/x/y/z"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 1 || "$PATH_ISSUE_AT" != "$sym_anc" ]]; then
+    echo "out-of-HOME symlink ancestor (missing subdirs): rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  # A sibling directory sharing HOME's string prefix is still outside HOME.
+  export XDG_STATE_HOME="$prefix_sym/a/b/c"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 1 || "$PATH_ISSUE_AT" != "$prefix_sym" ]]; then
+    echo "HOME-prefix sibling symlink ancestor: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  # 2. Out-of-HOME XDG_STATE_HOME three levels below a non-directory ancestor.
+  export XDG_STATE_HOME="$file_anc/a/b/c"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 2 || "$PATH_ISSUE_AT" != "$file_anc" ]]; then
+    echo "out-of-HOME non-directory ancestor: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  # 3. Real out-of-HOME XDG_STATE_HOME paths (existing and not-yet-created) still pass.
+  export XDG_STATE_HOME="$real_out"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 0 || -n "$PATH_ISSUE_AT" ]]; then
+    echo "real out-of-HOME existing path failed: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  export XDG_STATE_HOME="$root/real_out/new1/new2/new3"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 0 || -n "$PATH_ISSUE_AT" ]]; then
+    echo "real out-of-HOME missing path failed: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  # 4. In-HOME state paths behave as before (default, custom, symlinked HOME itself, and in-HOME symlink ancestor).
+  unset XDG_STATE_HOME
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 0 || -n "$PATH_ISSUE_AT" ]]; then
+    echo "default in-HOME path failed: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  export XDG_STATE_HOME="$home/custom/a/b/c"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 0 || -n "$PATH_ISSUE_AT" ]]; then
+    echo "custom in-HOME path failed: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  export XDG_STATE_HOME="$home/bad_sym/a/b/c"
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 1 || "$PATH_ISSUE_AT" != "$home/bad_sym" ]]; then
+    echo "in-HOME symlink ancestor: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+
+  export HOME="$home_link/"
+  unset XDG_STATE_HOME
+  state_file="$(user_state_file install-choices)" || return 1
+  rc=0
+  state_path_is_safe "$state_file" || rc=$?
+  if [[ $rc -ne 0 || -n "$PATH_ISSUE_AT" ]]; then
+    echo "in-HOME path under symlinked HOME failed: rc=$rc issue=$PATH_ISSUE_AT"
+    return 1
+  fi
+)
+if output="$(state_path_outside_home_ancestors_case 2>&1)"; then
+  pass "state_path_is_safe walks every ancestor from / for out-of-HOME state paths while allowing real out-of-HOME and in-HOME paths"
+else
+  fail "state_path_is_safe out-of-HOME ancestor checks (output=$output)"
+fi

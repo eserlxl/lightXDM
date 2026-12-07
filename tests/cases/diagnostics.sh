@@ -4664,9 +4664,8 @@ mkdir "$doctor_state/lightxdm/install-choices"
 check_state_fault dir-choices "$doctor_state" \
   "$doctor_state/lightxdm/install-choices is not a regular file; remove it, then re-run." "unreadable"
 
-# A regular file above XDG_STATE_HOME is named as not a directory, in --doctor's Dotfile record row (the Install
-# choices check adds no row of its own) and --fix --de too, with no chmod: that would only make the file executable
-# and hide the fault.
+# A regular file above XDG_STATE_HOME is named as not a directory, in --doctor's Dotfile record and Install choices
+# rows and --fix --de too, with no chmod: that would only make the file executable and hide the fault.
 reset_doctor_gnome_fixture
 : >"$doctor_dir/state_parent_file"
 state_fault_msg="$doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run."
@@ -4681,7 +4680,8 @@ fx_x_rc=0
 fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" ||
   fx_x_rc=$?
 rm -f "$doctor_dir/state_parent_file"
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($state_fault_msg)"* || "$doc_out" == *"Install choices:"* ||
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_parent_file is not a directory)"* ||
+  "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
   state_fault_ok=0
   state_fault_report+=" file-above-state [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
