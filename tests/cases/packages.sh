@@ -1101,6 +1101,186 @@ else
   fail "first-install ownership claim waits for pre-sudo checks (output=$output)"
 fi
 
+# Clean-machine live first installs must fail the TTY1 getty check before sudo or /etc/lightxdm
+# creation, while owned-machine getty checks keep their existing call order and non-owner/valid
+# installs keep behaving as before.
+first_install_tty1_getty_presudo_case() (
+  local root="$TMP_DIR/first-install-tty1-getty-presudo"
+  local sudo_log="$root/sudo.log"
+  local sysctl_log="$root/systemctl.log"
+  local out="" c="" rc=0 other_uid=$((EUID + 1))
+  mkdir -p "$root/bin"
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  cat >"$root/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:testuser | passwd:"$EUID") printf 'testuser:x:%s:%s::%s:/bin/bash\n' "$EUID" "$EUID" "$HOME" ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${GETTY_PRESUDO_SUDO_LOG:?}"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+exec "$@"
+EOF
+  cat >"$root/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == is-enabled && "${2:-}" == getty@tty1.service ]]; then
+  printf '%s\n' "$*" >>"${GETTY_PRESUDO_SYSCTL_LOG:?}"
+  printf '%s\n' "${GETTY_PRESUDO_STATE:-enabled}"
+  exit "${GETTY_PRESUDO_RC:-0}"
+fi
+case "${1:-}" in
+  list-unit-files) exit 0 ;;
+  is-enabled) echo disabled; exit 1 ;;
+  daemon-reload) exit 0 ;;
+esac
+exit 0
+EOF
+  chmod +x "$root/bin/getent" "$root/bin/sudo" "$root/bin/systemctl"
+
+  run_case() {
+    local dir="$1" getty_state="$2" getty_rc="$3"
+    shift 3
+    : >"$sudo_log"
+    : >"$sysctl_log"
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      -u XSESSIONS_DIR -u WAYLAND_SESSIONS_DIR -u USER_XSESSIONS_DIR -u USER_WAYLAND_SESSIONS_DIR \
+      HOME="$dir/home" USER=testuser PATH="$root/bin:$STUB_BIN:$PATH" \
+      STUB_LOG="$root/stub.log" \
+      GETTY_PRESUDO_SUDO_LOG="$sudo_log" \
+      GETTY_PRESUDO_SYSCTL_LOG="$sysctl_log" \
+      GETTY_PRESUDO_STATE="$getty_state" \
+      GETTY_PRESUDO_RC="$getty_rc" \
+      MACHINE_OWNER_FILE="$dir/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$dir/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$dir/etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$dir/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dir/getty.d" \
+      OVERRIDE_DIR="$dir/getty.d" \
+      DISPLAY_MANAGER_LINK="$dir/display-manager.service" \
+      SYSTEMD_UNIT_DIRS="$dir/units" \
+      POLKIT_RULE="$dir/polkit" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Clean machine (no /etc/lightxdm): masked getty@tty1.service fails before sudo or owner dir creation.
+  c="$root/clean_masked_getty"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" masked 1 --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"getty@tty1.service is masked; the next boot would have no TTY1 login."* ||
+    "$out" != *"unmask with: sudo systemctl unmask getty@tty1.service"* ||
+    "$(<"$sysctl_log")" != 'is-enabled getty@tty1.service' ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm" || -n "$(ls -A "$c/home")" ]]; then
+    echo "g1 clean masked getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+
+  # 2. Clean machine (no /etc/lightxdm): disabled getty@tty1.service fails before sudo or owner dir creation.
+  c="$root/clean_disabled_getty"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" disabled 1 --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"getty@tty1.service is disabled; the next boot would have no TTY1 login."* ||
+    "$out" != *"enable with: sudo systemctl enable getty@tty1.service"* ||
+    "$(<"$sysctl_log")" != 'is-enabled getty@tty1.service' ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm" || -n "$(ls -A "$c/home")" ]]; then
+    echo "g2 clean disabled getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+
+  # 3. Clean machine with restricted LOGIN_FILE (fresh_rc=2 path): masked getty fails before sudo or owner dir creation.
+  c="$root/restricted_masked_getty"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  chmod 000 -- "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" masked 1 --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"getty@tty1.service is masked; the next boot would have no TTY1 login."* ||
+    "$out" != *"unmask with: sudo systemctl unmask getty@tty1.service"* ||
+    "$(<"$sysctl_log")" != 'is-enabled getty@tty1.service' ||
+    -s "$sudo_log" || -e "$c/etc/lightxdm" || -n "$(ls -A "$c/home")" ]]; then
+    echo "g3 restricted masked getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+
+  # 4. Owned machine: masked getty@tty1.service still fails via the existing post-sudo check.
+  c="$root/owned_masked_getty"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  chmod 755 -- "$c/etc/lightxdm"
+  printf '%s\n' "$EUID" >"$c/etc/lightxdm/owner-uid"
+  chmod 644 -- "$c/etc/lightxdm/owner-uid"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" masked 1 --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 ||
+    "$out" != *"getty@tty1.service is masked; the next boot would have no TTY1 login."* ||
+    "$out" != *"unmask with: sudo systemctl unmask getty@tty1.service"* ||
+    "$(<"$sysctl_log")" != 'is-enabled getty@tty1.service' ||
+    "$(<"$sudo_log")" != "-v" || -n "$(ls -A "$c/home")" ]]; then
+    echo "g4 owned masked getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+
+  # 5. Non-owner install skips the getty check and succeeds home-only without sudo.
+  c="$root/non_owner_masked_getty"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  chmod 755 -- "$c/etc/lightxdm"
+  printf '%s\n' "$other_uid" >"$c/etc/lightxdm/owner-uid"
+  chmod 644 -- "$c/etc/lightxdm/owner-uid"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" masked 1 --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Shared login configuration is skipped"* ||
+    -s "$sudo_log" || -s "$sysctl_log" ||
+    "$(<"$c/etc/lightxdm/owner-uid")" != "$other_uid" || ! -x "$c/home/.xinitrc" ]] ||
+    ! cmp -s -- "$c/etc/pam.d/login" "$TMP_DIR/gnome-original"; then
+    echo "g5 non-owner masked getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+
+  # 6. Clean machine with enabled getty@tty1.service checks getty once and claims ownership as before.
+  c="$root/clean_enabled_getty"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home" "$c/units"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  rc=0
+  out="$(run_case "$c" enabled 0 --de xfce --no-packages 2>&1)" || rc=$?
+  if ! { [[ $rc -eq 0 && -s "$sudo_log" &&
+    "$(<"$sysctl_log")" == 'is-enabled getty@tty1.service' &&
+    -f "$c/etc/lightxdm/owner-uid" &&
+    "$(<"$c/etc/lightxdm/owner-uid")" == "$EUID" &&
+    "$(command -p stat -c %a -- "$c/etc/lightxdm/owner-uid")" == 644 &&
+    "$(<"$c/etc/lightxdm/pam-keyring")" == "gnome" && -x "$c/home/.xinitrc" ]] &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login" &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$c/etc/pam.d/login" &&
+    cmp -s -- "$c/etc/pam.d/login.lightxdm.bak" "$TMP_DIR/gnome-original"; }; then
+    echo "g6 clean enabled getty: rc=$rc sudo=$(<"$sudo_log") sysctl=$(<"$sysctl_log") out=$out"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "first-install ownership claim checks TTY1 getty before sudo (running as root)"
+elif output="$(first_install_tty1_getty_presudo_case 2>&1)"; then
+  pass "live first install checks TTY1 getty before sudo or /etc/lightxdm creation, keeps owned-machine check order and non-owner installs unchanged, and claims ownership when getty is ready"
+else
+  fail "first-install ownership claim checks TTY1 getty before sudo (output=$output)"
+fi
+
 for gnome_bad_user in '' '-testuser' 'test user' 'test/user' 'test;user' "test\$user" 'test[user]' $'test\nuser' $'us\u00e9r'; do
   set +e
   output="$(configure_gnome_session_type gnome "$gnome_bad_user" 2>&1)"

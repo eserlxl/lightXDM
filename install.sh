@@ -6818,9 +6818,15 @@ EOF
   if [[ -n "$setup_shell" ]]; then
     validate_setup_shell "$setup_shell" || exit 1
   fi
+  local tty1_getty_checked=0
   # Before sudo: --pam-only disables no display manager.
   if [[ ( $shared_login -eq 1 || $claim_pending -eq 1 ) && $pam_only -eq 0 ]]; then
     check_display_manager_unit_file || exit 1
+  fi
+  # Check TTY1 getty readiness before claiming ownership (sudo and creating the owner directory).
+  if [[ $claim_pending -eq 1 && $pam_only -eq 0 ]]; then
+    check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
+    tty1_getty_checked=1
   fi
   claim_install_owner || return 1
   if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
@@ -6893,7 +6899,9 @@ EOF
   fi
   if [[ $shared_login -eq 1 ]]; then
     if [[ $pam_only -eq 0 ]]; then
-      check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
+      if [[ $tty1_getty_checked -eq 0 ]]; then
+        check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
+      fi
     elif [[ $no_keyring -eq 0 ]]; then
       keyring="$(_resolve_password_keyring_backend "$de" "$keyring" 0)" || exit 1
     fi
