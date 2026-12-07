@@ -39,6 +39,15 @@ MANDATORY_POST_PACKAGE_FILES = set(LAUNCHER_SCRIPTS.values()) | {"README.md"}
 # aurgen's source filter drops hidden files and docs; package.keep must re-admit these paths.
 # A trailing slash makes aurgen keep a directory prefix, so "docs" alone would keep nothing.
 MANDATORY_KEEP_ENTRIES = ("README.md", "docs/", "dotfiles/")
+ALPM_HOOK_SOURCE = "alpm/lightxdm-login-pacnew.hook"
+ALPM_HOOK_DEST = "/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook"
+ALPM_HOOK_TRIGGER_EXPECTED = {
+    "Operation": "Upgrade",
+    "Type": "Path",
+    "Target": "etc/pam.d/login",
+}
+ALPM_HOOK_ACTION_WHEN = "PostTransaction"
+ALPM_HOOK_ACTION_KEYS = {"Description", "When", "Exec", "Depends"}
 
 CONDITIONAL_MAPPINGS = {
     "man": "usr/share/man/man1",
@@ -64,6 +73,8 @@ LAUNCHER_TARGET_RE = re.compile(
 SOURCED_LIB_RE = re.compile(
     r'^[ \t]*(?:\.|source)[ \t]+"(?:\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)|\$\{?SCRIPT_DIR\}?)/lib/([A-Za-z0-9_][A-Za-z0-9_./-]*\.sh)"'
 )
+HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
+HOOK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -218,12 +229,14 @@ def _package_source_files(root: Path) -> set[Path]:
     return {path.relative_to(root) for path in paths if path.is_file()}
 
 
-def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | None, str | None]:
-    """Validate aur/aurgen.install.yaml sections and return (pkgname, pam_source, pam_dest)."""
+def check_aurgen_manifest(
+    root: Path, errors: list[str]
+) -> tuple[str, str | None, str | None, dict[str, str] | None]:
+    """Validate aur/aurgen.install.yaml sections and return (pkgname, pam_source, pam_dest, installs)."""
     yaml_path = root / "aur" / "aurgen.install.yaml"
     if not yaml_path.is_file():
         errors.append("Missing packaging manifest: aur/aurgen.install.yaml")
-        return "lightxdm", None, None
+        return "lightxdm", None, None, None
 
     sections, section_lists = parse_aurgen_yaml(yaml_path)
     package_lists = section_lists.get("package", {})
@@ -276,7 +289,7 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
         package_files = _package_source_files(root)
     except (OSError, subprocess.CalledProcessError) as exc:
         errors.append(f"Cannot list package source files: {exc}")
-        return pkgname, None, None
+        return pkgname, None, None, None
 
     post_sources = _extract_post_package_sources(post_package)
     for req_file in sorted(MANDATORY_POST_PACKAGE_FILES):
@@ -301,12 +314,12 @@ def check_aurgen_manifest(root: Path, errors: list[str]) -> tuple[str, str | Non
             if req_entry not in keep_entries:
                 errors.append(f"aur/aurgen.install.yaml package.keep missing entry: {req_entry}")
 
-    check_installed_paths(root, pkgname, package_files, copy_rules, post_package, errors)
+    installs = check_installed_paths(root, pkgname, package_files, copy_rules, post_package, errors)
 
     pam_fields = next((f for f in copy_sections.values() if f.get("source", "").rstrip("/") == "pam"), None)
     pam_source = pam_fields["source"].rstrip("/") if pam_fields else None
     pam_dest = pam_fields["destination"].rstrip("/") if pam_fields else None
-    return pkgname, pam_source, pam_dest
+    return pkgname, pam_source, pam_dest, installs
 
 
 def _extract_sourced_lib_modules(script_path: Path) -> list[str]:
@@ -342,10 +355,11 @@ def _matches_copy_exclude(rel: str, pattern: str) -> bool:
 
 
 def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]) -> None:
-    """Check each launcher's entry script and sourced library modules in its default runtime directory."""
+    """Check each packaged launcher, its entry script, and sourced library modules."""
     required: dict[str, str] = {}
     sourced_cache: dict[str, list[str]] = {}
     for name, script in LAUNCHER_SCRIPTS.items():
+        required[f"/usr/bin/{name}"] = f"bin/{name}"
         launcher = root / "bin" / name
         match = LAUNCHER_TARGET_RE.search(launcher.read_text(encoding="utf-8")) if launcher.is_file() else None
         if match is None or match.group(2) != script:
@@ -368,8 +382,8 @@ def check_installed_paths(
     copy_rules: dict[str, tuple[str, list[str]]],
     post_package: list[str],
     errors: list[str],
-) -> None:
-    """Verify that launcher targets and relative Markdown links resolve in the installed package."""
+) -> dict[str, str]:
+    """Verify packaged launcher paths and relative Markdown links, returning installed path mappings."""
 
     def installed_path(dest_dir: str, rel: str) -> str:
         dest_dir = dest_dir.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
@@ -413,42 +427,141 @@ def check_installed_paths(
             resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path))
             if resolved not in installs:
                 errors.append(f"{rel} links to {target}, but the package installs no {resolved}")
+    return installs
 
 
-def check_alpm_hook(root: Path, pkgname: str, pam_source: str | None, pam_dest: str | None, errors: list[str]) -> None:
-    """Verify alpm/lightxdm-login-pacnew.hook Exec= resolves inside the pam destination."""
-    hook_path = root / "alpm" / "lightxdm-login-pacnew.hook"
-    if not hook_path.is_file():
-        errors.append("Missing ALPM hook: alpm/lightxdm-login-pacnew.hook")
-        return
+def _parse_alpm_hook(hook_path: Path, errors: list[str]) -> dict[str, dict[str, list[str]]]:
+    """Parse an ALPM .hook file into section -> key -> values and record syntax errors."""
+    sections: dict[str, dict[str, list[str]]] = {}
+    current_section: str | None = None
+    active_fields: dict[str, list[str]] | None = None
 
-    exec_value: str | None = None
-    for raw_line in hook_path.read_text(encoding="utf-8").splitlines():
+    for line_no, raw_line in enumerate(hook_path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        match = re.match(r"^Exec\s*=\s*(.+)$", stripped)
-        if match:
-            exec_value = match.group(1).strip()
-            break
+        sec_match = HOOK_SECTION_RE.match(stripped)
+        if sec_match:
+            sec_name = sec_match.group(1)
+            current_section = sec_name
+            if sec_name not in ("Trigger", "Action"):
+                errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: unexpected section '[{sec_name}]'")
+                active_fields = {}
+            elif sec_name in sections:
+                errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: duplicate [{sec_name}] section")
+                active_fields = {}
+            else:
+                active_fields = {}
+                sections[sec_name] = active_fields
+            continue
 
+        if "=" not in stripped:
+            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: malformed line: {stripped!r}")
+            continue
+        key, val = stripped.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not HOOK_KEY_RE.match(key):
+            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: malformed key: {stripped!r}")
+            continue
+        if current_section is None or active_fields is None:
+            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: entry '{key}' appears outside any section")
+            continue
+        active_fields.setdefault(key, []).append(val)
+
+    return sections
+
+
+def _validate_alpm_hook_sections(sections: dict[str, dict[str, list[str]]], errors: list[str]) -> str | None:
+    """Validate [Trigger] and [Action] fields and return the [Action] Exec= value if present."""
+    trigger = sections.get("Trigger")
+    if trigger is None:
+        errors.append(f"{ALPM_HOOK_SOURCE} missing [Trigger] section")
+    else:
+        for key in sorted(set(trigger) - set(ALPM_HOOK_TRIGGER_EXPECTED)):
+            errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] has unexpected key '{key}'")
+        for key, expected in ALPM_HOOK_TRIGGER_EXPECTED.items():
+            values = trigger.get(key, [])
+            if not values:
+                errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] missing {key} = {expected}")
+                continue
+            if len(values) > 1:
+                errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] has duplicate {key} entries: {values!r}")
+            for value in values:
+                if key == "Target" and value.startswith("/"):
+                    errors.append(
+                        f"{ALPM_HOOK_SOURCE} [Trigger] Target must not have a leading slash: "
+                        f"got {value!r}, expected {expected!r}"
+                    )
+                elif value != expected:
+                    errors.append(
+                        f"{ALPM_HOOK_SOURCE} [Trigger] {key} = {value!r}, expected {expected!r}"
+                    )
+
+    action = sections.get("Action")
+    if action is None:
+        errors.append(f"{ALPM_HOOK_SOURCE} missing [Action] section")
+        return None
+
+    for key in sorted(set(action) - ALPM_HOOK_ACTION_KEYS):
+        errors.append(f"{ALPM_HOOK_SOURCE} [Action] has unexpected key '{key}'")
+
+    when_values = action.get("When", [])
+    if not when_values:
+        errors.append(f"{ALPM_HOOK_SOURCE} [Action] missing When = {ALPM_HOOK_ACTION_WHEN}")
+    else:
+        if len(when_values) > 1:
+            errors.append(f"{ALPM_HOOK_SOURCE} [Action] has duplicate When entries: {when_values!r}")
+        for value in when_values:
+            if value != ALPM_HOOK_ACTION_WHEN:
+                errors.append(
+                    f"{ALPM_HOOK_SOURCE} [Action] When = {value!r}, expected {ALPM_HOOK_ACTION_WHEN!r}"
+                )
+
+    exec_values = action.get("Exec", [])
+    if not exec_values:
+        errors.append(f"{ALPM_HOOK_SOURCE} [Action] missing Exec = line")
+        return None
+    if len(exec_values) > 1:
+        errors.append(f"{ALPM_HOOK_SOURCE} [Action] has duplicate Exec = lines")
+    exec_value = exec_values[0]
     if not exec_value:
-        errors.append("alpm/lightxdm-login-pacnew.hook missing Exec = line")
+        errors.append(f"{ALPM_HOOK_SOURCE} [Action] Exec = is empty")
+        return None
+    return exec_value
+
+
+def check_alpm_hook(
+    root: Path,
+    pkgname: str,
+    pam_source: str | None,
+    pam_dest: str | None,
+    installs: dict[str, str] | None,
+    errors: list[str],
+) -> None:
+    """Verify alpm/lightxdm-login-pacnew.hook sections, packaging, and Exec= script target."""
+    hook_path = root / ALPM_HOOK_SOURCE
+    if not hook_path.is_file():
+        errors.append(f"Missing ALPM hook: {ALPM_HOOK_SOURCE}")
         return
 
-    if pam_source is None or pam_dest is None:
-        return
+    if installs is not None and installs.get(ALPM_HOOK_DEST) != ALPM_HOOK_SOURCE:
+        errors.append(
+            f"aur/aurgen.install.yaml missing ALPM hook path: {ALPM_HOOK_DEST} (from {ALPM_HOOK_SOURCE})"
+        )
 
-    expanded_pam_dest = pam_dest.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
-    pam_dest_abs = "/" + expanded_pam_dest.strip("/")
+    sections = _parse_alpm_hook(hook_path, errors)
+    exec_value = _validate_alpm_hook_sections(sections, errors)
+    if not exec_value:
+        return
 
     try:
         tokens = shlex.split(exec_value)
     except ValueError as exc:
-        errors.append(f"alpm/lightxdm-login-pacnew.hook Exec = parse failure: {exc}")
+        errors.append(f"{ALPM_HOOK_SOURCE} Exec = parse failure: {exc}")
         return
     if not tokens:
-        errors.append("alpm/lightxdm-login-pacnew.hook Exec = is empty")
+        errors.append(f"{ALPM_HOOK_SOURCE} Exec = is empty")
         return
 
     idx = 0
@@ -460,22 +573,37 @@ def check_alpm_hook(root: Path, pkgname: str, pam_source: str | None, pam_dest: 
         idx += 1
 
     if idx >= len(tokens):
-        errors.append(f"alpm/lightxdm-login-pacnew.hook Exec = missing script path: {exec_value}")
+        errors.append(f"{ALPM_HOOK_SOURCE} Exec = missing script path: {exec_value}")
         return
 
     script_target = tokens[idx]
-    prefix = pam_dest_abs + "/"
-    if not script_target.startswith(prefix):
-        errors.append(
-            f"alpm/lightxdm-login-pacnew.hook Exec = target '{script_target}' does not resolve inside pam destination '{pam_dest_abs}'"
-        )
-        return
+    expected_src: str | None = None
+    if pam_source is not None and pam_dest is not None:
+        expanded_pam_dest = pam_dest.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
+        pam_dest_abs = "/" + expanded_pam_dest.strip("/")
+        prefix = pam_dest_abs + "/"
+        if not script_target.startswith(prefix):
+            errors.append(
+                f"{ALPM_HOOK_SOURCE} Exec = target '{script_target}' does not resolve inside pam destination '{pam_dest_abs}'"
+            )
+            return
 
-    rel_script = script_target[len(prefix):]
-    if not _is_safe_rel_path(rel_script) or not (root / pam_source / rel_script).is_file():
-        errors.append(
-            f"alpm/lightxdm-login-pacnew.hook Exec = target '{script_target}' missing on disk at '{pam_source}/{rel_script}'"
-        )
+        rel_script = script_target[len(prefix):]
+        if not _is_safe_rel_path(rel_script) or not (root / pam_source / rel_script).is_file():
+            errors.append(
+                f"{ALPM_HOOK_SOURCE} Exec = target '{script_target}' missing on disk at '{pam_source}/{rel_script}'"
+            )
+            return
+        expected_src = PurePosixPath(pam_source, rel_script).as_posix()
+
+    if installs is not None:
+        if expected_src is not None:
+            if installs.get(script_target) != expected_src:
+                errors.append(
+                    f"aur/aurgen.install.yaml missing ALPM hook Exec = target: {script_target} (from {expected_src})"
+                )
+        elif script_target not in installs:
+            errors.append(f"aur/aurgen.install.yaml missing ALPM hook Exec = target: {script_target}")
 
 
 def _sha256_file(path: Path) -> str:
@@ -875,8 +1003,8 @@ def check_no_bytecode_artifacts(root: Path, errors: list[str]) -> None:
 def check_repo_integrity(root: Path) -> list[str]:
     """Run all repository integrity checks against root and return a list of error strings."""
     errors: list[str] = []
-    pkgname, pam_source, pam_dest = check_aurgen_manifest(root, errors)
-    check_alpm_hook(root, pkgname, pam_source, pam_dest, errors)
+    pkgname, pam_source, pam_dest, installs = check_aurgen_manifest(root, errors)
+    check_alpm_hook(root, pkgname, pam_source, pam_dest, installs, errors)
     check_frozen_checksums(root, errors)
     check_python_invocations(root, errors)
     check_no_bytecode_artifacts(root, errors)

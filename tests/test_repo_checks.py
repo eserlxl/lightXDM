@@ -67,6 +67,19 @@ CONDITIONAL_YAML_BLOCKS = {
     ),
 }
 
+VALID_ALPM_HOOK = """\
+# lightXDM test fixture ALPM hook
+[Trigger]
+Operation = Upgrade
+Type = Path
+Target = etc/pam.d/login
+
+[Action]
+Description = Checking for /etc/pam.d/login.pacnew (lightXDM)...
+When = PostTransaction
+Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh
+"""
+
 
 def _create_valid_fixture(root: Path) -> None:
     """Populate a minimal valid repository tree under root."""
@@ -98,10 +111,7 @@ def _create_valid_fixture(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "pam" / "login-pacnew-note.sh").write_text("#!/usr/bin/env sh\n", encoding="utf-8")
-    (root / "alpm" / "lightxdm-login-pacnew.hook").write_text(
-        "[Action]\nExec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n",
-        encoding="utf-8",
-    )
+    (root / "alpm" / "lightxdm-login-pacnew.hook").write_text(VALID_ALPM_HOOK, encoding="utf-8")
 
     shutil.copyfile(REPO_ROOT / "polkit" / "49-nopasswd.rules", root / "polkit" / "49-nopasswd.rules")
     shutil.copyfile(REPO_ROOT / "LICENSE", root / "LICENSE")
@@ -603,13 +613,115 @@ class RepoIntegrityTests(unittest.TestCase):
                     self.assertIn("docs/guide.md links to drafts/local.md", broken.stderr)
                     self.assertNotIn("docs/drafts/local.md links to missing.md", broken.stderr)
 
+    def test_excluding_launcher_binary_in_copy_rules_fails(self):
+        exec_block = "executables:\n  source: bin\n  destination: usr/bin\n"
+        self.assertIn(exec_block, BASE_YAML)
+        launchers = ("lightxdm-install", "lightxdm-update", "lightxdm-uninstall", "lightxdm-autologin")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+
+            for launcher in launchers:
+                for exclude in (f"  exclude: [{launcher}]\n", f"  exclude:\n    - {launcher}\n"):
+                    with self.subTest(launcher=launcher, exclude=exclude):
+                        yaml_path.write_text(
+                            BASE_YAML.replace(exec_block, exec_block + exclude), encoding="utf-8"
+                        )
+                        excluded = _run_integrity(root)
+                        self.assertNotEqual(excluded.returncode, 0)
+                        self.assertIn(
+                            f"missing runtime path: /usr/bin/{launcher} (from bin/{launcher})",
+                            excluded.stderr,
+                        )
+                        for other in launchers:
+                            if other != launcher:
+                                self.assertNotIn(f"/usr/bin/{other}", excluded.stderr)
+
+            yaml_path.write_text(
+                BASE_YAML.replace(exec_block, exec_block + '  exclude: ["lightxdm-*"]\n'),
+                encoding="utf-8",
+            )
+            glob_excluded = _run_integrity(root)
+            self.assertNotEqual(glob_excluded.returncode, 0)
+            for launcher in launchers:
+                self.assertIn(f"missing runtime path: /usr/bin/{launcher} (from bin/{launcher})", glob_excluded.stderr)
+
+            # Excluding an unrelated file under bin/ keeps all packaged launchers valid.
+            (root / "bin" / "unused-helper").write_text("#!/bin/sh\n", encoding="utf-8")
+            yaml_path.write_text(
+                BASE_YAML.replace(exec_block, exec_block + "  exclude: [unused-helper]\n"),
+                encoding="utf-8",
+            )
+            unrelated_ok = _run_integrity(root)
+            self.assertEqual(unrelated_ok.returncode, 0, unrelated_ok.stderr)
+
+    def test_excluding_alpm_hook_or_script_in_copy_rules_fails(self):
+        alpm_block = "alpm:\n  source: alpm\n  destination: usr/share/libalpm/hooks\n"
+        pam_block = "pam:\n  source: pam\n  destination: usr/share/$pkgname/pam\n"
+        self.assertIn(alpm_block, BASE_YAML)
+        self.assertIn(pam_block, BASE_YAML)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+
+            for exclude in (
+                "  exclude: [lightxdm-login-pacnew.hook]\n",
+                "  exclude:\n    - lightxdm-login-pacnew.hook\n",
+                '  exclude: ["*.hook"]\n',
+            ):
+                with self.subTest(alpm_exclude=exclude):
+                    yaml_path.write_text(BASE_YAML.replace(alpm_block, alpm_block + exclude), encoding="utf-8")
+                    excluded_hook = _run_integrity(root)
+                    self.assertNotEqual(excluded_hook.returncode, 0)
+                    self.assertIn(
+                        "missing ALPM hook path: /usr/share/libalpm/hooks/lightxdm-login-pacnew.hook "
+                        "(from alpm/lightxdm-login-pacnew.hook)",
+                        excluded_hook.stderr,
+                    )
+
+            (root / "alpm" / "unused.hook").write_text("# unused\n", encoding="utf-8")
+            yaml_path.write_text(
+                BASE_YAML.replace(alpm_block, alpm_block + "  exclude: [unused.hook]\n"),
+                encoding="utf-8",
+            )
+            alpm_unrelated_ok = _run_integrity(root)
+            self.assertEqual(alpm_unrelated_ok.returncode, 0, alpm_unrelated_ok.stderr)
+
+            for exclude in (
+                "  exclude: [login-pacnew-note.sh]\n",
+                "  exclude:\n    - login-pacnew-note.sh\n",
+                '  exclude: ["*.sh"]\n',
+            ):
+                with self.subTest(pam_exclude=exclude):
+                    yaml_path.write_text(BASE_YAML.replace(pam_block, pam_block + exclude), encoding="utf-8")
+                    excluded_script = _run_integrity(root)
+                    self.assertNotEqual(excluded_script.returncode, 0)
+                    self.assertIn(
+                        "missing ALPM hook Exec = target: /usr/share/lightxdm/pam/login-pacnew-note.sh "
+                        "(from pam/login-pacnew-note.sh)",
+                        excluded_script.stderr,
+                    )
+
+            (root / "pam" / "unused.sh").write_text("#!/usr/bin/env sh\n", encoding="utf-8")
+            yaml_path.write_text(
+                BASE_YAML.replace(pam_block, pam_block + "  exclude: [unused.sh]\n"),
+                encoding="utf-8",
+            )
+            pam_unrelated_ok = _run_integrity(root)
+            self.assertEqual(pam_unrelated_ok.returncode, 0, pam_unrelated_ok.stderr)
+
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _create_valid_fixture(root)
             hook_path = root / "alpm" / "lightxdm-login-pacnew.hook"
             hook_path.write_text(
-                "[Action]\nExec = /usr/bin/sh /usr/share/lightxdm/other/login-pacnew-note.sh\n",
+                VALID_ALPM_HOOK.replace(
+                    "/usr/share/lightxdm/pam/login-pacnew-note.sh",
+                    "/usr/share/lightxdm/other/login-pacnew-note.sh",
+                ),
                 encoding="utf-8",
             )
             proc = _run_integrity(root)
@@ -617,12 +729,159 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertIn("pam destination", proc.stderr)
 
             hook_path.write_text(
-                "[Action]\nExec = /usr/bin/sh /usr/share/lightxdm/pam/missing.sh\n",
+                VALID_ALPM_HOOK.replace(
+                    "/usr/share/lightxdm/pam/login-pacnew-note.sh",
+                    "/usr/share/lightxdm/pam/missing.sh",
+                ),
                 encoding="utf-8",
             )
             proc_missing = _run_integrity(root)
             self.assertNotEqual(proc_missing.returncode, 0)
             self.assertIn("missing on disk", proc_missing.stderr)
+
+    def test_alpm_hook_trigger_and_action_sections_validated(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            hook_path = root / "alpm" / "lightxdm-login-pacnew.hook"
+
+            valid_variants = {
+                "compact_without_description": (
+                    "[Trigger]\n"
+                    "Operation=Upgrade\n"
+                    "Type=Path\n"
+                    "Target=etc/pam.d/login\n"
+                    "[Action]\n"
+                    "When=PostTransaction\n"
+                    "Exec=/usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n"
+                ),
+                "action_before_trigger": (
+                    "[Action]\n"
+                    "When = PostTransaction\n"
+                    "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n\n"
+                    "[Trigger]\n"
+                    "Operation = Upgrade\n"
+                    "Type = Path\n"
+                    "Target = etc/pam.d/login\n"
+                ),
+            }
+            for name, content in valid_variants.items():
+                with self.subTest(valid_variant=name):
+                    hook_path.write_text(content, encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            invalid_cases = {
+                "missing_trigger_section": (
+                    "[Action]\n"
+                    "When = PostTransaction\n"
+                    "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n",
+                    "missing [Trigger] section",
+                ),
+                "missing_action_section": (
+                    "[Trigger]\nOperation = Upgrade\nType = Path\nTarget = etc/pam.d/login\n",
+                    "missing [Action] section",
+                ),
+                "wrong_operation": (
+                    VALID_ALPM_HOOK.replace("Operation = Upgrade", "Operation = Install"),
+                    "[Trigger] Operation = 'Install', expected 'Upgrade'",
+                ),
+                "missing_operation": (
+                    VALID_ALPM_HOOK.replace("Operation = Upgrade\n", ""),
+                    "[Trigger] missing Operation = Upgrade",
+                ),
+                "wrong_type": (
+                    VALID_ALPM_HOOK.replace("Type = Path", "Type = Package"),
+                    "[Trigger] Type = 'Package', expected 'Path'",
+                ),
+                "missing_type": (
+                    VALID_ALPM_HOOK.replace("Type = Path\n", ""),
+                    "[Trigger] missing Type = Path",
+                ),
+                "leading_slash_target": (
+                    VALID_ALPM_HOOK.replace("Target = etc/pam.d/login", "Target = /etc/pam.d/login"),
+                    "Target must not have a leading slash",
+                ),
+                "wrong_target": (
+                    VALID_ALPM_HOOK.replace("Target = etc/pam.d/login", "Target = etc/pam.d/other"),
+                    "[Trigger] Target = 'etc/pam.d/other', expected 'etc/pam.d/login'",
+                ),
+                "missing_target": (
+                    VALID_ALPM_HOOK.replace("Target = etc/pam.d/login\n", ""),
+                    "[Trigger] missing Target = etc/pam.d/login",
+                ),
+                "wrong_when": (
+                    VALID_ALPM_HOOK.replace("When = PostTransaction", "When = PreTransaction"),
+                    "[Action] When = 'PreTransaction', expected 'PostTransaction'",
+                ),
+                "missing_when": (
+                    VALID_ALPM_HOOK.replace("When = PostTransaction\n", ""),
+                    "[Action] missing When = PostTransaction",
+                ),
+                "missing_exec": (
+                    VALID_ALPM_HOOK.replace(
+                        "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n", ""
+                    ),
+                    "[Action] missing Exec = line",
+                ),
+                "exec_in_trigger_section": (
+                    "[Trigger]\n"
+                    "Operation = Upgrade\n"
+                    "Type = Path\n"
+                    "Target = etc/pam.d/login\n"
+                    "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n"
+                    "[Action]\n"
+                    "When = PostTransaction\n",
+                    "[Action] missing Exec = line",
+                ),
+                "unexpected_section": (
+                    VALID_ALPM_HOOK.replace("[Trigger]", "[Triggers]"),
+                    "unexpected section '[Triggers]'",
+                ),
+                "duplicate_trigger_section": (
+                    VALID_ALPM_HOOK + "\n[Trigger]\nOperation = Upgrade\nType = Path\nTarget = etc/pam.d/login\n",
+                    "duplicate [Trigger] section",
+                ),
+                "duplicate_action_section": (
+                    VALID_ALPM_HOOK
+                    + "\n[Action]\nWhen = PostTransaction\n"
+                    "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n",
+                    "duplicate [Action] section",
+                ),
+                "entry_outside_section": (
+                    "Operation = Upgrade\n" + VALID_ALPM_HOOK,
+                    "appears outside any section",
+                ),
+                "malformed_line": (
+                    VALID_ALPM_HOOK.replace("[Trigger]", "[Trigger"),
+                    "malformed line",
+                ),
+                "duplicate_target_entry": (
+                    VALID_ALPM_HOOK.replace(
+                        "Target = etc/pam.d/login",
+                        "Target = etc/pam.d/login\nTarget = etc/pam.d/other",
+                    ),
+                    "[Trigger] has duplicate Target entries",
+                ),
+                "duplicate_when_entry": (
+                    VALID_ALPM_HOOK.replace(
+                        "When = PostTransaction",
+                        "When = PostTransaction\nWhen = PreTransaction",
+                    ),
+                    "[Action] has duplicate When entries",
+                ),
+                "duplicate_exec_entry": (
+                    VALID_ALPM_HOOK
+                    + "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n",
+                    "[Action] has duplicate Exec = lines",
+                ),
+            }
+            for name, (content, expected_error) in invalid_cases.items():
+                with self.subTest(invalid_case=name):
+                    hook_path.write_text(content, encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0, f"{name} unexpectedly passed")
+                    self.assertIn(expected_error, proc.stderr)
 
     def test_altered_frozen_files_or_uninstall_hash_fail(self):
         with tempfile.TemporaryDirectory() as tmpdir:
