@@ -17,6 +17,7 @@ scripts=(
   lib/gpg.sh
   lib/sessions.sh
   lib/checks.sh
+  lib/preflight.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh

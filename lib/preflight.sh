@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/preflight.sh: Pre-install readiness checks
+
+# Run pre-install onboarding readiness checks cleanly without sudo or side effects
+run_preflight() {
+  local detected_des=()
+  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  run_preflight_checks "$@"
+}
+
+# Fill the caller's detected_des and _CUSTOM_SESSION_* arrays during preflight for reuse by the guided menu.
+run_preflight_checks() {
+  local json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+  _DIAG_CHECKS=()
+
+  local blockers=0 warnings=0 diag_msg="" install_cmd=""
+  install_cmd="$(script_cmd install.sh)"
+  local current_user
+  current_user="$(desktop_user)" || current_user=""
+
+  if [[ $EUID -eq 0 ]]; then
+    diag_record_check "$json_mode" "User/sudo" "fail" "running as root; run as a regular user, not root or sudo"
+    blockers=$((blockers + 1))
+  elif ! command -v sudo >/dev/null 2>&1; then
+    diag_record_check "$json_mode" "User/sudo" "fail" "sudo not found; install as root: su -c 'pacman -S sudo'"
+    blockers=$((blockers + 1))
+  else
+    local groups_out="" group_note=""
+    groups_out="$(id -nG 2>/dev/null || true)"
+    if [[ -n "$groups_out" && " $groups_out " != *" wheel "* ]]; then
+      group_note="; not in wheel; sudo must be granted another way"
+    fi
+    printf -v diag_msg '%s, sudo available%s' "${current_user:-regular user}" "$group_note"
+    diag_record_check "$json_mode" "User/sudo" "ok" "$diag_msg"
+  fi
+  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
+  local home_reason="" home_wait=""
+  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
+    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
+    blockers=$((blockers + 1))
+    # --update and --setup-shell refuse that same home, so a hint naming one applies only after it is fixed.
+    home_wait=" once the Home directory check passes"
+  fi
+
+  local have_pacman=0 have_systemctl=0 missing_tools=()
+  if command -v pacman >/dev/null 2>&1; then
+    have_pacman=1
+  else
+    missing_tools+=("pacman")
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    have_systemctl=1
+  else
+    missing_tools+=("systemctl")
+  fi
+  if [[ ${#missing_tools[@]} -eq 0 ]]; then
+    diag_record_check "$json_mode" "System tools" "ok" "pacman, systemctl"
+  else
+    printf -v diag_msg 'missing: %s' "${missing_tools[*]}"
+    diag_record_check "$json_mode" "System tools" "fail" "$diag_msg"
+    blockers=$((blockers + 1))
+  fi
+
+  local pacman_db_dir="${PACMAN_DB_DIR:-/var/lib/pacman}"
+  if [[ $have_pacman -eq 1 ]]; then
+    if [[ -e "$pacman_db_dir/db.lck" ]]; then
+      printf -v diag_msg "%s/db.lck exists (pacman busy or stale lock) — wait for pacman or remove lock, then run: sudo pacman -Syu" "$pacman_db_dir"
+      diag_record_check "$json_mode" "Pacman lock" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+
+    local -a sync_dbs=()
+    local db_f
+    for db_f in "$pacman_db_dir/sync/"*.db; do
+      [[ -f "$db_f" ]] && sync_dbs+=("$db_f")
+    done
+    if [[ ${#sync_dbs[@]} -eq 0 ]]; then
+      printf -v diag_msg "sync database missing in %s/sync — run: sudo pacman -Syu" "$pacman_db_dir"
+      diag_record_check "$json_mode" "Pacman sync database" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    elif pacman_sync_db_stale "$pacman_db_dir"; then
+      printf -v diag_msg "sync database in %s/sync is older than 7 days — run: sudo pacman -Syu" "$pacman_db_dir"
+      diag_record_check "$json_mode" "Pacman sync database" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
+  local choices_file="" existing_de="" existing_no_keyring=0 choices_readable=0 choices_parent_rc=0
+  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  choices_file="$(install_choices_file)"
+  state_path_is_safe "$choices_file" || choices_parent_rc=$?
+  if read_install_choices "$choices_file"; then
+    choices_readable=1
+    existing_de="$SAVED_CHOICES_DE"
+    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || existing_no_keyring=1
+  fi
+
+  local enabled_dms=()
+  if [[ $have_systemctl -eq 1 ]]; then
+    diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
+
+    if [[ -n "$current_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$current_user" >/dev/null 2>&1; then
+      printf -v diag_msg "account '%s' is managed by systemd-homed; its home may not unlock with passwordless autologin" "$current_user"
+      diag_record_check "$json_mode" "systemd-homed" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+
+    if check_active_autologin_dropin diag_msg; then
+      if [[ $existing_no_keyring -eq 1 ]] || { [[ -n "$existing_de" ]] && keyring_unlock_removed; }; then
+        diag_record_check "$json_mode" "TTY1 autologin" "info" "$diag_msg" "$diag_msg"
+      else
+        diag_record_check "$json_mode" "TTY1 autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
+    fi
+
+    local dm_unit_what="" dm_unit_fix="" dm_lost=""
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    display_manager_losses dm_lost "${enabled_dms[@]}"
+    if display_manager_unit_file dm_unit_what dm_unit_fix; then
+      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      blockers=$((blockers + 1))
+    elif [[ -n "$dm_lost" ]]; then
+      diag_record_check "$json_mode" "Display managers" "fail" "$dm_lost"
+      blockers=$((blockers + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"
+      diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
+    else
+      diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
+    fi
+  else
+    diag_record_check "$json_mode" "getty@tty1.service" "skipped" "systemctl unavailable"
+  fi
+
+  local missing_locale=""
+  if ! check_system_locale missing_locale; then
+    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
+    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if ! check_kernel_modules diag_msg; then
+    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+    printf -v diag_msg 'graphical (%s — safe to install; current session will stay running)' "${WAYLAND_DISPLAY:-$DISPLAY}"
+    diag_record_check "$json_mode" "Current session" "info" "$diag_msg" "$diag_msg"
+  else
+    diag_record_check "$json_mode" "Current session" "info" "TTY/non-graphical" "TTY/non-graphical"
+  fi
+
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  # shellcheck disable=SC2034  # scoped for inspect_shell_hook_status in lib/status.sh
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL" missing_hook_kind=""
+  local hook_kind="$SHELL_HOOK_STATUS_KIND" hook_display="$SHELL_HOOK_STATUS_DISPLAY"
+  case "$hook_kind" in
+    unknown)
+      printf -v diag_msg 'non-bash users see: %s --setup-shell <zsh|fish>%s (or: %s --shell-snippet <zsh|fish>)' "$install_cmd" "$home_wait" "$install_cmd"
+      diag_record_check "$json_mode" "Login shell" "unknown" "$diag_msg"
+      ;;
+    bash)
+      printf -v diag_msg '%s — reads ~/.bash_profile' "$login_shell"
+      diag_record_check "$json_mode" "Login shell" "ok" "$diag_msg"
+      ;;
+    zsh | fish)
+      local hook_env_name="ZDOTDIR" hook_env_val="${ZDOTDIR:-}"
+      if [[ "$hook_kind" == "fish" ]]; then
+        hook_env_name="XDG_CONFIG_HOME"
+        hook_env_val="${XDG_CONFIG_HOME:-}"
+      fi
+      case "$SHELL_HOOK_STATUS_STATE" in
+        outside-home)
+          printf -v diag_msg '%s uses %s (%s) outside HOME — move %s inside HOME to manage or detect automatically' "$login_shell" "$hook_env_name" "$hook_env_val" "$hook_env_name"
+          diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+          ;;
+        custom)
+          printf -v diag_msg '%s — TTY1 hook present in %s' "$login_shell" "$hook_display"
+          diag_record_check "$json_mode" "Login shell" "ok" "$diag_msg"
+          ;;
+        managed)
+          if managed_shell_hook_is_current "$hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
+            printf -v diag_msg '%s — TTY1 hook present in %s' "$login_shell" "$hook_display"
+            diag_record_check "$json_mode" "Login shell" "ok" "$diag_msg"
+          else
+            printf -v diag_msg '%s — managed TTY1 hook in %s is outdated — update with: %s --setup-shell %s%s' \
+              "$login_shell" "$hook_display" "$install_cmd" "$hook_kind" "$home_wait"
+            missing_hook_kind="$hook_kind"
+            diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+            warnings=$((warnings + 1))
+          fi
+          ;;
+        missing | missing-trigger)
+          if validate_setup_shell "$hook_kind" 0 >/dev/null 2>&1; then
+            printf -v diag_msg '%s does not read ~/.bash_profile — run: %s --setup-shell %s%s (or: %s --shell-snippet %s >> %s)' \
+              "$login_shell" "$install_cmd" "$hook_kind" "$home_wait" "$install_cmd" "$hook_kind" "$hook_display"
+            missing_hook_kind="$hook_kind"
+          else
+            printf -v diag_msg '%s does not read ~/.bash_profile and %s cannot be auto-configured (symlink, permissions, or incomplete markers) — inspect %s and add snippet via: %s --shell-snippet %s' \
+              "$login_shell" "$hook_display" "$hook_display" "$install_cmd" "$hook_kind"
+          fi
+          diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+          ;;
+        *)
+          printf -v diag_msg '%s does not read ~/.bash_profile and %s cannot be auto-configured (%s) — inspect %s and add snippet via: %s --shell-snippet %s' \
+            "$login_shell" "$hook_display" "$SHELL_HOOK_STATUS_STATE" "$hook_display" "$install_cmd" "$hook_kind"
+          diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+          ;;
+      esac
+      ;;
+    unsupported)
+      printf -v diag_msg '%s does not read ~/.bash_profile — add TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
+      diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+      ;;
+  esac
+
+  if [[ $choices_readable -eq 1 ]]; then
+    if [[ -n "$existing_de" ]]; then
+      printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
+        "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
+    else
+      printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
+    fi
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
+    printf -v diag_msg 'symlink ignored at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ -e "$choices_file" ]]; then
+    printf -v diag_msg 'choices file unreadable at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  fi
+
+  collect_ready_custom_sessions
+  local custom_session_entries=() custom_session_labels=() first_custom_type="" first_custom_entry=""
+  if [[ ${#_CUSTOM_SESSION_ENTRIES[@]} -gt 0 ]]; then
+    custom_session_entries=("${_CUSTOM_SESSION_ENTRIES[@]}")
+    custom_session_labels=("${_CUSTOM_SESSION_LABELS[@]}")
+    first_custom_entry="${_CUSTOM_SESSION_ENTRIES[0]}"
+    first_custom_type="${_CUSTOM_SESSION_TYPES[0]}"
+  fi
+
+  local custom_summary="" ci=0
+  for ((ci = 0; ci < ${#custom_session_labels[@]}; ci++)); do
+    [[ $ci -eq 0 ]] || custom_summary+=", "
+    custom_summary+="${custom_session_labels[$ci]}"
+  done
+
+  local detected_raw="" first_de="" next_step="" hook_flag=""
+  [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
+  if [[ $have_pacman -eq 1 ]]; then
+    detected_raw="$(detect_de 2>/dev/null || true)"
+    if [[ -n "$detected_raw" && "$detected_raw" != "unknown" ]]; then
+      mapfile -t detected_des <<<"$detected_raw"
+      first_de="${detected_des[0]}"
+      diag_record_check "$json_mode" "Detected desktop(s)" "info" "${detected_des[*]}" "${detected_des[*]}"
+      if [[ " ${detected_des[*]} " == *" gnome "* ]]; then
+        diag_msg="GNOME cannot lock the screen without GDM (see $(doc_path installation.md))"
+        diag_record_check "$json_mode" "GNOME note" "info" "$diag_msg" "$diag_msg"
+      fi
+      if [[ $blockers -eq 0 ]]; then
+        if [[ -n "$existing_de" ]]; then
+          printf -v next_step '%s --update --dry-run   (or %s --dry-run --de %s%s)' \
+            "$install_cmd" "$install_cmd" "$first_de" "$hook_flag"
+        else
+          printf -v next_step '%s --dry-run --de %s%s   (or %s)' "$install_cmd" "$first_de" "$hook_flag" "$install_cmd"
+        fi
+      fi
+    else
+      diag_record_check "$json_mode" "Detected desktop(s)" "info" "none installed" "none installed"
+      if [[ $blockers -eq 0 ]]; then
+        if [[ -n "$existing_de" ]]; then
+          printf -v next_step '%s --update --dry-run   (or %s --list-sessions)' "$install_cmd" "$install_cmd"
+        elif [[ -n "$first_custom_entry" ]]; then
+          local custom_wayland_flag=""
+          [[ "$first_custom_type" == wayland ]] && custom_wayland_flag=" --wayland"
+          printf -v next_step '%s --install-session %q%s --dry-run%s   (or %s --list-sessions, or %s)' \
+            "$install_cmd" "$first_custom_entry" "$custom_wayland_flag" "$hook_flag" "$install_cmd" "$install_cmd"
+        elif [[ -n "$hook_flag" ]]; then
+          printf -v next_step '%s --list-sessions   (or %s; include%s)' "$install_cmd" "$install_cmd" "$hook_flag"
+        else
+          printf -v next_step '%s --list-sessions   (or %s to pick a desktop)' "$install_cmd" "$install_cmd"
+        fi
+      fi
+    fi
+    [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
+    local pf_wayland_target=0
+    resolve_wayland_target "$existing_de" "${detected_des[@]}" && pf_wayland_target=1
+    if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == wayland ]]; then
+      pf_wayland_target=1
+    fi
+    if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
+      printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+      diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    local pf_x11_target=0
+    resolve_x11_target "$existing_de" "${detected_des[@]}" && pf_x11_target=1
+    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == x11 ]]; then
+      pf_x11_target=1
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    # The light-locker note needs an X11 target other than Cinnamon: the recorded one, else any detected one, else the
+    # custom session or template above.
+    local pf_lock_target=$pf_x11_target pf_de
+    if [[ -n "$existing_de" ]]; then
+      light_locker_target "$existing_de" || pf_lock_target=0
+    elif [[ ${#detected_des[@]} -gt 0 ]]; then
+      pf_lock_target=0
+      for pf_de in "${detected_des[@]}"; do
+        light_locker_target "$pf_de" && pf_lock_target=1
+      done
+    fi
+    if [[ $pf_lock_target -eq 1 ]] && light_locker_note diag_msg; then
+      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
+    fi
+  else
+    [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
+    diag_record_check "$json_mode" "Detected desktop(s)" "skipped" "pacman unavailable"
+    local pf_wayland_target=0
+    resolve_wayland_target "$existing_de" && pf_wayland_target=1
+    if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && "$first_custom_type" == wayland ]]; then
+      pf_wayland_target=1
+    fi
+    if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
+      printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+      diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    local pf_x11_target=0
+    resolve_x11_target "$existing_de" && pf_x11_target=1
+    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && "$first_custom_type" == x11 ]]; then
+      pf_x11_target=1
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    if [[ $pf_x11_target -eq 1 ]] && { [[ -z "$existing_de" ]] || light_locker_target "$existing_de"; } &&
+      light_locker_note diag_msg; then
+      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
+    fi
+  fi
+
+  local keymap_de="$existing_de" keymap_session_type=""
+  if [[ -z "$keymap_de" && $have_pacman -eq 1 ]]; then
+    if [[ ${#detected_des[@]} -eq 1 && ${#custom_session_entries[@]} -eq 0 ]]; then
+      keymap_de="$first_de"
+    elif [[ ${#detected_des[@]} -eq 0 && ${#custom_session_entries[@]} -eq 1 ]]; then
+      keymap_de="$(suggest_custom_session_id "$first_custom_entry")"
+      keymap_session_type="$first_custom_type"
+    fi
+  fi
+  if ! check_console_keymap diag_msg "$keymap_de" "$keymap_session_type"; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+  if [[ $json_mode -eq 0 && -n "$next_step" ]]; then
+    printf 'Next step: %s\n' "$next_step"
+  fi
+
+  local summary_msg=""
+  if [[ $blockers -eq 0 ]]; then
+    summary_msg="Preflight: PASS (ready to run lightXDM installer)"
+  else
+    printf -v summary_msg 'Preflight: FAIL (%d blocker(s) found above)' "$blockers"
+  fi
+
+  if [[ $json_mode -eq 1 ]]; then
+    local ready_bool="false" pf_status="fail"
+    if [[ $blockers -eq 0 ]]; then
+      ready_bool="true"
+      if [[ $warnings -gt 0 ]]; then
+        pf_status="warn"
+      else
+        pf_status="pass"
+      fi
+    fi
+    printf '{\n'
+    printf '  "mode": "preflight",\n'
+    printf '  "ready": %s,\n' "$ready_bool"
+    printf '  "status": %s,\n' "$(json_str "$pf_status")"
+    printf '  "blockers": %d,\n' "$blockers"
+    printf '  "warnings": %d,\n' "$warnings"
+    if [[ ${#detected_des[@]} -gt 0 ]]; then
+      print_json_string_array "detected_desktops" "${detected_des[@]}"
+    else
+      print_json_string_array "detected_desktops"
+    fi
+    printf ',\n'
+    if [[ ${#custom_session_entries[@]} -gt 0 ]]; then
+      print_json_string_array "detected_custom_sessions" "${custom_session_entries[@]}"
+    else
+      print_json_string_array "detected_custom_sessions"
+    fi
+    printf ',\n'
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      print_json_string_array "enabled_display_managers" "${enabled_dms[@]}"
+    else
+      print_json_string_array "enabled_display_managers"
+    fi
+    printf ',\n'
+    printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
+    printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+    if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
+      print_diag_checks_json "${_DIAG_CHECKS[@]}"
+    else
+      print_diag_checks_json
+    fi
+    printf '}\n'
+  else
+    printf '%s\n' "$summary_msg"
+  fi
+  [[ $blockers -eq 0 ]]
+}
