@@ -210,12 +210,12 @@ run_doctor() {
   # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
   de="${2:-$de}"
   local fix_de_arg="" refresh_cmd="$update_cmd$home_wait"
-  # --recover, --fix and --update rely on saved install choices; without one, name --de or fall back to a plain install.
+  # --recover, --fix and --update target the saved desktop; without a matching one, name --de or fall back to a plain install.
   recover_cmd="$install_cmd --recover"
-  if [[ -z "$saved_de" ]]; then
-    recover_cmd+=" --de ${de:-<id>}"
-    [[ -z "$de" ]] || fix_de_arg=" --de $de"
-    refresh_cmd="$install_cmd --no-packages --de ${de:-<id>}${dm_wait:-$home_wait}"
+  if [[ -z "$saved_de" || "$de" != "$saved_de" ]]; then
+    fix_de_arg=" --de ${de:-<id>}"
+    recover_cmd+="$fix_de_arg"
+    refresh_cmd="$install_cmd --no-packages$fix_de_arg${dm_wait:-$home_wait}"
   fi
   recover_cmd+="$home_wait"
   local template="" expected_mode="" active_launcher=""
@@ -744,9 +744,7 @@ run_doctor() {
     elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
       ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
       helper_issues+=("$helper_dot is missing")
-      helper_restore_cmd="$install_cmd --fix"
-      [[ -n "$saved_de" ]] || helper_restore_cmd+=" --de ${de:-<id>}"
-      helper_restore_cmd+="$dm_wait"
+      helper_restore_cmd="$install_cmd --fix$fix_de_arg$dm_wait"
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
@@ -926,7 +924,7 @@ run_doctor() {
         -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
       # As --update decides (start_update_run): pacman's log can rule out a merge.
       if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
-        if [[ -n "$saved_de" ]]; then
+        if [[ -n "$saved_de" && "$de" == "$saved_de" ]]; then
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
             "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
         else
@@ -1246,7 +1244,7 @@ run_doctor() {
         ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
       done
       [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
-      # --fix records the unit so uninstall.sh can re-enable it; without a saved desktop, name --de.
+      # --fix records the unit so uninstall.sh can re-enable it; without a matching saved desktop, name --de.
       if [[ -n "$de" ]]; then
         printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
       else
@@ -1305,8 +1303,7 @@ run_doctor() {
     # passwordless autologin never supplies; flag it even for drop-ins written
     # before enable-autologin.sh learned to warn about it.
     if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
-      local homed_cmd="$install_cmd --login-mode password"
-      [[ -n "$saved_de" ]] || homed_cmd+=" --de ${de:-<id>}"
+      local homed_cmd="$install_cmd --login-mode password$fix_de_arg"
       auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $homed_cmd")
     fi
     if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then

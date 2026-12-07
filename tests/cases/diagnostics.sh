@@ -6516,10 +6516,14 @@ fi
 rm -rf "$TMP_DIR/status_owner_reproduce"
 
 # ---------------------------------------------------------------------------
-# --fix --de xfce without saved install-choices prints only remedies that run
-# without install-choices, while runs with saved choices keep existing output
+# --fix --de xfce without saved install-choices or against a different saved
+# desktop names --de xfce in every remedy and drops lightxdm-update, while
+# runs against a matching saved desktop keep existing output
 # ---------------------------------------------------------------------------
 fix_no_choices_remedies_case() (
+  local foreign_saved_de="${1:-}"
+  local case_label="without choices"
+  [[ -z "$foreign_saved_de" ]] || case_label="with saved de=$foreign_saved_de"
   local root="$TMP_DIR/fix_no_choices_remedies"
   local home="$root/home" state="$root/state" etc="$root/etc" sysroot="$root/sysroot" bin="$root/bin"
   local owner_file="$etc/lightxdm/owner-uid" sudo_log="$root/sudo.log"
@@ -6597,6 +6601,14 @@ EOF
   chmod +x "$bin/id" "$bin/sudo" "$bin/systemctl" "$bin/getent" "$bin/pacman" \
     "$bin/startx" "$bin/startxfce4" "$bin/homectl" "$bin/locale" "$bin/lightxdm-update"
 
+  restore_nonmatching_choices() {
+    if [[ -n "$foreign_saved_de" ]]; then
+      printf 'de=%s\nno_packages=1\n' "$foreign_saved_de" >"$state/lightxdm/install-choices"
+    else
+      rm -f "$state/lightxdm/install-choices"
+    fi
+  }
+
   reset_fix_nc_fixture() {
     rm -rf -- "$home" "$state" "$etc" "$sudo_log" "$root/gpg-target" "$root/xauth"
     mkdir -p "$home/.config/lightxdm" "$home/.config/autostart" "$state/lightxdm" \
@@ -6628,6 +6640,7 @@ EOF
 auth       include      system-local-login
 session    include      system-local-login
 EOF
+    restore_nonmatching_choices
   }
 
   run_fix_nc() {
@@ -6707,9 +6720,9 @@ EOF
       bash -c 'source "$1/install.sh"; run_doctor "" "$2"' _ "$REPO_ROOT" "$1"
   }
 
-  local out="" rc=0 bp_sum="" xi_sum="" dry_args="" dry_out="" dry_rc=0
+  local out="" rc=0 bp_sum="" xi_sum="" dry_spec="" dry_args="" dry_expect="" dry_out="" dry_rc=0
 
-  # 1. End-to-end --fix --de xfce without install-choices: session template, outdated dotfiles,
+  # 1. End-to-end --fix --de xfce without matching install-choices: session template, outdated dotfiles,
   #    symlinked helper, stale non-GNOME PAM, enabled DM, and systemd-homed autologin all print
   #    remedies with --de xfce (never bare --fix, --recover, --login-mode password, or lightxdm-update).
   reset_fix_nc_fixture
@@ -6739,18 +6752,25 @@ EOF
     "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service))"* ||
     "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* || "$out" == *"--de <id>"* ||
-    "$out" == *"--fix)"* || "$out" == *"--fix ("* ]]; then
-    echo "fix without choices failed (rc=$rc): $out"
+    "$out" == *"--fix)"* || "$out" == *"--fix ("* ||
+    "$out" == *"--recover)"* || "$out" == *"--login-mode password)"* ||
+    ( -n "$foreign_saved_de" && ( "$out" != *"Install choices: ok (de=$foreign_saved_de, --no-packages)"* || "$out" == *"--de $foreign_saved_de"* ) ) ]]; then
+    echo "fix $case_label failed (rc=$rc): $out"
     return 1
   fi
 
-  # Every remedy printed above runs cleanly without install-choices (--dry-run).
-  for dry_args in "--no-packages --de xfce --dry-run" "--recover --de xfce --dry-run" "--fix --de xfce --dry-run"; do
+  # Every remedy printed above runs cleanly and targets xfce (--dry-run).
+  for dry_spec in \
+    "--no-packages --de xfce --dry-run|Desktop: xfce" \
+    "--recover --de xfce --dry-run|Recovering lightXDM home session for de=xfce (dry run; no files changed)" \
+    "--fix --de xfce --dry-run|Nothing to fix for de=xfce (dry run; system is healthy)"; do
+    dry_args="${dry_spec%%|*}"
+    dry_expect="${dry_spec#*|}"
     dry_rc=0
     # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
     dry_out="$(run_fix_nc $dry_args 2>&1)" || dry_rc=$?
-    if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
-      echo "printed remedy [$dry_args] failed without choices (rc=$dry_rc): $dry_out"
+    if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* || "$dry_out" != *"$dry_expect"* ]]; then
+      echo "printed remedy [$dry_args] failed $case_label (rc=$dry_rc): $dry_out"
       return 1
     fi
   done
@@ -6758,8 +6778,9 @@ EOF
   dry_rc=0
   dry_out="$(run_fix_nc --login-mode password --de xfce --dry-run 2>&1)" || dry_rc=$?
   printf '%s\n' "$other_uid" >"$owner_file"
-  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
-    echo "printed remedy [--login-mode password --de xfce --dry-run] failed without choices (rc=$dry_rc): $dry_out"
+  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ||
+    "$dry_out" != *"Login mode: password (de=xfce,"* ]]; then
+    echo "printed remedy [--login-mode password --de xfce --dry-run] failed $case_label (rc=$dry_rc): $dry_out"
     return 1
   fi
 
@@ -6785,7 +6806,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
-    echo "block-present-missing-file without choices failed (rc=$rc): $out"
+    echo "block-present-missing-file $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6801,7 +6822,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
-    echo "edited-block without choices failed (rc=$rc): $out"
+    echo "edited-block $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6817,7 +6838,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
-    echo "file-without-block without choices failed (rc=$rc): $out"
+    echo "file-without-block $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6841,15 +6862,16 @@ EOF
   if [[ $rc -ne 1 ||
     "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only --de xfce)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* ]]; then
-    echo "pacnew without choices failed (rc=$rc): $out"
+    echo "pacnew $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf '%s\n' "$caller_uid" >"$owner_file"
   dry_rc=0
   dry_out="$(run_fix_nc --pam-only --de xfce --dry-run 2>&1)" || dry_rc=$?
   printf '%s\n' "$other_uid" >"$owner_file"
-  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ]]; then
-    echo "printed remedy [--pam-only --de xfce --dry-run] failed without choices (rc=$dry_rc): $dry_out"
+  if [[ $dry_rc -ne 0 || "$dry_out" == *"No saved install choices"* ||
+    "$dry_out" != *"Desktop: xfce (--pam-only:"* ]]; then
+    echo "printed remedy [--pam-only --de xfce --dry-run] failed $case_label (rc=$dry_rc): $dry_out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6867,7 +6889,7 @@ EOF
   rc=0
   out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 || "$out" != *"Login shell auto-start: FAIL (zsh login shell lacks TTY1 auto-start block in ~/.zprofile — run: $CMD_INSTALL --setup-shell zsh (or: $CMD_INSTALL --fix --de xfce))"* ]]; then
-    echo "missing zsh without choices failed (rc=$rc): $out"
+    echo "missing zsh $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6878,12 +6900,12 @@ EOF
     return 1
   fi
 
-  rm -f "$state/lightxdm/install-choices"
+  restore_nonmatching_choices
   printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'exec startx' '# <<< lightXDM TTY1 auto-start <<<' >"$home/.zprofile"
   rc=0
   out="$(FIX_NC_SHELL=/usr/bin/zsh run_fix_nc_doctor xfce 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Login shell auto-start: WARN (zsh TTY1 auto-start block in ~/.zprofile is outdated — refresh with: $CMD_INSTALL --fix --de xfce (or: $CMD_INSTALL --setup-shell zsh))"* ]]; then
-    echo "outdated zsh without choices failed (rc=$rc): $out"
+    echo "outdated zsh $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6899,7 +6921,7 @@ EOF
   rc=0
   out="$(run_fix_nc_doctor xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 || "$out" != *"Helper dotfiles: FAIL ($home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix --de xfce)"* ]]; then
-    echo "missing helper without choices failed (rc=$rc): $out"
+    echo "missing helper $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6918,7 +6940,7 @@ EOF
     rc=0
     out="$(FIX_NC_XAUTH="$root/xauth/locked_xauth" run_fix_nc_doctor xfce 2>&1)" || rc=$?
     if [[ $rc -ne 0 || "$out" != *"Xauthority: WARN (possibly stale xauth lock $root/xauth/locked_xauth-c — run $CMD_INSTALL --fix --de xfce to recheck before removal)"* ]]; then
-      echo "stale xauth without choices failed (rc=$rc): $out"
+      echo "stale xauth $case_label failed (rc=$rc): $out"
       return 1
     fi
     printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
@@ -6935,9 +6957,86 @@ EOF
     return 1
   fi
 )
-if fix_no_choices_out="$(fix_no_choices_remedies_case 2>&1)"; then
+if fix_no_choices_out="$(fix_no_choices_remedies_case "" 2>&1)"; then
   pass "install.sh --fix --de xfce without saved install-choices prints only remedies that run as printed and keeps output with saved choices unchanged"
 else
   fail "install.sh --fix without saved install-choices remedies: $fix_no_choices_out"
 fi
 rm -rf "$TMP_DIR/fix_no_choices_remedies"
+
+if fix_override_out="$(fix_no_choices_remedies_case "gnome" 2>&1)"; then
+  pass "install.sh --fix --de xfce against saved de=gnome names --de xfce in every remedy, drops lightxdm-update, and keeps matching-desktop output unchanged"
+else
+  fail "install.sh --fix --de xfce against saved de=gnome remedies: $fix_override_out"
+fi
+rm -rf "$TMP_DIR/fix_no_choices_remedies"
+
+# ---------------------------------------------------------------------------
+# Standalone --doctor without install-choices names --de <id> on a stale
+# Xauthority lock, and keeps bare --fix when saved install-choices matches
+# ---------------------------------------------------------------------------
+doctor_no_choices_xauth_case() (
+  local xauth_dir="$doctor_dir/no_choices_xauth"
+  local out="" js="" rc=0 js_rc=0 err_file="$xauth_dir/json.err"
+  rm -rf -- "$xauth_dir"
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_state/lightxdm/install-choices" \
+    "$doctor_home/.wayland-session" \
+    "$doctor_etc/lightxdm/pam-keyring" \
+    "$doctor_etc/lightxdm/gnome-session-type.conf"
+  cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+  chmod 755 "$doctor_home/.xinitrc"
+  mkdir -p "$xauth_dir"
+  : >"$xauth_dir/locked_xauth"
+  chmod 600 "$xauth_dir/locked_xauth"
+  : >"$xauth_dir/locked_xauth-c"
+  age_xauthority_lock "$xauth_dir/locked_xauth-c"
+
+  rc=0
+  out="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  js_rc=0
+  js="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix --de <id> to recheck before removal)"* ||
+    "$out" == *"--fix to recheck"* ||
+    "$out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+    ! JSON_OUT="$js" EXP_DETAIL="possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix --de <id> to recheck before removal" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "doctor" and d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1 and d["de"] is None, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Xauthority"] == {"name": "Xauthority", "status": "warn", "detail": os.environ["EXP_DETAIL"]}, checks
+PY
+  then
+    echo "standalone doctor without install-choices failed (rc=$rc/$js_rc, err=$(<"$err_file")): out=$out json=$js"
+    return 1
+  fi
+
+  printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  rc=0
+  out="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal)"* ||
+    "$out" == *"--fix --de "* ||
+    "$out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    echo "standalone doctor with saved xfce changed output (rc=$rc): out=$out"
+    return 1
+  fi
+)
+if [[ $EUID -ne 0 ]]; then
+  if doc_nc_xauth_out="$(doctor_no_choices_xauth_case 2>&1)"; then
+    pass "install.sh --doctor without saved install-choices names --de <id> in the stale Xauthority lock remedy and keeps bare --fix when saved choices match"
+  else
+    fail "install.sh --doctor without saved install-choices stale Xauthority lock: $doc_nc_xauth_out"
+  fi
+  rm -rf "$doctor_dir/no_choices_xauth"
+else
+  skip "install.sh --doctor without saved install-choices stale Xauthority lock remedy (check_xauthority skips EUID 0)"
+fi
