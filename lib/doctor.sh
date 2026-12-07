@@ -1303,7 +1303,7 @@ run_doctor() {
     # passwordless autologin never supplies; flag it even for drop-ins written
     # before enable-autologin.sh learned to warn about it.
     if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
-      local homed_cmd="$install_cmd --login-mode password$fix_de_arg"
+      local homed_cmd="$install_cmd --login-mode password$fix_de_arg$home_wait"
       auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $homed_cmd")
     fi
     if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
@@ -1386,9 +1386,12 @@ run_doctor() {
     doctor_x11_target=1
   fi
   if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
-    if [[ -n "$fix_de_arg" ]]; then
+    local xauth_wait="${dm_wait:-$home_wait}"
+    if [[ -n "$fix_de_arg" || -n "$xauth_wait" ]]; then
       local xauth_fix_from=" — run $install_cmd --fix to "
-      diag_msg="${diag_msg//"$xauth_fix_from"/" — run $install_cmd --fix$fix_de_arg to "}"
+      if [[ "$diag_msg" == *"$xauth_fix_from"* ]]; then
+        diag_msg="${diag_msg%"$xauth_fix_from"*} — run $install_cmd --fix$fix_de_arg to ${diag_msg##*"$xauth_fix_from"}$xauth_wait"
+      fi
     fi
     diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
     warnings=$((warnings + 1))

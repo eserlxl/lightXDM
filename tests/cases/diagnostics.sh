@@ -7040,3 +7040,265 @@ if [[ $EUID -ne 0 ]]; then
 else
   skip "install.sh --doctor without saved install-choices stale Xauthority lock remedy (check_xauthority skips EUID 0)"
 fi
+
+# ---------------------------------------------------------------------------
+# --doctor appends the Home / Display managers wait clause to stale
+# Xauthority lock remedies, and leaves non---fix Xauthority remedies and
+# healthy output unchanged
+# ---------------------------------------------------------------------------
+doctor_xauth_wait_clause_case() (
+  local xauth_dir="$doctor_dir/wait_clause_xauth"
+  local out="" js="" rc=0 js_rc=0 err_file="$xauth_dir/json.err" home_mode="" badmode_q=""
+
+  reset_xauth_wait_fixture() {
+    reset_doctor_gnome_fixture
+    rm -f "$doctor_home/.wayland-session" \
+      "$doctor_etc/lightxdm/pam-keyring" \
+      "$doctor_etc/lightxdm/gnome-session-type.conf"
+    cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+    printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+    chmod 755 "$doctor_home/.xinitrc"
+    rm -rf -- "$xauth_dir"
+    mkdir -p "$xauth_dir"
+    : >"$xauth_dir/locked_xauth"
+    chmod 600 "$xauth_dir/locked_xauth"
+    : >"$xauth_dir/locked_xauth-c"
+    age_xauthority_lock "$xauth_dir/locked_xauth-c"
+  }
+
+  # 1. Refused (missing) home with saved de=xfce -> Home wait clause (text and JSON).
+  reset_xauth_wait_fixture
+  rc=0
+  out="$(doctor_home="$doctor_dir/missing_home" DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  js_rc=0
+  js="$(doctor_home="$doctor_dir/missing_home" DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Home directory check passes)"* ]] ||
+    ! JSON_OUT="$js" EXP_DETAIL="possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Home directory check passes" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Home directory"]["status"] == "fail", checks
+assert checks["Xauthority"] == {"name": "Xauthority", "status": "warn", "detail": os.environ["EXP_DETAIL"]}, checks
+PY
+  then
+    echo "stale xauth refused home failed (rc=$rc/$js_rc, err=$(<"$err_file")): out=$out json=$js"
+    return 1
+  fi
+
+  # 2. Blocking Display managers check (display-manager.service unit file) with healthy home -> DM wait clause (text and JSON).
+  reset_xauth_wait_fixture
+  printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  rc=0
+  out="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  js_rc=0
+  js="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Display managers check passes)"* ]] ||
+    ! JSON_OUT="$js" EXP_DETAIL="possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Display managers check passes" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Display managers"]["status"] == "fail", checks
+assert checks["Xauthority"] == {"name": "Xauthority", "status": "warn", "detail": os.environ["EXP_DETAIL"]}, checks
+PY
+  then
+    echo "stale xauth blocking DM failed (rc=$rc/$js_rc, err=$(<"$err_file")): out=$out json=$js"
+    return 1
+  fi
+
+  # 3. Both refused home and blocking Display managers check -> combined wait clause.
+  rc=0
+  out="$(doctor_home="$doctor_dir/missing_home" DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Home directory and Display managers checks pass)"* ]]; then
+    echo "stale xauth refused home + blocking DM failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 4. Runtime-masked display manager -> unmask wait clause.
+  reset_xauth_wait_fixture
+  mkdir -p "$xauth_dir/units"
+  printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$xauth_dir/units/sddm.service"
+  ln -s -- "$xauth_dir/units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+  rc=0
+  out="$(SYSTEMD_UNIT_DIRS="$xauth_dir/units" FAKE_SDDM_STATE=masked-runtime DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal once sddm.service is unmasked)"* ]]; then
+    echo "stale xauth runtime-masked DM failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 5. Refused (untrusted symlink) home without saved install-choices -> both --de <id> and Home wait clause.
+  reset_xauth_wait_fixture
+  rm -f "$doctor_state/lightxdm/install-choices"
+  home_mode="$(stat -c %a -- "$doctor_dir")"
+  mv "$doctor_home" "$doctor_dir/home_real"
+  ln -s "$doctor_dir/home_real" "$doctor_home"
+  chmod g+w "$doctor_dir"
+  rc=0
+  out="$(LIGHTXDM_TRUSTED_ROOT="$doctor_dir" DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  chmod "$home_mode" "$doctor_dir"
+  rm -f "$doctor_home"
+  mv "$doctor_dir/home_real" "$doctor_home"
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix --de <id> to recheck before removal once the Home directory check passes)"* ]]; then
+    echo "stale xauth refused home without choices failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 6. Non---fix Xauthority warning keeps no wait clause; compound warning adds it only to the stale-lock sentence.
+  reset_xauth_wait_fixture
+  printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  : >"$xauth_dir/badmode_xauth"
+  chmod 000 "$xauth_dir/badmode_xauth"
+  printf -v badmode_q '%q' "$xauth_dir/badmode_xauth"
+  rc=0
+  out="$(doctor_home="$doctor_dir/missing_home" DOCTOR_XAUTHORITY_FILE="$xauth_dir/badmode_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  chmod 600 "$xauth_dir/badmode_xauth"
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN ($xauth_dir/badmode_xauth needs owner read/write access and no group or other permissions — fix with: chmod 600 $badmode_q)"* ]]; then
+    echo "non-fix xauth warning unexpectedly got wait clause (rc=$rc): out=$out"
+    return 1
+  fi
+  chmod 000 "$xauth_dir/badmode_xauth"
+  : >"$xauth_dir/badmode_xauth-c"
+  age_xauthority_lock "$xauth_dir/badmode_xauth-c"
+  rc=0
+  out="$(doctor_home="$doctor_dir/missing_home" DOCTOR_XAUTHORITY_FILE="$xauth_dir/badmode_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  chmod 600 "$xauth_dir/badmode_xauth"
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN ($xauth_dir/badmode_xauth needs owner read/write access and no group or other permissions — fix with: chmod 600 $badmode_q; possibly stale xauth lock $xauth_dir/badmode_xauth-c — run $CMD_INSTALL --fix to recheck before removal once the Home directory and Display managers checks pass)"* ]]; then
+    echo "compound badmode + stale xauth failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 7. Healthy checks (and a plain enabled display manager that --fix itself disables) keep the remedy unchanged.
+  reset_xauth_wait_fixture
+  rc=0
+  out="$(DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal)"* ||
+    "$out" == *"once the "* ||
+    "$out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    echo "stale xauth healthy checks failed (rc=$rc): out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(FAKE_SDDM_STATE=enabled DOCTOR_XAUTHORITY_FILE="$xauth_dir/locked_xauth" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Xauthority: WARN (possibly stale xauth lock $xauth_dir/locked_xauth-c — run $CMD_INSTALL --fix to recheck before removal)"* ||
+    "$out" == *"once the "* ]]; then
+    echo "stale xauth plain enabled DM failed (rc=$rc): out=$out"
+    return 1
+  fi
+)
+if [[ $EUID -ne 0 ]]; then
+  if doc_xauth_wait_out="$(doctor_xauth_wait_clause_case 2>&1)"; then
+    pass "install.sh --doctor appends Home and Display managers wait clauses to stale Xauthority lock remedies and keeps non---fix and healthy output unchanged"
+  else
+    fail "install.sh --doctor Xauthority wait clause: $doc_xauth_wait_out"
+  fi
+  rm -rf "$doctor_dir/wait_clause_xauth"
+else
+  skip "install.sh --doctor Xauthority wait clause (check_xauthority skips EUID 0)"
+fi
+
+# ---------------------------------------------------------------------------
+# --doctor appends the Home directory wait clause to systemd-homed autologin
+# remedies when the Home directory check fails, and keeps output unchanged
+# when Home passes (including when Display managers fails)
+# ---------------------------------------------------------------------------
+doctor_homed_wait_clause_case() (
+  local homed_dir="$doctor_dir/wait_clause_homed"
+  local out="" js="" rc=0 js_rc=0 err_file="$homed_dir/json.err"
+
+  reset_homed_wait_fixture() {
+    reset_doctor_gnome_fixture
+    rm -f "$doctor_home/.wayland-session" \
+      "$doctor_etc/lightxdm/pam-keyring" \
+      "$doctor_etc/lightxdm/gnome-session-type.conf"
+    cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+    printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+    chmod 755 "$doctor_home/.xinitrc"
+    cat >"$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \u' --noclear --autologin testuser %I $TERM
+EOF
+    rm -rf -- "$homed_dir"
+    mkdir -p "$homed_dir"
+  }
+
+  # 1. Refused (missing) home with saved de=xfce -> Home wait clause (text and JSON).
+  reset_homed_wait_fixture
+  rc=0
+  out="$(DOCTOR_HOMECTL_HOMED=1 doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  js_rc=0
+  js="$(DOCTOR_HOMECTL_HOMED=1 doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Autologin: WARN (enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password once the Home directory check passes)"* ]] ||
+    ! JSON_OUT="$js" EXP_DETAIL="enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password once the Home directory check passes" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Home directory"]["status"] == "fail", checks
+assert checks["Autologin"] == {"name": "Autologin", "status": "warn", "detail": os.environ["EXP_DETAIL"]}, checks
+PY
+  then
+    echo "homed autologin refused home failed (rc=$rc/$js_rc, err=$(<"$err_file")): out=$out json=$js"
+    return 1
+  fi
+
+  # 2. Refused (missing) home without saved install-choices -> both --de <id> and Home wait clause.
+  rm -f "$doctor_state/lightxdm/install-choices"
+  rc=0
+  out="$(DOCTOR_HOMECTL_HOMED=1 doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Autologin: WARN (enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de <id> once the Home directory check passes)"* ]]; then
+    echo "homed autologin refused home without choices failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 3. Blocking Display managers check with healthy home -> --login-mode password does not stop on DM, so no wait clause.
+  reset_homed_wait_fixture
+  printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+  rc=0
+  out="$(DOCTOR_HOMECTL_HOMED=1 run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Autologin: WARN (enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password)"* ]]; then
+    echo "homed autologin with blocking DM only failed (rc=$rc): out=$out"
+    return 1
+  fi
+
+  # 4. Healthy checks keep the homed remedy unchanged.
+  reset_homed_wait_fixture
+  rc=0
+  out="$(DOCTOR_HOMECTL_HOMED=1 run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Autologin: WARN (enabled for testuser — managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password)"* ||
+    "$out" == *"once the Home directory check passes"* ||
+    "$out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    echo "homed autologin healthy checks failed (rc=$rc): out=$out"
+    return 1
+  fi
+)
+if doc_homed_wait_out="$(doctor_homed_wait_clause_case 2>&1)"; then
+  pass "install.sh --doctor appends the Home directory wait clause to systemd-homed autologin remedies when Home fails and keeps healthy output unchanged"
+else
+  fail "install.sh --doctor systemd-homed autologin wait clause: $doc_homed_wait_out"
+fi
+rm -rf "$doctor_dir/wait_clause_homed"
