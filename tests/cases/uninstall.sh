@@ -755,6 +755,90 @@ for status_case in disabled missing enabled enabled-equals enabled-short legacy 
   fi
 done
 
+# Direct boundary checks for the shared dropin_enables_autologin parser in lib/common.sh.
+dropin_parser_case() (
+  local dir="$TMP_DIR/dropin_parser" report=""
+  rm -rf -- "$dir"
+  mkdir -p -- "$dir/subdir" || return 1
+  trap 'chmod -R u+rwx -- "$dir" 2>/dev/null || true' EXIT
+
+  unset -f dropin_enables_autologin
+  unset AUTOLOGIN_EXEC_RE
+  SCRIPT_DIR="$REPO_ROOT"
+  # shellcheck source=lib/common.sh disable=SC1091
+  source "$SCRIPT_DIR/lib/common.sh" || return 1
+
+  expect_rc() {
+    local want="$1" label="$2" path="$3" got=0
+    dropin_enables_autologin "$path" || got=$?
+    if [[ "$got" -ne "$want" ]]; then
+      report+=" [$label: want=$want got=$got]"
+    fi
+  }
+
+  expect_rc 1 missing "$dir/missing.conf"
+  expect_rc 1 directory "$dir/subdir"
+
+  if [[ $EUID -ne 0 ]]; then
+    printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice tty1\n' >"$dir/unreadable.conf" || return 1
+    expect_rc 0 readable-before-chmod "$dir/unreadable.conf"
+    chmod 000 -- "$dir/unreadable.conf" || return 1
+    expect_rc 1 unreadable "$dir/unreadable.conf"
+    chmod 644 -- "$dir/unreadable.conf" || return 1
+  fi
+
+  : >"$dir/empty.conf" || return 1
+  expect_rc 1 empty "$dir/empty.conf"
+
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice' >"$dir/no-nl-long.conf" || return 1
+  expect_rc 0 no-nl-long "$dir/no-nl-long.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin=bob' >"$dir/no-nl-equals.conf" || return 1
+  expect_rc 0 no-nl-equals "$dir/no-nl-equals.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty -a carol' >"$dir/no-nl-short.conf" || return 1
+  expect_rc 0 no-nl-short "$dir/no-nl-short.conf"
+
+  printf '[Service]\n \t ExecStart \t = \t -/usr/bin/agetty --autologin\talice tty1\n' >"$dir/ws-enable.conf" || return 1
+  expect_rc 0 ws-enable "$dir/ws-enable.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice tty1\n \t ExecStart \t = \t\n' >"$dir/ws-reset.conf" || return 1
+  expect_rc 1 ws-reset "$dir/ws-reset.conf"
+
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin alice tty1\n' >"$dir/reset-then-autologin.conf" || return 1
+  expect_rc 0 reset-then-autologin "$dir/reset-then-autologin.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin first tty1\nExecStart=\nExecStart=-/usr/bin/agetty --autologin second tty1\n' >"$dir/re-enabled-after-reset.conf" || return 1
+  expect_rc 0 re-enabled-after-reset "$dir/re-enabled-after-reset.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice tty1\nExecStart=\n' >"$dir/autologin-then-reset.conf" || return 1
+  expect_rc 1 autologin-then-reset "$dir/autologin-then-reset.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin alice tty1\nExecStart=' >"$dir/autologin-then-reset-no-nl.conf" || return 1
+  expect_rc 1 autologin-then-reset-no-nl "$dir/autologin-then-reset-no-nl.conf"
+
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin\n' >"$dir/no-user-long-eol.conf" || return 1
+  expect_rc 1 no-user-long-eol "$dir/no-user-long-eol.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin --noclear tty1\n' >"$dir/no-user-long-flag.conf" || return 1
+  expect_rc 1 no-user-long-flag "$dir/no-user-long-flag.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin=\n' >"$dir/no-user-equals-eol.conf" || return 1
+  expect_rc 1 no-user-equals-eol "$dir/no-user-equals-eol.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty --autologin= --noclear tty1\n' >"$dir/no-user-equals-flag.conf" || return 1
+  expect_rc 1 no-user-equals-flag "$dir/no-user-equals-flag.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty -a\n' >"$dir/no-user-short-eol.conf" || return 1
+  expect_rc 1 no-user-short-eol "$dir/no-user-short-eol.conf"
+  printf '[Service]\nExecStart=-/usr/bin/agetty -a --noclear tty1\n' >"$dir/no-user-short-flag.conf" || return 1
+  expect_rc 1 no-user-short-flag "$dir/no-user-short-flag.conf"
+
+  printf '[Service]\n# ExecStart=-/usr/bin/agetty --autologin alice tty1\n' >"$dir/comment-hash.conf" || return 1
+  expect_rc 1 comment-hash "$dir/comment-hash.conf"
+  printf '[Service]\n  # ExecStart=-/usr/bin/agetty --autologin alice tty1\n' >"$dir/comment-indented.conf" || return 1
+  expect_rc 1 comment-indented "$dir/comment-indented.conf"
+  printf '[Service]\n; ExecStart=-/usr/bin/agetty --autologin alice tty1\n' >"$dir/comment-semicolon.conf" || return 1
+  expect_rc 1 comment-semicolon "$dir/comment-semicolon.conf"
+
+  [[ -z "$report" ]] || { printf '%s\n' "$report"; return 1; }
+)
+if output="$(dropin_parser_case 2>&1)"; then
+  pass "dropin_enables_autologin handles missing, unreadable, whitespace, reset, no-user, commented, and no-newline drop-ins"
+else
+  fail "dropin_enables_autologin boundary cases:$output"
+fi
+
 # Case 12: enable-autologin.sh requires exactly one argument
 real_test_user="$(command -p id -un)"
 if [[ $can_unshare -eq 0 ]]; then
