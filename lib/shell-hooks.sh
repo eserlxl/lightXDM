@@ -1,0 +1,891 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/shell-hooks.sh: Non-bash TTY1 shell hooks and records
+
+shell_hook_relpath() {
+  local shell_kind="$1" strict="${2:-0}"
+  case "$shell_kind" in
+    bash) printf '.bash_profile\n' ;;
+    zsh) _resolve_env_shell_hook_relpath "${ZDOTDIR:-}" "ZDOTDIR" ".zprofile" ".zprofile" "$strict" ;;
+    fish) _resolve_env_shell_hook_relpath "${XDG_CONFIG_HOME:-}" "XDG_CONFIG_HOME" ".config/fish/config.fish" "fish/config.fish" "$strict" ;;
+    *) return 1 ;;
+  esac
+}
+
+# shellcheck disable=SC2088 # literal home-relative display paths for user instructions
+shell_hook_display_path() {
+  local shell_kind="$1" rel=""
+  if rel="$(shell_hook_relpath "$shell_kind" 0)"; then
+    printf '~/%s\n' "$rel"
+    return 0
+  fi
+  case "$shell_kind" in
+    bash) printf '~/.bash_profile\n' ;;
+    zsh) printf '~/.zprofile\n' ;;
+    fish) printf '~/.config/fish/config.fish\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+shell_hook_record_file() {
+  user_state_file installed-shell-hooks
+}
+
+record_shell_hook() {
+  local rel="$1" file dir line tmp="" parent_rc=0 LC_ALL=C
+  local -a lines=() kept=()
+  file="$(shell_hook_record_file)"
+  dir="${file%/*}"
+  # Even a default or already recorded hook writes its launch counter under this root.
+  remember_state_home "$dir"
+  [[ "$rel" != ".zprofile" && "$rel" != ".config/fish/config.fish" ]] || return 0
+  state_path_is_safe "$file" || parent_rc=$?
+  if [[ $parent_rc -eq 1 ]]; then
+    log "WARNING: Refusing symlinked state directory for shell hook record: $dir"
+    return 0
+  elif [[ $parent_rc -eq 2 ]]; then
+    log "WARNING: Refusing non-directory state path for shell hook record: $dir"
+    return 0
+  fi
+  read_record_lines "$file" lines || return 1
+  for line in "${lines[@]}"; do
+    [[ -n "$line" ]] || continue
+    [[ "$line" != "$rel" ]] || return 0
+    kept+=("$line")
+  done
+  if ! { mkdir -p -- "$dir" && state_path_is_safe "$file" &&
+    tmp="$(mktemp "$dir/.installed-shell-hooks.XXXXXX")" &&
+    { if [[ ${#kept[@]} -gt 0 ]]; then printf '%s\n' "${kept[@]}" "$rel"; else printf '%s\n' "$rel"; fi; } >"$tmp" &&
+    chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
+    return 1
+  fi
+}
+
+record_shell_hook_or_warn() {
+  record_shell_hook "$1" || log "WARNING: Could not save custom shell hook path in $(shell_hook_record_file)."
+}
+
+unrecord_shell_hooks() {
+  local file dir line drop_rel match=0 changed=0 tmp="" parent_rc=0 LC_ALL=C
+  local -a kept=()
+  [[ $# -gt 0 ]] || return 0
+  file="$(shell_hook_record_file)"
+  [[ -e "$file" || -L "$file" ]] || return 0
+  dir="${file%/*}"
+  state_path_is_safe "$file" || parent_rc=$?
+  if [[ $parent_rc -eq 1 || -L "$file" ]]; then
+    log "Refusing symlinked shell hook record: $file"
+    return 1
+  elif [[ $parent_rc -eq 2 ]]; then
+    log "Refusing non-directory state path for shell hook record: $dir"
+    return 1
+  elif [[ ! -f "$file" ]]; then
+    log "Refusing non-regular shell hook record: $file"
+    return 1
+  elif [[ ! -r "$file" ]]; then
+    log "Cannot read shell hook record: $file"
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    match=0
+    for drop_rel in "$@"; do
+      if [[ "$line" == "$drop_rel" ]]; then
+        match=1
+        changed=1
+        break
+      fi
+    done
+    [[ $match -eq 0 ]] && kept+=("$line")
+  done <"$file"
+  [[ $changed -eq 1 ]] || return 0
+  if [[ ${#kept[@]} -eq 0 ]]; then
+    if ! rm -f -- "$file" 2>/dev/null; then
+      log "Could not remove empty shell hook record $file."
+      return 1
+    fi
+    return 0
+  fi
+  if ! { state_path_is_safe "$file" &&
+    tmp="$(mktemp "$dir/.installed-shell-hooks.XXXXXX")" &&
+    printf '%s\n' "${kept[@]}" >"$tmp" &&
+    chmod --reference="$file" -- "$tmp" &&
+    mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
+    log "Could not update shell hook record $file."
+    return 1
+  fi
+  return 0
+}
+
+# Return 0 when login shell ($1: bash|zsh|fish) already has a readable TTY1 auto-start hook.
+shell_has_tty1_hook() {
+  local shell_kind="$1" rel="" home="" target=""
+  [[ -n "${HOME:-}" ]] || return 1
+  rel="$(shell_hook_relpath "$shell_kind" 0)" || return 1
+  home="${HOME%/}"
+  if [[ -n "$home" ]]; then
+    target="${home}/${rel}"
+  else
+    target="/${rel}"
+  fi
+  [[ -f "$target" && -r "$target" ]] && shell_file_has_trigger "$target"
+}
+
+# Emit the canonical non-bash TTY1 auto-start block cleanly on stdout
+print_shell_snippet() {
+  local snippet="" guard
+  case "$1" in
+    zsh)
+      IFS= read -r -d '' snippet <<'EOF' || true
+if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && ! -e $HOME/.config/lightxdm/no-autostart ]]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  _lightxdm_launcher=""
+  if [[ -f $HOME/.wayland-session && -x $HOME/.wayland-session ]]; then
+    _lightxdm_launcher="$HOME/.wayland-session"
+  elif command -v startx >/dev/null 2>&1; then
+    _lightxdm_launcher="startx"
+  fi
+  if [[ -n $_lightxdm_launcher ]] &&
+    XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" @record_attempt@; then
+    if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    fi
+    exec "$_lightxdm_launcher"
+  fi
+  unset _lightxdm_launcher
+fi
+EOF
+      ;;
+    fish)
+      IFS= read -r -d '' snippet <<'EOF' || true
+if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e "$HOME/.config/lightxdm/no-autostart"
+  set -gx PATH $HOME/.local/bin $PATH
+  set -l _lightxdm_launcher ""
+  if test -f "$HOME/.wayland-session"; and test -x "$HOME/.wayland-session"
+    set _lightxdm_launcher "$HOME/.wayland-session"
+  else if command -q startx
+    set _lightxdm_launcher startx
+  end
+  if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" @record_attempt@
+    if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    end
+    exec "$_lightxdm_launcher"
+  end
+end
+EOF
+      ;;
+    *)
+      log "Invalid shell for --shell-snippet: $1 (valid shells: zsh fish)"
+      return 1
+      ;;
+  esac
+  # Embed the shipped guard so a copied hook works without the installer or a managed ~/.bash_profile.
+  if ! guard="$(awk '$0 == "_lightxdm_record_attempt() (" { emit = 1 } emit { print; if ($0 == ")") exit }' "$SCRIPT_DIR/dotfiles/.bash_profile")" ||
+    [[ "$guard" != *$'\n)' ]]; then
+    log "Could not read the TTY1 crash guard from the bundled .bash_profile." >&2
+    return 1
+  fi
+  guard+=$'\n_lightxdm_record_attempt'
+  # Both shells accept single-quoted multiline arguments. Fish also interprets doubled backslashes inside them.
+  [[ "$1" != fish ]] || guard="${guard//\\/\\\\}"
+  guard="${guard//\'/\'\\\'\'}"
+  printf "%sBASH_ENV= /bin/bash -c '%s'%s" "${snippet%%@record_attempt@*}" "$guard" "${snippet#*@record_attempt@}"
+}
+
+resolve_setup_shell() {
+  local spec="$1" real_user login_shell=""
+  case "$spec" in
+    zsh | fish | remove)
+      printf '%s\n' "$spec"
+      return 0
+      ;;
+    auto)
+      real_user="$(desktop_user)" || real_user=""
+      if [[ -n "$real_user" ]] && command -v getent >/dev/null 2>&1; then
+        login_shell="$(getent passwd "$real_user" | cut -d: -f7 || true)"
+      fi
+      case "$login_shell" in
+        *zsh)
+          printf 'zsh\n'
+          return 0
+          ;;
+        *fish)
+          printf 'fish\n'
+          return 0
+          ;;
+        *bash)
+          printf 'bash\n'
+          return 0
+          ;;
+        *)
+          log "Unsupported or unknown login shell${login_shell:+ ($login_shell)} for --setup-shell auto (pass zsh or fish explicitly)."
+          return 1
+          ;;
+      esac
+      ;;
+    *)
+      log "Invalid option for --setup-shell: $spec (valid options: zsh fish auto remove)"
+      return 1
+      ;;
+  esac
+}
+
+check_shell_hook_path_safe() {
+  _check_home_relpath_safe "$1" "${2:-0}" "shell hook" "shell configuration file"
+}
+
+check_shell_hook_markers() {
+  local target="$1" quiet="${2:-0}"
+  _check_fenced_block_markers "$target" "$SHELL_HOOK_BEGIN" "$SHELL_HOOK_END" "$quiet" \
+    "Found incomplete lightXDM hook markers in $target; remove them before rerunning --setup-shell."
+}
+
+_is_safe_shell_hook_relpath() {
+  local rel="$1" seg=""
+  local -a segs=()
+  [[ -n "$rel" && "$rel" != /* && "$rel" != */ && "$rel" != *//* ]] || return 1
+  IFS=/ read -r -a segs <<<"$rel"
+  for seg in "${segs[@]}"; do
+    [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || return 1
+  done
+  return 0
+}
+
+# Collect candidate HOME-relative shell hook paths for --setup-shell remove into caller-scoped
+# _SHELL_HOOK_REMOVE_RELS, _SHELL_HOOK_REMOVE_RECORD_FILE, and _SHELL_HOOK_REMOVE_RECORD_PRESENT.
+_collect_shell_hook_remove_candidates() {
+  local home="${HOME%/}" env_rel="" rec_file="" rec_dir="" rec_parent_rc=0 rec_line=""
+  _SHELL_HOOK_REMOVE_RELS=()
+  _SHELL_HOOK_REMOVE_RECORD_FILE=""
+  _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+
+  if [[ -z "${HOME:-}" ]]; then
+    log "HOME is unset; cannot locate shell configuration file."
+    return 1
+  fi
+  [[ -n "$home" ]] || home="/"
+  if [[ -L "$home" || ! -d "$home" ]]; then
+    log "Refusing unsafe home directory for shell hook: $HOME"
+    return 1
+  fi
+  if [[ ! -x "$home" ]]; then
+    log "Cannot search home directory for shell hook: $home"
+    return 1
+  fi
+
+  _add_remove_hook_candidate() {
+    local cand="$1" existing=""
+    _is_safe_shell_hook_relpath "$cand" || return 0
+    for existing in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+      [[ "$existing" == "$cand" ]] && return 0
+    done
+    _SHELL_HOOK_REMOVE_RELS+=("$cand")
+  }
+
+  _add_remove_hook_candidate ".zprofile"
+  _add_remove_hook_candidate ".config/fish/config.fish"
+
+  if env_rel="$(shell_hook_relpath zsh 0 2>/dev/null)"; then
+    _add_remove_hook_candidate "$env_rel"
+  elif [[ -n "${ZDOTDIR:-}" ]]; then
+    log "WARNING: Ignoring unsafe or out-of-HOME ZDOTDIR ($ZDOTDIR) during --setup-shell remove."
+  fi
+  if env_rel="$(shell_hook_relpath fish 0 2>/dev/null)"; then
+    _add_remove_hook_candidate "$env_rel"
+  elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    log "WARNING: Ignoring unsafe or out-of-HOME XDG_CONFIG_HOME ($XDG_CONFIG_HOME) during --setup-shell remove."
+  fi
+
+  rec_file="$(shell_hook_record_file)"
+  _SHELL_HOOK_REMOVE_RECORD_FILE="$rec_file"
+  rec_dir="${rec_file%/*}"
+  state_path_is_safe "$rec_file" || rec_parent_rc=$?
+  if [[ $rec_parent_rc -eq 1 ]]; then
+    log "Refusing symlinked state directory for shell hook record: $rec_file"
+    return 1
+  elif [[ $rec_parent_rc -eq 2 ]]; then
+    log "Refusing non-directory state path for shell hook record: $rec_file"
+    return 1
+  fi
+  if [[ -d "$rec_dir" && ! -x "$rec_dir" ]]; then
+    log "Cannot search directory for shell hook record: $rec_dir"
+    return 1
+  fi
+  if [[ -e "$rec_file" || -L "$rec_file" ]]; then
+    if [[ -L "$rec_file" ]]; then
+      log "Refusing symlinked shell hook record: $rec_file"
+      return 1
+    elif [[ ! -f "$rec_file" ]]; then
+      log "Refusing non-regular shell hook record: $rec_file"
+      return 1
+    elif [[ ! -r "$rec_file" ]]; then
+      log "Cannot read shell hook record: $rec_file"
+      return 1
+    fi
+    _SHELL_HOOK_REMOVE_RECORD_PRESENT=1
+    while IFS= read -r rec_line || [[ -n "$rec_line" ]]; do
+      [[ -n "$rec_line" ]] || continue
+      if ! _is_safe_shell_hook_relpath "$rec_line"; then
+        log "WARNING: Ignoring unsafe shell hook record entry in ${rec_file}: $rec_line"
+        continue
+      fi
+      _add_remove_hook_candidate "$rec_line"
+    done <"$rec_file"
+  fi
+  return 0
+}
+
+_validate_shell_hook_remove_candidates() {
+  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0 probe=""
+  [[ -n "$home" ]] || home="/"
+  for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+    [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+    # The remove loop writes only files that carry lightXDM markers, so a marker-free file's path safety is irrelevant.
+    if [[ -f "$target" && -r "$target" ]]; then
+      marker_rc=0
+      check_shell_hook_markers "$target" 1 || marker_rc=$?
+      [[ $marker_rc -ne 0 ]] || continue
+    elif [[ ! -f "$target" ]]; then
+      # The remove loop skips non-files too; only an unsearchable directory above the resolved path can hide a marked file.
+      probe="$(pam_resolve_probe_dir "$target")"
+      [[ -d "$probe" && ! -x "$probe" ]] || continue
+    fi
+    check_shell_hook_path_safe "$rel" 1 || return 1
+    if [[ -f "$target" ]]; then
+      marker_rc=0
+      check_shell_hook_markers "$target" || marker_rc=$?
+      if [[ $marker_rc -eq 1 ]]; then
+        return 1
+      fi
+      if [[ $marker_rc -eq 2 && $preview -eq 0 ]]; then
+        check_shell_hook_path_safe "$rel" 0 || return 1
+        if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]] &&
+          grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
+          rec_needs_write=1
+        fi
+      fi
+    fi
+  done
+  if [[ $preview -eq 0 && $rec_needs_write -eq 1 && ! -w "${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}" ]]; then
+    log "Cannot write directory for shell hook record: ${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}"
+    return 1
+  fi
+  return 0
+}
+
+validate_setup_shell() {
+  local spec="$1" preview="${2:-0}" resolved rel target home="${HOME%/}"
+  resolved="$(resolve_setup_shell "$spec")" || return 1
+  if [[ "$resolved" == "bash" ]]; then
+    return 0
+  fi
+  if [[ "$resolved" == "remove" ]]; then
+    local -a _SHELL_HOOK_REMOVE_RELS=()
+    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    _collect_shell_hook_remove_candidates || return 1
+    _validate_shell_hook_remove_candidates "$preview" || return 1
+    return 0
+  fi
+  [[ -n "$home" ]] || home="/"
+  rel="$(shell_hook_relpath "$resolved" 1)" || return 1
+  check_shell_hook_path_safe "$rel" "$preview" || return 1
+  [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+  if [[ -f "$target" ]]; then
+    case "$(shell_hook_file_state "$target" "$resolved")" in
+      malformed | ambiguous) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+# Replace the fenced lightXDM shell-hook block inside $1 using block file $2, writing result to $3.
+_write_managed_shell_hook_block() {
+  _write_managed_fenced_block "$1" "$SHELL_HOOK_BEGIN" "$SHELL_HOOK_END" "$2" "$3"
+}
+
+_infer_managed_shell_hook_kind() {
+  local rel="$1" target="$2" hint_kind="${3:-}" line="" inside=0 block_text=""
+  if [[ "$hint_kind" == "zsh" || "$hint_kind" == "fish" ]]; then
+    printf '%s\n' "$hint_kind"
+    return 0
+  fi
+  case "$rel" in
+    .zprofile | *.zprofile | *.zsh)
+      printf 'zsh\n'
+      return 0
+      ;;
+    .config/fish/config.fish | */config.fish | *.fish)
+      printf 'fish\n'
+      return 0
+      ;;
+  esac
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "$SHELL_HOOK_BEGIN" ]]; then
+      inside=1
+    elif [[ "$line" == "$SHELL_HOOK_END" ]]; then
+      break
+    elif [[ $inside -eq 1 ]]; then
+      block_text+="${line}"$'\n'
+    fi
+  done <"$target" || return 1
+  if [[ "$block_text" == *"status is-login"* || "$block_text" == *"and test "* || "$block_text" == *"set -l _lightxdm"* ]]; then
+    printf 'fish\n'
+    return 0
+  elif [[ "$block_text" == *"[["* || "$block_text" == *"exec "* || "$block_text" == *"startx"* || "$block_text" == *".wayland-session"* ]]; then
+    printf 'zsh\n'
+    return 0
+  fi
+  return 1
+}
+
+# During --update, refresh intact outdated managed zsh/fish shell hooks while leaving unmanaged
+# files alone and reporting symlinks, malformed markers, or permission issues without failing updates.
+refresh_managed_shell_hooks_on_update() {
+  local preview="${1:-0}" home="${HOME%/}"
+  local -a rels=() hints=() explicit_flags=()
+  [[ -n "${HOME:-}" ]] || return 0
+  [[ -n "$home" ]] || home="/"
+  if [[ -L "$home" || ! -d "$home" || ! -x "$home" ]]; then
+    log "WARNING: Refusing unsafe home directory for shell hook update: $HOME"
+    return 0
+  fi
+
+  _add_update_hook_candidate() {
+    local cand="$1" hint="$2" explicit="${3:-0}" i=0
+    _is_safe_shell_hook_relpath "$cand" || return 0
+    for ((i = 0; i < ${#rels[@]}; i++)); do
+      if [[ "${rels[$i]}" == "$cand" ]]; then
+        [[ -z "${hints[$i]}" && -n "$hint" ]] && hints[i]="$hint"
+        [[ $explicit -eq 1 ]] && explicit_flags[i]=1
+        return 0
+      fi
+    done
+    rels+=("$cand")
+    hints+=("$hint")
+    explicit_flags+=("$explicit")
+  }
+
+  local login_user="" login_shell="" active_kind="" active_rel=""
+  login_user="$(desktop_user)" || login_user=""
+  if [[ -n "$login_user" ]] && command -v getent >/dev/null 2>&1; then
+    login_shell="$(getent passwd "$login_user" 2>/dev/null | cut -d: -f7 || true)"
+  fi
+  case "$login_shell" in
+    *zsh) active_kind="zsh" ;;
+    *fish) active_kind="fish" ;;
+  esac
+  if [[ -n "$active_kind" ]]; then
+    active_rel="$(shell_hook_relpath "$active_kind" 0 2>/dev/null || true)"
+  fi
+
+  local is_act=0
+  [[ "$active_rel" == ".zprofile" ]] && is_act=1
+  _add_update_hook_candidate ".zprofile" "zsh" "$is_act"
+  is_act=0
+  [[ "$active_rel" == ".config/fish/config.fish" ]] && is_act=1
+  _add_update_hook_candidate ".config/fish/config.fish" "fish" "$is_act"
+
+  local env_rel=""
+  if env_rel="$(shell_hook_relpath zsh 0 2>/dev/null)"; then
+    is_act=0
+    [[ "$active_rel" == "$env_rel" ]] && is_act=1
+    _add_update_hook_candidate "$env_rel" "zsh" "$is_act"
+  fi
+  if env_rel="$(shell_hook_relpath fish 0 2>/dev/null)"; then
+    is_act=0
+    [[ "$active_rel" == "$env_rel" ]] && is_act=1
+    _add_update_hook_candidate "$env_rel" "fish" "$is_act"
+  fi
+
+  local rec_file="" rec_parent_rc=0 rec_line=""
+  rec_file="$(shell_hook_record_file)"
+  state_path_is_safe "$rec_file" || rec_parent_rc=$?
+  if [[ $rec_parent_rc -eq 1 || -L "$rec_file" ]]; then
+    log "WARNING: Refusing symlinked shell hook record $rec_file; skipping custom shell hook update lookup."
+  elif [[ $rec_parent_rc -eq 2 ]]; then
+    log "WARNING: Refusing non-directory state path for shell hook record $rec_file; skipping custom shell hook update lookup."
+  elif [[ -f "$rec_file" ]]; then
+    if [[ ! -r "$rec_file" ]]; then
+      log "WARNING: Cannot read $rec_file; skipping custom shell hook update lookup."
+    else
+      while IFS= read -r rec_line || [[ -n "$rec_line" ]]; do
+        [[ -n "$rec_line" ]] || continue
+        if ! _is_safe_shell_hook_relpath "$rec_line"; then
+          log "WARNING: Ignoring unsafe shell hook record entry in ${rec_file}: $rec_line"
+          continue
+        fi
+        _add_update_hook_candidate "$rec_line" "" 1
+      done <"$rec_file"
+    fi
+  elif [[ -e "$rec_file" ]]; then
+    log "WARNING: Ignoring non-regular shell hook record $rec_file."
+  fi
+
+  local idx=0 rel="" target="" hint="" explicit=0 parent_bad="" dir_seg="" check_dir="" parent_acc=""
+  local -a dir_segs=()
+  for ((idx = 0; idx < ${#rels[@]}; idx++)); do
+    rel="${rels[$idx]}"
+    hint="${hints[$idx]}"
+    explicit="${explicit_flags[$idx]}"
+    [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+    parent_bad=""
+    parent_acc=""
+    if [[ "$rel" == */* ]]; then
+      IFS=/ read -r -a dir_segs <<<"${rel%/*}"
+      for dir_seg in "${dir_segs[@]}"; do
+        [[ -n "$dir_seg" ]] || continue
+        parent_acc+="/$dir_seg"
+        [[ "$home" == "/" ]] && check_dir="$parent_acc" || check_dir="${home}${parent_acc}"
+        if [[ -L "$check_dir" ]]; then
+          parent_bad="symlinked directory ($check_dir)"
+          break
+        elif [[ -e "$check_dir" && ! -d "$check_dir" ]]; then
+          parent_bad="non-directory path ($check_dir)"
+          break
+        elif [[ -d "$check_dir" && ! -x "$check_dir" ]]; then
+          parent_bad="unsearchable directory ($check_dir)"
+          break
+        fi
+      done
+    fi
+
+    if [[ -n "$parent_bad" ]]; then
+      if [[ $explicit -eq 1 ]] || { [[ -f "$target" && ! -L "$target" && -r "$target" ]] && grep -Fq -- "$SHELL_HOOK_BEGIN" "$target" 2>/dev/null; }; then
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: %s (stays: %s; --update)\n' "$target" "$parent_bad"
+        else
+          log "WARNING: Skipping shell hook $target during --update: $parent_bad."
+        fi
+      fi
+      continue
+    fi
+
+    [[ -e "$target" || -L "$target" ]] || continue
+
+    if [[ -L "$target" ]]; then
+      if [[ $explicit -eq 1 ]] || { [[ -f "$target" && -r "$target" ]] && grep -Fq -- "$SHELL_HOOK_BEGIN" "$target" 2>/dev/null; }; then
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: %s (stays: symlink ignored; --update)\n' "$target"
+        else
+          log "WARNING: Refusing symlinked shell hook file $target; leaving untouched during --update."
+        fi
+      fi
+      continue
+    fi
+    if [[ ! -f "$target" ]]; then
+      if [[ $explicit -eq 1 ]]; then
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: %s (stays: not a regular file; --update)\n' "$target"
+        else
+          log "WARNING: Skipping non-regular shell hook file $target during --update."
+        fi
+      fi
+      continue
+    fi
+    if [[ ! -r "$target" ]]; then
+      if [[ $explicit -eq 1 ]]; then
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: %s (stays: unreadable; --update)\n' "$target"
+        else
+          log "WARNING: Cannot read shell hook $target during --update; leaving untouched."
+        fi
+      fi
+      continue
+    fi
+
+    local marker_rc=0
+    check_shell_hook_markers "$target" 1 || marker_rc=$?
+    if [[ $marker_rc -eq 0 ]]; then
+      continue
+    elif [[ $marker_rc -eq 1 ]]; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'Shell hook: %s (left alone: incomplete lightXDM hook markers; --update)\n' "$target"
+      else
+        log "WARNING: Found incomplete lightXDM hook markers in $target; leaving untouched during --update."
+      fi
+      continue
+    fi
+
+    local kind=""
+    if ! kind="$(_infer_managed_shell_hook_kind "$rel" "$target" "$hint")"; then
+      log "WARNING: Could not identify shell kind (zsh or fish) for managed hook in $target; leaving untouched during --update."
+      continue
+    fi
+    if managed_shell_hook_is_current "$kind" "$target"; then
+      continue
+    fi
+    if [[ $preview -eq 1 ]]; then
+      printf 'Shell hook (%s): would update managed block in %s\n' "$kind" "$target"
+      continue
+    fi
+
+    local target_parent="${target%/*}"
+    if [[ ! -w "$target" || ! -w "$target_parent" ]]; then
+      log "WARNING: Cannot write shell hook $target during --update; leaving untouched."
+      continue
+    fi
+
+    local block_file="" tmp="" dest_tmp=""
+    block_file="$(mktemp)" || {
+      log "WARNING: Failed preparing shell hook update for $target."
+      continue
+    }
+    tmp="$(mktemp)" || {
+      rm -f -- "$block_file"
+      log "WARNING: Failed preparing shell hook update for $target."
+      continue
+    }
+    if ! {
+      printf '%s\n' "$SHELL_HOOK_BEGIN" &&
+        print_shell_snippet "$kind" &&
+        printf '%s\n' "$SHELL_HOOK_END"
+    } >"$block_file"; then
+      rm -f -- "$block_file" "$tmp"
+      log "WARNING: Failed preparing shell hook update for $target."
+      continue
+    fi
+    dest_tmp="$(mktemp "${target_parent}/.${target##*/}.lightxdm.XXXXXX")" || {
+      rm -f -- "$block_file" "$tmp"
+      log "WARNING: Failed preparing shell hook update for $target."
+      continue
+    }
+    if ! { _write_managed_shell_hook_block "$target" "$block_file" "$tmp" && cat "$tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+      rm -f -- "$block_file" "$tmp" "$dest_tmp"
+      log "WARNING: Failed updating managed shell hook in $target; leaving untouched."
+      continue
+    fi
+    rm -f -- "$block_file" "$tmp"
+    record_shell_hook_or_warn "$rel"
+    log "Updated lightXDM shell hook ($kind) in $target."
+  done
+}
+
+apply_shell_hook() {
+  local spec="$1" preview="${2:-0}" resolved rel target home="${HOME%/}" parent_dir
+  resolved="$(resolve_setup_shell "$spec")" || return 1
+  if [[ "$resolved" == "bash" ]]; then
+    if [[ $preview -eq 1 ]]; then
+      printf 'Shell hook (auto): bash reads ~/.bash_profile for TTY1 setup.\n'
+    else
+      log "Bash reads ~/.bash_profile for TTY1 setup."
+    fi
+    return 0
+  fi
+
+  if [[ "$resolved" == "remove" ]]; then
+    local -a _SHELL_HOOK_REMOVE_RELS=() removed_rels=()
+    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    _collect_shell_hook_remove_candidates || return 1
+    _validate_shell_hook_remove_candidates "$preview" || return 1
+    [[ -n "$home" ]] || home="/"
+    local found_any=0 marker_rc=0 rm_tmp="" dest_tmp="" rec_would_drop=0
+    for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
+      [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+      [[ -f "$target" ]] || continue
+      marker_rc=0
+      check_shell_hook_markers "$target" || marker_rc=$?
+      if [[ $marker_rc -eq 0 ]]; then
+        continue
+      fi
+      [[ $marker_rc -eq 2 ]] || return 1
+      found_any=1
+      rm_tmp="$(mktemp)" || return 1
+      if ! _write_managed_shell_hook_block "$target" "" "$rm_tmp"; then
+        rm -f -- "$rm_tmp"
+        log "Failed removing lightXDM shell hook block from $target."
+        return 1
+      fi
+      if [[ ! -s "$rm_tmp" ]]; then
+        rm -f -- "$rm_tmp"
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook: would remove %s (only managed lightXDM block present)\n' "$target"
+          removed_rels+=("$rel")
+          continue
+        fi
+        if ! rm -f -- "$target"; then
+          log "Failed removing lightXDM shell hook file $target."
+          return 1
+        fi
+        removed_rels+=("$rel")
+        log "Removed lightXDM shell hook ($target removed cleanly)."
+        continue
+      fi
+      if [[ $preview -eq 1 ]]; then
+        rm -f -- "$rm_tmp"
+        printf 'Shell hook: would remove managed lightXDM block from %s\n' "$target"
+        removed_rels+=("$rel")
+        continue
+      fi
+      parent_dir="${target%/*}"
+      dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+        rm -f -- "$rm_tmp"
+        return 1
+      }
+      if ! { cat "$rm_tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+        rm -f -- "$rm_tmp" "$dest_tmp"
+        log "Failed removing lightXDM shell hook block from $target."
+        return 1
+      fi
+      rm -f -- "$rm_tmp"
+      removed_rels+=("$rel")
+      log "Removed managed lightXDM shell hook block from $target."
+    done
+    if [[ $found_any -eq 0 ]]; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'Shell hook: no managed lightXDM blocks found (nothing to remove)\n'
+      else
+        log "No managed lightXDM shell hooks found; nothing to remove."
+      fi
+      return 0
+    fi
+    if [[ $preview -eq 1 ]]; then
+      if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]]; then
+        for rel in "${removed_rels[@]}"; do
+          if grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
+            rec_would_drop=1
+            break
+          fi
+        done
+        if [[ $rec_would_drop -eq 1 ]]; then
+          printf 'Shell hook record: would drop removed entries from %s\n' "$_SHELL_HOOK_REMOVE_RECORD_FILE"
+        fi
+      fi
+      return 0
+    fi
+    if [[ ${#removed_rels[@]} -gt 0 ]]; then
+      unrecord_shell_hooks "${removed_rels[@]}" || return 1
+    fi
+    return 0
+  fi
+
+  [[ -n "$home" ]] || home="/"
+  rel="$(shell_hook_relpath "$resolved" 1)" || return 1
+  check_shell_hook_path_safe "$rel" "$preview" || return 1
+  [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
+  parent_dir="${target%/*}"
+
+  local block_file tmp="" dest_tmp=""
+  block_file="$(mktemp)" || return 1
+  if ! {
+    printf '%s\n' "$SHELL_HOOK_BEGIN" &&
+      print_shell_snippet "$resolved" &&
+      printf '%s\n' "$SHELL_HOOK_END"
+  } >"$block_file"; then
+    rm -f -- "$block_file"
+    return 1
+  fi
+
+  if [[ -f "$target" ]]; then
+    local hook_state
+    hook_state="$(shell_hook_file_state "$target" "$resolved")"
+    if [[ "$hook_state" == malformed || "$hook_state" == ambiguous ]]; then
+      rm -f -- "$block_file"
+      return 1
+    fi
+    if [[ "$hook_state" == managed ]]; then
+      tmp="$(mktemp)" || {
+        rm -f -- "$block_file"
+        return 1
+      }
+      if ! _write_managed_shell_hook_block "$target" "$block_file" "$tmp"; then
+        rm -f -- "$block_file" "$tmp"
+        log "Failed updating shell hook in $target."
+        return 1
+      fi
+      if [[ "$(sha256sum < "$tmp")" == "$(sha256sum < "$target")" ]]; then
+        rm -f -- "$block_file" "$tmp"
+        if [[ $preview -eq 1 ]]; then
+          printf 'Shell hook (%s): already up to date in %s\n' "$resolved" "$target"
+        else
+          record_shell_hook_or_warn "$rel"
+          log "Shell hook ($resolved) is already up to date in $target."
+        fi
+        return 0
+      fi
+      if [[ $preview -eq 1 ]]; then
+        rm -f -- "$block_file" "$tmp"
+        printf 'Shell hook (%s): would update managed block in %s\n' "$resolved" "$target"
+        return 0
+      fi
+      dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+        rm -f -- "$block_file" "$tmp"
+        return 1
+      }
+      if ! { cat "$tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+        rm -f -- "$block_file" "$tmp" "$dest_tmp"
+        log "Failed writing updated shell hook to $target."
+        return 1
+      fi
+      rm -f -- "$block_file" "$tmp"
+      record_shell_hook_or_warn "$rel"
+      log "Updated lightXDM shell hook ($resolved) in $target."
+      return 0
+    fi
+
+    if [[ "$hook_state" == custom ]]; then
+      rm -f -- "$block_file"
+      if [[ $preview -eq 1 ]]; then
+        printf 'Shell hook (%s): existing TTY1 trigger found in %s (leaving untouched)\n' "$resolved" "$target"
+      else
+        log "Existing TTY1 auto-start trigger already present in $target; leaving untouched."
+      fi
+      return 0
+    fi
+
+    if [[ $preview -eq 1 ]]; then
+      rm -f -- "$block_file"
+      printf 'Shell hook (%s): would append managed block to %s\n' "$resolved" "$target"
+      return 0
+    fi
+
+    dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+      rm -f -- "$block_file"
+      return 1
+    }
+    if ! {
+      cat "$target" >"$dest_tmp" &&
+        { [[ ! -s "$target" || "$(tail -c 1 "$target" | wc -l)" -ne 0 ]] || printf '\n' >>"$dest_tmp"; } &&
+        cat "$block_file" >>"$dest_tmp" &&
+        chmod --reference="$target" -- "$dest_tmp" &&
+        mv -Tf -- "$dest_tmp" "$target"
+    }; then
+      rm -f -- "$block_file" "$dest_tmp"
+      log "Failed writing shell hook to $target."
+      return 1
+    fi
+    rm -f -- "$block_file"
+    record_shell_hook_or_warn "$rel"
+    log "Installed lightXDM shell hook ($resolved) in $target."
+    return 0
+  fi
+
+  if [[ $preview -eq 1 ]]; then
+    rm -f -- "$block_file"
+    printf 'Shell hook (%s): would create %s with managed TTY1 auto-start block\n' "$resolved" "$target"
+    return 0
+  fi
+
+  if [[ -n "$parent_dir" ]]; then
+    mkdir -p -- "$parent_dir" || {
+      rm -f -- "$block_file"
+      return 1
+    }
+  fi
+  dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+    rm -f -- "$block_file"
+    return 1
+  }
+  if ! { cat "$block_file" >"$dest_tmp" && chmod 644 -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+    rm -f -- "$block_file" "$dest_tmp"
+    log "Failed writing shell hook to $target."
+    return 1
+  fi
+  rm -f -- "$block_file"
+  record_shell_hook_or_warn "$rel"
+  log "Installed lightXDM shell hook ($resolved) in $target."
+  return 0
+}

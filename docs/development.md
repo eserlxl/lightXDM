@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -84,10 +84,10 @@ lightXDM/
 `install.sh` is moving into modules under `lib/`, one per feature area: common, json, checks,
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
-`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh` and `lib/repair.sh` are already extracted.
-`uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
-keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
-`uninstall.sh`.
+`lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh` and `lib/shell-hooks.sh`
+are already extracted. `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh`
+(target-home cleanup) while keeping PAM, autologin, Polkit, display-manager rollback, preview
+collectors and `main` in `uninstall.sh`.
 
 A module holds functions only, moved from its entry script unchanged; the entry script keeps its
 settings, constants, shared arrays/preview globals and `main` (guarded by
@@ -98,9 +98,10 @@ directory" if one is missing.
 
 ### Packaging, lint and fixtures
 
-Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`) and uninstall target-home
-cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are the next
-`install.sh` wave (`lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`).
+Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), installer shell-hook
+management (`lib/shell-hooks.sh`) and uninstall target-home cleanup (`lib/uninstall-home.sh`) are
+already extracted. The remaining planned moves in this `install.sh` wave are `lib/gpg.sh` and
+`lib/sessions.sh`.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -110,9 +111,9 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are t
   `tests/check_repo_integrity.py` parses each entry script's `. .../lib/<area>.sh` source lines and
   verifies every sourced module is installed under `/usr/share/lightxdm/lib/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
-  `lib/repair.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in `lint.sh`; add each
-  planned module (`lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`) individually to
-  `scripts=()` when extracted (checked by its `git ls-files` completeness check). `lint.sh` checks
+  `lib/repair.sh`, `lib/shell-hooks.sh` and `lib/uninstall-home.sh` are listed in `scripts=()` in
+  `lint.sh`; add each planned module (`lib/gpg.sh`, `lib/sessions.sh`) individually to `scripts=()`
+  when extracted (checked by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` via `source-path=SCRIPTDIR`). Cross-module
@@ -133,8 +134,9 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are t
     and `sed`-patched `uninstall.sh` and `enable-autologin.sh`; the `uninstall.sh` patch only runs
     `--keyring-only`).
   - `tests/cases/uninstall.sh`: `$tty1_bin` (`sed`-patched `enable-autologin.sh` + symlinked
-    `lib/`), `$dm_blk_sim` (`sed`-patched `uninstall.sh` + symlinked `lib/`, `dotfiles/`,
-    `enable-autologin.sh`), `$unr_bak_sim` (`sed`-patched `uninstall.sh` and
+    `lib/`).
+  - `tests/cases/options-rollback.sh`: `$dm_blk_sim` (`sed`-patched `uninstall.sh` + symlinked
+    `lib/`, `dotfiles/`, `enable-autologin.sh`), `$unr_bak_sim` (`sed`-patched `uninstall.sh` and
     `lib/uninstall-home.sh` + symlinked `lib/common.sh`, `dotfiles/`, `enable-autologin.sh`),
     `$uop_sim` (`sed`-patched `uninstall.sh`, `lib/common.sh` and `lib/uninstall-home.sh` +
     symlinked `dotfiles/`, `enable-autologin.sh`).
@@ -205,7 +207,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are t
 ### `lib/repair.sh` (extracted: installer recovery and repair)
 
 - **Source point:** `install.sh`, where `validate_repair_target_de`..`run_fix` stood — immediately
-  after `lib/doctor.sh` and before `print_shell_snippet` (and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END`).
+  after `lib/doctor.sh` and before `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (and `lib/shell-hooks.sh`).
 - **Entry-script settings & caller variables:** Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`,
   `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`,
   `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER` and `OWNER_NOTE`. `run_fix` depends on
@@ -295,7 +297,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are t
 | `cleanup_home_state_dir` | `cleanup_home_dotfiles` (`--with-state`), `tests/cases/packages.sh` | Reads `TARGET_HOME`; scopes `saved_state_home` local; writes `DRY_STATE_DIR`, `DRY_STATE_DIR_STATUS`, `DRY_STATE_DIR_REMOVE`, `DRY_NEEDS_ROOT`; calls `dry_action`, `dry_warn_err`, `append_dry_state_file_json` |
 | `uninstall_home` | `main` (`uninstall.sh`, non-owner and owner live paths), `tests/cases/uninstall.sh`, `tests/cases/packages.sh` | Reads caller-local `target_uid`, `target_gid` (SC2154 standalone), `EUID`, `SCRIPT_DIR`, `PATH`, `TARGET_HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` |
 
-### `lib/shell-hooks.sh` (planned: non-bash TTY1 shell hooks and records)
+### `lib/shell-hooks.sh` (extracted: non-bash TTY1 shell hooks and records)
 
 - **Source point:** `install.sh`, right after `lib/repair.sh`, `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END`
   (kept in `install.sh`), and the shared path/fenced-block helpers (`_check_home_relpath_safe`,
@@ -315,10 +317,9 @@ cleanup (`lib/uninstall-home.sh`) are already extracted. The planned moves are t
   `refresh_managed_shell_hooks_on_update` print planned hook/record actions when `$preview == 1`
   without writing; live runs (`0`) atomically replace or remove managed blocks (`mktemp` + `mv -Tf`)
   and update `installed-shell-hooks` (calling `remember_state_home` for custom `XDG_STATE_HOME`).
-- **Package & lint:** `/usr/share/lightxdm/lib/shell-hooks.sh`; add `lib/shell-hooks.sh` to
-  `lint.sh` `scripts=()`. Standalone ShellCheck passes with no new suppressions (keep
-  `# shellcheck disable=SC2088` on `shell_hook_display_path`; `_SHELL_HOOK_REMOVE_*` are both
-  written and read inside the module).
+- **Package & lint:** `/usr/share/lightxdm/lib/shell-hooks.sh`; listed in `lint.sh` `scripts=()`.
+  Standalone ShellCheck passes with no new suppressions (keeps `# shellcheck disable=SC2088` on
+  `shell_hook_display_path`; `_SHELL_HOOK_REMOVE_*` are both written and read inside the module).
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |

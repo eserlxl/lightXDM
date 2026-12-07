@@ -13,6 +13,7 @@ scripts=(
   lib/status.sh
   lib/doctor.sh
   lib/repair.sh
+  lib/shell-hooks.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh
