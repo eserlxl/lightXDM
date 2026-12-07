@@ -33,7 +33,7 @@ _check_gpg_pinentry_bin() {
 
 resolve_setup_gpg() {
   local spec="$1" context_de="${2:-}" context_keyring="${3:-}"
-  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   case "$spec" in
     gnome | kwallet | remove)

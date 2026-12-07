@@ -157,7 +157,7 @@ _login_mode_check_state_target() {
 _resolve_password_keyring_backend() {
   local target_de="$1" explicit_keyring="${2:-}" probe_preview="${3:-1}"
   local builtin_backend="" rec="" pam_txt=""
-  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
   if [[ -n "$builtin_backend" ]]; then
@@ -300,7 +300,7 @@ run_login_mode() {
       return 1
     fi
     local prior_keyring=""
-    # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+    # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
     if read_install_choices && [[ -n "$SAVED_CHOICES_DE" && ( -z "$target_de" || "$target_de" == "$SAVED_CHOICES_DE" ) && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
       # Read while the record and the keyring lines are still there (installs before the record have only the lines).
@@ -356,7 +356,7 @@ run_login_mode() {
   if [[ $no_keyring -eq 0 ]]; then
     resolved_keyring="$(_resolve_password_keyring_backend "$target_de" "$keyring" "$preview")"
   elif [[ $preview -eq 0 ]]; then
-    # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+    # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
     local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
     if read_install_choices && [[ "$target_de" == "$SAVED_CHOICES_DE" && -z "$SAVED_CHOICES_KEYRING" && -z "$SAVED_CHOICES_NO_KEYRING" ]]; then
       # Older installs record the backend only in PAM. Read it before removing the keyring lines.
@@ -405,7 +405,7 @@ check_install_login_paths() {
     if [[ $no_keyring -eq 0 ]]; then
       check_login_pam_auth 0 || return 1
       check_install_pam_state_target "$PAM_KEYRING_STATE" || return 1
-      # shellcheck disable=SC2034  # scoped for select_keyring_pam_rules and plan_keyring_pam_edits in install.sh
+      # shellcheck disable=SC2034  # scoped for select_keyring_pam_rules and plan_keyring_pam_edits in lib/pam.sh
       local module auth_line session_line backend removals additions
       select_keyring_pam_rules "$de" "$keyring"
       plan_keyring_pam_edits 0 || return 1

@@ -361,7 +361,7 @@ pam_restore_hint() {
 # Keep the desktop id and its keyring policy in GNOME session-type repair hints.
 gnome_pam_restore_cmd() {
   local hint="--pam-only --de ${1:-gnome}"
-  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   read_install_choices || true
   if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed; then

@@ -25,7 +25,7 @@ xinitrc_template() {
         -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" &&
         ! -e "$HOME/.xinitrc" && ! -L "$HOME/.xinitrc" ]]; then
         # Only the installed desktop owns ~/.wayland-session; another custom id may be an X11 window manager.
-        # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+        # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
         local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
         if read_install_choices && [[ "$SAVED_CHOICES_DE" == "$1" ]]; then
           name=".wayland-session-$1"
@@ -1231,7 +1231,7 @@ prepare_install_session() {
     fi
     if [[ $is_wl -eq 1 ]]; then
       if [[ "$SESSION_ENTRY_DESKTOP" == GNOME || "$SESSION_ENTRY_DESKTOP" == GNOME-Classic ]] || starts_gnome_session "$exec_line"; then
-        # shellcheck disable=SC2034  # read by needs_gnome_session_type in install.sh
+        # shellcheck disable=SC2034  # read by needs_gnome_session_type in lib/pam.sh
         INSTALL_SESSION_GNOME_TEMPLATE="$dest"
       fi
       # The install refuses a template whose uwsm is missing, so refuse before writing anything.

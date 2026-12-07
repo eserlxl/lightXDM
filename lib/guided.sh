@@ -15,7 +15,7 @@ run_guided_wizard() {
   fi
 
   local existing_de=""
-  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   if read_install_choices; then
     existing_de="$SAVED_CHOICES_DE"

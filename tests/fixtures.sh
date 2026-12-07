@@ -114,7 +114,7 @@ EOF
 cat >"$STUB_BIN/pacman" <<'EOF'
 #!/usr/bin/env bash
 echo "pacman $*" >>"${STUB_LOG:-/dev/null}"
-# Owner and backup-file status of the login file, for install.sh's login_file_replaced_by_package.
+# Owner and backup-file status of the login file, for login_file_replaced_by_package in lib/choices.sh.
 if [[ "${1:-}" == -Qqo && -n "${STUB_PACMAN_OWNER:-}" ]]; then
   echo "$STUB_PACMAN_OWNER"
   exit 0

@@ -119,7 +119,7 @@ run_doctor() {
   fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
-  # shellcheck disable=SC2034  # scoped for read_install_choices in install.sh
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
@@ -781,7 +781,8 @@ run_doctor() {
   record_file="$(dotfile_record_file)"
   record_dir="${record_file%/*}"
   state_path_is_safe "$record_file" || record_parent_rc=$?
-  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state or $XDG_STATE_HOME above the record's dir.
+  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME or, when XDG_STATE_HOME
+  # lies outside HOME, any directory above it from /.
   if [[ $record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$record_dir" ]]; then
     printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks' "$PATH_ISSUE_AT"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
