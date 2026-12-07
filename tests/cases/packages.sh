@@ -6211,3 +6211,334 @@ if [[ -z "$auto_guard_report" ]]; then
 else
   fail "enable-autologin.sh path guards:$auto_guard_report"
 fi
+
+# Standalone CLI tests for install.sh --set-owner (arguments, accounts, non-root refusal, --dry-run, and idempotency).
+set_owner_cli_case() (
+  local root="$TMP_DIR/set_owner_cli" bin="$TMP_DIR/set_owner_cli/bin"
+  local sudo_log="$TMP_DIR/set_owner_cli/sudo.log"
+  local out_f="$TMP_DIR/set_owner_cli/stdout" err_f="$TMP_DIR/set_owner_cli/stderr"
+  local out="" err="" rc=0 owner="" dir="" bad_arg="" bad_acct="" corrupt_val=""
+  local old_umask="" before_inode="" after_inode="" temps=""
+  local -a root_runner=() extra_argv=()
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$root/home"
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:root | passwd:0) printf 'root:x:0:0:root:/root:/bin/bash\n' ;;
+  passwd:toor) printf 'toor:x:0:0:root:/root:/bin/bash\n' ;;
+  passwd:alice | passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
+  passwd:bob | passwd:1002) printf 'bob:x:1002:1002::/home/bob:/bin/bash\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SET_OWNER_SUDO_LOG:?}"
+exit 99
+EOF
+  chmod +x "$bin/getent" "$bin/sudo"
+
+  if [[ $EUID -eq 0 ]]; then
+    root_runner=(bash "$REPO_ROOT/install.sh")
+  elif [[ $can_unshare -eq 1 ]]; then
+    root_runner=(unshare -r bash "$REPO_ROOT/install.sh")
+  else
+    mkdir -p "$root/sim"
+    # shellcheck disable=SC2016  # literal bash text matched in sed
+    sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+      "$REPO_ROOT/install.sh" >"$root/sim/install.sh"
+    ln -s "$REPO_ROOT/lib" "$root/sim/lib"
+    root_runner=(bash "$root/sim/install.sh")
+  fi
+
+  run_set_owner() {
+    local mode="$1" owner_file="$2"
+    shift 2
+    : >"$sudo_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    if [[ "$mode" == root ]]; then
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID HOME="$root/home" USER=alice \
+        PATH="$bin:$STUB_BIN:$PATH" MACHINE_OWNER_FILE="$owner_file" SET_OWNER_SUDO_LOG="$sudo_log" \
+        "${root_runner[@]}" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    else
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID HOME="$root/home" USER=alice \
+        PATH="$bin:$STUB_BIN:$PATH" MACHINE_OWNER_FILE="$owner_file" SET_OWNER_SUDO_LOG="$sudo_log" \
+        bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    fi
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Missing, empty, dash-prefixed, and extra arguments.
+  owner="$root/args/etc/lightxdm/owner-uid"
+  run_set_owner user "$owner" --set-owner
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"--set-owner requires an account name."* || -e "$root/args" || -s "$sudo_log" ]]; then
+    echo "missing arg: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  for bad_arg in "" --dry-run -alice; do
+    run_set_owner user "$owner" --set-owner "$bad_arg"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"--set-owner requires an account name."* || -e "$root/args" || -s "$sudo_log" ]]; then
+      echo "bad arg '$bad_arg': rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+  for bad_arg in "--status" "--no-packages" "--de xfce" "--dry-run --dry-run" "--set-owner bob"; do
+    read -r -a extra_argv <<<"$bad_arg"
+    run_set_owner user "$owner" --set-owner alice "${extra_argv[@]}"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"--set-owner takes only the account name and optional --dry-run."* || -e "$root/args" || -s "$sudo_log" ]]; then
+      echo "extra flag '$bad_arg': rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+  run_set_owner user "$owner" --set-owner alice extra
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Unknown option: extra"* || -e "$root/args" || -s "$sudo_log" ]]; then
+    echo "extra positional: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 2. Unknown, root (UID 0), and numeric-UID accounts (both --dry-run and live).
+  owner="$root/accounts/etc/lightxdm/owner-uid"
+  for bad_acct in nonexistent root toor 1001; do
+    run_set_owner user "$owner" --set-owner "$bad_acct" --dry-run
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Choose an existing non-root account for --set-owner."* || -e "$root/accounts" || -s "$sudo_log" ]]; then
+      echo "dry-run bad account '$bad_acct': rc=$rc out=$out err=$err"
+      return 1
+    fi
+    run_set_owner root "$owner" --set-owner "$bad_acct"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Choose an existing non-root account for --set-owner."* || -e "$root/accounts" || -s "$sudo_log" ]]; then
+      echo "live bad account '$bad_acct': rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+
+  # 3. --dry-run previews: absent, existing readable, unreadable, corrupt, and unsafe owner-uid.
+  owner="$root/preview_absent/etc/lightxdm/owner-uid"
+  mkdir -p "$root/preview_absent/etc"
+  run_set_owner user "$owner" --set-owner alice --dry-run
+  if [[ $rc -ne 0 || "$out" != "Would assign machine login configuration to alice (UID 1001)." ||
+    "$err" != *"Machine login owner: unassigned."* || -e "$root/preview_absent/etc/lightxdm" || -s "$sudo_log" ]]; then
+    echo "preview absent dir: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  mkdir -p "${owner%/*}"
+  chmod 755 "${owner%/*}"
+  run_set_owner user "$owner" --dry-run --set-owner alice
+  if [[ $rc -ne 0 || "$out" != "Would assign machine login configuration to alice (UID 1001)." ||
+    "$err" != *"Machine login owner: unassigned."* || -e "$owner" || -s "$sudo_log" ]]; then
+    echo "preview empty dir: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  owner="$root/preview_existing/etc/lightxdm/owner-uid"
+  mkdir -p "${owner%/*}"
+  chmod 755 "${owner%/*}"
+  printf '1001\n' >"$owner"
+  chmod 644 "$owner"
+  run_set_owner user "$owner" --set-owner bob --dry-run
+  if [[ $rc -ne 0 || "$out" != "Would assign machine login configuration to bob (UID 1002)." ||
+    "$err" != *"Machine login owner: UID 1001 (alice)."* || "$(<"$owner")" != "1001" || -s "$sudo_log" ]]; then
+    echo "preview existing readable: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  printf '1999\n' >"$owner"
+  run_set_owner user "$owner" --set-owner bob --dry-run
+  if [[ $rc -ne 0 || "$out" != "Would assign machine login configuration to bob (UID 1002)." ||
+    "$err" != *"Machine login owner: UID 1999."* || "$err" == *"1999 ("* || -s "$sudo_log" ]]; then
+    echo "preview existing unmapped UID: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    owner="$root/preview_unreadable/etc/lightxdm/owner-uid"
+    dir="${owner%/*}"
+    mkdir -p "$dir"
+    chmod 755 "$dir"
+    printf '1001\n' >"$owner"
+    chmod 000 "$owner"
+    run_set_owner user "$owner" --set-owner bob --dry-run
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Machine login owner: unknown (needs root to inspect $owner)."* ||
+      "$err" == *"Permission denied"* || -s "$sudo_log" ]]; then
+      echo "preview unreadable file: rc=$rc out=$out err=$err"
+      return 1
+    fi
+    chmod 644 "$owner"
+    chmod 000 "$dir"
+    run_set_owner user "$owner" --set-owner bob --dry-run
+    chmod 755 "$dir"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Machine login owner: unknown (needs root to inspect $owner)."* ||
+      "$err" == *"Permission denied"* || -s "$sudo_log" ]]; then
+      echo "preview unreadable dir: rc=$rc out=$out err=$err"
+      return 1
+    fi
+    rm -rf -- "$dir"
+    chmod 000 "$root/preview_unreadable/etc"
+    run_set_owner user "$owner" --set-owner bob --dry-run
+    chmod 755 "$root/preview_unreadable/etc"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Machine login owner: unknown (needs root to inspect $owner)."* ||
+      "$err" == *"Permission denied"* || -s "$sudo_log" ]]; then
+      echo "preview unsearchable parent dir: rc=$rc out=$out err=$err"
+      return 1
+    fi
+  fi
+
+  owner="$root/preview_corrupt/etc/lightxdm/owner-uid"
+  mkdir -p "${owner%/*}"
+  chmod 755 "${owner%/*}"
+  for corrupt_val in "not-a-uid" "0" $'1001\n1002' ""; do
+    if [[ -n "$corrupt_val" ]]; then
+      printf '%s\n' "$corrupt_val" >"$owner"
+    else
+      : >"$owner"
+    fi
+    chmod 644 "$owner"
+    run_set_owner user "$owner" --set-owner bob --dry-run
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Cannot read a single non-root UID from $owner."* || -s "$sudo_log" ]]; then
+      echo "preview corrupt '$corrupt_val': rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+
+  owner="$root/preview_unsafe/etc/lightxdm/owner-uid"
+  mkdir -p "${owner%/*}"
+  chmod 755 "${owner%/*}"
+  printf '1001\n' >"$root/preview_unsafe/target"
+  ln -s "$root/preview_unsafe/target" "$owner"
+  run_set_owner user "$owner" --set-owner bob --dry-run
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Unsafe machine login owner record $owner."* || -s "$sudo_log" ]]; then
+    echo "preview symlink record: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  rm -f "$owner"
+  printf '1001\n' >"$owner"
+  chmod 666 "$owner"
+  run_set_owner user "$owner" --set-owner bob --dry-run
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Unsafe machine login owner record $owner."* || -s "$sudo_log" ]]; then
+    echo "preview world-writable record: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  chmod 644 "$owner"
+  STUB_OWNER_PATH_UID=1001 run_set_owner user "$owner" --set-owner bob --dry-run
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Unsafe machine login owner directory ${owner%/*}."* || -s "$sudo_log" ]]; then
+    echo "preview non-root owner dir: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 4. Non-root live refusal prints the sudo hint without modifying state.
+  if [[ $EUID -ne 0 ]]; then
+    owner="$root/nonroot_absent/etc/lightxdm/owner-uid"
+    mkdir -p "$root/nonroot_absent/etc"
+    run_set_owner user "$owner" --set-owner alice
+    if [[ $rc -ne 1 || -n "$out" ||
+      "$err" != *"Machine login owner: unassigned."* ||
+      "$err" != *"Run sudo $CMD_INSTALL --set-owner alice to assign the machine login configuration."* ||
+      -e "$root/nonroot_absent/etc/lightxdm" || -s "$sudo_log" ]]; then
+      echo "non-root absent: rc=$rc out=$out err=$err"
+      return 1
+    fi
+
+    owner="$root/nonroot_existing/etc/lightxdm/owner-uid"
+    mkdir -p "${owner%/*}"
+    chmod 755 "${owner%/*}"
+    printf '1001\n' >"$owner"
+    chmod 644 "$owner"
+    run_set_owner user "$owner" --set-owner bob
+    if [[ $rc -ne 1 || -n "$out" ||
+      "$err" != *"Machine login owner: UID 1001 (alice)."* ||
+      "$err" != *"Run sudo $CMD_INSTALL --set-owner bob to assign the machine login configuration."* ||
+      "$(<"$owner")" != "1001" || -s "$sudo_log" ]]; then
+      echo "non-root existing: rc=$rc out=$out err=$err"
+      return 1
+    fi
+  fi
+
+  # 5. Root initial assignment, idempotent reassignment (inode preserved), transfer, and corrupt refusal.
+  owner="$root/live/etc/lightxdm/owner-uid"
+  dir="${owner%/*}"
+  mkdir -p "$root/live/etc"
+  old_umask="$(umask)"
+  umask 077
+  run_set_owner root "$owner" --set-owner alice
+  umask "$old_umask"
+  temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
+  if [[ $rc -ne 0 || -n "$out" || ! -f "$owner" || -L "$owner" ||
+    "$(<"$owner")" != "1001" ||
+    "$(command -p stat -c %a -- "$dir")" != "755" ||
+    "$(command -p stat -c %a -- "$owner")" != "644" ||
+    "$err" != *"Machine login owner: unassigned."* ||
+    "$err" != *"Machine login owner: UID 1001."* ||
+    -n "$temps" || -s "$sudo_log" ]]; then
+    echo "live initial assign: rc=$rc out=$out err=$err temps=$temps"
+    return 1
+  fi
+
+  before_inode="$(command -p stat -c %i -- "$owner")"
+  run_set_owner root "$owner" --set-owner alice
+  after_inode="$(command -p stat -c %i -- "$owner")"
+  temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
+  if [[ $rc -ne 0 || -n "$out" || "$after_inode" != "$before_inode" ||
+    "$(<"$owner")" != "1001" || "$(command -p stat -c %a -- "$owner")" != "644" ||
+    "$err" != *"Machine login owner: UID 1001 (alice)."* ||
+    "$err" != *"Machine login owner: UID 1001."* ||
+    -n "$temps" || -s "$sudo_log" ]]; then
+    echo "live idempotent alice: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps"
+    return 1
+  fi
+
+  run_set_owner root "$owner" --set-owner bob
+  after_inode="$(command -p stat -c %i -- "$owner")"
+  temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
+  if [[ $rc -ne 0 || -n "$out" || "$after_inode" == "$before_inode" ||
+    "$(<"$owner")" != "1002" || "$(command -p stat -c %a -- "$owner")" != "644" ||
+    "$err" != *"Machine login owner: UID 1001 (alice)."* ||
+    "$err" != *"Machine login owner: UID 1002."* ||
+    -n "$temps" || -s "$sudo_log" ]]; then
+    echo "live transfer to bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps"
+    return 1
+  fi
+
+  before_inode="$after_inode"
+  run_set_owner root "$owner" --set-owner bob
+  after_inode="$(command -p stat -c %i -- "$owner")"
+  if [[ $rc -ne 0 || -n "$out" || "$after_inode" != "$before_inode" ||
+    "$(<"$owner")" != "1002" ||
+    "$err" != *"Machine login owner: UID 1002 (bob)."* ||
+    "$err" != *"Machine login owner: UID 1002."* || -s "$sudo_log" ]]; then
+    echo "live idempotent bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err"
+    return 1
+  fi
+
+  owner="$root/live_corrupt/etc/lightxdm/owner-uid"
+  mkdir -p "${owner%/*}"
+  chmod 755 "${owner%/*}"
+  printf 'corrupt\n' >"$owner"
+  chmod 644 "$owner"
+  run_set_owner root "$owner" --set-owner alice
+  if [[ $rc -ne 1 || -n "$out" ||
+    "$err" != *"Cannot read a single non-root UID from $owner."* ||
+    "$(<"$owner")" != "corrupt" || -s "$sudo_log" ]]; then
+    echo "live corrupt refusal: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  mkdir -p "$root/live_sym/etc" "$root/live_sym/target"
+  ln -s "$root/live_sym/target" "$root/live_sym/etc/lightxdm"
+  owner="$root/live_sym/etc/lightxdm/owner-uid"
+  run_set_owner root "$owner" --set-owner alice
+  if [[ $rc -ne 1 || -n "$out" ||
+    "$err" != *"Cannot lock the machine login configuration in ${owner%/*}."* ||
+    -e "$root/live_sym/target/owner-uid" || -s "$sudo_log" ]]; then
+    echo "live symlink dir refusal: rc=$rc out=$out err=$err"
+    return 1
+  fi
+)
+if output="$(set_owner_cli_case 2>&1)"; then
+  pass "install.sh --set-owner validates args/accounts, refuses non-root with sudo hint, previews owner-uid states, and reassigns idempotently"
+else
+  fail "install.sh --set-owner standalone CLI checks (output=$output)"
+fi

@@ -6221,3 +6221,369 @@ for wl_check_spec in "gnome|/usr/bin/gnome-session|gnome-session" "budgie|/usr/b
     fail "main missing $wl_check_de session command (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
   fi
 done
+
+# Standalone CLI tests for enable-autologin.sh --disable --require-password.
+autologin_require_password_case() (
+  local root="$TMP_DIR/autologin_require_password" bin="$TMP_DIR/autologin_require_password/bin"
+  local out_f="$TMP_DIR/autologin_require_password/stdout" err_f="$TMP_DIR/autologin_require_password/stderr"
+  local owner_uid="$((EUID == 0 ? 1000 : EUID))"
+  local owner_file="$root/etc/lightxdm/owner-uid"
+  local out="" err="" rc=0 log_lines=""
+  local case_dir="" dropins="" log="" fragment="/usr/lib/systemd/system/getty@.service"
+  local cat_file="" foreign="" template="" env_dropin="" wrapper=""
+  local bad_combo="" bad_raw=""
+  local show_cmd="show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart getty@tty1.service"
+  local -a root_runner=() bad_argv=()
+  rm -rf -- "$root"
+  mkdir -p "$bin" "${owner_file%/*}" "$root/run"
+  chmod 755 "${owner_file%/*}"
+  printf '%s\n' "$owner_uid" >"$owner_file"
+  chmod 644 "$owner_file"
+
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${RP_SYSCTL_LOG:?}"
+case "${1:-}" in
+  daemon-reload)
+    exit "${RP_RELOAD_RC:-0}"
+    ;;
+  show)
+    if [[ -n "${RP_SHOW_RAW+x}" ]]; then
+      printf '%s' "$RP_SHOW_RAW"
+      exit "${RP_SHOW_RC:-0}"
+    fi
+    printf 'LoadState=%s\nFragmentPath=%s\nDropInPaths=%s\n' \
+      "${RP_LOAD_STATE:-loaded}" "${RP_FRAGMENT:-/usr/lib/systemd/system/getty@.service}" "${RP_DROPINS:-}"
+    if [[ -n "${RP_EXEC+x}" ]]; then
+      if [[ -n "$RP_EXEC" ]]; then
+        printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
+          "${RP_EXEC%% *}" "$RP_EXEC"
+      else
+        echo 'ExecStart='
+      fi
+    fi
+    exit "${RP_SHOW_RC:-0}"
+    ;;
+  cat)
+    if [[ "${RP_CAT_RC:-0}" -ne 0 ]]; then
+      exit "$RP_CAT_RC"
+    fi
+    [[ -n "${RP_CAT:-}" && -f "$RP_CAT" ]] && cat -- "$RP_CAT"
+    exit 0
+    ;;
+esac
+exit 1
+EOF
+  chmod +x "$bin/systemctl"
+
+  if [[ $EUID -eq 0 ]]; then
+    root_runner=(bash "$REPO_ROOT/enable-autologin.sh")
+  elif [[ $can_unshare -eq 1 ]]; then
+    root_runner=(unshare -r bash "$REPO_ROOT/enable-autologin.sh")
+  else
+    mkdir -p "$root/sim"
+    sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$root/sim/enable-autologin.sh"
+    ln -s "$REPO_ROOT/lib" "$root/sim/lib"
+    root_runner=(bash "$root/sim/enable-autologin.sh")
+  fi
+
+  run_rp() {
+    local mode="$1" override_dir="$2" login_file="$3" run_dir="$4" sys_log="$5"
+    shift 5
+    : >"$sys_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    if [[ "$mode" == root ]]; then
+      env -u SHELLOPTS -u SUDO_USER SUDO_UID="$owner_uid" \
+        PATH="$bin:$STUB_BIN:$PATH" \
+        MACHINE_OWNER_FILE="$owner_file" \
+        OVERRIDE_DIR="$override_dir" \
+        LOGIN_FILE="$login_file" \
+        SYSTEMD_RUN_DIR="$run_dir" \
+        RP_SYSCTL_LOG="$sys_log" \
+        "${root_runner[@]}" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    else
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID \
+        PATH="$bin:$STUB_BIN:$PATH" \
+        MACHINE_OWNER_FILE="$owner_file" \
+        OVERRIDE_DIR="$override_dir" \
+        LOGIN_FILE="$login_file" \
+        SYSTEMD_RUN_DIR="$run_dir" \
+        RP_SYSCTL_LOG="$sys_log" \
+        bash "$REPO_ROOT/enable-autologin.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    fi
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+    log_lines="$(<"$sys_log")"
+  }
+
+  # 1. Invalid argument combinations are rejected before root checks without touching drop-ins or systemctl.
+  case_dir="$root/invalid_args"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  mkdir -p "$dropins"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$dropins/lightxdm-autologin.conf"
+
+  run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" --require-password
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Invalid username: '--require-password'."* ||
+    "$err" != *"Usage:"* || "$err" == *"Please run as root"* ||
+    ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
+    echo "arg --require-password alone: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+  for bad_combo in \
+    "--require-password --disable" \
+    "--disable --require-password extra" \
+    "--disable --require-password --require-password" \
+    "--disable --unknown" \
+    "testuser --require-password" \
+    "--status --require-password" \
+    "--disable --require-password --status" \
+    "--disable --require-password --json"; do
+    read -r -a bad_argv <<<"$bad_combo"
+    run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" "${bad_argv[@]}"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Usage:"* || "$err" == *"Please run as root"* ||
+      ( "$bad_combo" == *"--json"* && "$err" != *"--json requires --status."* ) ||
+      ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
+      echo "bad combo '$bad_combo': rc=$rc out=$out err=$err log=$log_lines"
+      return 1
+    fi
+  done
+
+  # 2. Non-root refusal leaves drop-ins untouched and never calls systemctl.
+  if [[ $EUID -ne 0 ]]; then
+    run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+    if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* || "$err" == *"Usage:"* ||
+      "$out" == *"Disabling TTY1 autologin"* || ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
+      echo "non-root refusal: rc=$rc out=$out err=$err log=$log_lines"
+      return 1
+    fi
+  fi
+
+  # Non-owner root refusal leaves drop-ins untouched and never calls systemctl.
+  printf '%s\n' "$((owner_uid + 1))" >"$owner_file"
+  run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  printf '%s\n' "$owner_uid" >"$owner_file"
+  if [[ $rc -ne 1 || "$err" != *"Shared login changes require the owner."* ||
+    ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
+    echo "non-owner refusal: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 3. Loaded password agetty succeeds (removing managed/legacy drop-ins) and retries cleanly when no drop-in remained.
+  case_dir="$root/password_ok"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  mkdir -p "$dropins"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$dropins/lightxdm-autologin.conf"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM' >"$dropins/override.conf"
+
+  # shellcheck disable=SC2016  # systemd argv contains literal \u and ${TERM}.
+  RP_EXEC='/sbin/agetty -o -p -- \u --noclear - ${TERM}' RP_FRAGMENT="$fragment" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 0 || -n "$err" || "$out" != *"Disabling TTY1 autologin..."* ||
+    "$out" != *"Removing autologin drop-in..."* || "$out" != *"Removing legacy autologin override..."* ||
+    -e "$dropins/lightxdm-autologin.conf" || -e "$dropins/override.conf" ||
+    "$log_lines" != "daemon-reload"$'\n'"$show_cmd" ]]; then
+    echo "password ok initial: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # Retry with no managed drop-in left and a non-lightXDM override.conf that must stay intact.
+  printf '[Service]\nTTYVTDisallocate=no\n' >"$dropins/override.conf"
+  RP_EXEC='/usr/bin/agetty --keep-baud 115200,38400 tty1 linux' RP_FRAGMENT="$fragment" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 0 || -n "$err" || "$out" != *"Disabling TTY1 autologin..."* ||
+    "$out" == *"Removing autologin drop-in..."* ||
+    "$out" != *"Keeping $dropins/override.conf (not written by lightXDM)."* ||
+    ! -f "$dropins/override.conf" ||
+    "$log_lines" != "daemon-reload"$'\n'"$show_cmd" ]]; then
+    echo "password ok retry: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 4. Remaining foreign autologin drop-in fails with "ExecStart is set in ..." attribution (and falls back when cat fails).
+  case_dir="$root/foreign_autologin"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  foreign="$dropins/90-foreign.conf"
+  env_dropin="$dropins/95-env.conf"
+  template="$case_dir/getty@.service.d/20-admin login.conf"
+  cat_file="$case_dir/getty.cat"
+  mkdir -p "$dropins" "${template%/*}"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$dropins/lightxdm-autologin.conf"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin admin --noclear tty1 $TERM' >"$foreign"
+  cat >"$env_dropin" <<'EOF'
+[Service]
+Environment=LANG=C \
+  ExecStart=ignored
+EOF
+  {
+    printf '# %s\n' "$foreign"
+    cat -- "$foreign"
+    printf '# %s\n' "$env_dropin"
+    cat -- "$env_dropin"
+  } >"$cat_file"
+
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  RP_EXEC='/usr/bin/agetty --autologin admin --noclear tty1 $TERM' RP_FRAGMENT="$fragment" \
+    RP_DROPINS="$foreign $env_dropin" RP_CAT="$cat_file" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || -e "$dropins/lightxdm-autologin.conf" || ! -f "$foreign" ||
+    "$err" != *"Error: The effective ExecStart of getty@tty1.service still enables autologin."* ||
+    "$err" != *"ExecStart is set in $foreign"* ||
+    "$err" == *"$env_dropin"* || "$err" == *"Unit file:"* || "$err" == *"Applicable drop-ins:"* ||
+    "$log_lines" != "daemon-reload"$'\n'"$show_cmd"$'\n'"cat getty@tty1.service" ]]; then
+    echo "foreign autologin instance: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # Template drop-in with a space in its path (quoted in DropInPaths) and short -a flag on retry.
+  printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty -a admin tty1\n' >"$template"
+  {
+    printf '# %s\n' "$template"
+    cat -- "$template"
+    printf '# %s\n' "$env_dropin"
+    cat -- "$env_dropin"
+  } >"$cat_file"
+  RP_EXEC='/sbin/agetty -a admin tty1' RP_FRAGMENT="$fragment" \
+    RP_DROPINS="\"$template\" $env_dropin" RP_CAT="$cat_file" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: The effective ExecStart of getty@tty1.service still enables autologin."* ||
+    "$err" != *"ExecStart is set in $template"* || "$err" == *"$env_dropin"* ]]; then
+    echo "foreign autologin template space: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # When systemctl cat fails, verify_tty1_login falls back to Unit file and Applicable drop-ins.
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  RP_EXEC='/usr/bin/agetty --autologin=admin --noclear tty1 $TERM' RP_FRAGMENT="$fragment" \
+    RP_DROPINS="$foreign" RP_CAT_RC=1 \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: The effective ExecStart of getty@tty1.service still enables autologin."* ||
+    "$err" == *"ExecStart is set in"* ||
+    "$err" != *"Unit file: $fragment"* || "$err" != *"Applicable drop-ins: $foreign"* ]]; then
+    echo "foreign autologin cat-fail fallback: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 5. Non-agetty wrapper, non-password agetty options, bad load state, and empty ExecStart are rejected.
+  case_dir="$root/wrapper_reject"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  wrapper="$dropins/50-wrapper.conf"
+  cat_file="$case_dir/getty.cat"
+  mkdir -p "$dropins"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+  printf '[Service]\nExecStart=\nExecStart=-/usr/local/bin/tty-login tty1\n' >"$wrapper"
+  {
+    printf '# %s\n' "$wrapper"
+    cat -- "$wrapper"
+  } >"$cat_file"
+
+  RP_EXEC='/usr/local/bin/tty-login tty1' RP_FRAGMENT="$fragment" \
+    RP_DROPINS="$wrapper" RP_CAT="$cat_file" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service."* ||
+    "$err" == *"still enables autologin"* ||
+    "$err" != *"ExecStart is set in $wrapper"* ]]; then
+    echo "wrapper in drop-in: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # Non-agetty wrapper directly in the unit file (no drop-ins -> no systemctl cat).
+  RP_EXEC='/usr/bin/login -f root' RP_FRAGMENT="$fragment" RP_DROPINS="" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service."* ||
+    "$err" != *"Unit file: $fragment"* || "$log_lines" != "daemon-reload"$'\n'"$show_cmd" ]]; then
+    echo "wrapper in unit file: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # agetty with unsafe login option (-o -f admin) is rejected.
+  RP_EXEC='/usr/bin/agetty -o -f admin tty1' RP_FRAGMENT="$fragment" RP_DROPINS="" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service."* ]]; then
+    echo "agetty bypass option: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # Non-loaded unit state and empty ExecStart are rejected.
+  RP_LOAD_STATE=bad-setting RP_EXEC='/usr/bin/agetty --noclear tty1 linux' RP_FRAGMENT="$fragment" RP_DROPINS="" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service."* ]]; then
+    echo "bad load state: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  RP_EXEC="" RP_FRAGMENT="$fragment" RP_DROPINS="" \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || "$err" != *"Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service."* ]]; then
+    echo "empty ExecStart: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 6. daemon-reload failure aborts before systemctl show (both with systemd running and offline/retry).
+  case_dir="$root/reload_fail"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  mkdir -p "$dropins"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$dropins/lightxdm-autologin.conf"
+
+  RP_RELOAD_RC=1 run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 || -e "$dropins/lightxdm-autologin.conf" ||
+    "$err" != *"Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed."* ||
+    "$log_lines" != "daemon-reload" ]]; then
+    echo "reload fail online: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  RP_RELOAD_RC=1 run_rp root "$dropins" "$case_dir/login" "$case_dir/no-run" "$log" --disable --require-password
+  if [[ $rc -ne 1 ||
+    "$err" != *"Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed."* ||
+    "$log_lines" != "daemon-reload" ]]; then
+    echo "reload fail offline retry: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 7. systemctl show failure (non-zero exit and malformed/unknown replies).
+  case_dir="$root/show_fail"
+  dropins="$case_dir/getty.d"
+  log="$case_dir/systemctl.log"
+  mkdir -p "$dropins"
+  printf '#%%PAM-1.0\n' >"$case_dir/login"
+
+  RP_SHOW_RAW="" RP_SHOW_RC=1 \
+    run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+  if [[ $rc -ne 1 ||
+    "$err" != *"Error: Cannot verify TTY1 password login because systemctl could not inspect getty@tty1.service."* ||
+    "$log_lines" != "daemon-reload"$'\n'"$show_cmd" ]]; then
+    echo "show rc=1: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  for bad_raw in "" $'Access denied\n' $'LoadState=loaded\nUnknownProp=1\n'; do
+    RP_SHOW_RAW="$bad_raw" RP_SHOW_RC=0 \
+      run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+    if [[ $rc -ne 1 ||
+      "$err" != *"Error: Cannot verify TTY1 password login because systemctl could not inspect getty@tty1.service."* ]]; then
+      echo "show malformed '$bad_raw': rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+)
+if output="$(autologin_require_password_case 2>&1)"; then
+  pass "enable-autologin.sh --disable --require-password verifies password getty, attributes autologin/wrapper failures, handles reload/show failures, and enforces root/arg guards"
+else
+  fail "enable-autologin.sh --disable --require-password standalone CLI checks (output=$output)"
+fi
