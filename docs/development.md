@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -85,8 +85,9 @@ lightXDM/
 desktops, getty, choices, login-mode, guided, paths, gpg, shell-hooks, dotfiles, pam, sessions,
 preflight, status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
-`lib/gpg.sh` and `lib/sessions.sh` are already extracted; `lib/checks.sh`, `lib/preflight.sh`,
-`lib/guided.sh` and `lib/login-mode.sh` are designed below for the third extraction wave.
+`lib/gpg.sh`, `lib/sessions.sh` and `lib/checks.sh` are already extracted; `lib/preflight.sh`,
+`lib/guided.sh` and `lib/login-mode.sh` are designed below for the rest of the third extraction
+wave.
 `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
 keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
 `uninstall.sh`.
@@ -102,9 +103,10 @@ directory" if one is missing.
 
 Installer diagnostics (`lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`), installer shell-hook
 management (`lib/shell-hooks.sh`), installer GPG setup (`lib/gpg.sh`), installer session
-discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
-(`lib/uninstall-home.sh`) are already extracted. Wave 3 (`lib/checks.sh`, `lib/preflight.sh`,
-`lib/guided.sh`, `lib/login-mode.sh`) is designed below for mechanical extraction from `install.sh`.
+discovery/templates (`lib/sessions.sh`), installer environment/target/Xauthority checks
+(`lib/checks.sh`) and uninstall target-home cleanup (`lib/uninstall-home.sh`) are already
+extracted. The remaining Wave 3 modules (`lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`)
+are designed below for mechanical extraction from `install.sh`.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -121,7 +123,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
   (`When = PostTransaction`, `Exec =`) sections, and verifies the `Exec =` script target exists
   under `pam/` and is packaged under `/usr/share/lightxdm/pam/`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
-  `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh` and
+  `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh` and
   `lib/uninstall-home.sh` are listed in `scripts=()` in `lint.sh` (checked by its `git ls-files`
   completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
@@ -212,7 +214,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
   `PAM_KWALLET_*`, and env overrides `HOME`, `SESSION_ROOT`, `ZDOTDIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME` (plus `XDG_STATE_HOME`, `XAUTHORITY_FILE`, `XAUTHORITY`, `KERNEL_MODULES_DIR`,
   `LOCALE_CONF`, `KBD_MODEL_MAP`, `VCONSOLE_CONF`, `NVIDIA_DRM_MODESET`, `PACMAN_LOG_FILE` via
-  check helpers in `install.sh`).
+  helpers in `install.sh` and `lib/checks.sh`).
 - **Preview outputs & privileges:** Read-only and never runs `sudo`. Emits prose check lines and a
   `Doctor: PASS|FAIL ...` summary, or a `--json` report (`mode`, `healthy`, `status`, `issues`,
   `warnings`, `de`, `summary`, `checks`). Probes autologin via `enable-autologin.sh --status`.
@@ -485,10 +487,10 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
 | `check_session_commands` | `check_reused_session_template`, `preview_install`, `install_main`, `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` and `run_fix` (`lib/repair.sh`), `tests/cases/sessions.sh`, `tests/cases/uninstall.sh`, `tests/cases/home-files.sh`, `tests/cases/login.sh` | Scopes `_UWSM_WRAPPED_*` local |
 | `collect_ready_custom_sessions` | `run_preflight_checks` (arrays scoped in `run_preflight` and `run_guided_wizard`) | Reads `HOME`; scopes `_SESSION_*`, `SESSION_ENTRY_*` local; writes caller-local `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` |
 
-### `lib/checks.sh` (planned: environment, desktop-target and Xauthority checks)
+### `lib/checks.sh` (extracted: environment, desktop-target and Xauthority checks)
 
-- **Source point:** `install.sh`, where `read_desktop_keyboard_layout`..`check_xauthority` currently
-  stand — immediately after `_resolve_env_shell_hook_relpath` (kept in `install.sh` alongside
+- **Source point:** `install.sh`, where `read_desktop_keyboard_layout`..`check_xauthority` stood —
+  immediately after `_resolve_env_shell_hook_relpath` (kept in `install.sh` alongside
   `_normalize_abs_dir_path` because `lib/shell-hooks.sh` and `lib/gpg.sh` share them) and before
   planned `lib/preflight.sh`, planned `lib/guided.sh`, and existing `lib/doctor.sh`. All top-level
   sourcing finishes before `main "$@"` runs.
@@ -503,7 +505,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
   `rm -f` after re-checking stat fingerprints, returning `2` if a writer may be active).
   `read_desktop_keyboard_layout` skips `gsettings` when `EUID -eq 0`, and `check_xauthority` returns
   `0` immediately when `EUID -eq 0`.
-- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/checks.sh`; add to `lint.sh` `scripts=()`.
+- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/checks.sh`; listed in `lint.sh` `scripts=()`.
   Standalone ShellCheck passes with no new suppressions (keeps `# shellcheck disable=SC2034` on
   `read_desktop_keyboard_layout` for nameref `parsed_layout` and `# shellcheck disable=SC2016` on
   `check_xauthority` for the literal `'$USER'` fallback; all four `XAUTH_LOCK_STAMPS`,
@@ -540,7 +542,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
 ### `lib/preflight.sh` (planned: pre-install readiness checks)
 
 - **Source point:** `install.sh`, where `run_preflight` and `run_preflight_checks` currently stand —
-  right after planned `lib/checks.sh` and immediately before planned `lib/guided.sh` and existing
+  right after `lib/checks.sh` and immediately before planned `lib/guided.sh` and existing
   `lib/doctor.sh` (between `_resolve_env_shell_hook_relpath` and `lib/doctor.sh`). All top-level
   sourcing finishes before `main "$@"` runs.
 - **Entry-script settings, shared diagnostic array & caller-scoped arrays:** `_DIAG_CHECKS=()`
@@ -550,7 +552,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
   `"${_DIAG_CHECKS[@]}"` to `print_diag_checks_json` (`lib/doctor.sh`). Reads `EUID`,
   `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `HOME`,
   `XDG_STATE_HOME` and check env overrides via helpers in `install.sh`, `lib/sessions.sh` and
-  planned `lib/checks.sh`). `run_preflight_checks` populates its caller's `detected_des` and
+  `lib/checks.sh`). `run_preflight_checks` populates its caller's `detected_des` and
   `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}` arrays (scoped local in `run_preflight` for
   standalone `--preflight`, and in `run_guided_wizard` in planned `lib/guided.sh` so the guided
   menu reuses preflight discovery without re-scanning).
@@ -576,7 +578,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (planned `lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, planned `lib/checks.sh` and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `pacman_sync_db_stale`, `install_choices_file`, `state_path_is_safe`, `read_install_choices`, `check_active_autologin_dropin`, `keyring_unlock_removed`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `detect_de`, `print_json_string_array`) |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (planned `lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh` and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `pacman_sync_db_stale`, `install_choices_file`, `state_path_is_safe`, `read_install_choices`, `check_active_autologin_dropin`, `keyring_unlock_removed`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `detect_de`, `print_json_string_array`) |
 
 ### `lib/guided.sh` (planned: interactive guided onboarding wizard)
 
@@ -615,7 +617,7 @@ discovery/templates (`lib/sessions.sh`) and uninstall target-home cleanup
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (planned `lib/preflight.sh`), `light_locker_target`, `light_locker_note` (planned `lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), and `resolve_desktop_user`, `read_install_choices`, `plan_install_owner`, `main` (`install.sh`) |
+| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (planned `lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), and `resolve_desktop_user`, `read_install_choices`, `plan_install_owner`, `main` (`install.sh`) |
 
 ### `lib/login-mode.sh` (planned: login-mode switching and privileged system path checks)
 
