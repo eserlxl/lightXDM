@@ -20,6 +20,7 @@ scripts=(
   lib/preflight.sh
   lib/guided.sh
   lib/login-mode.sh
+  lib/desktops.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh
