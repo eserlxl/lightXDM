@@ -354,7 +354,16 @@ else
   fail "GNOME PAM block session matrix: $matrix_out"
 fi
 
-# 3. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
+# 3. Assign machine ownership to the test user before root uninstall
+test_uid="$(id -u -- "$test_user")"
+if bash "$REPO_ROOT/install.sh" --set-owner "$test_user" &&
+  [[ -f /etc/lightxdm/owner-uid && ! -L /etc/lightxdm/owner-uid && "$(</etc/lightxdm/owner-uid)" == "$test_uid" ]]; then
+  pass "install.sh --set-owner assigns /etc/lightxdm/owner-uid to $test_user (UID $test_uid)"
+else
+  fail "install.sh --set-owner failed or did not write UID $test_uid to /etc/lightxdm/owner-uid"
+fi
+
+# 4. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
 if TARGET_HOME="/home/$test_user" bash "$REPO_ROOT/uninstall.sh"; then
   pass "uninstall.sh succeeds as root"
 else
@@ -363,10 +372,11 @@ fi
 
 # cmp is in diffutils, which the base image lacks; sha256sum is in coreutils.
 if [[ "$(sha256sum </etc/pam.d/login)" == "$(sha256sum <"$orig_login")" &&
-  ! -e /etc/pam.d/login.lightxdm.bak && ! -e "$GNOME_SESSION_TYPE_DEST" ]]; then
-  pass "uninstall.sh restores /etc/pam.d/login byte-identical to original"
+  ! -e /etc/pam.d/login.lightxdm.bak && ! -e "$GNOME_SESSION_TYPE_DEST" &&
+  ! -e /etc/lightxdm/owner-uid && ! -e "$PAM_KEYRING_STATE" ]]; then
+  pass "uninstall.sh restores /etc/pam.d/login byte-identical to original and removes lightXDM state files"
 else
-  fail "uninstall.sh did not restore /etc/pam.d/login byte-identical to original"
+  fail "uninstall.sh did not restore /etc/pam.d/login byte-identical to original or left lightXDM state files behind"
 fi
 
 if [[ $failures -ne 0 ]]; then
