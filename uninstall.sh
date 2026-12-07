@@ -969,9 +969,16 @@ preview_uninstall() {
     [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   fi
   if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
-    local home_cleanup_status=0
+    local home_cleanup_status=0 shared_status shared_unknown=0
     preview_home_dotfiles || home_cleanup_status=$?
-    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 && $pam_unknown -eq 0 && "$dm_status" != unknown-needs-root ]]; then
+    for shared_status in "$pam_status" "$gnome_session_status" "$pam_login_base_status" \
+      "$pam_keyring_status" "$autologin_status" "$polkit_status" "$dm_status"; do
+      if [[ "$shared_status" == unknown-needs-root || "$shared_status" == restore-from-backup-unreadable ]]; then
+        shared_unknown=1
+        break
+      fi
+    done
+    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 && $pam_unknown -eq 0 && $shared_unknown -eq 0 ]]; then
       dry_action "Would release machine login ownership after a successful uninstall."
     fi
   fi

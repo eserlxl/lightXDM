@@ -4725,3 +4725,347 @@ if [[ -z "$upw_report" ]]; then
 else
   fail "uninstall --dry-run unreadable dotfile warnings and unknown-state ownership:$upw_report"
 fi
+
+# Case 64: uninstall.sh --dry-run [--json] withholds machine login ownership release when
+# autologin, Polkit, GNOME session-type, PAM login base, or PAM keyring state is unknown
+# (unknown-needs-root or restore-from-backup-unreadable), while readable previews stay unchanged.
+uos_dir="$TMP_DIR/unknown_shared_ownership"
+rm -rf -- "$uos_dir"
+mkdir -p "$uos_dir/home/.local/state/lightxdm" "$uos_dir/owner" "$uos_dir/shared/getty.d"
+chmod 755 -- "$uos_dir/owner"
+uos_owner_file="$uos_dir/owner/owner-uid"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$uos_owner_file"
+chmod 644 -- "$uos_owner_file"
+
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$uos_dir/home/.bash_profile"
+printf '# original bash_profile\n' >"$uos_dir/home/.bash_profile.lightxdm.bak"
+printf 'de=i3\nno_packages=1\n' >"$uos_dir/home/.local/state/lightxdm/install-choices"
+
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+  >"$uos_dir/shared/login.lightxdm.bak"
+printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+  'auth       optional   pam_gnome_keyring.so' \
+  'session    include      system-local-login' \
+  'session    optional   pam_gnome_keyring.so auto_start' >"$uos_dir/shared/login"
+printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$uos_dir/shared/gnome-session-type.conf"
+printf '1.0-1\n' >"$uos_dir/shared/pam-login-base"
+printf 'gnome\n' >"$uos_dir/shared/pam-keyring"
+# shellcheck disable=SC2016  # $TERM is literal systemd syntax
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+  >"$uos_dir/shared/getty.d/lightxdm-autologin.conf"
+cp -- "$POLKIT_RULE_SRC" "$uos_dir/shared/49-nopasswd.rules"
+printf '// original polkit rule\n' >"$uos_dir/shared/49-nopasswd.rules.lightxdm.bak"
+
+uos_run_dry() {
+  local script="$1" err_file="$2"
+  shift 2
+  env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+    HOME="$uos_dir/home" TARGET_HOME="$uos_dir/home" \
+    MACHINE_OWNER_FILE="$uos_owner_file" \
+    PATH="$STUB_BIN:$PATH" \
+    LOGIN_FILE="$uos_dir/shared/login" \
+    GNOME_SESSION_TYPE_DEST="$uos_dir/shared/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$uos_dir/shared/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$uos_dir/shared/pam-login-base" \
+    DM_STATE_FILE="$uos_dir/shared/missing-dm" \
+    DISPLAY_MANAGER_LINK="$uos_dir/shared/no-link" \
+    OVERRIDE_DIR="$uos_dir/shared/getty.d" \
+    POLKIT_RULE="$uos_dir/shared/49-nopasswd.rules" \
+    bash "$script" "$@" 2>"$err_file"
+}
+
+uos_report=""
+
+if [[ $EUID -ne 0 ]]; then
+  for uos_case in unreadable-autologin unreadable-polkit-bak unreadable-gnome-session unreadable-pam-login-base unreadable-pam-keyring; do
+    case "$uos_case" in
+      unreadable-autologin)
+        uos_target="$uos_dir/shared/getty.d/lightxdm-autologin.conf"
+        uos_json_key="autologin"
+        uos_want_action="TTY1 autologin ($uos_dir/shared/getty.d): unknown (needs root)."
+        ;;
+      unreadable-polkit-bak)
+        uos_target="$uos_dir/shared/49-nopasswd.rules.lightxdm.bak"
+        uos_json_key="polkit"
+        uos_want_action="Polkit rule ($uos_dir/shared/49-nopasswd.rules): unknown (needs root)."
+        ;;
+      unreadable-gnome-session)
+        uos_target="$uos_dir/shared/gnome-session-type.conf"
+        uos_json_key="gnome_session_type"
+        uos_want_action="GNOME session-type config ($uos_dir/shared/gnome-session-type.conf): unknown (needs root)."
+        ;;
+      unreadable-pam-login-base)
+        uos_target="$uos_dir/shared/pam-login-base"
+        uos_json_key="pam_login_base_state"
+        uos_want_action="PAM login base state ($uos_dir/shared/pam-login-base): unknown (needs root)."
+        ;;
+      unreadable-pam-keyring)
+        uos_target="$uos_dir/shared/pam-keyring"
+        uos_json_key="pam_keyring_state"
+        uos_want_action="PAM keyring state ($uos_dir/shared/pam-keyring): unknown (needs root)."
+        ;;
+    esac
+    chmod 000 -- "$uos_target"
+    set +e
+    uos_dry_out="$(uos_run_dry "$REPO_ROOT/uninstall.sh" "$uos_dir/${uos_case}.dry.err" --dry-run)"
+    uos_dry_rc=$?
+    uos_json_out="$(uos_run_dry "$REPO_ROOT/uninstall.sh" "$uos_dir/${uos_case}.json.err" --dry-run --json)"
+    uos_json_rc=$?
+    set -e
+    chmod 600 -- "$uos_target"
+
+    if [[ $uos_dry_rc -ne 0 || -s "$uos_dir/${uos_case}.dry.err" ]] ||
+      [[ "$uos_dry_out" != *"$uos_want_action"* ]] ||
+      [[ "$uos_dry_out" != *"Would restore $uos_dir/home/.bash_profile from backup."* ]] ||
+      [[ "$uos_dry_out" == *"Would release machine login ownership"* ]]; then
+      uos_report+=" [$uos_case-dry: rc=$uos_dry_rc err=$(cat -- "$uos_dir/${uos_case}.dry.err") out=$uos_dry_out]"
+    fi
+
+    if [[ $uos_json_rc -ne 0 || -s "$uos_dir/${uos_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+key = sys.argv[2]
+assert d["needs_root"] is True, d
+assert d[key]["status"] == "unknown-needs-root", (key, d[key])
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+assert d["state_files"]["status"] == "remove", d["state_files"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$uos_json_out" "$uos_json_key"; }; then
+      uos_report+=" [$uos_case-json: rc=$uos_json_rc err=$(cat -- "$uos_dir/${uos_case}.json.err") out=$uos_json_out]"
+    fi
+  done
+
+  # Also verify Polkit restore-from-backup-unreadable withholds ownership release.
+  uos_sim="$uos_dir/sim_root"
+  mkdir -p "$uos_sim/lib"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/uninstall.sh" >"$uos_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$uos_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/common.sh" "$uos_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$uos_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$uos_sim/enable-autologin.sh"
+
+  chmod 000 -- "$uos_dir/shared/49-nopasswd.rules"
+  set +e
+  uos_pr_dry="$(uos_run_dry "$uos_sim/uninstall.sh" "$uos_dir/polkit-unreadable.dry.err" --dry-run)"
+  uos_pr_dry_rc=$?
+  uos_pr_json="$(uos_run_dry "$uos_sim/uninstall.sh" "$uos_dir/polkit-unreadable.json.err" --dry-run --json)"
+  uos_pr_json_rc=$?
+  set -e
+  chmod 600 -- "$uos_dir/shared/49-nopasswd.rules"
+
+  if [[ $uos_pr_dry_rc -ne 0 || -s "$uos_dir/polkit-unreadable.dry.err" ]] ||
+    [[ "$uos_pr_dry" != *"Would restore $uos_dir/shared/49-nopasswd.rules from backup (existing rule unreadable without root to check edits)."* ]] ||
+    [[ "$uos_pr_dry" == *"Would release machine login ownership"* ]]; then
+    uos_report+=" [polkit-restore-unreadable-dry: rc=$uos_pr_dry_rc err=$(cat -- "$uos_dir/polkit-unreadable.dry.err") out=$uos_pr_dry]"
+  fi
+  if [[ $uos_pr_json_rc -ne 0 || -s "$uos_dir/polkit-unreadable.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is True, d
+assert d["polkit"]["status"] == "restore-from-backup-unreadable", d["polkit"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$uos_pr_json"; }; then
+    uos_report+=" [polkit-restore-unreadable-json: rc=$uos_pr_json_rc err=$(cat -- "$uos_dir/polkit-unreadable.json.err") out=$uos_pr_json]"
+  fi
+fi
+
+# Control: when every shared record and the target home are readable, ownership release still appears.
+set +e
+uos_ctrl_dry="$(uos_run_dry "$REPO_ROOT/uninstall.sh" "$uos_dir/ctrl.dry.err" --dry-run)"
+uos_ctrl_dry_rc=$?
+uos_ctrl_json="$(uos_run_dry "$REPO_ROOT/uninstall.sh" "$uos_dir/ctrl.json.err" --dry-run --json)"
+uos_ctrl_json_rc=$?
+set -e
+
+if [[ $uos_ctrl_dry_rc -ne 0 || -s "$uos_dir/ctrl.dry.err" ]] ||
+  [[ "$uos_ctrl_dry" != *"Would disable TTY1 autologin (remove $uos_dir/shared/getty.d/lightxdm-autologin.conf)."* ]] ||
+  [[ "$uos_ctrl_dry" != *"Would restore $uos_dir/shared/49-nopasswd.rules from backup ($uos_dir/shared/49-nopasswd.rules.lightxdm.bak)."* ]] ||
+  [[ "$uos_ctrl_dry" != *"Would remove $uos_dir/shared/gnome-session-type.conf."* ]] ||
+  [[ "$uos_ctrl_dry" != *"Would remove $uos_dir/shared/pam-login-base."* ]] ||
+  [[ "$uos_ctrl_dry" != *"Would remove $uos_dir/shared/pam-keyring."* ]] ||
+  [[ "$uos_ctrl_dry" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+  uos_report+=" [ctrl-dry: rc=$uos_ctrl_dry_rc err=$(cat -- "$uos_dir/ctrl.dry.err") out=$uos_ctrl_dry]"
+fi
+
+if [[ $uos_ctrl_json_rc -ne 0 || -s "$uos_dir/ctrl.json.err" ]] ||
+  { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is False, d
+assert d["warnings"] == [], d["warnings"]
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["gnome_session_type"]["status"] == "remove", d["gnome_session_type"]
+assert d["pam_login_base_state"]["status"] == "remove", d["pam_login_base_state"]
+assert d["pam_keyring_state"]["status"] == "remove", d["pam_keyring_state"]
+assert d["autologin"]["status"] == "disable", d["autologin"]
+assert d["polkit"]["status"] == "restore-from-backup", d["polkit"]
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+' "$uos_ctrl_json"; }; then
+  uos_report+=" [ctrl-json: rc=$uos_ctrl_json_rc err=$(cat -- "$uos_dir/ctrl.json.err") out=$uos_ctrl_json]"
+fi
+
+if [[ -z "$uos_report" ]]; then
+  pass "uninstall --dry-run withholds ownership release on every unknown shared status and preserves readable previews"
+else
+  fail "uninstall --dry-run unknown shared status ownership release:$uos_report"
+fi
+
+# Case 64b: Under real root (unshare -r), when the dropped-privilege target-home preview
+# helper fails before writing its completion record (setpriv failure, silent zero-exit helper,
+# or source failure under the existing setpriv stub), uninstall.sh --dry-run and
+# --dry-run --json emit the target-home warning and withhold machine login ownership release.
+if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
+  skip "root uninstall --dry-run warns and withholds ownership release when target-home helper fails (unshare -r unavailable)"
+else
+  hf_dir="$TMP_DIR/root_preview_helper_fail"
+  rm -rf -- "$hf_dir"
+  mkdir -p "$hf_dir/home/.local/state/lightxdm" "$hf_dir/owner" "$hf_dir/shared/getty.d" \
+    "$hf_dir/bin_fail" "$hf_dir/bin_zero" "$hf_dir/unreadable_repo"
+  chmod 755 -- "$hf_dir/owner"
+  hf_owner_file="$hf_dir/owner/owner-uid"
+  printf '1000\n' >"$hf_owner_file"
+  chmod 644 -- "$hf_owner_file"
+
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$hf_dir/home/.bash_profile"
+  printf '# original bash_profile\n' >"$hf_dir/home/.bash_profile.lightxdm.bak"
+  printf 'de=i3\nno_packages=1\n' >"$hf_dir/home/.local/state/lightxdm/install-choices"
+
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$hf_dir/shared/login.lightxdm.bak"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+    'auth       optional   pam_gnome_keyring.so' \
+    'session    include      system-local-login' \
+    'session    optional   pam_gnome_keyring.so auto_start' >"$hf_dir/shared/login"
+  printf 'gnome\n' >"$hf_dir/shared/pam-keyring"
+  # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+    >"$hf_dir/shared/getty.d/lightxdm-autologin.conf"
+  cp -- "$POLKIT_RULE_SRC" "$hf_dir/shared/49-nopasswd.rules"
+
+  cat >"$hf_dir/bin_fail/setpriv" <<'EOF'
+#!/usr/bin/env bash
+echo "setpriv: simulated privilege-drop failure" >&2
+exit 1
+EOF
+  cat >"$hf_dir/bin_zero/setpriv" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$hf_dir/bin_fail/setpriv" "$hf_dir/bin_zero/setpriv"
+
+  cp -- "$REPO_ROOT/uninstall.sh" "$hf_dir/unreadable_repo/uninstall.sh"
+  ln -s "$REPO_ROOT/lib" "$hf_dir/unreadable_repo/lib"
+  ln -s "$REPO_ROOT/dotfiles" "$hf_dir/unreadable_repo/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$hf_dir/unreadable_repo/enable-autologin.sh"
+
+  hf_runner=(unshare -r bash)
+  [[ $EUID -ne 0 ]] || hf_runner=(bash)
+
+  hf_run() {
+    local run_path="$1" script="$2" err_file="$3"
+    shift 3
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+      HOME="$hf_dir/home" TARGET_HOME="$hf_dir/home" \
+      MACHINE_OWNER_FILE="$hf_owner_file" \
+      PATH="$run_path" \
+      LOGIN_FILE="$hf_dir/shared/login" \
+      GNOME_SESSION_TYPE_DEST="$hf_dir/shared/missing-gnome" \
+      PAM_KEYRING_STATE="$hf_dir/shared/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$hf_dir/shared/missing-base" \
+      DM_STATE_FILE="$hf_dir/shared/missing-dm" \
+      DISPLAY_MANAGER_LINK="$hf_dir/shared/no-link" \
+      OVERRIDE_DIR="$hf_dir/shared/getty.d" \
+      POLKIT_RULE="$hf_dir/shared/49-nopasswd.rules" \
+      "${hf_runner[@]}" "$script" "$@" 2>"$err_file"
+  }
+
+  hf_report=""
+  hf_want_warn="Warning: Could not preview the target home as UID 1000."
+  hf_cases=(setpriv-fail setpriv-zero)
+  if [[ $can_unshare -eq 1 ]]; then
+    hf_cases+=(source-fail)
+  fi
+
+  for hf_case in "${hf_cases[@]}"; do
+    hf_path="$STUB_BIN:$PATH"
+    hf_script="$REPO_ROOT/uninstall.sh"
+    case "$hf_case" in
+      setpriv-fail) hf_path="$hf_dir/bin_fail:$STUB_BIN:$PATH" ;;
+      setpriv-zero) hf_path="$hf_dir/bin_zero:$STUB_BIN:$PATH" ;;
+      source-fail)
+        hf_script="$hf_dir/unreadable_repo/uninstall.sh"
+        chmod 000 -- "$hf_script"
+        ;;
+    esac
+    set +e
+    hf_dry_out="$(hf_run "$hf_path" "$hf_script" "$hf_dir/${hf_case}.dry.err" --dry-run)"
+    hf_dry_rc=$?
+    hf_json_out="$(hf_run "$hf_path" "$hf_script" "$hf_dir/${hf_case}.json.err" --dry-run --json)"
+    hf_json_rc=$?
+    set -e
+    if [[ "$hf_case" == source-fail ]]; then
+      chmod 600 -- "$hf_script"
+    fi
+    hf_dry_err="$(cat -- "$hf_dir/${hf_case}.dry.err")"
+
+    if [[ $hf_dry_rc -ne 0 ]] ||
+      [[ "$hf_dry_err" != *"$hf_want_warn"* ]] ||
+      [[ "$hf_dry_out" != *"Would restore $hf_dir/shared/login from backup"* ]] ||
+      [[ "$hf_dry_out" == *"Would restore $hf_dir/home/.bash_profile"* ||
+        "$hf_dry_out" == *"Would release machine login ownership"* ]]; then
+      hf_report+=" [$hf_case-dry: rc=$hf_dry_rc err=$hf_dry_err out=$hf_dry_out]"
+    fi
+
+    if [[ $hf_json_rc -ne 0 || -s "$hf_dir/${hf_case}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_warn = sys.argv[2]
+assert d["mode"] == "uninstall-dry-run", d
+assert d["machine_owner_uid"] == 1000, d
+assert want_warn in d["warnings"], d["warnings"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+assert any("Would restore" in a and "login" in a for a in d["actions"]), d["actions"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$hf_json_out" "$hf_want_warn"; }; then
+      hf_report+=" [$hf_case-json: rc=$hf_json_rc err=$(cat -- "$hf_dir/${hf_case}.json.err") out=$hf_json_out]"
+    fi
+  done
+
+  # Control: with working setpriv and readable repo, root preview emits no warning and keeps ownership release.
+  if [[ $can_unshare -eq 1 ]]; then
+    set +e
+    hf_ok_dry="$(hf_run "$STUB_BIN:$PATH" "$REPO_ROOT/uninstall.sh" "$hf_dir/ok.dry.err" --dry-run)"
+    hf_ok_dry_rc=$?
+    hf_ok_json="$(hf_run "$STUB_BIN:$PATH" "$REPO_ROOT/uninstall.sh" "$hf_dir/ok.json.err" --dry-run --json)"
+    hf_ok_json_rc=$?
+    set -e
+    if [[ $hf_ok_dry_rc -ne 0 || -s "$hf_dir/ok.dry.err" ]] ||
+      [[ "$hf_ok_dry" != *"Would restore $hf_dir/home/.bash_profile from backup."* ]] ||
+      [[ "$hf_ok_dry" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+      hf_report+=" [ok-dry: rc=$hf_ok_dry_rc err=$(cat -- "$hf_dir/ok.dry.err") out=$hf_ok_dry]"
+    fi
+    if [[ $hf_ok_json_rc -ne 0 || -s "$hf_dir/ok.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["warnings"] == [], d["warnings"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "restore-from-backup", dots
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+' "$hf_ok_json"; }; then
+      hf_report+=" [ok-json: rc=$hf_ok_json_rc err=$(cat -- "$hf_dir/ok.json.err") out=$hf_ok_json]"
+    fi
+  fi
+
+  if [[ -z "$hf_report" ]]; then
+    pass "root uninstall --dry-run warns and withholds ownership release when the target-home helper fails before reporting"
+  else
+    fail "root uninstall --dry-run target-home helper failure:$hf_report"
+  fi
+fi

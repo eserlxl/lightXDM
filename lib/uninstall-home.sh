@@ -916,10 +916,12 @@ write_dry_home_state() {
   for item in "${DRY_STATE_FILE_JSON[@]}"; do
     printf 'state_file_json\0%s\0' "$item"
   done
+  printf 'complete\0%s\0' true
 }
 
 read_dry_home_state() {
   local key val
+  dry_home_state_complete=0
   while IFS= read -r -d '' key && IFS= read -r -d '' val; do
     case "$key" in
       needs_root)
@@ -942,6 +944,11 @@ read_dry_home_state() {
       dotfile_json) DRY_DOTFILE_JSON+=("$val") ;;
       shell_hook_json) DRY_SHELL_HOOK_JSON+=("$val") ;;
       state_file_json) DRY_STATE_FILE_JSON+=("$val") ;;
+      complete)
+        if [[ "$val" == true ]]; then
+          dry_home_state_complete=1
+        fi
+        ;;
     esac
   done
 }
@@ -974,16 +981,22 @@ preview_home_dotfiles() {
     cleanup_home_dotfiles 1 --with-state
     return
   fi
-  local state_file state_wfd="" state_rfd="" rc=0
-  state_file="$(mktemp)" || return 1
+  local state_file state_wfd="" state_rfd="" rc=0 dry_home_state_complete=0
+  # shellcheck disable=SC2154  # target_uid is scoped in uninstall.sh main
+  local preview_fail_warn="Warning: Could not preview the target home as UID ${target_uid:-unknown}."
+  if ! state_file="$(mktemp)"; then
+    dry_warn_err "$preview_fail_warn"
+    return 1
+  fi
   if ! exec {state_wfd}>"$state_file" || ! exec {state_rfd}<"$state_file"; then
     [[ -z "$state_wfd" ]] || exec {state_wfd}>&-
     rm -f -- "$state_file"
+    dry_warn_err "$preview_fail_warn"
     return 1
   fi
   rm -f -- "$state_file"
   # shellcheck disable=SC2016  # Expand $1 and $2 in the target user's shell.
-  run_in_target_home '
+  local preview_script='
     source "$1"
     DRY_RUN_JSON="$2"
     DRY_CALLER_IS_ROOT=1
@@ -991,9 +1004,19 @@ preview_home_dotfiles() {
     cleanup_home_dotfiles 1 --with-state 3>&- || rc=$?
     write_dry_home_state >&3
     exit "$rc"
-  ' "$DRY_RUN_JSON" 3>&"$state_wfd" || rc=$?
+  '
+  if [[ ${DRY_RUN_JSON:-0} -eq 1 ]]; then
+    # --json keeps stderr clean: warnings reach the JSON through DRY_WARNINGS.
+    run_in_target_home "$preview_script" "$DRY_RUN_JSON" 3>&"$state_wfd" >/dev/null 2>&1 || rc=$?
+  else
+    run_in_target_home "$preview_script" "${DRY_RUN_JSON:-0}" 3>&"$state_wfd" || rc=$?
+  fi
   exec {state_wfd}>&-
   read_dry_home_state <&"$state_rfd"
   exec {state_rfd}<&-
+  if [[ $dry_home_state_complete -eq 0 ]]; then
+    dry_warn_err "$preview_fail_warn"
+    [[ $rc -ne 0 ]] || rc=1
+  fi
   return "$rc"
 }
