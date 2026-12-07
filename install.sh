@@ -223,6 +223,10 @@ plan_install_owner() {
     elif [[ $fresh_rc -eq 0 ]]; then
       shared_login=1 claim_owner=1
       OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
+    elif [[ $fresh_rc -eq 2 ]]; then
+      # Previews stay sudo-free: show the plan the live run makes after its sudo probe.
+      shared_login=1 claim_owner=1
+      OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid) if the root-only login paths it cannot read hold no lightXDM state; the live run checks them with sudo first."
     else
       OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
     fi

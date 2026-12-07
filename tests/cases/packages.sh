@@ -750,13 +750,34 @@ EOF
     echo "c1 dry-run used sudo ($(cat "$sudo_log")) or created etc/lightxdm"
     return 1
   fi
+  # The preview shows the shared plan the live run makes after its sudo probe.
+  local pending_note="Machine login owner: this install would assign testuser (UID $EUID) if the root-only login paths it cannot read hold no lightXDM state; the live run checks them with sudo first."
+  if ! grep -Fxq -- "$pending_note" <<<"$out" || ! grep -q '^PAM keyring:' <<<"$out" ||
+    [[ "$out" == *"Shared login configuration is skipped"* ]]; then
+    echo "c1 dry-run did not preview the pending claim: $out"
+    return 1
+  fi
+  local login_flag
+  for login_flag in --autologin --password-login; do
+    if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --dry-run --de xfce --no-packages --no-keyring "$login_flag" 2>&1)"; then
+      echo "c1 dry-run $login_flag failed: $out"
+      return 1
+    fi
+    if [[ -s "$sudo_log" || -e "$c/etc/lightxdm" ]] || ! grep -Fxq -- "$pending_note" <<<"$out"; then
+      echo "c1 dry-run $login_flag used sudo ($(cat "$sudo_log")), created etc/lightxdm or lost the pending claim: $out"
+      return 1
+    fi
+  done
 
-  if ! out="$(printf '4\n' | SESSION_ROOT="$root/empty_sess" STUB_PACMAN_MISSING="$guided_missing" \
+  if ! out="$(printf '4\n\n' | SESSION_ROOT="$root/empty_sess" STUB_PACMAN_MISSING="$guided_missing" \
     run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --guided --dry-run 2>&1)"; then
     echo "c1 guided dry-run failed: $out"
     return 1
   fi
-  if [[ "$out" != *"Guided dry run complete; no changes were made."* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+  if [[ "$out" != *"Guided dry run complete; no changes were made."* || -s "$sudo_log" || -e "$c/etc/lightxdm" ||
+    "$out" != *"Step 2 — Login and keyring unlock for xfce:"* || "$out" == *"Skipping login and keyring"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]] ||
+    ! grep -Fxq -- "$pending_note" <<<"$out"; then
     echo "c1 guided dry-run used sudo ($(cat "$sudo_log")) or bad output: $out"
     return 1
   fi
