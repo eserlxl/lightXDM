@@ -434,7 +434,7 @@ run_fix() {
   # Name the path at fault as --doctor does: ~/.local, ~/.local/state or $XDG_STATE_HOME can be it. A symlink or a
   # non-directory there, and a directory lightXDM cannot search, get the remedy --update and a bare --fix give.
   if [[ $fix_record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$fix_record_dir" ]]; then
-    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$fix_record"), then re-run."
     return 1
   elif [[ $fix_record_parent_rc -eq 1 || -L "$fix_record" ]]; then
     log "ERROR: $fix_record or its directory is a symlink; lightXDM ignores symlinks."

@@ -138,7 +138,8 @@ run_doctor() {
     # display-manager.service; only the install's mv -T replaces a symlinked install-choices, which --update never
     # reads through.
     if [[ $choices_parent_rc -eq 1 ]]; then
-      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run %s%s' "$PATH_ISSUE_AT" "$update_cmd" "$home_wait"
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run %s%s' \
+        "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$choices_file")" "$update_cmd" "$home_wait"
     elif check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
       printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
     else

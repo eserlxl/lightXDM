@@ -225,6 +225,18 @@ record_login_base() {
     printf '%s\n' "$UPDATE_LOGIN_SUM" | sudo install -TDm644 /dev/stdin "$PAM_LOGIN_BASE_STATE" || return 1
   fi
 }
+# Print the remedy for state path $1, refused because PATH_ISSUE_AT on it is a symlink: make it a real directory,
+# unless $1 lies outside HOME and PATH_ISSUE_AT is $XDG_STATE_HOME or a directory above it. state_path_is_safe walks
+# such a path from /, so the link can be a system path the user cannot change, as in check_dotfile_dir_writable.
+symlinked_state_remedy() {
+  local state="${XDG_STATE_HOME:-}"
+  if [[ -n "$state" && "$1" == /* && "$1" != "${HOME%/}/"* && "${state%/}/" == "${PATH_ISSUE_AT%/}/"* ]]; then
+    printf '%s\n' "point XDG_STATE_HOME at a directory reached without symlinks"
+  else
+    printf '%s\n' "make it a real directory"
+  fi
+}
+
 # Refuse install-choices $1 when lightXDM cannot read it where it is, naming the path at fault with its remedy (for
 # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere):
 # a symlinked or non-directory state path, a directory on it lightXDM cannot search, a non-regular file (once the
@@ -237,7 +249,7 @@ check_install_choices_path() {
   local file="$1" rc=0
   state_path_is_safe "$file" || rc=$?
   if [[ $rc -eq 1 ]]; then
-    log "$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+    log "$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$file"), then re-run."
     return 1
   elif [[ $rc -eq 2 ]]; then
     log "$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."

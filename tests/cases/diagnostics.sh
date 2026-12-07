@@ -3697,7 +3697,7 @@ fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/xdg_state_sym" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories"* ||
   "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM ignores symlinks)"* ||
-  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   dot_guard_ok=0
   dot_guard_report+=" doctor-xdg-symlink rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
@@ -4593,6 +4593,32 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_
   doc_cpath_report+=" file-xdg-state-home rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
 fi
 rm -f "$doctor_dir/state_file"
+
+# 8) XDG_STATE_HOME outside HOME three levels below a symlinked directory: state_path_is_safe walks it from /, where
+# the link can be a system path the user cannot make a real directory, so --doctor, --fix and the install ask to
+# point XDG_STATE_HOME elsewhere and write nothing behind the link. run_doctor_cmd's own install-choices write
+# fails there, as a/b/c is missing behind the link.
+reset_doctor_gnome_fixture
+rm -rf "$doctor_dir/state_anc_target" "$doctor_dir/state_anc"
+mkdir -p "$doctor_dir/state_anc_target"
+ln -s "$doctor_dir/state_anc_target" "$doctor_dir/state_anc"
+anc_state="$doctor_dir/state_anc/a/b/c"
+anc_msg="$doctor_dir/state_anc is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks"
+doc_rc=0
+doc_out="$(doctor_state="$anc_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+fx_rc=0
+fx_out="$(doctor_state="$anc_state" run_doctor_cmd --fix --de gnome 2>&1)" || fx_rc=$?
+in_rc=0
+in_out="$(doctor_state="$anc_state" run_doctor_cmd --non-interactive --no-packages --de gnome 2>&1)" || in_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($anc_msg, then re-run $doctor_update_cmd)"* ||
+  $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $anc_msg, then re-run."* ||
+  $in_rc -ne 1 || "$in_out" != *"=> $anc_msg, then re-run."* ||
+  -n "$(find "$doctor_dir/state_anc_target" -mindepth 1 -print -quit)" || -e "$doctor_dir/sudo.log" ||
+  -e "$doctor_home/.lightxdm-state-home" || -L "$doctor_home/.lightxdm-state-home" ]]; then
+  doc_cpath_ok=0
+  doc_cpath_report+=" symlinked-xdg-state-ancestor rc=$doc_rc/$fx_rc/$in_rc out=[$doc_out] fix=[$fx_out] install=[$in_out];"
+fi
+rm -rf "$doctor_dir/state_anc_target" "$doctor_dir/state_anc"
 
 if [[ $doc_cpath_ok -eq 1 ]]; then
   pass "install.sh --doctor names a symlinked or non-directory state path (as its Dotfile record row and --fix do) and a directory install-choices instead of only suggesting a re-run"
