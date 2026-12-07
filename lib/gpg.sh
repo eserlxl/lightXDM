@@ -71,7 +71,7 @@ resolve_setup_gpg() {
         return 0
       fi
       local pam_txt="" pam_login_backend=""
-      if [[ -f "$LOGIN_FILE" && ! -L "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
+      if [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
         pam_txt="$(cat "$LOGIN_FILE" 2>/dev/null || true)"
         if pam_has_keyring_rule pam_kwallet5.so <<<"$pam_txt" &&
           ! pam_has_keyring_rule pam_gnome_keyring.so <<<"$pam_txt"; then

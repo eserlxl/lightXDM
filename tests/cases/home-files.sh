@@ -5232,6 +5232,136 @@ else
   fail "install.sh --setup-gpg auto built-in DE conflicting keyring= resolution (output=$output)"
 fi
 
+# Symlinked regular LOGIN_FILE targets are inspected by --setup-gpg auto; dangling and non-regular
+# targets are ignored, and saved-choice / pam-keyring state precedence is unchanged.
+gpg_auto_symlinked_login_file_case() (
+  local root="$TMP_DIR/gpg_auto_symlinked_login_file"
+  local home="$root/home" state="$root/home/.local/state" etc="$root/etc" bin="$root/bin"
+  local choices="$root/home/.local/state/lightxdm/install-choices"
+  local pam_state="$root/etc/lightxdm/pam-keyring"
+  local login_file="$root/etc/pam.d/login"
+  local login_target="$root/etc/pam.d/login.real"
+  local login_dir="$root/etc/pam.d/login.dir"
+  local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
+  local expected_kwallet="" expected_gnome=""
+
+  rm -rf -- "$root"
+  mkdir -p "$state/lightxdm" "$etc/lightxdm" "$etc/pam.d" "$bin" "$login_dir" || return 1
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3" || return 1
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-qt" || return 1
+  cat >"$bin/pacman" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$bin/pinentry-gnome3" "$bin/pinentry-qt" "$bin/pacman" || return 1
+
+  expected_kwallet="GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)"
+  expected_gnome="GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)"
+
+  run_gpg_sym() {
+    local fake_pkg="$1"
+    shift
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u GNUPGHOME \
+      PATH="$bin:$PATH" \
+      HOME="$home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$state" \
+      FAKE_PACMAN_PKG="$fake_pkg" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$pam_state" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/systemd/system/getty@tty1.service.d" \
+      SYSTEMD_RUN_DIR="$root/run/systemd" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      PINENTRY_QT_BIN="$bin/pinentry-qt" \
+      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Symlinked regular LOGIN_FILE holding pam_kwallet5.so resolves to kwallet with no saved choices or pam-keyring state.
+  rm -f -- "$choices" "$pam_state" "$login_file" || return 1
+  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_target" || return 1
+  ln -s "$login_target" "$login_file" || return 1
+  run_gpg_sym "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
+    echo "symlinked kwallet LOGIN_FILE: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 2. Relative symlinked regular LOGIN_FILE holding pam_gnome_keyring.so resolves to gnome even when pacman sees Plasma.
+  rm -f -- "$login_file" || return 1
+  printf '#%%PAM-1.0\nauth       optional   pam_gnome_keyring.so\n' >"$login_target" || return 1
+  ln -s login.real "$login_file" || return 1
+  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
+    echo "symlinked gnome LOGIN_FILE: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 3. Dangling LOGIN_FILE symlink is ignored and falls through (default gnome, or pacman Plasma detection).
+  rm -f -- "$login_file" || return 1
+  ln -s "$etc/pam.d/missing-login-target" "$login_file" || return 1
+  run_gpg_sym "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
+    echo "dangling LOGIN_FILE default: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
+    echo "dangling LOGIN_FILE pacman fallback: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 4. Symlink to a non-regular target (directory) is ignored and falls through.
+  rm -f -- "$login_file" || return 1
+  ln -s "$login_dir" "$login_file" || return 1
+  run_gpg_sym "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
+    echo "non-regular LOGIN_FILE default: rc=$rc out=$out err=$err"
+    return 1
+  fi
+  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
+    echo "non-regular LOGIN_FILE pacman fallback: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 5. Saved choices and pam-keyring state still take precedence over a symlinked LOGIN_FILE.
+  rm -f -- "$login_file" || return 1
+  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_target" || return 1
+  ln -s "$login_target" "$login_file" || return 1
+
+  printf 'gnome\n' >"$pam_state" || return 1
+  run_gpg_sym "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
+    echo "pam-keyring precedence over symlinked LOGIN_FILE: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  rm -f -- "$pam_state" || return 1
+  printf 'keyring=gnome\n' >"$choices" || return 1
+  run_gpg_sym "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
+    echo "saved choice precedence over symlinked LOGIN_FILE: rc=$rc out=$out err=$err"
+    return 1
+  fi
+)
+if output="$(gpg_auto_symlinked_login_file_case 2>&1)"; then
+  pass "install.sh --setup-gpg auto follows regular LOGIN_FILE symlinks, ignores dangling or non-regular targets, and preserves precedence"
+else
+  fail "install.sh --setup-gpg auto symlinked LOGIN_FILE resolution (output=$output)"
+fi
+
 # state_path_is_safe walks every ancestor from / for an out-of-HOME state path, matching
 # home_target_parent_is_safe and uninstall's state resolution, while real out-of-HOME and in-HOME paths pass.
 state_path_outside_home_ancestors_case() (
