@@ -54,14 +54,21 @@ resolve_setup_gpg() {
         fi
         return 0
       fi
-      local choices_file="" saved_de="" line="" pam_state=""
-      choices_file="$(install_choices_file)"
-      if install_choices_readable "$choices_file"; then
-        while IFS= read -r line || [[ -n "$line" ]]; do
-          case "$line" in
-            de=*) saved_de="${line#de=}" ;;
-          esac
-        done <"$choices_file"
+      local saved_de="" pam_state=""
+      if read_install_choices; then
+        saved_de="$SAVED_CHOICES_DE"
+        if [[ -n "$saved_de" ]] && builtin_de_keyring_backend "$saved_de"; then
+          return 0
+        fi
+        if [[ "$SAVED_CHOICES_KEYRING" == "gnome" || "$SAVED_CHOICES_KEYRING" == "kwallet" ]]; then
+          printf '%s\n' "$SAVED_CHOICES_KEYRING"
+          return 0
+        fi
+      fi
+      pam_state="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null || true)"
+      if [[ "$pam_state" == "kwallet" || "$pam_state" == "gnome" ]]; then
+        printf '%s\n' "$pam_state"
+        return 0
       fi
       local pam_txt="" pam_login_backend=""
       if [[ -f "$LOGIN_FILE" && ! -L "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
@@ -74,31 +81,12 @@ resolve_setup_gpg() {
           pam_login_backend="gnome"
         fi
       fi
-      if [[ -n "$saved_de" ]]; then
-        if builtin_de_keyring_backend "$saved_de"; then
-          return 0
-        fi
-        pam_state="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null || true)"
-        if [[ "$pam_state" == "kwallet" ]]; then
-          printf 'kwallet\n'
-        elif [[ "$pam_state" == "gnome" ]]; then
-          printf 'gnome\n'
-        elif read_install_choices && [[ "$SAVED_CHOICES_KEYRING" == "gnome" || "$SAVED_CHOICES_KEYRING" == "kwallet" ]]; then
-          printf '%s\n' "$SAVED_CHOICES_KEYRING"
-        elif [[ "$pam_login_backend" == "kwallet" ]]; then
-          printf 'kwallet\n'
-        else
-          printf 'gnome\n'
-        fi
-        return 0
-      fi
-      pam_state="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null || true)"
-      if [[ "$pam_state" == "kwallet" || "$pam_state" == "gnome" ]]; then
-        printf '%s\n' "$pam_state"
-        return 0
-      fi
       if [[ "$pam_login_backend" == "kwallet" || "$pam_login_backend" == "gnome" ]]; then
         printf '%s\n' "$pam_login_backend"
+        return 0
+      fi
+      if [[ -n "$saved_de" ]]; then
+        printf 'gnome\n'
         return 0
       fi
       if command -v pacman >/dev/null 2>&1; then

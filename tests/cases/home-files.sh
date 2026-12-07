@@ -4962,3 +4962,160 @@ if (
 else
   fail "user state dir umask 002 / safety ($(<"$state_umask_report"))"
 fi
+
+# --- install.sh --setup-gpg auto: prefer saved keyring choice over pam-keyring state (including empty saved_de) ---
+gpg_auto_dir="$TMP_DIR/gpg_auto_saved_keyring"
+gpg_auto_home="$gpg_auto_dir/home"
+gpg_auto_state="$gpg_auto_home/.local/state"
+gpg_auto_etc="$gpg_auto_dir/etc"
+gpg_auto_bin="$gpg_auto_dir/bin"
+mkdir -p "$gpg_auto_state/lightxdm" "$gpg_auto_etc/lightxdm" "$gpg_auto_etc/pam.d" "$gpg_auto_bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$gpg_auto_bin/pinentry-gnome3"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$gpg_auto_bin/pinentry-qt"
+cat >"$gpg_auto_bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$gpg_auto_bin/pinentry-gnome3" "$gpg_auto_bin/pinentry-qt" "$gpg_auto_bin/pacman"
+printf '#%%PAM-1.0\n' >"$gpg_auto_etc/pam.d/login"
+
+run_gpg_auto_cmd() {
+  env -u SUDO_USER -u GNUPGHOME \
+    PATH="$gpg_auto_bin:$PATH" \
+    HOME="$gpg_auto_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$gpg_auto_state" \
+    LOGIN_FILE="$gpg_auto_etc/pam.d/login" \
+    PAM_KEYRING_STATE="$gpg_auto_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$gpg_auto_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$gpg_auto_etc/lightxdm/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$gpg_auto_etc/lightxdm/gnome-session-type.conf" \
+    DISPLAY_MANAGER_LINK="$gpg_auto_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$gpg_auto_etc/systemd/system/getty@tty1.service.d" \
+    SYSTEMD_RUN_DIR="$gpg_auto_dir/run/systemd" \
+    PINENTRY_GNOME_BIN="$gpg_auto_bin/pinentry-gnome3" \
+    PINENTRY_QT_BIN="$gpg_auto_bin/pinentry-qt" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+gpg_auto_ok=1
+gpg_auto_report=""
+gpg_auto_choices="$gpg_auto_state/lightxdm/install-choices"
+gpg_auto_pam_state="$gpg_auto_etc/lightxdm/pam-keyring"
+
+# 1. Saved kwallet choice beats a gnome pam-keyring record (custom saved_de and empty saved_de)
+printf 'de=sway\nkeyring=kwallet\n' >"$gpg_auto_choices"
+printf 'gnome\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-kwallet-custom-de rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf 'keyring=kwallet\n' >"$gpg_auto_choices"
+printf 'gnome\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-kwallet-empty-de rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+# 2. Saved gnome choice beats a kwallet pam-keyring record (custom saved_de and empty saved_de)
+printf 'de=sway\nkeyring=gnome\n' >"$gpg_auto_choices"
+printf 'kwallet\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (gnome):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-gnome-custom-de rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf 'keyring=gnome\n' >"$gpg_auto_choices"
+printf 'kwallet\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (gnome):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-gnome-empty-de rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+# 3. Built-in saved desktop still selects its fixed backend; no saved keyring falls back to pam-keyring, PAM lines, then Plasma detection
+printf 'de=plasma\n' >"$gpg_auto_choices"
+printf 'gnome\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-plasma-beats-pam rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf 'de=sway\n' >"$gpg_auto_choices"
+printf 'kwallet\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [fallback-pam-state-custom-de rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+rm -f "$gpg_auto_choices"
+printf 'gnome\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (gnome):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [fallback-pam-state-no-choices-gnome rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf 'kwallet\n' >"$gpg_auto_pam_state"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [fallback-pam-state-no-choices-kwallet rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+rm -f "$gpg_auto_pam_state"
+printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$gpg_auto_etc/pam.d/login"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [fallback-pam-login-kwallet rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf 'keyring=gnome\n' >"$gpg_auto_choices"
+gpg_auto_rc=0
+gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (gnome):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [saved-gnome-beats-pam-login rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+printf '#%%PAM-1.0\n' >"$gpg_auto_etc/pam.d/login"
+printf 'de=sway\n' >"$gpg_auto_choices"
+gpg_auto_rc=0
+gpg_auto_out="$(FAKE_PACMAN_PKG=plasma-desktop run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (gnome):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [custom-de-no-pacman-guess rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+rm -f "$gpg_auto_choices"
+gpg_auto_rc=0
+gpg_auto_out="$(FAKE_PACMAN_PKG=plasma-desktop run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
+if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
+  gpg_auto_ok=0
+  gpg_auto_report+=" [no-choices-pacman-plasma rc=$gpg_auto_rc out=$gpg_auto_out]"
+fi
+
+if [[ $gpg_auto_ok -eq 1 ]]; then
+  pass "install.sh --setup-gpg auto prefers saved keyring choice over pam-keyring state and preserves fallback order"
+else
+  fail "install.sh --setup-gpg auto saved keyring priority:$gpg_auto_report"
+fi
