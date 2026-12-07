@@ -1248,7 +1248,10 @@ main() {
   check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
   if [[ $EUID -ne 0 && $dry_run -eq 0 ]]; then
     inspect_machine_owner
-    if [[ $keyring_only -eq 1 ]] || machine_owner_matches "$EUID"; then
+    if [[ $keyring_only -eq 1 || "$MACHINE_OWNER_UID" == unknown ]] || machine_owner_matches "$EUID"; then
+      if [[ "$MACHINE_OWNER_UID" == unknown ]]; then
+        log "$OWNER_NOTE"
+      fi
       echo "Please run as root (with sudo)."
       exit 1
     fi

@@ -4170,3 +4170,171 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
     fail "uninstall.sh missing display manager state (status=$status, output=$output)"
   fi
 fi
+
+# Non-root live uninstall refuses when the machine login owner record or its directory cannot be read,
+# keeping --dry-run unchanged and still letting a non-owner remove their own home when the record is readable.
+uninstall_unreadable_owner_case() (
+  local root="$TMP_DIR/uninstall_unreadable_owner"
+  local owner_dir="$root/etc/lightxdm" owner_file="$root/etc/lightxdm/owner-uid"
+  local shared_dir="$root/shared" home="$root/home"
+  local other_uid="$((EUID + 1))"
+  local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
+  local home_before="" shared_before="" owner_before=""
+  local -a home_files=(
+    "$home/.bash_profile"
+    "$home/.xinitrc"
+    "$home/.zprofile"
+    "$home/.local/state/lightxdm/install-choices"
+  )
+  local -a shared_files=(
+    "$shared_dir/login"
+    "$shared_dir/login.lightxdm.bak"
+    "$shared_dir/pam-keyring"
+    "$shared_dir/dm-state"
+    "$shared_dir/getty.d/lightxdm-autologin.conf"
+    "$shared_dir/49-nopasswd.rules"
+  )
+
+  rm -rf -- "$root"
+  mkdir -p "$owner_dir" "$shared_dir/getty.d" "$home/.local/state/lightxdm" || return 1
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+  chmod 755 -- "$owner_dir" || return 1
+
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile" || return 1
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc" || return 1
+  cat >"$home/.zprofile" <<'EOF' || return 1
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+  printf 'de=i3\nno_packages=1\n' >"$home/.local/state/lightxdm/install-choices" || return 1
+
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' >"$shared_dir/login.lightxdm.bak" || return 1
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       optional   pam_gnome_keyring.so' \
+    >"$shared_dir/login" || return 1
+  printf 'gnome\n' >"$shared_dir/pam-keyring" || return 1
+  printf 'sddm.service\n' >"$shared_dir/dm-state" || return 1
+  cat >"$shared_dir/getty.d/lightxdm-autologin.conf" <<'EOF' || return 1
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM
+EOF
+  cp -- "$POLKIT_RULE_SRC" "$shared_dir/49-nopasswd.rules" || return 1
+
+  home_before="$(sha256sum -- "${home_files[@]}")" || return 1
+  shared_before="$(sha256sum -- "${shared_files[@]}")" || return 1
+
+  run_uown() {
+    : >"$STUB_LOG"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u TARGET_HOME -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$home" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$shared_dir/login" \
+      GNOME_SESSION_TYPE_DEST="$shared_dir/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$shared_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$shared_dir/pam-login-base" \
+      DM_STATE_FILE="$shared_dir/dm-state" \
+      DISPLAY_MANAGER_LINK="$shared_dir/display-manager.service" \
+      OVERRIDE_DIR="$shared_dir/getty.d" \
+      POLKIT_RULE="$shared_dir/49-nopasswd.rules" \
+      bash "$REPO_ROOT/uninstall.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Mode-0600 owner-uid (modeled via 000 for non-root): live uninstall refuses and leaves home untouched; --dry-run stays unchanged.
+  printf '%s\n' "$EUID" >"$owner_file" || return 1
+  chmod 000 -- "$owner_file" || return 1
+
+  run_uown
+  if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* ||
+    "$out" == *"Home uninstall complete."* || "$out" == *"Removing"* ||
+    "$err" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
+    "$err" == *"Permission denied"* || -s "$STUB_LOG" ]] ||
+    [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]]; then
+    echo "mode-0600 owner-uid live: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+
+  run_uown --dry-run
+  if [[ $rc -ne 0 || -n "$err" ||
+    "$out" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
+    "$out" != *"Dry run complete: no files or systemd units were modified."* ||
+    "$out" == *"Please run as root (with sudo)."* || -s "$STUB_LOG" ]] ||
+    [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]]; then
+    echo "mode-0600 owner-uid dry-run: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  run_uown --dry-run --json
+  if [[ $rc -ne 0 || -n "$err" || -s "$STUB_LOG" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+owner = sys.argv[2]
+assert d["mode"] == "uninstall-dry-run" and d["needs_root"] is True and d["machine_owner_uid"] is None, d
+assert any(f"Machine login owner: unknown (needs root to inspect {owner})." in n for n in d["notes"]), d["notes"]
+' "$out" "$owner_file"; }; then
+    echo "mode-0600 owner-uid dry-run json: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 2. Mode-0700 owner directory (modeled via 000 for non-root): live uninstall refuses and leaves home untouched; --dry-run stays unchanged.
+  chmod 644 -- "$owner_file" || return 1
+  chmod 000 -- "$owner_dir" || return 1
+
+  run_uown
+  if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* ||
+    "$out" == *"Home uninstall complete."* || "$out" == *"Removing"* ||
+    "$err" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
+    "$err" == *"Permission denied"* || -s "$STUB_LOG" ]] ||
+    [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]]; then
+    chmod 755 -- "$owner_dir"
+    echo "mode-0700 owner dir live: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+
+  run_uown --dry-run
+  chmod 755 -- "$owner_dir" || return 1
+  if [[ $rc -ne 0 || -n "$err" ||
+    "$out" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
+    "$out" != *"Dry run complete: no files or systemd units were modified."* ||
+    "$out" == *"Please run as root (with sudo)."* || -s "$STUB_LOG" ]] ||
+    [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]]; then
+    echo "mode-0700 owner dir dry-run: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # 3. Readable owner-uid naming another UID still lets a non-owner remove their own home configuration.
+  printf '%s\n' "$other_uid" >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  owner_before="$(sha256sum -- "$owner_file")" || return 1
+
+  run_uown
+  if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
+    "$out" == *"Please run as root (with sudo)."* ||
+    "$err" != *"Machine login owner: UID $other_uid"* ||
+    "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
+    -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||
+    ! -f "$home/.zprofile" || -s "$STUB_LOG" ]] ||
+    ! grep -Fq '# user zsh config' "$home/.zprofile" ||
+    grep -Fq 'lightXDM TTY1 auto-start' "$home/.zprofile" ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "readable non-owner live: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "non-root live uninstall refuses an unreadable owner record or directory (running as root)"
+elif output="$(uninstall_unreadable_owner_case 2>&1)"; then
+  pass "non-root live uninstall refuses a mode-0600 owner-uid or mode-0700 owner directory without touching home while keeping --dry-run and non-owner home removal working"
+else
+  fail "non-root live uninstall unreadable owner handling (output=$output)"
+fi
