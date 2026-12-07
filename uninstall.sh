@@ -1190,6 +1190,10 @@ shared_login_state_present() {
     "$OVERRIDE_DIR/lightxdm-autologin.conf" "${POLKIT_RULE}.lightxdm.bak" "${POLKIT_RULE}.lightxdm.absent"; do
     [[ -e "$file" || -L "$file" ]] && return 0
   done
+  if [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
+    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE"; then
+    return 0
+  fi
   is_legacy_autologin_override "$OVERRIDE_DIR/override.conf" || is_lightxdm_polkit_rule "$POLKIT_RULE"
 }
 

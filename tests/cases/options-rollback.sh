@@ -5069,3 +5069,306 @@ assert any(a == "Would release machine login ownership after a successful uninst
     fail "root uninstall --dry-run target-home helper failure:$hf_report"
   fi
 fi
+
+# Case 65: Unowned root uninstall (preview and live) blocks with the owner hint when $LOGIN_FILE
+# still carries managed PAM lines (GNOME_PAM_MARKER or LIGHTXDM_KEYRING_LINES) even without a PAM
+# backup or other shared state, while stock/foreign-only login files and owned machines behave as before.
+uopm_dir="$TMP_DIR/root_unowned_pam_lines"
+rm -rf -- "$uopm_dir"
+mkdir -p "$uopm_dir/owner"
+chmod 755 -- "$uopm_dir/owner"
+
+uopm_root_runner=()
+uopm_root_script="$REPO_ROOT/uninstall.sh"
+uopm_path="$STUB_BIN:$PATH"
+uopm_owner_uid=1000
+if [[ $EUID -eq 0 ]]; then
+  uopm_root_runner=(bash)
+elif [[ $can_unshare -eq 1 ]]; then
+  uopm_root_runner=(unshare -r bash)
+else
+  uopm_sim="$uopm_dir/sim"
+  mkdir -p "$uopm_sim/lib" "$uopm_sim/bin"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/uninstall.sh" >"$uopm_sim/uninstall.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/common.sh" >"$uopm_sim/lib/common.sh"
+  # shellcheck disable=SC2016  # literal bash text matched in sed
+  sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+    "$REPO_ROOT/lib/uninstall-home.sh" >"$uopm_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/dotfiles" "$uopm_sim/dotfiles"
+  ln -s "$REPO_ROOT/enable-autologin.sh" "$uopm_sim/enable-autologin.sh"
+  cat >"$uopm_sim/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && -n "${UOPM_SIM_UID:-}" && "${2:-}" == "$UOPM_SIM_UID" && -n "${TARGET_HOME:-}" ]]; then
+  printf 'testuser:x:%s:1001::%s:/bin/bash\n' "$UOPM_SIM_UID" "$TARGET_HOME"
+  exit 0
+fi
+exec "$UOPM_ORIG_STUB_BIN/getent" "$@"
+EOF
+  chmod +x "$uopm_sim/bin/getent"
+  uopm_path="$uopm_sim/bin:$uopm_path"
+  uopm_root_runner=(bash)
+  uopm_root_script="$uopm_sim/uninstall.sh"
+  uopm_owner_uid="$EUID"
+fi
+if [[ $can_unshare -eq 0 ]]; then
+  mkdir -p "$uopm_dir/bin"
+  cat >"$uopm_dir/bin/setpriv" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1
+exec env -i "${@:8}"
+EOF
+  chmod +x "$uopm_dir/bin/setpriv"
+  uopm_path="$uopm_dir/bin:$uopm_path"
+fi
+printf -v uopm_cmd_install 'bash %q' "${uopm_root_script%/*}/install.sh"
+uopm_owner_file="$uopm_dir/owner/owner-uid"
+
+uopm_setup_case() {
+  local case_dir="$1"
+  rm -rf -- "$case_dir"
+  mkdir -p "$case_dir/home/.local/state/lightxdm" "$case_dir/shared/getty.d"
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$case_dir/home/.bash_profile"
+  cat >"$case_dir/home/.zprofile" <<'EOF'
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+  printf 'de=i3\nno_packages=1\n' >"$case_dir/home/.local/state/lightxdm/install-choices"
+  printf '%s\n' '#%PAM-1.0' '' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$case_dir/shared/login"
+}
+
+uopm_run_root() {
+  local case_dir="$1" owner_file="$2" target_home="$3" err_file="$4"
+  shift 4
+  env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+    HOME="$case_dir/home" TARGET_HOME="$target_home" \
+    MACHINE_OWNER_FILE="$owner_file" \
+    UOPM_SIM_UID="$EUID" UOPM_ORIG_STUB_BIN="$STUB_BIN" \
+    PATH="$uopm_path" \
+    LOGIN_FILE="$case_dir/shared/login" \
+    GNOME_SESSION_TYPE_DEST="$case_dir/shared/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$case_dir/shared/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$case_dir/shared/pam-login-base" \
+    DM_STATE_FILE="$case_dir/shared/dm-state" \
+    DISPLAY_MANAGER_LINK="$case_dir/shared/no-link" \
+    OVERRIDE_DIR="$case_dir/shared/getty.d" \
+    POLKIT_RULE="$case_dir/shared/49-nopasswd.rules" \
+    SYSTEMD_RUN_DIR="$case_dir/no-systemd" \
+    "${uopm_root_runner[@]}" "$uopm_root_script" "$@" 2>"$err_file"
+}
+
+uopm_want_warn="Warning: Shared login settings are still installed without a valid owner record at $uopm_owner_file. Uninstall would stop before making changes."
+uopm_want_err="Error: Shared login settings are still installed without a valid owner record at $uopm_owner_file."
+uopm_want_note="Machine login owner: unassigned."
+uopm_want_guidance="sudo $uopm_cmd_install --set-owner <user>."
+uopm_report=""
+
+for uopm_case in keyring-gnome keyring-gnome-legacy keyring-kwallet gnome-marker symlink-login; do
+  uopm_case_dir="$uopm_dir/$uopm_case"
+  uopm_setup_case "$uopm_case_dir"
+  case "$uopm_case" in
+    keyring-gnome)
+      printf '%s\n' \
+        'auth       optional   pam_gnome_keyring.so' \
+        'session    optional   pam_gnome_keyring.so auto_start' >>"$uopm_case_dir/shared/login"
+      ;;
+    keyring-gnome-legacy)
+      printf '%s\n' 'auth       optional   pam_gnome_keyring.so auto_start' >>"$uopm_case_dir/shared/login"
+      ;;
+    keyring-kwallet)
+      printf '%s\n' \
+        'auth       optional   pam_kwallet5.so' \
+        'session    optional   pam_kwallet5.so force_run' >>"$uopm_case_dir/shared/login"
+      ;;
+    gnome-marker)
+      printf '%s\n' '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' \
+        >>"$uopm_case_dir/shared/login"
+      ;;
+    symlink-login)
+      mv -- "$uopm_case_dir/shared/login" "$uopm_case_dir/shared/login-target"
+      printf '%s\n' 'auth       optional   pam_gnome_keyring.so' >>"$uopm_case_dir/shared/login-target"
+      ln -s "$uopm_case_dir/shared/login-target" "$uopm_case_dir/shared/login"
+      ;;
+  esac
+
+  uopm_tracked_files=(
+    "$uopm_case_dir/home/.bash_profile"
+    "$uopm_case_dir/home/.zprofile"
+    "$uopm_case_dir/home/.local/state/lightxdm/install-choices"
+    "$uopm_case_dir/shared/login"
+  )
+  uopm_before="$(sha256sum -- "${uopm_tracked_files[@]}")"
+
+  : >"$STUB_LOG"
+  set +e
+  uopm_dry_out="$(uopm_run_root "$uopm_case_dir" "$uopm_owner_file" "$uopm_case_dir/home" "$uopm_case_dir/dry.err" --dry-run)"
+  uopm_dry_rc=$?
+  uopm_json_out="$(uopm_run_root "$uopm_case_dir" "$uopm_owner_file" "$uopm_case_dir/home" "$uopm_case_dir/json.err" --dry-run --json)"
+  uopm_json_rc=$?
+  uopm_live_out="$(uopm_run_root "$uopm_case_dir" "$uopm_owner_file" "$uopm_case_dir/home" "$uopm_case_dir/live.err")"
+  uopm_live_rc=$?
+  set -e
+  uopm_dry_err="$(cat -- "$uopm_case_dir/dry.err")"
+  uopm_live_err="$(cat -- "$uopm_case_dir/live.err")"
+
+  if [[ $uopm_dry_rc -ne 0 ]] ||
+    [[ "$uopm_dry_err" != *"$uopm_want_warn"* ]] ||
+    [[ "$uopm_dry_out" != *"$uopm_want_note"* || "$uopm_dry_out" != *"$uopm_want_guidance"* ||
+      "$uopm_dry_out" != *"Then run the uninstall again from the owner's account."* ]] ||
+    [[ "$uopm_dry_out" == *"Would remove"* || "$uopm_dry_out" == *"Skipping shared rollback"* ||
+      "$uopm_dry_out" == *".bash_profile"* || "$uopm_dry_out" == *".zprofile"* ||
+      "$uopm_dry_out" == *"install-choices"* ]]; then
+    uopm_report+=" [$uopm_case-dry: rc=$uopm_dry_rc err=$uopm_dry_err out=$uopm_dry_out]"
+  fi
+
+  if [[ $uopm_json_rc -ne 0 || -s "$uopm_case_dir/json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, want_warn, want_note, want_guidance = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is False, d
+assert d["machine_owner_uid"] is None and d["needs_root"] is False, d
+for key in ("pam", "gnome_session_type", "pam_keyring_state", "pam_login_base_state", "polkit", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+sf = d["state_files"]
+assert sf["dir"] == f"{home}/.local/state/lightxdm", sf
+assert sf["status"] == "kept" and sf["remove_dir_if_empty"] is False and sf["files"] == [], sf
+assert d["actions"] == [], d["actions"]
+assert d["warnings"] == [want_warn], d["warnings"]
+assert len(d["notes"]) == 1, d["notes"]
+note = d["notes"][0]
+assert want_note in note and want_guidance in note and "Then run the uninstall again from the owner\x27s account." in note, note
+assert "Skipping shared rollback" not in note, note
+' "$uopm_json_out" "$uopm_case_dir/home" "$uopm_want_warn" "$uopm_want_note" "$uopm_want_guidance"; }; then
+    uopm_report+=" [$uopm_case-json: rc=$uopm_json_rc err=$(cat -- "$uopm_case_dir/json.err") out=$uopm_json_out]"
+  fi
+
+  if [[ $uopm_live_rc -eq 0 ]] ||
+    [[ "$uopm_live_err" != *"$uopm_want_err"* || "$uopm_live_err" != *"$uopm_want_note"* ||
+      "$uopm_live_err" != *"$uopm_want_guidance"* ||
+      "$uopm_live_err" != *"Then run the uninstall again from the owner's account."* ]] ||
+    [[ "$uopm_live_out" == *"Home uninstall complete."* || "$uopm_live_out" == *"Removing"* ]] ||
+    [[ "$(sha256sum -- "${uopm_tracked_files[@]}" 2>/dev/null)" != "$uopm_before" ]] ||
+    [[ -s "$STUB_LOG" ]]; then
+    uopm_report+=" [$uopm_case-live: rc=$uopm_live_rc err=$uopm_live_err out=$uopm_live_out log=$(cat -- "$STUB_LOG")]"
+  fi
+
+  if [[ "$uopm_case" == keyring-gnome ]]; then
+    set +e
+    uopm_ko_out="$(uopm_run_root "$uopm_case_dir" "$uopm_owner_file" "" "$uopm_case_dir/ko.err" --keyring-only)"
+    uopm_ko_rc=$?
+    set -e
+    uopm_ko_err="$(cat -- "$uopm_case_dir/ko.err")"
+    if [[ $uopm_ko_rc -eq 0 ]] ||
+      [[ "$uopm_ko_err" != *"$uopm_want_err"* || "$uopm_ko_err" != *"$uopm_want_note"* ||
+        "$uopm_ko_err" != *"$uopm_want_guidance"* ||
+        "$uopm_ko_err" != *"Then run the uninstall again from the owner's account."* ]] ||
+      [[ "$(sha256sum -- "${uopm_tracked_files[@]}" 2>/dev/null)" != "$uopm_before" ]]; then
+      uopm_report+=" [keyring-gnome-ko-live: rc=$uopm_ko_rc err=$uopm_ko_err out=$uopm_ko_out]"
+    fi
+  fi
+done
+
+# Controls: stock login file and foreign-only PAM lines still allow unowned home cleanup.
+for uopm_ctrl in stock foreign-pam; do
+  uopm_ctrl_dir="$uopm_dir/ctrl_$uopm_ctrl"
+  uopm_setup_case "$uopm_ctrl_dir"
+  if [[ "$uopm_ctrl" == foreign-pam ]]; then
+    printf '%s\n' \
+      '# auth       optional   pam_gnome_keyring.so' \
+      'auth optional pam_gnome_keyring.so' \
+      'auth       optional   pam_gnome_keyring.so use_first_pass' \
+      '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this) custom' \
+      >>"$uopm_ctrl_dir/shared/login"
+  fi
+  uopm_ctrl_login_before="$(sha256sum -- "$uopm_ctrl_dir/shared/login")"
+
+  : >"$STUB_LOG"
+  set +e
+  uopm_ctrl_dry="$(uopm_run_root "$uopm_ctrl_dir" "$uopm_owner_file" "$uopm_ctrl_dir/home" "$uopm_ctrl_dir/dry.err" --dry-run)"
+  uopm_ctrl_dry_rc=$?
+  uopm_ctrl_json="$(uopm_run_root "$uopm_ctrl_dir" "$uopm_owner_file" "$uopm_ctrl_dir/home" "$uopm_ctrl_dir/json.err" --dry-run --json)"
+  uopm_ctrl_json_rc=$?
+  uopm_ctrl_live="$(uopm_run_root "$uopm_ctrl_dir" "$uopm_owner_file" "$uopm_ctrl_dir/home" "$uopm_ctrl_dir/live.err")"
+  uopm_ctrl_live_rc=$?
+  set -e
+  uopm_ctrl_live_err="$(cat -- "$uopm_ctrl_dir/live.err")"
+
+  if [[ $uopm_ctrl_dry_rc -ne 0 || -s "$uopm_ctrl_dir/dry.err" ]] ||
+    [[ "$uopm_ctrl_dry" != *"Skipping shared rollback"* ]] ||
+    [[ "$uopm_ctrl_dry" != *"Would remove $uopm_ctrl_dir/home/.bash_profile."* ]] ||
+    [[ "$uopm_ctrl_dry" != *"Would remove $uopm_ctrl_dir/home/.local/state/lightxdm/install-choices."* ]]; then
+    uopm_report+=" [ctrl-$uopm_ctrl-dry: rc=$uopm_ctrl_dry_rc err=$(cat -- "$uopm_ctrl_dir/dry.err") out=$uopm_ctrl_dry]"
+  fi
+
+  if [[ $uopm_ctrl_json_rc -ne 0 || -s "$uopm_ctrl_dir/json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home = sys.argv[2]
+assert d["warnings"] == [], d["warnings"]
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "remove", dots
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks[f"{home}/.zprofile"] == "remove", hooks
+assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_if_empty"] is True, d["state_files"]
+' "$uopm_ctrl_json" "$uopm_ctrl_dir/home"; }; then
+    uopm_report+=" [ctrl-$uopm_ctrl-json: rc=$uopm_ctrl_json_rc err=$(cat -- "$uopm_ctrl_dir/json.err") out=$uopm_ctrl_json]"
+  fi
+
+  if [[ $uopm_ctrl_live_rc -ne 0 || -s "$STUB_LOG" ]] ||
+    [[ "$uopm_ctrl_live_err" != *"Skipping shared rollback"* || "$uopm_ctrl_live_err" == *"Shared login settings are still installed"* ]] ||
+    [[ "$uopm_ctrl_live" != *"Home uninstall complete."* ]] ||
+    [[ -e "$uopm_ctrl_dir/home/.bash_profile" || -e "$uopm_ctrl_dir/home/.local/state/lightxdm/install-choices" ]] ||
+    [[ ! -f "$uopm_ctrl_dir/home/.zprofile" ]] ||
+    grep -Fq "lightXDM TTY1 auto-start" "$uopm_ctrl_dir/home/.zprofile" ||
+    ! grep -Fq "# user zsh config" "$uopm_ctrl_dir/home/.zprofile" ||
+    [[ "$(sha256sum -- "$uopm_ctrl_dir/shared/login" 2>/dev/null)" != "$uopm_ctrl_login_before" ]]; then
+    uopm_report+=" [ctrl-$uopm_ctrl-live: rc=$uopm_ctrl_live_rc err=$uopm_ctrl_live_err out=$uopm_ctrl_live log=$(cat -- "$STUB_LOG")]"
+  fi
+done
+
+# Control: owned machine with managed keyring lines and no backup completes uninstall as before.
+uopm_owned_dir="$uopm_dir/ctrl_owned"
+uopm_setup_case "$uopm_owned_dir"
+mkdir -p "$uopm_owned_dir/owner"
+chmod 755 -- "$uopm_owned_dir/owner"
+uopm_owned_file="$uopm_owned_dir/owner/owner-uid"
+printf '%s\n' "$uopm_owner_uid" >"$uopm_owned_file"
+chmod 644 -- "$uopm_owned_file"
+printf '%s\n' \
+  'auth       optional   pam_gnome_keyring.so' \
+  'session    optional   pam_gnome_keyring.so auto_start' >>"$uopm_owned_dir/shared/login"
+uopm_owned_login_before="$(sha256sum -- "$uopm_owned_dir/shared/login")"
+
+: >"$STUB_LOG"
+set +e
+uopm_owned_live="$(uopm_run_root "$uopm_owned_dir" "$uopm_owned_file" "$uopm_owned_dir/home" "$uopm_owned_dir/live.err")"
+uopm_owned_live_rc=$?
+set -e
+uopm_owned_live_err="$(cat -- "$uopm_owned_dir/live.err")"
+if [[ $uopm_owned_live_rc -ne 0 || -s "$STUB_LOG" ]] ||
+  [[ "$uopm_owned_live_err" == *"Shared login settings are still installed"* ]] ||
+  [[ "$uopm_owned_live" != *"No $uopm_owned_dir/shared/login.lightxdm.bak found; skipping PAM restore."* ]] ||
+  [[ "$uopm_owned_live" != *"Uninstall complete."* ]] ||
+  [[ -e "$uopm_owned_file" || -e "$uopm_owned_dir/home/.bash_profile" ||
+    -e "$uopm_owned_dir/home/.local/state/lightxdm/install-choices" ]] ||
+  [[ ! -f "$uopm_owned_dir/home/.zprofile" ]] ||
+  grep -Fq "lightXDM TTY1 auto-start" "$uopm_owned_dir/home/.zprofile" ||
+  ! grep -Fq "# user zsh config" "$uopm_owned_dir/home/.zprofile" ||
+  [[ "$(sha256sum -- "$uopm_owned_dir/shared/login" 2>/dev/null)" != "$uopm_owned_login_before" ]]; then
+  uopm_report+=" [ctrl-owned-live: rc=$uopm_owned_live_rc err=$uopm_owned_live_err out=$uopm_owned_live log=$(cat -- "$STUB_LOG")]"
+fi
+
+if [[ -z "$uopm_report" ]]; then
+  pass "unowned root uninstall blocks when managed PAM lines remain without a backup while stock, foreign-only and owned logins proceed"
+else
+  fail "unowned root uninstall managed PAM line detection:$uopm_report"
+fi
