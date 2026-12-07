@@ -5119,3 +5119,115 @@ if [[ $gpg_auto_ok -eq 1 ]]; then
 else
   fail "install.sh --setup-gpg auto saved keyring priority:$gpg_auto_report"
 fi
+
+# Built-in DE in install-choices overrides a conflicting keyring= entry (and conflicting PAM/pacman state),
+# while a custom DE still honors its saved keyring= entry.
+gpg_auto_builtin_conflict_case() (
+  local root="$TMP_DIR/gpg_auto_builtin_conflict"
+  local home="$root/home" state="$root/home/.local/state" etc="$root/etc" bin="$root/bin"
+  local choices="$root/home/.local/state/lightxdm/install-choices"
+  local pam_state="$root/etc/lightxdm/pam-keyring" login_file="$root/etc/pam.d/login"
+  local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
+  local choices_before="" choices_text="" de="" expected_out=""
+
+  rm -rf -- "$root"
+  mkdir -p "$state/lightxdm" "$etc/lightxdm" "$etc/pam.d" "$bin" || return 1
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3" || return 1
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-qt" || return 1
+  cat >"$bin/pacman" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$bin/pinentry-gnome3" "$bin/pinentry-qt" "$bin/pacman" || return 1
+
+  run_gpg_conflict() {
+    local fake_pkg="$1"
+    shift
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u GNUPGHOME \
+      PATH="$bin:$PATH" \
+      HOME="$home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$state" \
+      FAKE_PACMAN_PKG="$fake_pkg" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$pam_state" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/systemd/system/getty@tty1.service.d" \
+      SYSTEMD_RUN_DIR="$root/run/systemd" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      PINENTRY_QT_BIN="$bin/pinentry-qt" \
+      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Built-in plasma with conflicting keyring=gnome (in both key orders) resolves to kwallet
+  # even when pam-keyring, PAM login lines, and pacman detection all point to gnome.
+  printf 'gnome\n' >"$pam_state" || return 1
+  printf '#%%PAM-1.0\nauth       optional   pam_gnome_keyring.so\n' >"$login_file" || return 1
+  expected_out="GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)"
+
+  for choices_text in $'de=plasma\nkeyring=gnome\n' $'keyring=gnome\nde=plasma\n'; do
+    printf '%s' "$choices_text" >"$choices" || return 1
+    choices_before="$(sha256sum -- "$choices")" || return 1
+    run_gpg_conflict xfce4-session --setup-gpg auto --dry-run
+    if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_out" || -e "$home/.gnupg" ]] ||
+      [[ "$(sha256sum -- "$choices" 2>/dev/null)" != "$choices_before" ]]; then
+      echo "plasma conflict ($choices_text): rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+
+  # 2. Every built-in gnome-keyring DE with conflicting keyring=kwallet resolves to gnome
+  # even when pam-keyring, PAM login lines, and pacman detection all point to kwallet/plasma.
+  printf 'kwallet\n' >"$pam_state" || return 1
+  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_file" || return 1
+  expected_out="GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)"
+
+  for de in gnome xfce lxqt lxde mate cinnamon budgie i3; do
+    printf 'de=%s\nkeyring=kwallet\n' "$de" >"$choices" || return 1
+    choices_before="$(sha256sum -- "$choices")" || return 1
+    run_gpg_conflict plasma-desktop --setup-gpg auto --dry-run
+    if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_out" || -e "$home/.gnupg" ]] ||
+      [[ "$(sha256sum -- "$choices" 2>/dev/null)" != "$choices_before" ]]; then
+      echo "$de conflict: rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+
+  # 3. Control: a custom DE still uses its saved keyring= entry over conflicting pam-keyring state.
+  printf 'gnome\n' >"$pam_state" || return 1
+  printf '#%%PAM-1.0\n' >"$login_file" || return 1
+  printf 'de=sway\nkeyring=kwallet\n' >"$choices" || return 1
+  run_gpg_conflict "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" ||
+    "$out" != "GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)" ||
+    -e "$home/.gnupg" ]]; then
+    echo "custom sway kwallet control: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  printf 'kwallet\n' >"$pam_state" || return 1
+  printf 'de=sway\nkeyring=gnome\n' >"$choices" || return 1
+  run_gpg_conflict "" --setup-gpg auto --dry-run
+  if [[ $rc -ne 0 || -n "$err" ||
+    "$out" != "GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)" ||
+    -e "$home/.gnupg" ]]; then
+    echo "custom sway gnome control: rc=$rc out=$out err=$err"
+    return 1
+  fi
+)
+if output="$(gpg_auto_builtin_conflict_case 2>&1)"; then
+  pass "install.sh --setup-gpg auto ignores conflicting keyring= for built-in DEs while honoring it for custom DEs"
+else
+  fail "install.sh --setup-gpg auto built-in DE conflicting keyring= resolution (output=$output)"
+fi

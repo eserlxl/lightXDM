@@ -6891,3 +6891,338 @@ if output="$(set_owner_cli_case 2>&1)"; then
 else
   fail "install.sh --set-owner standalone CLI checks (output=$output)"
 fi
+
+# Non-owner install.sh --autologin and --password-login are refused both before preview/sudo
+# (plan_install_owner) and after a deferred claim_install_owner probe finds hidden legacy state.
+non_owner_install_login_case() (
+  local root="$TMP_DIR/non_owner_install_login"
+  local bin="$root/bin" sudo_log="$root/sudo.log" out_f="$root/stdout" err_f="$root/stderr"
+  local actor_uid="$((EUID == 0 ? 1002 : EUID))" other_uid=""
+  local out="" err="" rc=0 c="" before="" login_before="" flag_set="" want_err=""
+  local -a argv=()
+  other_uid="$((actor_uid + 1))"
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" || return 1
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  cat >"$bin/getent" <<'EOF' || return 1
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:testuser | passwd:"$NOIL_ACTOR_UID") printf 'testuser:x:%s:%s::%s:/bin/bash\n' "$NOIL_ACTOR_UID" "$NOIL_ACTOR_UID" "$HOME" ;;
+  passwd:owneruser | passwd:"$NOIL_OTHER_UID") printf 'owneruser:x:%s:%s::/home/owneruser:/bin/bash\n' "$NOIL_OTHER_UID" "$NOIL_OTHER_UID" ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$bin/sudo" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${NOIL_SUDO_LOG:?}"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+IFS=: read -r -a priv_files <<<"${NOIL_PRIV_FILES:-}"
+locked_files=()
+for f in "${priv_files[@]}"; do
+  if [[ -n "$f" && -f "$f" && ! -L "$f" && "$(command -p stat -c %a -- "$f")" == 0 ]]; then
+    locked_files+=("$f")
+    chmod 600 -- "$f"
+  fi
+done
+"$@"
+rc=$?
+for f in "${locked_files[@]}"; do
+  if [[ -f "$f" && ! -L "$f" ]]; then
+    chmod 000 -- "$f"
+  fi
+done
+exit "$rc"
+EOF
+  chmod +x "$bin/getent" "$bin/sudo" || return 1
+
+  run_noil() {
+    local dir="$1" pfiles="$2"
+    shift 2
+    # env stops parsing options at the first NAME=value, so every -u goes before any assignment.
+    local -a unset_env=(-u SUDO_UID -u SUDO_USER) set_env=()
+    if [[ $EUID -eq 0 ]]; then
+      unset_env=()
+      set_env=(SUDO_UID="$actor_uid" SUDO_USER=testuser)
+    fi
+    : >"$sudo_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS "${unset_env[@]}" -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR "${set_env[@]}" \
+      HOME="$dir/home" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
+      NOIL_ACTOR_UID="$actor_uid" NOIL_OTHER_UID="$other_uid" \
+      NOIL_SUDO_LOG="$sudo_log" NOIL_PRIV_FILES="$pfiles" \
+      MACHINE_OWNER_FILE="$dir/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$dir/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$dir/etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$dir/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dir/getty.d" \
+      OVERRIDE_DIR="$dir/getty.d" \
+      DISPLAY_MANAGER_LINK="$dir/display-manager.service" \
+      POLKIT_RULE="$dir/polkit" \
+      SYSTEMD_RUN_DIR="$dir/no-systemd" \
+      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Machine owned by another user: both --dry-run and live --autologin / --password-login stop at plan check without sudo or writes.
+  c="$root/owned_by_other"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
+  chmod 755 -- "$c/etc/lightxdm" || return 1
+  printf '%s\n' "$other_uid" >"$c/etc/lightxdm/owner-uid" || return 1
+  chmod 644 -- "$c/etc/lightxdm/owner-uid" || return 1
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$c/etc/pam.d/login" || return 1
+  cat >"$c/getty.d/lightxdm-autologin.conf" <<'EOF' || return 1
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin owneruser --noclear %I $TERM
+EOF
+  printf 'unchanged\n' >"$c/home/sentinel" || return 1
+  before="$(sha256sum -- "$c/etc/lightxdm/owner-uid" "$c/etc/pam.d/login" "$c/getty.d/lightxdm-autologin.conf" "$c/home/sentinel")" || return 1
+  want_err="=> Machine login owner: UID $other_uid (owneruser). Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."
+
+  for flag_set in \
+    "--dry-run --de xfce --no-packages --no-keyring --autologin" \
+    "--de xfce --no-packages --no-keyring --autologin" \
+    "--dry-run --de xfce --no-packages --password-login" \
+    "--de xfce --no-packages --password-login"; do
+    read -r -a argv <<<"$flag_set"
+    run_noil "$c" "" "${argv[@]}"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "$want_err" || -s "$sudo_log" ||
+      -e "$c/home/.bash_profile" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ]] ||
+      [[ "$(sha256sum -- "$c/etc/lightxdm/owner-uid" "$c/etc/pam.d/login" "$c/getty.d/lightxdm-autologin.conf" "$c/home/sentinel" 2>/dev/null)" != "$before" ]]; then
+      echo "owned_by_other ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
+      return 1
+    fi
+  done
+
+  # 2. Unowned machine with readable legacy PAM backup: refused before preview/sudo for both login flags.
+  c="$root/unowned_legacy"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
+  chmod 755 -- "$c/etc/lightxdm" || return 1
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$c/etc/pam.d/login" || return 1
+  cp -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" || return 1
+  printf 'unchanged\n' >"$c/home/sentinel" || return 1
+  before="$(sha256sum -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" "$c/home/sentinel")" || return 1
+
+  for flag_set in \
+    "--dry-run --de xfce --no-packages --no-keyring --autologin" \
+    "--de xfce --no-packages --password-login"; do
+    read -r -a argv <<<"$flag_set"
+    run_noil "$c" "" "${argv[@]}"
+    if [[ $rc -ne 1 || -n "$out" ||
+      "$err" != *"Machine login owner: unassigned."* ||
+      "$err" != *"Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."* ||
+      -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ]] ||
+      [[ "$(sha256sum -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" "$c/home/sentinel" 2>/dev/null)" != "$before" ]]; then
+      echo "unowned_legacy ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
+      return 1
+    fi
+  done
+
+  # 3. Deferred claim_install_owner failure: root-only (mode-000) LOGIN_FILE hides a legacy managed
+  # PAM line until sudo runs, so the post-claim guard must still refuse --autologin and --password-login.
+  if [[ $EUID -ne 0 ]]; then
+    c="$root/deferred_unowned"
+    mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
+    chmod 755 -- "$c/etc/lightxdm" || return 1
+    printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+      'auth       optional   pam_gnome_keyring.so' 'session    include      system-local-login' \
+      >"$c/etc/pam.d/login" || return 1
+    login_before="$(sha256sum -- "$c/etc/pam.d/login")" || return 1
+    chmod 000 -- "$c/etc/pam.d/login" || return 1
+    printf 'unchanged\n' >"$c/home/sentinel" || return 1
+
+    for flag_set in \
+      "--de xfce --no-packages --no-keyring --autologin" \
+      "--de xfce --no-packages --password-login"; do
+      read -r -a argv <<<"$flag_set"
+      run_noil "$c" "$c/etc/pam.d/login" "${argv[@]}"
+      if [[ $rc -ne 1 || -n "$out" || ! -s "$sudo_log" ||
+        "$err" != *"Machine login owner: unassigned."* ||
+        "$err" != *"Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."* ||
+        -e "$c/etc/lightxdm/owner-uid" || -e "$c/getty.d/lightxdm-autologin.conf" ||
+        -e "$c/home/.bash_profile" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ||
+        "$(<"$c/home/sentinel")" != unchanged ]]; then
+        chmod 644 -- "$c/etc/pam.d/login"
+        echo "deferred_unowned ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
+        return 1
+      fi
+    done
+    chmod 644 -- "$c/etc/pam.d/login" || return 1
+    if [[ "$(sha256sum -- "$c/etc/pam.d/login" 2>/dev/null)" != "$login_before" ]]; then
+      echo "deferred_unowned: LOGIN_FILE changed"
+      return 1
+    fi
+  fi
+)
+if output="$(non_owner_install_login_case 2>&1)"; then
+  pass "install.sh refuses --autologin and --password-login for non-owners before preview/sudo and after deferred claim failure without modifying files"
+else
+  fail "install.sh non-owner --autologin / --password-login guard (output=$output)"
+fi
+
+# Built-in --pam-only --de <id> --no-keyring does not require HOME or install-choices,
+# whereas omitting --no-keyring or targeting a custom desktop still refuses unset/missing HOME.
+pam_only_no_keyring_home_case() (
+  local root="$TMP_DIR/pam_only_no_keyring_home"
+  local bin="$root/bin" owner_dir="$root/etc/lightxdm" owner_file="$root/etc/lightxdm/owner-uid"
+  local login_file="$root/etc/pam.d/login" gnome_conf="$root/etc/lightxdm/gnome-session-type.conf"
+  local missing_home="$root/missing_home" sym_target="$root/sym_state_target" sym_state="$root/sym_state"
+  local sudo_log="$root/sudo.log" out_f="$root/stdout" err_f="$root/stderr"
+  local actor_uid="$((EUID == 0 ? 1000 : EUID))"
+  local out="" err="" rc=0 home_mode="" de="" want_home=""
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$owner_dir" "$root/etc/pam.d" "$sym_target" || return 1
+  chmod 755 -- "$owner_dir" || return 1
+  printf '%s\n' "$actor_uid" >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  ln -s "$sym_target" "$sym_state" || return 1
+
+  cat >"$root/stock_login" <<'EOF' || return 1
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+EOF
+  cp -- "$root/stock_login" "$login_file" || return 1
+
+  cat >"$bin/sudo" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PONK_SUDO_LOG:?}"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+exec "$@"
+EOF
+  chmod +x "$bin/sudo" || return 1
+
+  run_ponk() {
+    local mode="$1"
+    shift
+    # env stops parsing options at the first NAME=value, so every -u goes before any assignment.
+    local -a unset_env=(-u SUDO_UID -u SUDO_USER) set_env=()
+    if [[ $EUID -eq 0 ]]; then
+      unset_env=()
+      set_env=(SUDO_UID="$actor_uid" SUDO_USER=testuser)
+    fi
+    case "$mode" in
+      unset) unset_env+=(-u HOME -u XDG_STATE_HOME) ;;
+      missing) unset_env+=(-u XDG_STATE_HOME) set_env+=(HOME="$missing_home") ;;
+      unset-sym-xdg) unset_env+=(-u HOME) set_env+=(XDG_STATE_HOME="$sym_state") ;;
+    esac
+    : >"$sudo_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS "${unset_env[@]}" -u XDG_CONFIG_HOME -u ZDOTDIR "${set_env[@]}" \
+      USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
+      PONK_SUDO_LOG="$sudo_log" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$owner_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$owner_dir/pam-login-base" \
+      DM_STATE_FILE="$owner_dir/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$gnome_conf" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+      OVERRIDE_DIR="$root/getty.d" \
+      DISPLAY_MANAGER_LINK="$root/display-manager.service" \
+      POLKIT_RULE="$root/polkit" \
+      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Built-in --pam-only --de <id> --no-keyring --dry-run succeeds with unset HOME, missing HOME,
+  # and unset HOME + symlinked XDG_STATE_HOME without invoking sudo or creating any directory.
+  for de in gnome xfce; do
+    for home_mode in unset missing unset-sym-xdg; do
+      run_ponk "$home_mode" --pam-only --de "$de" --no-keyring --dry-run
+      if [[ $rc -ne 0 || -n "$err" || -s "$sudo_log" ||
+        "$out" != *"Desktop: $de (--pam-only:"* ||
+        "$out" != *"PAM keyring: skipped (--no-keyring)"* ||
+        ( "$de" == gnome && "$out" != *"# lightXDM: GNOME on TTY1 needs a wayland session type"* ) ||
+        ( "$de" == xfce && "$out" != *"no GNOME configuration to remove"* ) ||
+        -e "$missing_home" || -e "$sym_target/lightxdm" ]] ||
+        ! cmp -s -- "$login_file" "$root/stock_login"; then
+        echo "dry-run $de ($home_mode): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
+        return 1
+      fi
+    done
+  done
+
+  # 2. Live built-in --pam-only --de <id> --no-keyring applies and removes GNOME PAM with unset/missing HOME.
+  if [[ $EUID -ne 0 ]]; then
+    run_ponk unset --pam-only --de gnome --no-keyring
+    if [[ $rc -ne 0 || -n "$out" || ! -s "$sudo_log" ||
+      "$err" != *"Skipping keyring PAM configuration (--no-keyring)."* ||
+      "$err" != *"Configured GNOME session type in $login_file for gnome."* ||
+      "$err" != *"Done (--pam-only):"* || "$err" == *"Refusing unsafe home directory"* ||
+      ! -f "$gnome_conf" || -e "$missing_home" ]] ||
+      ! grep -Fq -- '# lightXDM: GNOME on TTY1 needs a wayland session type' "$login_file" ||
+      grep -Eq 'pam_(gnome_keyring|kwallet5)\.so' "$login_file" ||
+      ! cmp -s -- "${login_file}.lightxdm.bak" "$root/stock_login"; then
+      echo "live gnome unset HOME: rc=$rc out=$out err=$err"
+      return 1
+    fi
+
+    run_ponk missing --pam-only --de xfce --no-keyring
+    if [[ $rc -ne 0 || -n "$out" || ! -s "$sudo_log" ||
+      "$err" != *"Skipping keyring PAM configuration (--no-keyring)."* ||
+      "$err" != *"Done (--pam-only):"* || "$err" == *"Refusing unsafe home directory"* ||
+      -e "$gnome_conf" || -e "$missing_home" ]] ||
+      grep -Fq -- '# lightXDM: GNOME on TTY1 needs a wayland session type' "$login_file"; then
+      echo "live xfce missing HOME: rc=$rc out=$out err=$err"
+      return 1
+    fi
+
+    cp -- "$root/stock_login" "$login_file" || return 1
+    rm -f -- "${login_file}.lightxdm.bak" "$gnome_conf"
+  fi
+
+  # 3. Controls: omitting --no-keyring or targeting a custom DE still refuses unset/missing HOME.
+  for home_mode in unset missing; do
+    want_home="<unset>"
+    [[ "$home_mode" == unset ]] || want_home="$missing_home"
+
+    run_ponk "$home_mode" --pam-only --de gnome --dry-run
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Refusing unsafe home directory: $want_home" ||
+      -s "$sudo_log" || -e "$missing_home" ]] ||
+      ! cmp -s -- "$login_file" "$root/stock_login"; then
+      echo "control keyring enabled ($home_mode): rc=$rc out=$out err=$err"
+      return 1
+    fi
+
+    run_ponk "$home_mode" --pam-only --de sway --no-keyring --dry-run
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Refusing unsafe home directory: $want_home" ||
+      -s "$sudo_log" || -e "$missing_home" ]] ||
+      ! cmp -s -- "$login_file" "$root/stock_login"; then
+      echo "control custom DE ($home_mode): rc=$rc out=$out err=$err"
+      return 1
+    fi
+  done
+)
+if output="$(pam_only_no_keyring_home_case 2>&1)"; then
+  pass "install.sh --pam-only --de <builtin> --no-keyring works with unset or missing HOME while keyring/custom-DE runs still refuse it"
+else
+  fail "install.sh --pam-only --no-keyring with unset/missing HOME (output=$output)"
+fi

@@ -4338,3 +4338,202 @@ elif output="$(uninstall_unreadable_owner_case 2>&1)"; then
 else
   fail "non-root live uninstall unreadable owner handling (output=$output)"
 fi
+
+# Non-root live uninstall enforces --keyring-only and TARGET_HOME != HOME guards, while absent (none)
+# or corrupt ("") MACHINE_OWNER_FILE skips shared rollback and removes only the caller's own home files.
+uninstall_nonroot_guards_case() (
+  local root="$TMP_DIR/uninstall_nonroot_guards"
+  local owner_dir="$root/etc/lightxdm" owner_file="$root/etc/lightxdm/owner-uid"
+  local shared_dir="$root/shared" home="" other_home="$root/other_home"
+  local other_uid="$((EUID + 1))"
+  local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
+  local home_before="" other_before="" shared_before="" owner_before=""
+  local ko_state=""
+  local -a home_files=() other_files=() shared_files=(
+    "$shared_dir/login"
+    "$shared_dir/login.lightxdm.bak"
+    "$shared_dir/pam-keyring"
+    "$shared_dir/dm-state"
+    "$shared_dir/getty.d/lightxdm-autologin.conf"
+    "$shared_dir/49-nopasswd.rules"
+  )
+
+  rm -rf -- "$root"
+  mkdir -p "$owner_dir" "$shared_dir/getty.d" || return 1
+  chmod 755 -- "$owner_dir" || return 1
+
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' >"$shared_dir/login.lightxdm.bak" || return 1
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       optional   pam_gnome_keyring.so' \
+    >"$shared_dir/login" || return 1
+  printf 'gnome\n' >"$shared_dir/pam-keyring" || return 1
+  printf 'sddm.service\n' >"$shared_dir/dm-state" || return 1
+  cat >"$shared_dir/getty.d/lightxdm-autologin.conf" <<'EOF' || return 1
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM
+EOF
+  cp -- "$POLKIT_RULE_SRC" "$shared_dir/49-nopasswd.rules" || return 1
+  shared_before="$(sha256sum -- "${shared_files[@]}")" || return 1
+
+  populate_home() {
+    local target="$1"
+    rm -rf -- "$target"
+    mkdir -p "$target/.local/state/lightxdm" || return 1
+    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$target/.bash_profile" || return 1
+    cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$target/.xinitrc" || return 1
+    cat >"$target/.zprofile" <<'EOF' || return 1
+# user zsh config
+# >>> lightXDM TTY1 auto-start >>>
+[[ "$(tty 2>/dev/null)" == /dev/tty1 ]] && exec startx
+# <<< lightXDM TTY1 auto-start <<<
+EOF
+    printf 'de=i3\nno_packages=1\n' >"$target/.local/state/lightxdm/install-choices" || return 1
+  }
+
+  run_unr() {
+    local run_home="$1" run_target="$2"
+    shift 2
+    local -a target_env=(-u TARGET_HOME)
+    if [[ -n "$run_target" ]]; then
+      target_env=(TARGET_HOME="$run_target")
+    fi
+    : >"$STUB_LOG"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      "${target_env[@]}" \
+      HOME="$run_home" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$shared_dir/login" \
+      GNOME_SESSION_TYPE_DEST="$shared_dir/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$shared_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$shared_dir/pam-login-base" \
+      DM_STATE_FILE="$shared_dir/dm-state" \
+      DISPLAY_MANAGER_LINK="$shared_dir/display-manager.service" \
+      OVERRIDE_DIR="$shared_dir/getty.d" \
+      POLKIT_RULE="$shared_dir/49-nopasswd.rules" \
+      bash "$REPO_ROOT/uninstall.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+  }
+
+  # 1. Non-root live --keyring-only refuses with "Please run as root (with sudo)." even when
+  # MACHINE_OWNER_FILE names another user, is absent (none), or is corrupt ("").
+  home="$root/home_keyring_only"
+  populate_home "$home" || return 1
+  home_files=(
+    "$home/.bash_profile"
+    "$home/.xinitrc"
+    "$home/.zprofile"
+    "$home/.local/state/lightxdm/install-choices"
+  )
+  home_before="$(sha256sum -- "${home_files[@]}")" || return 1
+
+  for ko_state in other absent corrupt; do
+    case "$ko_state" in
+      other)
+        printf '%s\n' "$other_uid" >"$owner_file" || return 1
+        chmod 644 -- "$owner_file" || return 1
+        owner_before="$(sha256sum -- "$owner_file")" || return 1
+        ;;
+      absent)
+        rm -f -- "$owner_file"
+        owner_before=""
+        ;;
+      corrupt)
+        printf 'corrupt\n' >"$owner_file" || return 1
+        chmod 644 -- "$owner_file" || return 1
+        owner_before="$(sha256sum -- "$owner_file")" || return 1
+        ;;
+    esac
+    run_unr "$home" "" --keyring-only
+    if [[ $rc -ne 1 || "$out" != "Please run as root (with sudo)." || -n "$err" || -s "$STUB_LOG" ]] ||
+      [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
+      [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
+      { [[ "$ko_state" == absent ]] && [[ -e "$owner_file" ]]; } ||
+      { [[ "$ko_state" != absent ]] && [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; }; then
+      echo "non-root --keyring-only ($ko_state): rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+      return 1
+    fi
+  done
+
+  # 2. Non-root live uninstall refuses TARGET_HOME != HOME before touching either home or shared files.
+  printf '%s\n' "$other_uid" >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  owner_before="$(sha256sum -- "$owner_file")" || return 1
+  home="$root/home_target_guard"
+  populate_home "$home" || return 1
+  populate_home "$other_home" || return 1
+  home_files=(
+    "$home/.bash_profile"
+    "$home/.xinitrc"
+    "$home/.zprofile"
+    "$home/.local/state/lightxdm/install-choices"
+  )
+  other_files=(
+    "$other_home/.bash_profile"
+    "$other_home/.xinitrc"
+    "$other_home/.zprofile"
+    "$other_home/.local/state/lightxdm/install-choices"
+  )
+  home_before="$(sha256sum -- "${home_files[@]}")" || return 1
+  other_before="$(sha256sum -- "${other_files[@]}")" || return 1
+
+  run_unr "$home" "$other_home"
+  if [[ $rc -ne 1 || -n "$out" ||
+    "$err" != "=> Run without TARGET_HOME to remove your own home configuration." || -s "$STUB_LOG" ]] ||
+    [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
+    [[ "$(sha256sum -- "${other_files[@]}" 2>/dev/null)" != "$other_before" ]] ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "non-root TARGET_HOME != HOME: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+
+  # 3a. Non-root live uninstall with absent (none) MACHINE_OWNER_FILE skips shared rollback and cleans own home.
+  rm -f -- "$owner_file"
+  home="$root/home_absent_owner"
+  populate_home "$home" || return 1
+  run_unr "$home" ""
+  if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
+    "$out" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
+    "$err" != *"Machine login owner: unassigned. To adopt the shared configuration, run sudo $CMD_INSTALL --set-owner <user>."* ||
+    "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
+    -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||
+    ! -f "$home/.zprofile" || -e "$owner_file" || -s "$STUB_LOG" ]] ||
+    ! grep -Fq '# user zsh config' "$home/.zprofile" ||
+    grep -Fq 'lightXDM TTY1 auto-start' "$home/.zprofile" ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]]; then
+    echo "non-root absent owner-uid: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+
+  # 3b. Non-root live uninstall with corrupt ("") MACHINE_OWNER_FILE skips shared rollback and cleans own home.
+  printf 'corrupt\n' >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  owner_before="$(sha256sum -- "$owner_file")" || return 1
+  home="$root/home_corrupt_owner"
+  populate_home "$home" || return 1
+  run_unr "$home" ""
+  if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
+    "$out" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
+    "$err" != *"Cannot read a single non-root UID from $owner_file."* ||
+    "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
+    -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||
+    ! -f "$home/.zprofile" || -s "$STUB_LOG" ]] ||
+    ! grep -Fq '# user zsh config' "$home/.zprofile" ||
+    grep -Fq 'lightXDM TTY1 auto-start' "$home/.zprofile" ||
+    [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "non-root corrupt owner-uid: rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "non-root live uninstall guards (--keyring-only, TARGET_HOME != HOME, absent/corrupt owner-uid) (running as root)"
+elif output="$(uninstall_nonroot_guards_case 2>&1)"; then
+  pass "non-root live uninstall refuses --keyring-only and TARGET_HOME != HOME while absent or corrupt owner-uid skips shared rollback and cleans own home"
+else
+  fail "non-root live uninstall guards (output=$output)"
+fi

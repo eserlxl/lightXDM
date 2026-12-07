@@ -5491,3 +5491,258 @@ if [[ -z "$uopm_report" ]]; then
 else
   fail "unowned root uninstall managed PAM line detection:$uopm_report"
 fi
+
+# Case 66a: write_dry_home_state / read_dry_home_state require a complete trailing complete\0true\0 record.
+dry_home_state_stream_case() (
+  local stream_file="$TMP_DIR/dry_home_state.stream"
+  bash -e -s "$REPO_ROOT" "$stream_file" <<'EOF'
+source "$1/uninstall.sh"
+stream="$2"
+
+# 1. Full write_dry_home_state round-trip ends with complete\0true\0 and sets dry_home_state_complete=1.
+DRY_NEEDS_ROOT=true
+DRY_STATE_DIR="/tmp/state-test"
+DRY_STATE_DIR_STATUS="remove"
+DRY_STATE_DIR_REMOVE=true
+DRY_ACTIONS=("Would remove a." "Would remove b.")
+DRY_WARNINGS=("Warn one")
+DRY_NOTES=("Note one")
+DRY_DOTFILE_JSON=('{"dotfile": ".bash_profile"}')
+DRY_SHELL_HOOK_JSON=('{"path": "/tmp/.zprofile"}')
+DRY_STATE_FILE_JSON=('{"file": "install-choices"}')
+write_dry_home_state >"$stream"
+
+DRY_NEEDS_ROOT=false
+DRY_STATE_DIR=""
+DRY_STATE_DIR_STATUS="absent"
+DRY_STATE_DIR_REMOVE=false
+DRY_ACTIONS=()
+DRY_WARNINGS=()
+DRY_NOTES=()
+DRY_DOTFILE_JSON=()
+DRY_SHELL_HOOK_JSON=()
+DRY_STATE_FILE_JSON=()
+dry_home_state_complete=0
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 1 || "$DRY_NEEDS_ROOT" != true ||
+  "$DRY_STATE_DIR" != "/tmp/state-test" || "$DRY_STATE_DIR_STATUS" != remove ||
+  "$DRY_STATE_DIR_REMOVE" != true || ${#DRY_ACTIONS[@]} -ne 2 ||
+  "${DRY_ACTIONS[0]}" != "Would remove a." || "${DRY_ACTIONS[1]}" != "Would remove b." ||
+  "${DRY_WARNINGS[*]}" != "Warn one" || "${DRY_NOTES[*]}" != "Note one" ||
+  "${DRY_DOTFILE_JSON[0]}" != '{"dotfile": ".bash_profile"}' ||
+  "${DRY_SHELL_HOOK_JSON[0]}" != '{"path": "/tmp/.zprofile"}' ||
+  "${DRY_STATE_FILE_JSON[0]}" != '{"file": "install-choices"}' ]]; then
+  echo "round-trip mismatch (complete=$dry_home_state_complete)" >&2
+  exit 1
+fi
+
+# 2. Partial valid records without trailing complete\0true\0 leave dry_home_state_complete=0.
+DRY_ACTIONS=()
+dry_home_state_complete=1
+printf 'state_dir\0/tmp/s\0action\0Would remove a.\0' >"$stream"
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 0 || ${#DRY_ACTIONS[@]} -ne 1 || "${DRY_ACTIONS[0]}" != "Would remove a." ]]; then
+  echo "missing complete record: complete=$dry_home_state_complete actions=${#DRY_ACTIONS[@]}" >&2
+  exit 1
+fi
+
+# 3. Truncated complete value (no NUL), missing value after complete\0, and complete\0false\0 stay incomplete.
+dry_home_state_complete=1
+printf 'state_dir\0/tmp/s\0complete\0tru' >"$stream"
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 0 ]]; then
+  echo "truncated complete value: complete=$dry_home_state_complete" >&2
+  exit 1
+fi
+
+dry_home_state_complete=1
+printf 'state_dir\0/tmp/s\0complete\0' >"$stream"
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 0 ]]; then
+  echo "missing complete value: complete=$dry_home_state_complete" >&2
+  exit 1
+fi
+
+dry_home_state_complete=1
+printf 'state_dir\0/tmp/s\0complete\0false\0' >"$stream"
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 0 ]]; then
+  echo "complete=false: complete=$dry_home_state_complete" >&2
+  exit 1
+fi
+
+# 4. An unterminated trailing value is ignored and leaves the stream incomplete.
+DRY_ACTIONS=()
+dry_home_state_complete=1
+printf 'action\0kept-ok\0action\0unterminated' >"$stream"
+read_dry_home_state <"$stream"
+if [[ $dry_home_state_complete -ne 0 || ${#DRY_ACTIONS[@]} -ne 1 || "${DRY_ACTIONS[0]}" != "kept-ok" ]]; then
+  echo "unterminated value: complete=$dry_home_state_complete actions=(${DRY_ACTIONS[*]})" >&2
+  exit 1
+fi
+EOF
+)
+if output="$(dry_home_state_stream_case 2>&1)"; then
+  pass "read_dry_home_state accepts complete write_dry_home_state streams and marks partial/truncated streams incomplete"
+else
+  fail "write_dry_home_state / read_dry_home_state partial stream handling (output=$output)"
+fi
+
+# Case 66b: Under root (unshare -r), a zero-exit target-home preview helper that writes a partial
+# fd-3 state stream without trailing complete\0true\0 still emits the target-home warning and
+# withholds machine login ownership release in both --dry-run and --dry-run --json.
+if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
+  skip "root uninstall --dry-run warns and withholds ownership release on partial fd-3 state stream (unshare -r unavailable)"
+else
+  pfd_dir="$TMP_DIR/root_preview_partial_fd3"
+  rm -rf -- "$pfd_dir"
+  mkdir -p "$pfd_dir/home/.local/state/lightxdm" "$pfd_dir/owner" "$pfd_dir/shared/getty.d" "$pfd_dir/bin"
+  chmod 755 -- "$pfd_dir/owner"
+  pfd_owner_file="$pfd_dir/owner/owner-uid"
+  printf '1000\n' >"$pfd_owner_file"
+  chmod 644 -- "$pfd_owner_file"
+
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$pfd_dir/home/.bash_profile"
+  printf '# original bash_profile\n' >"$pfd_dir/home/.bash_profile.lightxdm.bak"
+  printf 'de=i3\nno_packages=1\n' >"$pfd_dir/home/.local/state/lightxdm/install-choices"
+
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
+    >"$pfd_dir/shared/login.lightxdm.bak"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
+    'auth       optional   pam_gnome_keyring.so' \
+    'session    include      system-local-login' \
+    'session    optional   pam_gnome_keyring.so auto_start' >"$pfd_dir/shared/login"
+  printf 'gnome\n' >"$pfd_dir/shared/pam-keyring"
+  # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+    >"$pfd_dir/shared/getty.d/lightxdm-autologin.conf"
+  cp -- "$POLKIT_RULE_SRC" "$pfd_dir/shared/49-nopasswd.rules"
+
+  pfd_tracked_files=(
+    "$pfd_owner_file"
+    "$pfd_dir/home/.bash_profile"
+    "$pfd_dir/home/.bash_profile.lightxdm.bak"
+    "$pfd_dir/home/.local/state/lightxdm/install-choices"
+    "$pfd_dir/shared/login"
+    "$pfd_dir/shared/login.lightxdm.bak"
+    "$pfd_dir/shared/pam-keyring"
+    "$pfd_dir/shared/getty.d/lightxdm-autologin.conf"
+    "$pfd_dir/shared/49-nopasswd.rules"
+  )
+  pfd_before="$(sha256sum -- "${pfd_tracked_files[@]}")"
+
+  cat >"$pfd_dir/bin/setpriv" <<'EOF'
+#!/usr/bin/env bash
+case "${PFD_MODE:-}" in
+  partial-records)
+    printf 'state_dir\0/home/partial/.local/state/lightxdm\0state_dir_status\0remove\0state_dir_remove\0true\0action\0Would remove /home/partial/.bash_profile.\0dotfile_json\0{"dotfile": ".bash_profile", "path": "/home/partial/.bash_profile", "action": "remove"}\0' >&3
+    exit 0
+    ;;
+  truncated-complete)
+    printf 'state_dir\0/home/partial/.local/state/lightxdm\0action\0Would remove /home/partial/.bash_profile.\0complete\0tru' >&3
+    exit 0
+    ;;
+  complete-false)
+    printf 'state_dir\0/home/partial/.local/state/lightxdm\0action\0Would remove /home/partial/.bash_profile.\0complete\0false\0' >&3
+    exit 0
+    ;;
+  truncated-value)
+    printf 'state_dir\0/home/partial/.local/state/lightxdm\0action\0Would remove /home/partial/.bash_profile.\0dotfile_json\0{"dotfile": ".xinitrc"' >&3
+    exit 0
+    ;;
+  complete-true)
+    printf 'needs_root\0false\0state_dir\0/home/partial/.local/state/lightxdm\0state_dir_status\0remove\0state_dir_remove\0true\0action\0Would remove /home/partial/.bash_profile.\0dotfile_json\0{"dotfile": ".bash_profile", "path": "/home/partial/.bash_profile", "action": "remove"}\0complete\0true\0' >&3
+    exit 0
+    ;;
+  *)
+    exit 99
+    ;;
+esac
+EOF
+  chmod +x "$pfd_dir/bin/setpriv"
+
+  pfd_runner=(unshare -r bash)
+  [[ $EUID -ne 0 ]] || pfd_runner=(bash)
+
+  pfd_run() {
+    local mode="$1" err_file="$2"
+    shift 2
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+      HOME="$pfd_dir/home" TARGET_HOME="$pfd_dir/home" \
+      MACHINE_OWNER_FILE="$pfd_owner_file" \
+      PATH="$pfd_dir/bin:$STUB_BIN:$PATH" \
+      PFD_MODE="$mode" \
+      LOGIN_FILE="$pfd_dir/shared/login" \
+      GNOME_SESSION_TYPE_DEST="$pfd_dir/shared/missing-gnome" \
+      PAM_KEYRING_STATE="$pfd_dir/shared/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$pfd_dir/shared/missing-base" \
+      DM_STATE_FILE="$pfd_dir/shared/missing-dm" \
+      DISPLAY_MANAGER_LINK="$pfd_dir/shared/no-link" \
+      OVERRIDE_DIR="$pfd_dir/shared/getty.d" \
+      POLKIT_RULE="$pfd_dir/shared/49-nopasswd.rules" \
+      "${pfd_runner[@]}" "$REPO_ROOT/uninstall.sh" "$@" 2>"$err_file"
+  }
+
+  pfd_report=""
+  pfd_want_warn="Warning: Could not preview the target home as UID 1000."
+  for pfd_mode in partial-records truncated-complete complete-false truncated-value; do
+    set +e
+    pfd_dry_out="$(pfd_run "$pfd_mode" "$pfd_dir/${pfd_mode}.dry.err" --dry-run)"
+    pfd_dry_rc=$?
+    pfd_json_out="$(pfd_run "$pfd_mode" "$pfd_dir/${pfd_mode}.json.err" --dry-run --json)"
+    pfd_json_rc=$?
+    set -e
+    pfd_dry_err="$(cat -- "$pfd_dir/${pfd_mode}.dry.err")"
+
+    if [[ $pfd_dry_rc -ne 0 || "$pfd_dry_err" != *"$pfd_want_warn"* ||
+      "$pfd_dry_out" != *"Would restore $pfd_dir/shared/login from backup"* ||
+      "$pfd_dry_out" == *"Would release machine login ownership"* ]] ||
+      [[ "$(sha256sum -- "${pfd_tracked_files[@]}" 2>/dev/null)" != "$pfd_before" ]]; then
+      pfd_report+=" [$pfd_mode-dry: rc=$pfd_dry_rc err=$pfd_dry_err out=$pfd_dry_out]"
+    fi
+
+    if [[ $pfd_json_rc -ne 0 || -s "$pfd_dir/${pfd_mode}.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_warn = sys.argv[2]
+assert d["mode"] == "uninstall-dry-run", d
+assert d["machine_owner_uid"] == 1000, d
+assert want_warn in d["warnings"], d["warnings"]
+assert any("Would restore" in a and "login" in a for a in d["actions"]), d["actions"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$pfd_json_out" "$pfd_want_warn"; }; then
+      pfd_report+=" [$pfd_mode-json: rc=$pfd_json_rc err=$(cat -- "$pfd_dir/${pfd_mode}.json.err") out=$pfd_json_out]"
+    fi
+  done
+
+  # Control: the same fd-3 stream with trailing complete\0true\0 emits no warning and keeps ownership release.
+  set +e
+  pfd_ok_dry="$(pfd_run complete-true "$pfd_dir/ok.dry.err" --dry-run)"
+  pfd_ok_dry_rc=$?
+  pfd_ok_json="$(pfd_run complete-true "$pfd_dir/ok.json.err" --dry-run --json)"
+  pfd_ok_json_rc=$?
+  set -e
+  if [[ $pfd_ok_dry_rc -ne 0 || -s "$pfd_dir/ok.dry.err" ||
+    "$pfd_ok_dry" == *"Warning: Could not preview the target home"* ||
+    "$pfd_ok_dry" != *"Would release machine login ownership after a successful uninstall."* ]]; then
+    pfd_report+=" [complete-true-dry: rc=$pfd_ok_dry_rc err=$(cat -- "$pfd_dir/ok.dry.err") out=$pfd_ok_dry]"
+  fi
+  if [[ $pfd_ok_json_rc -ne 0 || -s "$pfd_dir/ok.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["warnings"] == [], d["warnings"]
+assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), d["actions"]
+assert any(a == "Would remove /home/partial/.bash_profile." for a in d["actions"]), d["actions"]
+assert d["dotfiles"] == [{"dotfile": ".bash_profile", "path": "/home/partial/.bash_profile", "action": "remove"}], d["dotfiles"]
+' "$pfd_ok_json"; }; then
+    pfd_report+=" [complete-true-json: rc=$pfd_ok_json_rc err=$(cat -- "$pfd_dir/ok.json.err") out=$pfd_ok_json]"
+  fi
+
+  if [[ -z "$pfd_report" ]]; then
+    pass "root uninstall --dry-run warns and withholds ownership release on partial/truncated fd-3 state streams without trailing complete=true"
+  else
+    fail "root uninstall --dry-run partial fd-3 state stream handling:$pfd_report"
+  fi
+fi

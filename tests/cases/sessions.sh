@@ -6587,3 +6587,236 @@ if output="$(autologin_require_password_case 2>&1)"; then
 else
   fail "enable-autologin.sh --disable --require-password standalone CLI checks (output=$output)"
 fi
+
+# install.sh rejects combining --dry-run and --list-packages in either order without printing packages or touching state.
+dry_list_packages_case() (
+  local root="$TMP_DIR/install_dry_list_packages"
+  local home="$root/home" bin="$root/bin" sudo_log="$root/sudo.log"
+  local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
+  local order=""
+  local -a argv=()
+
+  rm -rf -- "$root"
+  mkdir -p "$home" "$bin" || return 1
+  printf 'unchanged\n' >"$home/sentinel" || return 1
+  cat >"$bin/sudo" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${DLP_SUDO_LOG:?}"
+exit 99
+EOF
+  chmod +x "$bin/sudo" || return 1
+
+  for order in dry-first list-first; do
+    if [[ "$order" == dry-first ]]; then
+      argv=(--dry-run --list-packages --de i3)
+    else
+      argv=(--list-packages --dry-run --de i3)
+    fi
+    : >"$sudo_log"
+    : >"$STUB_LOG"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID \
+      HOME="$home" PATH="$bin:$STUB_BIN:$PATH" DLP_SUDO_LOG="$sudo_log" \
+      bash "$REPO_ROOT/install.sh" "${argv[@]}" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Use either --dry-run or --list-packages." ||
+      -s "$sudo_log" || -s "$STUB_LOG" || "$(<"$home/sentinel")" != unchanged ||
+      "$(find "$home" -type f | wc -l)" -ne 1 ]]; then
+      echo "$order: rc=$rc out=$out err=$err sudo=$(<"$sudo_log") stub=$(<"$STUB_LOG")"
+      return 1
+    fi
+  done
+)
+if output="$(dry_list_packages_case 2>&1)"; then
+  pass "install.sh rejects --dry-run combined with --list-packages in either order without output or changes"
+else
+  fail "install.sh --dry-run --list-packages guard (output=$output)"
+fi
+
+# enable-autologin.sh rejects numeric-UID usernames and asymmetric owner/actor mismatches without touching drop-ins or systemd.
+autologin_identity_guards_case() (
+  local root="$TMP_DIR/autologin_identity_guards"
+  local bin="$root/bin" dropins="$root/getty.d" owner_dir="$root/etc/lightxdm"
+  local owner_file="$root/etc/lightxdm/owner-uid" login_file="$root/login"
+  local sys_log="$root/systemctl.log" out_f="$root/stdout" err_f="$root/stderr"
+  local out="" err="" rc=0 log_lines="" dropin_before="" owner_before=""
+  local -a root_runner=()
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$dropins" "$owner_dir" || return 1
+  chmod 755 -- "$owner_dir" || return 1
+  printf '1001\n' >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf '#%%PAM-1.0\n' >"$login_file" || return 1
+  cat >"$dropins/lightxdm-autologin.conf" <<'EOF' || return 1
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin existing --noclear %I $TERM
+EOF
+  dropin_before="$(sha256sum -- "$dropins/lightxdm-autologin.conf")" || return 1
+  owner_before="$(sha256sum -- "$owner_file")" || return 1
+
+  cat >"$bin/getent" <<'EOF' || return 1
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:alice | passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
+  passwd:bob | passwd:1002) printf 'bob:x:1002:1002::/home/bob:/bin/bash\n' ;;
+  passwd:root | passwd:0) printf 'root:x:0:0::/root:/bin/bash\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$bin/id" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-u" && "${2:-}" == "--" ]]; then
+  case "${3:-}" in
+    alice) printf '1001\n'; exit 0 ;;
+    bob) printf '1002\n'; exit 0 ;;
+  esac
+fi
+exec "$AI_ORIG_STUB_BIN/id" "$@"
+EOF
+  cat >"$bin/systemctl" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${AI_SYSCTL_LOG:?}"
+case "${1:-}" in
+  is-enabled)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n'
+      exit 0
+    fi
+    exit 1
+    ;;
+  daemon-reload)
+    exit 0
+    ;;
+esac
+exit 1
+EOF
+  chmod +x "$bin/getent" "$bin/id" "$bin/systemctl" || return 1
+
+  if [[ $EUID -eq 0 ]]; then
+    root_runner=(bash "$REPO_ROOT/enable-autologin.sh")
+  elif [[ $can_unshare -eq 1 ]]; then
+    root_runner=(unshare -r bash "$REPO_ROOT/enable-autologin.sh")
+  else
+    mkdir -p "$root/sim/lib" || return 1
+    # shellcheck disable=SC2016  # literal bash text matched in sed
+    sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+      "$REPO_ROOT/enable-autologin.sh" >"$root/sim/enable-autologin.sh" || return 1
+    # shellcheck disable=SC2016  # literal bash text matched in sed
+    sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+      "$REPO_ROOT/lib/common.sh" >"$root/sim/lib/common.sh" || return 1
+    root_runner=(bash "$root/sim/enable-autologin.sh")
+  fi
+
+  run_ai() {
+    local sudo_uid="$1" sudo_user="$2"
+    shift 2
+    # env stops parsing options at the first NAME=value, so every -u goes before any assignment.
+    local -a unset_env=() set_env=()
+    if [[ -n "$sudo_uid" ]]; then
+      set_env+=(SUDO_UID="$sudo_uid")
+    else
+      unset_env+=(-u SUDO_UID)
+    fi
+    if [[ -n "$sudo_user" ]]; then
+      set_env+=(SUDO_USER="$sudo_user")
+    else
+      unset_env+=(-u SUDO_USER)
+    fi
+    : >"$sys_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS "${unset_env[@]}" "${set_env[@]}" \
+      PATH="$bin:$STUB_BIN:$PATH" \
+      AI_ORIG_STUB_BIN="$STUB_BIN" \
+      AI_SYSCTL_LOG="$sys_log" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      OVERRIDE_DIR="$dropins" \
+      LOGIN_FILE="$login_file" \
+      SYSTEMD_RUN_DIR="$root/no-systemd" \
+      "${root_runner[@]}" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+    log_lines="$(<"$sys_log")"
+  }
+
+  # 1. Numeric-UID usernames (even when getent resolves them to the recorded owner or root) are rejected.
+  run_ai 1001 alice 1001
+  if [[ $rc -ne 1 || "$out" != "User '1001' does not exist." || -n "$err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "numeric UID 1001 (owner actor): rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  run_ai "" "" 1001
+  if [[ $rc -ne 1 || "$out" != "User '1001' does not exist." || -n "$err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "numeric UID 1001 (direct root): rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  run_ai "" "" 0
+  if [[ $rc -ne 1 || "$out" != "User '0' does not exist." || "$out" == *"UID 0"* || -n "$err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "numeric UID 0 (direct root): rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 2. Asymmetric owner/actor mismatches: owner actor targeting non-owner, non-owner actor targeting owner,
+  # and direct root targeting non-owner are all refused without touching drop-ins or systemctl.
+  local want_owner_err="=> Machine login owner: UID 1001 (alice). Shared login changes require the owner."
+
+  run_ai 1001 alice bob
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "$want_owner_err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "owner actor -> non-owner target: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  run_ai 1002 bob alice
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "$want_owner_err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "non-owner actor -> owner target: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  run_ai "" "" bob
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "$want_owner_err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "direct root -> non-owner target: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 3. Positive controls: owner actor and direct root both succeed for the recorded owner account.
+  run_ai 1001 alice alice
+  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice in $dropins/lightxdm-autologin.conf"* ||
+    -n "$err" || "$log_lines" != $'is-enabled getty@tty1.service\ndaemon-reload' ]] ||
+    ! grep -Fq -- '--autologin alice ' "$dropins/lightxdm-autologin.conf"; then
+    echo "owner actor -> owner target control: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  run_ai "" "" alice
+  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice in $dropins/lightxdm-autologin.conf"* ||
+    -n "$err" || "$log_lines" != $'is-enabled getty@tty1.service\ndaemon-reload' ]] ||
+    ! grep -Fq -- '--autologin alice ' "$dropins/lightxdm-autologin.conf"; then
+    echo "direct root -> owner target control: rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+)
+if output="$(autologin_identity_guards_case 2>&1)"; then
+  pass "enable-autologin.sh rejects numeric-UID usernames and asymmetric owner/actor mismatches while allowing the recorded owner"
+else
+  fail "enable-autologin.sh numeric-UID and owner/actor guards (output=$output)"
+fi
