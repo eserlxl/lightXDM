@@ -94,7 +94,7 @@ run_setup_shell_cmd() {
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
     HOME="$setup_shell_home" \
     USER="testuser" \
-    XDG_STATE_HOME="$setup_shell_state" \
+    XDG_STATE_HOME="${SETUP_SHELL_STATE:-$setup_shell_state}" \
     LOGIN_FILE="$setup_shell_etc/pam.d/login" \
     GNOME_SESSION_TYPE_DEST="$setup_shell_etc/lightxdm/gnome-session-type.conf" \
     PAM_KEYRING_STATE="$setup_shell_etc/lightxdm/pam-keyring" \
@@ -851,6 +851,48 @@ if [[ $ss_rm_rc -eq 0 || "$ss_rm_out" != *"Refusing symlinked"* ]]; then
   ss_rm_ok=0
   ss_rm_report+=" sym-rec rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
+
+# A state path lightXDM cannot use for the record names the path at fault and its remedy, removing nothing
+ss_rm_state_cases=(
+  "sym-local-state|$setup_shell_home/.local/state|=> $setup_shell_home/.local/state is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run."
+  "file-local-state|$setup_shell_home/.local/state|=> $setup_shell_home/.local/state is not a directory; make it a real directory, then re-run."
+  "sym-out-of-home-parent|$setup_shell_dir/state_link/state|=> $setup_shell_dir/state_link is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run."
+)
+if [[ $EUID -ne 0 ]]; then
+  printf -v ss_rm_perm_fix 'chmod u+rwx -- %q' "$setup_shell_state"
+  ss_rm_state_cases+=("unsearchable-state|$setup_shell_state|=> Cannot search or write $setup_shell_state for $ss_rm_hooks_rec; fix permissions on $setup_shell_state ($ss_rm_perm_fix) and re-run.")
+fi
+for ss_rm_state_case in "${ss_rm_state_cases[@]}"; do
+  IFS='|' read -r ss_rm_state_name ss_rm_state_home ss_rm_state_want <<<"$ss_rm_state_case"
+  reset_setup_shell_fixture
+  rm -rf "$setup_shell_dir/state_link" "$setup_shell_dir/state_real"
+  run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+  ss_rm_fish_sha="$(sha256sum <"$setup_shell_home/.config/fish/config.fish")"
+  case "$ss_rm_state_name" in
+    sym-local-state)
+      mkdir -p "$setup_shell_home/.local" "$setup_shell_dir/state_real"
+      ln -s "$setup_shell_dir/state_real" "$setup_shell_home/.local/state"
+      ;;
+    file-local-state)
+      mkdir -p "$setup_shell_home/.local"
+      printf 'not a directory\n' >"$setup_shell_home/.local/state"
+      ;;
+    sym-out-of-home-parent)
+      mkdir -p "$setup_shell_dir/state_real/state"
+      ln -s "$setup_shell_dir/state_real" "$setup_shell_dir/state_link"
+      ;;
+    unsearchable-state) chmod 000 "$setup_shell_state" ;;
+  esac
+  ss_rm_rc=0
+  ss_rm_out="$(SETUP_SHELL_STATE="$ss_rm_state_home" run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+  [[ "$ss_rm_state_name" != unsearchable-state ]] || chmod 755 "$setup_shell_state"
+  if [[ $ss_rm_rc -ne 1 || "$ss_rm_out" != *"$ss_rm_state_want"* ||
+    "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$ss_rm_fish_sha" ]]; then
+    ss_rm_ok=0
+    ss_rm_report+=" $ss_rm_state_name rc=$ss_rm_rc out=[$ss_rm_out];"
+  fi
+done
+rm -rf "$setup_shell_dir/state_link" "$setup_shell_dir/state_real"
 
 reset_setup_shell_fixture
 printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$setup_shell_home/.zprofile"
@@ -5407,7 +5449,7 @@ state_path_outside_home_ancestors_case() (
     return 1
   fi
   hook_out="$(record_shell_hook "custom/.zprofile" 2>&1)" || return 1
-  if [[ "$hook_out" != *"Refusing symlinked state directory"* ]] ||
+  if [[ "$hook_out" != "=> WARNING: $sym_anc is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run." ]] ||
     [[ -e "$sym_target/a/b/c/lightxdm/install-choices" ||
       -e "$sym_target/a/b/c/lightxdm/installed-dotfiles" ||
       -e "$sym_target/a/b/c/lightxdm/installed-shell-hooks" ||

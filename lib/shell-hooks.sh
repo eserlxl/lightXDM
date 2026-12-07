@@ -39,10 +39,10 @@ record_shell_hook() {
   dir="${file%/*}"
   state_path_is_safe "$file" || parent_rc=$?
   if [[ $parent_rc -eq 1 ]]; then
-    log "WARNING: Refusing symlinked state directory for shell hook record: $dir"
+    log "WARNING: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$file"), then re-run."
     return 0
   elif [[ $parent_rc -eq 2 ]]; then
-    log "WARNING: Refusing non-directory state path for shell hook record: $dir"
+    log "WARNING: $PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
     return 0
   fi
   # Even a default or already recorded hook writes its launch counter under this root.
@@ -258,7 +258,7 @@ _is_safe_shell_hook_relpath() {
 # Collect candidate HOME-relative shell hook paths for --setup-shell remove into caller-scoped
 # _SHELL_HOOK_REMOVE_RELS, _SHELL_HOOK_REMOVE_RECORD_FILE, and _SHELL_HOOK_REMOVE_RECORD_PRESENT.
 _collect_shell_hook_remove_candidates() {
-  local home="${HOME%/}" env_rel="" rec_file="" rec_dir="" rec_parent_rc=0 rec_line=""
+  local home="${HOME%/}" env_rel="" rec_file="" rec_parent_rc=0 rec_line=""
   _SHELL_HOOK_REMOVE_RELS=()
   _SHELL_HOOK_REMOVE_RECORD_FILE=""
   _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
@@ -302,19 +302,15 @@ _collect_shell_hook_remove_candidates() {
 
   rec_file="$(shell_hook_record_file)"
   _SHELL_HOOK_REMOVE_RECORD_FILE="$rec_file"
-  rec_dir="${rec_file%/*}"
   state_path_is_safe "$rec_file" || rec_parent_rc=$?
   if [[ $rec_parent_rc -eq 1 ]]; then
-    log "Refusing symlinked state directory for shell hook record: $rec_file"
+    log "$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$rec_file"), then re-run."
     return 1
   elif [[ $rec_parent_rc -eq 2 ]]; then
-    log "Refusing non-directory state path for shell hook record: $rec_file"
+    log "$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
     return 1
   fi
-  if [[ -d "$rec_dir" && ! -x "$rec_dir" ]]; then
-    log "Cannot search directory for shell hook record: $rec_dir"
-    return 1
-  fi
+  check_dotfile_dir_writable "$rec_file" search || return 1
   if [[ -e "$rec_file" || -L "$rec_file" ]]; then
     if [[ -L "$rec_file" ]]; then
       log "Refusing symlinked shell hook record: $rec_file"
@@ -504,10 +500,12 @@ refresh_managed_shell_hooks_on_update() {
   local rec_file="" rec_parent_rc=0 rec_line=""
   rec_file="$(shell_hook_record_file)"
   state_path_is_safe "$rec_file" || rec_parent_rc=$?
-  if [[ $rec_parent_rc -eq 1 || -L "$rec_file" ]]; then
-    log "WARNING: Refusing symlinked shell hook record $rec_file; skipping custom shell hook update lookup."
+  if [[ $rec_parent_rc -eq 1 ]]; then
+    log "WARNING: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$rec_file"), then re-run."
   elif [[ $rec_parent_rc -eq 2 ]]; then
-    log "WARNING: Refusing non-directory state path for shell hook record $rec_file; skipping custom shell hook update lookup."
+    log "WARNING: $PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+  elif [[ -L "$rec_file" ]]; then
+    log "WARNING: Refusing symlinked shell hook record $rec_file; skipping custom shell hook update lookup."
   elif [[ -f "$rec_file" ]]; then
     if [[ ! -r "$rec_file" ]]; then
       log "WARNING: Cannot read $rec_file; skipping custom shell hook update lookup."
