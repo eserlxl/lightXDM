@@ -850,6 +850,23 @@ EOF
     return 1
   fi
 
+  # A sudo-free preview cannot see the root-only state that blocks c4-c6, so it must show the
+  # conditional claim, never the unconditional one a clean readable machine gets.
+  local claim_note="Machine login owner: this install would assign testuser (UID $EUID)."
+  blocked_dry_run() {
+    local label="$1" dir="$2" pdirs="$3" pfiles="$4"
+    shift 4
+    if ! out="$(run_case "$dir" "$pdirs" "$pfiles" --dry-run --de xfce --no-packages "$@" 2>&1)"; then
+      echo "$label dry-run failed: $out"
+      return 1
+    fi
+    if [[ -s "$sudo_log" || -e "$dir/etc/lightxdm" ]] || ! grep -Fxq -- "$pending_note" <<<"$out" ||
+      grep -Fxq -- "$claim_note" <<<"$out"; then
+      echo "$label dry-run used sudo ($(cat "$sudo_log")), created etc/lightxdm or did not preview the conditional claim: $out"
+      return 1
+    fi
+  }
+
   # 4. Existing PAM markers in mode-0600 LOGIN_FILE still block claiming ownership.
   local marker_kind
   for marker_kind in keyring gnome; do
@@ -864,6 +881,11 @@ EOF
     cp -- "$c/etc/pam.d/login" "$c/login.before"
     chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d"
 
+    blocked_dry_run "c4 ($marker_kind)" "$c" "$c/getty.d" "$c/etc/pam.d/login" || return 1
+    if [[ "$marker_kind" == keyring ]]; then
+      blocked_dry_run "c4 ($marker_kind) --no-keyring --autologin" "$c" "$c/getty.d" "$c/etc/pam.d/login" \
+        --no-keyring --autologin || return 1
+    fi
     if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --de xfce --no-packages 2>&1)"; then
       echo "c4 ($marker_kind) live failed: $out"
       return 1
@@ -887,6 +909,7 @@ EOF
     cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login.${bak_kind}"
     chmod 000 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.${bak_kind}" "$c/etc/pam.d"
 
+    blocked_dry_run "c5 ($bak_kind)" "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" || return 1
     if ! out="$(run_case "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" --de xfce --no-packages 2>&1)"; then
       echo "c5 ($bak_kind) live failed: $out"
       return 1
@@ -931,6 +954,7 @@ EOF
         ;;
     esac
 
+    blocked_dry_run "c6 ($ov_case)" "$c" "$pdirs" "$pfiles" || return 1
     if ! out="$(run_case "$c" "$pdirs" "$pfiles" --de xfce --no-packages 2>&1)"; then
       echo "c6 ($ov_case) live failed: $out"
       return 1
