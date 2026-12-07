@@ -21,6 +21,7 @@ scripts=(
   lib/guided.sh
   lib/login-mode.sh
   lib/desktops.sh
+  lib/pam.sh
   lib/uninstall-home.sh
   enable-autologin.sh
   uninstall.sh
