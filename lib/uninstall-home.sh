@@ -672,7 +672,7 @@ cleanup_home_dotfiles() {
       dotfile_failed=0
       df_action="restore-from-backup"
       if [[ -e "$path" || -L "$path" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && -f "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
           _dotfile_needs_root "$path" "$path and $path.lightxdm.bak"
         else
           match_rc=0
@@ -713,7 +713,7 @@ cleanup_home_dotfiles() {
       match_rc=-1
       df_action="remove-markers"
       if [[ -e "$path" || -L "$path" ]]; then
-        if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
+        if [[ $dry_run -eq 1 && ! -L "$path" && -f "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
           if [[ $past_backup -eq 1 ]]; then
             _dotfile_needs_root "$path" "$path and $path.lightxdm.bak"
           else
@@ -765,7 +765,7 @@ cleanup_home_dotfiles() {
         fi
       fi
     elif [[ -e "$path" || -L "$path" ]]; then
-      if [[ $dry_run -eq 1 && ! -L "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
+      if [[ $dry_run -eq 1 && ! -L "$path" && -f "$path" && ! -r "$path" ]] && dry_caller_is_unprivileged; then
         _dotfile_needs_root "$path" "$path"
       else
         match_rc=0

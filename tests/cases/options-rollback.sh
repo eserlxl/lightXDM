@@ -4674,6 +4674,125 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
       upw_report+=" [$upw_case-json: rc=$upw_json_rc err=$(cat -- "$upw_dir/${upw_case}.json.err") out=$upw_json_out]"
     fi
   done
+
+  # 3) Non-regular unreadable entries (mode-000 directories) at managed dotfile paths fall through
+  #    to the compare path: non-root dry-run reports keep/save-edited with needs_root=false,
+  #    matching simulated root and live cleanup, while unreadable regular files still need root.
+  upw_nr_home="$upw_dir/nonreg_home"
+  upw_nr_state="$upw_dir/nonreg_state"
+  mkdir -p "$upw_nr_home/.bash_profile" "$upw_nr_home/.gpg-agent-gnome" \
+    "$upw_nr_home/.xinitrc" "$upw_nr_home/.wayland-session" "$upw_nr_state/lightxdm"
+  printf '%s\n' "$upw_nr_state" >"$upw_nr_home/.lightxdm-state-home"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  .bash_profile\n' \
+    >"$upw_nr_state/lightxdm/installed-dotfiles"
+  printf '# original bash_profile\n' >"$upw_nr_home/.bash_profile.lightxdm.bak"
+  cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$upw_nr_home/.gpg-agent-gnome.lightxdm.bak"
+  : >"$upw_nr_home/.wayland-session.lightxdm.absent"
+  chmod 000 -- "$upw_nr_home/.bash_profile" "$upw_nr_home/.gpg-agent-gnome" \
+    "$upw_nr_home/.xinitrc" "$upw_nr_home/.wayland-session"
+
+  set +e
+  upw_nr_dry="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_nr_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/nr.dry.err" --dry-run)"
+  upw_nr_dry_rc=$?
+  upw_nr_json="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_nr_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/nr.json.err" --dry-run --json)"
+  upw_nr_json_rc=$?
+  upw_nr_sim_json="$(upw_run_dry "$upw_sim/uninstall.sh" "$upw_nr_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/nr.sim.json.err" --dry-run --json)"
+  upw_nr_sim_json_rc=$?
+  set -e
+
+  cp -- "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$upw_nr_home/.gpg-agent-kwallet"
+  chmod 000 -- "$upw_nr_home/.gpg-agent-kwallet"
+  set +e
+  upw_nr_mix_json="$(upw_run_dry "$REPO_ROOT/uninstall.sh" "$upw_nr_home" "$upw_dir/missing-login" "$upw_dir/missing-dm" "$upw_dir/nr.mix.json.err" --dry-run --json)"
+  upw_nr_mix_json_rc=$?
+  set -e
+  chmod 600 -- "$upw_nr_home/.gpg-agent-kwallet"
+  rm -f -- "$upw_nr_home/.gpg-agent-kwallet"
+
+  set +e
+  # shellcheck disable=SC2016  # expand inside the child shell
+  upw_nr_live="$(
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$upw_nr_home" TARGET_HOME="$upw_nr_home" \
+      bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" \
+      2>"$upw_dir/nr.live.err"
+  )"
+  upw_nr_live_rc=$?
+  set -e
+
+  upw_nr_xinit_mode="$(stat -c '%a' -- "$upw_nr_home/.xinitrc" 2>/dev/null || true)"
+  for upw_nr_p in \
+    "$upw_nr_home/.xinitrc" \
+    "$upw_nr_home/.bash_profile" "$upw_nr_home/.bash_profile.lightxdm-edited" \
+    "$upw_nr_home/.gpg-agent-gnome" "$upw_nr_home/.gpg-agent-gnome.lightxdm-edited" \
+    "$upw_nr_home/.wayland-session" "$upw_nr_home/.wayland-session.lightxdm-edited"; do
+    if [[ -d "$upw_nr_p" && ! -L "$upw_nr_p" ]]; then
+      chmod 700 -- "$upw_nr_p"
+    fi
+  done
+
+  if [[ $upw_nr_dry_rc -ne 0 || -s "$upw_dir/nr.dry.err" ]] ||
+    [[ "$upw_nr_dry" != *"Would keep $upw_nr_home/.xinitrc (not an unmodified lightXDM template)."* ]] ||
+    [[ "$upw_nr_dry" != *"Would save edited $upw_nr_home/.bash_profile to $upw_nr_home/.bash_profile.lightxdm-edited."* ]] ||
+    [[ "$upw_nr_dry" != *"Would restore $upw_nr_home/.bash_profile from backup."* ]] ||
+    [[ "$upw_nr_dry" != *"Would remove $upw_nr_home/.gpg-agent-gnome.lightxdm.bak (a file from an earlier lightXDM version)."* ]] ||
+    [[ "$upw_nr_dry" != *"Would save edited $upw_nr_home/.gpg-agent-gnome to $upw_nr_home/.gpg-agent-gnome.lightxdm-edited."* ]] ||
+    [[ "$upw_nr_dry" != *"Would save edited $upw_nr_home/.wayland-session to $upw_nr_home/.wayland-session.lightxdm-edited."* ]] ||
+    [[ "$upw_nr_dry" != *"Would remove $upw_nr_home/.wayland-session.lightxdm.absent."* ]] ||
+    [[ "$upw_nr_dry" != *"Would release machine login ownership after a successful uninstall."* ]] ||
+    [[ "$upw_nr_dry" == *"without root"* || "$upw_nr_dry" == *"Skipped check"* ]]; then
+    upw_report+=" [nonreg-dir-dry: rc=$upw_nr_dry_rc err=$(cat -- "$upw_dir/nr.dry.err") out=$upw_nr_dry]"
+  fi
+
+  if [[ $upw_nr_json_rc -ne 0 || -s "$upw_dir/nr.json.err" || $upw_nr_sim_json_rc -ne 0 || -s "$upw_dir/nr.sim.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+nonroot = json.loads(sys.argv[1])
+simroot = json.loads(sys.argv[2])
+home = sys.argv[3]
+for label, d in (("nonroot", nonroot), ("simroot", simroot)):
+    assert d["needs_root"] is False, (label, d)
+    assert d["warnings"] == [], (label, d["warnings"])
+    dots = {x["dotfile"]: x for x in d["dotfiles"]}
+    assert dots[".xinitrc"]["action"] == "keep" and dots[".xinitrc"]["edited_backup"] is None, (label, dots[".xinitrc"])
+    bp = dots[".bash_profile"]
+    assert bp["action"] == "save-edited-and-restore-from-backup" and bp["edited_backup"] == f"{home}/.bash_profile.lightxdm-edited", (label, bp)
+    gpg = dots[".gpg-agent-gnome"]
+    assert gpg["action"] == "save-edited" and gpg["remove_past_backup"] is True and gpg["edited_backup"] == f"{home}/.gpg-agent-gnome.lightxdm-edited", (label, gpg)
+    wl = dots[".wayland-session"]
+    assert wl["action"] == "save-edited" and wl["remove_absent_marker"] is True and wl["edited_backup"] == f"{home}/.wayland-session.lightxdm-edited", (label, wl)
+    assert d["state_files"]["status"] == "remove", (label, d["state_files"])
+    assert any(a == "Would release machine login ownership after a successful uninstall." for a in d["actions"]), (label, d["actions"])
+assert nonroot["dotfiles"] == simroot["dotfiles"], (nonroot["dotfiles"], simroot["dotfiles"])
+' "$upw_nr_json" "$upw_nr_sim_json" "$upw_nr_home"; }; then
+    upw_report+=" [nonreg-dir-json: rc=$upw_nr_json_rc sim_rc=$upw_nr_sim_json_rc err=$(cat -- "$upw_dir/nr.json.err") sim_err=$(cat -- "$upw_dir/nr.sim.json.err") out=$upw_nr_json sim_out=$upw_nr_sim_json]"
+  fi
+
+  if [[ $upw_nr_mix_json_rc -ne 0 || -s "$upw_dir/nr.mix.json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is True, d
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".gpg-agent-kwallet"] == "unknown-needs-root", dots
+assert dots[".xinitrc"] == "keep", dots
+assert dots[".bash_profile"] == "save-edited-and-restore-from-backup", dots
+assert dots[".gpg-agent-gnome"] == "save-edited", dots
+assert dots[".wayland-session"] == "save-edited", dots
+' "$upw_nr_mix_json"; }; then
+    upw_report+=" [nonreg-dir-mix-json: rc=$upw_nr_mix_json_rc err=$(cat -- "$upw_dir/nr.mix.json.err") out=$upw_nr_mix_json]"
+  fi
+
+  if [[ $upw_nr_live_rc -ne 0 || -s "$upw_dir/nr.live.err" || "$upw_nr_xinit_mode" != "0" ]] ||
+    [[ "$upw_nr_live" != *"Keeping $upw_nr_home/.xinitrc (not an unmodified lightXDM template)."* ]] ||
+    [[ ! -d "$upw_nr_home/.xinitrc" || -L "$upw_nr_home/.xinitrc" ]] ||
+    [[ ! -d "$upw_nr_home/.bash_profile.lightxdm-edited" || ! -f "$upw_nr_home/.bash_profile" || -e "$upw_nr_home/.bash_profile.lightxdm.bak" ]] ||
+    [[ "$(cat -- "$upw_nr_home/.bash_profile")" != "# original bash_profile" ]] ||
+    [[ ! -d "$upw_nr_home/.gpg-agent-gnome.lightxdm-edited" || -e "$upw_nr_home/.gpg-agent-gnome" || -e "$upw_nr_home/.gpg-agent-gnome.lightxdm.bak" ]] ||
+    [[ ! -d "$upw_nr_home/.wayland-session.lightxdm-edited" || -e "$upw_nr_home/.wayland-session" || -e "$upw_nr_home/.wayland-session.lightxdm.absent" ]] ||
+    [[ -e "$upw_nr_state/lightxdm" || -e "$upw_nr_home/.lightxdm-state-home" ]]; then
+    upw_report+=" [nonreg-dir-live: rc=$upw_nr_live_rc xinit_mode=$upw_nr_xinit_mode err=$(cat -- "$upw_dir/nr.live.err") out=$upw_nr_live]"
+  fi
 fi
 
 # Control: readable LOGIN_FILE, DM_STATE_FILE, and home dotfiles still emit ownership release.
