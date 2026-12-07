@@ -657,6 +657,281 @@ else
   fail "two-account machine login ownership and GNOME handover (output=$output)"
 fi
 
+# Root-only PAM and getty paths must be probed via sudo on live first installs,
+# while previews (--dry-run and --guided --dry-run) remain strictly sudo-free.
+machine_login_restricted_case() (
+  local root="$TMP_DIR/machine-login-restricted" sudo_log="$TMP_DIR/machine-login-restricted/sudo.log"
+  local out="" c=""
+  local guided_missing="plasma-desktop gnome-shell xfce4-session lxqt-session lxde-common mate-session-manager cinnamon budgie-desktop i3-wm"
+  mkdir -p "$root/bin" "$root/empty_sess"
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  cat >"$root/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:testuser | passwd:"$EUID") printf 'testuser:x:%s:%s::%s:/bin/bash\n' "$EUID" "$EUID" "$HOME" ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PRIV_SUDO_LOG:?}"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+IFS=: read -r -a priv_dirs <<<"${PRIV_DIRS:-}"
+IFS=: read -r -a priv_files <<<"${PRIV_FILES:-}"
+locked_dirs=()
+locked_files=()
+for d in "${priv_dirs[@]}"; do
+  if [[ -n "$d" && -d "$d" && ! -L "$d" && "$(command -p stat -c %a -- "$d")" == 0 ]]; then
+    locked_dirs+=("$d")
+    chmod 700 -- "$d"
+  fi
+done
+for f in "${priv_files[@]}"; do
+  if [[ -n "$f" && -f "$f" && ! -L "$f" && "$(command -p stat -c %a -- "$f")" == 0 ]]; then
+    locked_files+=("$f")
+    chmod 600 -- "$f"
+  fi
+done
+"$@"
+rc=$?
+for f in "${locked_files[@]}"; do
+  if [[ -f "$f" && ! -L "$f" ]]; then
+    chmod 000 -- "$f"
+  fi
+done
+for d in "${locked_dirs[@]}"; do
+  if [[ -d "$d" && ! -L "$d" ]]; then
+    chmod 000 -- "$d"
+  fi
+done
+exit "$rc"
+EOF
+  chmod +x "$root/bin/getent" "$root/bin/sudo"
+
+  run_case() {
+    local dir="$1" pdirs="$2" pfiles="$3"
+    shift 3
+    : >"$sudo_log"
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      -u XSESSIONS_DIR -u WAYLAND_SESSIONS_DIR -u USER_XSESSIONS_DIR -u USER_WAYLAND_SESSIONS_DIR \
+      HOME="$dir/home" USER=testuser PATH="$root/bin:$STUB_BIN:$PATH" \
+      PRIV_SUDO_LOG="$sudo_log" PRIV_DIRS="$pdirs" PRIV_FILES="$pfiles" \
+      MACHINE_OWNER_FILE="$dir/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$dir/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$dir/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$dir/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$dir/etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$dir/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dir/getty.d" \
+      OVERRIDE_DIR="$dir/getty.d" \
+      DISPLAY_MANAGER_LINK="$dir/display-manager.service" \
+      POLKIT_RULE="$dir/polkit" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Clean machine with mode-0600 LOGIN_FILE and mode-0700 getty drop-in dir (modeled via 000):
+  # --dry-run and --guided --dry-run stay sudo-free, while live first install claims ownership and configures PAM.
+  c="$root/clean_file_and_getty"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d"
+
+  if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --dry-run --de gnome --no-packages 2>&1)"; then
+    echo "c1 dry-run failed: $out"
+    return 1
+  fi
+  if [[ -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+    echo "c1 dry-run used sudo ($(cat "$sudo_log")) or created etc/lightxdm"
+    return 1
+  fi
+
+  if ! out="$(printf '4\n' | SESSION_ROOT="$root/empty_sess" STUB_PACMAN_MISSING="$guided_missing" \
+    run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --guided --dry-run 2>&1)"; then
+    echo "c1 guided dry-run failed: $out"
+    return 1
+  fi
+  if [[ "$out" != *"Guided dry run complete; no changes were made."* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+    echo "c1 guided dry-run used sudo ($(cat "$sudo_log")) or bad output: $out"
+    return 1
+  fi
+
+  if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --de gnome --no-packages 2>&1)"; then
+    echo "c1 live failed: $out"
+    return 1
+  fi
+  chmod 644 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" 2>/dev/null || true
+  chmod 755 -- "$c/getty.d"
+  if ! { [[ -s "$sudo_log" && -f "$c/etc/lightxdm/owner-uid" && "$(<"$c/etc/lightxdm/owner-uid")" == "$EUID" &&
+    "$(command -p stat -c %a -- "$c/etc/lightxdm/owner-uid")" == 644 &&
+    "$(<"$c/etc/lightxdm/pam-keyring")" == "gnome" && -f "$c/etc/lightxdm/gnome-session-type.conf" ]] &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login" &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$c/etc/pam.d/login" &&
+    grep -Fxq -- "$gnome_marker" "$c/etc/pam.d/login" &&
+    cmp -s "$c/etc/pam.d/login.lightxdm.bak" "$TMP_DIR/gnome-original"; }; then
+    echo "c1 live verification failed: $out"
+    return 1
+  fi
+
+  # 2. Clean machine with unsearchable /etc/pam.d and unsearchable getty.d holding a non-legacy override.conf.
+  c="$root/clean_unsearchable_dirs"
+  mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  printf '[Service]\nTTYVTDisallocate=no\n' >"$c/getty.d/override.conf"
+  chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d/override.conf" "$c/etc/pam.d" "$c/getty.d"
+
+  if ! out="$(run_case "$c" "$c/etc/pam.d:$c/getty.d" "$c/etc/pam.d/login:$c/getty.d/override.conf" --dry-run --de xfce --no-packages 2>&1)"; then
+    echo "c2 dry-run failed: $out"
+    return 1
+  fi
+  if [[ -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+    echo "c2 dry-run used sudo ($(cat "$sudo_log"))"
+    return 1
+  fi
+
+  if ! out="$(run_case "$c" "$c/etc/pam.d:$c/getty.d" "$c/etc/pam.d/login:$c/getty.d/override.conf" --de xfce --no-packages 2>&1)"; then
+    echo "c2 live failed: $out"
+    return 1
+  fi
+  chmod 755 -- "$c/etc/pam.d" "$c/getty.d"
+  chmod 644 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" "$c/getty.d/override.conf" 2>/dev/null || true
+  if ! { [[ -s "$sudo_log" && -f "$c/etc/lightxdm/owner-uid" && "$(<"$c/etc/lightxdm/owner-uid")" == "$EUID" &&
+    "$(<"$c/etc/lightxdm/pam-keyring")" == "gnome" ]] &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login" &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$c/etc/pam.d/login" &&
+    cmp -s "$c/etc/pam.d/login.lightxdm.bak" "$TMP_DIR/gnome-original"; }; then
+    echo "c2 live verification failed: $out"
+    return 1
+  fi
+
+  # 3. Clean machine with pre-existing empty /etc/lightxdm (as left by full uninstall) and restricted LOGIN_FILE/getty.d.
+  c="$root/clean_existing_state_dir"
+  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home"
+  chmod 755 -- "$c/etc/lightxdm"
+  cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+  chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d"
+
+  if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --de xfce --no-packages 2>&1)"; then
+    echo "c3 live failed: $out"
+    return 1
+  fi
+  chmod 755 -- "$c/getty.d"
+  chmod 644 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" 2>/dev/null || true
+  if ! { [[ -s "$sudo_log" && -f "$c/etc/lightxdm/owner-uid" && "$(<"$c/etc/lightxdm/owner-uid")" == "$EUID" &&
+    "$(<"$c/etc/lightxdm/pam-keyring")" == "gnome" ]] &&
+    grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login"; }; then
+    echo "c3 live verification failed: $out"
+    return 1
+  fi
+
+  # 4. Existing PAM markers in mode-0600 LOGIN_FILE still block claiming ownership.
+  local marker_kind
+  for marker_kind in keyring gnome; do
+    c="$root/blocked_marker_${marker_kind}"
+    mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
+    cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+    if [[ "$marker_kind" == keyring ]]; then
+      printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$c/etc/pam.d/login"
+    else
+      printf '%s\n' "$gnome_marker" >>"$c/etc/pam.d/login"
+    fi
+    cp -- "$c/etc/pam.d/login" "$c/login.before"
+    chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d"
+
+    if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --de xfce --no-packages 2>&1)"; then
+      echo "c4 ($marker_kind) live failed: $out"
+      return 1
+    fi
+    chmod 755 -- "$c/getty.d"
+    chmod 644 -- "$c/etc/pam.d/login"
+    if ! { [[ ! -e "$c/etc/lightxdm/owner-uid" && ! -e "$c/etc/lightxdm/pam-keyring" &&
+      ! -e "$c/etc/pam.d/login.lightxdm.bak" && "$out" == *"Shared login configuration is skipped"* ]] &&
+      cmp -s "$c/etc/pam.d/login" "$c/login.before"; }; then
+      echo "c4 ($marker_kind) PAM marker did not block claiming ownership: $out"
+      return 1
+    fi
+  done
+
+  # 5. Existing .lightxdm.bak or .lightxde.bak.* inside unsearchable /etc/pam.d still blocks claiming ownership.
+  local bak_kind
+  for bak_kind in lightxdm.bak lightxde.bak.1751000000; do
+    c="$root/blocked_${bak_kind}"
+    mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
+    cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+    cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login.${bak_kind}"
+    chmod 000 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.${bak_kind}" "$c/etc/pam.d"
+
+    if ! out="$(run_case "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" --de xfce --no-packages 2>&1)"; then
+      echo "c5 ($bak_kind) live failed: $out"
+      return 1
+    fi
+    chmod 755 -- "$c/etc/pam.d"
+    chmod 644 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.${bak_kind}"
+    if ! { [[ ! -e "$c/etc/lightxdm/owner-uid" && ! -e "$c/etc/lightxdm/pam-keyring" &&
+      "$out" == *"Shared login configuration is skipped"* ]] &&
+      cmp -s "$c/etc/pam.d/login" "$TMP_DIR/gnome-original"; }; then
+      echo "c5 ($bak_kind) backup did not block claiming ownership: $out"
+      return 1
+    fi
+  done
+
+  # 6. Existing legacy autologin override (mode-0600 or inside mode-0700 getty.d) and drop-in block claiming ownership.
+  local ov_case
+  for ov_case in hidden_legacy_override mode600_legacy_override hidden_dropin; do
+    c="$root/blocked_${ov_case}"
+    mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
+    cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
+    local pdirs="" pfiles="$c/etc/pam.d/login"
+    case "$ov_case" in
+      hidden_legacy_override)
+        # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+        printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$c/getty.d/override.conf"
+        chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d/override.conf" "$c/getty.d"
+        pdirs="$c/getty.d"
+        pfiles="$c/etc/pam.d/login:$c/getty.d/override.conf"
+        ;;
+      mode600_legacy_override)
+        # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+        printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$c/getty.d/override.conf"
+        chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d/override.conf"
+        pfiles="$c/etc/pam.d/login:$c/getty.d/override.conf"
+        ;;
+      hidden_dropin)
+        # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+        printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$c/getty.d/lightxdm-autologin.conf"
+        chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d/lightxdm-autologin.conf" "$c/getty.d"
+        pdirs="$c/getty.d"
+        pfiles="$c/etc/pam.d/login:$c/getty.d/lightxdm-autologin.conf"
+        ;;
+    esac
+
+    if ! out="$(run_case "$c" "$pdirs" "$pfiles" --de xfce --no-packages 2>&1)"; then
+      echo "c6 ($ov_case) live failed: $out"
+      return 1
+    fi
+    chmod 755 -- "$c/getty.d"
+    chmod 644 -- "$c/etc/pam.d/login" "$c/getty.d"/* 2>/dev/null || true
+    if ! { [[ ! -e "$c/etc/lightxdm/owner-uid" && ! -e "$c/etc/lightxdm/pam-keyring" &&
+      ! -e "$c/etc/pam.d/login.lightxdm.bak" && "$out" == *"Shared login configuration is skipped"* ]] &&
+      cmp -s "$c/etc/pam.d/login" "$TMP_DIR/gnome-original"; }; then
+      echo "c6 ($ov_case) did not block claiming ownership: $out"
+      return 1
+    fi
+  done
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "first-install freshness with restricted PAM and getty paths (running as root)"
+elif output="$(machine_login_restricted_case 2>&1)"; then
+  pass "first live install probes root-only PAM and getty paths before claiming ownership, blocks existing state, and keeps previews sudo-free"
+else
+  fail "first-install freshness with restricted PAM and getty paths (output=$output)"
+fi
+
 for gnome_bad_user in '' '-testuser' 'test user' 'test/user' 'test;user' "test\$user" 'test[user]' $'test\nuser' $'us\u00e9r'; do
   set +e
   output="$(configure_gnome_session_type gnome "$gnome_bad_user" 2>&1)"

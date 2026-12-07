@@ -119,26 +119,82 @@ resolve_desktop_user() {
 
 # Without a UID record, even a saved desktop or a username in PAM does not
 # identify who may roll back the machine. Only a fresh full install claims it.
+# Return 0 when clean, 1 when existing state is found (or an elevated probe fails),
+# and 2 when use_sudo is 0 and a root-only path prevented a verdict.
 machine_login_is_fresh() {
-  local file choices login_dir
+  local use_sudo="${1:-0}" needs_sudo=0 file choices login_dir
   choices="$(install_choices_file)"
   [[ ! -e "$choices" && ! -L "$choices" ]] || return 1
   for file in "$DM_STATE_FILE" "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" \
-    "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"; do
-    [[ ! -e "$file" && ! -L "$file" ]] && ! pam_path_needs_sudo "$file" || return 1
+    "${LOGIN_FILE}.lightxdm.bak" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"; do
+    [[ ! -e "$file" && ! -L "$file" ]] || return 1
+    if pam_path_needs_sudo "$file"; then
+      if [[ $use_sudo -eq 1 ]]; then
+        sudo test ! -e "$file" && sudo test ! -L "$file" || return 1
+      else
+        needs_sudo=1
+      fi
+    fi
   done
+  login_dir="$(dirname -- "$LOGIN_FILE")"
+  if [[ -r "$login_dir" && -x "$login_dir" ]]; then
+    for file in "${LOGIN_FILE}".lightxde.bak.*; do
+      [[ ! -e "$file" && ! -L "$file" ]] || return 1
+    done
+  elif [[ -d "$login_dir" ]] || pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak"; then
+    if [[ $use_sudo -eq 1 ]]; then
+      # shellcheck disable=SC2016  # expanded by the inner root shell after globbing the restricted dir
+      sudo sh -c 'for f in "$1".lightxde.bak.*; do if [ -e "$f" ] || [ -L "$f" ]; then exit 1; fi; done; exit 0' _ "$LOGIN_FILE" || return 1
+    else
+      needs_sudo=1
+    fi
+  fi
   local legacy="$AUTOLOGIN_DROPIN_DIR/override.conf"
-  ! pam_path_needs_sudo "$legacy" && ! is_legacy_autologin_override "$legacy" &&
-    ! pam_path_needs_sudo "$LOGIN_FILE" || return 1
-  login_dir="${LOGIN_FILE%/*}"
-  [[ ! -d "$login_dir" || -r "$login_dir" ]] || return 1
+  if [[ -f "$legacy" && ! -L "$legacy" && -r "$legacy" ]]; then
+    ! is_legacy_autologin_override "$legacy" || return 1
+  elif pam_path_needs_sudo "$legacy" 2; then
+    if [[ $use_sudo -eq 1 ]]; then
+      if ! { sudo test ! -e "$legacy" || sudo test -L "$legacy" || sudo test ! -f "$legacy"; }; then
+        local legacy_copy="" legacy_rc=0
+        legacy_copy="$(mktemp)" || return 1
+        # shellcheck disable=SC2024  # the temporary copy belongs to the calling user
+        if ! sudo cat -- "$legacy" >"$legacy_copy" || is_legacy_autologin_override "$legacy_copy"; then
+          legacy_rc=1
+        fi
+        rm -f -- "$legacy_copy"
+        [[ $legacy_rc -eq 0 ]] || return 1
+      fi
+    else
+      needs_sudo=1
+    fi
+  fi
+  local login_content="" check_login=0
   if [[ -f "$LOGIN_FILE" ]]; then
+    if [[ -r "$LOGIN_FILE" || $use_sudo -eq 1 ]]; then
+      check_login=1
+    else
+      needs_sudo=1
+    fi
+  elif pam_path_needs_sudo "$LOGIN_FILE"; then
+    if [[ $use_sudo -eq 1 ]]; then
+      if sudo test -f "$LOGIN_FILE"; then
+        check_login=1
+      elif ! sudo test ! -e "$LOGIN_FILE"; then
+        return 1
+      fi
+    else
+      needs_sudo=1
+    fi
+  fi
+  if [[ $check_login -eq 1 ]]; then
     # A missing backup or backend record does not make existing managed lines safe to adopt.
+    login_content="$(read_pam_file "$LOGIN_FILE" "$((use_sudo == 0))")" || return 1
     local marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
     local rc=0
-    grep -Fxq -f <(printf '%s\n' "$marker" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE" || rc=$?
-    [[ $rc -eq 1 ]]
+    grep -Fxq -f <(printf '%s\n' "$marker" "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || rc=$?
+    [[ $rc -eq 1 ]] || return 1
   fi
+  [[ $needs_sudo -eq 0 ]] || return 2
 }
 
 plan_install_owner() {
@@ -173,9 +229,25 @@ plan_install_owner() {
   shared_login=0 claim_owner=0
   if machine_owner_matches "$install_uid"; then
     shared_login=1
-  elif [[ "$MACHINE_OWNER_UID" == none && $allow_claim -eq 1 ]] && machine_login_is_fresh; then
-    shared_login=1 claim_owner=1
-    OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
+  elif [[ "$MACHINE_OWNER_UID" == none && $allow_claim -eq 1 ]]; then
+    local use_sudo=0 fresh_rc=0
+    if [[ $preview -eq 0 && ${sudo_ready:-0} -eq 1 ]]; then
+      use_sudo=1
+    fi
+    machine_login_is_fresh "$use_sudo" || fresh_rc=$?
+    if [[ $fresh_rc -eq 2 && $preview -eq 0 && ${sudo_ready:-0} -eq 0 ]]; then
+      check_root || return 1
+      authenticate_sudo "$non_interactive" "$DESKTOP_USER"
+      sudo_ready=1
+      fresh_rc=0
+      machine_login_is_fresh 1 || fresh_rc=$?
+    fi
+    if [[ $fresh_rc -eq 0 ]]; then
+      shared_login=1 claim_owner=1
+      OWNER_NOTE="Machine login owner: this install would assign $DESKTOP_USER (UID $install_uid)."
+    else
+      OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
+    fi
   else
     OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
   fi
