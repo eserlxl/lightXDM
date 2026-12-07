@@ -283,6 +283,22 @@ is_legacy_autologin_override() {
   [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }
 
+AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
+
+# True when systemd drop-in $1 leaves an autologin ExecStart= active at end of file.
+dropin_enables_autologin() {
+  local file="$1" line enabled=0 LC_ALL=C
+  [[ -f "$file" && -r "$file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $AUTOLOGIN_EXEC_RE ]]; then
+      enabled=1
+    elif [[ "$line" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]]; then
+      enabled=0
+    fi
+  done < "$file"
+  [[ $enabled -eq 1 ]]
+}
+
 # Escape $1 for a double-quoted JSON string value (without surrounding quotes).
 json_escape() {
   local s="$1" out="" i ch code LC_ALL=C

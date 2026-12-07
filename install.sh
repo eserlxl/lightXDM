@@ -2209,21 +2209,6 @@ configure_pam() {
   done
 }
 
-# True when systemd drop-in $1 leaves an autologin ExecStart= active at end of file.
-dropin_enables_autologin() {
-  local file="$1" line enabled=0 LC_ALL=C
-  local autologin_re='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
-  [[ -f "$file" && -r "$file" ]] || return 1
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $autologin_re ]]; then
-      enabled=1
-    elif [[ "$line" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]]; then
-      enabled=0
-    fi
-  done < "$file"
-  [[ $enabled -eq 1 ]]
-}
-
 # Inspect active TTY1 autologin drop-ins through enable-autologin.sh --status and format a
 # remediation note for --preflight and --dry-run keyring previews. Returns 0 when an active
 # autologin drop-in is found (writing the note to $1 or stdout), 1 otherwise.

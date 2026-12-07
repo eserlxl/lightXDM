@@ -166,6 +166,49 @@ uninstall target-home cleanup (`lib/uninstall-home.sh`) are already extracted.
     and `uninstall.sh` (`tests/cases/sessions.sh`), and `LIGHTXDM_OLD_POLKIT_HASHES` stays in
     `uninstall.sh` (`tests/check_repo_integrity.py`).
 
+### `lib/common.sh` (shared helpers across all entry scripts)
+
+- **Source points:** `install.sh` (after top-level `readonly` constants), `uninstall.sh` (after
+  `SCRIPT_DIR`) and `enable-autologin.sh` (after `SCRIPT_DIR`). `run_login_mode`
+  (`lib/login-mode.sh`) sources `uninstall.sh` and `enable-autologin.sh` together in one privileged
+  shell, so `lib/common.sh` can be sourced more than once in the same shell.
+- **Shared settings & constants:** Declares `MACHINE_OWNER_FILE` (env-overridable default
+  `/etc/lightxdm/owner-uid`) and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
+  `readonly` so re-sourcing `lib/common.sh` stays safe. Also reads `SCRIPT_DIR`, `LOGIN_FILE`,
+  `EUID`, `SUDO_UID`, `SUDO_USER`, `PWD`, and test seam `LIGHTXDM_TRUSTED_ROOT`.
+- **Package & lint:** `/usr/share/lightxdm/lib/common.sh` (world-readable `0644`, required when
+  `uninstall.sh` re-sources it after dropping root); listed in `lint.sh` `scripts=()` and followed
+  by `shellcheck -x -a` from `install.sh`, `uninstall.sh` and `enable-autologin.sh`.
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `log` | `install.sh`, `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
+| `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`install.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
+| `is_past_lightxdm_template` | `preserve_dotfile` and `dotfile_match_state` (`install.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
+| `check_state_file_parents` | `ensure_safe_state_dir` (`install.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
+| `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
+| `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner`, `plan_install_owner` and `set_machine_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
+| `login_actor_uid` | `plan_install_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`), `change_autologin` (`enable-autologin.sh`) | Reads `EUID`, `SUDO_UID`, `SUDO_USER` |
+| `lock_machine_owner` | `require_machine_owner`, `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`install.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes caller-local `owner_lock_fd`; calls `root_controls_owner_path`, `inspect_machine_owner`, `log` |
+| `machine_owner_matches` | `require_machine_owner`, `plan_install_owner` and `claim_install_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_UID` |
+| `require_machine_owner` | `change_autologin` (`enable-autologin.sh`) | Reads `OWNER_NOTE`; calls `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner`, `log` |
+| `tty1_getty_ready` | `check_tty1_getty`, `diag_tty1_getty` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Writes caller variables named in `$1` and `$2` (`printf -v`) |
+| `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
+| `is_legacy_autologin_override` | `machine_login_is_fresh` and `configure_pam` (`install.sh`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` and `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
+| `dropin_enables_autologin` | `configure_pam` (`install.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
+| `json_escape` | `json_str` | None |
+| `json_str` | `json_str_or_null`, `json_string_array`, `install.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/sessions.sh`, `lib/preflight.sh`, `uninstall.sh`, `enable-autologin.sh` | None (calls `json_escape`) |
+| `json_str_or_null` | `install.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/sessions.sh`, `lib/preflight.sh`, `uninstall.sh`, `enable-autologin.sh` | None (calls `json_str`) |
+| `json_string_array` | `print_json_string_array`, `print_json_string_array` override (`install.sh`) | None (calls `json_str`) |
+| `print_json_string_array` | `preview_uninstall` (`uninstall.sh`), `show_status` (`enable-autologin.sh`) (`install.sh` overrides it with a keyed property printer) | None (calls `json_string_array`) |
+| `script_cmd` | `inspect_machine_owner`, `install.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `uninstall.sh` | Reads `SCRIPT_DIR` |
+| `doc_path` | `run_verify_session` and `install_main` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
+| `check_root` | `claim_install_owner` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
+| `pam_rules_awk` | `pam_has_keyring_rule`, `pam_auth_stack_problem`, `gnome_pam_precedes_registration` (`lib/status.sh`) | None |
+| `pam_has_keyring_rule` | `keyring_unlock_removed`, `pam_lines_to_add`, `configure_pam` and `saved_install_args` (`install.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` and `warn_remaining_keyring_pam` (`uninstall.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
+| `pam_auth_stack_problem` | `check_login_pam_auth` (`install.sh`), `validate_missing_login_pam_backup` (`uninstall.sh`) | None (calls `pam_rules_awk`) |
+| `publish_login_pam_file` | `write_keyring_pam_lines` and `configure_gnome_session_type` (`install.sh`), `restore_login_pam_backup` and `restore_login_pam` (`uninstall.sh`) | Reads `LOGIN_FILE` |
+
 ### `lib/status.sh` (extracted: installer status inspection)
 
 - **Source point:** `install.sh`, where `inspect_dotfile_status`..`show_install_status` stood —

@@ -11,7 +11,6 @@ OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
 LEGACY_OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
-readonly AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
 
 usage() {
   echo "Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
@@ -70,19 +69,6 @@ warn_keyring_unlock() {
   elif [[ -n "$LOGIN_KEYRING_WARNING" ]]; then
     echo "$LOGIN_KEYRING_WARNING"
   fi
-}
-
-dropin_enables_autologin() {
-  local file="$1" line enabled=0 LC_ALL=C
-  [[ -f "$file" && -r "$file" ]] || return 1
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $AUTOLOGIN_EXEC_RE ]]; then
-      enabled=1
-    elif [[ "$line" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]]; then
-      enabled=0
-    fi
-  done < "$file"
-  [[ $enabled -eq 1 ]]
 }
 
 verify_tty1_login() {
