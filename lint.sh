@@ -23,6 +23,7 @@ scripts=(
   lib/desktops.sh
   lib/paths.sh
   lib/display-managers.sh
+  lib/owner.sh
   lib/pam.sh
   lib/choices.sh
   lib/dotfiles.sh

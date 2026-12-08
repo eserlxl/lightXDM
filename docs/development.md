@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, display-managers.sh, uninstall-home.sh, uninstall-display-managers.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, display-managers.sh, owner.sh, uninstall-home.sh, uninstall-display-managers.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -83,15 +83,15 @@ lightXDM/
 
 `install.sh` is moving into modules under `lib/`, one per feature area: common (which also holds
 the JSON and TTY1 getty helpers), checks, desktops, choices, login-mode, guided, paths,
-display-managers, gpg, shell-hooks, dotfiles, pam, sessions, preflight, status, repair and
+display-managers, owner, gpg, shell-hooks, dotfiles, pam, sessions, preflight, status, repair and
 doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
 `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh` and
 `lib/login-mode.sh` are already extracted (completing the third extraction wave), and
 `lib/desktops.sh`, `lib/pam.sh`, `lib/choices.sh` and `lib/dotfiles.sh` are extracted
-(completing Wave 4). `lib/paths.sh` and `lib/display-managers.sh` are extracted (starting
-Wave 5). The remaining seam (owner/identity) and the `install_main` option-parser decision are
-planned under [Wave 5 (planned)](#wave-5-planned).
+(completing Wave 4). `lib/paths.sh`, `lib/display-managers.sh` and `lib/owner.sh` are extracted
+(completing Wave 5's three seams). The `install_main` option-parser decision is recorded under
+[Wave 5 (planned)](#wave-5-planned).
 `uninstall.sh` sources `lib/common.sh`, `lib/uninstall-home.sh` (target-home cleanup) and
 `lib/uninstall-display-managers.sh` (display-manager rollback, starting uninstall wave 2) while
 keeping PAM, autologin, Polkit, preview collectors and `main` in `uninstall.sh`. The split of its
@@ -117,8 +117,8 @@ PAM keyring rules/backups/GNOME session-type configuration (`lib/pam.sh`), insta
 install-choices persistence/`.pacnew` tracking/`--update` arguments (`lib/choices.sh`),
 installer user state/dotfile preservation/installation/pending updates (`lib/dotfiles.sh`),
 installer shared home/state path and permission guards (`lib/paths.sh`), installer
-display-manager handover and rollback records (`lib/display-managers.sh`), uninstall
-target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager rollback
+display-manager handover and rollback records (`lib/display-managers.sh`), installer desktop
+account identity and machine login owner (`lib/owner.sh`), uninstall target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager rollback
 (`lib/uninstall-display-managers.sh`) are already extracted.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
@@ -138,7 +138,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
   `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `lib/desktops.sh`, `lib/pam.sh`,
-  `lib/choices.sh`, `lib/dotfiles.sh`, `lib/paths.sh`, `lib/display-managers.sh`,
+  `lib/choices.sh`, `lib/dotfiles.sh`, `lib/paths.sh`, `lib/display-managers.sh`, `lib/owner.sh`,
   `lib/uninstall-home.sh` and `lib/uninstall-display-managers.sh` are listed
   in `scripts=()` in `lint.sh` (checked
   by its `git ls-files` completeness check). `lint.sh` checks
@@ -164,8 +164,10 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
     `dotfiles/`, `lib/`).
   - `tests/cases/packages.sh`: `$qemu_fixture` (symlinks `install.sh` + `lib/`), `$past_repo`
     (`install.sh`, `uninstall.sh`, `enable-autologin.sh`, `dotfiles/`, `polkit/`, `lib/`),
-    `set_owner_cli_case`'s `$root/sim` (`sed`-patched `install.sh` + symlinked `lib/`, patching
-    `$EUID` only in `install.sh` for `--set-owner`).
+    `set_owner_cli_case`'s `$root/sim` (`sed`-patched `install.sh` and `lib/owner.sh` in a real
+    `lib/` directory that symlinks every other `lib/*.sh`, patching `$EUID` only in those two files
+    for `--set-owner`; its guard fails on every host unless `set_machine_owner()` is defined in one
+    of them).
   - `tests/cases/login.sh`: `$lm_case/sim` (`install.sh`, `lib/`, `pam/gnome-session-type.conf`,
     and `sed`-patched `uninstall.sh` and `enable-autologin.sh`; the `uninstall.sh` patch only runs
     `--keyring-only`).
@@ -205,14 +207,14 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `is_past_lightxdm_template` | `preserve_dotfile` and `dotfile_match_state` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
-| `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `set_machine_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
-| `login_actor_uid` | `plan_install_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`), `change_autologin` (`enable-autologin.sh`) | Reads `EUID`, `SUDO_UID`, `SUDO_USER` |
-| `lock_machine_owner` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`install.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes caller-local `owner_lock_fd`; calls `root_controls_owner_path`, `inspect_machine_owner`, `log` |
-| `machine_owner_matches` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `claim_install_owner` (`install.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_UID` |
+| `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `set_machine_owner` (`lib/owner.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
+| `login_actor_uid` | `plan_install_owner` (`lib/owner.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`), `change_autologin` (`enable-autologin.sh`) | Reads `EUID`, `SUDO_UID`, `SUDO_USER` |
+| `lock_machine_owner` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`lib/owner.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes caller-local `owner_lock_fd`; calls `root_controls_owner_path`, `inspect_machine_owner`, `log` |
+| `machine_owner_matches` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `claim_install_owner` (`lib/owner.sh`), `show_install_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_UID` |
 | `require_machine_owner` | `change_autologin` (`enable-autologin.sh`) | Reads `OWNER_NOTE`; calls `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner`, `log` |
 | `tty1_getty_ready` | `check_tty1_getty`, `diag_tty1_getty` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Writes caller variables named in `$1` and `$2` (`printf -v`) |
 | `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
-| `is_legacy_autologin_override` | `machine_login_is_fresh` (`install.sh`), `configure_pam` (`lib/pam.sh`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` and `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
+| `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` and `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
 | `json_escape` | `json_str` | None |
 | `json_str` | `json_str_or_null`, `json_string_array`, `install.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/sessions.sh`, `lib/preflight.sh`, `uninstall.sh`, `enable-autologin.sh` | None (calls `json_escape`) |
@@ -221,7 +223,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `print_json_string_array` | `preview_uninstall` (`uninstall.sh`), `show_status` (`enable-autologin.sh`) (`install.sh` overrides it with a keyed property printer) | None (calls `json_string_array`) |
 | `script_cmd` | `inspect_machine_owner`, `install.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `uninstall.sh` | Reads `SCRIPT_DIR` |
 | `doc_path` | `run_verify_session` and `install_main` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
-| `check_root` | `claim_install_owner` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
+| `check_root` | `claim_install_owner` (`lib/owner.sh`), `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
 | `pam_rules_awk` | `pam_has_keyring_rule`, `pam_auth_stack_problem`, `gnome_pam_precedes_registration` (`lib/status.sh`) | None |
 | `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` and `warn_remaining_keyring_pam` (`uninstall.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
 | `pam_auth_stack_problem` | `check_login_pam_auth` (`lib/pam.sh`), `validate_missing_login_pam_backup` (`uninstall.sh`) | None (calls `pam_rules_awk`) |
@@ -432,7 +434,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `unrecord_shell_hooks` | `apply_shell_hook` (`remove`) | None (uses `state_path_is_safe` in `lib/paths.sh`) |
 | `shell_has_tty1_hook` | `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME`; calls `shell_file_has_trigger` (`lib/status.sh`) |
 | `print_shell_snippet` | `install_main` (`--shell-snippet`), `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `shell_file_has_trigger` and `managed_shell_hook_is_current` (`lib/status.sh`) | Reads `SCRIPT_DIR` |
-| `resolve_setup_shell` | `validate_setup_shell`, `apply_shell_hook`, `install_main`, `run_recover` (`lib/repair.sh`) | None (uses `desktop_user` in `install.sh`) |
+| `resolve_setup_shell` | `validate_setup_shell`, `apply_shell_hook`, `install_main`, `run_recover` (`lib/repair.sh`) | None (uses `desktop_user` in `lib/owner.sh`) |
 | `check_shell_hook_path_safe` | `_validate_shell_hook_remove_candidates`, `validate_setup_shell`, `apply_shell_hook` | None (wraps `_check_home_relpath_safe` in `install.sh`, reading `HOME`) |
 | `check_shell_hook_markers` | `_validate_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `shell_hook_file_state` (`lib/status.sh`) | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (wraps `_check_fenced_block_markers` in `install.sh`) |
 | `_is_safe_shell_hook_relpath` | `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` | None |
@@ -441,7 +443,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `validate_setup_shell` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `install_main`, `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics.sh` | Reads `HOME`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 | `_write_managed_shell_hook_block` | `refresh_managed_shell_hooks_on_update`, `apply_shell_hook` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (wraps `_write_managed_fenced_block` in `install.sh`) |
 | `_infer_managed_shell_hook_kind` | `refresh_managed_shell_hooks_on_update` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
-| `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `install_main` (`--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user` (`install.sh`), `state_path_is_safe` (`lib/paths.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
+| `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `install_main` (`--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user` (`lib/owner.sh`), `state_path_is_safe` (`lib/paths.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
 | `apply_shell_hook` | `install_main` (standalone `--setup-shell`, combined preview and live install), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 
 ### `lib/gpg.sh` (extracted: GPG pinentry and agent configuration)
@@ -576,8 +578,9 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `check_xauthority`, as well as externally by `run_fix` in `lib/repair.sh`). Whole-`lib/`
   copy/symlink fixtures auto-include `lib/checks.sh`; `tests/cases/home-files.sh` overrides
   `xauthority_file_is_owned` after sourcing `install.sh` (unaffected); `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` for `--set-owner`
-  and symlinks `lib/` (unaffected); `LIGHTXDM_KEYRING_LINES` stays in `install.sh`.
+  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  for `--set-owner` and symlinks the other `lib/*.sh` (unaffected); `LIGHTXDM_KEYRING_LINES` stays
+  in `install.sh`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
@@ -599,7 +602,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `xauthority_lock_stat` | `inspect_xauthority_locks`, `clear_xauthority_locks` | None |
 | `inspect_xauthority_locks` | `clear_xauthority_locks`, `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `EPOCHSECONDS`; writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS`; calls `xauthority_lock_stat` (`lib/checks.sh`), `move_aside_cmd` (`lib/paths.sh`) |
 | `clear_xauthority_locks` | `run_fix` (`lib/repair.sh`) | Reads and writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` via `inspect_xauthority_locks`; calls `xauthority_lock_stat` |
-| `check_xauthority` | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `EUID`, `HOME` (plus `XAUTHORITY_FILE`/`XAUTHORITY` via `resolve_xauthority_file`); scopes `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` local; writes caller variable named in `$1` (`printf -v`) or stdout; calls `desktop_user` (`install.sh`), `move_aside_cmd` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`); carries `SC2016` |
+| `check_xauthority` | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `EUID`, `HOME` (plus `XAUTHORITY_FILE`/`XAUTHORITY` via `resolve_xauthority_file`); scopes `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` local; writes caller variable named in `$1` (`printf -v`) or stdout; calls `desktop_user` (`lib/owner.sh`), `move_aside_cmd` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`); carries `SC2016` |
 
 ### `lib/preflight.sh` (extracted: pre-install readiness checks)
 
@@ -634,13 +637,14 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `run_preflight` and assigned/read in `run_preflight_checks`, and `_CUSTOM_SESSION_*` carry a
   leading `_`, so standalone ShellCheck does not flag them.) Whole-`lib/` copy/symlink fixtures
   auto-include `lib/preflight.sh`; `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh`
-  patches `$EUID` only in `install.sh` for `--set-owner` and symlinks `lib/` (unaffected);
+  patches `$EUID` only in `install.sh` and `lib/owner.sh` for `--set-owner` and symlinks the other
+  `lib/*.sh` (unaffected);
   `LIGHTXDM_KEYRING_LINES` stays in `install.sh`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`) and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `state_path_is_safe`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `print_json_string_array`) |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`), `lib/owner.sh` (`desktop_user`) and `install.sh` helpers (`check_home_dir_safe`, `state_path_is_safe`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `print_json_string_array`) |
 
 ### `lib/guided.sh` (extracted: interactive guided onboarding wizard)
 
@@ -649,7 +653,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   Wave 3 modules placed between `_resolve_env_shell_hook_relpath` and `lib/doctor.sh`). All
   top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** Reads `HOME`, `DESKTOP_USER` (set by
-  `resolve_desktop_user` in `install.sh`) and `OWNER_NOTE` (scoped local and set by
+  `resolve_desktop_user` in `lib/owner.sh`) and `OWNER_NOTE` (scoped local and set by
   `plan_install_owner 1 1`). Scopes `detected_des` and `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`
   local so `run_preflight_checks` (`lib/preflight.sh`) populates them for the Step 1 menu,
   and scopes `SAVED_CHOICES_*`, `SESSION_ENTRY_*`, `shared_login`/`claim_owner`/`claim_pending`/
@@ -670,16 +674,17 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
     `SESSION_ENTRY_*` local lines (scoped for `parse_desktop_session_entry` in `lib/sessions.sh`;
     only `SESSION_ENTRY_EXEC_CMD` is read).
   - `claim_owner`, `claim_pending`, `install_uid` (scoped for `plan_install_owner 1 1` in
-    `install.sh`; only `shared_login` and `OWNER_NOTE` are read).
+    `lib/owner.sh`; only `shared_login` and `OWNER_NOTE` are read).
   - `SHELL_HOOK_STATUS_TEXT` (scoped for `inspect_shell_hook_status` in `lib/status.sh`).
   (`_CUSTOM_SESSION_LABELS` carries a leading `_` so standalone ShellCheck does not flag it.)
   Whole-`lib/` copy/symlink fixtures auto-include `lib/guided.sh`; `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` for `--set-owner`
-  and symlinks `lib/` (unaffected); `LIGHTXDM_KEYRING_LINES` stays in `install.sh`.
+  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  for `--set-owner` and symlinks the other `lib/*.sh` (unaffected); `LIGHTXDM_KEYRING_LINES` stays
+  in `install.sh`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), and `resolve_desktop_user`, `plan_install_owner`, `main` (`install.sh`) |
+| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `resolve_desktop_user`, `plan_install_owner` (`lib/owner.sh`), and `main` (`install.sh`) |
 
 ### `lib/login-mode.sh` (extracted: login-mode switching and privileged system path checks)
 
@@ -740,7 +745,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `run_login_mode`; `owner_lock_fd` uses `${owner_lock_fd:-0}` so standalone ShellCheck does not
   emit `SC2154`.) Whole-`lib/` copy/symlink fixtures (including `$lm_case/sim` in
   `tests/cases/login.sh` and `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh`, which
-  patches `$EUID` only in `install.sh` for `--set-owner`) auto-include `lib/login-mode.sh`;
+  patches `$EUID` only in `install.sh` and `lib/owner.sh` for `--set-owner`) auto-include
+  `lib/login-mode.sh`;
   `tests/cases/login.sh` and `tests/cases/uninstall.sh` override `_login_mode_sudo_script` and
   `tests/cases/packages.sh` calls `check_install_login_paths` after sourcing `install.sh`
   (unaffected); `LIGHTXDM_KEYRING_LINES` remains in `install.sh` (and `uninstall.sh`).
@@ -758,7 +764,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `_login_mode_check_dropin_paths` | `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
 | `_login_mode_check_state_target` | `check_password_login_paths`, `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `_resolve_password_keyring_backend` | `run_login_mode` (`lib/login-mode.sh`), `install_main` (`install.sh`, `--pam-only` and live install) | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file`, `read_pam_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
-| `run_login_mode` | `install_main` (`--login-mode autologin\|password`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`) and `install.sh` helpers (`plan_install_owner`, `authenticate_sudo`) |
+| `run_login_mode` | `install_main` (`--login-mode autologin\|password`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`), `lib/owner.sh` (`plan_install_owner`) and `install.sh` helpers (`authenticate_sudo`) |
 | `check_password_login_paths` | `run_login_mode`, `check_install_login_paths`, `configure_password_login` | Reads `SCRIPT_DIR`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`; calls `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `needs_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_login_paths` | `install_main` (`install.sh`), `tests/cases/packages.sh` | Reads `PAM_KEYRING_STATE`; scopes `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local for `select_keyring_pam_rules`/`plan_keyring_pam_edits`; calls `_login_mode_check_dropin_paths`, `check_password_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs`, and `require_login_pam_file`, `check_login_pam_auth`, `select_keyring_pam_rules`, `plan_keyring_pam_edits`, `backup_login_pam_file`, `configure_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_pam_state_target` | `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`, `check_install_directory`, `_lm_test_path`, `log`) |
@@ -796,8 +802,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `targets` is both read and modified via nameref, and `UPDATE_RUN`/`PACMAN_DB_DIR` use default
   expansions). Whole-`lib/` copy/symlink fixtures auto-include `lib/desktops.sh`;
   `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in
-  `install.sh` for `--set-owner` and symlinks `lib/` (unaffected); tests that source `install.sh`
-  and call or override `detect_de`, `de_label`, `prompt_de_selection`,
+  `install.sh` and `lib/owner.sh` for `--set-owner` and symlinks the other `lib/*.sh`
+  (unaffected); tests that source `install.sh` and call or override `detect_de`, `de_label`, `prompt_de_selection`,
   `prompt_detected_de_selection`, `list_packages`, `install_packages` and `update_package_plan`
   (`tests/run.sh`, `tests/docker-arch.sh`, `tests/qemu-arch.sh`,
   `tests/cases/{cli,login,packages,sessions,uninstall}.sh`) work unchanged;
@@ -877,8 +883,9 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   existing inline directives (`UPDATE_RUN` and `XDG_*` use default expansions; `result` in
   `dotfile_update_targets` is modified via nameref without triggering `SC2034`). Whole-`lib/`
   copy/symlink fixtures auto-include `lib/dotfiles.sh`; `set_owner_cli_case`'s `$root/sim` in
-  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` for `--set-owner` and symlinks
-  `lib/` (unaffected, because `--set-owner` never calls `run_dotfile_updates`); tests that source
+  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` for
+  `--set-owner` and symlinks the other `lib/*.sh` (unaffected, because `--set-owner` never calls
+  `run_dotfile_updates`); tests that source
   `install.sh` and call or override `user_state_file`, `recorded_dotfile_sum`, `record_dotfile`,
   `dotfile_unchanged`, `copy_dotfile`, `copy_dotfiles` and `run_dotfile_updates` (`tests/run.sh`,
   `tests/cases/{diagnostics,home-files,login,options-rollback,packages,sessions,uninstall}.sh`) work
@@ -965,7 +972,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `installing_template`/`INSTALL_SESSION_GNOME_TEMPLATE`/`PREVIEW_INSTALLS_PACKAGES`/`UPDATE_*` use
   default expansions so standalone ShellCheck does not flag them.) Whole-`lib/` copy/symlink
   fixtures auto-include `lib/pam.sh`; `set_owner_cli_case`'s `$root/sim` in
-  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and symlinks `lib/` (unaffected);
+  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` and symlinks
+  the other `lib/*.sh` (unaffected);
   `LIGHTXDM_KEYRING_LINES` and `PAM_{KWALLET,GNOME_KEYRING}_{AUTH,SESSION}` stay `readonly` in
   `install.sh` (preserving `tests/cases/sessions.sh` Case 56's `sed` comparison against
   `uninstall.sh`); tests that source `install.sh` and call or override `read_pam_file`,
@@ -978,10 +986,10 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed` (`lib/pam.sh`), `machine_login_is_fresh` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
-| `read_pam_file` | `check_login_pam_auth`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam` (`lib/pam.sh`), `machine_login_is_fresh` (`install.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
+| `read_pam_file` | `check_login_pam_auth`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
 | `check_login_pam_auth` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_auth_stack_problem` and `log` (`lib/common.sh`) |
 | `read_pam_state_file` | `configure_pam`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
 | `read_pam_backup_file` | `backup_login_pam_file`, `pam_lines_to_remove`, `login_file_replaced_by_package` (`lib/choices.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
@@ -1063,15 +1071,15 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   `lib/choices.sh`, and `shared_login` uses `${shared_login:-1}`, so standalone ShellCheck does not
   flag them.) Whole-`lib/` copy/symlink fixtures auto-include `lib/choices.sh`;
   `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in
-  `install.sh` and symlinks `lib/` (unaffected); tests that source `install.sh` and call or
-  override `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`,
+  `install.sh` and `lib/owner.sh` and symlinks the other `lib/*.sh` (unaffected); tests that source
+  `install.sh` and call or override `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`,
   `login_file_replaced_by_package`, `login_pacnew_logged`, `start_update_run`, `record_login_base`
   and `saved_install_args` (`tests/cases/{home-files,login,packages}.sh`) work unchanged;
   `LIGHTXDM_KEYRING_LINES` stays in `install.sh`.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh`, `preview_install` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
+| `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `preview_install` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
 | `install_choices_readable` | `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
 | `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` and `install_main` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/packages.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
 | `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `install_main` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/packages.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
@@ -1123,8 +1131,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   - `# shellcheck disable=SC2034` on the `HOME_LINK_SESSION_HOME`/`HOME_LINK_SESSION_GNUPGHOME`
     assignment in `follow_home_link` (read by `lib/gpg.sh`).
   Whole-`lib/` copy/symlink fixtures auto-include `lib/paths.sh`. `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and symlinks `lib/`;
-  it is unaffected: `--set-owner` returns before `install_main` calls `follow_home_link`, so
+  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  and symlinks the other `lib/*.sh`; it is unaffected: `--set-owner` returns before `install_main` calls `follow_home_link`, so
   `home_link_refusal`'s `$EUID -ne 0` never runs there (reaching it needs an untrusted home link,
   which that fixture does not build). Tests that source `install.sh` and call
   `check_home_dir_safe`, `check_dotfile_dir_writable`, `state_path_is_safe`,
@@ -1138,10 +1146,10 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `run_fix` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
 | `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state` (`lib/dotfiles.sh`), `tests/cases/packages.sh` | Reads `HOME` |
 | `check_dotfile_copyable` | `preserve_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
-| `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `pause_marker_remedy`, `run_fix` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`install.sh`) |
+| `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `pause_marker_remedy`, `run_fix` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`lib/owner.sh`) |
 | `check_dotfile_dir_writable` | `check_dotfile_copyable`, `update_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `check_install_choices_path` (`lib/choices.sh`), `_collect_shell_hook_remove_candidates` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `check_pause_marker_removable`, `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics.sh` | Reads `XDG_STATE_HOME`, `PERM_FIX`; writes `PATH_ISSUE_AT`, `PERM_ADVICE`; calls `perm_fix`, `log` (`lib/common.sh`) |
 | `follow_home_link` | `check_home_dir_safe`, `install_main` (`install.sh`) | Reads `HOME`, `EUID`, `HOME_LINK_REAL`; writes `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME`; calls `home_link_is_trusted` (`lib/common.sh`) |
-| `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`install.sh`) |
+| `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) |
 | `check_home_dir_safe` | `check_user_template_dirs`, `install_main` (`install.sh`), `desktop_session_missing_reason` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/{cli,diagnostics}.sh` | Reads `HOME`; calls `follow_home_link`, `home_link_refusal`, `log` (`lib/common.sh`) |
 | `check_user_template_dirs` | `init_xinitrc_template`, `prepare_install_session`, `desktop_session_missing_reason` (`lib/sessions.sh`) | Reads `HOME`; calls `check_home_dir_safe`, `log` (`lib/common.sh`) |
 | `move_aside_cmd` (Run 2) | `display_manager_unit_file` (`lib/display-managers.sh`), `inspect_xauthority_locks`, `check_xauthority` (`lib/checks.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
@@ -1203,43 +1211,14 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `disable_display_managers` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
 | `detect_enabled_dms` (Run 3) | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
 
-### Wave 5 (planned)
+### `lib/owner.sh` (extracted: desktop account identity and machine login owner)
 
-Wave 5 moves the three seams the Wave 4 sections reserve: the shared home/state path guards
-(`paths`), owner/identity, and the display-manager handover. It also records where two stray
-helpers go and decides how `install_main` parses its options. The `paths` seam is extracted as
-`lib/paths.sh` (section above, which also took `move_aside_cmd`), and the display-manager handover
-as `lib/display-managers.sh` (section above). The two stray helpers have moved:
-`keyring_unlock_removed` to `lib/pam.sh` and `enable_autologin` to `lib/login-mode.sh` (sections
-above). `lib/owner.sh` below is not extracted yet.
-Function ranges are named by first..last function as they stand in `install.sh` today.
-
-- **Rules carried from Waves 1–4:** each module holds functions only, moved unchanged. The one
-  exception is the stray `# Disable any installed display managers` comment above
-  `enable_autologin`, which went back above `disable_display_managers`. The module's
-  `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Top-level
-  constants and state (`DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS`,
-  `DM_STATE_FILE`, the PAM constants, `LIGHTXDM_KEYRING_LINES` and `DESKTOP_USER=""` with its
-  comment) stay in `install.sh`. All top-level sourcing still finishes before `main "$@"` runs.
-- **Per extraction:** add the module to `lint.sh` `scripts=()`, the Project Structure `lib/`
-  comment, the Packaging list and the Lint entries bullet. Then replace its "(planned)" subsection
-  with a ``### `lib/<name>.sh` (extracted: ...)`` section in the Wave 4 format. `check_module_docs`
-  (`tests/check_repo_integrity.py`) fails as soon as the file is tracked without them. Every
-  whole-`lib/` copy/symlink fixture picks up the new module automatically. The one exception is
-  `set_owner_cli_case`, below.
-- **Order:** `lib/paths.sh` and `lib/display-managers.sh` first, since neither holds a `$EUID`
-  comparison on the `--set-owner` path. `lib/owner.sh` comes last, in the same commit as its
-  fixture change.
-- **Whole-file checks:** the `$EUID` comparisons in `install.sh` outside `install_main` sit at
-  `desktop_user` and `set_machine_owner` (twice); `home_link_refusal`'s moved to `lib/paths.sh`.
-  The display-manager range (now `lib/display-managers.sh`) had none.
-
-#### `lib/owner.sh` (planned: desktop account identity and machine login owner)
-
-- **Source point:** where `desktop_user` stands, right after `check_keyring_unlocked` and the
-  top-level `DESKTOP_USER=""` (which stays in `install.sh` as entry-script state). It goes right
-  before `run_verify_session` (`keyring_unlock_removed`, which stood between them, is now in `lib/pam.sh`).
-  **Run 1** is `desktop_user`..`set_machine_owner`.
+- **Source point:** `install.sh`, where `desktop_user` stood, replaced by
+  `. "$(dirname "${BASH_SOURCE[0]}")/lib/owner.sh"` right after `check_keyring_unlocked` and the
+  top-level `DESKTOP_USER=""` (which stays in `install.sh` with its comment as entry-script state)
+  and right before `run_verify_session` (`keyring_unlock_removed`, which stood between them, is in
+  `lib/pam.sh`). The module holds one run: **Run 1** is `desktop_user`..`set_machine_owner` (with
+  their leading comments). All top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** reads `EUID`, `SUDO_USER`,
   `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID` and `OWNER_NOTE`, which `lib/common.sh` declares or
   writes. `machine_login_is_fresh` reads the `install.sh` constants `DM_STATE_FILE`,
@@ -1256,34 +1235,40 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   create the owner directory or read root-only login paths. `set_machine_owner` writes only as
   root and only when `preview == 0`. `write_machine_owner` runs its command prefix (`sudo` from
   `install_main`, none from `set_machine_owner`).
-- **Lint:** standalone ShellCheck is expected to want `SC2034` on the `shared_login`/`claim_owner`
-  assignments in `plan_install_owner` and `claim_install_owner` (read only in `install_main`). It
-  is also expected to want `SC2154` on `non_interactive` in `claim_install_owner`, as the docs
-  above require for lowercase caller locals. Confirm this when moving.
+- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/owner.sh` (`0644`, auto-packaged by
+  `aur/aurgen.install.yaml`'s `lib:` section and verified by `check_launcher_paths` as a module
+  sourced by `install.sh`); listed in `lint.sh` `scripts=()` (checked standalone and via
+  `shellcheck -x -a install.sh`). Standalone ShellCheck requires two new annotations (no existing
+  inline directives are carried):
+  - `# shellcheck disable=SC2154` before the first `authenticate_sudo "$non_interactive" ...` in
+    `claim_install_owner` (`install_main`'s lowercase local; ShellCheck reports it once, so the
+    second call needs none).
+  - `# shellcheck disable=SC2034` on the `shared_login=1 claim_owner=1` after `fresh_rc -eq 0` in
+    `claim_install_owner` (`main`'s locals, read outside the module; ShellCheck reports each
+    variable once, so the other assignments in `plan_install_owner` and `claim_install_owner` need
+    none).
+  Whole-`lib/` copy/symlink fixtures auto-include `lib/owner.sh`. Tests that source `install.sh`
+  and call `desktop_user` (`tests/cases/options-rollback.sh`) work unchanged.
 - **`set_owner_cli_case` dependency (`tests/cases/packages.sh`):** the case needs a root runner. It
-  uses real root, else `unshare -r`, else a `$root/sim` copy. The copy sed-patches
-  `$EUID -eq 0`→`-ge 0` and `$EUID -ne 0`→`-lt 0` in `install.sh` only and symlinks `lib/`
-  unpatched. On the `--set-owner` path, `install_main` returns at `set_machine_owner` before any
-  other `$EUID` check. `set_machine_owner` holds the only two comparisons the patch must reach (the
-  root create-and-lock branch, and the "Run sudo ... --set-owner" refusal). Its `lib/common.sh`
-  callees (`inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log`) and
-  `write_machine_owner` compare none. `desktop_user` and `home_link_refusal` hold patched
-  comparisons too, but `--set-owner` never reaches them. Moving `set_machine_owner` into an
-  unpatched `lib/owner.sh` sends the sim's root-mode cases down the non-root branch (rc 1), so they
-  fail. That happens only on a host that takes the sim branch (not root, no `unshare -r`). As root
-  or with `unshare -r` the sim never runs, and the move passes without any visible failure.
-- **Decision (recommended):** move the whole run, `set_machine_owner` included, into
-  `lib/owner.sh`. In the same commit, fix the fixture. Build `$root/sim/lib` as a directory that
-  holds a sed-patched `lib/owner.sh` (same two expressions) and symlinks to the other `lib/*.sh`.
-  Add a host-independent guard that fails the case unless the file defining `set_machine_owner()`
-  is one the sim branch patches. The guard turns a later move into a failure on every host;
-  mutation-check it by pointing it at an unpatched file. Reasons: `set_machine_owner` shares
-  `MACHINE_OWNER_*` state, `lock_machine_owner` and `write_machine_owner` with the plan/claim
-  helpers, so leaving it behind splits the owner area to suit a test. The guard also documents the
-  constraint in the test, where the next mover will see it.
-- **Rejected alternative:** keep `set_machine_owner` and `desktop_user` in `install.sh`. It needs
-  no fixture change. But the constraint stays invisible, so the next person to move them hits the
-  same silent break. `desktop_user` does not need to stay in any case: `--set-owner` never calls it.
+  uses real root, else `unshare -r`, else a `$root/sim` copy. On the `--set-owner` path,
+  `install_main` returns at `set_machine_owner` before any other `$EUID` check.
+  `set_machine_owner` holds the only two comparisons the patch must reach (the root
+  create-and-lock branch, and the "Run sudo ... --set-owner" refusal). Its `lib/common.sh` callees
+  (`inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log`) and `write_machine_owner`
+  compare none. `desktop_user` (patched) and `home_link_refusal` (`lib/paths.sh`, unpatched)
+  compare `$EUID` too, but `--set-owner` never reaches them. The copy sed-patches `$EUID -eq 0`→`-ge 0` and
+  `$EUID -ne 0`→`-lt 0` in the files of its `sim_patched` list (`install.sh` and `lib/owner.sh`)
+  and builds `$root/sim/lib` as a real directory holding the patched `lib/owner.sh` and symlinks to
+  every other `lib/*.sh`. An unpatched `lib/owner.sh` would send the sim's root-mode cases down the
+  non-root branch (rc 1), but only on a host that takes the sim branch (not root, no
+  `unshare -r`); as root or with `unshare -r` the sim never runs. So the case first checks, on
+  every host, that exactly one of `install.sh` and `lib/*.sh` defines `set_machine_owner()` and
+  that this file is in `sim_patched`, and fails otherwise. A later move of `set_machine_owner`
+  therefore fails everywhere until the sim patches its new file.
+- **Why the whole run moved:** `set_machine_owner` shares `MACHINE_OWNER_*` state,
+  `lock_machine_owner` and `write_machine_owner` with the plan/claim helpers, so leaving it (or
+  `desktop_user`, which `--set-owner` never calls) in `install.sh` would split the owner area to
+  suit a test and keep the fixture constraint invisible.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
@@ -1291,9 +1276,42 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 | `resolve_desktop_user` | `plan_install_owner`, `run_guided_wizard` (`lib/guided.sh`) | Reads `EUID`; writes `DESKTOP_USER` (`install_main`'s local copy); calls `desktop_user`, `log` (`lib/common.sh`) |
 | `machine_login_is_fresh` | `plan_install_owner`, `claim_install_owner` | Reads `DM_STATE_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LIGHTXDM_KEYRING_LINES`; calls `install_choices_file` (`lib/choices.sh`), `pam_path_needs_sudo` and `read_pam_file` (`lib/pam.sh`), `is_legacy_autologin_override` (`lib/common.sh`) |
 | `plan_install_owner` | `install_main` (`install.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_login_mode` (`lib/login-mode.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `MACHINE_OWNER_UID`; reads and writes `main`'s `install_uid`, `shared_login`, `claim_owner`, `claim_pending`; writes `OWNER_NOTE`; calls `resolve_desktop_user`, `machine_login_is_fresh`, `login_actor_uid`, `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner` (`lib/common.sh`) |
-| `claim_install_owner` | `install_main` | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
-| `write_machine_owner` (subshell) | `set_machine_owner`, `install_main` (with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
-| `set_machine_owner` | `install_main` (`--set-owner`, through `set_owner_cli_case` in `tests/cases/packages.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
+| `claim_install_owner` | `install_main` (`install.sh`) | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
+| `write_machine_owner` (subshell) | `set_machine_owner`, `install_main` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
+| `set_machine_owner` | `install_main` (`install.sh`, `--set-owner`, through `set_owner_cli_case` in `tests/cases/packages.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
+
+### Wave 5 (planned)
+
+Wave 5 moves the three seams the Wave 4 sections reserve: the shared home/state path guards
+(`paths`), owner/identity, and the display-manager handover. It also records where two stray
+helpers go and decides how `install_main` parses its options. The `paths` seam is extracted as
+`lib/paths.sh` (section above, which also took `move_aside_cmd`), and the display-manager handover
+as `lib/display-managers.sh` (section above). The two stray helpers have moved:
+`keyring_unlock_removed` to `lib/pam.sh` and `enable_autologin` to `lib/login-mode.sh` (sections
+above). The owner/identity seam is extracted as `lib/owner.sh` (section above), in the same
+commit as its `set_owner_cli_case` fixture change.
+Function ranges are named by first..last function as they stand in `install.sh` today.
+
+- **Rules carried from Waves 1–4:** each module holds functions only, moved unchanged. The one
+  exception is the stray `# Disable any installed display managers` comment above
+  `enable_autologin`, which went back above `disable_display_managers`. The module's
+  `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Top-level
+  constants and state (`DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS`,
+  `DM_STATE_FILE`, the PAM constants, `LIGHTXDM_KEYRING_LINES` and `DESKTOP_USER=""` with its
+  comment) stay in `install.sh`. All top-level sourcing still finishes before `main "$@"` runs.
+- **Per extraction:** add the module to `lint.sh` `scripts=()`, the Project Structure `lib/`
+  comment, the Packaging list and the Lint entries bullet. Then replace its "(planned)" subsection
+  with a ``### `lib/<name>.sh` (extracted: ...)`` section in the Wave 4 format. `check_module_docs`
+  (`tests/check_repo_integrity.py`) fails as soon as the file is tracked without them. Every
+  whole-`lib/` copy/symlink fixture picks up the new module automatically. The one exception is
+  `set_owner_cli_case` (see the `lib/owner.sh` section above).
+- **Order:** `lib/paths.sh` and `lib/display-managers.sh` first, since neither holds a `$EUID`
+  comparison on the `--set-owner` path. `lib/owner.sh` comes last, in the same commit as its
+  fixture change.
+- **Whole-file checks:** `install.sh` holds no `$EUID` comparison outside `install_main` any
+  more: `desktop_user`'s and `set_machine_owner`'s (twice) moved to `lib/owner.sh`, and
+  `home_link_refusal`'s to `lib/paths.sh`. The display-manager range (now
+  `lib/display-managers.sh`) had none.
 
 #### Stays in `install.sh` after Wave 5
 

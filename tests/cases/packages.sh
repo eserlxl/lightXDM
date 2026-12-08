@@ -6613,10 +6613,28 @@ set_owner_cli_case() (
   local out_f="$TMP_DIR/set_owner_cli/stdout" err_f="$TMP_DIR/set_owner_cli/stderr"
   local out="" err="" rc=0 owner="" dir="" bad_arg="" bad_acct="" corrupt_val=""
   local old_umask="" before_inode="" after_inode="" temps=""
+  local owner_def="" sim_file="" lib_file=""
   local -a root_runner=() extra_argv=()
+  # The sim branch below patches $EUID only in these files. set_machine_owner holds the two
+  # comparisons --set-owner reaches, so its file must be one of them on every host, or the sim's
+  # root-mode cases take the non-root branch and fail only where the sim runs.
+  local -a sim_patched=(install.sh lib/owner.sh)
   rm -rf -- "$root"
   mkdir -p "$bin" "$root/home"
   trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+
+  owner_def="$(cd "$REPO_ROOT" && grep -l -- '^set_machine_owner() {' install.sh lib/*.sh)" || true
+  if [[ -z "$owner_def" || "$owner_def" == *$'\n'* ]]; then
+    echo "set_machine_owner() must be defined in exactly one of install.sh, lib/*.sh (found: '$owner_def')"
+    return 1
+  fi
+  for sim_file in "${sim_patched[@]}" ""; do
+    [[ "$sim_file" == "$owner_def" ]] && break
+  done
+  if [[ -z "$sim_file" ]]; then
+    echo "set_machine_owner() is defined in $owner_def, which the sim does not patch (${sim_patched[*]})"
+    return 1
+  fi
 
   cat >"$bin/getent" <<'EOF'
 #!/usr/bin/env bash
@@ -6640,11 +6658,15 @@ EOF
   elif [[ $can_unshare -eq 1 ]]; then
     root_runner=(unshare -r bash "$REPO_ROOT/install.sh")
   else
-    mkdir -p "$root/sim"
-    # shellcheck disable=SC2016  # literal bash text matched in sed
-    sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
-      "$REPO_ROOT/install.sh" >"$root/sim/install.sh"
-    ln -s "$REPO_ROOT/lib" "$root/sim/lib"
+    mkdir -p "$root/sim/lib"
+    for sim_file in "${sim_patched[@]}"; do
+      # shellcheck disable=SC2016  # literal bash text matched in sed
+      sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+        "$REPO_ROOT/$sim_file" >"$root/sim/$sim_file"
+    done
+    for lib_file in "$REPO_ROOT"/lib/*.sh; do
+      [[ -e "$root/sim/lib/${lib_file##*/}" ]] || ln -s "$lib_file" "$root/sim/lib/${lib_file##*/}"
+    done
     root_runner=(bash "$root/sim/install.sh")
   fi
 
