@@ -1808,6 +1808,31 @@ if [[ $doc_rc -ne 1 ||
   doctor_report+=" dm-record-symlink-invalid-unit rc=$doc_rc out=[$doc_out];"
 fi
 
+# --doctor judges records with valid_dm_unit, uninstall.sh with load_dm_state_records: both must accept the same lines
+dm_rule_rec="$(mktemp "$doctor_dir/dm_rule_rec.XXXXXX")"
+dm_rule_mismatch="$(DM_STATE_FILE="$dm_rule_rec" bash -c '
+  source "$1/lib/display-managers.sh" && source "$1/lib/uninstall-display-managers.sh" || exit 1
+  shift
+  printf -v tab "\t"
+  for line in "$@"; do
+    printf "%s\n" "$line" >"$DM_STATE_FILE"
+    unit="${line%%"$tab"*}"
+    un_ok=0
+    if load_dm_state_records && [[ ${#dm_units[@]} -eq 1 && "${dm_units[0]}" == "$unit" ]]; then un_ok=1; fi
+    dm_ok=0
+    if valid_dm_unit "$unit"; then dm_ok=1; fi
+    [[ $un_ok -eq $dm_ok ]] || printf " %q:doctor=%s,uninstall=%s" "$line" "$dm_ok" "$un_ok"
+  done
+' _ "$REPO_ROOT" sddm.service ly@tty1.service a:b_c-d.e.service 'a\b.service' $'sddm.service\t/x/sddm.service' \
+  .service -x.service x.socket x.service.bak 'a b.service' x/y.service ä.service $'x\r.service' 2>&1)" ||
+  dm_rule_mismatch+=" rc=$?"
+rm -f "$dm_rule_rec"
+if [[ -z "$dm_rule_mismatch" ]]; then
+  pass "valid_dm_unit and uninstall.sh's load_dm_state_records accept and refuse the same display-manager record lines"
+else
+  fail "valid_dm_unit vs load_dm_state_records disagree:$dm_rule_mismatch"
+fi
+
 # Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs pass; broken/non-regular symlinks fail
 reset_doctor_gnome_fixture
 mv "$doctor_etc/pam.d/login" "$doctor_etc/real_login"
