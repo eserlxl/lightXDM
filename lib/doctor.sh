@@ -794,11 +794,7 @@ run_doctor() {
   state_path_is_safe "$record_file" || record_parent_rc=$?
   # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME, the lightxdm directory
   # or, when XDG_STATE_HOME lies outside HOME, any directory above it from /.
-  if [[ $record_parent_rc -eq 1 && "$PATH_ISSUE_AT" != "$record_dir" ]]; then
-    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks' "$PATH_ISSUE_AT"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ $record_parent_rc -eq 1 ]]; then
+  if [[ $record_parent_rc -eq 1 ]]; then
     printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run' \
       "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$record_file")"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
@@ -810,7 +806,7 @@ run_doctor() {
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then
-    printf -v diag_msg '%s is not a directory' "${PATH_ISSUE_AT:-$record_dir}"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run' "${PATH_ISSUE_AT:-$record_dir}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then

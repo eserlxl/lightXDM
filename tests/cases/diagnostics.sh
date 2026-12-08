@@ -3740,7 +3740,7 @@ doc_out="$(
     bash "$REPO_ROOT/install.sh" --doctor 2>&1
 )" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($rec_sym_home/.local is a symlink; lightXDM ignores symlinks)"* ]]; then
+  "$doc_out" != *"Dotfile record: FAIL ($rec_sym_home/.local is a symlink; lightXDM keeps its state only in real directories — make it a real directory, then re-run)"* ]]; then
   dot_guard_ok=0
   dot_guard_report+=" doctor-local-symlink rc=$doc_rc out=[$doc_out];"
 fi
@@ -3757,7 +3757,7 @@ doc_out="$(
 fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/xdg_state_sym" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM ignores symlinks)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run)"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/xdg_state_sym is a symlink; lightXDM keeps its state only in real directories — point XDG_STATE_HOME at a directory reached without symlinks, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   dot_guard_ok=0
   dot_guard_report+=" doctor-xdg-symlink rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
@@ -4570,7 +4570,7 @@ doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$
 fx_rc=0
 fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($home_state is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($home_state is not a directory)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($home_state is not a directory; make it a real directory, then re-run)"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $home_state is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-state-root rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
@@ -4584,7 +4584,7 @@ doc_out="$(doctor_state="$home_state" run_doctor_cmd --doctor 2>&1)" || doc_rc=$
 fx_rc=0
 fx_out="$(doctor_state="$home_state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_home/.local is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($doctor_home/.local is not a directory)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_home/.local is not a directory; make it a real directory, then re-run)"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_home/.local is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-local rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
@@ -4621,7 +4621,7 @@ rm -rf "$doctor_state/lightxdm"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run $CMD_INSTALL --de <id>)"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is not a directory)"* ]]; then
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_state/lightxdm is not a directory; make it a real directory, then re-run)"* ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-xdg-lightxdm-dir rc=$doc_rc out=[$doc_out];"
 fi
@@ -4667,7 +4667,7 @@ doc_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --doctor 2>&1)" 
 fx_rc=0
 fx_out="$(doctor_state="$doctor_dir/state_file" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_file is not a directory; make it a real directory"* ||
-  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_file is not a directory)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_file is not a directory; make it a real directory, then re-run)"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $doctor_dir/state_file is not a directory; make it a real directory, then re-run."* || -e "$doctor_dir/sudo.log" ]]; then
   doc_cpath_ok=0
   doc_cpath_report+=" file-xdg-state-home rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
@@ -4691,6 +4691,7 @@ fx_out="$(doctor_state="$anc_state" run_doctor_cmd --fix --de gnome 2>&1)" || fx
 in_rc=0
 in_out="$(doctor_state="$anc_state" run_doctor_cmd --non-interactive --no-packages --de gnome 2>&1)" || in_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Install choices: FAIL ($anc_msg, then re-run $doctor_update_cmd)"* ||
+  "$doc_out" != *"Dotfile record: FAIL ($anc_msg, then re-run)"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $anc_msg, then re-run."* ||
   $in_rc -ne 1 || "$in_out" != *"=> $anc_msg, then re-run."* ||
   -n "$(find "$doctor_dir/state_anc_target" -mindepth 1 -print -quit)" || -e "$doctor_dir/sudo.log" ||
@@ -4833,7 +4834,7 @@ fx_x_rc=0
 fx_x_out="$(DOCTOR_XTRACE=1 doctor_state="$doctor_dir/state_parent_file/state" run_doctor_cmd --fix --de gnome --dry-run 2>&1)" ||
   fx_x_rc=$?
 rm -f "$doctor_dir/state_parent_file"
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_parent_file is not a directory)"* ||
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Dotfile record: FAIL ($doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run)"* ||
   "$doc_out" != *"Install choices: FAIL ($doctor_dir/state_parent_file is not a directory; make it a real directory, then re-run"* ||
   $fx_rc -ne 1 || "$fx_out" != *"=> ERROR: $state_fault_msg"* || "$doc_out$fx_out" == *chmod* || -e "$doctor_dir/sudo.log" ]]; then
   state_fault_ok=0
