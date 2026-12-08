@@ -5976,6 +5976,36 @@ if [[ $EUID -ne 0 ]]; then
       doc_shell_syntax_report+=" unsearchable-dir rc=$doc_rc out=[$doc_out];"
     fi
   done
+  # ...and --fix (live and --dry-run) refuses each before sudo with the same remedy: the u+rx chmod --doctor gives
+  # for ~/.config and ~/.config/lightxdm, and check_dotfile_dir_writable's line for the autostart directory, also
+  # under an XDG_CONFIG_HOME outside the home (a space in it checks the quoting).
+  doc_fix_xdg="$doctor_dir/xdg conf"
+  for doc_fix_dir in "$doctor_home/.config/lightxdm" "$doctor_home/.config" "$doctor_home/.config/autostart" "$doc_fix_xdg/autostart"; do
+    printf -v doc_q_dir '%q' "$doc_fix_dir"
+    if [[ "$doc_fix_dir" == */autostart ]]; then
+      printf -v doc_fix_want 'ERROR: Cannot search or write %s for %s/lightxdm-gpg-agent-tty.desktop; fix permissions on %s (chmod u+rwx -- %s) and re-run.' \
+        "$doc_fix_dir" "$doc_fix_dir" "$doc_fix_dir" "$doc_q_dir"
+    else
+      doc_fix_want="ERROR: $doc_fix_dir is unsearchable — fix with: chmod u+rx -- $doc_q_dir, then re-run --fix."
+    fi
+    for doc_fix_mode in --dry-run ""; do
+      reset_doctor_gnome_fixture
+      mkdir -p "$doc_fix_dir"
+      chmod 600 "$doc_fix_dir"
+      doc_fix_rc=0
+      if [[ "$doc_fix_dir" == "$doc_fix_xdg"/* ]]; then
+        doc_fix_out="$( (export XDG_CONFIG_HOME="$doc_fix_xdg"; run_doctor_cmd --fix ${doc_fix_mode:+"$doc_fix_mode"} 2>&1) )" || doc_fix_rc=$?
+      else
+        doc_fix_out="$(run_doctor_cmd --fix ${doc_fix_mode:+"$doc_fix_mode"} 2>&1)" || doc_fix_rc=$?
+      fi
+      chmod 755 "$doc_fix_dir"
+      if [[ $doc_fix_rc -ne 1 || -e "$doctor_dir/sudo.log" || "$doc_fix_out" != *"$doc_fix_want"* ]]; then
+        doc_shell_syntax_ok=0
+        doc_shell_syntax_report+=" fix-unsearchable-dir [$doc_fix_dir${doc_fix_mode:+ $doc_fix_mode}] rc=$doc_fix_rc out=[$doc_fix_out];"
+      fi
+    done
+  done
+  rm -rf "$doc_fix_xdg"
   # ...and under a home with a space, the text after 'fix with:' pastes as is: it makes an unreadable helper
   # readable and ~/.config/autostart searchable, with no sudo for paths the user owns, and --doctor then
   # passes them.
@@ -6039,7 +6069,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 if [[ $doc_shell_syntax_ok -eq 1 ]]; then
-  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs and says how to fix unreadable helpers"
+  pass "install.sh --doctor checks ~/.bash_profile and ~/.gpg-agent-* for Bash syntax without shebangs and says how to fix unreadable helpers, and --fix refuses an unsearchable ~/.config, ~/.config/lightxdm or autostart directory before sudo with the chmod that fixes it"
 else
   fail "install.sh --doctor shell/helper syntax checks:$doc_shell_syntax_report"
 fi
