@@ -6156,7 +6156,8 @@ fi
 # A state path the install refuses (check_install_choices_path) is a preflight blocker with the installer's own text,
 # in place of the "Existing setup" note; a symlinked install-choices in a writable state directory, which the install
 # replaces, stays a note and passes. Each row: label|HOME|XDG_STATE_HOME (empty: unset)|expected rc|expected State
-# directory detail (empty: no such row)|expected Existing setup detail (empty: no such row).
+# directory detail (empty: no such row)|expected Existing setup detail (empty: no such row)|expected start of the Home
+# directory detail (empty: no Home directory failure).
 run_pf_state() {
   env -i HOME="$1" ${2:+"XDG_STATE_HOME=$2"} USER=testuser PATH="$preflight_bin" \
     PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
@@ -6194,14 +6195,50 @@ if [[ $EUID -ne 0 ]]; then
   printf -v pf_state_ro_fix 'chmod u+rwx -- %q' "$pf_state_ro_dir"
   pf_state_rows+=("unwritable state directory|$pf_state_ro_home||1|Cannot search or write $pf_state_ro_dir for $pf_state_ro_dir/install-choices; fix permissions on $pf_state_ro_dir ($pf_state_ro_fix) and re-run.|")
 fi
+# A state directory lightXDM cannot search, holding install-choices: the search walk refuses it. Root searches anyway.
+pf_state_nox_home="$preflight_dir/state_nox_home"
+pf_state_nox_dir="$pf_state_nox_home/.local/state/lightxdm"
+mkdir -p "$pf_state_nox_dir"
+printf 'de=xfce\nno_packages=1\n' >"$pf_state_nox_dir/install-choices"
+if [[ $EUID -ne 0 ]]; then
+  chmod 0600 "$pf_state_nox_dir"
+  printf -v pf_state_nox_fix 'chmod u+rwx -- %q' "$pf_state_nox_dir"
+  pf_state_rows+=("unsearchable state directory|$pf_state_nox_home||1|Cannot search or write $pf_state_nox_dir for $pf_state_nox_dir/install-choices; fix permissions on $pf_state_nox_dir ($pf_state_nox_fix) and re-run.|")
+fi
+# A directory in place of install-choices, in a writable state directory: the user removes it.
+pf_state_dirfile_home="$preflight_dir/state_dirfile_home"
+mkdir -p "$pf_state_dirfile_home/.local/state/lightxdm/install-choices"
+pf_state_rows+=("directory install-choices|$pf_state_dirfile_home||1|$pf_state_dirfile_home/.local/state/lightxdm/install-choices is not a regular file; remove it, then re-run.|")
+# An install-choices lightXDM cannot read. Root reads it anyway.
+pf_state_unread_home="$preflight_dir/state_unread_home"
+pf_state_unread_file="$pf_state_unread_home/.local/state/lightxdm/install-choices"
+mkdir -p "${pf_state_unread_file%/*}"
+printf 'de=xfce\nno_packages=1\n' >"$pf_state_unread_file"
+if [[ $EUID -ne 0 ]]; then
+  chmod 0200 "$pf_state_unread_file"
+  printf -v pf_state_unread_fix 'chmod u+r -- %q' "$pf_state_unread_file"
+  pf_state_rows+=("unreadable install-choices|$pf_state_unread_home||1|Cannot read $pf_state_unread_file; fix permissions on $pf_state_unread_file ($pf_state_unread_fix) and re-run.|")
+fi
+# A HOME symlink root alone does not control (its target's parent is writable by others), over a state path the
+# install refuses: the Home directory check fails alone, as the walk-up would climb out of that home.
+pf_state_badhome_parent="$preflight_dir/state_badhome_parent"
+mkdir -p "$pf_state_badhome_parent/home"
+chmod 0777 "$pf_state_badhome_parent"
+: >"$pf_state_badhome_parent/home/.local"
+ln -s "$pf_state_badhome_parent/home" "$preflight_dir/state_badhome_link"
+pf_state_rows+=("failing home|$preflight_dir/state_badhome_link||1|||$preflight_dir/state_badhome_link is a symlink to ")
 for pf_state_row in "${pf_state_rows[@]}"; do
-  IFS='|' read -r pf_state_label pf_state_home pf_state_xdg pf_state_want_rc pf_state_want pf_state_want_setup <<<"$pf_state_row"
+  IFS='|' read -r pf_state_label pf_state_home pf_state_xdg pf_state_want_rc pf_state_want pf_state_want_setup \
+    pf_state_want_home <<<"$pf_state_row"
   pf_state_rc=0
   pf_state_out="$(run_pf_state "$pf_state_home" "$pf_state_xdg" --preflight 2>&1)" || pf_state_rc=$?
   pf_state_js_rc=0
   pf_state_js="$(run_pf_state "$pf_state_home" "$pf_state_xdg" --preflight --json 2>"$preflight_dir/js_state.err")" ||
     pf_state_js_rc=$?
-  if [[ $pf_state_want_rc -eq 1 ]]; then
+  if [[ -n "$pf_state_want_home" ]]; then
+    pf_state_want_out="Home directory: FAIL ($pf_state_want_home"
+    pf_state_want_summary="Preflight: FAIL (1 blocker(s) found above)"
+  elif [[ $pf_state_want_rc -eq 1 ]]; then
     pf_state_want_out="State directory: FAIL ($pf_state_want)"
     pf_state_want_summary="Preflight: FAIL (1 blocker(s) found above)"
   else
@@ -6210,24 +6247,32 @@ for pf_state_row in "${pf_state_rows[@]}"; do
   fi
   if [[ $pf_state_rc -ne $pf_state_want_rc || $pf_state_js_rc -ne $pf_state_want_rc || -s "$preflight_dir/js_state.err" ||
     "$pf_state_out" != *"$pf_state_want_out"* || "$pf_state_out" != *"$pf_state_want_summary"* ||
-    "$pf_state_out$pf_state_js" == *"unreadable"* ]] ||
+    "$pf_state_out$pf_state_js" == *"unreadable"* ||
+    ( -z "$pf_state_want" && "$pf_state_out" == *"State directory"* ) ||
+    ( -z "$pf_state_want_home" && "$pf_state_out" == *"Home directory: FAIL"* ) ]] ||
     ! JSON_OUT="$pf_state_js" WANT_RC="$pf_state_want_rc" WANT="$pf_state_want" WANT_SETUP="$pf_state_want_setup" \
-      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+      WANT_HOME="$pf_state_want_home" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 fail = os.environ["WANT_RC"] == "1"
 assert d["ready"] is (not fail) and d["blockers"] == (1 if fail else 0), d
 rows = lambda name: [(c["status"], c["detail"]) for c in d["checks"] if c["name"] == name]
-want, setup = os.environ["WANT"], os.environ["WANT_SETUP"]
+want, setup, home = os.environ["WANT"], os.environ["WANT_SETUP"], os.environ["WANT_HOME"]
 assert rows("State directory") == ([("fail", want)] if want else []), d["checks"]
 assert rows("Existing setup") == ([("info", setup)] if setup else []), d["checks"]
+home_rows = rows("Home directory")
+if home:
+    assert len(home_rows) == 1 and home_rows[0][0] == "fail" and home_rows[0][1].startswith(home), d["checks"]
+else:
+    assert all(status != "fail" for status, _ in home_rows), d["checks"]
 PY
   then
     preflight_ok=0
     preflight_report+=" [state path $pf_state_label: rc=$pf_state_rc/$pf_state_js_rc out=$pf_state_out json=$pf_state_js err=$(<"$preflight_dir/js_state.err")]"
   fi
 done
-chmod 0755 "$pf_state_ro_dir"
+chmod 0755 "$pf_state_ro_dir" "$pf_state_nox_dir" "$pf_state_badhome_parent"
+chmod 0644 "$pf_state_unread_file"
 
 if [[ $preflight_ok -eq 1 ]]; then
   pass "install.sh --preflight validates host readiness, shell hints, and next steps cleanly without sudo or side effects"
