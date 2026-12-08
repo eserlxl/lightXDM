@@ -214,9 +214,10 @@ autologin_note_needs_root() {
 shell_file_has_trigger() {
   local file="$1" profile bundled=""
   profile=$'\n'"$(<"$file")"$'\n' || return 2
-  # The shipped hooks dispatch through a variable. Treat a complete copy as a launch at its
-  # original position so a copy inside a string, function or here-document still has that context.
-  if [[ "$profile" == *'exec "$_lightxdm_launcher"'* ]]; then
+  # The shipped hooks dispatch through a variable (an array or list since the session wrapper). Treat a complete
+  # copy as a launch at its original position so a copy inside a string, function or here-document still has that context.
+  if [[ "$profile" == *'exec "$_lightxdm_launcher"'* || "$profile" == *'exec "${_lightxdm_command[@]}"'* ||
+    "$profile" == *'exec $_lightxdm_command'* ]]; then
     case "${file##*/}" in
       .bash_profile) bundled="$(<"$SCRIPT_DIR/dotfiles/.bash_profile")" || return 2 ;;
       .zprofile) bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled="" ;;
@@ -661,6 +662,19 @@ inspect_gpg_setup_status() {
 }
 
 # Report the current lightXDM installation state without modifying files or invoking sudo.
+# Classify ~/.config/lightxdm/session-wrapper as the TTY1 login hooks do: "usable" for a regular, executable,
+# non-symlink file the user owns, which runs in front of the launcher; "ignored" for anything else there; else "none".
+session_wrapper_state() {
+  local wrapper="$HOME/.config/lightxdm/session-wrapper"
+  if [[ -f "$wrapper" && -x "$wrapper" && -O "$wrapper" && ! -L "$wrapper" ]]; then
+    printf 'usable\n'
+  elif [[ -e "$wrapper" || -L "$wrapper" ]]; then
+    printf 'ignored\n'
+  else
+    printf 'none\n'
+  fi
+}
+
 show_install_status() {
   local LC_ALL=C json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
@@ -762,7 +776,7 @@ show_install_status() {
 
   # The markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
   # state is unknown; a non-directory parent (rc 2) means no marker can exist.
-  local autostart_paused=0 session_journal=0 return_to_shell=0 config_parent_rc=0 config_skipped_at=""
+  local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_parent_rc=0 config_skipped_at=""
   local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay="" autostart_delay_line=""
   home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
   if [[ $config_parent_rc -eq 1 ]]; then
@@ -778,6 +792,7 @@ show_install_status() {
     if [[ -e "$HOME/.config/lightxdm/return-to-shell" ]]; then
       return_to_shell=1
     fi
+    session_wrapper="$(session_wrapper_state)"
     # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
     if [[ -e "$autostart_delay_file" || -L "$autostart_delay_file" ]]; then
       autostart_delay="ignored"
@@ -978,10 +993,13 @@ show_install_status() {
     [[ $autostart_paused -eq 1 ]] && autostart_json="true"
     [[ $session_journal -eq 1 ]] && journal_json="true"
     [[ $return_to_shell -eq 1 ]] && return_shell_json="true"
+    local wrapper_json='"none"'
+    [[ "$session_wrapper" != ignored ]] || wrapper_json='"ignored"'
+    [[ "$session_wrapper" != usable ]] || wrapper_json="$(json_str "$HOME/.config/lightxdm/session-wrapper")"
     local delay_json="null"
     [[ "$autostart_delay" == ignored || -z "$autostart_delay" ]] || delay_json="$autostart_delay"
     # A skipped symlinked parent leaves the markers unknown, as the text says; a non-directory one holds none.
-    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null" return_shell_json="null"
+    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null" return_shell_json="null" wrapper_json="null"
     [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
     [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
 
@@ -1043,6 +1061,7 @@ show_install_status() {
     printf '    "autostart_paused": %s,\n' "$autostart_json"
     printf '    "session_journal": %s,\n' "$journal_json"
     printf '    "return_to_shell": %s,\n' "$return_shell_json"
+    printf '    "session_wrapper": %s,\n' "$wrapper_json"
     printf '    "autostart_delay_seconds": %s,\n' "$delay_json"
     printf '    "recent_launch_attempts_30s": %d\n' "$recent_count"
     printf '  },\n'
@@ -1149,6 +1168,15 @@ show_install_status() {
   fi
   if [[ $return_to_shell -eq 1 ]]; then
     printf 'Return to shell: enabled (%s exists; TTY1 keeps a shell after the desktop exits)\n' "$HOME/.config/lightxdm/return-to-shell"
+  fi
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Session wrapper: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$session_wrapper" == usable ]]; then
+    printf 'Session wrapper: %s\n' "$HOME/.config/lightxdm/session-wrapper"
+  elif [[ "$session_wrapper" == ignored ]]; then
+    printf 'Session wrapper: ignored (%s is not a regular executable file you own)\n' "$HOME/.config/lightxdm/session-wrapper"
+  else
+    printf 'Session wrapper: none\n'
   fi
   if [[ "$autostart_delay" == ignored ]]; then
     printf 'Auto-start delay: ignored (%s is not a regular file whose first line is 1 to 30 seconds)\n' "$autostart_delay_file"

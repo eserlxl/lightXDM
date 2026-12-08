@@ -1425,6 +1425,47 @@ EOF
     fi
   done
   rm -f "$zsh_home/.config/lightxdm/return-to-shell" "$zsh_home/.wayland-session"
+
+  # A usable session wrapper runs in front of startx, inside journal capture and with return-to-shell; an unsafe one
+  # is ignored with a warning and startx runs directly.
+  zsh_wrapper="$zsh_home/.config/lightxdm/session-wrapper"
+  cat >"$zsh_suite/wrapper-stub" <<'EOF'
+#!/bin/sh
+printf 'wrapper|%s\n' "$*" >>"$HOME/zsh.log"
+exec "$@"
+EOF
+  for zsh_wrap_case in plain journal return-to-shell noexec; do
+    rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts"
+    cp "$zsh_suite/wrapper-stub" "$zsh_wrapper"
+    chmod 755 "$zsh_wrapper"
+    zsh_wrap_log="wrapper|startx"$'\n'"startx|"
+    zsh_wrap_out=""
+    zsh_wrap_err=""
+    case "$zsh_wrap_case" in
+      journal)
+        : >"$zsh_home/.config/lightxdm/session-journal"
+        zsh_wrap_log="systemd-cat|-t lightxdm $zsh_wrapper startx"$'\n'"$zsh_wrap_log"
+        ;;
+      return-to-shell)
+        : >"$zsh_home/.config/lightxdm/return-to-shell"
+        zsh_wrap_out="Desktop session ended (status 0); this shell stays logged in on TTY1. Type exit to log out."$'\n'"after|"
+        ;;
+      noexec)
+        chmod 644 "$zsh_wrapper"
+        zsh_wrap_log="startx|"
+        zsh_wrap_err="TTY1 session wrapper ignored: $zsh_wrapper must be a regular executable file you own."
+        ;;
+    esac
+    run_zsh_tty1
+    rm -f "$zsh_home/.config/lightxdm/session-journal" "$zsh_home/.config/lightxdm/return-to-shell"
+    if [[ $zsh_status -eq 0 && "$zsh_log" == "$zsh_wrap_log"* && "$zsh_out" == "$zsh_wrap_out" &&
+      "$zsh_err" == "$zsh_wrap_err" && -s "$zsh_attempts" ]]; then
+      pass "zsh TTY1 snippet honors ~/.config/lightxdm/session-wrapper ($zsh_wrap_case)"
+    else
+      fail "zsh TTY1 snippet session-wrapper $zsh_wrap_case (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+    fi
+  done
+  rm -f "$zsh_wrapper"
 fi
 
 zsh_snippet_check="$TMP_DIR/zsh_snippet_check"
@@ -1454,10 +1495,15 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'set -l _lightxdm_launcher' "$fish_snippet_check" &&
   grep -Fq 'XDG_RUNTIME_DIR' "$fish_snippet_check" &&
   grep -Fq 'if test -e "$HOME/.config/lightxdm/return-to-shell"' "$fish_snippet_check" &&
-  grep -Fq 'printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status' "$fish_snippet_check"; then
-  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window, session-journal wiring and the return-to-shell marker"
+  grep -Fq 'printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status' "$fish_snippet_check" &&
+  grep -Fq 'set -l _lightxdm_wrapper "$HOME/.config/lightxdm/session-wrapper"' "$fish_snippet_check" &&
+  grep -Fq 'if test -f "$_lightxdm_wrapper"; and test -x "$_lightxdm_wrapper"; and test -O "$_lightxdm_wrapper"; and not test -L "$_lightxdm_wrapper"' "$fish_snippet_check" &&
+  grep -Fq 'set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher' "$fish_snippet_check" &&
+  grep -Fq 'exec systemd-cat -t lightxdm $_lightxdm_command' "$fish_snippet_check" &&
+  grep -Fxq '      exec $_lightxdm_command' "$fish_snippet_check"; then
+  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window, session-journal wiring, the return-to-shell marker and the session wrapper"
 else
-  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal/return-to-shell contract"
+  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal/return-to-shell/session-wrapper contract"
 fi
 if fish_path="$(command -v fish)"; then
   if "$fish_path" --no-config -n "$fish_snippet_check"; then

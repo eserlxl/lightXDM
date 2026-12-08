@@ -685,6 +685,26 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   doctor_report+=" pause-marker-wayland-with-journal rc=$doc_rc out=[$doc_out];"
 fi
 
+# A usable session wrapper is named as a suspect in the pause advice; one the login hooks ignore is not.
+doc_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
+doc_wrapper_hint='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
+printf '#!/bin/sh\nexec "$@"\n' >"$doc_wrapper"
+chmod 755 "$doc_wrapper"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — ${doc_wrapper_hint}check journalctl --user -b"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-wayland-wrapper rc=$doc_rc out=[$doc_out];"
+fi
+chmod 644 "$doc_wrapper"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" == *"session-wrapper"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-wayland-ignored-wrapper rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doc_wrapper"
+
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
@@ -707,6 +727,16 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   doctor_ok=0
   doctor_report+=" pause-marker-x11-no-journal rc=$doc_rc out=[$doc_out];"
 fi
+
+printf '#!/bin/sh\nexec "$@"\n' >"$doc_wrapper"
+chmod 755 "$doc_wrapper"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — ${doc_wrapper_hint}check ~/.local/share/xorg/Xorg.0.log"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pause-marker-x11-wrapper rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doc_wrapper"
 
 doc_rc=0
 doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_x11_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?

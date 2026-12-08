@@ -150,21 +150,28 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
   fi
   if [[ -n $_lightxdm_launcher ]] &&
     XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" @record_attempt@; then
+    _lightxdm_command=("$_lightxdm_launcher")
+    _lightxdm_wrapper=$HOME/.config/lightxdm/session-wrapper
+    if [[ -f $_lightxdm_wrapper && -x $_lightxdm_wrapper && -O $_lightxdm_wrapper && ! -L $_lightxdm_wrapper ]]; then
+      _lightxdm_command=("$_lightxdm_wrapper" "$_lightxdm_launcher")
+    elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
+      printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    fi
     if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        systemd-cat -t lightxdm "$_lightxdm_launcher"
+        systemd-cat -t lightxdm "${_lightxdm_command[@]}"
       else
-        "$_lightxdm_launcher"
+        "${_lightxdm_command[@]}"
       fi
       printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" "$?"
     else
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+        exec systemd-cat -t lightxdm "${_lightxdm_command[@]}"
       fi
-      exec "$_lightxdm_launcher"
+      exec "${_lightxdm_command[@]}"
     fi
   fi
-  unset _lightxdm_launcher
+  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command
 fi
 EOF
       ;;
@@ -179,18 +186,25 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     set _lightxdm_launcher startx
   end
   if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" @record_attempt@
+    set -l _lightxdm_command $_lightxdm_launcher
+    set -l _lightxdm_wrapper "$HOME/.config/lightxdm/session-wrapper"
+    if test -f "$_lightxdm_wrapper"; and test -x "$_lightxdm_wrapper"; and test -O "$_lightxdm_wrapper"; and not test -L "$_lightxdm_wrapper"
+      set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher
+    else if test -e "$_lightxdm_wrapper"; or test -L "$_lightxdm_wrapper"
+      printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    end
     if test -e "$HOME/.config/lightxdm/return-to-shell"
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        systemd-cat -t lightxdm "$_lightxdm_launcher"
+        systemd-cat -t lightxdm $_lightxdm_command
       else
-        command "$_lightxdm_launcher"
+        command $_lightxdm_command
       end
       printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status
     else
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+        exec systemd-cat -t lightxdm $_lightxdm_command
       end
-      exec "$_lightxdm_launcher"
+      exec $_lightxdm_command
     end
   end
 end

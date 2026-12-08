@@ -642,6 +642,10 @@ run_doctor() {
       pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
       pause_first="first $PAUSE_FIRST; "
     fi
+    # A wrapper the login hooks run in front of the launcher can be what crashed, so the advice names it too.
+    if [[ "$(session_wrapper_state)" == usable ]]; then
+      pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
+    fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then

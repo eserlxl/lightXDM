@@ -127,22 +127,30 @@ if [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/
         _lightxdm_launcher="startx"
     fi
     if [[ -n $_lightxdm_launcher ]] && _lightxdm_record_attempt; then
+        # An optional user-owned wrapper runs in front of the launcher and receives it as its last argument.
+        _lightxdm_command=("$_lightxdm_launcher")
+        _lightxdm_wrapper=$HOME/.config/lightxdm/session-wrapper
+        if [[ -f $_lightxdm_wrapper && -x $_lightxdm_wrapper && -O $_lightxdm_wrapper && ! -L $_lightxdm_wrapper ]]; then
+            _lightxdm_command=("$_lightxdm_wrapper" "$_lightxdm_launcher")
+        elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
+            printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+        fi
         if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
             # Run the session as a child, so this login shell stays on TTY1 after the desktop exits.
             if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-                systemd-cat -t lightxdm "$_lightxdm_launcher"
+                systemd-cat -t lightxdm "${_lightxdm_command[@]}"
             else
-                "$_lightxdm_launcher"
+                "${_lightxdm_command[@]}"
             fi
             printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" "$?"
         else
             if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-                exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+                exec systemd-cat -t lightxdm "${_lightxdm_command[@]}"
             fi
-            exec "$_lightxdm_launcher"
+            exec "${_lightxdm_command[@]}"
         fi
     fi
-    unset _lightxdm_launcher
+    unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command
 fi
 unset -f _lightxdm_record_attempt
 

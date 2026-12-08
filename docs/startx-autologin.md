@@ -154,21 +154,28 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     return 1
 )
 _lightxdm_record_attempt'; then
+    _lightxdm_command=("$_lightxdm_launcher")
+    _lightxdm_wrapper=$HOME/.config/lightxdm/session-wrapper
+    if [[ -f $_lightxdm_wrapper && -x $_lightxdm_wrapper && -O $_lightxdm_wrapper && ! -L $_lightxdm_wrapper ]]; then
+      _lightxdm_command=("$_lightxdm_wrapper" "$_lightxdm_launcher")
+    elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
+      printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    fi
     if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        systemd-cat -t lightxdm "$_lightxdm_launcher"
+        systemd-cat -t lightxdm "${_lightxdm_command[@]}"
       else
-        "$_lightxdm_launcher"
+        "${_lightxdm_command[@]}"
       fi
       printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" "$?"
     else
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+        exec systemd-cat -t lightxdm "${_lightxdm_command[@]}"
       fi
-      exec "$_lightxdm_launcher"
+      exec "${_lightxdm_command[@]}"
     fi
   fi
-  unset _lightxdm_launcher
+  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command
 fi
 ```
 
@@ -294,18 +301,25 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     return 1
 )
 _lightxdm_record_attempt'
+    set -l _lightxdm_command $_lightxdm_launcher
+    set -l _lightxdm_wrapper "$HOME/.config/lightxdm/session-wrapper"
+    if test -f "$_lightxdm_wrapper"; and test -x "$_lightxdm_wrapper"; and test -O "$_lightxdm_wrapper"; and not test -L "$_lightxdm_wrapper"
+      set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher
+    else if test -e "$_lightxdm_wrapper"; or test -L "$_lightxdm_wrapper"
+      printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    end
     if test -e "$HOME/.config/lightxdm/return-to-shell"
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        systemd-cat -t lightxdm "$_lightxdm_launcher"
+        systemd-cat -t lightxdm $_lightxdm_command
       else
-        command "$_lightxdm_launcher"
+        command $_lightxdm_command
       end
       printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status
     else
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+        exec systemd-cat -t lightxdm $_lightxdm_command
       end
-      exec "$_lightxdm_launcher"
+      exec $_lightxdm_command
     end
   end
 end
@@ -392,6 +406,23 @@ To keep the session's output, create `~/.config/lightxdm/session-journal` with `
 By default the TTY1 hooks replace the login shell with the desktop, so logging out of an autologin desktop makes getty log you in and start the desktop again at once, and quick logouts count toward the crash-loop pause. To get a console instead, create `~/.config/lightxdm/return-to-shell` with `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/return-to-shell`. From the next TTY1 login, the Bash, zsh, and fish hooks still record the launch attempt and still honor `session-journal`, but run the desktop as a child of the login shell. When the desktop exits they print `Desktop session ended (status N); this shell stays logged in on TTY1. Type exit to log out.` and continue with the rest of your shell startup (`~/.bashrc` for Bash). Type `exit` to log out; with autologin, getty then starts the desktop again. `install.sh --status` shows `Return to shell: enabled (<file> exists; ...)` while the marker exists (`tty1.return_to_shell` in `--json`). Remove the file to restore the default.
 
 **Screen-lock risk:** the shell left on TTY1 is already logged in. With password login (no lightXDM autologin drop-in), a screen locker or compositor that crashes ends the desktop session and leaves that authenticated shell open to anyone at the keyboard, where the default setup would return to a password prompt. `--doctor` warns (`Return to shell`) when the marker exists and lightXDM's autologin drop-in is not enabled. Autologin opens a shell for anyone at TTY1 already, so the doctor stays quiet there.
+
+To run the desktop through a command of your own (an SSH agent, a resource limit, `nice`, a logger) without editing the managed launcher, create an executable `~/.config/lightxdm/session-wrapper`. After recording the launch attempt, the Bash, zsh, and fish hooks run it in front of the launcher and pass the launcher (`$HOME/.wayland-session` or `startx`) as its last argument, so the wrapper must end by running `"$@"`, normally with `exec`. The launcher stays as installed, so `--update` keeps refreshing it instead of writing a `*.lightxdm-new` beside an edited copy. Session-journal capture wraps the wrapper (`systemd-cat -t lightxdm <wrapper> <launcher>`), and with `return-to-shell` the status line reports the wrapper's exit status. For example, one `ssh-agent` for the whole session:
+
+```sh
+mkdir -p ~/.config/lightxdm
+printf '%s\n' '#!/bin/sh' 'exec ssh-agent "$@"' >~/.config/lightxdm/session-wrapper
+chmod 755 ~/.config/lightxdm/session-wrapper
+```
+
+The session launchers point `SSH_AUTH_SOCK` at `gpg-agent` when `enable-ssh-support` is set (see [gpg-agent.md](gpg-agent.md)), which replaces this agent's socket. To cap the desktop's memory in a transient systemd user scope instead, use this as the wrapper:
+
+```sh
+#!/bin/sh
+exec systemd-run --user --scope --quiet -p MemoryMax=8G -- "$@"
+```
+
+The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds; `--doctor` then names it in the `Auto-start pause` advice (`mv ~/.config/lightxdm/session-wrapper{,.off}`). `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). Remove the file to start the launcher directly again.
 
 ### Automated Diagnostics and Repair
 

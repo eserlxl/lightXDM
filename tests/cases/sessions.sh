@@ -942,20 +942,28 @@ printf 'systemd-cat|%s\n' "$*" >>"$HOME/profile.log"
 shift 2
 exec "$@"
 EOF
-chmod +x "$profile_bin/tty" "$profile_bin/startx" "$profile_bin/systemd-cat"
+# The session-wrapper cases copy or link this stub into ~/.config/lightxdm/session-wrapper.
+cat >"$profile_home/wrapper-stub" <<'EOF'
+#!/bin/bash
+printf 'wrapper|%s\n' "$*" >>"$HOME/profile.log"
+exec "$@"
+EOF
+chmod +x "$profile_bin/tty" "$profile_bin/startx" "$profile_bin/systemd-cat" "$profile_home/wrapper-stub"
+profile_wrapper="$profile_home/.config/lightxdm/session-wrapper"
 # The journal and Wayland cases restrict PATH to exclude host launchers. Keep the counter utilities available.
 for utility in mkdir stat flock mktemp mv; do
   ln -s "$(command -p -v "$utility")" "$profile_bin/"
 done
 
 profile_returned="Desktop session ended (status 3); this shell stays logged in on TTY1. Type exit to log out."
-for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path return-to-shell return-to-shell-journal missing-startx; do
+for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path return-to-shell return-to-shell-journal \
+  wrapper wrapper-journal wrapper-return-to-shell wrapper-return-to-shell-journal wrapper-unsafe-symlink wrapper-unsafe-noexec missing-startx; do
   profile_flags=(-i)
   profile_display=''
   profile_tty=/dev/tty1
   profile_path="$profile_bin:/usr/bin:/bin"
   rm -f "$profile_home/.config/lightxdm/no-autostart" "$profile_home/.config/lightxdm/session-journal" \
-    "$profile_home/.config/lightxdm/return-to-shell" "$profile_home/startx-status" \
+    "$profile_home/.config/lightxdm/return-to-shell" "$profile_home/startx-status" "$profile_wrapper" \
     "$profile_home/.local/state/lightxdm/startx-attempts"
   case "$profile_case" in
     journal) touch "$profile_home/.config/lightxdm/session-journal" ;;
@@ -963,6 +971,21 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
       touch "$profile_home/.config/lightxdm/return-to-shell"
       printf '3\n' >"$profile_home/startx-status"
       [[ "$profile_case" == return-to-shell ]] || touch "$profile_home/.config/lightxdm/session-journal"
+      ;;
+    wrapper | wrapper-journal | wrapper-return-to-shell | wrapper-return-to-shell-journal)
+      cp "$profile_home/wrapper-stub" "$profile_wrapper"
+      chmod 755 "$profile_wrapper"
+      [[ "$profile_case" != *-journal ]] || touch "$profile_home/.config/lightxdm/session-journal"
+      if [[ "$profile_case" == wrapper-return-to-shell* ]]; then
+        touch "$profile_home/.config/lightxdm/return-to-shell"
+        printf '3\n' >"$profile_home/startx-status"
+      fi
+      ;;
+    # Both point at an executable stub: only the symlink or the missing execute bit makes the hook ignore it.
+    wrapper-unsafe-symlink) ln -s "$profile_home/wrapper-stub" "$profile_wrapper" ;;
+    wrapper-unsafe-noexec)
+      cp "$profile_home/wrapper-stub" "$profile_wrapper"
+      chmod 644 "$profile_wrapper"
       ;;
     journal-no-systemd-cat)
       touch "$profile_home/.config/lightxdm/session-journal"
@@ -1014,13 +1037,32 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
   if [[ "$profile_case" == journal || "$profile_case" == return-to-shell-journal ]]; then
     expected_log=$'systemd-cat|-t lightxdm startx\n'"$expected_log"
   fi
-  if [[ $status -eq 0 && "$actual_log" == "$expected_log" && ! -s "$profile_home/profile.err" &&
+  # A usable wrapper receives the launcher as its last argument; journal capture wraps the wrapper.
+  profile_expected_err=""
+  case "$profile_case" in
+    wrapper | wrapper-journal | wrapper-unsafe-*)
+      expected_log="startx|$profile_home/.local/bin:$profile_path"
+      expected_output=''
+      ;;
+    wrapper-return-to-shell*)
+      expected_log="startx|$profile_home/.local/bin:$profile_path"$'\n'"$expected_log"
+      expected_output="$profile_returned"$'\nafter'
+      ;;
+  esac
+  case "$profile_case" in
+    wrapper | wrapper-journal | wrapper-return-to-shell*) expected_log="wrapper|startx"$'\n'"$expected_log" ;;
+    wrapper-unsafe-*) profile_expected_err="TTY1 session wrapper ignored: $profile_wrapper must be a regular executable file you own." ;;
+  esac
+  if [[ "$profile_case" == wrapper-journal || "$profile_case" == wrapper-return-to-shell-journal ]]; then
+    expected_log="systemd-cat|-t lightxdm $profile_wrapper startx"$'\n'"$expected_log"
+  fi
+  if [[ $status -eq 0 && "$actual_log" == "$expected_log" && "$(cat "$profile_home/profile.err")" == "$profile_expected_err" &&
     "$output" == "$expected_output" ]]; then
     pass ".bash_profile $profile_case preserves PATH and startup order"
   else
     fail ".bash_profile $profile_case (status=$status, log=$actual_log, expected=$expected_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
   fi
-  if [[ "$profile_case" == return-to-shell* ]]; then
+  if [[ "$profile_case" == return-to-shell* || "$profile_case" == wrapper* ]]; then
     profile_recorded=()
     if [[ -f "$profile_home/.local/state/lightxdm/startx-attempts" ]]; then
       mapfile -t profile_recorded <"$profile_home/.local/state/lightxdm/startx-attempts"
@@ -1036,6 +1078,7 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
   fi
 done
 mv "$profile_bin/startx.off" "$profile_bin/startx"
+rm -f "$profile_wrapper"
 
 run_tty1_profile() {
   local state_home="${1:-}" shell_opt="${2:-}" profile_file="${3:-$REPO_ROOT/dotfiles/.bash_profile}"
@@ -1095,6 +1138,51 @@ if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$outpu
   pass ".bash_profile resumes exec startx under nounset with both display variables unset after removing no-autostart"
 else
   fail ".bash_profile resume after removing no-autostart (status=$status, log=$actual_log, count=${#recorded_lines[@]}, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+# A session wrapper that fails at once still trips the pause: each login records its attempt before the wrapper runs.
+rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+cat >"$profile_wrapper" <<'EOF'
+#!/bin/bash
+printf 'wrapper|%s\n' "$*" >>"$HOME/profile.log"
+exit 1
+EOF
+chmod 755 "$profile_wrapper"
+wrapper_pause_ok=1
+wrapper_pause_detail=""
+for wrapper_pause_run in 1 2 3; do
+  run_tty1_profile
+  if [[ $status -ne 1 || "$actual_log" != "wrapper|startx" || -n "$output" || -s "$profile_home/profile.err" ]]; then
+    wrapper_pause_ok=0
+    wrapper_pause_detail+=" [run $wrapper_pause_run status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+done
+run_tty1_profile
+if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || -s "$profile_home/profile.err" ||
+  ! -f "$profile_home/.config/lightxdm/no-autostart" ||
+  "$output" != "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."$'\n'"after|" ]]; then
+  wrapper_pause_ok=0
+  wrapper_pause_detail+=" [pause status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+fi
+rm -f "$profile_wrapper" "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+if [[ $wrapper_pause_ok -eq 1 ]]; then
+  pass ".bash_profile pauses auto-start after a failing session wrapper ran three times within 30s"
+else
+  fail ".bash_profile failing session wrapper pause:$wrapper_pause_detail"
+fi
+
+# After return-to-shell through a wrapper, the login shell keeps no _lightxdm_ helper variables.
+cp "$profile_home/wrapper-stub" "$profile_wrapper"
+chmod 755 "$profile_wrapper"
+touch "$profile_home/.config/lightxdm/return-to-shell"
+run_tty1_profile
+rm -f "$profile_wrapper" "$profile_attempts" "$profile_home/.config/lightxdm/return-to-shell"
+if [[ $status -eq 0 && "$actual_log" == "wrapper|startx"$'\n'"$profile_expected_startx"$'\n'"$profile_expected_bashrc" &&
+  ! -s "$profile_home/profile.err" &&
+  "$output" == "Desktop session ended (status 0); this shell stays logged in on TTY1. Type exit to log out."$'\n'"after|" ]]; then
+  pass ".bash_profile unsets its session wrapper variables after return-to-shell"
+else
+  fail ".bash_profile session wrapper variables after return-to-shell (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
 # A copy of .bash_profile reads a fixture in place of the host's kernel command line.
@@ -1339,6 +1427,91 @@ if [[ $status_rts_ok -eq 1 ]]; then
   pass "--status and --status --json report the return-to-shell marker"
 else
   fail "--status return-to-shell:$status_rts_detail"
+fi
+
+# --status reports the session wrapper with the trust tests the login hooks apply before running it.
+status_wrap_dir="$TMP_DIR/status_session_wrapper"
+status_wrap_home="$status_wrap_dir/home"
+rm -rf "$status_wrap_dir"
+mkdir -p "$status_wrap_home/.config/lightxdm" "$status_wrap_dir/bin"
+printf '#!/bin/sh\nexit 1\n' >"$status_wrap_dir/bin/systemctl"
+printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$status_wrap_dir/sudo.log" >"$status_wrap_dir/bin/sudo"
+printf '#!/bin/sh\nexec "$@"\n' >"$status_wrap_dir/wrapper-target"
+chmod +x "$status_wrap_dir/bin/systemctl" "$status_wrap_dir/bin/sudo" "$status_wrap_dir/wrapper-target"
+status_wrap_file="$status_wrap_home/.config/lightxdm/session-wrapper"
+status_wrap_ok=1
+status_wrap_detail=""
+for status_wrap_case in absent usable noexec symlink; do
+  rm -f "$status_wrap_file"
+  case "$status_wrap_case" in
+    usable | noexec)
+      cp "$status_wrap_dir/wrapper-target" "$status_wrap_file"
+      [[ $status_wrap_case == usable ]] || chmod 644 "$status_wrap_file"
+      ;;
+    symlink) ln -s "$status_wrap_dir/wrapper-target" "$status_wrap_file" ;;
+  esac
+  for status_wrap_mode in text json; do
+    status_wrap_args=(--status)
+    [[ $status_wrap_mode == text ]] || status_wrap_args+=(--json)
+    status_wrap_rc=0
+    status_wrap_out="$(env -u XDG_STATE_HOME HOME="$status_wrap_home" USER=statususer \
+      PATH="$status_wrap_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$status_wrap_dir/missing-login" \
+      GNOME_SESSION_TYPE_DEST="$status_wrap_dir/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$status_wrap_dir/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_wrap_dir/missing-pam-login-base" \
+      DM_STATE_FILE="$status_wrap_dir/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$status_wrap_dir/missing-getty.d" \
+      bash "$REPO_ROOT/install.sh" "${status_wrap_args[@]}" 2>/dev/null)" || status_wrap_rc=$?
+    case "$status_wrap_mode:$status_wrap_case" in
+      text:absent) status_wrap_want="Session wrapper: none" ;;
+      text:usable) status_wrap_want="Session wrapper: $status_wrap_file" ;;
+      text:*) status_wrap_want="Session wrapper: ignored ($status_wrap_file is not a regular executable file you own)" ;;
+      json:absent) status_wrap_want=none ;;
+      json:usable) status_wrap_want="$status_wrap_file" ;;
+      json:*) status_wrap_want=ignored ;;
+    esac
+    if [[ $status_wrap_mode == json ]]; then
+      status_wrap_line="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tty1"]["session_wrapper"])' <<<"$status_wrap_out" 2>&1 || true)"
+    else
+      status_wrap_line="$(grep '^Session wrapper:' <<<"$status_wrap_out" || true)"
+    fi
+    if [[ $status_wrap_rc -ne 0 || "$status_wrap_line" != "$status_wrap_want" ]]; then
+      status_wrap_ok=0
+      status_wrap_detail+=" [$status_wrap_mode:$status_wrap_case rc=$status_wrap_rc got=$status_wrap_line want=$status_wrap_want]"
+    fi
+  done
+done
+# Through a symlinked ~/.config/lightxdm the wrapper state is unknown, as for the other markers there.
+rm -f "$status_wrap_file"
+mv "$status_wrap_home/.config/lightxdm" "$status_wrap_dir/real-lightxdm"
+ln -s "$status_wrap_dir/real-lightxdm" "$status_wrap_home/.config/lightxdm"
+cp "$status_wrap_dir/wrapper-target" "$status_wrap_dir/real-lightxdm/session-wrapper"
+status_wrap_rc=0
+status_wrap_out="$(env -u XDG_STATE_HOME HOME="$status_wrap_home" USER=statususer \
+  PATH="$status_wrap_dir/bin:$STUB_BIN:$PATH" \
+  LOGIN_FILE="$status_wrap_dir/missing-login" \
+  GNOME_SESSION_TYPE_DEST="$status_wrap_dir/missing-gnome.conf" \
+  PAM_KEYRING_STATE="$status_wrap_dir/missing-pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$status_wrap_dir/missing-pam-login-base" \
+  DM_STATE_FILE="$status_wrap_dir/missing-dm-state" \
+  AUTOLOGIN_DROPIN_DIR="$status_wrap_dir/missing-getty.d" \
+  bash "$REPO_ROOT/install.sh" --status 2>/dev/null)" || status_wrap_rc=$?
+status_wrap_line="$(grep '^Session wrapper:' <<<"$status_wrap_out" || true)"
+status_wrap_want="Session wrapper: unknown ($status_wrap_home/.config/lightxdm is not a real directory; lightXDM skips symlinks there)"
+if [[ $status_wrap_rc -ne 0 || "$status_wrap_line" != "$status_wrap_want" ]]; then
+  status_wrap_ok=0
+  status_wrap_detail+=" [text:parent-link rc=$status_wrap_rc got=$status_wrap_line want=$status_wrap_want]"
+fi
+if [[ -s "$status_wrap_dir/sudo.log" ]]; then
+  status_wrap_ok=0
+  status_wrap_detail+=" [sudo called: $(cat "$status_wrap_dir/sudo.log")]"
+fi
+rm -rf "$status_wrap_dir"
+if [[ $status_wrap_ok -eq 1 ]]; then
+  pass "--status and --status --json report a usable, ignored or absent session wrapper"
+else
+  fail "--status session wrapper:$status_wrap_detail"
 fi
 
 printf -v profile_now '%(%s)T' -1

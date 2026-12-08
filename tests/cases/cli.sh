@@ -3016,6 +3016,7 @@ assert d["tty1"] == {
     "autostart_paused": True,
     "session_journal": True,
     "return_to_shell": False,
+    "session_wrapper": "none",
     "autostart_delay_seconds": None,
     "recent_launch_attempts_30s": 2,
 }
@@ -3077,6 +3078,7 @@ d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_paused"] is None, d
 assert d["tty1"]["session_journal"] is None, d
 assert d["tty1"]["return_to_shell"] is None, d
+assert d["tty1"]["session_wrapper"] is None, d
 assert d["tty1"]["recent_launch_attempts_30s"] == 0, d
 PY
 then
