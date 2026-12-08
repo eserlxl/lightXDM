@@ -913,10 +913,17 @@ show_install_status() {
   [[ -n "$getty_state" ]] || getty_state="unknown"
 
   local dm_mode="none" dm_state_content="" dm_unit dm_state dm_units=() dm_unit_states=() dm_list=()
+  local dm_invalid_unit dm_invalid_note="" dm_invalid_json="null"
   if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
     dm_mode="symlink-ignored"
   elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
     dm_state_content="$(cat -- "$DM_STATE_FILE")"
+    # A line uninstall.sh refuses (the whole record with it) is named, as --doctor does, next to the valid units. The
+    # unit can be empty (a line starting with a tab), so the helper's status decides, not the name.
+    if dm_invalid_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
+      printf -v dm_invalid_note 'invalid record line %q: uninstall.sh refuses the file (edit or remove that line with sudo)' "$dm_invalid_unit"
+      dm_invalid_json="$(json_str "$dm_invalid_unit")"
+    fi
     while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
       [[ -n "$dm_unit" ]] || continue
       dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
@@ -1115,7 +1122,8 @@ show_install_status() {
       [[ $idx -gt 0 ]] && printf ', '
       printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
     done
-    printf ']\n'
+    printf '],\n'
+    printf '    "invalid_unit": %s\n' "$dm_invalid_json"
     printf '  },\n'
 
     printf '  "autologin": {\n'
@@ -1223,9 +1231,15 @@ show_install_status() {
   fi
   case "$dm_mode" in
     symlink-ignored) printf 'Disabled display managers: symlink ignored (%s)\n' "$DM_STATE_FILE" ;;
-    recorded) printf 'Disabled display managers: %s\n' "${dm_list[*]}" ;;
+    recorded) printf 'Disabled display managers: %s%s\n' "${dm_list[*]}" "${dm_invalid_note:+; $dm_invalid_note}" ;;
     unknown-needs-root) printf 'Disabled display managers: unknown (needs root)\n' ;;
-    none) printf 'Disabled display managers: none recorded\n' ;;
+    none)
+      if [[ -n "$dm_invalid_note" ]]; then
+        printf 'Disabled display managers: invalid record (line %q: uninstall.sh refuses the file; edit or remove that line with sudo)\n' "$dm_invalid_unit"
+      else
+        printf 'Disabled display managers: none recorded\n'
+      fi
+      ;;
   esac
   if [[ -n "$autologin_out" ]]; then
     printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"

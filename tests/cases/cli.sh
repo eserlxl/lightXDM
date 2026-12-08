@@ -2930,6 +2930,7 @@ assert d["pam"]["pacnew_waiting"] is False
 assert d["getty_tty1_state"] == "enabled"
 assert d["disabled_display_managers"]["state"] == "none"
 assert d["disabled_display_managers"]["units"] == []
+assert d["disabled_display_managers"]["invalid_unit"] is None
 assert d["autologin"] == {"state": "disabled", "user": None, "file": None, "warnings": [], "notes": []}
 assert any(item["path"] == os.path.join(js_dir, "home_empty/.bash_profile") and item["state"] == "missing" for item in d["dotfiles"])
 PY
@@ -3040,6 +3041,7 @@ assert d["disabled_display_managers"]["units"] == [
     {"unit": "sddm.service", "state": "disabled"},
     {"unit": "lightdm.service", "state": "enabled"},
 ]
+assert d["disabled_display_managers"]["invalid_unit"] is None
 assert d["autologin"]["state"] == "enabled"
 assert d["autologin"]["user"] == "alice"
 assert d["autologin"]["file"] == os.path.join(js_dir, "rich_getty/lightxdm-autologin.conf")
@@ -3149,6 +3151,57 @@ PY
   fi
 done
 
+# 3d) A display-manager record line uninstall.sh refuses is named in both outputs, as --doctor does: alone (no valid unit
+# left, state stays none) and beside a valid unit (still listed); valid and missing records keep their row, invalid_unit null.
+mkdir -p "$js_dir/dm_rec"
+printf 'bad name\n' >"$js_dir/dm_rec/bad"
+printf 'gdm.service\nbad name\n' >"$js_dir/dm_rec/mixed"
+printf 'sddm.service\n' >"$js_dir/dm_rec/valid"
+dm_rec_remedy='uninstall.sh refuses the file'
+for dm_rec_case in bad mixed valid missing; do
+  case "$dm_rec_case" in
+    bad)
+      dm_rec_line="Disabled display managers: invalid record (line bad\\ name: $dm_rec_remedy; edit or remove that line with sudo)"
+      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid='bad name'
+      ;;
+    mixed)
+      dm_rec_line="Disabled display managers: gdm.service; invalid record line bad\\ name: $dm_rec_remedy (edit or remove that line with sudo)"
+      dm_rec_state=recorded dm_rec_units='[{"unit": "gdm.service", "state": "unknown"}]' dm_rec_invalid='bad name'
+      ;;
+    valid)
+      dm_rec_line="Disabled display managers: sddm.service (disabled)"
+      dm_rec_state=recorded dm_rec_units='[{"unit": "sddm.service", "state": "disabled"}]' dm_rec_invalid=''
+      ;;
+    missing)
+      dm_rec_line="Disabled display managers: none recorded"
+      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid=''
+      ;;
+  esac
+  dm_rec_env=(env -u XDG_STATE_HOME USER="${USER:-tester}" HOME="$js_dir/home_empty" PATH="$js_dir/bin:$STUB_BIN:$PATH"
+    LOGIN_FILE="$js_dir/empty_etc/login" PAM_KEYRING_STATE="$js_dir/empty_etc/pam-keyring"
+    GNOME_SESSION_TYPE_DEST="$js_dir/empty_etc/gnome-session-type.conf" DM_STATE_FILE="$js_dir/dm_rec/$dm_rec_case"
+    AUTOLOGIN_DROPIN_DIR="$js_dir/empty_getty" bash "$REPO_ROOT/install.sh")
+  set +e
+  dm_rec_text="$("${dm_rec_env[@]}" --status 2>&1)"
+  dm_rec_text_rc=$?
+  dm_rec_js_out="$("${dm_rec_env[@]}" --status --json 2>"$js_dir/dm_rec.err")"
+  dm_rec_js_rc=$?
+  set -e
+  dm_rec_got="$(grep '^Disabled display managers:' <<<"$dm_rec_text" || true)"
+  if [[ $dm_rec_text_rc -ne 0 || "$dm_rec_got" != "$dm_rec_line" || $dm_rec_js_rc -ne 0 || -s "$js_dir/dm_rec.err" ]] ||
+    ! JSON_OUT="$dm_rec_js_out" WANT_STATE="$dm_rec_state" WANT_UNITS="$dm_rec_units" WANT_INVALID="$dm_rec_invalid" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])["disabled_display_managers"]
+assert d["state"] == os.environ["WANT_STATE"], d
+assert d["units"] == json.loads(os.environ["WANT_UNITS"]), d
+assert d["invalid_unit"] == (os.environ["WANT_INVALID"] or None), d
+PY
+  then
+    js_report+=" [dm record $dm_rec_case: text_rc=$dm_rec_text_rc row=$dm_rec_got js_rc=$dm_rec_js_rc err=$(cat "$js_dir/dm_rec.err") out=$dm_rec_js_out]"
+  fi
+done
+
 # 4) Unreadable root-owned files emit unknown-needs-root + notes in JSON with zero stderr output
 if [[ $EUID -ne 0 ]]; then
   mkdir -p "$js_dir/priv_etc" "$js_dir/priv_getty"
@@ -3184,6 +3237,7 @@ assert d["pam"]["keyring_record"] == "unknown-needs-root"
 assert d["pam"]["keyring_status"] == "unknown-needs-root"
 assert d["pam"]["gnome_session_type"] == "unknown-needs-root"
 assert d["disabled_display_managers"]["state"] == "unknown-needs-root"
+assert d["disabled_display_managers"]["invalid_unit"] is None
 assert d["autologin"]["state"] == "unknown-needs-root"
 assert any("cannot read" in n for n in d["autologin"]["notes"])
 PY
