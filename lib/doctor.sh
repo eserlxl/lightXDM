@@ -96,6 +96,15 @@ run_doctor() {
       dm_state_bad="$DM_STATE_FILE is not a regular file"
     elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
       dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      # uninstall.sh refuses the whole record on the first line whose unit fails valid_dm_unit.
+      while IFS= read -r dm_unit; do
+        [[ -n "$dm_unit" ]] || continue
+        dm_unit="${dm_unit%%$'\t'*}"
+        if ! valid_dm_unit "$dm_unit"; then
+          printf -v dm_state_bad '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_unit"
+          break
+        fi
+      done <<<"$dm_state_content"
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
         local dm_short="${dm_unit%.service}"

@@ -1747,6 +1747,67 @@ PY
   fi
 fi
 
+# A DM_STATE_FILE line whose unit uninstall.sh refuses fails Display managers instead of reporting ok (none enabled),
+# and uninstall.sh --dry-run refuses the same file; valid records with a tab target and blank lines stay ok
+reset_doctor_gnome_fixture
+dm_rec_file="$doctor_etc/lightxdm/disabled-display-managers"
+printf 'sddm.service\nbad name\n' >"$dm_rec_file"
+dm_rec_want="Display managers: FAIL ($dm_rec_file records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo)"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"$dm_rec_want"* || "$doc_out" == *"Display managers: ok"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-invalid-unit rc=$doc_rc out=[$doc_out];"
+fi
+doc_rc=0
+doc_js_dm_rec="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_dm_rec.err")" || doc_rc=$?
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_dm_rec.err" ]] ||
+  ! JSON_OUT="$doc_js_dm_rec" DM_REC_FILE="$dm_rec_file" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Display managers"]["status"] == "fail", checks["Display managers"]
+assert checks["Display managers"]["detail"] == os.environ["DM_REC_FILE"] + " records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo", checks["Display managers"]
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+PY
+then
+  doctor_ok=0
+  doctor_report+=" dm-record-invalid-unit-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_dm_rec.err") out=[$doc_js_dm_rec];"
+fi
+dm_rec_un_rc=0
+dm_rec_un_out="$(env -u SUDO_USER HOME="$doctor_home" TARGET_HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" \
+  LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$dm_rec_file" DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+  OVERRIDE_DIR="$doctor_etc/getty@tty1.service.d" POLKIT_RULE="$doctor_etc/missing-polkit.rules" \
+  DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" PATH="$doctor_bin:/usr/bin:/bin" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" || dm_rec_un_rc=$?
+if [[ $dm_rec_un_rc -ne 0 ||
+  "$dm_rec_un_out" != *"Warning: Invalid display manager unit name in $dm_rec_file. Uninstall would stop before making changes."* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-invalid-unit-uninstall rc=$dm_rec_un_rc out=[$dm_rec_un_out];"
+fi
+printf 'sddm.service\t%s\n\nlightdm.service\n' "$doctor_etc/sddm.service" >"$dm_rec_file"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Display managers: ok (none enabled)"* || "$doc_out" == *"invalid unit name"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-valid-tab-blank rc=$doc_rc out=[$doc_out];"
+fi
+# A symlinked record keeps its symlink row even when its target holds an invalid unit
+mkdir -p "$doctor_dir/dm_rec_real"
+printf 'bad name\n' >"$doctor_dir/dm_rec_real/disabled-display-managers"
+rm -f "$dm_rec_file"
+ln -s "$doctor_dir/dm_rec_real/disabled-display-managers" "$dm_rec_file"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -rf "$dm_rec_file" "$doctor_dir/dm_rec_real"
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"Display managers: FAIL ($dm_rec_file or its directory is a symlink; lightXDM ignores symlinks)"* ||
+  "$doc_out" == *"invalid unit name"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-symlink-invalid-unit rc=$doc_rc out=[$doc_out];"
+fi
+
 # Valid regular-file LOGIN_FILE symlinks and searchable symlinked /etc/pam.d dirs pass; broken/non-regular symlinks fail
 reset_doctor_gnome_fixture
 mv "$doctor_etc/pam.d/login" "$doctor_etc/real_login"
