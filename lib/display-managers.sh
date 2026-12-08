@@ -53,6 +53,31 @@ recorded_dm_units() {
   done <<<"$1"
 }
 
+# The first unit in record content $1 that fails valid_dm_unit, on which uninstall.sh refuses the whole record; returns
+# 1 when there is none.
+first_invalid_dm_record_unit() {
+  local record unit
+  while IFS= read -r record; do
+    [[ -n "$record" ]] || continue
+    unit="${record%%$'\t'*}"
+    if ! valid_dm_unit "$unit"; then
+      printf '%s\n' "$unit"
+      return 0
+    fi
+  done <<<"$1"
+  return 1
+}
+
+# Refuse a display-manager handover, before sudo and any disable, while record content $1 holds a unit uninstall.sh
+# refuses (doctor's wording): the handover keeps that line, so uninstall.sh could restore none of the record.
+check_dm_record_units() {
+  local bad_unit bad_msg
+  bad_unit="$(first_invalid_dm_record_unit "$1")" || return 0
+  printf -v bad_msg '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$bad_unit"
+  log "$bad_msg"
+  return 1
+}
+
 # What disabling the enabled display managers among $2... deletes for good: each linked unit file that
 # systemctl link cannot put back (linked_unit_file), written to $1 as 'disabling <unit> deletes <link> -> <target> for
 # good, which systemctl link cannot restore', joined by '; '; empty when there is none.
@@ -86,6 +111,7 @@ record_disabled_unit() (
   [[ -z "$target" ]] || record+=$'\t'"$target"
   if ! sudo test -L "$DM_STATE_FILE" && sudo test -f "$DM_STATE_FILE"; then
     existing="$(sudo cat -- "$DM_STATE_FILE")" || return 1
+    check_dm_record_units "$existing" || return 1
     while IFS= read -r line; do
       [[ -n "$line" ]] || continue
       if [[ "${line%%$'\t'*}" == "$unit" ]]; then

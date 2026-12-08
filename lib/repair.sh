@@ -534,6 +534,9 @@ run_fix() {
           extra_dm_units+=("$dm_unit")
         fi
       done < <(recorded_dm_units "$dm_state_content")
+      if [[ ${#enabled_dms[@]} -gt 0 || ${#extra_dm_units[@]} -gt 0 ]]; then
+        check_dm_record_units "$dm_state_content" || return 1
+      fi
     elif { [[ ! -e "$DM_STATE_FILE" || -f "$DM_STATE_FILE" ]] && pam_path_needs_sudo "$DM_STATE_FILE" 1; }; then
       need_dm_state_probe=1
     fi

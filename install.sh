@@ -1766,6 +1766,10 @@ EOF
   # Before sudo: --pam-only disables no display manager.
   if [[ ( $shared_login -eq 1 || $claim_pending -eq 1 ) && $pam_only -eq 0 ]]; then
     check_display_manager_unit_file || exit 1
+    if [[ "${UPDATE_RUN:-0}" != 1 && ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
+      -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" && -n "$(detect_enabled_dms)" ]]; then
+      check_dm_record_units "$(cat -- "$DM_STATE_FILE")" || exit 1
+    fi
   fi
   # Check TTY1 getty readiness before claiming ownership (sudo and creating the owner directory).
   if [[ $claim_pending -eq 1 && $pam_only -eq 0 ]]; then

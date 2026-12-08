@@ -1179,6 +1179,7 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
   `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback and
   its copy of the `valid_dm_unit` check (the "keep in sync" comments name each other). The module is sourced by `install.sh` only.
 - **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
+  `first_invalid_dm_record_unit`, `check_dm_record_units`,
   `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
   `check_display_manager_unit_file` and `detect_enabled_dms` never run `sudo`. When `preview == 1`,
   `record_and_disable_unit` and `disable_display_managers` print the plan and run no `sudo`.
@@ -1201,11 +1202,13 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `run_doctor` (`lib/doctor.sh`), `tests/cases/packages.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
-| `valid_dm_unit` | `recorded_dm_units`, `record_and_disable_unit`, `run_doctor` (`lib/doctor.sh`) | None |
+| `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
 | `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
+| `first_invalid_dm_record_unit` | `check_dm_record_units`, `run_doctor` (`lib/doctor.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
+| `check_dm_record_units` | `record_disabled_unit`, `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before sudo and any disable, when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
 | `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
-| `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`) |
+| `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`), `check_dm_record_units` |
 | `record_and_disable_unit` | `disable_display_managers`, `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
 | `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
 | `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |

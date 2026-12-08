@@ -1841,6 +1841,29 @@ if [[ $dm_rec_un_rc -ne 0 ||
   doctor_ok=0
   doctor_report+=" dm-record-invalid-unit-uninstall rc=$dm_rec_un_rc out=[$dm_rec_un_out];"
 fi
+# While that line is there, --fix and the install refuse to hand an enabled display manager over (before sudo and any
+# disable) with the doctor's remedy, as the handover would keep the line uninstall.sh refuses; with no enabled display
+# manager neither one refuses on it.
+printf 'bad name\ngdm.service\n' >"$dm_rec_file"
+dm_rec_refuse="=> $dm_rec_file records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo"
+for dm_rec_args in "--fix --de gnome" "--non-interactive --no-packages --de gnome"; do
+  for dm_rec_lightdm in enabled disabled; do
+    rm -f "$doctor_dir/sudo.log"
+    dm_rec_rc=0
+    # shellcheck disable=SC2086  # dm_rec_args is a word list
+    dm_rec_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" run_doctor_cmd $dm_rec_args 2>&1)" || dm_rec_rc=$?
+    if [[ "$dm_rec_lightdm" == enabled ]]; then
+      if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"$dm_rec_refuse"* || -e "$doctor_dir/sudo.log" ]]; then
+        doctor_ok=0
+        doctor_report+=" dm-record-invalid-unit-refuse[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null)] out=[$dm_rec_out];"
+      fi
+    elif [[ "$dm_rec_out" == *"$dm_rec_refuse"* ]]; then
+      doctor_ok=0
+      doctor_report+=" dm-record-invalid-unit-no-dm[$dm_rec_args] rc=$dm_rec_rc out=[$dm_rec_out];"
+    fi
+  done
+done
+rm -f "$doctor_dir/sudo.log"
 printf 'sddm.service\t%s\n\nlightdm.service\n' "$doctor_etc/sddm.service" >"$dm_rec_file"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
