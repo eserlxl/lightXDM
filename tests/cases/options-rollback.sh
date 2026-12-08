@@ -1057,6 +1057,11 @@ EOF
 #!/bin/sh
 echo /dev/tty1
 EOF
+  cat >"$snippet_dir/wrapper-stub" <<'EOF'
+#!/bin/sh
+printf 'wrapper|%s\n' "$*" >>"$HOME/wrapper.log"
+exec "$@"
+EOF
   chmod +x "$snippet_home/.local/bin/lightxdm-test-session" "$snippet_home/.wayland-session" "$snippet_dir/bin/tty"
   # Keep timeout's job control off when a tty is attached. Reaching after-source proves the login shell survived.
   # shellcheck disable=SC2016  # expand inside the child shell
@@ -1073,7 +1078,7 @@ EOF
       >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
   }
 
-  for snippet_case in wayland relative-state paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure; do
+  for snippet_case in wayland relative-state paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure return-to-shell wrapper wrapper-noexec; do
     case_home="$snippet_dir/$snippet_case/home"
     snippet_state="$case_home/state"
     attempts="$case_home/state/lightxdm/startx-attempts"
@@ -1127,6 +1132,23 @@ EOF
         # Both temporary writes can succeed. Neither counter can be published.
         ln -s /bin/false "$case_home/.local/bin/mv"
         cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
+        ;;
+      return-to-shell)
+        mkdir -p "$case_home/.config/lightxdm"
+        : >"$case_home/.config/lightxdm/return-to-shell"
+        printf '#!/bin/sh\nexit 4\n' >"$case_home/.wayland-session"
+        chmod 755 "$case_home/.wayland-session"
+        ;;
+      wrapper|wrapper-noexec)
+        mkdir -p "$case_home/.config/lightxdm"
+        cp "$snippet_home/.wayland-session" "$case_home/.wayland-session"
+        snippet_wrapper="$case_home/.config/lightxdm/session-wrapper"
+        cp "$snippet_dir/wrapper-stub" "$snippet_wrapper"
+        if [[ "$snippet_case" == wrapper ]]; then
+          chmod 755 "$snippet_wrapper"
+        else
+          chmod 644 "$snippet_wrapper"
+        fi
         ;;
     esac
     if [[ "$snippet_case" == paused ]]; then
@@ -1218,6 +1240,55 @@ EOF
           fail "$snippet_shell changed the $snippet_case counter on recording failure"
         else
           pass "$snippet_shell diagnoses $snippet_case counter failure and continues the login shell"
+        fi
+        ;;
+      return-to-shell)
+        snippet_title="$snippet_shell TTY1 snippet reports the desktop exit status and keeps the shell with return-to-shell"
+        if [[ $snippet_status -eq 0 && -f "$case_home/after-source" && -f "$attempts" &&
+          "$(wc -l <"$attempts")" -eq 1 ]] &&
+          grep -Fxq 'Desktop session ended (status 4); this shell stays logged in on TTY1. Type exit to log out.' \
+            "$case_home/out" &&
+          ! grep -Fq 'session wrapper ignored' "$case_home/err"; then
+          pass "$snippet_title"
+        else
+          fail "$snippet_title (status=$snippet_status, out=$(<"$case_home/out"), err=$(<"$case_home/err"))"
+        fi
+        ;;
+      wrapper)
+        # First the exec path, then the same wrapper as a child of the shell with return-to-shell.
+        snippet_wrap_ok=1
+        if [[ $snippet_status -ne 0 || ! -f "$case_home/session-started" || -e "$case_home/after-source" ||
+          "$(<"$case_home/wrapper.log")" != "wrapper|$case_home/.wayland-session" ]] ||
+          grep -Fq 'session wrapper ignored' "$case_home/err"; then
+          snippet_wrap_ok=0
+        fi
+        rm -f "$case_home/session-started"
+        : >"$case_home/.config/lightxdm/return-to-shell"
+        run_tty1_snippet
+        if [[ $snippet_status -ne 0 || ! -f "$case_home/session-started" || ! -f "$case_home/after-source" ||
+          "$(<"$case_home/wrapper.log")" != "wrapper|$case_home/.wayland-session"$'\n'"wrapper|$case_home/.wayland-session" ||
+          "$(wc -l <"$attempts")" -ne 2 ]] ||
+          ! grep -Fxq 'Desktop session ended (status 0); this shell stays logged in on TTY1. Type exit to log out.' \
+            "$case_home/out" ||
+          grep -Fq 'session wrapper ignored' "$case_home/err"; then
+          snippet_wrap_ok=0
+        fi
+        snippet_title="$snippet_shell TTY1 snippet runs ~/.config/lightxdm/session-wrapper in front of the session (exec and return-to-shell)"
+        if [[ $snippet_wrap_ok -eq 1 ]]; then
+          pass "$snippet_title"
+        else
+          fail "$snippet_title (status=$snippet_status, log=$(cat "$case_home/wrapper.log" 2>/dev/null), out=$(<"$case_home/out"), err=$(<"$case_home/err"))"
+        fi
+        ;;
+      wrapper-noexec)
+        snippet_title="$snippet_shell TTY1 snippet warns about a non-executable session wrapper and starts the session directly"
+        if [[ $snippet_status -eq 0 && -f "$case_home/session-started" && ! -e "$case_home/after-source" &&
+          ! -e "$case_home/wrapper.log" ]] &&
+          grep -Fxq "TTY1 session wrapper ignored: $case_home/.config/lightxdm/session-wrapper must be a regular executable file you own." \
+            "$case_home/err"; then
+          pass "$snippet_title"
+        else
+          fail "$snippet_title (status=$snippet_status, err=$(<"$case_home/err"))"
         fi
         ;;
     esac
@@ -1517,7 +1588,7 @@ if fish_path="$(command -v fish)"; then
     fail "fish TTY1 snippet passes fish -n syntax check"
   fi
 else
-  skip "fish TTY1 snippet live crash-loop/session-journal execution (fish missing)"
+  skip "fish TTY1 snippet passes fish -n syntax check (fish missing)"
 fi
 
 for summary_shell in bash zsh fish; do
