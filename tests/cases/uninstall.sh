@@ -2610,6 +2610,45 @@ else
   fail "uninstall.sh --unknown (status=$status, output=$output, log=$log_content)"
 fi
 
+# uninstall.sh refuses a misplaced --help, a repeated option and --json without --dry-run before touching anything.
+guard_io="$TMP_DIR/uninstall_guard_io"
+mkdir -p "$guard_io"
+guard_usage="Usage: sudo bash $REPO_ROOT/uninstall.sh [-h|--help] [--keyring-only] [--dry-run [--json]]"
+guard_fingerprint() {
+  find "$TMP_DIR" -path "$guard_io" -prune -o -printf '%P %y %s %m %T@ %l\n' | LC_ALL=C sort
+}
+guard_cases=(
+  "--json requires --dry-run.|--json"
+  "Duplicate option: --dry-run|--dry-run --dry-run"
+  "Duplicate option: --keyring-only|--keyring-only --keyring-only"
+  "Duplicate option: --json|--dry-run --json --json"
+  "Unknown option: --help --dry-run|--help --dry-run"
+)
+for guard_case in "${guard_cases[@]}"; do
+  guard_message="${guard_case%%|*}"
+  read -r -a guard_args <<<"${guard_case#*|}"
+  : >"$STUB_LOG"
+  guard_before="$(guard_fingerprint)"
+  set +e
+  TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_polkit" \
+    "${uninstall_runner[@]}" "${guard_args[@]}" >"$guard_io/stdout" 2>"$guard_io/stderr"
+  status=$?
+  set -e
+  guard_after="$(guard_fingerprint)"
+  guard_stdout="$(cat "$guard_io/stdout")"
+  guard_stderr="$(cat "$guard_io/stderr")"
+  log_content="$(cat "$STUB_LOG")"
+  guard_changed=no
+  [[ "$guard_after" == "$guard_before" ]] || guard_changed=yes
+  if [[ $status -eq 1 && -z "$guard_stdout" && "$guard_stderr" == "$guard_message"$'\n'"$guard_usage" &&
+    -z "$log_content" && $guard_changed == no ]]; then
+    pass "uninstall.sh ${guard_args[*]} refuses with '$guard_message' and usage, exits 1, and changes nothing"
+  else
+    fail "uninstall.sh ${guard_args[*]} (status=$status, stdout=$guard_stdout, stderr=$guard_stderr, log=$log_content, changed=$guard_changed)"
+  fi
+done
+rm -rf "$guard_io"
+
 # Case 32: enable-autologin.sh warns when LOGIN_FILE has active keyring PAM lines and stays quiet otherwise
 if [[ $can_unshare -eq 0 ]]; then
   skip "enable-autologin.sh keyring PAM warning check (unshare -r unavailable)"
