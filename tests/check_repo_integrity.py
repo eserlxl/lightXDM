@@ -1009,7 +1009,7 @@ def check_no_bytecode_artifacts(root: Path, errors: list[str]) -> None:
 
 
 def check_module_docs(root: Path, errors: list[str]) -> None:
-    """Check that docs/development.md names every tracked lib/*.sh module in each of its module lists."""
+    """Check that docs/development.md names every tracked lib/*.sh module, and no other, in each module list."""
     doc_path = root / MODULE_DOCS_PATH
     if not doc_path.is_file():
         errors.append(f"Missing module documentation: {MODULE_DOCS_PATH}")
@@ -1051,6 +1051,15 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
             errors.append(f"{MODULE_DOCS_PATH} Lint entries bullet does not list lib/{name}")
         if name not in headings and name not in MODULE_DOCS_NO_HEADING:
             errors.append(f"{MODULE_DOCS_PATH} has no '### `lib/{name}`' section")
+    # A mistyped or leftover name passes the loop above; planned "####" headings are not module lists.
+    listed = (
+        ("Project Structure lib/ comment", structure or set()),
+        ("Lint entries bullet", lint_entries or set()),
+        ("### lib/ heading", headings),
+    )
+    for label, names in listed:
+        for name in sorted(names.difference(modules)):
+            errors.append(f"{MODULE_DOCS_PATH} {label} names lib/{name}, which is not a tracked lib module")
 
 
 def check_repo_integrity(root: Path) -> list[str]:

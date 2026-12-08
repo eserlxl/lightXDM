@@ -1074,6 +1074,33 @@ class RepoIntegrityTests(unittest.TestCase):
                     self.assertIn(f"docs/development.md {expected}", proc.stderr)
                     self.assertEqual(proc.stderr.count("docs/development.md"), 1, proc.stderr)
 
+            # A name that matches no tracked module (mistyped or left over) fails in each list.
+            ghost_heading = "\n### `lib/ghost.sh` (extracted: nothing)\n"
+            ghosts = {
+                "Project Structure lib/ comment": ("common.sh, status.sh)", "common.sh, status.sh, ghost.sh)"),
+                "Lint entries bullet": (
+                    "`lib/common.sh` and `lib/status.sh` are listed",
+                    "`lib/common.sh`, `lib/status.sh` and `lib/ghost.sh` are listed",
+                ),
+                "### lib/ heading": (VALID_MODULE_DOCS, VALID_MODULE_DOCS + ghost_heading),
+            }
+            for label, (old, new) in ghosts.items():
+                with self.subTest(ghost=label):
+                    self.assertIn(old, VALID_MODULE_DOCS)
+                    doc.write_text(VALID_MODULE_DOCS.replace(old, new), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(
+                        f"docs/development.md {label} names lib/ghost.sh, which is not a tracked lib module",
+                        proc.stderr,
+                    )
+                    self.assertEqual(proc.stderr.count("docs/development.md"), 1, proc.stderr)
+
+            with self.subTest(ghost="planned #### heading"):
+                doc.write_text(VALID_MODULE_DOCS + "\n#### `lib/ghost.sh` (planned: nothing yet)\n", encoding="utf-8")
+                planned = _run_integrity(root)
+                self.assertEqual(planned.returncode, 0, planned.stderr)
+
             # A module named after the Lint entries bullet does not count as a lint entry.
             doc.write_text(
                 VALID_MODULE_DOCS.replace(
