@@ -760,9 +760,9 @@ show_install_status() {
     launcher="startx ($HOME/.xinitrc)"
   fi
 
-  # Both markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
-  # state is unknown; a non-directory parent (rc 2) means neither marker can exist.
-  local autostart_paused=0 session_journal=0 config_parent_rc=0 config_skipped_at=""
+  # The markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
+  # state is unknown; a non-directory parent (rc 2) means no marker can exist.
+  local autostart_paused=0 session_journal=0 return_to_shell=0 config_parent_rc=0 config_skipped_at=""
   local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay="" autostart_delay_line=""
   home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
   if [[ $config_parent_rc -eq 1 ]]; then
@@ -774,6 +774,9 @@ show_install_status() {
     fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       session_journal=1
+    fi
+    if [[ -e "$HOME/.config/lightxdm/return-to-shell" ]]; then
+      return_to_shell=1
     fi
     # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
     if [[ -e "$autostart_delay_file" || -L "$autostart_delay_file" ]]; then
@@ -968,16 +971,17 @@ show_install_status() {
   fi
 
   if [[ $json_mode -eq 1 ]]; then
-    local no_pkg_json="null" autostart_json="false" journal_json="false"
+    local no_pkg_json="null" autostart_json="false" journal_json="false" return_shell_json="false"
     local pacnew_json="false" pacnew_replaced_json="false"
     [[ "$no_packages" == 1 ]] && no_pkg_json="true"
     [[ "$no_packages" == 0 ]] && no_pkg_json="false"
     [[ $autostart_paused -eq 1 ]] && autostart_json="true"
     [[ $session_journal -eq 1 ]] && journal_json="true"
+    [[ $return_to_shell -eq 1 ]] && return_shell_json="true"
     local delay_json="null"
     [[ "$autostart_delay" == ignored || -z "$autostart_delay" ]] || delay_json="$autostart_delay"
-    # A skipped symlinked parent leaves both markers unknown, as the text says; a non-directory one holds neither.
-    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null"
+    # A skipped symlinked parent leaves the markers unknown, as the text says; a non-directory one holds none.
+    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null" return_shell_json="null"
     [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
     [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
 
@@ -1038,6 +1042,7 @@ show_install_status() {
     printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
     printf '    "autostart_paused": %s,\n' "$autostart_json"
     printf '    "session_journal": %s,\n' "$journal_json"
+    printf '    "return_to_shell": %s,\n' "$return_shell_json"
     printf '    "autostart_delay_seconds": %s,\n' "$delay_json"
     printf '    "recent_launch_attempts_30s": %d\n' "$recent_count"
     printf '  },\n'
@@ -1141,6 +1146,9 @@ show_install_status() {
     printf 'Session journal: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
   else
     printf 'Session journal: disabled\n'
+  fi
+  if [[ $return_to_shell -eq 1 ]]; then
+    printf 'Return to shell: enabled (%s exists; TTY1 keeps a shell after the desktop exits)\n' "$HOME/.config/lightxdm/return-to-shell"
   fi
   if [[ "$autostart_delay" == ignored ]]; then
     printf 'Auto-start delay: ignored (%s is not a regular file whose first line is 1 to 30 seconds)\n' "$autostart_delay_file"

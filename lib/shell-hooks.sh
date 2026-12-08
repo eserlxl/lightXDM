@@ -150,10 +150,19 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
   fi
   if [[ -n $_lightxdm_launcher ]] &&
     XDG_STATE_HOME="${XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" @record_attempt@; then
-    if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
+      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+        systemd-cat -t lightxdm "$_lightxdm_launcher"
+      else
+        "$_lightxdm_launcher"
+      fi
+      printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" "$?"
+    else
+      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+      fi
+      exec "$_lightxdm_launcher"
     fi
-    exec "$_lightxdm_launcher"
   fi
   unset _lightxdm_launcher
 fi
@@ -170,10 +179,19 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     set _lightxdm_launcher startx
   end
   if test -n "$_lightxdm_launcher"; and XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" @record_attempt@
-    if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    if test -e "$HOME/.config/lightxdm/return-to-shell"
+      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+        systemd-cat -t lightxdm "$_lightxdm_launcher"
+      else
+        command "$_lightxdm_launcher"
+      end
+      printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status
+    else
+      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+      end
+      exec "$_lightxdm_launcher"
     end
-    exec "$_lightxdm_launcher"
   end
 end
 EOF

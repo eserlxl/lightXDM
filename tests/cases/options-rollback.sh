@@ -1399,6 +1399,32 @@ EOF
   else
     fail "zsh TTY1 snippet systemd-cat fallback (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
+
+  # With return-to-shell the session runs as a child; its exit status is reported and the shell continues.
+  cat >"$zsh_home/.wayland-session" <<'EOF'
+#!/bin/sh
+printf 'wayland-session|%s\n' "$PATH" >>"$HOME/zsh.log"
+exit 4
+EOF
+  chmod 755 "$zsh_home/.wayland-session"
+  : >"$zsh_home/.config/lightxdm/return-to-shell"
+  for zsh_rts_case in plain journal; do
+    rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts"
+    zsh_rts_log="wayland-session|"
+    if [[ $zsh_rts_case == journal ]]; then
+      : >"$zsh_home/.config/lightxdm/session-journal"
+      zsh_rts_log="systemd-cat|-t lightxdm $zsh_home/.wayland-session"$'\n'"$zsh_rts_log"
+    fi
+    run_zsh_tty1
+    rm -f "$zsh_home/.config/lightxdm/session-journal"
+    if [[ $zsh_status -eq 0 && "$zsh_log" == "$zsh_rts_log"* && -z "$zsh_err" && -s "$zsh_attempts" &&
+      "$zsh_out" == "Desktop session ended (status 4); this shell stays logged in on TTY1. Type exit to log out."$'\n'"after|" ]]; then
+      pass "zsh TTY1 snippet returns to the shell after the desktop exits with return-to-shell ($zsh_rts_case)"
+    else
+      fail "zsh TTY1 snippet return-to-shell $zsh_rts_case (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+    fi
+  done
+  rm -f "$zsh_home/.config/lightxdm/return-to-shell" "$zsh_home/.wayland-session"
 fi
 
 zsh_snippet_check="$TMP_DIR/zsh_snippet_check"
@@ -1426,10 +1452,12 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'systemd-cat -t lightxdm' "$fish_snippet_check" &&
   grep -Fq 'XDG_STATE_HOME' "$fish_snippet_check" &&
   grep -Fq 'set -l _lightxdm_launcher' "$fish_snippet_check" &&
-  grep -Fq 'XDG_RUNTIME_DIR' "$fish_snippet_check"; then
-  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window and session-journal wiring"
+  grep -Fq 'XDG_RUNTIME_DIR' "$fish_snippet_check" &&
+  grep -Fq 'if test -e "$HOME/.config/lightxdm/return-to-shell"' "$fish_snippet_check" &&
+  grep -Fq 'printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status' "$fish_snippet_check"; then
+  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window, session-journal wiring and the return-to-shell marker"
 else
-  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal contract"
+  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal/return-to-shell contract"
 fi
 if fish_path="$(command -v fish)"; then
   if "$fish_path" --no-config -n "$fish_snippet_check"; then

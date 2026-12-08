@@ -1366,6 +1366,14 @@ run_doctor() {
     fi
   fi
 
+  # The login hooks test the marker with -e. Under password login the shell it keeps is already
+  # authenticated, so a crashed screen locker or compositor exits to it; autologin opens one anyway.
+  if [[ -e "$HOME/.config/lightxdm/return-to-shell" && "$auto_state" == disabled && $auto_needs_root -eq 0 ]]; then
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    diag_record_check "$json_mode" "Return to shell" "warn" '~/.config/lightxdm/return-to-shell keeps TTY1 logged in after the desktop exits while TTY1 uses password login: a crashed screen locker or compositor exits to that authenticated shell — remove it unless you accept this: rm ~/.config/lightxdm/return-to-shell'
+    warnings=$((warnings + 1))
+  fi
+
   if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
     diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
     warnings=$((warnings + 1))

@@ -3015,6 +3015,7 @@ assert d["tty1"] == {
     "launcher_path": os.path.join(rich_home, ".wayland-session"),
     "autostart_paused": True,
     "session_journal": True,
+    "return_to_shell": False,
     "autostart_delay_seconds": None,
     "recent_launch_attempts_30s": 2,
 }
@@ -3075,6 +3076,7 @@ import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_paused"] is None, d
 assert d["tty1"]["session_journal"] is None, d
+assert d["tty1"]["return_to_shell"] is None, d
 assert d["tty1"]["recent_launch_attempts_30s"] == 0, d
 PY
 then

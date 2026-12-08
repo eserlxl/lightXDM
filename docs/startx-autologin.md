@@ -154,10 +154,19 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     return 1
 )
 _lightxdm_record_attempt'; then
-    if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
-      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
+      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+        systemd-cat -t lightxdm "$_lightxdm_launcher"
+      else
+        "$_lightxdm_launcher"
+      fi
+      printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" "$?"
+    else
+      if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
+        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+      fi
+      exec "$_lightxdm_launcher"
     fi
-    exec "$_lightxdm_launcher"
   fi
   unset _lightxdm_launcher
 fi
@@ -285,10 +294,19 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     return 1
 )
 _lightxdm_record_attempt'
-    if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
-      exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+    if test -e "$HOME/.config/lightxdm/return-to-shell"
+      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+        systemd-cat -t lightxdm "$_lightxdm_launcher"
+      else
+        command "$_lightxdm_launcher"
+      end
+      printf "Desktop session ended (status %d); this shell stays logged in on TTY1. Type exit to log out.\n" $status
+    else
+      if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
+        exec systemd-cat -t lightxdm "$_lightxdm_launcher"
+      end
+      exec "$_lightxdm_launcher"
     end
-    exec "$_lightxdm_launcher"
   end
 end
 ```
@@ -370,6 +388,10 @@ rm ~/.config/lightxdm/no-autostart
 ```
 
 To keep the session's output, create `~/.config/lightxdm/session-journal` with `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/session-journal`. From the next TTY1 login, the session's stdout and stderr go to the journal; read them with `journalctl -b -t lightxdm` (or `journalctl -b -1 -t lightxdm` after a reboot). This needs `systemd-cat` (part of systemd). Plasma and GNOME start most of their components as systemd user services, and uwsm runs a compositor as one (`--uwsm`); these log under their own names (`journalctl --user -b`, or `journalctl --user -b -1` after a reboot), so a crash that paused auto-start is there already, and `--doctor` names this journal in its pause advice and its recent-launch warning for such a session. The `lightxdm` identifier holds only what the session launcher itself prints, which on a working Plasma session can be nothing. Remove the file to send the output to the terminal again.
+
+By default the TTY1 hooks replace the login shell with the desktop, so logging out of an autologin desktop makes getty log you in and start the desktop again at once, and quick logouts count toward the crash-loop pause. To get a console instead, create `~/.config/lightxdm/return-to-shell` with `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/return-to-shell`. From the next TTY1 login, the Bash, zsh, and fish hooks still record the launch attempt and still honor `session-journal`, but run the desktop as a child of the login shell. When the desktop exits they print `Desktop session ended (status N); this shell stays logged in on TTY1. Type exit to log out.` and continue with the rest of your shell startup (`~/.bashrc` for Bash). Type `exit` to log out; with autologin, getty then starts the desktop again. `install.sh --status` shows `Return to shell: enabled (<file> exists; ...)` while the marker exists (`tty1.return_to_shell` in `--json`). Remove the file to restore the default.
+
+**Screen-lock risk:** the shell left on TTY1 is already logged in. With password login (no lightXDM autologin drop-in), a screen locker or compositor that crashes ends the desktop session and leaves that authenticated shell open to anyone at the keyboard, where the default setup would return to a password prompt. `--doctor` warns (`Return to shell`) when the marker exists and lightXDM's autologin drop-in is not enabled. Autologin opens a shell for anyone at TTY1 already, so the doctor stays quiet there.
 
 ### Automated Diagnostics and Repair
 

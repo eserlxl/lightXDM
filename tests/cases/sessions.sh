@@ -932,6 +932,8 @@ EOF
 cat >"$profile_bin/startx" <<'EOF'
 #!/bin/bash
 printf 'startx|%s\n' "$PATH" >>"$HOME/profile.log"
+# The return-to-shell cases end the session with a known status for the shell to report.
+if [[ -f $HOME/startx-status ]]; then exit "$(<"$HOME/startx-status")"; fi
 EOF
 cat >"$profile_bin/systemd-cat" <<'EOF'
 #!/bin/bash
@@ -946,15 +948,22 @@ for utility in mkdir stat flock mktemp mv; do
   ln -s "$(command -p -v "$utility")" "$profile_bin/"
 done
 
-for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path missing-startx; do
+profile_returned="Desktop session ended (status 3); this shell stays logged in on TTY1. Type exit to log out."
+for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path return-to-shell return-to-shell-journal missing-startx; do
   profile_flags=(-i)
   profile_display=''
   profile_tty=/dev/tty1
   profile_path="$profile_bin:/usr/bin:/bin"
   rm -f "$profile_home/.config/lightxdm/no-autostart" "$profile_home/.config/lightxdm/session-journal" \
+    "$profile_home/.config/lightxdm/return-to-shell" "$profile_home/startx-status" \
     "$profile_home/.local/state/lightxdm/startx-attempts"
   case "$profile_case" in
     journal) touch "$profile_home/.config/lightxdm/session-journal" ;;
+    return-to-shell | return-to-shell-journal)
+      touch "$profile_home/.config/lightxdm/return-to-shell"
+      printf '3\n' >"$profile_home/startx-status"
+      [[ "$profile_case" == return-to-shell ]] || touch "$profile_home/.config/lightxdm/session-journal"
+      ;;
     journal-no-systemd-cat)
       touch "$profile_home/.config/lightxdm/session-journal"
       mv "$profile_bin/systemd-cat" "$profile_bin/systemd-cat.off"
@@ -997,8 +1006,12 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
     expected_log=''
   elif [[ "$profile_case" == unset-path ]]; then
     expected_log="bashrc|$profile_home/.local/bin"
+  elif [[ "$profile_case" == return-to-shell* ]]; then
+    # The desktop runs as a child: its exit returns here, prints the status line, then loads .bashrc.
+    expected_log="startx|$profile_home/.local/bin:$profile_path"$'\n'"$expected_log"
+    expected_output="$profile_returned"$'\nafter'
   fi
-  if [[ "$profile_case" == journal ]]; then
+  if [[ "$profile_case" == journal || "$profile_case" == return-to-shell-journal ]]; then
     expected_log=$'systemd-cat|-t lightxdm startx\n'"$expected_log"
   fi
   if [[ $status -eq 0 && "$actual_log" == "$expected_log" && ! -s "$profile_home/profile.err" &&
@@ -1006,6 +1019,17 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
     pass ".bash_profile $profile_case preserves PATH and startup order"
   else
     fail ".bash_profile $profile_case (status=$status, log=$actual_log, expected=$expected_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+  fi
+  if [[ "$profile_case" == return-to-shell* ]]; then
+    profile_recorded=()
+    if [[ -f "$profile_home/.local/state/lightxdm/startx-attempts" ]]; then
+      mapfile -t profile_recorded <"$profile_home/.local/state/lightxdm/startx-attempts"
+    fi
+    if [[ ${#profile_recorded[@]} -eq 1 ]]; then
+      pass ".bash_profile $profile_case records the launch attempt before the desktop starts"
+    else
+      fail ".bash_profile $profile_case attempt record (lines=${#profile_recorded[@]})"
+    fi
   fi
   if [[ "$profile_case" == journal-no-systemd-cat ]]; then
     mv "$profile_bin/systemd-cat.off" "$profile_bin/systemd-cat"
@@ -1260,6 +1284,61 @@ if [[ $status_delay_ok -eq 1 ]]; then
   pass "--status and --status --json report a valid autostart-delay and mark an invalid or symlinked one ignored"
 else
   fail "--status autostart-delay:$status_delay_detail"
+fi
+
+# --status reports the return-to-shell marker the login hooks test with -e.
+status_rts_dir="$TMP_DIR/status_return_to_shell"
+status_rts_home="$status_rts_dir/home"
+rm -rf "$status_rts_dir"
+mkdir -p "$status_rts_home/.config/lightxdm" "$status_rts_dir/bin"
+printf '#!/bin/sh\nexit 1\n' >"$status_rts_dir/bin/systemctl"
+printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$status_rts_dir/sudo.log" >"$status_rts_dir/bin/sudo"
+chmod +x "$status_rts_dir/bin/systemctl" "$status_rts_dir/bin/sudo"
+status_rts_file="$status_rts_home/.config/lightxdm/return-to-shell"
+status_rts_ok=1
+status_rts_detail=""
+for status_rts_case in absent present; do
+  rm -f "$status_rts_file"
+  [[ $status_rts_case == absent ]] || : >"$status_rts_file"
+  for status_rts_mode in text json; do
+    status_rts_args=(--status)
+    [[ $status_rts_mode == text ]] || status_rts_args+=(--json)
+    status_rts_rc=0
+    status_rts_out="$(env -u XDG_STATE_HOME HOME="$status_rts_home" USER=statususer \
+      PATH="$status_rts_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$status_rts_dir/missing-login" \
+      GNOME_SESSION_TYPE_DEST="$status_rts_dir/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$status_rts_dir/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_rts_dir/missing-pam-login-base" \
+      DM_STATE_FILE="$status_rts_dir/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$status_rts_dir/missing-getty.d" \
+      bash "$REPO_ROOT/install.sh" "${status_rts_args[@]}" 2>/dev/null)" || status_rts_rc=$?
+    case "$status_rts_mode:$status_rts_case" in
+      text:absent) status_rts_want="" ;;
+      text:present) status_rts_want="Return to shell: enabled ($status_rts_file exists; TTY1 keeps a shell after the desktop exits)" ;;
+      json:absent) status_rts_want=False ;;
+      json:present) status_rts_want=True ;;
+    esac
+    if [[ $status_rts_mode == json ]]; then
+      status_rts_line="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tty1"]["return_to_shell"])' <<<"$status_rts_out" 2>&1 || true)"
+    else
+      status_rts_line="$(grep '^Return to shell:' <<<"$status_rts_out" || true)"
+    fi
+    if [[ $status_rts_rc -ne 0 || "$status_rts_line" != "$status_rts_want" ]]; then
+      status_rts_ok=0
+      status_rts_detail+=" [$status_rts_mode:$status_rts_case rc=$status_rts_rc got=$status_rts_line want=$status_rts_want]"
+    fi
+  done
+done
+if [[ -s "$status_rts_dir/sudo.log" ]]; then
+  status_rts_ok=0
+  status_rts_detail+=" [sudo called: $(cat "$status_rts_dir/sudo.log")]"
+fi
+rm -rf "$status_rts_dir"
+if [[ $status_rts_ok -eq 1 ]]; then
+  pass "--status and --status --json report the return-to-shell marker"
+else
+  fail "--status return-to-shell:$status_rts_detail"
 fi
 
 printf -v profile_now '%(%s)T' -1

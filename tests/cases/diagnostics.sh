@@ -1579,6 +1579,31 @@ if [[ "$doc_homed_out" != *"Autologin: WARN (enabled for testuser — managed by
   doctor_report+=" autologin-homed-no-keyring rc=$doc_homed_rc out=[$doc_homed_out];"
 fi
 
+# return-to-shell stays quiet under lightXDM autologin and warns once TTY1 uses password login. The GNOME
+# session-type file left without its PAM block above keeps one unrelated issue, so these rows skip the exit status.
+: >"$doctor_home/.config/lightxdm/return-to-shell"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_out" != *"Autologin: ok (enabled for testuser)"* || "$doc_out" == *"Return to shell"* ]]; then
+  doctor_ok=0
+  doctor_report+=" return-to-shell-autologin rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_rts_row="Return to shell: WARN (~/.config/lightxdm/return-to-shell keeps TTY1 logged in after the desktop exits while TTY1 uses password login: a crashed screen locker or compositor exits to that authenticated shell — remove it unless you accept this: rm ~/.config/lightxdm/return-to-shell)"
+if [[ "$doc_out" != *"Autologin: ok (disabled)"* || "$doc_out" != *"$doc_rts_row"* ]]; then
+  doctor_ok=0
+  doctor_report+=" return-to-shell-password rc=$doc_rc out=[$doc_out];"
+fi
+rm -f "$doctor_home/.config/lightxdm/return-to-shell"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$doc_out" != *"Autologin: ok (disabled)"* || "$doc_out" == *"Return to shell"* ]]; then
+  doctor_ok=0
+  doctor_report+=" return-to-shell-absent rc=$doc_rc out=[$doc_out];"
+fi
+
 # Root-only unreadable PAM/autologin degrade softly to unknown (needs root)
 if [[ $EUID -ne 0 ]]; then
   reset_doctor_gnome_fixture
