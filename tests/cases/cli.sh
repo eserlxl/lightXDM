@@ -3086,13 +3086,16 @@ then
 fi
 
 # 3c) The markers are null exactly when the text says unknown: under a real ~/.config, a symlinked ~/.config/lightxdm is
-# skipped although its target holds both markers; a regular file at ~/.config holds no marker, so both stay false.
+# skipped although its target holds both markers, return-to-shell and a valid autostart-delay, so all four rows say
+# unknown; a regular file at ~/.config holds no marker, so both stay false and the other two rows stay silent.
 # Under real directories a marker link reads as the shipped gates test it (-e): a dangling or self-looping link is
 # absent (false), a link to an existing file present (true).
 mkdir -p "$js_dir/mk_link_home/.config" "$js_dir/mk_link_target" "$js_dir/mk_file_home"
 ln -s "$js_dir/mk_link_target" "$js_dir/mk_link_home/.config/lightxdm"
 : >"$js_dir/mk_link_target/no-autostart"
 : >"$js_dir/mk_link_target/session-journal"
+: >"$js_dir/mk_link_target/return-to-shell"
+printf '5\n' >"$js_dir/mk_link_target/autostart-delay"
 : >"$js_dir/mk_file_home/.config"
 mkdir -p "$js_dir/mk_dangling_home/.config/lightxdm" "$js_dir/mk_loop_home/.config/lightxdm" "$js_dir/mk_target_home/.config/lightxdm"
 for mk_marker in no-autostart session-journal; do
@@ -3113,11 +3116,13 @@ mk_link_unknown="unknown ($js_dir/mk_link_home/.config/lightxdm is not a real di
 for mk_case in link file dangling loop target; do
   if [[ $mk_case == link ]]; then
     mk_json=None mk_pause="TTY1 auto-start: $mk_link_unknown" mk_journal="Session journal: $mk_link_unknown"
+    mk_rts="Return to shell: $mk_link_unknown" mk_delay="Auto-start delay: $mk_link_unknown"
   elif [[ $mk_case == target ]]; then
     mk_json=True mk_pause="TTY1 auto-start: paused ($js_dir/mk_target_home/.config/lightxdm/no-autostart exists)"
     mk_journal="Session journal: enabled ($js_dir/mk_target_home/.config/lightxdm/session-journal exists)"
+    mk_rts="" mk_delay=""
   else
-    mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled"
+    mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled" mk_rts="" mk_delay=""
   fi
   set +e
   mk_text="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status 2>&1)"
@@ -3125,14 +3130,19 @@ for mk_case in link file dangling loop target; do
   mk_js_out="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status --json 2>"$js_dir/mk.err")"
   mk_js_rc=$?
   set -e
+  # Without a return-to-shell or autostart-delay file both rows stay silent; under the skipped link both say unknown.
+  mk_rts_line="$(grep '^Return to shell:' <<<"$mk_text" || true)"
+  mk_delay_line="$(grep '^Auto-start delay:' <<<"$mk_text" || true)"
   if [[ $mk_text_rc -ne 0 || "$mk_text" != *$'\n'"$mk_pause"$'\n'* || "$mk_text" != *$'\n'"$mk_journal"$'\n'* ||
-    $mk_js_rc -ne 0 || -s "$js_dir/mk.err" ]] ||
+    "$mk_rts_line" != "$mk_rts" || "$mk_delay_line" != "$mk_delay" || $mk_js_rc -ne 0 || -s "$js_dir/mk.err" ]] ||
     ! JSON_OUT="$mk_js_out" MK_JSON="$mk_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 want = {"None": None, "False": False, "True": True}[os.environ["MK_JSON"]]
 assert d["tty1"]["autostart_paused"] is want, d
 assert d["tty1"]["session_journal"] is want, d
+assert d["tty1"]["return_to_shell"] is (None if want is None else False), d
+assert d["tty1"]["autostart_delay_seconds"] is None, d
 PY
   then
     js_report+=" [markers $mk_case: text_rc=$mk_text_rc text=$mk_text js_rc=$mk_js_rc err=$(cat "$js_dir/mk.err") out=$mk_js_out]"

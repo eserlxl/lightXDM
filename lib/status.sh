@@ -1168,6 +1168,8 @@ show_install_status() {
   fi
   if [[ $return_to_shell -eq 1 ]]; then
     printf 'Return to shell: enabled (%s exists; TTY1 keeps a shell after the desktop exits)\n' "$HOME/.config/lightxdm/return-to-shell"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'Return to shell: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
   fi
   if [[ -n "$config_skipped_at" ]]; then
     printf 'Session wrapper: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
@@ -1178,7 +1180,9 @@ show_install_status() {
   else
     printf 'Session wrapper: none\n'
   fi
-  if [[ "$autostart_delay" == ignored ]]; then
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Auto-start delay: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$autostart_delay" == ignored ]]; then
     printf 'Auto-start delay: ignored (%s is not a regular file whose first line is 1 to 30 seconds)\n' "$autostart_delay_file"
   elif [[ -n "$autostart_delay" ]]; then
     printf 'Auto-start delay: %s s (%s)\n' "$autostart_delay" "$autostart_delay_file"
