@@ -21,6 +21,7 @@ scripts=(
   lib/guided.sh
   lib/login-mode.sh
   lib/desktops.sh
+  lib/paths.sh
   lib/pam.sh
   lib/choices.sh
   lib/dotfiles.sh
