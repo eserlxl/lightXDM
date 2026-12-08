@@ -5209,12 +5209,15 @@ for bad_de_content in 'de=x/../y\nno_packages=1\n' 'de=gnome\nde=x/../y\nno_pack
   st_out="$(run_doctor_cmd --status 2>&1)" || true
   up_rc=0
   up_out="$(run_doctor_cmd --update --non-interactive 2>&1)" || up_rc=$?
+  pf_out="$(run_doctor_cmd --preflight 2>&1)" || true
   if [[ "$doc_out" != *"Install choices: WARN ($bad_de_file has no desktop recorded)"* || "$doc_out" == *"Session template:"* ||
     $'\n'"$st_out" != *$'\n'"Install choices: readable, no desktop recorded ($bad_de_file)"$'\n'* ||
     $up_rc -ne 1 || "$up_out" != *"=> No saved install choices in $bad_de_file; run $CMD_INSTALL with your options first."* ||
-    "$doc_out$st_out$up_out" == *"x/../y"* || -e "$doctor_dir/sudo.log" ]]; then
+    "$pf_out" != *"Existing setup: choices file present at $bad_de_file — inspect with: $CMD_INSTALL --status"* ||
+    "$pf_out" == *"recorded for"* ||
+    "$doc_out$st_out$up_out$pf_out" == *"x/../y"* || -e "$doctor_dir/sudo.log" ]]; then
     bad_de_ok=0
-    bad_de_report+=" [$bad_de_content] rc=$up_rc doctor=[$doc_out] status=[$st_out] update=[$up_out];"
+    bad_de_report+=" [$bad_de_content] rc=$up_rc doctor=[$doc_out] status=[$st_out] update=[$up_out] preflight=[$pf_out];"
   fi
 done
 # Valid built-in and custom ids still read as saved, and a valid last de= wins over a corrupted earlier one.
@@ -5223,14 +5226,16 @@ for bad_de_case in 'gnome|de=x/../y\nde=gnome\nno_packages=1\n' 'gnome|de=gnome\
   reset_doctor_gnome_fixture
   printf '%b' "$bad_de_content" >"$bad_de_file"
   st_out="$(run_doctor_cmd --status 2>&1)" || true
-  if [[ $'\n'"$st_out" != *$'\n'"Install choices: de=$bad_de_want, --no-packages ($bad_de_file)"$'\n'* ]]; then
+  pf_out="$(run_doctor_cmd --preflight 2>&1)" || true
+  if [[ $'\n'"$st_out" != *$'\n'"Install choices: de=$bad_de_want, --no-packages ($bad_de_file)"$'\n'* ||
+    "$pf_out" != *"Existing setup: recorded for $bad_de_want"* ]]; then
     bad_de_ok=0
-    bad_de_report+=" [$bad_de_content] status=[$st_out];"
+    bad_de_report+=" [$bad_de_content] status=[$st_out] preflight=[$pf_out];"
   fi
 done
 reset_doctor_gnome_fixture
 if [[ $bad_de_ok -eq 1 ]]; then
-  pass "a saved de= outside the desktop-id character set reads as no saved desktop: --doctor warns with no Session template row, --status shows no desktop, and --update stops with No saved install choices before any sudo; valid ids are unchanged"
+  pass "a saved de= outside the desktop-id character set reads as no saved desktop: --doctor warns with no Session template row, --status shows no desktop, and --update stops with No saved install choices before any sudo, and --preflight names the choices file for --status instead of a recorded desktop; valid ids are unchanged"
 else
   fail "corrupted saved de=:$bad_de_report"
 fi
