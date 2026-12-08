@@ -12,11 +12,19 @@ _lightxdm_record_attempt() (
     fi
     local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
-    local file dir parent mode now ts recent count=0 i tmp=""
+    local file dir parent mode now ts recent count=0 i tmp="" cmdline=""
     local locked_dir="" lock_fd lock_status
     local -a candidates=("$persistent") files=() histories=()
     [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
     printf -v now "%(%s)T" -1
+
+    # The kernel leaves dotted parameters such as systemd.* and rd.* to userspace. This one skips
+    # auto-start for one boot without recording an attempt.
+    { read -r cmdline </proc/cmdline; } 2>/dev/null || :
+    if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then
+        printf "%s\n" "TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line." >&2
+        return 1
+    fi
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do

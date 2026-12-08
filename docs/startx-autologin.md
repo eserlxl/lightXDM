@@ -49,11 +49,19 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     fi
     local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
-    local file dir parent mode now ts recent count=0 i tmp=""
+    local file dir parent mode now ts recent count=0 i tmp="" cmdline=""
     local locked_dir="" lock_fd lock_status
     local -a candidates=("$persistent") files=() histories=()
     [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
     printf -v now "%(%s)T" -1
+
+    # The kernel leaves dotted parameters such as systemd.* and rd.* to userspace. This one skips
+    # auto-start for one boot without recording an attempt.
+    { read -r cmdline </proc/cmdline; } 2>/dev/null || :
+    if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then
+        printf "%s\n" "TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line." >&2
+        return 1
+    fi
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
@@ -154,11 +162,19 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     fi
     local persistent="$root/lightxdm/startx-attempts"
     local marker="$HOME/.config/lightxdm/no-autostart"
-    local file dir parent mode now ts recent count=0 i tmp=""
+    local file dir parent mode now ts recent count=0 i tmp="" cmdline=""
     local locked_dir="" lock_fd lock_status
     local -a candidates=("$persistent") files=() histories=()
     [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
     printf -v now "%(%s)T" -1
+
+    # The kernel leaves dotted parameters such as systemd.* and rd.* to userspace. This one skips
+    # auto-start for one boot without recording an attempt.
+    { read -r cmdline </proc/cmdline; } 2>/dev/null || :
+    if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then
+        printf "%s\\n" "TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line." >&2
+        return 1
+    fi
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
@@ -302,6 +318,8 @@ mkdir -p ~/.config/lightxdm
 touch ~/.config/lightxdm/no-autostart
 ```
 While the marker exists, the installed `.bash_profile` (and `zsh`/`fish` TTY1 snippets) skips the desktop launch and opens your interactive shell on the next TTY1 login. Other TTYs are unchanged, and no edit to `~/.bash_profile` is needed.
+
+A session that hangs without crashing never reaches the three-start pause, and with autologin you may have no other TTY or SSH to create the marker from. For one boot, add `lightxdm.autostart=0` to the kernel command line in the boot loader (press `e` on the entry in systemd-boot or GRUB and append it to the kernel options). The Bash, zsh, and fish TTY1 hooks then print `TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line.`, record no launch attempt, and open your interactive shell. Only that exact word counts (`lightxdm.autostart=1` starts the desktop as usual), and the boot loader does not keep the edit, so the next normal boot starts the desktop again unless you create the marker first.
 
 To restore desktop auto-start at the next TTY1 login:
 ```sh

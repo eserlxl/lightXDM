@@ -917,7 +917,7 @@ done
 mv "$profile_bin/startx.off" "$profile_bin/startx"
 
 run_tty1_profile() {
-  local state_home="${1:-}" shell_opt="${2:-}"
+  local state_home="${1:-}" shell_opt="${2:-}" profile_file="${3:-$REPO_ROOT/dotfiles/.bash_profile}"
   local env_args=(
     HOME="$profile_home"
     PATH="$profile_bin:/usr/bin:/bin"
@@ -936,7 +936,7 @@ run_tty1_profile() {
     [[ -z $3 ]] || set -o "$3"
     source "$1"
     printf "after|%s\n" "${!_lightxdm_*}"
-  ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin:/usr/bin:/bin" "$shell_opt" 2>/dev/null)" && status=0 || status=$?
+  ' bash "$profile_file" "$profile_bin:/usr/bin:/bin" "$shell_opt" 2>/dev/null)" && status=0 || status=$?
   actual_log="$(cat "$profile_home/profile.log")"
 }
 
@@ -974,6 +974,57 @@ if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$outpu
   pass ".bash_profile resumes exec startx under nounset with both display variables unset after removing no-autostart"
 else
   fail ".bash_profile resume after removing no-autostart (status=$status, log=$actual_log, count=${#recorded_lines[@]}, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+# A copy of .bash_profile reads a fixture in place of the host's kernel command line.
+cmdline_fixture="$TMP_DIR/bash_profile/cmdline"
+cmdline_profile="$TMP_DIR/bash_profile/bash_profile.cmdline"
+sed "s|/proc/cmdline|$cmdline_fixture|g" "$REPO_ROOT/dotfiles/.bash_profile" >"$cmdline_profile"
+cmdline_skip_msg="TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line."
+if grep -Fq /proc/cmdline "$cmdline_profile"; then
+  fail ".bash_profile kernel command line copy still reads /proc/cmdline"
+else
+  cmdline_skip_ok=1
+  cmdline_skip_detail=""
+  for cmdline_text in $'lightxdm.autostart=0\n' $'BOOT_IMAGE=/vmlinuz-linux root=UUID=1 rw lightxdm.autostart=0\n' \
+    $'lightxdm.autostart=0 quiet splash\n' 'rw lightxdm.autostart=0 quiet'; do
+    printf '%s' "$cmdline_text" >"$cmdline_fixture"
+    rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+    run_tty1_profile "" "" "$cmdline_profile"
+    if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || "$output" != "after|" ||
+      "$(cat "$profile_home/profile.err")" != "$cmdline_skip_msg" || -e "$profile_attempts" ||
+      -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+      cmdline_skip_ok=0
+      cmdline_skip_detail+=" [cmdline=${cmdline_text%$'\n'} status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err") attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent)]"
+    fi
+  done
+  if [[ $cmdline_skip_ok -eq 1 ]]; then
+    pass ".bash_profile skips auto-start for lightxdm.autostart=0, records no attempt and loads .bashrc"
+  else
+    fail ".bash_profile lightxdm.autostart=0 skip:$cmdline_skip_detail"
+  fi
+
+  cmdline_miss_ok=1
+  cmdline_miss_detail=""
+  for cmdline_text in 'rw lightxdm.autostart=01 quiet' 'rw xlightxdm.autostart=0 quiet' 'rw lightxdm.autostart=1 quiet'; do
+    printf '%s\n' "$cmdline_text" >"$cmdline_fixture"
+    rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+    run_tty1_profile "" "" "$cmdline_profile"
+    recorded_lines=()
+    if [[ -f "$profile_attempts" ]]; then
+      mapfile -t recorded_lines <"$profile_attempts"
+    fi
+    if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" || -n "$output" ||
+      -s "$profile_home/profile.err" || ${#recorded_lines[@]} -ne 1 ]]; then
+      cmdline_miss_ok=0
+      cmdline_miss_detail+=" [cmdline=$cmdline_text status=$status log=$actual_log count=${#recorded_lines[@]} output=$output stderr=$(cat "$profile_home/profile.err")]"
+    fi
+  done
+  if [[ $cmdline_miss_ok -eq 1 ]]; then
+    pass ".bash_profile near-miss words (lightxdm.autostart=01, xlightxdm.autostart=0, lightxdm.autostart=1) still exec startx"
+  else
+    fail ".bash_profile kernel command line near-miss words:$cmdline_miss_detail"
+  fi
 fi
 
 printf -v profile_now '%(%s)T' -1
