@@ -1027,6 +1027,94 @@ else
   fail "existing zsh/fish hook reinstall/--update check (zsh=$status_zsh_hook fish=$status_fish_hook upd_zsh=$status_zsh_upd_hook upd_fish=$status_fish_upd_hook upd_nohook=$status_zsh_upd_nohook | $out_zsh_hook | $out_fish_hook | $out_zsh_upd_hook | $out_fish_upd_hook | $out_zsh_upd_nohook)"
 fi
 
+# A custom shell hook record the state directory cannot take names that directory and its remedy, as the other state
+# writers do: --setup-shell zsh (apply_shell_hook, run as the standalone option does after its home check) keeps the
+# hook and warns, and --setup-shell remove refuses before touching the hook. A directory that is fine keeps the plain
+# warning, and $XDG_STATE_HOME at / (owned by root) gets the XDG_STATE_HOME advice instead of a chmod of /. The
+# --setup-shell paths only write files, so zsh need not be installed.
+if [[ $EUID -ne 0 ]]; then
+  shrec_dir="$TMP_DIR/shell_hook_record_dir"
+  shrec_home="$shrec_dir/home"
+  shrec_state="$shrec_dir/state"
+  shrec_file="$shrec_state/lightxdm/installed-shell-hooks"
+  shrec_hook="$shrec_home/zsh/.zprofile"
+  shrec_report=""
+  rm -rf -- "$shrec_dir"
+  mkdir -p -- "$shrec_home/zsh" "$shrec_state/lightxdm"
+  printf -v shrec_fix 'chmod u+rwx -- %q' "$shrec_state/lightxdm"
+  shrec_want="Cannot search or write $shrec_state/lightxdm for $shrec_file; fix permissions on $shrec_state/lightxdm ($shrec_fix) and re-run."
+  shrec_run() {
+    (
+      exec 2>&1
+      export HOME="$shrec_home" XDG_STATE_HOME="$1" ZDOTDIR="$shrec_home/zsh"
+      apply_shell_hook "$2"
+    )
+  }
+
+  # Read-only state directory: the hook lands, the record does not, and the warning gives the chmod.
+  chmod 500 -- "$shrec_state/lightxdm"
+  shrec_rc=0
+  shrec_out="$(shrec_run "$shrec_state" zsh)" || shrec_rc=$?
+  chmod 700 -- "$shrec_state/lightxdm"
+  if [[ $shrec_rc -ne 0 || ! -f "$shrec_hook" || -e "$shrec_file" ||
+    "$shrec_out" != *"=> WARNING: Could not save custom shell hook path in $shrec_file: $shrec_want"* ]]; then
+    shrec_report+=" [setup-ro rc=$shrec_rc out=$shrec_out]"
+  fi
+
+  # Writable state directory: the success path records the hook path alone and warns about nothing.
+  shrec_rc=0
+  shrec_out="$(shrec_run "$shrec_state" zsh)" || shrec_rc=$?
+  if [[ $shrec_rc -ne 0 || "$shrec_out" == *"WARNING:"* ]] || ! cmp -s -- "$shrec_file" <(printf 'zsh/.zprofile\n'); then
+    shrec_report+=" [setup-ok rc=$shrec_rc out=$shrec_out]"
+  fi
+
+  # Unreadable record in a writable directory: the directory is fine, so the warning stays the generic one.
+  chmod 000 -- "$shrec_file"
+  shrec_rc=0
+  shrec_out="$(shrec_run "$shrec_state" zsh)" || shrec_rc=$?
+  chmod 644 -- "$shrec_file"
+  if [[ $shrec_rc -ne 0 || "$shrec_out" != *"=> WARNING: Could not save custom shell hook path in $shrec_file."* ||
+    "$shrec_out" == *"Cannot search or write"* ]]; then
+    shrec_report+=" [setup-unreadable rc=$shrec_rc out=$shrec_out]"
+  fi
+
+  # --setup-shell remove with the hook recorded and a read-only state directory refuses with the same remedy.
+  shrec_hook_sum="$(sha256sum <"$shrec_hook")"
+  chmod 500 -- "$shrec_state/lightxdm"
+  shrec_rc=0
+  shrec_out="$(shrec_run "$shrec_state" remove)" || shrec_rc=$?
+  chmod 700 -- "$shrec_state/lightxdm"
+  if [[ $shrec_rc -ne 1 || "$shrec_out" != *"=> $shrec_want"* || "$(sha256sum <"$shrec_hook")" != "$shrec_hook_sum" ]] ||
+    ! cmp -s -- "$shrec_file" <(printf 'zsh/.zprofile\n'); then
+    shrec_report+=" [remove-ro rc=$shrec_rc out=$shrec_out]"
+  fi
+
+  # Writable again: remove drops the hook and its now-empty record.
+  shrec_rc=0
+  shrec_out="$(shrec_run "$shrec_state" remove)" || shrec_rc=$?
+  if [[ $shrec_rc -ne 0 || -e "$shrec_file" ]] || grep -Fq -- "lightXDM TTY1 auto-start" "$shrec_hook" 2>/dev/null; then
+    shrec_report+=" [remove-ok rc=$shrec_rc out=$shrec_out]"
+  fi
+
+  # A user namespace that maps / to the test user would let perm_fix offer a chmod, so that host skips this row.
+  if [[ ! -w / && ! -O / && ! -e /lightxdm && ! -L /lightxdm ]]; then
+    rm -f -- "$shrec_hook"
+    shrec_rc=0
+    shrec_out="$(shrec_run / zsh)" || shrec_rc=$?
+    if [[ $shrec_rc -ne 0 || "$shrec_out" == *"fix permissions on /"* ||
+      "$shrec_out" != *"=> WARNING: Could not save custom shell hook path in //lightxdm/installed-shell-hooks: Cannot search or write / (owned by root) for //lightxdm/installed-shell-hooks; point XDG_STATE_HOME at a directory you can write, then re-run."* ]]; then
+      shrec_report+=" [setup-root-state rc=$shrec_rc out=$shrec_out]"
+    fi
+  fi
+  rm -rf -- "$shrec_dir"
+
+  if [[ -z "$shrec_report" ]]; then
+    pass "--setup-shell zsh and remove name the state directory and its remedy when the shell hook record cannot be written"
+  else
+    fail "--setup-shell shell hook record directory remedy:$shrec_report"
+  fi
+fi
+
 for snippet_shell in bash zsh fish; do
   if ! snippet_shell_path="$(command -v "$snippet_shell")"; then
     skip "$snippet_shell TTY1 snippet starts a session from ~/.local/bin (shell missing)"

@@ -63,8 +63,17 @@ record_shell_hook() {
   fi
 }
 
+# On a failed write, name the state directory at fault and its remedy when check_dotfile_dir_writable finds one;
+# a directory that is fine (a full disk, say) keeps the generic warning.
 record_shell_hook_or_warn() {
-  record_shell_hook "$1" || log "WARNING: Could not save custom shell hook path in $(shell_hook_record_file)."
+  local file reason=""
+  record_shell_hook "$1" && return 0
+  file="$(shell_hook_record_file)"
+  if reason="$(check_dotfile_dir_writable "$file" 2>&1)"; then
+    log "WARNING: Could not save custom shell hook path in $file."
+  else
+    log "WARNING: Could not save custom shell hook path in $file: ${reason#=> }"
+  fi
 }
 
 unrecord_shell_hooks() {
@@ -398,9 +407,8 @@ _validate_shell_hook_remove_candidates() {
       fi
     fi
   done
-  if [[ $preview -eq 0 && $rec_needs_write -eq 1 && ! -w "${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}" ]]; then
-    log "Cannot write directory for shell hook record: ${_SHELL_HOOK_REMOVE_RECORD_FILE%/*}"
-    return 1
+  if [[ $preview -eq 0 && $rec_needs_write -eq 1 ]]; then
+    check_dotfile_dir_writable "$_SHELL_HOOK_REMOVE_RECORD_FILE" || return 1
   fi
   return 0
 }
