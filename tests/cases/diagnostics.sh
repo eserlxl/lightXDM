@@ -4857,7 +4857,37 @@ if [[ $EUID -ne 0 ]]; then
   chmod 555 "$doctor_state/lightxdm"
   check_state_fault unreadable-in-readonly "$doctor_state" "$state_fault_msg" "unreadable" "Cannot search or write"
   chmod 755 "$doctor_state/lightxdm"
+  # --doctor's Install choices row gives the same paste-ready chmod as the writers.
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 644 "$doctor_state/lightxdm/install-choices"
+  printf -v state_fault_doc 'Install choices: FAIL (%s is unreadable; fix permissions on %s (chmod u+r -- %q))' \
+    "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices" "$doctor_state/lightxdm/install-choices"
+  if [[ $doc_rc -ne 1 || $'\n'"$doc_out"$'\n' != *$'\n'"$state_fault_doc"$'\n'* ]]; then
+    state_fault_ok=0
+    state_fault_report+=" unreadable-choices [--doctor] rc=$doc_rc out=[$doc_out];"
+  fi
+
+  # An unreadable installed-dotfiles gets the same chmod in --doctor's Dotfile record row and from --fix --de,
+  # which stops on it before sudo.
+  reset_doctor_gnome_fixture
+  printf '%s  .bash_profile\n' "$(sha256sum <"$doctor_home/.bash_profile" | awk '{print $1}')" \
+    >"$doctor_state/lightxdm/installed-dotfiles"
+  chmod 000 "$doctor_state/lightxdm/installed-dotfiles"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  fx_rc=0
+  fx_out="$(run_doctor_cmd --fix --de gnome --dry-run 2>&1)" || fx_rc=$?
+  chmod 644 "$doctor_state/lightxdm/installed-dotfiles"
+  printf -v state_fault_doc 'Dotfile record: FAIL (%s is unreadable; fix permissions on %s (chmod u+r -- %q))' \
+    "$doctor_state/lightxdm/installed-dotfiles" "$doctor_state/lightxdm/installed-dotfiles" "$doctor_state/lightxdm/installed-dotfiles"
+  printf -v state_fault_msg 'ERROR: %s is unreadable; fix permissions on %s (chmod u+r -- %q) before running --fix.' \
+    "$doctor_state/lightxdm/installed-dotfiles" "$doctor_state/lightxdm/installed-dotfiles" "$doctor_state/lightxdm/installed-dotfiles"
+  if [[ $doc_rc -ne 1 || $'\n'"$doc_out"$'\n' != *$'\n'"$state_fault_doc"$'\n'* ||
+    $fx_rc -ne 1 || "$fx_out" != *"=> $state_fault_msg"* || -e "$doctor_dir/sudo.log" ]]; then
+    state_fault_ok=0
+    state_fault_report+=" unreadable-record [--doctor, --fix --de gnome] rc=$doc_rc/$fx_rc out=[$doc_out] fix=[$fx_out];"
+  fi
 
   # A symlinked install-choices, even to an unreadable file, gets no chmod (it would follow the link): it is left
   # to the ask for an install, which replaces it.

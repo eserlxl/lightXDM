@@ -166,7 +166,8 @@ run_doctor() {
     issues=$((issues + 1))
   elif [[ -e "$choices_file" ]]; then
     choices_kind="unreadable"
-    printf -v diag_msg '%s is unreadable; fix permissions on %s' "$choices_file" "$choices_file"
+    perm_fix u+r "$choices_file"
+    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$choices_file" "$PERM_OWNER" "$choices_file" "${PERM_FIX:+ ($PERM_FIX)}"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && check_dotfile_dir_writable "$choices_file" search 2>/dev/null &&
@@ -821,7 +822,8 @@ run_doctor() {
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   elif [[ -f "$record_file" && ! -r "$record_file" ]]; then
-    printf -v diag_msg '%s is unreadable' "$record_file"
+    perm_fix u+r "$record_file"
+    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$record_file" "$PERM_OWNER" "$record_file" "${PERM_FIX:+ ($PERM_FIX)}"
     diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
     issues=$((issues + 1))
   fi

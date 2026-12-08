@@ -453,7 +453,8 @@ run_fix() {
     log "ERROR: $fix_record is not a regular file."
     return 1
   elif [[ -f "$fix_record" && ! -r "$fix_record" ]]; then
-    log "ERROR: $fix_record is unreadable; fix permissions before running --fix."
+    perm_fix u+r "$fix_record"
+    log "ERROR: $fix_record is unreadable$PERM_OWNER; fix permissions on $fix_record${PERM_FIX:+ ($PERM_FIX)} before running --fix."
     return 1
   fi
 
