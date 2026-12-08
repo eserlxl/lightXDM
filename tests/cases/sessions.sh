@@ -1124,6 +1124,144 @@ else
   fi
 fi
 
+# An opt-in autostart-delay file offers a keypress window before any lock or attempt record.
+profile_delay_file="$profile_home/.config/lightxdm/autostart-delay"
+profile_delay_warning="TTY1 auto-start delay ignored: $profile_delay_file must be a regular file whose first line is 1 to 30 seconds."
+mkdir -p "${profile_delay_file%/*}"
+rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+printf '30\n' >"$profile_delay_file"
+run_tty1_profile <<<"x"
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" &&
+  "$output" == $'Starting the desktop in 30 s; press any key for a shell.\nafter|' &&
+  "$(cat "$profile_home/profile.err")" == "TTY1 auto-start skipped: key pressed." &&
+  ! -e "$profile_attempts" && ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+  pass ".bash_profile autostart-delay with a key on stdin skips the launch, records no attempt and loads .bashrc"
+else
+  fail ".bash_profile autostart-delay key press (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"), attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent))"
+fi
+
+# A FIFO held open for reading and writing delivers neither a byte nor EOF, so read waits for its timeout.
+# The previous row left no marker, so this next login starts normally.
+profile_delay_fifo="$TMP_DIR/bash_profile/delay-stdin"
+rm -f "$profile_delay_fifo" "$profile_attempts"
+mkfifo "$profile_delay_fifo"
+exec {profile_delay_fd}<>"$profile_delay_fifo"
+printf '1\n' >"$profile_delay_file"
+profile_delay_start=${EPOCHREALTIME/[.,]/}
+run_tty1_profile <&"$profile_delay_fd"
+profile_delay_elapsed=$((${EPOCHREALTIME/[.,]/} - profile_delay_start))
+exec {profile_delay_fd}>&-
+rm -f "$profile_delay_fifo"
+recorded_lines=()
+if [[ -f "$profile_attempts" ]]; then
+  mapfile -t recorded_lines <"$profile_attempts"
+fi
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" &&
+  "$output" == "Starting the desktop in 1 s; press any key for a shell." && ! -s "$profile_home/profile.err" &&
+  ${#recorded_lines[@]} -eq 1 && $profile_delay_elapsed -ge 1000000 ]]; then
+  pass ".bash_profile autostart-delay 1 with no input execs startx after the timeout"
+else
+  fail ".bash_profile autostart-delay timeout (status=$status, log=$actual_log, output=$output, elapsed_us=$profile_delay_elapsed, count=${#recorded_lines[@]}, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+profile_delay_ok=1
+profile_delay_detail=""
+printf '1\n' >"$TMP_DIR/bash_profile/delay-target"
+for profile_delay_case in zero 31 100 suffix space empty directory symlink dangling; do
+  rm -rf "$profile_delay_file" "$profile_attempts"
+  case "$profile_delay_case" in
+    zero) printf '0\n' >"$profile_delay_file" ;;
+    31) printf '31\n' >"$profile_delay_file" ;;
+    100) printf '100\n' >"$profile_delay_file" ;;
+    suffix) printf '5s\n' >"$profile_delay_file" ;;
+    space) printf ' 5\n' >"$profile_delay_file" ;;
+    empty) : >"$profile_delay_file" ;;
+    directory) mkdir "$profile_delay_file" ;;
+    symlink) ln -s "$TMP_DIR/bash_profile/delay-target" "$profile_delay_file" ;;
+    dangling) ln -s "$TMP_DIR/bash_profile/delay-missing" "$profile_delay_file" ;;
+  esac
+  # A key waits on stdin, so a wrongly accepted file shows its prompt and skips the launch.
+  run_tty1_profile <<<"x"
+  recorded_lines=()
+  if [[ -f "$profile_attempts" ]]; then
+    mapfile -t recorded_lines <"$profile_attempts"
+  fi
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" || -n "$output" ||
+    "$(cat "$profile_home/profile.err")" != "$profile_delay_warning" || ${#recorded_lines[@]} -ne 1 ]]; then
+    profile_delay_ok=0
+    profile_delay_detail+=" [$profile_delay_case status=$status log=$actual_log output=$output count=${#recorded_lines[@]} stderr=$(cat "$profile_home/profile.err")]"
+  fi
+done
+rm -rf "$profile_delay_file" "$TMP_DIR/bash_profile/delay-target"
+if [[ $profile_delay_ok -eq 1 ]]; then
+  pass ".bash_profile an invalid or symlinked autostart-delay is ignored with a warning and the launch is immediate"
+else
+  fail ".bash_profile invalid autostart-delay:$profile_delay_detail"
+fi
+
+# --status reports the delay the login guard would use, and ignores a file it would ignore.
+status_delay_dir="$TMP_DIR/status_autostart_delay"
+status_delay_home="$status_delay_dir/home"
+rm -rf "$status_delay_dir"
+mkdir -p "$status_delay_home/.config/lightxdm" "$status_delay_dir/bin"
+printf '#!/bin/sh\nexit 1\n' >"$status_delay_dir/bin/systemctl"
+cat >"$status_delay_dir/bin/sudo" <<'EOF'
+#!/bin/sh
+echo "sudo $*" >>"$STATUS_DELAY_SUDO_LOG"
+exit 1
+EOF
+chmod +x "$status_delay_dir/bin/systemctl" "$status_delay_dir/bin/sudo"
+status_delay_file="$status_delay_home/.config/lightxdm/autostart-delay"
+status_delay_ok=1
+status_delay_detail=""
+for status_delay_case in absent valid invalid symlink; do
+  rm -f "$status_delay_file"
+  case "$status_delay_case" in
+    valid) printf '07\n' >"$status_delay_file" ;;
+    invalid) printf '31\n' >"$status_delay_file" ;;
+    symlink) printf '5\n' >"$status_delay_dir/target" && ln -s "$status_delay_dir/target" "$status_delay_file" ;;
+  esac
+  for status_delay_mode in text json; do
+    status_delay_args=(--status)
+    [[ $status_delay_mode == text ]] || status_delay_args+=(--json)
+    status_delay_rc=0
+    status_delay_out="$(env -u XDG_STATE_HOME HOME="$status_delay_home" USER=statususer \
+      STATUS_DELAY_SUDO_LOG="$status_delay_dir/sudo.log" PATH="$status_delay_dir/bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$status_delay_dir/missing-login" \
+      GNOME_SESSION_TYPE_DEST="$status_delay_dir/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$status_delay_dir/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_delay_dir/missing-pam-login-base" \
+      DM_STATE_FILE="$status_delay_dir/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$status_delay_dir/missing-getty.d" \
+      bash "$REPO_ROOT/install.sh" "${status_delay_args[@]}" 2>/dev/null)" || status_delay_rc=$?
+    status_delay_line="$(grep '^Auto-start delay:' <<<"$status_delay_out" || true)"
+    case "$status_delay_mode:$status_delay_case" in
+      text:absent) status_delay_want="" ;;
+      text:valid) status_delay_want="Auto-start delay: 7 s ($status_delay_file)" ;;
+      text:*) status_delay_want="Auto-start delay: ignored ($status_delay_file is not a regular file whose first line is 1 to 30 seconds)" ;;
+      json:valid) status_delay_want=7 ;;
+      json:*) status_delay_want=None ;;
+    esac
+    if [[ $status_delay_mode == json ]]; then
+      status_delay_line="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tty1"]["autostart_delay_seconds"])' <<<"$status_delay_out" 2>&1)"
+    fi
+    if [[ $status_delay_rc -ne 0 || "$status_delay_line" != "$status_delay_want" ]]; then
+      status_delay_ok=0
+      status_delay_detail+=" [$status_delay_mode:$status_delay_case rc=$status_delay_rc got=$status_delay_line want=$status_delay_want]"
+    fi
+  done
+done
+if [[ -s "$status_delay_dir/sudo.log" ]]; then
+  status_delay_ok=0
+  status_delay_detail+=" [sudo called: $(cat "$status_delay_dir/sudo.log")]"
+fi
+rm -rf "$status_delay_dir"
+if [[ $status_delay_ok -eq 1 ]]; then
+  pass "--status and --status --json report a valid autostart-delay and mark an invalid or symlinked one ignored"
+else
+  fail "--status autostart-delay:$status_delay_detail"
+fi
+
 printf -v profile_now '%(%s)T' -1
 printf '%s\n' "$((profile_now - 120))" "$((profile_now - 60))" "$((profile_now - 31))" >"$profile_attempts"
 run_tty1_profile

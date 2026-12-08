@@ -63,6 +63,24 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         return 1
     fi
 
+    # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
+    # lock or recording an attempt, so a skipped launch leaves no trace.
+    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""
+    if [[ -e $delay_file || -L $delay_file ]]; then
+        if [[ -f $delay_file && ! -L $delay_file ]]; then
+            { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
+            printf "Starting the desktop in %d s; press any key for a shell.\n" "$((10#$delay))"
+            if read -rsn1 -t "$((10#$delay))"; then
+                printf "%s\n" "TTY1 auto-start skipped: key pressed." >&2
+                return 1
+            fi
+        else
+            printf "%s\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
+        fi
+    fi
+
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
         dir=${file%/*}
@@ -174,6 +192,24 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then
         printf "%s\\n" "TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line." >&2
         return 1
+    fi
+
+    # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
+    # lock or recording an attempt, so a skipped launch leaves no trace.
+    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""
+    if [[ -e $delay_file || -L $delay_file ]]; then
+        if [[ -f $delay_file && ! -L $delay_file ]]; then
+            { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
+            printf "Starting the desktop in %d s; press any key for a shell.\\n" "$((10#$delay))"
+            if read -rsn1 -t "$((10#$delay))"; then
+                printf "%s\\n" "TTY1 auto-start skipped: key pressed." >&2
+                return 1
+            fi
+        else
+            printf "%s\\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
+        fi
     fi
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
@@ -320,6 +356,13 @@ touch ~/.config/lightxdm/no-autostart
 While the marker exists, the installed `.bash_profile` (and `zsh`/`fish` TTY1 snippets) skips the desktop launch and opens your interactive shell on the next TTY1 login. Other TTYs are unchanged, and no edit to `~/.bash_profile` is needed.
 
 A session that hangs without crashing never reaches the three-start pause, and with autologin you may have no other TTY or SSH to create the marker from. For one boot, add `lightxdm.autostart=0` to the kernel command line in the boot loader (press `e` on the entry in systemd-boot or GRUB and append it to the kernel options). The Bash, zsh, and fish TTY1 hooks then print `TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line.`, record no launch attempt, and open your interactive shell. Only that exact word counts (`lightxdm.autostart=1` starts the desktop as usual), and the boot loader does not keep the edit, so the next normal boot starts the desktop again unless you create the marker first.
+
+To get a shell from the TTY1 keyboard at any boot, with no second TTY, SSH, or marker to remove later, write a number of seconds from 1 to 30 to `~/.config/lightxdm/autostart-delay`:
+```sh
+mkdir -p ~/.config/lightxdm
+echo 5 > ~/.config/lightxdm/autostart-delay
+```
+Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular file that is not a symlink and accept only the digits 1 to 30; anything else prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within 30 seconds, and the crash-loop pause never triggers; the key press is then your way out of a crash loop. `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). Remove the file to start the desktop without waiting.
 
 To restore desktop auto-start at the next TTY1 login:
 ```sh

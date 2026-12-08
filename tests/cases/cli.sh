@@ -3015,6 +3015,7 @@ assert d["tty1"] == {
     "launcher_path": os.path.join(rich_home, ".wayland-session"),
     "autostart_paused": True,
     "session_journal": True,
+    "autostart_delay_seconds": None,
     "recent_launch_attempts_30s": 2,
 }
 by_path = {item["path"]: item for item in d["dotfiles"]}

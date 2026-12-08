@@ -26,6 +26,24 @@ _lightxdm_record_attempt() (
         return 1
     fi
 
+    # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
+    # lock or recording an attempt, so a skipped launch leaves no trace.
+    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""
+    if [[ -e $delay_file || -L $delay_file ]]; then
+        if [[ -f $delay_file && ! -L $delay_file ]]; then
+            { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
+            printf "Starting the desktop in %d s; press any key for a shell.\n" "$((10#$delay))"
+            if read -rsn1 -t "$((10#$delay))"; then
+                printf "%s\n" "TTY1 auto-start skipped: key pressed." >&2
+                return 1
+            fi
+        else
+            printf "%s\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
+        fi
+    fi
+
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
         dir=${file%/*}

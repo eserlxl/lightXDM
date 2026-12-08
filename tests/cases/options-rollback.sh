@@ -1405,10 +1405,12 @@ zsh_snippet_check="$TMP_DIR/zsh_snippet_check"
 bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$zsh_snippet_check"
 # shellcheck disable=SC2016  # literal guard text, not expanded
 if grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$zsh_snippet_check" &&
-  grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$zsh_snippet_check"; then
-  pass "zsh TTY1 snippet includes the lightxdm.autostart=0 kernel command line check"
+  grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$zsh_snippet_check" &&
+  grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$zsh_snippet_check" &&
+  grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$zsh_snippet_check"; then
+  pass "zsh TTY1 snippet includes the lightxdm.autostart=0 kernel command line check and the autostart-delay keypress window"
 else
-  fail "zsh TTY1 snippet lightxdm.autostart=0 kernel command line check"
+  fail "zsh TTY1 snippet lightxdm.autostart=0 kernel command line check or autostart-delay keypress window"
 fi
 
 fish_snippet_check="$TMP_DIR/fish_snippet_check"
@@ -1417,15 +1419,17 @@ bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$fish_snippet_check"
 if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$fish_snippet_check" &&
   grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$fish_snippet_check" &&
+  grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$fish_snippet_check" &&
+  grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$fish_snippet_check" &&
   grep -Fq 'no-autostart' "$fish_snippet_check" &&
   grep -Fq 'session-journal' "$fish_snippet_check" &&
   grep -Fq 'systemd-cat -t lightxdm' "$fish_snippet_check" &&
   grep -Fq 'XDG_STATE_HOME' "$fish_snippet_check" &&
   grep -Fq 'set -l _lightxdm_launcher' "$fish_snippet_check" &&
   grep -Fq 'XDG_RUNTIME_DIR' "$fish_snippet_check"; then
-  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check and session-journal wiring"
+  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window and session-journal wiring"
 else
-  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/session-journal contract"
+  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal contract"
 fi
 if fish_path="$(command -v fish)"; then
   if "$fish_path" --no-config -n "$fish_snippet_check"; then
