@@ -661,7 +661,6 @@ inspect_gpg_setup_status() {
   fi
 }
 
-# Report the current lightXDM installation state without modifying files or invoking sudo.
 # Classify ~/.config/lightxdm/session-wrapper as the TTY1 login hooks do: "usable" for a regular, executable,
 # non-symlink file the user owns, which runs in front of the launcher; "ignored" for anything else there; else "none".
 session_wrapper_state() {
@@ -675,6 +674,7 @@ session_wrapper_state() {
   fi
 }
 
+# Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
