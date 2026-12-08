@@ -358,6 +358,38 @@ DEFAULT_PINENTRY_QT_BIN="$TMP_DIR/nonexistent-pinentry-qt"
 export PINENTRY_GNOME_BIN="$DEFAULT_PINENTRY_GNOME_BIN"
 export PINENTRY_QT_BIN="$DEFAULT_PINENTRY_QT_BIN"
 
+# The TTY1 guard reads /proc/cmdline, so a host booted with lightxdm.autostart=0 would skip every launch row. Launch
+# rows source copies that read an empty fixture command line instead.
+EMPTY_CMDLINE="$TMP_DIR/empty-cmdline"
+: >"$EMPTY_CMDLINE"
+# copy_without_host_cmdline SRC DEST [FIXTURE]: copy SRC with /proc/cmdline replaced by FIXTURE ($EMPTY_CMDLINE by
+# default). Fails unless exactly one line changed, and only by that replacement.
+copy_without_host_cmdline() {
+  local src="$1" dest="$2" fixture="${3:-$EMPTY_CMDLINE}" changes old_line
+  local -a lines
+  sed "s|/proc/cmdline|$fixture|g" -- "$src" >"$dest" || return 1
+  if grep -Fq /proc/cmdline "$dest"; then
+    echo "copy_without_host_cmdline: $dest still names /proc/cmdline" >&2
+    return 1
+  fi
+  changes="$(diff -- "$src" "$dest")" && {
+    echo "copy_without_host_cmdline: $src does not name /proc/cmdline" >&2
+    return 1
+  }
+  mapfile -t lines <<<"$changes"
+  old_line="${lines[1]-}"
+  old_line="${old_line#< }"
+  if [[ ${#lines[@]} -ne 4 || ! "${lines[0]}" =~ ^[0-9]+c[0-9]+$ || "${lines[1]}" != "< $old_line" ||
+    "$old_line" != *"/proc/cmdline"* || "${lines[2]}" != --- ||
+    "${lines[3]}" != "> ${old_line//\/proc\/cmdline/"$fixture"}" ]]; then
+    echo "copy_without_host_cmdline: $dest differs from $src beyond the /proc/cmdline line: $changes" >&2
+    return 1
+  fi
+}
+HERMETIC_BASH_PROFILE="$TMP_DIR/hermetic/.bash_profile"
+mkdir -p "${HERMETIC_BASH_PROFILE%/*}"
+copy_without_host_cmdline "$REPO_ROOT/dotfiles/.bash_profile" "$HERMETIC_BASH_PROFILE" || exit 1
+
 # shellcheck source=install.sh disable=SC1091
 source "$REPO_ROOT/install.sh"
 

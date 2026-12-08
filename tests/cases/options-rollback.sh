@@ -1036,9 +1036,14 @@ for snippet_shell in bash zsh fish; do
   snippet_home="$snippet_dir/home"
   mkdir -p "$snippet_home/.local/bin" "$snippet_dir/bin"
   if [[ "$snippet_shell" == bash ]]; then
-    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$snippet_dir/snippet"
+    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$snippet_dir/snippet.printed"
   else
-    bash "$REPO_ROOT/install.sh" --shell-snippet "$snippet_shell" >"$snippet_dir/snippet"
+    bash "$REPO_ROOT/install.sh" --shell-snippet "$snippet_shell" >"$snippet_dir/snippet.printed"
+  fi
+  # The rows below and the zsh crash-loop rows source this copy, which reads an empty fixture command line.
+  if ! copy_without_host_cmdline "$snippet_dir/snippet.printed" "$snippet_dir/snippet"; then
+    fail "$snippet_shell TTY1 snippet copy does not read only the fixture command line"
+    continue
   fi
   cat >"$snippet_home/.local/bin/lightxdm-test-session" <<'EOF'
 #!/bin/sh

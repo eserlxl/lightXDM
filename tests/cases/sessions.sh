@@ -1017,7 +1017,7 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
       esac
       source "$1"
       echo after
-    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_path" "$profile_case" 2>/dev/null)" && status=0 || status=$?
+    ' bash "$HERMETIC_BASH_PROFILE" "$profile_path" "$profile_case" 2>/dev/null)" && status=0 || status=$?
   actual_log="$(cat "$profile_home/profile.log")"
   expected_log="bashrc|$profile_home/.local/bin:$profile_path"
   expected_output=after
@@ -1081,7 +1081,7 @@ mv "$profile_bin/startx.off" "$profile_bin/startx"
 rm -f "$profile_wrapper"
 
 run_tty1_profile() {
-  local state_home="${1:-}" shell_opt="${2:-}" profile_file="${3:-$REPO_ROOT/dotfiles/.bash_profile}"
+  local state_home="${1:-}" shell_opt="${2:-}" profile_file="${3:-$HERMETIC_BASH_PROFILE}"
   local env_args=(
     HOME="$profile_home"
     PATH="$profile_bin:/usr/bin:/bin"
@@ -1188,10 +1188,9 @@ fi
 # A copy of .bash_profile reads a fixture in place of the host's kernel command line.
 cmdline_fixture="$TMP_DIR/bash_profile/cmdline"
 cmdline_profile="$TMP_DIR/bash_profile/bash_profile.cmdline"
-sed "s|/proc/cmdline|$cmdline_fixture|g" "$REPO_ROOT/dotfiles/.bash_profile" >"$cmdline_profile"
 cmdline_skip_msg="TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line."
-if grep -Fq /proc/cmdline "$cmdline_profile"; then
-  fail ".bash_profile kernel command line copy still reads /proc/cmdline"
+if ! copy_without_host_cmdline "$REPO_ROOT/dotfiles/.bash_profile" "$cmdline_profile" "$cmdline_fixture"; then
+  fail ".bash_profile kernel command line copy does not read only its fixture"
 else
   cmdline_skip_ok=1
   cmdline_skip_detail=""
@@ -1674,7 +1673,7 @@ output="$(env -i HOME="$profile_home" PATH="$profile_bin:/usr/bin:/bin" TERM=dum
   : >"$HOME/profile.log"
   source "$1"
   printf "after|%s\n" "${!_lightxdm_*}"
-' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin" 2>/dev/null)" && status=0 || status=$?
+' bash "$HERMETIC_BASH_PROFILE" "$profile_bin" 2>/dev/null)" && status=0 || status=$?
 actual_log="$(cat "$profile_home/profile.log")"
 if [[ $status -eq 0 && "$actual_log" == "wayland-session|$profile_home/.local/bin:$profile_bin" &&
   -z "$output" && ! -s "$profile_home/profile.err" ]]; then
@@ -1693,7 +1692,7 @@ output="$(env -i HOME="$profile_home" PATH="$profile_bin:/usr/bin:/bin" TERM=dum
   : >"$HOME/profile.log"
   source "$1"
   printf "after|%s\n" "${!_lightxdm_*}"
-' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin" 2>/dev/null)" && status=0 || status=$?
+' bash "$HERMETIC_BASH_PROFILE" "$profile_bin" 2>/dev/null)" && status=0 || status=$?
 actual_log="$(cat "$profile_home/profile.log")"
 no_launcher_ok=0
 if [[ $status -eq 0 && "$actual_log" == "bashrc|$profile_home/.local/bin:$profile_bin" &&
@@ -1726,7 +1725,7 @@ for wl_disp_mode in with-wayland-session startx-only; do
       : >"$HOME/profile.log"
       source "$1"
       printf "after|%s\n" "${!_lightxdm_*}"
-    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$profile_bin:/usr/bin:/bin" 2>/dev/null)" && status=0 || status=$?
+    ' bash "$HERMETIC_BASH_PROFILE" "$profile_bin:/usr/bin:/bin" 2>/dev/null)" && status=0 || status=$?
   actual_log="$(cat "$profile_home/profile.log")"
   if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" &&
     "$output" == "after|" && ! -s "$profile_home/profile.err" ]]; then

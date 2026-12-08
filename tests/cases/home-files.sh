@@ -4930,7 +4930,7 @@ if (
       PATH=$2
       : >"$HOME/launch.log"
       source "$1"
-    ' bash "$REPO_ROOT/dotfiles/.bash_profile" "$state_umask_dir/bin:/usr/bin:/bin" >/dev/null 2>&1 || launch_rc=$?
+    ' bash "$HERMETIC_BASH_PROFILE" "$state_umask_dir/bin:/usr/bin:/bin" >/dev/null 2>&1 || launch_rc=$?
     attempts_file="$case_state/lightxdm/startx-attempts"
     if [[ $launch_rc -ne 0 || ! -f "$case_home/launch.log" || "$(<"$case_home/launch.log")" != "startx" ||
       -s "$case_home/profile.err" || ! -s "$attempts_file" || -e "$case_rt/lightxdm-startx-attempts" ]]; then
