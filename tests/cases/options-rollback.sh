@@ -2702,6 +2702,52 @@ else
   fail "uninstall DM_STATE_FILE pre-mutation validation:$dm_blk_report"
 fi
 
+# Case 56b: The selective-lib uninstall.sh sims below ($unr_bak_sim, $upw_sim, $uos_sim, $uop_sim, $uod_sim, $bth_sim,
+# $uopm_sim) provide exactly the lib/ modules uninstall.sh sources, the $EUID helpers their sed patches must reach
+# (autologin_hint_user, path_needs_sudo) stay in uninstall.sh, and no sourced module other than lib/common.sh and
+# lib/uninstall-home.sh mentions EUID. Checked from the text, so a forgotten sim link or a moved $EUID helper fails on
+# every host, not only on non-root hosts without unshare -r that take the sim branches.
+sim_guard_report=""
+sim_guard_sources="$(LC_ALL=C sed -nE 's#^[[:space:]]*(\.|source) .*/(lib/[A-Za-z0-9_-]+\.sh)"$#\2#p' \
+  "$REPO_ROOT/uninstall.sh" | LC_ALL=C sort -u)"
+[[ -n "$sim_guard_sources" ]] || sim_guard_report+=" [no lib/ source lines found in uninstall.sh]"
+for sim_guard_var in unr_bak_sim upw_sim uos_sim uop_sim uod_sim bth_sim uopm_sim; do
+  # The last word of each line that builds a sim's lib/ file is its destination: >"$<sim>/lib/<area>.sh" for a sed
+  # patch, "$<sim>/lib/<area>.sh" for a link.
+  sim_guard_libs="$(LC_ALL=C awk -v want="\"\$$sim_guard_var/lib/" '{
+    n = $NF
+    sub(/^>/, "", n)
+    if (index(n, want) != 1) next
+    n = substr(n, length(want) - 3)
+    sub(/"$/, "", n)
+    if (n ~ /^lib\/[A-Za-z0-9_-]+\.sh$/) print n
+  }' "$REPO_ROOT/tests/cases/options-rollback.sh" | LC_ALL=C sort -u)"
+  if [[ "$sim_guard_libs" != "$sim_guard_sources" ]]; then
+    sim_guard_report+=" [\$$sim_guard_var provides {${sim_guard_libs//$'\n'/ }}, uninstall.sh sources {${sim_guard_sources//$'\n'/ }}]"
+  fi
+done
+for sim_guard_fn in autologin_hint_user path_needs_sudo; do
+  if ! LC_ALL=C grep -qE "^$sim_guard_fn\(\) \{" "$REPO_ROOT/uninstall.sh"; then
+    sim_guard_report+=" [$sim_guard_fn() is not defined in uninstall.sh]"
+  fi
+done
+while IFS= read -r sim_guard_mod; do
+  case "$sim_guard_mod" in
+    "" | lib/common.sh | lib/uninstall-home.sh) continue ;;
+  esac
+  sim_guard_rc=0
+  LC_ALL=C grep -q EUID "$REPO_ROOT/$sim_guard_mod" || sim_guard_rc=$?
+  if [[ $sim_guard_rc -ne 1 ]]; then
+    sim_guard_report+=" [$sim_guard_mod mentions EUID or cannot be read (grep rc=$sim_guard_rc)]"
+  fi
+done <<<"$sim_guard_sources"
+
+if [[ -z "$sim_guard_report" ]]; then
+  pass "selective-lib uninstall.sh sims provide every sourced module and the \$EUID helpers stay patchable in uninstall.sh"
+else
+  fail "selective-lib uninstall.sh sim guard:$sim_guard_report"
+fi
+
 # Case 57: Unreadable regular dotfile backups are never restored without verifying template history;
 # non-root --dry-run reports unknown-needs-root (unknown-compare-failed as root or on hash failure),
 # live runs preserve the dotfile, backup, installed-dotfiles and .lightxdm-state-home, and readable
@@ -2767,6 +2813,7 @@ if [[ $EUID -ne 0 ]]; then
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$unr_bak_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$unr_bak_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$unr_bak_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$unr_bak_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$unr_bak_sim/enable-autologin.sh"
 
@@ -3270,6 +3317,7 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uop_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uop_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uop_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uop_sim/enable-autologin.sh"
   uop_root_runner=(bash)
@@ -3516,6 +3564,7 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uod_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uod_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uod_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uod_sim/enable-autologin.sh"
   cat >"$uod_sim/bin/getent" <<'EOF'
@@ -3846,6 +3895,7 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$bth_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$bth_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$bth_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$bth_sim/enable-autologin.sh"
   bth_root_runner=(bash)
@@ -4489,6 +4539,7 @@ if [[ $EUID -ne 0 ]]; then
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$upw_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$upw_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$upw_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$upw_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$upw_sim/enable-autologin.sh"
 
@@ -4964,6 +5015,7 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$uos_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$uos_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uos_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uos_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uos_sim/enable-autologin.sh"
 
@@ -5217,6 +5269,7 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uopm_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uopm_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uopm_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uopm_sim/enable-autologin.sh"
   cat >"$uopm_sim/bin/getent" <<'EOF'

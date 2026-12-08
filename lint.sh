@@ -27,6 +27,7 @@ scripts=(
   lib/choices.sh
   lib/dotfiles.sh
   lib/uninstall-home.sh
+  lib/uninstall-display-managers.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install
