@@ -1321,7 +1321,9 @@ EOF
 
   run_zsh_tty1() {
     # $3: zsh code run before the snippet is sourced, as a user's earlier startup files would.
+    # $4: file fed to stdin (default /dev/null). $5: snippet copy to source (default $zsh_snippet).
     local custom_state="${1:-}" run_path="${2:-$zsh_bin:/usr/bin:/bin}" pre_source="${3:-}"
+    local stdin_file="${4:-/dev/null}" snippet_file="${5:-$zsh_snippet}"
     local err_file="$zsh_home/zsh.err"
     : >"$zsh_home/zsh.log"
     rm -f "$err_file" "$zsh_home/after-source"
@@ -1330,12 +1332,12 @@ EOF
       # shellcheck disable=SC2016  # expand inside child zsh
       zsh_out="$(timeout 20 env -i HOME="$zsh_home" PATH="$run_path" TERM=dumb XDG_STATE_HOME="$custom_state" \
         "$zsh_path" -f -o interactive -o NO_UNSET -o NO_CLOBBER -o SH_WORD_SPLIT +m \
-        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
+        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$snippet_file" <"$stdin_file")" || zsh_status=$?
     else
       # shellcheck disable=SC2016  # expand inside child zsh
       zsh_out="$(timeout 20 env -i HOME="$zsh_home" PATH="$run_path" TERM=dumb \
         "$zsh_path" -f -o interactive -o NO_UNSET -o NO_CLOBBER -o SH_WORD_SPLIT +m \
-        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
+        -c 'exec 2>|"$HOME/zsh.err"; '"$pre_source"' source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$snippet_file" <"$stdin_file")" || zsh_status=$?
     fi
     zsh_log="$(cat "$zsh_home/zsh.log")"
     zsh_err="$(cat "$err_file" 2>/dev/null || true)"
@@ -1542,6 +1544,42 @@ EOF
     fi
   done
   rm -f "$zsh_wrapper"
+
+  # A key waits on stdin. lightxdm.autostart=0 skips before the autostart-delay window opens; without the word the
+  # window reads the key and skips the launch.
+  zsh_delay_file="$zsh_home/.config/lightxdm/autostart-delay"
+  zsh_key="$zsh_suite/key"
+  zsh_cmdline_fixture="$zsh_suite/cmdline"
+  zsh_cmdline_snippet="$zsh_suite/snippet.cmdline"
+  zsh_cmdline_skip="TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line."
+  printf 'x\n' >"$zsh_key"
+  printf '%s\n' 'rw lightxdm.autostart=0 quiet' >"$zsh_cmdline_fixture"
+  if ! copy_without_host_cmdline "$TMP_DIR/snippet_zsh/snippet.printed" "$zsh_cmdline_snippet" "$zsh_cmdline_fixture"; then
+    fail "zsh TTY1 snippet kernel command line copy does not read only its fixture"
+  else
+    for zsh_cmdline_case in word word-delay; do
+      rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts" "$zsh_delay_file"
+      [[ $zsh_cmdline_case == word ]] || printf '30\n' >"$zsh_delay_file"
+      run_zsh_tty1 "" "" "" "$zsh_key" "$zsh_cmdline_snippet"
+      if [[ $zsh_status -eq 0 && -z "$zsh_log" && "$zsh_out" == "after|" && "$zsh_err" == "$zsh_cmdline_skip" &&
+        ! -e "$zsh_attempts" && ! -e "$zsh_home/.config/lightxdm/no-autostart" ]]; then
+        pass "zsh TTY1 snippet skips auto-start for lightxdm.autostart=0 and records no attempt ($zsh_cmdline_case)"
+      else
+        fail "zsh TTY1 snippet lightxdm.autostart=0 $zsh_cmdline_case (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+      fi
+    done
+  fi
+  rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_attempts"
+  printf '30\n' >"$zsh_delay_file"
+  run_zsh_tty1 "" "" "" "$zsh_key"
+  rm -f "$zsh_delay_file" "$zsh_key"
+  if [[ $zsh_status -eq 0 && -z "$zsh_log" && "$zsh_err" == "TTY1 auto-start skipped: key pressed." &&
+    "$zsh_out" == $'Starting the desktop in 30 s; press any key for a shell.\nafter|' &&
+    ! -e "$zsh_attempts" && ! -e "$zsh_home/.config/lightxdm/no-autostart" ]]; then
+    pass "zsh TTY1 snippet autostart-delay with a key on stdin skips the launch and records no attempt"
+  else
+    fail "zsh TTY1 snippet autostart-delay key press (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+  fi
 fi
 
 zsh_snippet_check="$TMP_DIR/zsh_snippet_check"

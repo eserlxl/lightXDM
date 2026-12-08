@@ -1233,6 +1233,22 @@ else
   else
     fail ".bash_profile kernel command line near-miss words:$cmdline_miss_detail"
   fi
+
+  # lightxdm.autostart=0 is checked before the autostart-delay window, so a key waiting on stdin is never read.
+  cmdline_delay_file="$profile_home/.config/lightxdm/autostart-delay"
+  mkdir -p "${cmdline_delay_file%/*}"
+  printf '30\n' >"$cmdline_delay_file"
+  printf '%s\n' 'rw lightxdm.autostart=0 quiet' >"$cmdline_fixture"
+  rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  run_tty1_profile "" "" "$cmdline_profile" <<<"x"
+  rm -f "$cmdline_delay_file"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+    "$(cat "$profile_home/profile.err")" == "$cmdline_skip_msg" && ! -e "$profile_attempts" &&
+    ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    pass ".bash_profile lightxdm.autostart=0 skips auto-start before the autostart-delay window opens"
+  else
+    fail ".bash_profile lightxdm.autostart=0 with autostart-delay (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"), attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent))"
+  fi
 fi
 
 # An opt-in autostart-delay file offers a keypress window before any lock or attempt record.
