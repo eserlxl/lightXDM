@@ -12,7 +12,7 @@ validate_repair_target_de() {
   case "$target_de" in
     plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) is_builtin=1 ;;
     *)
-      if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+      if ! is_valid_de_id "$target_de"; then
         log "Unsupported desktop environment for $caller_flag: $target_de"
         return 1
       fi

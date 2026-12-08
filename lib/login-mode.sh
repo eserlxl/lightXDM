@@ -321,7 +321,7 @@ run_login_mode() {
     case "$target_de" in
       plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
       *)
-        if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+        if ! is_valid_de_id "$target_de"; then
           log "Unsupported desktop environment: $target_de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
           return 1
         fi

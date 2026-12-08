@@ -607,7 +607,7 @@ gnome_session_type_block() {
 needs_gnome_session_type() (
   local LC_ALL=C id="$1" template="${installing_template:-}" session_line
   [[ "$id" != gnome ]] || return 0
-  [[ -n "$id" && "$id" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]] && ! is_builtin_de_id "$id" || return 1
+  is_valid_de_id "$id" && ! is_builtin_de_id "$id" || return 1
   # The importer's DesktopNames and Exec identify a new GNOME launcher before its first home write.
   if [[ -n "$template" && "$template" == "${INSTALL_SESSION_GNOME_TEMPLATE:-}" && ! -e "$template" ]]; then
     return 0

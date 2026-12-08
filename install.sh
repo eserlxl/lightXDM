@@ -1901,14 +1901,13 @@ EOF
     case "$de" in
       plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
       *)
-        # Explicit character list: [a-z] ranges miss "i" under some locales (for example tr_TR).
         local custom_template=""
-        if [[ -n "$de" && "$de" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+        if is_valid_de_id "$de"; then
           custom_template="$(xinitrc_template "$de")" || exit 1
         fi
-        if [[ $no_packages -ne 1 || -z "$de" || "$de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* || ! -f "$custom_template" ]]; then
+        if [[ $no_packages -ne 1 ]] || ! is_valid_de_id "$de" || [[ ! -f "$custom_template" ]]; then
           log "Unsupported desktop environment: $de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
-          if [[ -n "$de" && "$de" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+          if is_valid_de_id "$de"; then
             if [[ ! -f "$custom_template" ]]; then
               local init_wayland_flag=""
               [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"

@@ -5109,6 +5109,46 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# A saved de= outside the desktop-id character set reads as no saved desktop everywhere
+# ---------------------------------------------------------------------------
+bad_de_ok=1
+bad_de_report=""
+bad_de_file="$doctor_state/lightxdm/install-choices"
+# The last de= line wins: a corrupted one after a valid one leaves no desktop.
+for bad_de_content in 'de=x/../y\nno_packages=1\n' 'de=gnome\nde=x/../y\nno_packages=1\n'; do
+  reset_doctor_gnome_fixture
+  printf '%b' "$bad_de_content" >"$bad_de_file"
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || true
+  st_out="$(run_doctor_cmd --status 2>&1)" || true
+  up_rc=0
+  up_out="$(run_doctor_cmd --update --non-interactive 2>&1)" || up_rc=$?
+  if [[ "$doc_out" != *"Install choices: WARN ($bad_de_file has no desktop recorded)"* || "$doc_out" == *"Session template:"* ||
+    $'\n'"$st_out" != *$'\n'"Install choices: readable, no desktop recorded ($bad_de_file)"$'\n'* ||
+    $up_rc -ne 1 || "$up_out" != *"=> No saved install choices in $bad_de_file; run $CMD_INSTALL with your options first."* ||
+    "$doc_out$st_out$up_out" == *"x/../y"* || -e "$doctor_dir/sudo.log" ]]; then
+    bad_de_ok=0
+    bad_de_report+=" [$bad_de_content] rc=$up_rc doctor=[$doc_out] status=[$st_out] update=[$up_out];"
+  fi
+done
+# Valid built-in and custom ids still read as saved, and a valid last de= wins over a corrupted earlier one.
+for bad_de_case in 'gnome|de=x/../y\nde=gnome\nno_packages=1\n' 'gnome|de=gnome\nno_packages=1\n' 'my-wm_2|de=my-wm_2\nno_packages=1\n'; do
+  IFS='|' read -r bad_de_want bad_de_content <<<"$bad_de_case"
+  reset_doctor_gnome_fixture
+  printf '%b' "$bad_de_content" >"$bad_de_file"
+  st_out="$(run_doctor_cmd --status 2>&1)" || true
+  if [[ $'\n'"$st_out" != *$'\n'"Install choices: de=$bad_de_want, --no-packages ($bad_de_file)"$'\n'* ]]; then
+    bad_de_ok=0
+    bad_de_report+=" [$bad_de_content] status=[$st_out];"
+  fi
+done
+reset_doctor_gnome_fixture
+if [[ $bad_de_ok -eq 1 ]]; then
+  pass "a saved de= outside the desktop-id character set reads as no saved desktop: --doctor warns with no Session template row, --status shows no desktop, and --update stops with No saved install choices before any sudo; valid ids are unchanged"
+else
+  fail "corrupted saved de=:$bad_de_report"
+fi
+
+# ---------------------------------------------------------------------------
 # install.sh --doctor reports non-regular and missing launchers when install-choices lacks de
 # ---------------------------------------------------------------------------
 doc_node_ok=1

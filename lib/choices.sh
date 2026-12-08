@@ -23,7 +23,11 @@ read_install_choices() {
   install_choices_readable "$file" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-      de=*) SAVED_CHOICES_DE="${line#de=}" ;;
+      de=*)
+        # A corrupted id reads as no saved desktop, as an unknown keyring= does.
+        SAVED_CHOICES_DE="${line#de=}"
+        is_valid_de_id "$SAVED_CHOICES_DE" || SAVED_CHOICES_DE=""
+        ;;
       no_packages=1) SAVED_CHOICES_NO_PACKAGES=1 ;;
       no_packages=0) SAVED_CHOICES_NO_PACKAGES=0 ;;
       packages=*) SAVED_CHOICES_PACKAGES="${line#packages=}" ;;

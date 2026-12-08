@@ -234,6 +234,12 @@ is_builtin_de_id() {
   return 1
 }
 
+# Return 0 when $1 is a non-empty desktop id made of lowercase letters, digits, _ and -.
+# Explicit character list: [a-z] ranges miss "i" under some locales (for example tr_TR).
+is_valid_de_id() {
+  [[ -n "$1" && "$1" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]
+}
+
 # Print a matching built-in id. A Wayland entry named gnome.desktop may launch a custom variant.
 builtin_session_entry_id() {
   local LC_ALL=C name="${1##*/}"
@@ -939,8 +945,7 @@ init_xinitrc_template() {
       fi
     fi
   fi
-  # Explicit character list: [a-z] ranges miss "i" under some locales (for example tr_TR).
-  if [[ -z "$id" || "$id" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+  if ! is_valid_de_id "$id"; then
     log "Invalid desktop id: $id (use lowercase letters, digits, _ and -)"
     return 1
   fi
@@ -1143,7 +1148,7 @@ prepare_install_session() {
   local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
 
   if [[ $de_specified -eq 1 ]]; then
-    if [[ -z "$target_de" || "$target_de" == *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]; then
+    if ! is_valid_de_id "$target_de"; then
       log "Invalid desktop id: $target_de (use lowercase letters, digits, _ and -)"
       return 1
     fi
