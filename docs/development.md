@@ -26,7 +26,7 @@ matches the git history.
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, uninstall-home.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, display-managers.sh, uninstall-home.sh)
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -82,15 +82,15 @@ lightXDM/
 ## Script modules
 
 `install.sh` is moving into modules under `lib/`, one per feature area: common (which also holds
-the JSON and TTY1 getty helpers), checks, desktops, choices, login-mode, guided, paths, gpg,
-shell-hooks, dotfiles, pam, sessions, preflight, status, repair and doctor (plus
-`lib/x11-startup.sh`). `lib/common.sh`,
+the JSON and TTY1 getty helpers), checks, desktops, choices, login-mode, guided, paths,
+display-managers, gpg, shell-hooks, dotfiles, pam, sessions, preflight, status, repair and
+doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh`, `lib/shell-hooks.sh`,
 `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh` and
 `lib/login-mode.sh` are already extracted (completing the third extraction wave), and
 `lib/desktops.sh`, `lib/pam.sh`, `lib/choices.sh` and `lib/dotfiles.sh` are extracted
-(completing Wave 4). `lib/paths.sh` is extracted (starting Wave 5). The remaining seams
-(owner/identity and display-manager handover) and the `install_main` option-parser decision are
+(completing Wave 4). `lib/paths.sh` and `lib/display-managers.sh` are extracted (starting
+Wave 5). The remaining seam (owner/identity) and the `install_main` option-parser decision are
 planned under [Wave 5 (planned)](#wave-5-planned).
 `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
 keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
@@ -114,8 +114,9 @@ installer desktop detection/selection menus/package management (`lib/desktops.sh
 PAM keyring rules/backups/GNOME session-type configuration (`lib/pam.sh`), installer
 install-choices persistence/`.pacnew` tracking/`--update` arguments (`lib/choices.sh`),
 installer user state/dotfile preservation/installation/pending updates (`lib/dotfiles.sh`),
-installer shared home/state path and permission guards (`lib/paths.sh`) and uninstall target-home
-cleanup (`lib/uninstall-home.sh`) are already extracted.
+installer shared home/state path and permission guards (`lib/paths.sh`), installer
+display-manager handover and rollback records (`lib/display-managers.sh`) and uninstall
+target-home cleanup (`lib/uninstall-home.sh`) are already extracted.
 
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
@@ -134,7 +135,8 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
   `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `lib/desktops.sh`, `lib/pam.sh`,
-  `lib/choices.sh`, `lib/dotfiles.sh`, `lib/paths.sh` and `lib/uninstall-home.sh` are listed
+  `lib/choices.sh`, `lib/dotfiles.sh`, `lib/paths.sh`, `lib/display-managers.sh` and
+  `lib/uninstall-home.sh` are listed
   in `scripts=()` in `lint.sh` (checked
   by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
@@ -224,7 +226,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 
 - **Source point:** `install.sh`, where `inspect_dotfile_status`..`show_install_status` stood —
   after `print_json_string_array` (installer override kept in `install.sh`) and `_DIAG_CHECKS=()`,
-  and before `detect_enabled_dms`.
+  and before `detect_enabled_dms` (since moved to `lib/display-managers.sh`).
 - **Entry-script settings & constants:** `SCRIPT_DIR`, `LOGIN_FILE`, `PAM_KEYRING_STATE`,
   `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_AUTH`,
   `PAM_GNOME_KEYRING_SESSION`, `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `SHELL_HOOK_BEGIN`,
@@ -826,11 +828,13 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
     `. ".../lib/x11-startup.sh"` and `. ".../lib/sessions.sh"`.
   - **Run 2:** `user_state_file`..`copy_dotfiles` (with its leading comment).
   - **Stays between Run 2 and Run 3:** `. ".../lib/pam.sh"`; display-manager
-    handover, autologin wrapper and preview helpers (`linked_unit_file`..`disable_display_managers`
-    and `preview_pam_only`..`preview_install`, staying in
-    `install.sh` for a later wave); `. ".../lib/choices.sh"` and `authenticate_sudo`;
+    handover helpers (`linked_unit_file`..`disable_display_managers`, now in
+    `lib/display-managers.sh` and replaced by `. ".../lib/display-managers.sh"`), the autologin
+    wrapper and preview helpers (`enable_autologin` and `preview_pam_only`..`preview_install`,
+    staying in `install.sh` for a later wave); `. ".../lib/choices.sh"` and `authenticate_sudo`;
     and entry-script
-    shared helpers/constants (`print_json_string_array`, `_DIAG_CHECKS=()`, `detect_enabled_dms`,
+    shared helpers/constants (`print_json_string_array`, `_DIAG_CHECKS=()`, `detect_enabled_dms`
+    (now in `lib/display-managers.sh`),
     `_normalize_abs_dir_path`, `_resolve_env_shell_hook_relpath`, `SHELL_HOOK_{BEGIN,END}`,
     `_check_home_relpath_safe`, `_check_fenced_block_markers`, `_write_managed_fenced_block`,
     `GPG_CONF_{BEGIN,END}`) alongside the Wave 1–3 module source lines (`lib/status.sh`,
@@ -899,7 +903,8 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 
 - **Source point:** `install.sh`, where `pam_resolve_probe_dir`..`configure_gnome_session_type`
   stood — immediately after `. ".../lib/dotfiles.sh"` (where `copy_dotfiles` stood) and immediately before
-  `linked_unit_file` (display-manager handover helpers staying in `install.sh` for a later wave).
+  `linked_unit_file` (display-manager handover helpers, now in `lib/display-managers.sh` and
+  replaced by `. ".../lib/display-managers.sh"`).
   `keyring_unlock_removed` stays in `install.sh` alongside `run_verify_session`, and
   `preview_pam_only` stays alongside `preview_install`. All top-level sourcing finishes before
   `main "$@"` runs.
@@ -964,7 +969,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type` (`lib/pam.sh`), `machine_login_is_fresh`, `keyring_unlock_removed`, `disable_display_managers` and `install_main` (`install.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type` (`lib/pam.sh`), `machine_login_is_fresh`, `keyring_unlock_removed` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `check_login_pam_auth`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam` (`lib/pam.sh`), `machine_login_is_fresh` (`install.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
@@ -972,7 +977,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 | `read_pam_state_file` | `configure_pam`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
 | `read_pam_backup_file` | `backup_login_pam_file`, `pam_lines_to_remove`, `login_file_replaced_by_package` (`lib/choices.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
 | `backup_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `pam_path_needs_sudo`, `read_pam_backup_file`, `log` (`lib/common.sh`) |
-| `ensure_safe_state_dir` | `configure_pam`, `configure_gnome_session_type` (`lib/pam.sh`), `record_disabled_unit` and `disable_display_managers` (`install.sh`), `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `configure_password_login` (`lib/login-mode.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`) |
+| `ensure_safe_state_dir` | `configure_pam`, `configure_gnome_session_type` (`lib/pam.sh`), `record_disabled_unit` and `disable_display_managers` (`lib/display-managers.sh`), `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `configure_password_login` (`lib/login-mode.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`) |
 | `legacy_pam_backup_candidate` | `backup_login_pam_file`, `adopt_legacy_pam_backup`, `pam_lines_to_remove`, `configure_pam`, `tests/cases/packages.sh` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; carries `SC2016`; calls `pam_path_needs_sudo`, `read_pam_file` |
 | `adopt_legacy_pam_backup` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `log` (`lib/common.sh`) |
 | `pam_lines_to_add` | `plan_keyring_pam_edits`, `configure_pam`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_has_keyring_rule` (`lib/common.sh`) |
@@ -1084,7 +1089,7 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
     `lib/shell-hooks.sh`, `lib/preflight.sh`, `lib/choices.sh`, `lib/dotfiles.sh` and
     `lib/sessions.sh` share.
   - **Run 2:** `move_aside_cmd` (with its leading comment), moved up from between
-    `enable_autologin` and `display_manager_unit_file`. It is a generic "move a path aside"
+    `enable_autologin` and `display_manager_unit_file` (now in `lib/display-managers.sh`). It is a generic "move a path aside"
     printer, and four of its five callers are not display-manager code.
   All top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** reads `HOME`, `XDG_STATE_HOME` and `EUID`.
@@ -1129,14 +1134,74 @@ cleanup (`lib/uninstall-home.sh`) are already extracted.
 | `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`install.sh`) |
 | `check_home_dir_safe` | `check_user_template_dirs`, `install_main` (`install.sh`), `desktop_session_missing_reason` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/{cli,diagnostics}.sh` | Reads `HOME`; calls `follow_home_link`, `home_link_refusal`, `log` (`lib/common.sh`) |
 | `check_user_template_dirs` | `init_xinitrc_template`, `prepare_install_session`, `desktop_session_missing_reason` (`lib/sessions.sh`) | Reads `HOME`; calls `check_home_dir_safe`, `log` (`lib/common.sh`) |
-| `move_aside_cmd` (Run 2) | `display_manager_unit_file` (`install.sh`), `inspect_xauthority_locks`, `check_xauthority` (`lib/checks.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
+| `move_aside_cmd` (Run 2) | `display_manager_unit_file` (`lib/display-managers.sh`), `inspect_xauthority_locks`, `check_xauthority` (`lib/checks.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
+
+### `lib/display-managers.sh` (extracted: display-manager handover and rollback records)
+
+- **Source point:** `install.sh`, where `linked_unit_file` stood, replaced by
+  `. "$(dirname "${BASH_SOURCE[0]}")/lib/display-managers.sh"` right after `. ".../lib/pam.sh"`
+  and right before `enable_autologin`. The module holds three runs in their original order:
+  - **Run 1:** `linked_unit_file`..`record_and_disable_unit` (with their leading comments).
+  - **Run 2:** `display_manager_unit_file`..`disable_display_managers` (with their leading
+    comments). `move_aside_cmd` had already moved to `lib/paths.sh`.
+  - **Run 3:** `detect_enabled_dms` (with its leading comment), moved up from after
+    `. ".../lib/status.sh"`. It is the read-only twin of `disable_display_managers`' enabled-unit
+    scan, and only modules call it.
+  - **Stays between Run 1 and Run 2:** `enable_autologin`, with the stray
+    `# Disable any installed display managers` comment above it, so it now sits between the
+    `lib/display-managers.sh` source line and `preview_pam_only`. Its planned move to
+    `lib/login-mode.sh` (below) takes it out; the comment then goes back above
+    `disable_display_managers`.
+  All top-level sourcing finishes before `main "$@"` runs.
+- **Entry-script settings & caller-scoped variables:** reads the `install.sh` constants
+  `DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS` and `DM_STATE_FILE`, and the env
+  override `SYSTEMD_UNIT_DIRS`. Reads `UPDATE_RUN` via `${UPDATE_RUN:-0}`.
+  `disable_display_managers` writes `install_main`'s `display_manager_disabled` through dynamic
+  scope (tests set it at top level before calling). `linked_unit_file`, `display_manager_losses`
+  and `display_manager_unit_file` write caller variables named in their arguments (`printf -v`).
+  `uninstall.sh` keeps its own display-manager rollback and its copy of `valid_dm_unit` (the
+  "keep in sync" comment stays). The module is sourced by `install.sh` only.
+- **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
+  `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
+  `check_display_manager_unit_file` and `detect_enabled_dms` never run `sudo`. When `preview == 1`,
+  `record_and_disable_unit` and `disable_display_managers` print the plan and run no `sudo`.
+  `--update` disables nothing. The live path, after `install_main` or `run_fix` authenticates sudo,
+  runs `sudo` for the `DM_STATE_FILE` record (`record_disabled_unit`), `systemctl disable` and
+  `systemctl link`.
+- **Package, lint & fixtures:** `/usr/share/lightxdm/lib/display-managers.sh` (`0644`,
+  auto-packaged by `aur/aurgen.install.yaml`'s `lib:` section and verified by
+  `check_launcher_paths` as a module sourced by `install.sh`); listed in `lint.sh` `scripts=()`
+  (checked standalone and via `shellcheck -x -a install.sh`). Standalone ShellCheck requires one
+  new annotation (no existing inline directives are carried): `# shellcheck disable=SC2034` on the
+  `display_manager_disabled=1` in the `recorded_dm_units` loop of `disable_display_managers`
+  (`install_main`'s lowercase local, read only in `install.sh`; ShellCheck reports the variable
+  once, so the earlier assignment needs none). The range holds no `$EUID` comparison, so
+  `set_owner_cli_case` is unaffected, and whole-`lib/` copy/symlink fixtures auto-include the
+  module. Tests that source `install.sh` and call or override `disable_display_managers`,
+  `record_and_disable_unit` or `linked_unit_file` work unchanged (`tests/run.sh`,
+  `tests/cases/{cli,login,options-rollback,packages,sessions,uninstall}.sh`).
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `run_doctor` (`lib/doctor.sh`), `tests/cases/packages.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
+| `valid_dm_unit` | `recorded_dm_units`, `record_and_disable_unit` | None |
+| `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
+| `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
+| `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
+| `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`) |
+| `record_and_disable_unit` | `disable_display_managers`, `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
+| `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
+| `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
+| `disable_display_managers` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
+| `detect_enabled_dms` (Run 3) | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
 
 ### Wave 5 (planned)
 
 Wave 5 moves the three seams the Wave 4 sections reserve: the shared home/state path guards
 (`paths`), owner/identity, and the display-manager handover. It also records where two stray
 helpers go and decides how `install_main` parses its options. The `paths` seam is extracted as
-`lib/paths.sh` (section above, which also took `move_aside_cmd`); nothing below is extracted yet.
+`lib/paths.sh` (section above, which also took `move_aside_cmd`), and the display-manager handover
+as `lib/display-managers.sh` (section above); nothing below is extracted yet.
 Function ranges are named by first..last function as they stand in `install.sh` today.
 
 - **Rules carried from Waves 1–4:** each module holds functions only, moved unchanged. The one
@@ -1157,52 +1222,7 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   fixture change.
 - **Whole-file checks:** the `$EUID` comparisons in `install.sh` outside `install_main` sit at
   `desktop_user` and `set_machine_owner` (twice); `home_link_refusal`'s moved to `lib/paths.sh`.
-  The display-manager range has none.
-
-#### `lib/display-managers.sh` (planned: display-manager handover and rollback records)
-
-- **Source point:** where `linked_unit_file` stands, right after `. ".../lib/pam.sh"` and right
-  before `preview_pam_only`. **Run 1** is `linked_unit_file`..`disable_display_managers` minus
-  `enable_autologin` (to `lib/login-mode.sh`); `move_aside_cmd` has already moved to
-  `lib/paths.sh`. Once `enable_autologin` leaves, the run is contiguous. This is the range the
-  `lib/dotfiles.sh` and `lib/pam.sh` sections keep "for a later wave". **Run 2** is `detect_enabled_dms`, moved up from after
-  `. ".../lib/status.sh"`. It is the read-only twin of `disable_display_managers`' enabled-unit
-  scan, and only modules call it.
-- **Entry-script settings & caller-scoped variables:** reads the `install.sh` constants
-  `DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS` and `DM_STATE_FILE`, and the env
-  override `SYSTEMD_UNIT_DIRS`. Reads `UPDATE_RUN` via `${UPDATE_RUN:-0}`.
-  `disable_display_managers` writes `install_main`'s `display_manager_disabled` through dynamic
-  scope (tests set it at top level before calling). `linked_unit_file`, `display_manager_losses`
-  and `display_manager_unit_file` write caller variables named in their arguments (`printf -v`).
-  `uninstall.sh` keeps its own display-manager rollback and its copy of `valid_dm_unit` (the
-  "keep in sync" comment stays). The module is sourced by `install.sh` only.
-- **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
-  `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
-  `check_display_manager_unit_file` and `detect_enabled_dms` never run `sudo`. When `preview == 1`,
-  `record_and_disable_unit` and `disable_display_managers` print the plan and run no `sudo`.
-  `--update` disables nothing. The live path, after `install_main` or `run_fix` authenticates sudo,
-  runs `sudo` for the `DM_STATE_FILE` record (`record_disabled_unit`), `systemctl disable` and
-  `systemctl link`.
-- **Lint & fixtures:** standalone ShellCheck is expected to want `SC2034` on
-  `display_manager_disabled=1` in `disable_display_managers` (a lowercase caller local read only in
-  `install_main`). Confirm this when moving. The range holds no `$EUID` comparison, so
-  `set_owner_cli_case` is unaffected. Tests that source `install.sh` and call or override
-  `disable_display_managers`, `record_and_disable_unit` or `linked_unit_file` work unchanged
-  (`tests/run.sh`, `tests/cases/{cli,login,options-rollback,packages,sessions,uninstall}.sh`).
-
-| Function | Callers | Globals read / written |
-| --- | --- | --- |
-| `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `run_doctor` (`lib/doctor.sh`), `tests/cases/packages.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
-| `valid_dm_unit` | `recorded_dm_units`, `record_and_disable_unit` | None |
-| `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
-| `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
-| `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
-| `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`) |
-| `record_and_disable_unit` | `disable_display_managers`, `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
-| `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
-| `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
-| `disable_display_managers` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
-| `detect_enabled_dms` (Run 2) | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
+  The display-manager range (now `lib/display-managers.sh`) had none.
 
 #### `lib/owner.sh` (planned: desktop account identity and machine login owner)
 

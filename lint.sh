@@ -22,6 +22,7 @@ scripts=(
   lib/login-mode.sh
   lib/desktops.sh
   lib/paths.sh
+  lib/display-managers.sh
   lib/pam.sh
   lib/choices.sh
   lib/dotfiles.sh
