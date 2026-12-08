@@ -94,7 +94,8 @@ Wave 5). The remaining seam (owner/identity) and the `install_main` option-parse
 planned under [Wave 5 (planned)](#wave-5-planned).
 `uninstall.sh` sources `lib/common.sh` and `lib/uninstall-home.sh` (target-home cleanup) while
 keeping PAM, autologin, Polkit, display-manager rollback, preview collectors and `main` in
-`uninstall.sh`.
+`uninstall.sh`. The split of its PAM rollback, display-manager rollback and preview collectors is
+planned under [Uninstall wave 2 (planned)](#uninstall-wave-2-planned).
 
 A module holds functions only, moved from its entry script unchanged; the entry script keeps its
 settings, constants, shared arrays/preview globals and `main` (guarded by
@@ -1339,6 +1340,210 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 - **Fixtures:** the loop holds no `$EUID` comparison, and `set_owner_cli_case` patches by text
   wherever it sits in `install.sh`. Tests that run `install.sh` or `main` with arguments work
   unchanged.
+
+### Uninstall wave 2 (planned)
+
+The second `uninstall.sh` wave (after `lib/uninstall-home.sh`) moves three seams into modules:
+PAM rollback, display-manager rollback and the dry-run preview collectors. Nothing below is
+extracted yet. Ranges are named by first..last function as they stand in `uninstall.sh` today
+(line numbers from `rg -n '^[a-z_]+\(\)' uninstall.sh`), each with its leading comments. The
+`uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` and
+`lib/display-managers.sh`, which `uninstall.sh` never sources.
+
+- **Rules carried from Waves 1–5:** each module holds functions only, moved unchanged. Its
+  `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Settings
+  and constants (`LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `DM_STATE_FILE`,
+  `DISPLAY_MANAGER_LINK`, the PAM state paths, `POLKIT_RULE`, `OVERRIDE_DIR`,
+  `LIGHTXDM_OLD_POLKIT_HASHES`) and the `DRY_*` preview globals stay in `uninstall.sh`, as do the
+  static checks on them (`tests/cases/sessions.sh`, `tests/check_repo_integrity.py`). All top-level
+  sourcing still finishes before `main "$@"` runs.
+- **Per extraction:** the same checklist as Wave 5 (`lint.sh` `scripts=()`, the Project Structure
+  `lib/` comment, the Packaging list, the Lint entries bullet, and a ``### `lib/<name>.sh`
+  (extracted: ...)`` section replacing the "(planned)" subsection). Also update the
+  `lib/uninstall-home.sh` section's source point and the "Copied-tree and symlinked-tree fixtures"
+  bullet, which today say `uninstall.sh` sources only `lib/common.sh` and `lib/uninstall-home.sh`.
+  `check_launcher_paths` picks the new source line up from `uninstall.sh` and checks that the
+  module is packaged; `aur/aurgen.install.yaml`'s `lib:` section packages it without an edit.
+- **World-readable requirement:** `uninstall_home` and root `preview_home_dotfiles` re-source
+  `uninstall.sh` inside `run_in_target_home` after `setpriv` drops to the target user, so every
+  module that `uninstall.sh` sources is read as that user. Each new module must be world-readable
+  like `uninstall.sh`, `lib/common.sh` and `lib/uninstall-home.sh`: tracked as mode `100644` and
+  installed `0644` by the `lib:` section. Add it to the world-readable sentence in the Package
+  paths bullet. An unreadable module makes the target user's `source` fail, so home cleanup fails
+  after the shared rollback has already run. `run_login_mode` (`lib/login-mode.sh`) sources
+  `uninstall.sh` and `enable-autologin.sh` in one privileged shell, so the module must also sit
+  beside `uninstall.sh` there; it does in every layout, since `lib/` always ships beside the
+  scripts.
+- **`$EUID` helpers stay in `uninstall.sh`:** the selective-lib sims below `sed`-patch the
+  `$EUID` comparisons in `uninstall.sh` (and in `lib/common.sh`/`lib/uninstall-home.sh` where
+  they copy them). Outside `main`, `uninstall.sh` holds two such comparisons:
+  `autologin_hint_user` (`[[ $EUID -eq 0 ]]`) and `path_needs_sudo` (`[[ $EUID -ne 0 ]]`). Both
+  stay in `uninstall.sh` (table below), although `preview_shared_uninstall` is their main caller,
+  so the patches keep reaching them. The three moved ranges hold no `EUID` reference today. A move
+  of either helper, or a new `$EUID` comparison inside a module, would leave it unpatched: the
+  `0 -ne 0` sims would see a non-root `path_needs_sudo` and report `unknown-needs-root` where they
+  expect simulated root. The whole-`lib/` sims (`$dm_blk_sim`, `$lm_case/sim`) cannot patch a
+  module at all.
+- **Selective-lib sims:** a sim that builds its own `lib/` file by file lacks every module it
+  does not list, and `uninstall.sh` then stops at the missing source line ("No such file or
+  directory"). Two groups in `tests/cases/options-rollback.sh` do this:
+  - **`0 -ne 0` group** (`sed 's/\$EUID -ne 0/0 -ne 0/g'` on `uninstall.sh` and
+    `lib/uninstall-home.sh`, symlinked `lib/common.sh`): `$unr_bak_sim`, `$upw_sim` and
+    `$uos_sim`. They run on every non-root host.
+  - **`-ge 0`/`-lt 0` group** (`sed`-patched `uninstall.sh`, `lib/common.sh` and
+    `lib/uninstall-home.sh`): `$uop_sim`, `$uod_sim`, `$bth_sim` and `$uopm_sim`. They run only
+    on a non-root host without `unshare -r`, so a missing module there fails nowhere else.
+  - **Whole-`lib/` sims, no change:** `$dm_blk_sim` and `$hf_dir/unreadable_repo` (symlinked
+    `lib/`, `tests/cases/options-rollback.sh`) and `$lm_case/sim` (`cp -R` of `lib/`,
+    `tests/cases/login.sh`, `sed`-patched `uninstall.sh` for `--keyring-only`) pick up a new
+    module on their own, as do the copied trees `$spaced_root` (`tests/cases/sessions.sh`) and
+    `$past_repo` (`tests/cases/packages.sh`). No other test file builds an `uninstall.sh` tree
+    with a partial `lib/`.
+- **Guard (recommended, in the first extraction commit):** a host-independent check beside the
+  sims in `tests/cases/options-rollback.sh` that fails unless (1) the modules `uninstall.sh`
+  sources are exactly the ones the seven selective-lib sims provide, (2) `autologin_hint_user()`
+  and `path_needs_sudo()` are defined in `uninstall.sh`, and (3) no `uninstall.sh` module other
+  than `lib/common.sh` and `lib/uninstall-home.sh` mentions `EUID`. It turns a forgotten sim link
+  or a moved `$EUID` helper into a failure on every host, not only on hosts that take the sim
+  branch. Mutation-check each part: drop a link, move a helper, add an `EUID` line to a module.
+- **Order:** `lib/uninstall-display-managers.sh` first (one run, called only by `main` and
+  `preview_shared_uninstall`), then `lib/uninstall-pam.sh` (two runs, also called from
+  `enable-autologin.sh` and tests), then `lib/uninstall-preview.sh` (largest, and it touches the
+  `SC2034` comments in `lib/uninstall-home.sh`). One module per commit, each with its sim links.
+
+#### `lib/uninstall-display-managers.sh` (planned: display-manager rollback)
+
+- **Source point:** where `load_dm_state_records` stands. **Run 1** is
+  `load_dm_state_records`..`moved_display_manager_hint` (lines 300–534 today). The inline
+  service-name check in `load_dm_state_records` ("Same service-name check as `valid_dm_unit` in
+  install.sh") moves with it; `lib/display-managers.sh` stays installer-only.
+- **Entry-script settings & caller-scoped variables:** reads `DM_STATE_FILE`,
+  `DISPLAY_MANAGER_LINK` and the env override `SYSTEMD_UNIT_DIRS`. `load_dm_state_records` writes
+  its caller's `dm_units`, `dm_records` and `dm_state_issue` (locals of `main` and
+  `preview_shared_uninstall`). `dm_block_fix` writes the caller's `dm_why`, `dm_fix`, `dm_target`
+  and `dm_kept`.
+- **Preview outputs & privileges:** never runs `sudo` itself (`main` runs as root). In preview
+  (`$2 == 1`) `restore_dm_link` only calls `dry_action`/`dry_warn_out` (`uninstall.sh`). The live
+  path runs `systemctl link`, and `remove_kept_dangling_alias` removes a dangling
+  `display-manager.service`.
+- **Lint:** standalone ShellCheck is expected to want `SC2034` on `dm_units`/`dm_records` in
+  `load_dm_state_records` and on `dm_fix`/`dm_kept` in `dm_block_fix` (read only by callers in
+  other files). Confirm this when moving.
+- **Fixtures:** add `ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh"` into the `lib/` of
+  `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and `$uopm_sim`
+  (`tests/cases/options-rollback.sh`). A symlink is enough: the range holds no `$EUID`
+  comparison. `$dm_blk_sim`, `$hf_dir/unreadable_repo` and `$lm_case/sim` need no change.
+  `tests/cases/uninstall.sh` runs `uninstall.sh` from the repository and works unchanged.
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `load_dm_state_records` | `read_dm_records`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `DM_STATE_FILE`; writes caller-local `dm_units`, `dm_records`, `dm_state_issue` |
+| `read_dm_records` | `main` (`uninstall.sh`) | Scopes `dm_state_issue` local; fills `main`'s `dm_units`, `dm_records` through `load_dm_state_records` |
+| `valid_dm_link_target` | `restore_dm_link` | None |
+| `restore_dm_link` | `preview_shared_uninstall` (`$2=1`), `main` (`$2=0`) | Reads `SYSTEMD_UNIT_DIRS`; calls `valid_dm_link_target`, `dry_action` and `dry_warn_out` (`uninstall.sh`) |
+| `first_non_template_unit` | `moved_display_manager_hint`, `preview_shared_uninstall`, `main` | None |
+| `other_enabled_display_manager` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK` |
+| `dm_link_errno` | `remove_kept_dangling_alias`, `dm_block_fix` | Reads `DISPLAY_MANAGER_LINK` |
+| `remove_kept_dangling_alias` | `main` | Reads `DISPLAY_MANAGER_LINK`; calls `dm_link_errno` |
+| `dm_block_fix` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK`; writes caller-local `dm_why`, `dm_fix`, `dm_target`, `dm_kept`; calls `dm_link_errno` |
+| `moved_display_manager_hint` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK`; calls `first_non_template_unit` |
+
+#### `lib/uninstall-pam.sh` (planned: login PAM rollback)
+
+- **Source point:** where `pam_matches_backup_stream` stands, right after the
+  `lib/uninstall-home.sh` source line. The module holds two runs in their original order:
+  - **Run 1:** `pam_matches_backup_stream`..`restore_login_pam_backup` (lines 174–295 today).
+  - **Run 2:** `login_pam_backup`..`warn_remaining_keyring_pam` (lines 1095–1185 today), moved
+    up from after `preview_uninstall`.
+  - **Stays:** `shared_login_state_present`, which reads `GNOME_PAM_MARKER` and Polkit/autologin
+    state for `main`'s owner probe (table below).
+- **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_SESSION_TYPE_DEST`,
+  `PAM_LOGIN_BASE_STATE` and `PAM_KEYRING_STATE`. `plan_gnome_pam_removal` writes its caller's
+  `gnome_pam_sed`, `gnome_config_in_use` and `gnome_pam_issue`; `validate_missing_login_pam_backup`
+  writes `pam_backup_issue`; `restore_login_pam_backup` (preview) writes `preview_uninstall`'s
+  `pam_status` and `pam_keep_backup`. `enable-autologin.sh`'s `publish_autologin` calls
+  `login_pam_backup`, `uninstall_login_pam` and `warn_remaining_keyring_pam` in the shell where
+  `run_login_mode` sourced `uninstall.sh` first; the module's source line keeps them defined
+  there.
+- **Preview outputs & privileges:** never runs `sudo`. `restore_login_pam_backup` with `$2 == 1`
+  only records the plan (`dry_action`); live runs publish through `publish_login_pam_file`
+  (`lib/common.sh`) and remove state files.
+- **Lint:** standalone ShellCheck is expected to want `SC2034` on `pam_status`/`pam_keep_backup`
+  in `restore_login_pam_backup` (read only by `lib/uninstall-preview.sh` or, before that move,
+  `uninstall.sh`). Confirm this when moving.
+- **Fixtures:** add `ln -s "$REPO_ROOT/lib/uninstall-pam.sh"` into the `lib/` of `$unr_bak_sim`,
+  `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and `$uopm_sim`
+  (`tests/cases/options-rollback.sh`). A symlink is enough: neither run holds a `$EUID`
+  comparison. `$dm_blk_sim`, `$hf_dir/unreadable_repo` and `$lm_case/sim` need no change; the last
+  one runs `uninstall.sh --keyring-only` and exercises this module through `lib/` copied whole.
+  `tests/cases/packages.sh` and `tests/cases/sessions.sh` call `uninstall_login_pam` and
+  `login_pam_backup` after `source "$1/uninstall.sh"` from the repository and work unchanged.
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `pam_matches_backup_stream` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | None (compares stdin with `$1`) |
+| `plan_gnome_pam_removal` | `uninstall_login_pam`, `preview_shared_uninstall` | Reads `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`; writes caller-local `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` |
+| `validate_missing_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` | Reads `LOGIN_FILE`; writes caller-local `pam_backup_issue`; calls `pam_auth_stack_problem` (`lib/common.sh`) |
+| `restore_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`$2=1`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`; writes `preview_uninstall`'s `pam_status`, `pam_keep_backup` in preview; calls `dry_action` (`uninstall.sh`), `publish_login_pam_file` (`lib/common.sh`) |
+| `login_pam_backup` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/sessions.sh` | Reads `LOGIN_FILE` |
+| `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
+| `uninstall_login_pam` | `main`, `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`; scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` local; calls `plan_gnome_pam_removal`, `restore_login_pam` |
+| `warn_remaining_keyring_pam` | `main`, `publish_autologin` (`enable-autologin.sh`) | Reads `LOGIN_FILE`; calls `pam_has_keyring_rule` (`lib/common.sh`) |
+
+#### `lib/uninstall-preview.sh` (planned: dry-run preview collectors)
+
+- **Source point:** where `preview_keep_home_state` stands. **Run 1** is
+  `preview_keep_home_state`..`preview_uninstall` (lines 536–1092 today).
+- **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`,
+  `PAM_KEYRING_STATE`, `POLKIT_RULE`, `OVERRIDE_DIR`, `DM_STATE_FILE`, `DISPLAY_MANAGER_LINK`,
+  `SCRIPT_DIR`, `TARGET_HOME`, `MACHINE_OWNER_UID`, `OWNER_NOTE`, `DRY_RUN_JSON` and
+  `DRY_LAST_EDITED_DEST`, and resets and reads the `DRY_*` globals that `uninstall.sh` declares
+  and `lib/uninstall-home.sh` fills. `preview_uninstall` reads `main`'s `shared_login` through
+  dynamic scope and declares the `*_status`, `backup_file`, `keyring_only` and `preview_stopped`
+  locals that the stop helpers and `preview_shared_uninstall` write.
+- **Preview outputs & privileges:** read-only and never runs `sudo`. Prints the dry-run plan or
+  the `--json` object through `json_str`, `json_str_or_null` and `print_json_string_array`
+  (`lib/common.sh`). It calls the `$EUID` helpers `path_needs_sudo` and `autologin_hint_user`,
+  which stay in `uninstall.sh` (see "`$EUID` helpers stay in `uninstall.sh`" above).
+- **Lint:** standalone ShellCheck is expected to want `SC2154` on `shared_login` in
+  `preview_uninstall` (a lowercase `main` local). The four `# shellcheck disable=SC2034  # read
+  by preview_uninstall in uninstall.sh` comments in `lib/uninstall-home.sh` must then name
+  `lib/uninstall-preview.sh`. Confirm both when moving.
+- **Fixtures:** add `ln -s "$REPO_ROOT/lib/uninstall-preview.sh"` into the `lib/` of
+  `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and `$uopm_sim`
+  (`tests/cases/options-rollback.sh`). A symlink is enough while the guard holds: the range holds
+  no `$EUID` comparison. The simulated-root preview results of these sims (Cases 59, 60, 63 and
+  65) depend on `path_needs_sudo` and `autologin_hint_user` staying patched in `uninstall.sh`. `$dm_blk_sim`,
+  `$hf_dir/unreadable_repo` and `$lm_case/sim` need no change.
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `preview_keep_home_state` | `preview_owner_blocked`, `preview_dm_state_blocked`, `preview_pam_needs_review`, `preview_autologin_refused` | Reads `TARGET_HOME`; writes `DRY_STATE_DIR`, `DRY_STATE_DIR_STATUS`; scopes `state_dir`, `saved_state_home` local for `resolve_uninstall_state_dir` (`lib/uninstall-home.sh`) |
+| `preview_owner_blocked` | `preview_uninstall` | Reads `MACHINE_OWNER_UID`, `keyring_only`; writes `preview_stopped`, the `*_status` locals and `DRY_NEEDS_ROOT`; calls `dry_warn_err` (`uninstall.sh`) |
+| `preview_dm_state_blocked` | `preview_shared_uninstall` | Reads `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
+| `preview_pam_needs_review` | `preview_shared_uninstall` | Reads `keyring_only`, `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
+| `preview_autologin_refused` | `preview_shared_uninstall` | Writes `preview_stopped`, `autologin_status`, `polkit_status`, `dm_status`; calls `dry_warn_err` |
+| `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`; writes `preview_uninstall`'s status locals; calls `path_needs_sudo`, `autologin_hint_user`, `is_lightxdm_polkit_rule` and the `dry_*` helpers (`uninstall.sh`), the PAM and display-manager helpers above, `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`) |
+| `preview_uninstall` | `main` (`--dry-run [--json]`) | Reads `DRY_RUN_JSON`, `OWNER_NOTE`, `OVERRIDE_DIR`, `MACHINE_OWNER_UID`, `main`'s `shared_login`; resets and reads the `DRY_*` globals; calls `preview_shared_uninstall`, `preview_owner_blocked`, `preview_home_dotfiles` (`lib/uninstall-home.sh`), `json_str`, `json_str_or_null`, `print_json_string_array` (`lib/common.sh`) |
+
+#### Stays in `uninstall.sh` after uninstall wave 2
+
+| Function | Reason |
+| --- | --- |
+| `autologin_hint_user` | Holds `[[ $EUID -eq 0 ]]`, which the `-ge 0` sims patch in `uninstall.sh` only; also called by `main` and by `tests/cases/options-rollback.sh` after sourcing `uninstall.sh` |
+| `dry_action` | Preview collector shared with `lib/uninstall-home.sh`; kept beside the `DRY_*` declarations it appends to |
+| `dry_warn_err` | Same as `dry_action` |
+| `dry_warn_out` | Same as `dry_action` |
+| `dry_note` | Same as `dry_action` |
+| `append_dry_dotfile_json` | Called only by `lib/uninstall-home.sh`; kept beside `DRY_DOTFILE_JSON` |
+| `append_dry_shell_hook_json` | Called only by `lib/uninstall-home.sh`; kept beside `DRY_SHELL_HOOK_JSON` |
+| `append_dry_state_file_json` | Called only by `lib/uninstall-home.sh`; kept beside `DRY_STATE_FILE_JSON` |
+| `path_needs_sudo` | Holds `[[ $EUID -ne 0 ]]`, which every selective-lib sim patches in `uninstall.sh` only |
+| `is_lightxdm_polkit_rule` | Polkit check that reads `LIGHTXDM_OLD_POLKIT_HASHES`, which `tests/check_repo_integrity.py` pins in `uninstall.sh`; called by `main`, `shared_login_state_present` and `preview_shared_uninstall` |
+| `shared_login_state_present` | `main`'s owner probe across PAM, autologin and Polkit state; no seam of its own |
+| `main` | Entry point; holds the remaining `$EUID` comparisons and scopes the locals the modules read and write |
 
 ## QEMU login test
 
