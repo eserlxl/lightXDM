@@ -1389,6 +1389,99 @@ else
   fail "--status autostart-delay:$status_delay_detail"
 fi
 
+# One input table drives the login guard and --status on the same file: --status --json holds the seconds the
+# guard prompts with, and the text row says ignored exactly when the guard warns.
+delay_parity_dir="$TMP_DIR/autostart_delay_parity"
+rm -rf "$delay_parity_dir"
+mkdir -p "$delay_parity_dir/bin" "$profile_home/.config/lightxdm"
+printf '#!/bin/sh\nexit 1\n' >"$delay_parity_dir/bin/systemctl"
+printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$delay_parity_dir/sudo.log" >"$delay_parity_dir/bin/sudo"
+chmod +x "$delay_parity_dir/bin/systemctl" "$delay_parity_dir/bin/sudo"
+printf '1\n' >"$delay_parity_dir/target"
+delay_parity_ok=1
+delay_parity_detail=""
+delay_parity_prompt=$'^Starting the desktop in ([0-9]+) s; press any key for a shell[.]\nafter[|]$'
+# Each row: case, expected class (seconds, ignored or absent).
+for delay_parity_row in absent:absent 1:1 07:7 30:30 0:ignored 31:ignored 100:ignored 007:ignored 5s:ignored \
+  space:ignored empty:ignored directory:ignored symlink:ignored dangling:ignored; do
+  delay_parity_case="${delay_parity_row%%:*}"
+  delay_parity_want="${delay_parity_row#*:}"
+  rm -rf "$profile_delay_file" "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  case "$delay_parity_case" in
+    absent) ;;
+    space) printf ' 5\n' >"$profile_delay_file" ;;
+    empty) : >"$profile_delay_file" ;;
+    directory) mkdir "$profile_delay_file" ;;
+    symlink) ln -s "$delay_parity_dir/target" "$profile_delay_file" ;;
+    dangling) ln -s "$delay_parity_dir/missing" "$profile_delay_file" ;;
+    *) printf '%s\n' "$delay_parity_case" >"$profile_delay_file" ;;
+  esac
+
+  # A key waits on stdin, so an accepted file shows its prompt and skips the launch.
+  run_tty1_profile <<<"x"
+  delay_parity_err="$(cat "$profile_home/profile.err")"
+  delay_parity_guard="unexpected"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$delay_parity_err" == "TTY1 auto-start skipped: key pressed." &&
+    "$output" =~ $delay_parity_prompt ]]; then
+    delay_parity_guard="${BASH_REMATCH[1]}"
+  elif [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" ]]; then
+    if [[ "$delay_parity_err" == "$profile_delay_warning" ]]; then
+      delay_parity_guard="ignored"
+    elif [[ -z "$delay_parity_err" ]]; then
+      delay_parity_guard="absent"
+    fi
+  fi
+
+  # The same home and file through --status text and --status --json.
+  delay_parity_text_rc=0
+  delay_parity_json_rc=0
+  delay_parity_env=(env -u XDG_STATE_HOME HOME="$profile_home" USER=statususer
+    PATH="$delay_parity_dir/bin:$STUB_BIN:$PATH"
+    LOGIN_FILE="$delay_parity_dir/missing-login"
+    GNOME_SESSION_TYPE_DEST="$delay_parity_dir/missing-gnome.conf"
+    PAM_KEYRING_STATE="$delay_parity_dir/missing-pam-keyring"
+    PAM_LOGIN_BASE_STATE="$delay_parity_dir/missing-pam-login-base"
+    DM_STATE_FILE="$delay_parity_dir/missing-dm-state"
+    AUTOLOGIN_DROPIN_DIR="$delay_parity_dir/missing-getty.d")
+  delay_parity_text="$("${delay_parity_env[@]}" bash "$REPO_ROOT/install.sh" --status 2>/dev/null)" || delay_parity_text_rc=$?
+  delay_parity_json="$("${delay_parity_env[@]}" bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null)" || delay_parity_json_rc=$?
+  delay_parity_row_text="$(grep '^Auto-start delay:' <<<"$delay_parity_text" || true)"
+  delay_parity_value="$(python3 -c '
+import json, sys
+v = json.load(sys.stdin)["tty1"]["autostart_delay_seconds"]
+print(v if type(v) is int else "null" if v is None else "bad:" + repr(v))
+' <<<"$delay_parity_json" 2>&1)"
+  delay_parity_status="unexpected"
+  if [[ $delay_parity_text_rc -eq 0 && $delay_parity_json_rc -eq 0 ]]; then
+    if [[ "$delay_parity_value" =~ ^[0-9]+$ && "$delay_parity_row_text" == "Auto-start delay: $delay_parity_value s ($profile_delay_file)" ]]; then
+      delay_parity_status="$delay_parity_value"
+    elif [[ "$delay_parity_value" == null &&
+      "$delay_parity_row_text" == "Auto-start delay: ignored ($profile_delay_file is not a regular file whose first line is 1 to 30 seconds)" ]]; then
+      delay_parity_status="ignored"
+    elif [[ "$delay_parity_value" == null && -z "$delay_parity_row_text" ]]; then
+      delay_parity_status="absent"
+    fi
+  fi
+
+  # Both sides must match the expected class: guard == status == want.
+  if [[ "$delay_parity_guard|$delay_parity_status" != "$delay_parity_want|$delay_parity_want" ]]; then
+    delay_parity_ok=0
+    delay_parity_detail+=" [$delay_parity_case want=$delay_parity_want guard=$delay_parity_guard status=$delay_parity_status"
+    delay_parity_detail+=" (rc=$status log=$actual_log output=$output stderr=$delay_parity_err"
+    delay_parity_detail+=" text_rc=$delay_parity_text_rc json_rc=$delay_parity_json_rc row=$delay_parity_row_text json=$delay_parity_value)]"
+  fi
+done
+if [[ -s "$delay_parity_dir/sudo.log" ]]; then
+  delay_parity_ok=0
+  delay_parity_detail+=" [sudo called: $(cat "$delay_parity_dir/sudo.log")]"
+fi
+rm -rf "$profile_delay_file" "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart" "$delay_parity_dir"
+if [[ $delay_parity_ok -eq 1 ]]; then
+  pass "--status classifies every autostart-delay input the way the login guard does"
+else
+  fail "--status and login guard autostart-delay parity:$delay_parity_detail"
+fi
+
 # --status reports the return-to-shell marker the login hooks test with -e.
 status_rts_dir="$TMP_DIR/status_return_to_shell"
 status_rts_home="$status_rts_dir/home"
