@@ -658,7 +658,10 @@ run_doctor() {
   else
     local recent_count=0
     recent_count="$(recent_launch_attempts_count)"
-    if [[ $recent_count -gt 0 ]]; then
+    if kernel_autostart_skipped; then
+      diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
+      warnings=$((warnings + 1))
+    elif [[ $recent_count -gt 0 ]]; then
       printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count" "$pause_user_log"
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))

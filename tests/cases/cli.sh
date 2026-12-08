@@ -3015,6 +3015,7 @@ assert d["tty1"] == {
     "launcher_type": "wayland",
     "launcher_path": os.path.join(rich_home, ".wayland-session"),
     "autostart_paused": True,
+    "autostart_skipped_this_boot": False,
     "session_journal": True,
     "return_to_shell": False,
     "session_wrapper": "none",
@@ -3148,6 +3149,40 @@ assert d["tty1"]["autostart_delay_seconds"] is None, d
 PY
   then
     js_report+=" [markers $mk_case: text_rc=$mk_text_rc text=$mk_text js_rc=$mk_js_rc err=$(cat "$js_dir/mk.err") out=$mk_js_out]"
+  fi
+done
+
+# 3e) lightxdm.autostart=0 on the kernel command line makes the login hooks skip every launch, so --status says so in
+# text and JSON. Only that whole word counts: near-miss words leave both outputs as they are, and a pause marker wins.
+ks_skip="TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)"
+ks_pause="TTY1 auto-start: paused ($js_dir/mk_target_home/.config/lightxdm/no-autostart exists)"
+for ks_case in skip near01 nearx near1 paused; do
+  ks_home="$js_dir/mk_file_home" ks_line="rw lightxdm.autostart=0 quiet" ks_want="$ks_skip" ks_json=True
+  case "$ks_case" in
+    near01) ks_line="rw lightxdm.autostart=01 quiet" ks_want="TTY1 auto-start: not paused" ks_json=False ;;
+    nearx) ks_line="rw xlightxdm.autostart=0 quiet" ks_want="TTY1 auto-start: not paused" ks_json=False ;;
+    near1) ks_line="rw lightxdm.autostart=1 quiet" ks_want="TTY1 auto-start: not paused" ks_json=False ;;
+    paused) ks_home="$js_dir/mk_target_home" ks_want="$ks_pause" ;;
+  esac
+  ks_cmdline="$js_dir/ks-cmdline-$ks_case"
+  printf '%s\n' "$ks_line" >"$ks_cmdline"
+  set +e
+  ks_text="$(KERNEL_CMDLINE_FILE="$ks_cmdline" run_js_markers "$ks_home" --status 2>&1)"
+  ks_text_rc=$?
+  ks_js_out="$(KERNEL_CMDLINE_FILE="$ks_cmdline" run_js_markers "$ks_home" --status --json 2>"$js_dir/ks.err")"
+  ks_js_rc=$?
+  set -e
+  ks_row="$(grep '^TTY1 auto-start:' <<<"$ks_text" || true)"
+  if [[ $ks_text_rc -ne 0 || "$ks_row" != "$ks_want" || $ks_js_rc -ne 0 || -s "$js_dir/ks.err" ]] ||
+    ! JSON_OUT="$ks_js_out" KS_JSON="$ks_json" KS_PAUSED="$([[ $ks_case == paused ]] && echo 1)" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_skipped_this_boot"] is (os.environ["KS_JSON"] == "True"), d
+assert d["tty1"]["autostart_paused"] is bool(os.environ["KS_PAUSED"]), d
+PY
+  then
+    js_report+=" [kernel skip $ks_case: text_rc=$ks_text_rc row=$ks_row js_rc=$ks_js_rc err=$(cat "$js_dir/ks.err") out=$ks_js_out]"
   fi
 done
 

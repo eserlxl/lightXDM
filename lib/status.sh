@@ -817,8 +817,10 @@ show_install_status() {
     [[ "$autostart_delay" != none ]] || autostart_delay=""
   fi
 
-  local recent_count=0
+  local recent_count=0 kernel_skip=0
   recent_count="$(recent_launch_attempts_count)"
+  # The login hooks skip every launch while this boot's kernel command line holds lightxdm.autostart=0.
+  ! kernel_autostart_skipped || kernel_skip=1
 
   local dotfile_targets=("$HOME/.bash_profile")
   local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
@@ -1009,6 +1011,8 @@ show_install_status() {
     [[ "$no_packages" == 1 ]] && no_pkg_json="true"
     [[ "$no_packages" == 0 ]] && no_pkg_json="false"
     [[ $autostart_paused -eq 1 ]] && autostart_json="true"
+    local kernel_skip_json="false"
+    [[ $kernel_skip -eq 0 ]] || kernel_skip_json="true"
     [[ $session_journal -eq 1 ]] && journal_json="true"
     [[ $return_to_shell -eq 1 ]] && return_shell_json="true"
     local wrapper_json='"none"'
@@ -1077,6 +1081,7 @@ show_install_status() {
     printf '    "launcher_type": %s,\n' "$(json_str "$launcher_type")"
     printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
     printf '    "autostart_paused": %s,\n' "$autostart_json"
+    printf '    "autostart_skipped_this_boot": %s,\n' "$kernel_skip_json"
     printf '    "session_journal": %s,\n' "$journal_json"
     printf '    "return_to_shell": %s,\n' "$return_shell_json"
     printf '    "session_wrapper": %s,\n' "$wrapper_json"
@@ -1173,6 +1178,8 @@ show_install_status() {
   printf 'TTY1 launcher: %s\n' "$launcher"
   if [[ $autostart_paused -eq 1 ]]; then
     printf 'TTY1 auto-start: paused (%s exists)\n' "$HOME/.config/lightxdm/no-autostart"
+  elif [[ $kernel_skip -eq 1 ]]; then
+    printf 'TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)\n'
   elif [[ -n "$config_skipped_at" ]]; then
     printf 'TTY1 auto-start: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
   else

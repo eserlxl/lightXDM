@@ -238,7 +238,8 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
   `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_AUTH`,
   `PAM_GNOME_KEYRING_SESSION`, `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `SHELL_HOOK_BEGIN`,
   `SHELL_HOOK_END`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; env overrides `HOME`, `ZDOTDIR`,
-  `XDG_CONFIG_HOME`, `GNUPGHOME`, `PINENTRY_GNOME_BIN`, `PINENTRY_QT_BIN`.
+  `XDG_CONFIG_HOME`, `GNUPGHOME`, `PINENTRY_GNOME_BIN`, `PINENTRY_QT_BIN` (plus `KERNEL_CMDLINE_FILE`
+  via `kernel_autostart_skipped` in `lib/dotfiles.sh`).
 - **Preview outputs & privileges:** Read-only and never runs `sudo`. `show_install_status` prints
   prose or a `--json` object via `json_str`/`json_str_or_null` (`lib/common.sh`), probes autologin
   by running `enable-autologin.sh --status` with `OVERRIDE_DIR` and `LOGIN_FILE`, and computes
@@ -279,7 +280,8 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
   `PAM_KWALLET_*`, and env overrides `HOME`, `SESSION_ROOT`, `ZDOTDIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME` (plus `XDG_STATE_HOME`, `XAUTHORITY_FILE`, `XAUTHORITY`, `KERNEL_MODULES_DIR`,
   `LOCALE_CONF`, `KBD_MODEL_MAP`, `VCONSOLE_CONF`, `NVIDIA_DRM_MODESET`, `PACMAN_LOG_FILE` via
-  helpers in `install.sh` and `lib/checks.sh`).
+  helpers in `install.sh` and `lib/checks.sh`, and `KERNEL_CMDLINE_FILE` via `kernel_autostart_skipped` in
+  `lib/dotfiles.sh`).
 - **Preview outputs & privileges:** Read-only and never runs `sudo`. Emits prose check lines and a
   `Doctor: PASS|FAIL ...` summary, or a `--json` report (`mode`, `healthy`, `status`, `issues`,
   `warnings`, `de`, `summary`, `checks`). Probes autologin via `enable-autologin.sh --status`.
@@ -899,6 +901,7 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
 | `user_state_file` | `recent_launch_attempts_count`, `dotfile_record_file`, `install_choices_file` (`lib/choices.sh`), `clear_launch_attempt_counters` (`lib/repair.sh`), `shell_hook_record_file` (`lib/shell-hooks.sh`), `tests/cases/home-files.sh` | Reads `XDG_STATE_HOME`, `HOME` |
 | `runtime_attempts_file` | `recent_launch_attempts_count`, `clear_launch_attempt_counters` (`lib/repair.sh`) | Reads `XDG_RUNTIME_DIR`, `HOME` |
 | `recent_launch_attempts_count` | `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None directly (calls `user_state_file`, `runtime_attempts_file`, and `state_path_is_safe` (`lib/paths.sh`)) |
+| `kernel_autostart_skipped` | `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `KERNEL_CMDLINE_FILE` (default `/proc/cmdline`) |
 | `remember_state_home` | `record_dotfile`, `save_install_choices` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | Reads `HOME`; calls `log` (`lib/common.sh`) |
 | `ensure_user_state_dir` | `record_dotfile`, `save_install_choices` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | None |
 | `dotfile_record_file` | `recorded_dotfile_sum`, `record_dotfile`, `update_dotfile`, `copy_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `preview_install` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (wraps `user_state_file`) |

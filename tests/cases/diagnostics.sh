@@ -795,6 +795,56 @@ if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   doctor_report+=" pause-marker-dangling-link-fix rc=$doc_rc out=[$doc_out];"
 fi
 
+# lightxdm.autostart=0 on this boot's kernel command line makes the login hooks skip every launch: --doctor warns
+# "Auto-start status" in text and --json and still passes. Near-miss words keep the ok row, and a pause marker wins.
+doc_ks_warn="Auto-start status: WARN (lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there))"
+for doc_ks_case in skip near01 nearx near1 paused; do
+  reset_doctor_gnome_fixture
+  doc_ks_line="rw lightxdm.autostart=0 quiet" doc_ks_status=warn doc_ks_rc_want=0
+  case "$doc_ks_case" in
+    near01) doc_ks_line="rw lightxdm.autostart=01 quiet" doc_ks_status=ok ;;
+    nearx) doc_ks_line="rw xlightxdm.autostart=0 quiet" doc_ks_status=ok ;;
+    near1) doc_ks_line="rw lightxdm.autostart=1 quiet" doc_ks_status=ok ;;
+    paused)
+      doc_ks_status=absent doc_ks_rc_want=1
+      : >"$doctor_home/.config/lightxdm/no-autostart"
+      ;;
+  esac
+  printf '%s\n' "$doc_ks_line" >"$doctor_dir/ks-cmdline"
+  doc_rc=0
+  doc_out="$(KERNEL_CMDLINE_FILE="$doctor_dir/ks-cmdline" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_ks_bad=0
+  case "$doc_ks_status" in
+    warn) [[ "$doc_out" == *"$doc_ks_warn"* && "$doc_out" == *"Doctor: PASS (0 issue(s), 1 warning(s))" ]] || doc_ks_bad=1 ;;
+    ok) [[ "$doc_out" == *"Auto-start status: ok (not paused)"* && "$doc_out" == *"Doctor: PASS" ]] || doc_ks_bad=1 ;;
+    absent) [[ "$doc_out" == *"Auto-start pause: FAIL"* && "$doc_out" != *"Auto-start status"* ]] || doc_ks_bad=1 ;;
+  esac
+  if [[ $doc_rc -ne $doc_ks_rc_want || $doc_ks_bad -ne 0 ]]; then
+    doctor_ok=0
+    doctor_report+=" kernel-autostart-skip-$doc_ks_case rc=$doc_rc out=[$doc_out];"
+  fi
+  doc_rc=0
+  doc_js_ks="$(KERNEL_CMDLINE_FILE="$doctor_dir/ks-cmdline" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_ks.err")" || doc_rc=$?
+  if [[ $doc_rc -ne $doc_ks_rc_want || -s "$doctor_dir/doc_js_ks.err" ]] ||
+    ! JSON_OUT="$doc_js_ks" WANT="$doc_ks_status" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+want = os.environ["WANT"]
+if want == "absent":
+    assert "Auto-start status" not in checks, checks
+    assert checks["Auto-start pause"]["status"] == "fail", checks
+else:
+    assert d["healthy"] is True, d
+    assert checks["Auto-start status"]["status"] == want, checks
+    assert ("lightxdm.autostart=0" in checks["Auto-start status"]["detail"]) is (want == "warn"), checks
+PY
+  then
+    doctor_ok=0
+    doctor_report+=" kernel-autostart-skip-$doc_ks_case-json rc=$doc_rc err=$(cat "$doctor_dir/doc_js_ks.err") out=[$doc_js_ks];"
+  fi
+done
+
 # A link to an existing no-autostart (a stow-managed marker, say) still pauses auto-start, as the gates follow it:
 # --doctor fails "Auto-start pause" and --fix --dry-run plans the marker's removal
 reset_doctor_gnome_fixture

@@ -137,6 +137,14 @@ recent_launch_attempts_count() {
   printf '%d\n' "$count"
 }
 
+# Succeed when this boot's kernel command line holds the word lightxdm.autostart=0, which makes the TTY1 login hooks
+# skip every launch. Reads only the first line and matches whole words exactly as the hooks do.
+kernel_autostart_skipped() {
+  local cmdline=""
+  { read -r cmdline <"${KERNEL_CMDLINE_FILE:-/proc/cmdline}"; } 2>/dev/null || :
+  [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]
+}
+
 # sudo can clear XDG_STATE_HOME. Keep the location with the target user, independently of the
 # machine owner and of whether the default state directory is writable.
 remember_state_home() {

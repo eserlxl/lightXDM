@@ -362,6 +362,8 @@ export PINENTRY_QT_BIN="$DEFAULT_PINENTRY_QT_BIN"
 # rows source copies that read an empty fixture command line instead.
 EMPTY_CMDLINE="$TMP_DIR/empty-cmdline"
 : >"$EMPTY_CMDLINE"
+# --status and --doctor read the kernel command line too; keep every run off the host's /proc/cmdline.
+export KERNEL_CMDLINE_FILE="$EMPTY_CMDLINE"
 # copy_without_host_cmdline SRC DEST [FIXTURE]: copy SRC with /proc/cmdline replaced by FIXTURE ($EMPTY_CMDLINE by
 # default). Fails unless exactly one line changed, and only by that replacement.
 copy_without_host_cmdline() {
