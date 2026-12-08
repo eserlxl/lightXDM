@@ -892,3 +892,10 @@ configure_gnome_session_type() (
     sudo rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
   fi
 )
+
+# Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
+keyring_unlock_removed() {
+  [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
+    ! pam_has_keyring_rule <"$LOGIN_FILE" &&
+    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
+}

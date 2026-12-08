@@ -223,7 +223,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `doc_path` | `run_verify_session` and `install_main` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
 | `check_root` | `claim_install_owner` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
 | `pam_rules_awk` | `pam_has_keyring_rule`, `pam_auth_stack_problem`, `gnome_pam_precedes_registration` (`lib/status.sh`) | None |
-| `pam_has_keyring_rule` | `keyring_unlock_removed` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add` and `configure_pam` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` and `warn_remaining_keyring_pam` (`uninstall.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
+| `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` and `warn_remaining_keyring_pam` (`uninstall.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
 | `pam_auth_stack_problem` | `check_login_pam_auth` (`lib/pam.sh`), `validate_missing_login_pam_backup` (`uninstall.sh`) | None (calls `pam_rules_awk`) |
 | `publish_login_pam_file` | `write_keyring_pam_lines` and `configure_gnome_session_type` (`lib/pam.sh`), `restore_login_pam_backup` and `restore_login_pam` (`uninstall.sh`) | Reads `LOGIN_FILE` |
 
@@ -640,7 +640,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`) and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `state_path_is_safe`, `keyring_unlock_removed`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `print_json_string_array`) |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`) and `install.sh` helpers (`desktop_user`, `check_home_dir_safe`, `state_path_is_safe`, `detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `print_json_string_array`) |
 
 ### `lib/guided.sh` (extracted: interactive guided onboarding wizard)
 
@@ -685,7 +685,9 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 
 - **Source point:** `install.sh`, where `_login_mode_has_custom_env`..`configure_password_login`
   stood — immediately after `lib/gpg.sh` and immediately before `main`, as the last module
-  `install.sh` sources. All top-level sourcing finishes before `main "$@"` runs.
+  `install.sh` sources. `enable_autologin` moved in later (Wave 5), right after
+  `_login_mode_sudo_script`, from between the `lib/display-managers.sh` source line and
+  `preview_pam_only`. All top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller variables:** Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE`
   (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`,
   `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `DESKTOP_USER`, `OWNER_NOTE`,
@@ -748,7 +750,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `_login_mode_has_custom_env` | `_login_mode_sudo_script` | Reads `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `SYSTEMD_RUN_DIR` |
 | `_login_mode_print_keyring_only_preview` | `run_login_mode`, `configure_password_login` | Reads `LOGIN_FILE`; calls `script_cmd` (`lib/common.sh`) |
 | `_login_mode_keyring_only` | `configure_password_login` | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script` |
-| `_login_mode_sudo_script` | `_login_mode_keyring_only`, `run_login_mode`, `configure_password_login` (`lib/login-mode.sh`), `enable_autologin` (`install.sh`) (`tests/cases/login.sh` and `tests/cases/uninstall.sh` override after sourcing `install.sh`) | Reads `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `SYSTEMD_RUN_DIR`, and `main`'s `owner_lock_fd` (via `${owner_lock_fd:-0}`); calls `_login_mode_has_custom_env` |
+| `_login_mode_sudo_script` | `_login_mode_keyring_only`, `run_login_mode`, `configure_password_login`, `enable_autologin` (`lib/login-mode.sh`) (`tests/cases/login.sh` and `tests/cases/uninstall.sh` override after sourcing `install.sh`) | Reads `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `SYSTEMD_RUN_DIR`, and `main`'s `owner_lock_fd` (via `${owner_lock_fd:-0}`); calls `_login_mode_has_custom_env` |
+| `enable_autologin` | `install_main` (`install.sh`), `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script`, `log` (`lib/common.sh`) |
 | `_lm_test_path` | `check_install_directory`, `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `run_login_mode`, `check_install_pam_state_target` | None |
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `check_login_pam_edit_dirs` | `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
@@ -764,8 +767,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 ### `lib/desktops.sh` (extracted: desktop detection, selection menus and package management)
 
 - **Source point:** `install.sh`, where `check_package_dependencies`..`update_packages` stood —
-  immediately after `run_verify_session` (which stays in `install.sh` with `check_keyring_unlocked`,
-  owner/identity helpers and `keyring_unlock_removed`) and immediately before
+  immediately after `run_verify_session` (which stays in `install.sh` with `check_keyring_unlocked`
+  and owner/identity helpers) and immediately before
   `. ".../lib/paths.sh"` (shared home/state path and permission helpers). All top-level sourcing
   finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** References no `install.sh` top-level
@@ -836,8 +839,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   - **Stays between Run 2 and Run 3:** `. ".../lib/pam.sh"`; display-manager
     handover helpers (`linked_unit_file`..`disable_display_managers`, now in
     `lib/display-managers.sh` and replaced by `. ".../lib/display-managers.sh"`), the autologin
-    wrapper and preview helpers (`enable_autologin` and `preview_pam_only`..`preview_install`,
-    staying in `install.sh` for a later wave); `. ".../lib/choices.sh"` and `authenticate_sudo`;
+    wrapper (`enable_autologin`, now in `lib/login-mode.sh`) and preview helpers
+    (`preview_pam_only`..`preview_install`, staying in `install.sh` for a later wave); `. ".../lib/choices.sh"` and `authenticate_sudo`;
     and entry-script
     shared helpers/constants (`print_json_string_array`, `_DIAG_CHECKS=()`, `detect_enabled_dms`
     (now in `lib/display-managers.sh`),
@@ -911,8 +914,8 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
   stood — immediately after `. ".../lib/dotfiles.sh"` (where `copy_dotfiles` stood) and immediately before
   `linked_unit_file` (display-manager handover helpers, now in `lib/display-managers.sh` and
   replaced by `. ".../lib/display-managers.sh"`).
-  `keyring_unlock_removed` stays in `install.sh` alongside `run_verify_session`, and
-  `preview_pam_only` stays alongside `preview_install`. All top-level sourcing finishes before
+  `keyring_unlock_removed` moved in later (Wave 5), right after `configure_gnome_session_type`,
+  from before `run_verify_session`; `preview_pam_only` stays alongside `preview_install`. All top-level sourcing finishes before
   `main "$@"` runs.
 - **Entry-script settings, constants & caller-scoped variables:** Reads `install.sh` top-level
   `readonly` constants (all kept in `install.sh`): `SCRIPT_DIR`, `LOGIN_FILE`,
@@ -934,7 +937,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 - **Preview outputs & privilege transition:** Read-only helpers (`pam_resolve_probe_dir`,
   `pam_path_needs_sudo`, `builtin_de_keyring_backend`, `pam_restore_hint`, `gnome_pam_restore_cmd`,
   `check_active_autologin_dropin`, `gnome_session_type_block`, `needs_gnome_session_type`,
-  `starts_gnome_session`) never run `sudo` (`check_active_autologin_dropin` runs
+  `starts_gnome_session`, `keyring_unlock_removed`) never run `sudo` (`check_active_autologin_dropin` runs
   `enable-autologin.sh --status` with `OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR"` and `LOGIN_FILE`).
   Dual-mode helpers (`inspect_login_pam_path`, `read_pam_file`, `check_login_pam_auth`,
   `read_pam_state_file`, `read_pam_backup_file`, `legacy_pam_backup_candidate`, `pam_lines_to_add`,
@@ -975,7 +978,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type` (`lib/pam.sh`), `machine_login_is_fresh`, `keyring_unlock_removed` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed` (`lib/pam.sh`), `machine_login_is_fresh` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `check_login_pam_auth`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam` (`lib/pam.sh`), `machine_login_is_fresh` (`install.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
@@ -990,7 +993,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `pam_lines_to_remove` | `plan_keyring_pam_edits` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `UPDATE_RUN`; calls `pam_path_needs_sudo`, `legacy_pam_backup_candidate`, `read_pam_backup_file`, `read_pam_file`, `log` (`lib/common.sh`) |
 | `builtin_de_keyring_backend` | `pam_restore_hint`, `select_keyring_pam_rules` (`lib/pam.sh`), `install_main` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`) | None |
 | `pam_restore_hint` | `configure_pam` (`lib/pam.sh`), `run_verify_session` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/options-rollback.sh` | Reads `GNOME_SESSION_TYPE_DEST`; calls `builtin_de_keyring_backend` |
-| `gnome_pam_restore_cmd` | `run_verify_session` (`install.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Scopes `SAVED_CHOICES_*` local for `read_install_choices` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread in module, `SC2034` standalone); calls `read_install_choices` (`lib/choices.sh`), `keyring_unlock_removed` (`install.sh`) |
+| `gnome_pam_restore_cmd` | `run_verify_session` (`install.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Scopes `SAVED_CHOICES_*` local for `read_install_choices` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread in module, `SC2034` standalone); calls `keyring_unlock_removed`, `read_install_choices` (`lib/choices.sh`) |
 | `pam_write_failed` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `log` (`lib/common.sh`) |
 | `write_keyring_pam_lines` | `configure_pam` | Reads `LOGIN_FILE`; carries `SC2024`; calls `publish_login_pam_file` (`lib/common.sh`) |
 | `select_keyring_pam_rules` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`; writes caller-local `backend`, `module`, `auth_line`, `session_line`; calls `builtin_de_keyring_backend` |
@@ -1001,6 +1004,7 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 | `needs_gnome_session_type` | `configure_gnome_session_type` (`lib/pam.sh`), `run_verify_session` (`install.sh`), `save_install_choices` (`lib/choices.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_login_mode`, `check_password_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads caller-scoped `installing_template`, `INSTALL_SESSION_GNOME_TEMPLATE`, `UPDATE_RUN`, and in its subshell `SAVED_CHOICES_DE`, `SAVED_CHOICES_GNOME_SESSION_TYPE`; scopes `_UWSM_WRAPPED_*` local; calls `starts_gnome_session`, `read_install_choices` (`lib/choices.sh`), `is_builtin_de_id`, `xinitrc_template`, `template_session_exec`, `unwrap_uwsm_start_exec` (`lib/sessions.sh`) |
 | `starts_gnome_session` | `needs_gnome_session_type`, `prepare_install_session` (`lib/sessions.sh`) | None (carries `SC2162`) |
 | `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
+| `keyring_unlock_removed` | `gnome_pam_restore_cmd` (`lib/pam.sh`), `run_verify_session` (`install.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; calls `pam_path_needs_sudo`, `pam_has_keyring_rule` (`lib/common.sh`) |
 
 ### `lib/choices.sh` (extracted: install-choices persistence, .pacnew tracking and --update arguments)
 
@@ -1146,18 +1150,16 @@ target-home cleanup (`lib/uninstall-home.sh`) and uninstall display-manager roll
 
 - **Source point:** `install.sh`, where `linked_unit_file` stood, replaced by
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/display-managers.sh"` right after `. ".../lib/pam.sh"`
-  and right before `enable_autologin`. The module holds three runs in their original order:
+  and right before `preview_pam_only`. The module holds three runs in their original order:
   - **Run 1:** `linked_unit_file`..`record_and_disable_unit` (with their leading comments).
   - **Run 2:** `display_manager_unit_file`..`disable_display_managers` (with their leading
     comments). `move_aside_cmd` had already moved to `lib/paths.sh`.
   - **Run 3:** `detect_enabled_dms` (with its leading comment), moved up from after
     `. ".../lib/status.sh"`. It is the read-only twin of `disable_display_managers`' enabled-unit
     scan, and only modules call it.
-  - **Stays between Run 1 and Run 2:** `enable_autologin`, with the stray
-    `# Disable any installed display managers` comment above it, so it now sits between the
-    `lib/display-managers.sh` source line and `preview_pam_only`. Its planned move to
-    `lib/login-mode.sh` (below) takes it out; the comment then goes back above
-    `disable_display_managers`.
+  - **Stray comment:** `enable_autologin` first stayed between Run 1 and Run 2 in `install.sh`,
+    with the stray `# Disable any installed display managers` comment above it. Wave 5 moved it
+    to `lib/login-mode.sh`, and the comment went back above `disable_display_managers`.
   All top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** reads the `install.sh` constants
   `DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS` and `DM_STATE_FILE`, and the env
@@ -1207,12 +1209,14 @@ Wave 5 moves the three seams the Wave 4 sections reserve: the shared home/state 
 (`paths`), owner/identity, and the display-manager handover. It also records where two stray
 helpers go and decides how `install_main` parses its options. The `paths` seam is extracted as
 `lib/paths.sh` (section above, which also took `move_aside_cmd`), and the display-manager handover
-as `lib/display-managers.sh` (section above); nothing below is extracted yet.
+as `lib/display-managers.sh` (section above). The two stray helpers have moved:
+`keyring_unlock_removed` to `lib/pam.sh` and `enable_autologin` to `lib/login-mode.sh` (sections
+above). `lib/owner.sh` below is not extracted yet.
 Function ranges are named by first..last function as they stand in `install.sh` today.
 
 - **Rules carried from Waves 1–4:** each module holds functions only, moved unchanged. The one
   exception is the stray `# Disable any installed display managers` comment above
-  `enable_autologin`, which goes back above `disable_display_managers`. The module's
+  `enable_autologin`, which went back above `disable_display_managers`. The module's
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Top-level
   constants and state (`DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS`,
   `DM_STATE_FILE`, the PAM constants, `LIGHTXDM_KEYRING_LINES` and `DESKTOP_USER=""` with its
@@ -1234,7 +1238,7 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 - **Source point:** where `desktop_user` stands, right after `check_keyring_unlocked` and the
   top-level `DESKTOP_USER=""` (which stays in `install.sh` as entry-script state). It goes right
-  before `run_verify_session`, once `keyring_unlock_removed` has moved to `lib/pam.sh` (below).
+  before `run_verify_session` (`keyring_unlock_removed`, which stood between them, is now in `lib/pam.sh`).
   **Run 1** is `desktop_user`..`set_machine_owner`.
 - **Entry-script settings & caller-scoped variables:** reads `EUID`, `SUDO_USER`,
   `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID` and `OWNER_NOTE`, which `lib/common.sh` declares or
@@ -1290,13 +1294,6 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 | `claim_install_owner` | `install_main` | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
 | `write_machine_owner` (subshell) | `set_machine_owner`, `install_main` (with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
 | `set_machine_owner` | `install_main` (`--set-owner`, through `set_owner_cli_case` in `tests/cases/packages.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
-
-#### Moves into extracted modules (planned)
-
-| Function | Destination and reason | Callers | Globals read / written |
-| --- | --- | --- | --- |
-| `keyring_unlock_removed` | `lib/pam.sh`, after `configure_gnome_session_type`: a PAM-state predicate built only on PAM constants and `lib/pam.sh`/`lib/common.sh` helpers, not owner state. Three of its four callers already live in modules | `run_verify_session` (`install.sh`), `gnome_pam_restore_cmd` (`lib/pam.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; calls `pam_has_keyring_rule` (`lib/common.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) |
-| `enable_autologin` | `lib/login-mode.sh`, after `_login_mode_sudo_script`: a one-line wrapper around that helper, and no display-manager code | `install_main`, `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script` (`lib/login-mode.sh`), `log` (`lib/common.sh`) |
 
 #### Stays in `install.sh` after Wave 5
 

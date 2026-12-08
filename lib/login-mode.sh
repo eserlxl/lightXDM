@@ -60,6 +60,11 @@ _login_mode_sudo_script() {
   fi
 }
 
+enable_autologin() {
+  log "Enabling TTY1 autologin for $1..."
+  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$1"
+}
+
 _lm_test_path() {
   local use_sudo="$1" flag="$2" path="$3" probe
   probe="$(dirname -- "$path")"

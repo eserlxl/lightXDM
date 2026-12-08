@@ -269,6 +269,7 @@ check_display_manager_unit_file() {
   check_display_manager_losses "${DM_LIST[@]}"
 }
 
+# Disable any installed display managers
 disable_display_managers() {
   local preview="${1:-0}"
   if [[ $preview -eq 0 && "${UPDATE_RUN:-0}" != 1 ]]; then

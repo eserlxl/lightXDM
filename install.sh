@@ -317,13 +317,6 @@ set_machine_owner() {
   log "Machine login owner: UID $uid."
 }
 
-# Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
-keyring_unlock_removed() {
-  [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-    ! pam_has_keyring_rule <"$LOGIN_FILE" &&
-    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
-}
-
 # Verify the live desktop session (TTY1, session type against saved template, and keyring unlock).
 run_verify_session() {
   local LC_ALL=C json_mode=0
@@ -618,12 +611,6 @@ run_verify_session() {
 . "$(dirname "${BASH_SOURCE[0]}")/lib/pam.sh"
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/display-managers.sh"
-
-# Disable any installed display managers
-enable_autologin() {
-  log "Enabling TTY1 autologin for $1..."
-  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$1"
-}
 
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
