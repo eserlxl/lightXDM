@@ -230,7 +230,7 @@ run_guided_wizard() {
     fi
   fi
 
-  # shellcheck disable=SC2034  # scoped for plan_install_owner in install.sh
+  # shellcheck disable=SC2034  # scoped for plan_install_owner in lib/owner.sh
   local shared_login=0 claim_owner=0 claim_pending=0 install_uid="" OWNER_NOTE=""
   plan_install_owner 1 1 || return 1
 

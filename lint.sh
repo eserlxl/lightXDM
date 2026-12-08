@@ -66,7 +66,7 @@ scripts=(
   dotfiles/.xinitrc-xfce
 )
 
-# Check the 47,000+ lines of behavior tests one file at a time; the largest test file is about 7,300 lines.
+# Check the 47,000+ lines of behavior tests one file at a time; the largest test file (tests/cases/diagnostics.sh) is about 7,500 lines.
 # Files run one after another; the largest full analysis (tests/cases/sessions.sh) peaks near 7.9 GB, so do not
 # run several lint.sh at once.
 for script in "${scripts[@]}"; do

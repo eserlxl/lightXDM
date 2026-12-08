@@ -29,7 +29,7 @@ load_dm_state_records() {
   while IFS= read -r record || [[ -n "$record" ]]; do
     [[ -n "$record" ]] || continue
     unit="${record%%$'\t'*}"
-    # Same service-name check as valid_dm_unit in install.sh.
+    # Same service-name check as valid_dm_unit in lib/display-managers.sh.
     if [[ "$unit" != ?*.service || "$unit" == -* || "$unit" == *[!a-zA-Z0-9:_.@\\-]* ]]; then
       dm_units=()
       dm_records=()
@@ -50,7 +50,7 @@ read_dm_records() {
   fi
 }
 
-# Recheck the conditions under which install.sh's linked_unit_file recorded this target.
+# Recheck the conditions under which linked_unit_file (lib/display-managers.sh) recorded this target.
 valid_dm_link_target() {
   local unit="$1" target="$2" resolved dir
   shift 2
@@ -106,8 +106,8 @@ first_non_template_unit() {
 # (Wants=display-manager.service), so it prints display-manager.service: a non-empty regular file (an empty one is
 # systemd's mask), or a link to one outside systemd's unit directories, which systemd loads as a linked unit file and
 # systemctl enable refuses to replace, whatever its target is named. systemd reads such a link by its target made
-# absolute, with the directories on its way resolved (links followed) and its last component kept, as install.sh's
-# display_manager_unit_file does, so a relative link (as ln -sr writes) or one through a directory link can leave the
+# absolute, with the directories on its way resolved (links followed) and its last component kept, as
+# display_manager_unit_file in lib/display-managers.sh does, so a relative link (as ln -sr writes) or one through a directory link can leave the
 # unit path. One that is the file of a unit given, as found in the unit path, is that unit's own alias, which its
 # enable accepts (/lib on Arch, a link back to that file, a hard link). So is one whose raw target, made absolute as
 # remove_kept_dangling_alias does, lies in the unit path and is named after a unit systemctl is-enabled reports

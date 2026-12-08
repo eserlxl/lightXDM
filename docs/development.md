@@ -1175,8 +1175,8 @@ account identity and machine login owner (`lib/owner.sh`), uninstall target-home
   `disable_display_managers` writes `install_main`'s `display_manager_disabled` through dynamic
   scope (tests set it at top level before calling). `linked_unit_file`, `display_manager_losses`
   and `display_manager_unit_file` write caller variables named in their arguments (`printf -v`).
-  `uninstall.sh` keeps its own display-manager rollback and its copy of `valid_dm_unit` (the
-  "keep in sync" comment stays). The module is sourced by `install.sh` only.
+  `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback and
+  its copy of the `valid_dm_unit` check (the "keep in sync" comments name each other). The module is sourced by `install.sh` only.
 - **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
   `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
   `check_display_manager_unit_file` and `detect_enabled_dms` never run `sudo`. When `preview == 1`,
@@ -1368,7 +1368,7 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   `load_dm_state_records`..`moved_display_manager_hint` with their leading comments, moved
   unchanged as the first step of [Uninstall wave 2 (planned)](#uninstall-wave-2-planned). The
   inline service-name check in `load_dm_state_records` ("Same service-name check as
-  `valid_dm_unit` in install.sh") moved with it; `lib/display-managers.sh` stays installer-only.
+  `valid_dm_unit` in lib/display-managers.sh") moved with it; `lib/display-managers.sh` stays installer-only.
 - **Entry-script settings & caller-scoped variables:** reads `DM_STATE_FILE`,
   `DISPLAY_MANAGER_LINK` and the env override `SYSTEMD_UNIT_DIRS`. `load_dm_state_records` writes
   its caller's `dm_units`, `dm_records` and `dm_state_issue` (locals of `main` and
