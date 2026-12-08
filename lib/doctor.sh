@@ -1373,6 +1373,31 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
+  # The login hooks skip a session wrapper or delay file they cannot trust with a stderr warning the desktop covers at
+  # once, so the feature silently stays off; named here only below the real, searchable directories they read.
+  if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
+    -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" ]]; then
+    local wrapper_file="$HOME/.config/lightxdm/session-wrapper" wrapper_fix=""
+    if [[ "$(session_wrapper_state)" == ignored ]]; then
+      if [[ -L "$wrapper_file" ]]; then
+        wrapper_fix="replace the link with the file it points to"
+      elif [[ ! -f "$wrapper_file" ]]; then
+        wrapper_fix="move it aside: $(move_aside_cmd "$wrapper_file" .off)"
+      else
+        perm_fix u+x "$wrapper_file"
+        wrapper_fix="$PERM_ADVICE"
+      fi
+      printf -v diag_msg '%s is not a regular executable file you own, so the login hooks skip it — %s' "$wrapper_file" "$wrapper_fix"
+      diag_record_check "$json_mode" "Session wrapper" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    if [[ "$(autostart_delay_state)" == ignored ]]; then
+      printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it' "$HOME/.config/lightxdm/autostart-delay"
+      diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
   if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
     diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
     warnings=$((warnings + 1))

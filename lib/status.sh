@@ -674,6 +674,25 @@ session_wrapper_state() {
   fi
 }
 
+# Classify ~/.config/lightxdm/autostart-delay as the TTY1 login guard does: the seconds it waits for a key, for a
+# regular, non-symlink file whose first line is 1 to 30; "ignored" for anything else there; else "none".
+autostart_delay_state() {
+  local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_line=""
+  if [[ -f "$delay_file" && ! -L "$delay_file" ]]; then
+    { IFS= read -r delay_line <"$delay_file"; } 2>/dev/null || :
+    if [[ -n "$delay_line" && ${#delay_line} -le 2 && "$delay_line" != *[!0123456789]* ]] &&
+      ((10#$delay_line >= 1 && 10#$delay_line <= 30)); then
+      printf '%s\n' "$((10#$delay_line))"
+      return 0
+    fi
+  fi
+  if [[ -e "$delay_file" || -L "$delay_file" ]]; then
+    printf 'ignored\n'
+  else
+    printf 'none\n'
+  fi
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -777,7 +796,7 @@ show_install_status() {
   # The markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
   # state is unknown; a non-directory parent (rc 2) means no marker can exist.
   local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_parent_rc=0 config_skipped_at=""
-  local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay="" autostart_delay_line=""
+  local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""
   home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
   if [[ $config_parent_rc -eq 1 ]]; then
     config_skipped_at="$PATH_ISSUE_AT"
@@ -794,16 +813,8 @@ show_install_status() {
     fi
     session_wrapper="$(session_wrapper_state)"
     # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
-    if [[ -e "$autostart_delay_file" || -L "$autostart_delay_file" ]]; then
-      autostart_delay="ignored"
-      if [[ -f "$autostart_delay_file" && ! -L "$autostart_delay_file" ]]; then
-        { IFS= read -r autostart_delay_line <"$autostart_delay_file"; } 2>/dev/null || :
-        if [[ -n "$autostart_delay_line" && ${#autostart_delay_line} -le 2 && "$autostart_delay_line" != *[!0123456789]* ]] &&
-          ((10#$autostart_delay_line >= 1 && 10#$autostart_delay_line <= 30)); then
-          autostart_delay=$((10#$autostart_delay_line))
-        fi
-      fi
-    fi
+    autostart_delay="$(autostart_delay_state)"
+    [[ "$autostart_delay" != none ]] || autostart_delay=""
   fi
 
   local recent_count=0

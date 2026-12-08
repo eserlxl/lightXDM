@@ -699,7 +699,7 @@ fi
 chmod 644 "$doc_wrapper"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" == *"session-wrapper"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* || "$doc_out" == *"suspect the session wrapper"* ]]; then
   doctor_ok=0
   doctor_report+=" pause-marker-wayland-ignored-wrapper rc=$doc_rc out=[$doc_out];"
 fi
@@ -2051,6 +2051,86 @@ then
   doctor_report+=" doc-json-warn rc=$doc_rc err=$(cat "$doctor_dir/doc_js_warn.err") out=[$doc_js_warn];"
 fi
 rm -f "$doctor_home/.bash_profile.lightxdm-new"
+
+# A session wrapper or autostart-delay file the login hooks ignore gets one warn row with its remedy (text and JSON);
+# a usable, absent or valid one adds none, and the run still passes either way.
+doc_hook_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
+doc_hook_delay="$doctor_home/.config/lightxdm/autostart-delay"
+doc_hook_target="$doctor_dir/hook_target"
+printf -v doc_hook_wrapper_q '%q' "$doc_hook_wrapper"
+doc_hook_wrapper_head="$doc_hook_wrapper is not a regular executable file you own, so the login hooks skip it — "
+doc_hook_delay_detail="$doc_hook_delay is ignored: its first line must be a whole number of seconds from 1 to 30 — fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it"
+for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-symlink wrapper-usable delay-valid absent; do
+  rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target"
+  doc_hook_name="" doc_hook_detail=""
+  case "$doc_hook_case" in
+    wrapper-0644)
+      printf '#!/bin/sh\nexec "$@"\n' >"$doc_hook_wrapper"
+      chmod 644 "$doc_hook_wrapper"
+      doc_hook_name="Session wrapper" doc_hook_detail="${doc_hook_wrapper_head}fix with: chmod u+x -- $doc_hook_wrapper_q"
+      ;;
+    wrapper-symlink)
+      printf '#!/bin/sh\nexec "$@"\n' >"$doc_hook_target"
+      chmod 755 "$doc_hook_target"
+      ln -s "$doc_hook_target" "$doc_hook_wrapper"
+      doc_hook_name="Session wrapper" doc_hook_detail="${doc_hook_wrapper_head}replace the link with the file it points to"
+      ;;
+    wrapper-dir)
+      mkdir "$doc_hook_wrapper"
+      doc_hook_name="Session wrapper" doc_hook_detail="${doc_hook_wrapper_head}move it aside: mv -T --backup=numbered -- $doc_hook_wrapper_q $doc_hook_wrapper_q.off"
+      ;;
+    delay-0 | delay-31)
+      printf '%s\n' "${doc_hook_case#delay-}" >"$doc_hook_delay"
+      doc_hook_name="Auto-start delay" doc_hook_detail="$doc_hook_delay_detail"
+      ;;
+    delay-symlink)
+      printf '5\n' >"$doc_hook_target"
+      ln -s "$doc_hook_target" "$doc_hook_delay"
+      doc_hook_name="Auto-start delay" doc_hook_detail="$doc_hook_delay_detail"
+      ;;
+    wrapper-usable)
+      printf '#!/bin/sh\nexec "$@"\n' >"$doc_hook_wrapper"
+      chmod 755 "$doc_hook_wrapper"
+      ;;
+    delay-valid) printf '30\n' >"$doc_hook_delay" ;;
+  esac
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ -n "$doc_hook_name" ]]; then
+    doc_hook_ok=0
+    [[ $doc_rc -eq 0 && "$doc_out" == *$'\n'"$doc_hook_name: WARN ($doc_hook_detail)"$'\n'* &&
+      "$doc_out" == *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] && doc_hook_ok=1
+  else
+    doc_hook_ok=0
+    [[ $doc_rc -eq 0 && "$doc_out" != *"Session wrapper"* && "$doc_out" != *"Auto-start delay"* &&
+      "$doc_out" == *"Doctor: PASS"* && "$doc_out" != *"warning(s)"* ]] && doc_hook_ok=1
+  fi
+  if [[ $doc_hook_ok -ne 1 ]]; then
+    doctor_ok=0
+    doctor_report+=" login-hook-ignored-text($doc_hook_case) rc=$doc_rc out=[$doc_out];"
+  fi
+  doc_rc=0
+  doc_js_hook="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_hook.err")" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_hook.err" ]] ||
+    ! JSON_OUT="$doc_js_hook" WANT_NAME="$doc_hook_name" WANT_DETAIL="$doc_hook_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+name, detail = os.environ["WANT_NAME"], os.environ["WANT_DETAIL"]
+rows = [c for c in d["checks"] if c["name"] in ("Session wrapper", "Auto-start delay")]
+assert d["healthy"] is True and d["issues"] == 0, d
+if name:
+    assert rows == [{"name": name, "status": "warn", "detail": detail}], rows
+    assert d["status"] == "warn" and d["warnings"] == 1, d
+else:
+    assert rows == [], rows
+    assert d["status"] == "pass" and d["warnings"] == 0, d
+PY
+  then
+    doctor_ok=0
+    doctor_report+=" login-hook-ignored-json($doc_hook_case) rc=$doc_rc err=$(cat "$doctor_dir/doc_js_hook.err") out=[$doc_js_hook];"
+  fi
+done
+rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target" "$doctor_dir/doc_js_hook.err"
 
 # Failing state with tricky quotes/backslash/UTF-8 HOME path, pause marker, and masked getty
 tricky_doc_home="$doctor_dir/home_\"q\"\\türü"
