@@ -48,6 +48,14 @@ render_xinitrc() {
 ${source_comment}# .xinitrc for lightXDM: start $title with dbus and session vars
 # shellcheck disable=SC1090
 
+# Session variables from ~/.config/environment.d, like a display manager session; lightXDM's own
+# exports below win, and ~/.xprofile can still override both.
+if [ -x "\${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}" ]; then
+  set -a
+  eval "\$("\${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}")"
+  set +a
+fi
+
 export DESKTOP_SESSION=$id
 export XDG_CURRENT_DESKTOP=$desktop
 export XDG_SESSION_TYPE=x11

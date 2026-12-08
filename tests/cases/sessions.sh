@@ -361,7 +361,7 @@ else
   fi
 fi
 
-# Case 57: .xinitrc-* templates merge X resources/keymaps, export session vars, source xinitrc.d before gpg-agent, manage activation/polkit per DE, and exec the session command
+# Case 57: .xinitrc-* templates load environment.d, merge X resources/keymaps, export session vars, source xinitrc.d before gpg-agent, manage activation/polkit per DE, and exec the session command
 xinit_test_dir="$TMP_DIR/xinitrc_templates"
 xinit_home="$xinit_test_dir/home"
 xinit_empty_home="$xinit_test_dir/empty_home"
@@ -432,6 +432,56 @@ done
 ln -sf "$xinit_bin/dbus-update-activation-environment" "$xinit_no_xtools_bin/dbus-update-activation-environment"
 ln -sf "$xinit_bin/polkit-gnome-authentication-agent-1" "$xinit_no_xtools_bin/polkit-gnome-authentication-agent-1"
 
+# A stub environment.d generator (reached through ENVIRONMENT_D_GENERATOR, so the host's never runs) prints
+# shell-quoted assignments like systemd's, including session variables lightXDM must keep.
+xinit_envd_home="$xinit_test_dir/envd_home"
+xinit_envgen="$xinit_test_dir/envgen"
+xinit_envgen_noexec="$xinit_test_dir/envgen_noexec"
+mkdir -p "$xinit_envd_home"
+cat >"$xinit_envgen" <<'EOF'
+#!/usr/bin/env bash
+echo "environment.d" >>"$XINITRC_LOG"
+printf '%s\n' 'LIGHTXDM_ENVD_PROBE="envd two words"' 'LIGHTXDM_ENVD_ORDER=envd' \
+  'DESKTOP_SESSION=wrong' 'XDG_CURRENT_DESKTOP=wrong' 'XDG_SESSION_TYPE=wrong'
+EOF
+cp -- "$xinit_envgen" "$xinit_envgen_noexec"
+chmod +x "$xinit_envgen"
+chmod -x "$xinit_envgen_noexec"
+cat >"$xinit_envd_home/.xprofile" <<'EOF'
+echo "xprofile:LIGHTXDM_ENVD_ORDER=${LIGHTXDM_ENVD_ORDER-<unset>}" >>"$XINITRC_LOG"
+if [[ -n "${LIGHTXDM_ENVD_ORDER+set}" ]]; then
+  export LIGHTXDM_ENVD_ORDER=xprofile
+fi
+EOF
+
+# Run launcher $2 from the environment.d home with generator $1 and no other startup inputs.
+run_xinit_envd() {
+  : >"$xinit_log"
+  : >"$xinit_err"
+  : >"$xinit_pid_file"
+  set +e
+  (
+    exec 2>"$xinit_err"
+    echo "$BASHPID" >"$xinit_pid_file"
+    export HOME="$xinit_envd_home"
+    export PATH="$xinit_bin:$PATH"
+    export SYS_XRESOURCES="$xinit_test_dir/missing_Xresources"
+    export SYS_XMODMAP="$xinit_test_dir/missing_Xmodmap"
+    export SYS_XPROFILE="$xinit_test_dir/missing_xprofile"
+    export XINITRC_D="$xinit_empty_d"
+    export POLKIT_GNOME_AGENT="$xinit_test_dir/missing_polkit_agent"
+    export ENVIRONMENT_D_GENERATOR="$1"
+    export XINITRC_LOG="$xinit_log"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
+    exec bash "$2"
+  )
+  xinit_envd_status=$?
+  set -e
+  xinit_envd_pid="$(cat "$xinit_pid_file")"
+  xinit_envd_log="$(cat "$xinit_log")"
+  xinit_envd_err="$(cat "$xinit_err")"
+}
+
 xinit_specs=(
   "xfce|xfce|XFCE|<unset>|gpg-agent-gnome|0|1|startxfce4"
   "lxqt|lxqt|LXQt|<unset>|gpg-agent-gnome|0|0|startlxqt"
@@ -485,6 +535,10 @@ printf 'session:%s|pid=%s|DESKTOP_SESSION=%s|XDG_CURRENT_DESKTOP=%s|XDG_SESSION_
   "\${XDG_SESSION_TYPE-<unset>}" \
   "\${GDK_BACKEND-<unset>}" \
   "\${SSH_AUTH_SOCK-<unset>}" >>"\$XINITRC_LOG"
+if [[ -n "\${LIGHTXDM_ENVD_PROBE+set}" || -n "\${LIGHTXDM_ENVD_ORDER+set}" ]]; then
+  printf 'envd-session:LIGHTXDM_ENVD_PROBE=%s|LIGHTXDM_ENVD_ORDER=%s\n' \
+    "\${LIGHTXDM_ENVD_PROBE-<unset>}" "\${LIGHTXDM_ENVD_ORDER-<unset>}" >>"\$XINITRC_LOG"
+fi
 EOF
   chmod +x "$xinit_bin/$session_cmd"
   ln -sf "$xinit_bin/$session_cmd" "$xinit_no_xtools_bin/$session_cmd"
@@ -527,7 +581,8 @@ for spec in "${xinit_specs[@]}"; do
     export XINITRC_D="$xinit_d"
     export POLKIT_GNOME_AGENT="$xinit_bin/polkit-gnome-authentication-agent-1"
     export XINITRC_LOG="$xinit_log"
-    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK
+    export ENVIRONMENT_D_GENERATOR="$xinit_test_dir/missing_envgen"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
     exec bash "$tmpl"
   )
   status=$?
@@ -562,7 +617,8 @@ for spec in "${xinit_specs[@]}"; do
     export XINITRC_D="$xinit_d"
     export POLKIT_GNOME_AGENT="$xinit_bin/polkit-gnome-authentication-agent-1"
     export XINITRC_LOG="$xinit_log"
-    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK
+    export ENVIRONMENT_D_GENERATOR="$xinit_test_dir/missing_envgen"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
     exec bash "$tmpl"
   )
   user_only_status=$?
@@ -594,7 +650,8 @@ for spec in "${xinit_specs[@]}"; do
     export XINITRC_D="$xinit_d"
     export POLKIT_GNOME_AGENT="$xinit_no_xtools_bin/polkit-gnome-authentication-agent-1"
     export XINITRC_LOG="$xinit_log"
-    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK
+    export ENVIRONMENT_D_GENERATOR="$xinit_test_dir/missing_envgen"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
     exec "$xinit_no_xtools_bin/bash" "$tmpl"
   )
   no_xtools_status=$?
@@ -625,7 +682,8 @@ for spec in "${xinit_specs[@]}"; do
     export XINITRC_D="$xinit_empty_d"
     export POLKIT_GNOME_AGENT="$xinit_test_dir/missing_polkit_agent"
     export XINITRC_LOG="$xinit_log"
-    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK
+    export ENVIRONMENT_D_GENERATOR="$xinit_test_dir/missing_envgen"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
     exec bash "$tmpl"
   )
   empty_status=$?
@@ -668,6 +726,45 @@ for spec in "${xinit_specs[@]}"; do
     pass ".xinitrc-$de merges X resources/keymaps, exports session env, runs xinitrc.d before $exp_gpg, and execs $exp_cmd"
   else
     fail ".xinitrc-$de (status=$status, err=$full_err, log=$actual_log, expected=$expected_log, user_only=$user_only_status:$user_only_err:$actual_user_only_log, no_xtools=$no_xtools_status:$no_xtools_err:$actual_no_xtools_log, empty_status=$empty_status, empty_err=$empty_err, empty_log=$actual_empty_log, defaults_ok=$defaults_ok)"
+  fi
+
+  # environment.d variables reach the session; lightXDM's exports and ~/.xprofile run after the generator.
+  envd_dbus_line=""
+  if [[ "$exp_dbus" -eq 1 ]]; then
+    envd_dbus_line="dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE|DESKTOP_SESSION=$exp_ds|XDG_CURRENT_DESKTOP=$exp_desktop|XDG_SESSION_TYPE=x11|SSH_AUTH_SOCK=<unset>"$'\n'
+  fi
+  run_xinit_envd "$xinit_envgen" "$tmpl"
+  expected_envd_log="environment.d"$'\n'"xprofile:LIGHTXDM_ENVD_ORDER=envd"$'\n'"$envd_dbus_line"
+  expected_envd_log+="session:$exp_cmd|pid=$xinit_envd_pid|DESKTOP_SESSION=$exp_ds|XDG_CURRENT_DESKTOP=$exp_desktop|XDG_SESSION_TYPE=x11|GDK_BACKEND=$exp_gdk|SSH_AUTH_SOCK=<unset>"$'\n'
+  expected_envd_log+="envd-session:LIGHTXDM_ENVD_PROBE=envd two words|LIGHTXDM_ENVD_ORDER=xprofile"
+  if [[ $xinit_envd_status -eq 0 && -z "$xinit_envd_err" && "$xinit_envd_log" == "$expected_envd_log" ]]; then
+    pass ".xinitrc-$de loads environment.d before xprofile and keeps lightXDM's session exports"
+  else
+    fail ".xinitrc-$de environment.d (status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log, expected=$expected_envd_log)"
+  fi
+
+  # A missing or non-executable generator is skipped without output; the default path is systemd's generator.
+  envd_skip_ok=1
+  envd_skip_report=""
+  for envd_gen in "$xinit_test_dir/missing_envgen" "$xinit_envgen_noexec"; do
+    run_xinit_envd "$envd_gen" "$tmpl"
+    expected_envd_log="xprofile:LIGHTXDM_ENVD_ORDER=<unset>"$'\n'"$envd_dbus_line"
+    expected_envd_log+="session:$exp_cmd|pid=$xinit_envd_pid|DESKTOP_SESSION=$exp_ds|XDG_CURRENT_DESKTOP=$exp_desktop|XDG_SESSION_TYPE=x11|GDK_BACKEND=$exp_gdk|SSH_AUTH_SOCK=<unset>"
+    if [[ $xinit_envd_status -ne 0 || -n "$xinit_envd_err" || "$xinit_envd_log" != "$expected_envd_log" ]]; then
+      envd_skip_ok=0
+      envd_skip_report+=" [$envd_gen: status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log, expected=$expected_envd_log]"
+    fi
+  done
+  # shellcheck disable=SC2016  # matching the literal parameter default expression in the template
+  envd_guard='if [ -x "${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}" ]; then'
+  if ! grep -Fqx -- "$envd_guard" "$tmpl"; then
+    envd_skip_ok=0
+    envd_skip_report+=" [default generator guard missing]"
+  fi
+  if [[ $envd_skip_ok -eq 1 ]]; then
+    pass ".xinitrc-$de skips a missing or non-executable environment.d generator silently and defaults to systemd's"
+  else
+    fail ".xinitrc-$de environment.d skip:$envd_skip_report"
   fi
 done
 
