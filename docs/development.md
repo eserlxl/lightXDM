@@ -90,8 +90,8 @@ doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/login-mode.sh` are already extracted (completing the third extraction wave), and
 `lib/desktops.sh`, `lib/pam.sh`, `lib/choices.sh` and `lib/dotfiles.sh` are extracted
 (completing Wave 4). `lib/paths.sh`, `lib/display-managers.sh` and `lib/owner.sh` are extracted
-(completing Wave 5's three seams). The `install_main` option-parser decision is recorded under
-[Wave 5 (planned)](#wave-5-planned).
+(completing Wave 5's three seams). The `install_main` option loop is extracted into
+`install.sh`'s own `parse_install_args`, described under [Wave 5 (planned)](#wave-5-planned).
 `uninstall.sh` sources `lib/common.sh`, `lib/uninstall-home.sh` (target-home cleanup) and
 `lib/uninstall-display-managers.sh` (display-manager rollback, starting uninstall wave 2) while
 keeping PAM, autologin, Polkit, preview collectors and `main` in `uninstall.sh`. The split of its
@@ -1337,34 +1337,33 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 | `_check_fenced_block_markers` | Shared fenced-block reader for `lib/shell-hooks.sh`, `lib/gpg.sh` and `lib/status.sh` |
 | `_write_managed_fenced_block` | Shared fenced-block writer for `lib/shell-hooks.sh` and `lib/gpg.sh` |
 | `main` | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
+| `parse_install_args` | Option parser called only by `install_main`; sets its option locals through dynamic scope (see below) |
 | `install_main` | Entry point; declares every option local and runs the modes |
 
-#### `install_main` option parsing (decision)
+#### `install_main` option parsing (extracted)
 
-- **Today:** `install_main` opens with 44 `local` declarations: the 34 option variables the loop
-  sets, `usage`, `argument_count=$#` and mode state. It then runs one
-  `while [[ $# -gt 0 ]]; case "$1"` loop of roughly 350 lines
-  (including the `--help` heredoc). Post-parse validation follows (`--set-owner` argument count,
-  `--json` and `--gpg-ssh` pairings). After the loop, `install_main` reads no positional parameter.
-- **Decision (recommended):** extract the loop unchanged into an `install.sh`-local
-  `parse_install_args`, defined right before `install_main` and called as
-  `parse_install_args "$@"` where the loop stood. The option locals, `usage` and `argument_count`
-  stay declared in `install_main`. `parse_install_args` declares none of them `local`, so its
-  assignments land in `install_main`'s locals through bash dynamic scope. This is the mechanism
-  `plan_install_owner` uses for `main`'s `shared_login`, and `validate_setup_gpg` fills
-  `install_main`'s `local -A gpg_edit` the same way (through a nameref to the caller's local).
-  The post-parse validation stays in `install_main`, because it mixes `return` and `exit` and
-  reads `argument_count`. Behaviour is unchanged: `shift` acts on the function's own copy of the
-  arguments; `exit 0` (`--help`) and `exit 1` (errors) still end the script, since the call is no
-  subshell; `$0` in `usage` is unchanged.
+- **Layout:** `install_main` opens with 44 `local` declarations: the 34 option variables the
+  parser sets, `usage`, `argument_count=$#` and mode state. It then calls
+  `parse_install_args "$@"`, defined right before it, which holds the
+  `while [[ $# -gt 0 ]]; case "$1"` loop of roughly 350 lines (including the `--help` heredoc),
+  moved unchanged. Post-parse validation follows (`--set-owner` argument count, `--json` and
+  `--gpg-ssh` pairings). After the parse, `install_main` reads no positional parameter.
+- **Contract:** the option locals, `usage` and `argument_count` stay declared in `install_main`.
+  `parse_install_args` declares none of them `local`, so its assignments land in `install_main`'s
+  locals through bash dynamic scope. This is the mechanism `plan_install_owner` uses for `main`'s
+  `shared_login`, and `validate_setup_gpg` fills `install_main`'s `local -A gpg_edit` the same way
+  (through a nameref to the caller's local). The post-parse validation stays in `install_main`,
+  because it mixes `return` and `exit` and reads `argument_count`. Behaviour is unchanged: `shift`
+  acts on the function's own copy of the arguments; `exit 0` (`--help`) and `exit 1` (errors)
+  still end the script, since the call is no subshell; `$0` in `usage` is unchanged.
 - **Reasons:** it gives the roughly 1,420-line `install_main` a named parse phase with one
   contract (arguments in, `install_main` locals set, exit on bad input). Tests can drive that phase
   by sourcing `install.sh` and calling it from a function that declares the locals. It stays in
   `install.sh` (no `lib/` module) because standalone ShellCheck of a module would see 34
   assignments read only in `install.sh` (`SC2034` each) and `usage` unassigned (`SC2154`). Inside
-  `install.sh` one file holds both sides, so no new suppressions are expected; confirm this with
-  `shellcheck -x -a install.sh`. It does not shrink `install.sh`; the size win of Wave 5 comes from
-  the three modules above.
+  `install.sh` one file holds both sides, so it needed no new suppressions
+  (`shellcheck -x -a install.sh` stays clean). It does not shrink `install.sh`; the size win of
+  Wave 5 comes from the three modules above.
 - **Fixtures:** the loop holds no `$EUID` comparison, and `set_owner_cli_case` patches by text
   wherever it sits in `install.sh`. Tests that run `install.sh` or `main` with arguments work
   unchanged.

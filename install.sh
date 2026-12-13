@@ -712,53 +712,9 @@ main() {
   return "$rc"
 }
 
-install_main() {
-  local DESKTOP_USER="$DESKTOP_USER" set_owner=""
-  local installing_template=""
-  local display_manager_disabled=0
-  local de=""
-  local de_specified=0
-  local list_only=0
-  local dry_run=0
-  local non_interactive=0
-  local no_packages=0
-  local no_keyring=0
-  local keyring=""
-  local check_keyring=""
-  local verify_session=0
-  local argument_count=$#
-  local no_polkit_rule=0
-  local install_login=""
-  local update=0
-  local status_only=0
-  local json_output=0
-  local list_sessions=0
-  local shell_snippet=""
-  local setup_shell=""
-  local setup_gpg=""
-  local gpg_ssh=0
-  # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
-  local -A gpg_edit
-  local preflight_only=0
-  local guided=0
-  local doctor_only=0
-  local recover=0
-  local fix_mode=0
-  local init_template=0
-  local wayland=0
-  local uwsm=0
-  local from_session=""
-  local install_session=""
-  local install_session_wayland=0
-  local install_session_dest=""
-  local install_session_template_exists=0
-  local INSTALL_SESSION_GNOME_TEMPLATE=""
-  local pam_only=0
-  local pam_only_saved=0
-  local login_mode=""
-  local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
-
+# Parse install.sh's options into install_main's option locals through dynamic scope.
+# Declares no locals of its own; exits on --help and on bad input.
+parse_install_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h | --help)
@@ -1113,6 +1069,56 @@ EOF
         ;;
     esac
   done
+}
+
+install_main() {
+  local DESKTOP_USER="$DESKTOP_USER" set_owner=""
+  local installing_template=""
+  local display_manager_disabled=0
+  local de=""
+  local de_specified=0
+  local list_only=0
+  local dry_run=0
+  local non_interactive=0
+  local no_packages=0
+  local no_keyring=0
+  local keyring=""
+  local check_keyring=""
+  local verify_session=0
+  local argument_count=$#
+  local no_polkit_rule=0
+  local install_login=""
+  local update=0
+  local status_only=0
+  local json_output=0
+  local list_sessions=0
+  local shell_snippet=""
+  local setup_shell=""
+  local setup_gpg=""
+  local gpg_ssh=0
+  # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
+  local -A gpg_edit
+  local preflight_only=0
+  local guided=0
+  local doctor_only=0
+  local recover=0
+  local fix_mode=0
+  local init_template=0
+  local wayland=0
+  local uwsm=0
+  local from_session=""
+  local install_session=""
+  local install_session_wayland=0
+  local install_session_dest=""
+  local install_session_template_exists=0
+  local INSTALL_SESSION_GNOME_TEMPLATE=""
+  local pam_only=0
+  local pam_only_saved=0
+  local login_mode=""
+  local dotfile_updates=""
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
+
+  parse_install_args "$@"
 
   if [[ -n "$set_owner" ]]; then
     if [[ $argument_count -ne $((2 + dry_run)) ]]; then
