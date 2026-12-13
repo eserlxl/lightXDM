@@ -1891,29 +1891,122 @@ if [[ $dm_rec_un_rc -ne 0 ||
   doctor_ok=0
   doctor_report+=" dm-record-invalid-unit-uninstall rc=$dm_rec_un_rc out=[$dm_rec_un_out];"
 fi
-# While that line is there, --fix and the install refuse to hand an enabled display manager over (before sudo and any
-# disable) with the doctor's remedy, as the handover would keep the line uninstall.sh refuses; with no enabled display
-# manager neither one refuses on it.
+# While that line is there, --fix, the install, their dry runs and --preflight refuse to hand an enabled display
+# manager over (before sudo and any disable) with the doctor's remedy, as the handover would keep the line
+# uninstall.sh refuses; with no enabled display manager none of them refuses on or mentions the record, and
+# --update --dry-run stays unchanged because --update disables no display manager.
 printf 'bad name\ngdm.service\n' >"$dm_rec_file"
-dm_rec_refuse="=> $dm_rec_file records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo"
-for dm_rec_args in "--fix --de gnome" "--non-interactive --no-packages --de gnome"; do
+dm_rec_detail="$dm_rec_file records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo"
+dm_rec_refuse="=> $dm_rec_detail"
+for dm_rec_args in \
+  "--fix --de gnome" \
+  "--fix --dry-run --de gnome" \
+  "--non-interactive --no-packages --de gnome" \
+  "--non-interactive --no-packages --dry-run --de gnome" \
+  "--preflight" \
+  "--preflight --json" \
+  "--update --dry-run"; do
   for dm_rec_lightdm in enabled disabled; do
-    rm -f "$doctor_dir/sudo.log"
+    rm -f "$doctor_dir/sudo.log" "$doctor_dir/dm_rec.err"
     dm_rec_rc=0
-    # shellcheck disable=SC2086  # dm_rec_args is a word list
-    dm_rec_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" run_doctor_cmd $dm_rec_args 2>&1)" || dm_rec_rc=$?
-    if [[ "$dm_rec_lightdm" == enabled ]]; then
-      if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"$dm_rec_refuse"* || -e "$doctor_dir/sudo.log" ]]; then
-        doctor_ok=0
-        doctor_report+=" dm-record-invalid-unit-refuse[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null)] out=[$dm_rec_out];"
-      fi
-    elif [[ "$dm_rec_out" == *"$dm_rec_refuse"* ]]; then
-      doctor_ok=0
-      doctor_report+=" dm-record-invalid-unit-no-dm[$dm_rec_args] rc=$dm_rec_rc out=[$dm_rec_out];"
+    if [[ "$dm_rec_args" == "--preflight --json" ]]; then
+      dm_rec_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" run_doctor_cmd --preflight --json 2>"$doctor_dir/dm_rec.err")" || dm_rec_rc=$?
+    else
+      # shellcheck disable=SC2086  # dm_rec_args is a word list
+      dm_rec_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" run_doctor_cmd $dm_rec_args 2>&1)" || dm_rec_rc=$?
     fi
+    case "$dm_rec_args:$dm_rec_lightdm" in
+      "--update --dry-run:enabled")
+        if [[ $dm_rec_rc -ne 0 || "$dm_rec_out" != *"Display manager: lightdm.service (stays enabled: --update)"* ||
+          "$dm_rec_out" == *"$dm_rec_detail"* || "$dm_rec_out" == *"invalid unit name"* || -e "$doctor_dir/sudo.log" ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-update[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+        fi
+        ;;
+      "--update --dry-run:disabled")
+        if [[ $dm_rec_rc -ne 0 || "$dm_rec_out" != *"Display managers: none enabled"* ||
+          "$dm_rec_out" == *"$dm_rec_detail"* || "$dm_rec_out" == *"invalid unit name"* || -e "$doctor_dir/sudo.log" ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-update-no-dm[$dm_rec_args] rc=$dm_rec_rc out=[$dm_rec_out];"
+        fi
+        ;;
+      "--preflight:enabled")
+        if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"Display managers: FAIL ($dm_rec_detail)"* ||
+          "$dm_rec_out" == *"install will disable cleanly"* || "$dm_rec_out" != *"Preflight: FAIL ("* ||
+          -e "$doctor_dir/sudo.log" ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-refuse[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+        fi
+        ;;
+      "--preflight:disabled")
+        if [[ ( $EUID -ne 0 && $dm_rec_rc -ne 0 ) || "$dm_rec_out" != *"Display managers: ok (none enabled)"* ||
+          "$dm_rec_out" == *"$dm_rec_file"* || "$dm_rec_out" == *"invalid unit name"* || -e "$doctor_dir/sudo.log" ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-no-dm[$dm_rec_args] rc=$dm_rec_rc out=[$dm_rec_out];"
+        fi
+        ;;
+      "--preflight --json:enabled")
+        if [[ $dm_rec_rc -eq 0 || -s "$doctor_dir/dm_rec.err" || -e "$doctor_dir/sudo.log" ]] ||
+          ! JSON_OUT="$dm_rec_out" DM_REC_DETAIL="$dm_rec_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "preflight", d
+assert d["ready"] is False and d["status"] == "fail", d
+assert d["next_step"] is None, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Display managers"]["status"] == "fail", checks["Display managers"]
+assert checks["Display managers"]["detail"] == os.environ["DM_REC_DETAIL"], checks["Display managers"]
+assert d["blockers"] == sum(1 for c in d["checks"] if c["status"] == "fail") >= 1, d
+PY
+        then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-refuse[$dm_rec_args] rc=$dm_rec_rc err=$(cat "$doctor_dir/dm_rec.err" 2>/dev/null || true) sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+        fi
+        ;;
+      "--preflight --json:disabled")
+        if [[ ( $EUID -ne 0 && $dm_rec_rc -ne 0 ) || -s "$doctor_dir/dm_rec.err" || -e "$doctor_dir/sudo.log" ||
+          "$dm_rec_out" == *"$dm_rec_file"* || "$dm_rec_out" == *"invalid unit name"* ]] ||
+          ! JSON_OUT="$dm_rec_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["mode"] == "preflight", d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Display managers"]["status"] == "ok", checks["Display managers"]
+assert checks["Display managers"]["detail"] == "none enabled", checks["Display managers"]
+PY
+        then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-no-dm[$dm_rec_args] rc=$dm_rec_rc err=$(cat "$doctor_dir/dm_rec.err" 2>/dev/null || true) out=[$dm_rec_out];"
+        fi
+        ;;
+      *:enabled)
+        if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"$dm_rec_refuse"* || -e "$doctor_dir/sudo.log" ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-refuse[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+        fi
+        ;;
+      *:disabled)
+        if [[ "$dm_rec_out" == *"$dm_rec_refuse"* ||
+          ( "$dm_rec_args" != "--fix --de gnome" && "$dm_rec_out" == *"invalid unit name"* ) ||
+          ( "$dm_rec_args" == *"--dry-run"* && ( $dm_rec_rc -ne 0 || -e "$doctor_dir/sudo.log" ) ) ]]; then
+          doctor_ok=0
+          doctor_report+=" dm-record-invalid-unit-no-dm[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+        fi
+        ;;
+    esac
   done
 done
-rm -f "$doctor_dir/sudo.log"
+# Preflight's display-manager unit-file check still ranks ahead of an invalid DM_STATE_FILE record.
+printf '[Service]\nExecStart=/usr/bin/true\n' >"$doctor_etc/systemd/system/display-manager.service"
+dm_rec_rc=0
+dm_rec_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --preflight 2>&1)" || dm_rec_rc=$?
+rm -f "$doctor_etc/systemd/system/display-manager.service"
+if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"Display managers: FAIL ($doctor_etc/systemd/system/display-manager.service is a unit file of its own"* ||
+  "$dm_rec_out" == *"invalid unit name"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-preflight-rank-unit-file rc=$dm_rec_rc out=[$dm_rec_out];"
+fi
+rm -f "$doctor_dir/sudo.log" "$doctor_dir/dm_rec.err"
 printf 'sddm.service\t%s\n\nlightdm.service\n' "$doctor_etc/sddm.service" >"$dm_rec_file"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -1921,19 +2014,24 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Display managers: ok (none enabled)"* || 
   doctor_ok=0
   doctor_report+=" dm-record-valid-tab-blank rc=$doc_rc out=[$doc_out];"
 fi
-# A symlinked record keeps its symlink row even when its target holds an invalid unit
+# A symlinked record keeps its symlink row in --doctor and is ignored by --preflight even when its target holds an invalid unit
 mkdir -p "$doctor_dir/dm_rec_real"
 printf 'bad name\n' >"$doctor_dir/dm_rec_real/disabled-display-managers"
 rm -f "$dm_rec_file"
 ln -s "$doctor_dir/dm_rec_real/disabled-display-managers" "$dm_rec_file"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+dm_rec_pf_rc=0
+dm_rec_pf_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --preflight 2>&1)" || dm_rec_pf_rc=$?
 rm -rf "$dm_rec_file" "$doctor_dir/dm_rec_real"
 if [[ $doc_rc -ne 1 ||
   "$doc_out" != *"Display managers: FAIL ($dm_rec_file or its directory is a symlink; lightXDM ignores symlinks)"* ||
-  "$doc_out" == *"invalid unit name"* ]]; then
+  "$doc_out" == *"invalid unit name"* ||
+  ( $EUID -ne 0 && $dm_rec_pf_rc -ne 0 ) ||
+  "$dm_rec_pf_out" != *"Display managers: lightdm enabled (install will disable cleanly; uninstall restores)"* ||
+  "$dm_rec_pf_out" == *"invalid unit name"* ]]; then
   doctor_ok=0
-  doctor_report+=" dm-record-symlink-invalid-unit rc=$doc_rc out=[$doc_out];"
+  doctor_report+=" dm-record-symlink-invalid-unit rc=$doc_rc pf_rc=$dm_rec_pf_rc out=[$doc_out] pf_out=[$dm_rec_pf_out];"
 fi
 
 # --doctor judges records with valid_dm_unit, uninstall.sh with load_dm_state_records: both must accept the same lines

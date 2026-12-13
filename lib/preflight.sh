@@ -126,7 +126,7 @@ run_preflight_checks() {
       fi
     fi
 
-    local dm_unit_what="" dm_unit_fix="" dm_lost=""
+    local dm_unit_what="" dm_unit_fix="" dm_lost="" dm_bad_unit=""
     mapfile -t enabled_dms < <(detect_enabled_dms)
     display_manager_losses dm_lost "${enabled_dms[@]}"
     if display_manager_unit_file dm_unit_what dm_unit_fix; then
@@ -135,6 +135,12 @@ run_preflight_checks() {
       blockers=$((blockers + 1))
     elif [[ -n "$dm_lost" ]]; then
       diag_record_check "$json_mode" "Display managers" "fail" "$dm_lost"
+      blockers=$((blockers + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 && ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
+      -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]] &&
+      dm_bad_unit="$(first_invalid_dm_record_unit "$(<"$DM_STATE_FILE")")"; then
+      printf -v diag_msg '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_bad_unit"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       blockers=$((blockers + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"

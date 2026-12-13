@@ -78,6 +78,16 @@ check_dm_record_units() {
   return 1
 }
 
+# Refuse a display-manager handover while DM_STATE_FILE holds a unit uninstall.sh refuses and an enabled display
+# manager would be disabled; --update disables no display manager.
+check_dm_record_handover() {
+  [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
+  if [[ ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
+    -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" && -n "$(detect_enabled_dms)" ]]; then
+    check_dm_record_units "$(<"$DM_STATE_FILE")" || return 1
+  fi
+}
+
 # What disabling the enabled display managers among $2... deletes for good: each linked unit file that
 # systemctl link cannot put back (linked_unit_file), written to $1 as 'disabling <unit> deletes <link> -> <target> for
 # good, which systemctl link cannot restore', joined by '; '; empty when there is none.
