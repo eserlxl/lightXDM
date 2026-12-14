@@ -53,7 +53,7 @@ pam:
   permissions: read-only
   exclude: []
 
-# The modules install.sh sources from lib/ beside itself
+# The modules install.sh, uninstall.sh and enable-autologin.sh source from lib/ beside them
 lib:
   source: lib
   destination: usr/share/$pkgname/lib

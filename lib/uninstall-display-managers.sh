@@ -208,7 +208,7 @@ dm_block_fix() {
       dm_target="${dm_target##*/}"
       printf -v dm_fix 'sudo rm -- %q' "$DISPLAY_MANAGER_LINK"
       if [[ " $* " == *" $dm_target "* ]]; then
-        # shellcheck disable=SC2034  # read by main and preview_shared_uninstall in uninstall.sh
+        # shellcheck disable=SC2034  # read by main (uninstall.sh) and preview_shared_uninstall (lib/uninstall-preview.sh)
         case "$(systemctl is-enabled "$dm_target" 2>/dev/null || true)" in
           masked | masked-runtime | not-found) ;;
           *) dm_kept="$dm_target" dm_fix="" ;;
@@ -226,7 +226,7 @@ dm_block_fix() {
   elif [[ -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -f "$DISPLAY_MANAGER_LINK" ]]; then
     dm_why="is not a unit file or link"
     [[ ! -d "$DISPLAY_MANAGER_LINK" ]] || dm_why="is a directory, not a unit file or link"
-    # shellcheck disable=SC2034  # read by main and preview_shared_uninstall in uninstall.sh
+    # shellcheck disable=SC2034  # read by main (uninstall.sh) and preview_shared_uninstall (lib/uninstall-preview.sh)
     printf -v dm_fix 'sudo mv -T --backup=numbered -- %q %q' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
   fi
 }

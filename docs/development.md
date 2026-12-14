@@ -1812,7 +1812,9 @@ re-check them before each later move.
   `preview_keep_home_state` (scoped local for `resolve_uninstall_state_dir` in
   `lib/uninstall-home.sh`) and `SC2154` on `shared_login` in `preview_uninstall` (scoped in
   `uninstall.sh` `main`). The four `# shellcheck disable=SC2034` comments in
-  `lib/uninstall-home.sh` and the two in `lib/uninstall-pam.sh` now name `lib/uninstall-preview.sh`.
+  `lib/uninstall-home.sh` and the two in `lib/uninstall-pam.sh` now name `lib/uninstall-preview.sh`, and the
+  two in `lib/uninstall-display-managers.sh` name `main` (`uninstall.sh`) and `preview_shared_uninstall`
+  (`lib/uninstall-preview.sh`).
 - **Fixtures:** `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and
   `$uopm_sim` (`tests/cases/options-rollback.sh`) symlink the module into their `lib/`. A symlink
   is enough: the module holds no `$EUID` comparison, which Case 56b keeps true. The simulated-root
