@@ -735,6 +735,63 @@ EOF
   done
 }
 
+# Detect or prompt for the target desktop into install_main's local de through dynamic scope.
+# Declares only scratch locals; exits 0 on menu Quit and 1 on EOF/error.
+resolve_install_desktop() {
+  if [[ -z "$de" ]]; then
+    local detected_output detected_des=()
+    detected_output="$(detect_de)"
+    if [[ -n "$detected_output" ]]; then
+      mapfile -t detected_des <<<"$detected_output"
+    fi
+
+    if [[ ${#detected_des[@]} -le 1 ]]; then
+      de="${detected_des[0]:-unknown}"
+      if [[ "$de" == "unknown" ]]; then
+        de=$(prompt_de_selection) || {
+          local menu_rc=$?
+          if [[ $menu_rc -eq 2 ]]; then
+            exit 0
+          fi
+          log "No desktop environment was chosen. Pass --de <id> to select one (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3). Exiting."
+          exit 1
+        }
+      else
+        log "Detected desktop environment: $de"
+      fi
+    else
+      local candidate supported_des=()
+      for candidate in "${detected_des[@]}"; do
+        case "$candidate" in
+          unknown | "") ;;
+          *)
+            supported_des+=("$candidate")
+            ;;
+        esac
+      done
+
+      if [[ ${#supported_des[@]} -eq 0 ]]; then
+        de="${detected_des[0]}"
+        log "Detected desktop environment: $de"
+      else
+        if [[ ${#supported_des[@]} -eq 1 ]]; then
+          de="${supported_des[0]}"
+          log "Detected desktop environment: $de"
+        else
+          de=$(prompt_detected_de_selection "${supported_des[@]}") || {
+            local menu_rc=$?
+            if [[ $menu_rc -eq 2 ]]; then
+              exit 0
+            fi
+            log "No desktop environment was chosen. Pass --de <id> to select one (detected: ${supported_des[*]}). Exiting."
+            exit 1
+          }
+        fi
+      fi
+    fi
+  fi
+}
+
 install_main() {
   local DESKTOP_USER="$DESKTOP_USER" set_owner=""
   local installing_template=""
@@ -1455,58 +1512,7 @@ install_main() {
     authenticate_sudo "$non_interactive" "$real_user"
   fi
 
-  if [[ -z "$de" ]]; then
-    local detected_output detected_des=()
-    detected_output="$(detect_de)"
-    if [[ -n "$detected_output" ]]; then
-      mapfile -t detected_des <<<"$detected_output"
-    fi
-
-    if [[ ${#detected_des[@]} -le 1 ]]; then
-      de="${detected_des[0]:-unknown}"
-      if [[ "$de" == "unknown" ]]; then
-        de=$(prompt_de_selection) || {
-          local menu_rc=$?
-          if [[ $menu_rc -eq 2 ]]; then
-            exit 0
-          fi
-          log "No desktop environment was chosen. Pass --de <id> to select one (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3). Exiting."
-          exit 1
-        }
-      else
-        log "Detected desktop environment: $de"
-      fi
-    else
-      local candidate supported_des=()
-      for candidate in "${detected_des[@]}"; do
-        case "$candidate" in
-          unknown | "") ;;
-          *)
-            supported_des+=("$candidate")
-            ;;
-        esac
-      done
-
-      if [[ ${#supported_des[@]} -eq 0 ]]; then
-        de="${detected_des[0]}"
-        log "Detected desktop environment: $de"
-      else
-        if [[ ${#supported_des[@]} -eq 1 ]]; then
-          de="${supported_des[0]}"
-          log "Detected desktop environment: $de"
-        else
-          de=$(prompt_detected_de_selection "${supported_des[@]}") || {
-            local menu_rc=$?
-            if [[ $menu_rc -eq 2 ]]; then
-              exit 0
-            fi
-            log "No desktop environment was chosen. Pass --de <id> to select one (detected: ${supported_des[*]}). Exiting."
-            exit 1
-          }
-        fi
-      fi
-    fi
-  fi
+  resolve_install_desktop
 
   installing_template="$install_session_dest"
   if [[ $pam_only -eq 0 && -z "$installing_template" ]]; then
