@@ -7159,6 +7159,157 @@ else
   fail "zsh and fish completion static contract:$comp_zf_static_report"
 fi
 
+# Bash, zsh, and fish completion files: shared --help grammar patterns and fallback desktop list (runs on every host).
+comp_pat_report=""
+comp_pat_expected=(
+  re_opt
+  re_short_long
+  re_enum
+  re_user_arg
+  re_de_list
+  re_usage_help
+  re_pos_user
+)
+declare -A comp_pat_expected_set=()
+for comp_pat_name in "${comp_pat_expected[@]}"; do
+  comp_pat_expected_set["$comp_pat_name"]=1
+done
+declare -A comp_pat_files=(
+  [bash]="completions/bash/lightxdm-install"
+  [zsh]="completions/zsh/_lightxdm"
+  [fish]="completions/fish/lightxdm-install.fish"
+)
+declare -A comp_pat_vals=() comp_pat_de_vals=() comp_pat_de_counts=()
+comp_pat_re_sh='^[[:space:]]*local[[:space:]]+(re_[[:alnum:]_]+)='\''([^'\'']*)'\''[[:space:]]*$'
+comp_pat_re_fish='^[[:space:]]*set[[:space:]]+-l[[:space:]]+(re_[[:alnum:]_]+)[[:space:]]+'\''([^'\'']*)'\''[[:space:]]*$'
+# shellcheck disable=SC2016  # literal $de_builtins in regex
+comp_pat_de_start_sh='^[[:space:]]*if[[:space:]]+\[\[[[:space:]]+-z[[:space:]]+"\$de_builtins"[[:space:]]+\]\];[[:space:]]*then[[:space:]]*$'
+comp_pat_de_end_sh='^[[:space:]]*fi[[:space:]]*$'
+comp_pat_de_assign_sh='^[[:space:]]*de_builtins="([^"]*)"[[:space:]]*$'
+# shellcheck disable=SC2016  # literal $de_builtins in regex
+comp_pat_de_start_fish='^[[:space:]]*if[[:space:]]+test[[:space:]]+-z[[:space:]]+"\$de_builtins"[[:space:]]*$'
+comp_pat_de_end_fish='^[[:space:]]*end[[:space:]]*$'
+comp_pat_de_assign_fish='^[[:space:]]*set([[:space:]]+--)?[[:space:]]+de_builtins[[:space:]]+"([^"]*)"[[:space:]]*$'
+comp_pat_fish_nc='(?:'
+
+for comp_pat_shell in bash zsh fish; do
+  comp_pat_rel="${comp_pat_files[$comp_pat_shell]}"
+  comp_pat_path="$REPO_ROOT/$comp_pat_rel"
+  comp_pat_de_counts["$comp_pat_shell"]=0
+  if [[ ! -f "$comp_pat_path" || ! -r "$comp_pat_path" ]]; then
+    comp_pat_report+=" [$comp_pat_rel missing or unreadable]"
+    continue
+  fi
+  if [[ "$comp_pat_shell" == "fish" ]]; then
+    comp_pat_re_line="$comp_pat_re_fish"
+    comp_pat_de_start="$comp_pat_de_start_fish"
+    comp_pat_de_end="$comp_pat_de_end_fish"
+    comp_pat_de_assign="$comp_pat_de_assign_fish"
+  else
+    comp_pat_re_line="$comp_pat_re_sh"
+    comp_pat_de_start="$comp_pat_de_start_sh"
+    comp_pat_de_end="$comp_pat_de_end_sh"
+    comp_pat_de_assign="$comp_pat_de_assign_sh"
+  fi
+  comp_pat_in_de=0
+  while IFS= read -r comp_pat_line || [[ -n "$comp_pat_line" ]]; do
+    if [[ "$comp_pat_line" =~ $comp_pat_re_line ]]; then
+      comp_pat_name="${BASH_REMATCH[1]}"
+      comp_pat_val="${BASH_REMATCH[2]}"
+      if [[ "$comp_pat_shell" == "fish" ]]; then
+        comp_pat_val="${comp_pat_val//"$comp_pat_fish_nc"/(}"
+      fi
+      if [[ -z "${comp_pat_expected_set[$comp_pat_name]+x}" ]]; then
+        comp_pat_report+=" [$comp_pat_rel unexpected pattern $comp_pat_name]"
+      elif [[ -n "${comp_pat_vals["$comp_pat_shell:$comp_pat_name"]+x}" ]]; then
+        comp_pat_report+=" [$comp_pat_rel duplicate pattern $comp_pat_name]"
+      else
+        comp_pat_vals["$comp_pat_shell:$comp_pat_name"]="$comp_pat_val"
+        if [[ -z "$comp_pat_val" ]]; then
+          comp_pat_report+=" [$comp_pat_rel empty pattern $comp_pat_name]"
+        fi
+      fi
+    elif [[ $comp_pat_in_de -eq 1 ]]; then
+      if [[ "$comp_pat_line" =~ $comp_pat_de_end ]]; then
+        comp_pat_in_de=0
+      elif [[ "$comp_pat_line" =~ $comp_pat_de_assign ]]; then
+        if [[ "$comp_pat_shell" == "fish" ]]; then
+          comp_pat_de_val="${BASH_REMATCH[2]}"
+        else
+          comp_pat_de_val="${BASH_REMATCH[1]}"
+        fi
+        comp_pat_de_count=${comp_pat_de_counts["$comp_pat_shell"]}
+        comp_pat_de_count=$((comp_pat_de_count + 1))
+        comp_pat_de_counts["$comp_pat_shell"]=$comp_pat_de_count
+        if [[ $comp_pat_de_count -eq 1 ]]; then
+          comp_pat_de_vals["$comp_pat_shell"]="$comp_pat_de_val"
+          if [[ -z "$comp_pat_de_val" ]]; then
+            comp_pat_report+=" [$comp_pat_rel empty fallback desktop list (de_builtins)]"
+          fi
+        else
+          comp_pat_report+=" [$comp_pat_rel duplicate fallback desktop list (de_builtins)]"
+        fi
+      fi
+    elif [[ "$comp_pat_line" =~ $comp_pat_de_start ]]; then
+      comp_pat_in_de=1
+    fi
+  done <"$comp_pat_path"
+  for comp_pat_name in "${comp_pat_expected[@]}"; do
+    if [[ -z "${comp_pat_vals["$comp_pat_shell:$comp_pat_name"]+x}" ]]; then
+      comp_pat_report+=" [$comp_pat_rel missing pattern $comp_pat_name]"
+    fi
+  done
+  if [[ ${comp_pat_de_counts["$comp_pat_shell"]} -eq 0 ]]; then
+    comp_pat_report+=" [$comp_pat_rel missing fallback desktop list (de_builtins)]"
+  fi
+done
+
+for comp_pat_name in "${comp_pat_expected[@]}"; do
+  if [[ -n "${comp_pat_vals["bash:$comp_pat_name"]:-}" &&
+    -n "${comp_pat_vals["zsh:$comp_pat_name"]:-}" &&
+    -n "${comp_pat_vals["fish:$comp_pat_name"]:-}" ]]; then
+    comp_pat_b="${comp_pat_vals["bash:$comp_pat_name"]}"
+    comp_pat_z="${comp_pat_vals["zsh:$comp_pat_name"]}"
+    comp_pat_f="${comp_pat_vals["fish:$comp_pat_name"]}"
+    if [[ "$comp_pat_b" == "$comp_pat_z" && "$comp_pat_b" == "$comp_pat_f" ]]; then
+      :
+    elif [[ "$comp_pat_z" == "$comp_pat_f" ]]; then
+      comp_pat_report+=" [${comp_pat_files[bash]} $comp_pat_name differs: '$comp_pat_b' vs '$comp_pat_z']"
+    elif [[ "$comp_pat_b" == "$comp_pat_f" ]]; then
+      comp_pat_report+=" [${comp_pat_files[zsh]} $comp_pat_name differs: '$comp_pat_z' vs '$comp_pat_b']"
+    elif [[ "$comp_pat_b" == "$comp_pat_z" ]]; then
+      comp_pat_report+=" [${comp_pat_files[fish]} $comp_pat_name differs: '$comp_pat_f' vs '$comp_pat_b']"
+    else
+      comp_pat_report+=" [${comp_pat_files[bash]}, ${comp_pat_files[zsh]}, ${comp_pat_files[fish]} $comp_pat_name all differ: bash='$comp_pat_b', zsh='$comp_pat_z', fish='$comp_pat_f']"
+    fi
+  fi
+done
+
+if [[ ${comp_pat_de_counts[bash]} -eq 1 && -n "${comp_pat_de_vals[bash]:-}" &&
+  ${comp_pat_de_counts[zsh]} -eq 1 && -n "${comp_pat_de_vals[zsh]:-}" &&
+  ${comp_pat_de_counts[fish]} -eq 1 && -n "${comp_pat_de_vals[fish]:-}" ]]; then
+  comp_pat_b="${comp_pat_de_vals[bash]}"
+  comp_pat_z="${comp_pat_de_vals[zsh]}"
+  comp_pat_f="${comp_pat_de_vals[fish]}"
+  if [[ "$comp_pat_b" == "$comp_pat_z" && "$comp_pat_b" == "$comp_pat_f" ]]; then
+    :
+  elif [[ "$comp_pat_z" == "$comp_pat_f" ]]; then
+    comp_pat_report+=" [${comp_pat_files[bash]} fallback desktop list (de_builtins) differs: '$comp_pat_b' vs '$comp_pat_z']"
+  elif [[ "$comp_pat_b" == "$comp_pat_f" ]]; then
+    comp_pat_report+=" [${comp_pat_files[zsh]} fallback desktop list (de_builtins) differs: '$comp_pat_z' vs '$comp_pat_b']"
+  elif [[ "$comp_pat_b" == "$comp_pat_z" ]]; then
+    comp_pat_report+=" [${comp_pat_files[fish]} fallback desktop list (de_builtins) differs: '$comp_pat_f' vs '$comp_pat_b']"
+  else
+    comp_pat_report+=" [${comp_pat_files[bash]}, ${comp_pat_files[zsh]}, ${comp_pat_files[fish]} fallback desktop list (de_builtins) all differ: bash='$comp_pat_b', zsh='$comp_pat_z', fish='$comp_pat_f']"
+  fi
+fi
+
+if [[ -z "$comp_pat_report" ]]; then
+  pass "bash, zsh, and fish completion files share the same 7 --help grammar patterns and fallback desktop list"
+else
+  fail "completion --help grammar parity:$comp_pat_report"
+fi
+
 # (a) Fish completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
 # --install-session/--from-session, and once-per-shell --help caching.
 if comp_fish_path="$(command -v fish)"; then
