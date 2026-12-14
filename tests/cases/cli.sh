@@ -7074,3 +7074,786 @@ if [[ -z "$comp_c_report" ]]; then
 else
   fail "bash completion sibling loaders:$comp_c_report"
 fi
+
+# Zsh and fish completion files: static packaging/safety contract (runs on every host).
+comp_zf_static_report=""
+for comp_zf_file in \
+  completions/zsh/_lightxdm \
+  completions/fish/lightxdm-install.fish \
+  completions/fish/lightxdm-update.fish \
+  completions/fish/lightxdm-uninstall.fish \
+  completions/fish/lightxdm-autologin.fish; do
+  if [[ ! -f "$REPO_ROOT/$comp_zf_file" || ! -r "$REPO_ROOT/$comp_zf_file" || -x "$REPO_ROOT/$comp_zf_file" ]]; then
+    comp_zf_static_report+=" [$comp_zf_file missing, unreadable, or executable]"
+  fi
+done
+if [[ -f "$REPO_ROOT/completions/zsh/_lightxdm" ]]; then
+  IFS= read -r comp_zsh_hdr <"$REPO_ROOT/completions/zsh/_lightxdm" || true
+  if [[ "$comp_zsh_hdr" != "#compdef lightxdm-install lightxdm-update lightxdm-uninstall lightxdm-autologin" ]]; then
+    comp_zf_static_report+=" [zsh #compdef header: $comp_zsh_hdr]"
+  fi
+  # shellcheck disable=SC2016  # literal zsh syntax checks
+  for comp_zsh_pat in \
+    'lightxdm-install | lightxdm-update | lightxdm-uninstall | lightxdm-autologin' \
+    '${commands[$cmd]:-}' \
+    '[[ "$cmd_path" == /* ]] || return 0' \
+    '_LIGHTXDM_HELP_CACHE' \
+    'compadd --' \
+    '_files' \
+    '_users'; do
+    if ! grep -Fq -- "$comp_zsh_pat" "$REPO_ROOT/completions/zsh/_lightxdm"; then
+      comp_zf_static_report+=" [zsh missing: $comp_zsh_pat]"
+    fi
+  done
+fi
+if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
+  # shellcheck disable=SC2016  # literal fish syntax checks
+  for comp_fish_pat in \
+    'function __lightxdm_complete' \
+    'case lightxdm-install lightxdm-update lightxdm-uninstall lightxdm-autologin' \
+    'command -s -- "$cmd"' \
+    "string match -q -- '/*' \"\$cmd_path\"" \
+    'string match -r --' \
+    "complete -c lightxdm-install -f -a '(__lightxdm_complete)'"; do
+    if ! grep -Fq -- "$comp_fish_pat" "$REPO_ROOT/completions/fish/lightxdm-install.fish"; then
+      comp_zf_static_report+=" [fish lightxdm-install missing: $comp_fish_pat]"
+    fi
+  done
+fi
+for comp_fish_sib in lightxdm-update lightxdm-uninstall lightxdm-autologin; do
+  comp_fish_sib_path="$REPO_ROOT/completions/fish/$comp_fish_sib.fish"
+  if [[ -f "$comp_fish_sib_path" ]]; then
+    # shellcheck disable=SC2016  # literal fish syntax checks
+    for comp_fish_pat in \
+      'if not functions -q __lightxdm_complete' \
+      '(status dirname)' \
+      'test "$_lightxdm_dir" != .' \
+      'source "$_lightxdm_dir/lightxdm-install.fish"' \
+      "complete -c $comp_fish_sib -f -a '(__lightxdm_complete)'"; do
+      if ! grep -Fq -- "$comp_fish_pat" "$comp_fish_sib_path"; then
+        comp_zf_static_report+=" [fish $comp_fish_sib missing: $comp_fish_pat]"
+      fi
+    done
+  fi
+done
+if [[ -z "$comp_zf_static_report" ]]; then
+  pass "zsh and fish completion files exist read-only with #compdef, absolute-path launcher guards, and (status dirname) sibling loaders"
+else
+  fail "zsh and fish completion static contract:$comp_zf_static_report"
+fi
+
+# (a) Fish completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
+# --install-session/--from-session, and once-per-shell --help caching.
+if comp_fish_path="$(command -v fish)"; then
+  comp_fish_a_report=""
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_a_out="$(
+    cd "$comp_dir/cwd" || exit 1
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      printf "===OPTS===\n"
+      complete -C "lightxdm-install --"
+      printf "===SHELL===\n"
+      complete -C "lightxdm-install --setup-shell "
+      printf "===LOGIN===\n"
+      complete -C "lightxdm-install --login-mode "
+      printf "===DE===\n"
+      complete -C "lightxdm-install --de "
+      printf "===SESS===\n"
+      complete -C "lightxdm-install --install-session "
+      printf "===FROM===\n"
+      complete -C "lightxdm-install --from-session sw"
+    '
+  )"
+  comp_fish_a_rc=$?
+  set -e
+
+  comp_fish_a_sec=""
+  comp_fish_a_opts=""
+  comp_fish_a_shell=""
+  comp_fish_a_login=""
+  comp_fish_a_de=""
+  comp_fish_a_sess=""
+  comp_fish_a_from=""
+  while IFS= read -r comp_fish_line; do
+    case "$comp_fish_line" in
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS=== | ===FROM===)
+        comp_fish_a_sec="$comp_fish_line"
+        continue
+        ;;
+    esac
+    comp_fish_word="${comp_fish_line%%$'\t'*}"
+    [[ -n "$comp_fish_word" ]] || continue
+    case "$comp_fish_a_sec" in
+      ===OPTS===) comp_fish_a_opts+="${comp_fish_a_opts:+$'\n'}$comp_fish_word" ;;
+      ===SHELL===) comp_fish_a_shell+="${comp_fish_a_shell:+$'\n'}$comp_fish_word" ;;
+      ===LOGIN===) comp_fish_a_login+="${comp_fish_a_login:+$'\n'}$comp_fish_word" ;;
+      ===DE===) comp_fish_a_de+="${comp_fish_a_de:+$'\n'}$comp_fish_word" ;;
+      ===SESS===) comp_fish_a_sess+="${comp_fish_a_sess:+$'\n'}$comp_fish_word" ;;
+      ===FROM===) comp_fish_a_from+="${comp_fish_a_from:+$'\n'}$comp_fish_word" ;;
+    esac
+  done <<<"$comp_fish_a_out"
+
+  if [[ $comp_fish_a_rc -ne 0 ]]; then
+    comp_fish_a_report+=" [rc=$comp_fish_a_rc]"
+  else
+    mapfile -t comp_fish_got_opts <<<"$comp_fish_a_opts"
+    for comp_opt in "${comp_expected_install_opts[@]}"; do
+      if ! grep -Fxq -- "$comp_opt" <<<"$comp_fish_a_opts"; then
+        comp_fish_a_report+=" [missing $comp_opt]"
+      fi
+    done
+    if grep -Fxq -- "--no-polkit-rule" <<<"$comp_fish_a_opts"; then
+      comp_fish_a_report+=" [unexpected deprecated --no-polkit-rule]"
+    fi
+    if [[ ${#comp_fish_got_opts[@]} -ne ${#comp_expected_install_opts[@]} ]]; then
+      comp_fish_a_report+=" [opt count: got ${#comp_fish_got_opts[@]}, expected ${#comp_expected_install_opts[@]}]"
+    fi
+
+    mapfile -t comp_fish_got_shell <<<"$comp_fish_a_shell"
+    for comp_val in zsh fish auto remove; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_shell"; then
+        comp_fish_a_report+=" [--setup-shell missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_fish_got_shell[@]} -ne 4 ]]; then
+      comp_fish_a_report+=" [--setup-shell count=${#comp_fish_got_shell[@]}]"
+    fi
+
+    mapfile -t comp_fish_got_login <<<"$comp_fish_a_login"
+    for comp_val in password autologin; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_login"; then
+        comp_fish_a_report+=" [--login-mode missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_fish_got_login[@]} -ne 2 ]]; then
+      comp_fish_a_report+=" [--login-mode count=${#comp_fish_got_login[@]}]"
+    fi
+
+    for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
+      if ! grep -Fxq -- "$comp_de" <<<"$comp_fish_a_de"; then
+        comp_fish_a_report+=" [--de missing $comp_de]"
+      fi
+    done
+    if grep -Fxq -- "xfce.broken" <<<"$comp_fish_a_de"; then
+      comp_fish_a_report+=" [--de offered xfce.broken]"
+    fi
+    comp_fish_xfce_count="$(grep -Fxc -- "xfce" <<<"$comp_fish_a_de" || true)"
+    if [[ "$comp_fish_xfce_count" != "1" ]]; then
+      comp_fish_a_report+=" [--de xfce count=$comp_fish_xfce_count]"
+    fi
+
+    for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+      if ! grep -Fxq -- "$comp_sess" <<<"$comp_fish_a_sess"; then
+        comp_fish_a_report+=" [--install-session missing $comp_sess]"
+      fi
+    done
+    if [[ "$comp_fish_a_from" != "sway.desktop" ]]; then
+      comp_fish_a_report+=" [--from-session sw got '$comp_fish_a_from']"
+    fi
+  fi
+
+  : >"$comp_help_log"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_cache_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      complete -C "lightxdm-install --" >/dev/null
+      complete -C "lightxdm-install --setup-g"
+    '
+  )"
+  comp_fish_cache_rc=$?
+  set -e
+  comp_fish_cache_word="${comp_fish_cache_out%%$'\t'*}"
+  if [[ $comp_fish_cache_rc -ne 0 || "$comp_fish_cache_word" != "--setup-gpg" || "$(<"$comp_help_log")" != "--help" ]]; then
+    comp_fish_a_report+=" [cache check: rc=$comp_fish_cache_rc, out=$comp_fish_cache_out, log=$(tr '\n' ';' <"$comp_help_log")]"
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_fish_a_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+
+  if [[ -z "$comp_fish_a_report" ]]; then
+    pass "fish completion for lightxdm-install covers all ${#comp_expected_install_opts[@]} parse_install_args options, values, --de, sessions, and --help caching without sudo"
+  else
+    fail "fish completion lightxdm-install:$comp_fish_a_report"
+  fi
+else
+  skip "fish completion for lightxdm-install options, values, --de, sessions, and --help caching (fish missing)"
+fi
+
+# (b) Zsh completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
+# --install-session, and once-per-shell --help caching with compadd stubbed.
+if comp_zsh_path="$(command -v zsh)"; then
+  comp_zsh_b_report=""
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_b_out="$(
+    cd "$comp_dir/cwd" || exit 1
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      _files() {
+        local f
+        for f in *(N); do
+          printf "%s\n" "$f"
+        done
+      }
+      print "===OPTS==="
+      words=(lightxdm-install --); CURRENT=2; _lightxdm
+      print "===SHELL==="
+      words=(lightxdm-install --setup-shell ""); CURRENT=3; _lightxdm
+      print "===LOGIN==="
+      words=(lightxdm-install --login-mode ""); CURRENT=3; _lightxdm
+      print "===DE==="
+      words=(lightxdm-install --de ""); CURRENT=3; _lightxdm
+      print "===SESS==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+    '
+  )"
+  comp_zsh_b_rc=$?
+  set -e
+
+  comp_zsh_b_sec=""
+  comp_zsh_b_opts=""
+  comp_zsh_b_shell=""
+  comp_zsh_b_login=""
+  comp_zsh_b_de=""
+  comp_zsh_b_sess=""
+  while IFS= read -r comp_zsh_line; do
+    case "$comp_zsh_line" in
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS===)
+        comp_zsh_b_sec="$comp_zsh_line"
+        continue
+        ;;
+    esac
+    [[ -n "$comp_zsh_line" ]] || continue
+    case "$comp_zsh_b_sec" in
+      ===OPTS===) comp_zsh_b_opts+="${comp_zsh_b_opts:+$'\n'}$comp_zsh_line" ;;
+      ===SHELL===) comp_zsh_b_shell+="${comp_zsh_b_shell:+$'\n'}$comp_zsh_line" ;;
+      ===LOGIN===) comp_zsh_b_login+="${comp_zsh_b_login:+$'\n'}$comp_zsh_line" ;;
+      ===DE===) comp_zsh_b_de+="${comp_zsh_b_de:+$'\n'}$comp_zsh_line" ;;
+      ===SESS===) comp_zsh_b_sess+="${comp_zsh_b_sess:+$'\n'}$comp_zsh_line" ;;
+    esac
+  done <<<"$comp_zsh_b_out"
+
+  if [[ $comp_zsh_b_rc -ne 0 ]]; then
+    comp_zsh_b_report+=" [rc=$comp_zsh_b_rc]"
+  else
+    mapfile -t comp_zsh_got_opts <<<"$comp_zsh_b_opts"
+    for comp_opt in "${comp_expected_install_opts[@]}"; do
+      if ! grep -Fxq -- "$comp_opt" <<<"$comp_zsh_b_opts"; then
+        comp_zsh_b_report+=" [missing $comp_opt]"
+      fi
+    done
+    if grep -Fxq -- "--no-polkit-rule" <<<"$comp_zsh_b_opts"; then
+      comp_zsh_b_report+=" [unexpected deprecated --no-polkit-rule]"
+    fi
+    if [[ ${#comp_zsh_got_opts[@]} -ne ${#comp_expected_install_opts[@]} ]]; then
+      comp_zsh_b_report+=" [opt count: got ${#comp_zsh_got_opts[@]}, expected ${#comp_expected_install_opts[@]}]"
+    fi
+
+    mapfile -t comp_zsh_got_shell <<<"$comp_zsh_b_shell"
+    for comp_val in zsh fish auto remove; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_shell"; then
+        comp_zsh_b_report+=" [--setup-shell missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_zsh_got_shell[@]} -ne 4 ]]; then
+      comp_zsh_b_report+=" [--setup-shell count=${#comp_zsh_got_shell[@]}]"
+    fi
+
+    mapfile -t comp_zsh_got_login <<<"$comp_zsh_b_login"
+    for comp_val in password autologin; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_login"; then
+        comp_zsh_b_report+=" [--login-mode missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_zsh_got_login[@]} -ne 2 ]]; then
+      comp_zsh_b_report+=" [--login-mode count=${#comp_zsh_got_login[@]}]"
+    fi
+
+    for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
+      if ! grep -Fxq -- "$comp_de" <<<"$comp_zsh_b_de"; then
+        comp_zsh_b_report+=" [--de missing $comp_de]"
+      fi
+    done
+    if grep -Fxq -- "xfce.broken" <<<"$comp_zsh_b_de"; then
+      comp_zsh_b_report+=" [--de offered xfce.broken]"
+    fi
+    comp_zsh_xfce_count="$(grep -Fxc -- "xfce" <<<"$comp_zsh_b_de" || true)"
+    if [[ "$comp_zsh_xfce_count" != "1" ]]; then
+      comp_zsh_b_report+=" [--de xfce count=$comp_zsh_xfce_count]"
+    fi
+
+    for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+      if ! grep -Fxq -- "$comp_sess" <<<"$comp_zsh_b_sess"; then
+        comp_zsh_b_report+=" [--install-session missing $comp_sess]"
+      fi
+    done
+  fi
+
+  : >"$comp_help_log"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_cache_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      words=(lightxdm-install --); CURRENT=2; _lightxdm >/dev/null
+      words=(lightxdm-install --login-mode ""); CURRENT=3; _lightxdm
+    '
+  )"
+  comp_zsh_cache_rc=$?
+  set -e
+  if [[ $comp_zsh_cache_rc -ne 0 || "$comp_zsh_cache_out" != $'password\nautologin' || "$(<"$comp_help_log")" != "--help" ]]; then
+    comp_zsh_b_report+=" [cache check: rc=$comp_zsh_cache_rc, out=$comp_zsh_cache_out, log=$(tr '\n' ';' <"$comp_help_log")]"
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_zsh_b_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+
+  if [[ -z "$comp_zsh_b_report" ]]; then
+    pass "zsh completion for lightxdm-install covers all ${#comp_expected_install_opts[@]} parse_install_args options, values, --de, sessions, and --help caching without sudo"
+  else
+    fail "zsh completion lightxdm-install:$comp_zsh_b_report"
+  fi
+else
+  skip "zsh completion for lightxdm-install options, values, --de, sessions, and --help caching (zsh missing)"
+fi
+
+# (c) Fish sibling files and zsh #compdef complete lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (<username> gives users).
+if comp_fish_path="$(command -v fish)"; then
+  comp_fish_c_report=""
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_uninst="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c 'set -p fish_complete_path "$COMP_FISH_DIR"; complete -C "lightxdm-uninstall --"'
+  )"
+  comp_fish_uninst_rc=$?
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_update="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c 'set -p fish_complete_path "$COMP_FISH_DIR"; complete -C "lightxdm-update --"'
+  )"
+  comp_fish_update_rc=$?
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_auto="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      printf "===OPTS===\n"
+      complete -C "lightxdm-autologin --"
+      printf "===USER===\n"
+      complete -C "lightxdm-autologin r"
+    '
+  )"
+  comp_fish_auto_rc=$?
+  # Bare-name sibling sourcing in an untrusted directory must never load lightxdm-install.fish from CWD.
+  comp_fish_decoy_dir="$comp_dir/decoy_fish"
+  rm -rf "$comp_fish_decoy_dir"
+  mkdir -p "$comp_fish_decoy_dir"
+  cp -- "$REPO_ROOT/completions/fish/lightxdm-uninstall.fish" "$comp_fish_decoy_dir/lightxdm-uninstall.fish"
+  printf 'echo decoy >"%s/decoy-ran"\nfunction __lightxdm_complete; echo decoy; end\n' "$comp_fish_decoy_dir" >"$comp_fish_decoy_dir/lightxdm-install.fish"
+  comp_fish_bare="$(
+    cd "$comp_fish_decoy_dir" || exit 1
+    export HOME="$comp_dir/home"
+    "$comp_fish_path" --no-config -c 'source lightxdm-uninstall.fish; if functions -q __lightxdm_complete; echo defined; else; echo undefined; end'
+  )"
+  comp_fish_bare_rc=$?
+  set -e
+
+  comp_fish_uninst_clean="$(cut -f1 <<<"$comp_fish_uninst")"
+  mapfile -t comp_fish_uninst_arr <<<"$comp_fish_uninst_clean"
+  if [[ $comp_fish_uninst_rc -ne 0 || ${#comp_fish_uninst_arr[@]} -ne 4 ]]; then
+    comp_fish_c_report+=" [uninstall rc=$comp_fish_uninst_rc out=$comp_fish_uninst]"
+  else
+    for comp_opt in --keyring-only --dry-run --json --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_fish_uninst_clean" || comp_fish_c_report+=" [uninstall missing $comp_opt]"
+    done
+  fi
+
+  comp_fish_update_clean="$(cut -f1 <<<"$comp_fish_update")"
+  mapfile -t comp_fish_update_arr <<<"$comp_fish_update_clean"
+  if [[ $comp_fish_update_rc -ne 0 || ${#comp_fish_update_arr[@]} -ne 3 ]]; then
+    comp_fish_c_report+=" [update rc=$comp_fish_update_rc out=$comp_fish_update]"
+  else
+    for comp_opt in --dry-run --non-interactive --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_fish_update_clean" || comp_fish_c_report+=" [update missing $comp_opt]"
+    done
+  fi
+
+  comp_fish_auto_sec=""
+  comp_fish_auto_opts=""
+  comp_fish_auto_users=""
+  while IFS= read -r comp_fish_line; do
+    case "$comp_fish_line" in
+      ===OPTS=== | ===USER===)
+        comp_fish_auto_sec="$comp_fish_line"
+        continue
+        ;;
+    esac
+    comp_fish_word="${comp_fish_line%%$'\t'*}"
+    [[ -n "$comp_fish_word" ]] || continue
+    case "$comp_fish_auto_sec" in
+      ===OPTS===) comp_fish_auto_opts+="${comp_fish_auto_opts:+$'\n'}$comp_fish_word" ;;
+      ===USER===) comp_fish_auto_users+="${comp_fish_auto_users:+$'\n'}$comp_fish_word" ;;
+    esac
+  done <<<"$comp_fish_auto"
+  mapfile -t comp_fish_auto_arr <<<"$comp_fish_auto_opts"
+  if [[ $comp_fish_auto_rc -ne 0 || ${#comp_fish_auto_arr[@]} -ne 5 ]]; then
+    comp_fish_c_report+=" [autologin rc=$comp_fish_auto_rc out=$comp_fish_auto]"
+  else
+    for comp_opt in --disable --require-password --status --json --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_fish_auto_opts" || comp_fish_c_report+=" [autologin missing $comp_opt]"
+    done
+    grep -Fxq -- "root" <<<"$comp_fish_auto_users" || comp_fish_c_report+=" [autologin <username> missing root in '$comp_fish_auto_users']"
+  fi
+
+  if [[ $comp_fish_bare_rc -ne 0 || "$comp_fish_bare" != "undefined" || -e "$comp_fish_decoy_dir/decoy-ran" ]]; then
+    comp_fish_c_report+=" [bare loader: rc=$comp_fish_bare_rc, out=$comp_fish_bare, decoy ran: $([[ -e "$comp_fish_decoy_dir/decoy-ran" ]] && echo yes || echo no)]"
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_fish_c_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+
+  if [[ -z "$comp_fish_c_report" ]]; then
+    pass "fish sibling completion files complete lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (including <username>) safely"
+  else
+    fail "fish sibling completion files:$comp_fish_c_report"
+  fi
+else
+  skip "fish sibling completion files for lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (fish missing)"
+fi
+
+if comp_zsh_path="$(command -v zsh)"; then
+  comp_zsh_c_report=""
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_c_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      _users() {
+        printf "USERS_CALLED\n"
+        compadd -- ${(k)userdirs}
+      }
+      print "===UNINST==="
+      words=(lightxdm-uninstall --); CURRENT=2; _lightxdm
+      print "===UPDATE==="
+      words=(lightxdm-update --); CURRENT=2; _lightxdm
+      print "===AUTO==="
+      words=(lightxdm-autologin --); CURRENT=2; _lightxdm
+      print "===USER==="
+      words=(lightxdm-autologin r); CURRENT=2; _lightxdm
+      print "===OWNER==="
+      words=(lightxdm-install --set-owner ""); CURRENT=3; _lightxdm
+    '
+  )"
+  comp_zsh_c_rc=$?
+  set -e
+
+  comp_zsh_c_sec=""
+  comp_zsh_c_uninst=""
+  comp_zsh_c_update=""
+  comp_zsh_c_auto=""
+  comp_zsh_c_user=""
+  comp_zsh_c_owner=""
+  while IFS= read -r comp_zsh_line; do
+    case "$comp_zsh_line" in
+      ===UNINST=== | ===UPDATE=== | ===AUTO=== | ===USER=== | ===OWNER===)
+        comp_zsh_c_sec="$comp_zsh_line"
+        continue
+        ;;
+    esac
+    [[ -n "$comp_zsh_line" ]] || continue
+    case "$comp_zsh_c_sec" in
+      ===UNINST===) comp_zsh_c_uninst+="${comp_zsh_c_uninst:+$'\n'}$comp_zsh_line" ;;
+      ===UPDATE===) comp_zsh_c_update+="${comp_zsh_c_update:+$'\n'}$comp_zsh_line" ;;
+      ===AUTO===) comp_zsh_c_auto+="${comp_zsh_c_auto:+$'\n'}$comp_zsh_line" ;;
+      ===USER===) comp_zsh_c_user+="${comp_zsh_c_user:+$'\n'}$comp_zsh_line" ;;
+      ===OWNER===) comp_zsh_c_owner+="${comp_zsh_c_owner:+$'\n'}$comp_zsh_line" ;;
+    esac
+  done <<<"$comp_zsh_c_out"
+
+  if [[ $comp_zsh_c_rc -ne 0 ]]; then
+    comp_zsh_c_report+=" [rc=$comp_zsh_c_rc]"
+  else
+    mapfile -t comp_zsh_uninst_arr <<<"$comp_zsh_c_uninst"
+    if [[ ${#comp_zsh_uninst_arr[@]} -ne 4 ]]; then
+      comp_zsh_c_report+=" [uninstall count=${#comp_zsh_uninst_arr[@]}]"
+    fi
+    for comp_opt in --keyring-only --dry-run --json --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_uninst" || comp_zsh_c_report+=" [uninstall missing $comp_opt]"
+    done
+
+    mapfile -t comp_zsh_update_arr <<<"$comp_zsh_c_update"
+    if [[ ${#comp_zsh_update_arr[@]} -ne 3 ]]; then
+      comp_zsh_c_report+=" [update count=${#comp_zsh_update_arr[@]}]"
+    fi
+    for comp_opt in --dry-run --non-interactive --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_update" || comp_zsh_c_report+=" [update missing $comp_opt]"
+    done
+
+    mapfile -t comp_zsh_auto_arr <<<"$comp_zsh_c_auto"
+    if [[ ${#comp_zsh_auto_arr[@]} -ne 5 ]]; then
+      comp_zsh_c_report+=" [autologin count=${#comp_zsh_auto_arr[@]}]"
+    fi
+    for comp_opt in --disable --require-password --status --json --help; do
+      grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_auto" || comp_zsh_c_report+=" [autologin missing $comp_opt]"
+    done
+
+    if ! grep -Fxq -- "USERS_CALLED" <<<"$comp_zsh_c_user" || ! grep -Fxq -- "root" <<<"$comp_zsh_c_user"; then
+      comp_zsh_c_report+=" [autologin <username> failed: $comp_zsh_c_user]"
+    fi
+    if ! grep -Fxq -- "USERS_CALLED" <<<"$comp_zsh_c_owner" || ! grep -Fxq -- "root" <<<"$comp_zsh_c_owner"; then
+      comp_zsh_c_report+=" [--set-owner <user> failed: $comp_zsh_c_owner]"
+    fi
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_zsh_c_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+
+  if [[ -z "$comp_zsh_c_report" ]]; then
+    pass "zsh completion covers lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (including <username> and --set-owner <user>)"
+  else
+    fail "zsh completion sibling commands:$comp_zsh_c_report"
+  fi
+else
+  skip "zsh completion for lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (zsh missing)"
+fi
+
+# (d) A decoy lightxdm-install on a relative PATH entry or typed path is never executed by fish or zsh.
+if comp_fish_path="$(command -v fish)"; then
+  rm -f "$comp_exec_dir/decoy-exec-ran"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_decoy_out="$(
+    cd "$comp_exec_dir" || exit 1
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_FISH_DIR="$REPO_ROOT/completions/fish"
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      printf "path:%s\n" (complete -C "./lightxdm-install --" | string join " ")
+      set -gx PATH . $PATH
+      printf "relpath:%s\n" (complete -C "lightxdm-install --" | string join " ")
+    '
+  )"
+  comp_fish_decoy_rc=$?
+  set -e
+  if [[ $comp_fish_decoy_rc -eq 0 && "$comp_fish_decoy_out" == $'path:\nrelpath:' && ! -e "$comp_exec_dir/decoy-exec-ran" ]]; then
+    pass "fish completion never executes a decoy lightxdm-install via typed path or relative PATH entry"
+  else
+    fail "fish decoy launcher guard (rc=$comp_fish_decoy_rc, out=$comp_fish_decoy_out, decoy ran: $([[ -e "$comp_exec_dir/decoy-exec-ran" ]] && echo yes || echo no))"
+  fi
+else
+  skip "fish completion never executes a decoy lightxdm-install on relative PATH (fish missing)"
+fi
+
+if comp_zsh_path="$(command -v zsh)"; then
+  rm -f "$comp_exec_dir/decoy-exec-ran"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_decoy_out="$(
+    cd "$comp_exec_dir" || exit 1
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      words=(./lightxdm-install --); CURRENT=2
+      printf "path:%s\n" "$(_lightxdm)"
+      PATH=".:$PATH"
+      words=(lightxdm-install --); CURRENT=2
+      printf "relpath:%s\n" "$(_lightxdm)"
+    '
+  )"
+  comp_zsh_decoy_rc=$?
+  set -e
+  if [[ $comp_zsh_decoy_rc -eq 0 && "$comp_zsh_decoy_out" == $'path:\nrelpath:' && ! -e "$comp_exec_dir/decoy-exec-ran" ]]; then
+    pass "zsh completion never executes a decoy lightxdm-install via typed path or relative PATH entry"
+  else
+    fail "zsh decoy launcher guard (rc=$comp_zsh_decoy_rc, out=$comp_zsh_decoy_out, decoy ran: $([[ -e "$comp_exec_dir/decoy-exec-ran" ]] && echo yes || echo no))"
+  fi
+else
+  skip "zsh completion never executes a decoy lightxdm-install on relative PATH (zsh missing)"
+fi
+
+# (e) Mutation check: removing one option line from stub --help drops it from both fish and zsh.
+if comp_fish_path="$(command -v fish)"; then
+  comp_fish_e_report=""
+  : >"$comp_help_log"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_drop_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=drop \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c 'set -p fish_complete_path "$COMP_FISH_DIR"; complete -C "lightxdm-install --"'
+  )"
+  comp_fish_drop_rc=$?
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_add_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=add \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      printf "===OPT===\n"
+      complete -C "lightxdm-install --synt"
+      printf "===VAL===\n"
+      complete -C "lightxdm-install --synthetic-flag "
+    '
+  )"
+  comp_fish_add_rc=$?
+  set -e
+  comp_fish_drop_clean="$(cut -f1 <<<"$comp_fish_drop_out")"
+  if [[ $comp_fish_drop_rc -ne 0 ]] || grep -Fxq -- "--setup-gpg" <<<"$comp_fish_drop_clean" ||
+    ! grep -Fxq -- "--setup-shell" <<<"$comp_fish_drop_clean"; then
+    comp_fish_e_report+=" [drop --setup-gpg rc=$comp_fish_drop_rc]"
+  fi
+  comp_fish_add_clean="$(cut -f1 <<<"$comp_fish_add_out")"
+  if [[ $comp_fish_add_rc -ne 0 ]] || ! grep -Fxq -- "--synthetic-flag" <<<"$comp_fish_add_clean" ||
+    ! grep -Fxq -- "alpha" <<<"$comp_fish_add_clean" || ! grep -Fxq -- "beta" <<<"$comp_fish_add_clean"; then
+    comp_fish_e_report+=" [add --synthetic-flag rc=$comp_fish_add_rc out=$comp_fish_add_out]"
+  fi
+  if [[ -z "$comp_fish_e_report" ]]; then
+    pass "fish completion tracks --help option removal and addition dynamically"
+  else
+    fail "fish completion --help mutation:$comp_fish_e_report"
+  fi
+else
+  skip "fish completion tracks --help option removal and addition (fish missing)"
+fi
+
+if comp_zsh_path="$(command -v zsh)"; then
+  comp_zsh_e_report=""
+  : >"$comp_help_log"
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_drop_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=drop \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      words=(lightxdm-install --); CURRENT=2; _lightxdm
+    '
+  )"
+  comp_zsh_drop_rc=$?
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_add_out="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=add \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      print "===OPT==="
+      words=(lightxdm-install --); CURRENT=2; _lightxdm
+      print "===VAL==="
+      words=(lightxdm-install --synthetic-flag ""); CURRENT=3; _lightxdm
+    '
+  )"
+  comp_zsh_add_rc=$?
+  set -e
+  if [[ $comp_zsh_drop_rc -ne 0 ]] || grep -Fxq -- "--setup-gpg" <<<"$comp_zsh_drop_out" ||
+    ! grep -Fxq -- "--setup-shell" <<<"$comp_zsh_drop_out"; then
+    comp_zsh_e_report+=" [drop --setup-gpg rc=$comp_zsh_drop_rc]"
+  fi
+  if [[ $comp_zsh_add_rc -ne 0 ]] || ! grep -Fxq -- "--synthetic-flag" <<<"$comp_zsh_add_out" ||
+    ! grep -Fxq -- "alpha" <<<"$comp_zsh_add_out" || ! grep -Fxq -- "beta" <<<"$comp_zsh_add_out"; then
+    comp_zsh_e_report+=" [add --synthetic-flag rc=$comp_zsh_add_rc out=$comp_zsh_add_out]"
+  fi
+  if [[ -z "$comp_zsh_e_report" ]]; then
+    pass "zsh completion tracks --help option removal and addition dynamically"
+  else
+    fail "zsh completion --help mutation:$comp_zsh_e_report"
+  fi
+else
+  skip "zsh completion tracks --help option removal and addition (zsh missing)"
+fi

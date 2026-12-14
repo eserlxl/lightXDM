@@ -120,6 +120,44 @@ else
   echo "Skipping git tracked-script completeness check (not a git checkout)."
 fi
 
+zsh_completions=()
+if [[ -d "$SCRIPT_DIR/completions/zsh" ]]; then
+  while IFS= read -r -d '' zsh_file; do
+    zsh_completions+=("$zsh_file")
+  done < <(find "$SCRIPT_DIR/completions/zsh" -type f -print0 | LC_ALL=C sort -z)
+fi
+
+if [[ ${#zsh_completions[@]} -gt 0 ]]; then
+  if command -v zsh >/dev/null 2>&1; then
+    for zsh_file in "${zsh_completions[@]}"; do
+      echo "Checking ${zsh_file#"$SCRIPT_DIR"/}..."
+      zsh -n "$zsh_file"
+    done
+    echo "Zsh syntax check completed for ${#zsh_completions[@]} file(s)."
+  else
+    echo "Skipping zsh completion syntax check (zsh not installed)."
+  fi
+fi
+
+fish_completions=()
+if [[ -d "$SCRIPT_DIR/completions/fish" ]]; then
+  while IFS= read -r -d '' fish_file; do
+    fish_completions+=("$fish_file")
+  done < <(find "$SCRIPT_DIR/completions/fish" -type f -name '*.fish' -print0 | LC_ALL=C sort -z)
+fi
+
+if [[ ${#fish_completions[@]} -gt 0 ]]; then
+  if command -v fish >/dev/null 2>&1; then
+    for fish_file in "${fish_completions[@]}"; do
+      echo "Checking ${fish_file#"$SCRIPT_DIR"/}..."
+      fish --no-execute "$fish_file"
+    done
+    echo "Fish syntax check completed for ${#fish_completions[@]} file(s)."
+  else
+    echo "Skipping fish completion syntax check (fish not installed)."
+  fi
+fi
+
 bash "$SCRIPT_DIR/tests/template-history.sh" --check
 
 py_files=()

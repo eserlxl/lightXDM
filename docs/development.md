@@ -36,7 +36,9 @@ lightXDM/
 │   └── aurgen.install.yaml  # aurgen config of the lightxdm AUR package; aurgen generates the other aur/ files
 ├── bin/                     # lightxdm-install, -update, -uninstall, -autologin: the package's /usr/bin launchers
 ├── completions/
-│   └── bash/                # lightxdm-install, -update, -uninstall, -autologin: /usr/share/bash-completion/completions scripts derived from --help
+│   ├── bash/                # lightxdm-install, -update, -uninstall, -autologin: /usr/share/bash-completion/completions scripts derived from --help
+│   ├── zsh/                 # _lightxdm: /usr/share/zsh/site-functions/_lightxdm completion derived from --help
+│   └── fish/                # lightxdm-install.fish, -update.fish, -uninstall.fish, -autologin.fish: /usr/share/fish/vendor_completions.d scripts derived from --help
 ├── dotfiles/
 │   ├── .gpg-agent-gnome
 │   ├── lightxdm-gpg-agent-tty.desktop
@@ -145,8 +147,15 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   (`source: completions/bash`, `destination: usr/share/bash-completion/completions`,
   `permissions: read-only`) installs the four `0644` bash completion files (`lightxdm-install`
   defines `_lightxdm_complete` from each command's cached `--help` output; the other three source it
-  and register `complete -F`), verified by `CONDITIONAL_MAPPINGS` in `tests/check_repo_integrity.py`
-  and listed in `lint.sh` `scripts=()`.
+  and register `complete -F`), `completions_zsh:` (`source: completions/zsh`,
+  `destination: usr/share/zsh/site-functions`, `permissions: read-only`) installs `0644` `_lightxdm`
+  (`#compdef` for all four launchers), and `completions_fish:` (`source: completions/fish`,
+  `destination: usr/share/fish/vendor_completions.d`, `permissions: read-only`) installs the four
+  `0644` `lightxdm-*.fish` files (`lightxdm-install.fish` defines `__lightxdm_complete`; the other
+  three source it from `(status dirname)` and register `complete -c`), all verified by
+  `CONDITIONAL_MAPPINGS` in `tests/check_repo_integrity.py`; bash completions are listed in `lint.sh`
+  `scripts=()`, and `lint.sh` checks `completions/zsh` with `zsh -n` and `completions/fish` with
+  `fish --no-execute` when those shells are installed.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
   `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `lib/desktops.sh`, `lib/pam.sh`,

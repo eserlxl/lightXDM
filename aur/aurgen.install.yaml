@@ -81,6 +81,20 @@ completions:
   permissions: read-only
   exclude: []
 
+# Zsh tab completion for the lightxdm-* launchers
+completions_zsh:
+  source: completions/zsh
+  destination: usr/share/zsh/site-functions
+  permissions: read-only
+  exclude: []
+
+# Fish tab completion for the lightxdm-* launchers
+completions_fish:
+  source: completions/fish
+  destination: usr/share/fish/vendor_completions.d
+  permissions: read-only
+  exclude: []
+
 # AUR Integration Configuration
 aur_integration:
   # Local AUR repositories directory
