@@ -6539,6 +6539,11 @@ if [[ -f ~/.gpg-agent-gnome ]]; then
   source ~/.gpg-agent-gnome
 fi
 
+# Compositors started from a TTY often do not update the activation environment themselves.
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK}
+fi
+
 exec sway
 EOF
 : >"$STUB_LOG"
@@ -6569,7 +6574,7 @@ else
   fail "init custom Wayland overwrite refusal (status=$status, output=$output)"
 fi
 
-# Custom Wayland templates without --uwsm include guarded environment.d generator and pass bash -n; --uwsm templates do not include the generator.
+# Custom Wayland templates without --uwsm include guarded environment.d generator and activation-environment update and pass bash -n; --uwsm templates include neither.
 envgen_home="$TMP_DIR/envgen_wayland_home"
 mkdir -p "$envgen_home"
 set +e
@@ -6596,18 +6601,148 @@ fi
 
 envgen_line='lightxdm_envgen=/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator'
 # shellcheck disable=SC2016  # the template lines are matched literally
+dbus_act_line='  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK}'
+mywm_gpg_ln="$(grep -Fxn -m1 -- '  source ~/.gpg-agent-gnome' "$mywm_tmpl" 2>/dev/null | cut -d: -f1 || true)"
+mywm_dbus_ln="$(grep -Fxn -m1 -- "$dbus_act_line" "$mywm_tmpl" 2>/dev/null | cut -d: -f1 || true)"
+mywm_exec_ln="$(grep -Fxn -m1 -- 'exec mywm' "$mywm_tmpl" 2>/dev/null | cut -d: -f1 || true)"
+# shellcheck disable=SC2016  # the template lines are matched literally
 if [[ $status -eq 0 && -f "$mywm_tmpl" && $mywm_syntax -eq 0 &&
-  $status_uwsm -eq 0 && -f "$uwsm_mywm_tmpl" && $uwsm_mywm_syntax -eq 0 ]] &&
+  $status_uwsm -eq 0 && -f "$uwsm_mywm_tmpl" && $uwsm_mywm_syntax -eq 0 &&
+  -n "$mywm_gpg_ln" && -n "$mywm_dbus_ln" && -n "$mywm_exec_ln" &&
+  $mywm_gpg_ln -lt $mywm_dbus_ln && $mywm_dbus_ln -lt $mywm_exec_ln ]] &&
   grep -Fxq "$envgen_line" "$mywm_tmpl" &&
   grep -Fxq 'if [ -x "$lightxdm_envgen" ]; then' "$mywm_tmpl" &&
   grep -Fxq '  set -a' "$mywm_tmpl" &&
   grep -Fxq '  eval "$("$lightxdm_envgen")"' "$mywm_tmpl" &&
   grep -Fxq '  set +a' "$mywm_tmpl" &&
   grep -Fxq 'fi' "$mywm_tmpl" &&
-  ! grep -Fq "$envgen_line" "$uwsm_mywm_tmpl"; then
-  pass "custom Wayland template loads environment.d variables and passes bash -n, while --uwsm does not"
+  grep -Fxq 'if command -v dbus-update-activation-environment >/dev/null 2>&1; then' "$mywm_tmpl" &&
+  grep -Fxq -- "$dbus_act_line" "$mywm_tmpl" &&
+  ! grep -Fq "$envgen_line" "$uwsm_mywm_tmpl" &&
+  ! grep -Fq 'dbus-update-activation-environment' "$uwsm_mywm_tmpl"; then
+  pass "custom Wayland template loads environment.d variables, updates activation environment before exec, and passes bash -n, while --uwsm does neither"
 else
-  fail "custom Wayland environment.d template check (status=$status, syntax=$mywm_syntax, uwsm_status=$status_uwsm, uwsm_syntax=$uwsm_mywm_syntax, uwsm_out=$output_uwsm)"
+  fail "custom Wayland environment.d/activation template check (status=$status, syntax=$mywm_syntax, lines=$mywm_gpg_ln/$mywm_dbus_ln/$mywm_exec_ln, uwsm_status=$status_uwsm, uwsm_syntax=$uwsm_mywm_syntax, uwsm_out=$output_uwsm)"
+fi
+
+# Running a rendered custom Wayland template updates the activation environment (with SSH_AUTH_SOCK only when set) before exec'ing the compositor, and starts the compositor unchanged when dbus-update-activation-environment is absent.
+wl_act_dir="$TMP_DIR/wayland_activation_env"
+wl_act_home="$wl_act_dir/home"
+wl_act_empty_home="$wl_act_dir/empty_home"
+wl_act_nodbus_home="$wl_act_dir/nodbus_home"
+wl_act_bin="$wl_act_dir/bin"
+wl_act_nodbus_bin="$wl_act_dir/nodbus_bin"
+wl_act_log="$wl_act_dir/calls.log"
+wl_act_err="$wl_act_dir/stderr.log"
+wl_act_pid_file="$wl_act_dir/subshell.pid"
+mkdir -p "$wl_act_home/.config/environment.d" "$wl_act_empty_home/.config/environment.d" \
+  "$wl_act_nodbus_home/.config/environment.d" "$wl_act_bin" "$wl_act_nodbus_bin"
+cat >"$wl_act_home/.gpg-agent-gnome" <<'EOF'
+export SSH_AUTH_SOCK="/tmp/wayland-gpg-ssh.sock"
+echo "gpg-agent-gnome" >>"$WL_ACT_LOG"
+EOF
+cat >"$wl_act_bin/dbus-update-activation-environment" <<'EOF'
+#!/bin/bash
+printf 'dbus-update-activation-environment %s|DESKTOP_SESSION=%s|XDG_CURRENT_DESKTOP=%s|XDG_SESSION_TYPE=%s|SSH_AUTH_SOCK=%s\n' \
+  "$*" \
+  "${DESKTOP_SESSION-<unset>}" \
+  "${XDG_CURRENT_DESKTOP-<unset>}" \
+  "${XDG_SESSION_TYPE-<unset>}" \
+  "${SSH_AUTH_SOCK-<unset>}" >>"$WL_ACT_LOG"
+EOF
+cat >"$wl_act_bin/mywm" <<'EOF'
+#!/bin/bash
+printf 'compositor:mywm|pid=%s|DESKTOP_SESSION=%s|XDG_CURRENT_DESKTOP=%s|XDG_SESSION_TYPE=%s|SSH_AUTH_SOCK=%s\n' \
+  "$$" \
+  "${DESKTOP_SESSION-<unset>}" \
+  "${XDG_CURRENT_DESKTOP-<unset>}" \
+  "${XDG_SESSION_TYPE-<unset>}" \
+  "${SSH_AUTH_SOCK-<unset>}" >>"$WL_ACT_LOG"
+EOF
+chmod +x "$wl_act_bin/dbus-update-activation-environment" "$wl_act_bin/mywm"
+ln -sf "$(command -v bash)" "$wl_act_bin/bash"
+ln -sf "$(command -v bash)" "$wl_act_nodbus_bin/bash"
+ln -sf "$wl_act_bin/mywm" "$wl_act_nodbus_bin/mywm"
+# Keep our stub PATH even on hosts whose /etc/environment sets PATH and has systemd's environment.d generator.
+printf 'PATH="%s"\n' "$wl_act_bin" >"$wl_act_home/.config/environment.d/zzzz-lightxdm-test.conf"
+printf 'PATH="%s"\n' "$wl_act_bin" >"$wl_act_empty_home/.config/environment.d/zzzz-lightxdm-test.conf"
+printf 'PATH="%s"\n' "$wl_act_nodbus_bin" >"$wl_act_nodbus_home/.config/environment.d/zzzz-lightxdm-test.conf"
+
+# 1) SSH_AUTH_SOCK set by ~/.gpg-agent-gnome: stub receives SSH_AUTH_SOCK before compositor runs.
+: >"$wl_act_log"
+: >"$wl_act_err"
+: >"$wl_act_pid_file"
+set +e
+(
+  exec 2>"$wl_act_err"
+  echo "$BASHPID" >"$wl_act_pid_file"
+  export HOME="$wl_act_home"
+  export XDG_CONFIG_HOME="$wl_act_home/.config"
+  export PATH="$wl_act_bin"
+  export WL_ACT_LOG="$wl_act_log"
+  unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
+  exec bash "$mywm_tmpl"
+)
+wl_act_ssh_status=$?
+set -e
+wl_act_ssh_pid="$(cat "$wl_act_pid_file")"
+wl_act_ssh_log="$(cat "$wl_act_log")"
+wl_act_ssh_err="$(cat "$wl_act_err")"
+wl_act_ssh_expected=$'gpg-agent-gnome\n'
+wl_act_ssh_expected+='dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE SSH_AUTH_SOCK|DESKTOP_SESSION=mywm|XDG_CURRENT_DESKTOP=mywm|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=/tmp/wayland-gpg-ssh.sock'$'\n'
+wl_act_ssh_expected+="compositor:mywm|pid=$wl_act_ssh_pid|DESKTOP_SESSION=mywm|XDG_CURRENT_DESKTOP=mywm|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=/tmp/wayland-gpg-ssh.sock"
+
+# 2) SSH_AUTH_SOCK unset (no ~/.gpg-agent-gnome): stub omits SSH_AUTH_SOCK before compositor runs.
+: >"$wl_act_log"
+: >"$wl_act_err"
+: >"$wl_act_pid_file"
+set +e
+(
+  exec 2>"$wl_act_err"
+  echo "$BASHPID" >"$wl_act_pid_file"
+  export HOME="$wl_act_empty_home"
+  export XDG_CONFIG_HOME="$wl_act_empty_home/.config"
+  export PATH="$wl_act_bin"
+  export WL_ACT_LOG="$wl_act_log"
+  unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
+  exec bash "$mywm_tmpl"
+)
+wl_act_nossh_status=$?
+set -e
+wl_act_nossh_pid="$(cat "$wl_act_pid_file")"
+wl_act_nossh_log="$(cat "$wl_act_log")"
+wl_act_nossh_err="$(cat "$wl_act_err")"
+wl_act_nossh_expected='dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE|DESKTOP_SESSION=mywm|XDG_CURRENT_DESKTOP=mywm|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=<unset>'$'\n'
+wl_act_nossh_expected+="compositor:mywm|pid=$wl_act_nossh_pid|DESKTOP_SESSION=mywm|XDG_CURRENT_DESKTOP=mywm|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=<unset>"
+
+# 3) Without dbus-update-activation-environment on PATH: compositor starts unchanged without error.
+: >"$wl_act_log"
+: >"$wl_act_err"
+: >"$wl_act_pid_file"
+set +e
+(
+  exec 2>"$wl_act_err"
+  echo "$BASHPID" >"$wl_act_pid_file"
+  export HOME="$wl_act_nodbus_home"
+  export XDG_CONFIG_HOME="$wl_act_nodbus_home/.config"
+  export PATH="$wl_act_nodbus_bin"
+  export WL_ACT_LOG="$wl_act_log"
+  unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
+  exec bash "$mywm_tmpl"
+)
+wl_act_nodbus_status=$?
+set -e
+wl_act_nodbus_pid="$(cat "$wl_act_pid_file")"
+wl_act_nodbus_log="$(cat "$wl_act_log")"
+wl_act_nodbus_err="$(cat "$wl_act_err")"
+wl_act_nodbus_expected="compositor:mywm|pid=$wl_act_nodbus_pid|DESKTOP_SESSION=mywm|XDG_CURRENT_DESKTOP=mywm|XDG_SESSION_TYPE=wayland|SSH_AUTH_SOCK=<unset>"
+
+if [[ $wl_act_ssh_status -eq 0 && -z "$wl_act_ssh_err" && "$wl_act_ssh_log" == "$wl_act_ssh_expected" &&
+  $wl_act_nossh_status -eq 0 && -z "$wl_act_nossh_err" && "$wl_act_nossh_log" == "$wl_act_nossh_expected" &&
+  $wl_act_nodbus_status -eq 0 && -z "$wl_act_nodbus_err" && "$wl_act_nodbus_log" == "$wl_act_nodbus_expected" ]]; then
+  pass "custom Wayland template updates the activation environment (with SSH_AUTH_SOCK only when set) before exec and skips when dbus-update-activation-environment is absent"
+else
+  fail "custom Wayland activation environment runtime (ssh=$wl_act_ssh_status:$wl_act_ssh_err:$wl_act_ssh_log | nossh=$wl_act_nossh_status:$wl_act_nossh_err:$wl_act_nossh_log | nodbus=$wl_act_nodbus_status:$wl_act_nodbus_err:$wl_act_nodbus_log)"
 fi
 
 # A custom id keeps one session template: --init-template refuses to add the sibling.

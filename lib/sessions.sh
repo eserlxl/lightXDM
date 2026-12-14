@@ -1067,6 +1067,11 @@ if [[ -f ~/.gpg-agent-gnome ]]; then
   source ~/.gpg-agent-gnome
 fi
 
+# Compositors started from a TTY often do not update the activation environment themselves.
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE \${SSH_AUTH_SOCK:+SSH_AUTH_SOCK}
+fi
+
 $exec_line
 EOF
         fi
