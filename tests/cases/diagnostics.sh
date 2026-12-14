@@ -501,6 +501,272 @@ else
   fail "install.sh --preflight display-manager autologin: $pf_dm_auto_out"
 fi
 
+# --preflight and --preflight --json prefer an enabled display manager's default/autologin session
+# (or user-owned regular ~/.dmrc fallback) when it maps to a detected desktop or ready custom session.
+pf_dm_session_case() (
+  local root="$preflight_dir/dm_session_fixtures"
+  local home="$root/home" bin="$root/bin" sess="$root/sess"
+  local sddm_dir="$root/sddm.conf.d" sddm_file="$root/sddm.conf"
+  local lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
+  local dm_state="$root/disabled-display-managers"
+  local out="" js="" rc=0 jrc=0 err="" want_detail=""
+  rm -rf "$root"
+  mkdir -p "$home" "$bin" "$sddm_dir" "$root/empty-sddm.d" "$root/empty_sess/usr/share/xsessions" \
+    "$root/empty_sess/usr/share/wayland-sessions" \
+    "$sess/usr/share/wayland-sessions" "$sess/usr/share/xsessions" "$sess/usr/bin"
+  : >"$preflight_log"
+
+  cat >"$bin/pacman" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKGS:-}" ]; then
+  case " ${PREFLIGHT_PKGS} " in
+    *" ${3:-} "*) exit 0 ;;
+  esac
+fi
+exit 1
+EOF
+  printf '#!/bin/sh\nexit 0\n' >"$bin/startx"
+  chmod +x "$bin/pacman" "$bin/startx"
+
+  printf '#!/bin/sh\nexit 0\n' >"$sess/usr/bin/fake-alpha"
+  printf '#!/bin/sh\nexit 0\n' >"$sess/usr/bin/fake-hyprland"
+  chmod +x "$sess/usr/bin/fake-alpha" "$sess/usr/bin/fake-hyprland"
+  printf '%s\n' '[Desktop Entry]' 'Name=Alpha WM' 'Exec=/usr/bin/fake-alpha' \
+    >"$sess/usr/share/wayland-sessions/alpha.desktop"
+  printf '%s\n' '[Desktop Entry]' 'Name=Hyprland' 'Exec=/usr/bin/fake-hyprland' \
+    >"$sess/usr/share/wayland-sessions/hyprland.desktop"
+
+  run_pf_sess() {
+    local mode="$1" dm="$2" pkgs="$3"
+    shift 3
+    local -a base_env=(
+      HOME="$home" USER=testuser PATH="$bin:$preflight_bin"
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKGS="$pkgs" PREFLIGHT_DM="$dm"
+      "${preflight_env[@]}"
+      DM_STATE_FILE="$dm_state"
+      SESSION_ROOT="$root/empty_sess"
+      SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/no-sddm.conf"
+      LIGHTDM_CONF="$root/no-lightdm.conf"
+      GDM_CUSTOM_CONF="$root/no-gdm.conf"
+      LXDM_CONF="$root/no-lxdm.conf"
+    )
+    if [[ "$mode" == json ]]; then
+      env -i "${base_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$root/json.err"
+    else
+      env -i "${base_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1
+    fi
+  }
+
+  assert_dm_sess_builtin() {
+    local label="$1" dm="$2" want_id="$3" pkgs="$4"
+    shift 4
+    want_detail="$dm starts $want_id — suggested --de $want_id"
+    rc=0 jrc=0
+    out="$(run_pf_sess prose "${dm}.service" "$pkgs" "$@")" || rc=$?
+    js="$(run_pf_sess json "${dm}.service" "$pkgs" "$@")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" != *"Display manager session: $want_detail"* ||
+      "$out" != *"Next step: $CMD_INSTALL --dry-run --de $want_id"* ||
+      "$out" != *"Preflight: PASS"* ]] ||
+      ! JSON_OUT="$js" WANT_DM="$dm" WANT_ID="$want_id" WANT_DETAIL="$want_detail" \
+        PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+dm, want_id = os.environ["WANT_DM"], os.environ["WANT_ID"]
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+assert d["enabled_display_managers"] == [dm], d
+assert d["display_manager_session"] == {"display_manager": dm, "id": want_id, "entry": None}, d
+assert f"--dry-run --de {want_id}" in (d["next_step"] or ""), d
+chk = {c["name"]: c for c in d["checks"]}["Display manager session"]
+assert chk["status"] == "info" and chk["detail"] == os.environ["WANT_DETAIL"], chk
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+      return 1
+    fi
+  }
+
+  assert_dm_sess_none() {
+    local label="$1" dm_unit="$2" pkgs="$3" want_default="$4"
+    shift 4
+    rc=0 jrc=0
+    out="$(run_pf_sess prose "$dm_unit" "$pkgs" "$@")" || rc=$?
+    js="$(run_pf_sess json "$dm_unit" "$pkgs" "$@")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" == *"Display manager session"* || "$out" == *"Permission denied"* ||
+      "$out" != *"Next step: $CMD_INSTALL --dry-run --de $want_default"* ||
+      "$out" != *"Preflight: PASS"* ]] ||
+      ! JSON_OUT="$js" WANT_DEFAULT="$want_default" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+assert d["display_manager_session"] is None, d
+assert f"--dry-run --de {os.environ['WANT_DEFAULT']}" in (d["next_step"] or ""), d
+assert all(c["name"] != "Display manager session" for c in d["checks"]), d["checks"]
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+      return 1
+    fi
+  }
+
+  # 1. SDDM Session=i3.desktop with plasma+i3 detected -> next_step names --de i3, row present, JSON set.
+  printf '[Autologin]\nSession=i3.desktop\n' >"$sddm_dir/autologin.conf"
+  assert_dm_sess_builtin "sddm-i3-over-plasma" sddm i3 "plasma-desktop i3-wm" \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  # 2. LightDM user-session, autologin-session precedence over user-session, and [SeatDefaults].
+  printf '[Seat:*]\nuser-session=i3.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-user-session-i3" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-session=i3-with-shmlog.desktop\nuser-session=plasmawayland.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-autologin-session-beats-user" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[SeatDefaults]\nuser-session=LXDE.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-seatdefaults-lxde" lightdm lxde "plasma-desktop lxde-common" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  # 3. Direct mapping table check across all built-in stems and non-portable rejections.
+  local pair raw_stem want_id got_id="" got_entry=""
+  local -a _CUSTOM_SESSION_ENTRIES=()
+  for pair in \
+    plasma:plasma plasmax11:plasma plasmawayland.desktop:plasma \
+    gnome:gnome gnome-xorg:gnome gnome-wayland.desktop:gnome \
+    budgie-desktop.desktop:budgie budgie:budgie \
+    LXDE.desktop:lxde lxde:lxde \
+    cinnamon:cinnamon cinnamon2d.desktop:cinnamon \
+    i3:i3 i3-with-shmlog.desktop:i3 \
+    xfce.desktop:xfce lxqt:lxqt mate.desktop:mate; do
+    raw_stem="${pair%%:*}"
+    want_id="${pair#*:}"
+    printf '[Autologin]\nSession=%s\n' "$raw_stem" >"$sddm_file"
+    if ! HOME="$home" SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$sddm_file" \
+      dm_default_session sddm got_id got_entry || [[ "$got_id" != "$want_id" || -n "$got_entry" ]]; then
+      echo "mapping failed for $raw_stem: got_id=$got_id want_id=$want_id got_entry=$got_entry"
+      return 1
+    fi
+  done
+  for raw_stem in 'i3;evil' '../i3' '/usr/share/xsessions/i3.desktop' '-i3' '.desktop' 'unknown-wm.desktop'; do
+    printf '[Autologin]\nSession=%s\n' "$raw_stem" >"$sddm_file"
+    if HOME="$home" SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$sddm_file" \
+      dm_default_session sddm got_id got_entry; then
+      echo "expected rejection for $raw_stem, got id=$got_id entry=$got_entry"
+      return 1
+    fi
+  done
+  rm -f "$sddm_file"
+
+  # 4. GDM and LXDM contribute only through a user-owned regular ~/.dmrc (not GDM_CUSTOM_CONF/LXDM_CONF).
+  printf '[Desktop]\nSession=i3.desktop\n' >"$gdm_file"
+  printf '[Desktop]\nSession=i3.desktop\n' >"$lxdm_file"
+  assert_dm_sess_none "gdm-ignores-custom-conf" gdm.service "plasma-desktop i3-wm" plasma \
+    GDM_CUSTOM_CONF="$gdm_file" || return 1
+  assert_dm_sess_none "lxdm-ignores-lxdm-conf" lxdm.service "plasma-desktop i3-wm" plasma \
+    LXDM_CONF="$lxdm_file" || return 1
+
+  printf '[Desktop]\nSession=i3.desktop\n' >"$home/.dmrc"
+  assert_dm_sess_builtin "gdm-dmrc-fallback" gdm i3 "plasma-desktop i3-wm" \
+    GDM_CUSTOM_CONF="$gdm_file" || return 1
+  assert_dm_sess_builtin "lxdm-dmrc-fallback" lxdm i3 "plasma-desktop i3-wm" \
+    LXDM_CONF="$lxdm_file" || return 1
+  rm -f "$home/.dmrc"
+
+  # 5. Ready custom session match (both alone with another custom session and alongside built-in plasma).
+  local hypr_entry="$sess/usr/share/wayland-sessions/hyprland.desktop"
+  printf '[Autologin]\nSession=hyprland.desktop\n' >"$sddm_dir/autologin.conf"
+  local custom_pkgs
+  for custom_pkgs in "" "plasma-desktop"; do
+    rc=0 jrc=0
+    out="$(run_pf_sess prose sddm.service "$custom_pkgs" \
+      SESSION_ROOT="$sess" SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf")" || rc=$?
+    js="$(run_pf_sess json sddm.service "$custom_pkgs" \
+      SESSION_ROOT="$sess" SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" != *"Display manager session: sddm starts hyprland — suggested --install-session $hypr_entry --wayland"* ||
+      "$out" != *"Next step: $CMD_INSTALL --install-session $hypr_entry --wayland --dry-run"* ]] ||
+      ! JSON_OUT="$js" WANT_ENTRY="$hypr_entry" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+entry = os.environ["WANT_ENTRY"]
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+assert d["display_manager_session"] == {"display_manager": "sddm", "id": "hyprland", "entry": entry}, d
+assert f"--install-session {entry} --wayland --dry-run" in (d["next_step"] or ""), d
+chk = {c["name"]: c for c in d["checks"]}["Display manager session"]
+assert chk["status"] == "info" and entry in chk["detail"], chk
+PY
+    then
+      echo "sddm-custom-hyprland (pkgs='$custom_pkgs') failed: rc=$rc/$jrc err=$err out=$out json=$js"
+      return 1
+    fi
+  done
+
+  # 6. Unknown session, un-detected built-in, symlinked ~/.dmrc, symlinked/unreadable DM config, non-enabled DM.
+  printf '[Autologin]\nSession=unknown-wm.desktop\n' >"$sddm_dir/autologin.conf"
+  assert_dm_sess_none "sddm-unknown-session" sddm.service "plasma-desktop i3-wm" plasma \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  printf '[Autologin]\nSession=xfce.desktop\n' >"$sddm_dir/autologin.conf"
+  assert_dm_sess_none "sddm-uninstalled-builtin" sddm.service "plasma-desktop i3-wm" plasma \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  printf '[Desktop]\nSession=i3.desktop\n' >"$root/real-dmrc"
+  ln -s "$root/real-dmrc" "$home/.dmrc"
+  assert_dm_sess_none "symlinked-dmrc-gdm" gdm.service "plasma-desktop i3-wm" plasma || return 1
+  assert_dm_sess_none "symlinked-dmrc-sddm" sddm.service "plasma-desktop i3-wm" plasma || return 1
+  rm -f "$home/.dmrc"
+
+  rm -f "$sddm_dir"/*.conf
+  printf '[Autologin]\nSession=i3.desktop\n' >"$root/real-sddm-sess.conf"
+  ln -s "$root/real-sddm-sess.conf" "$sddm_dir/autologin.conf"
+  assert_dm_sess_none "sddm-symlink-session-conf" sddm.service "plasma-desktop i3-wm" plasma \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  rm -f "$sddm_dir/autologin.conf"
+
+  if [[ $EUID -ne 0 ]]; then
+    printf '[Seat:*]\nuser-session=i3.desktop\n' >"$lightdm_file"
+    chmod 000 "$lightdm_file"
+    assert_dm_sess_none "lightdm-unreadable-conf" lightdm.service "plasma-desktop i3-wm" plasma \
+      LIGHTDM_CONF="$lightdm_file" || {
+      chmod 600 "$lightdm_file"
+      return 1
+    }
+    chmod 600 "$lightdm_file"
+  fi
+
+  printf '[Autologin]\nSession=i3.desktop\n' >"$sddm_dir/autologin.conf"
+  printf '[Desktop]\nSession=i3.desktop\n' >"$home/.dmrc"
+  assert_dm_sess_none "non-enabled-dm-none" "" "plasma-desktop i3-wm" plasma \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  rm -f "$home/.dmrc"
+  assert_dm_sess_none "non-enabled-dm-other" lightdm.service "plasma-desktop i3-wm" plasma \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  # Trace check: with no enabled DM, neither dm_autologin_user nor dm_default_session is called.
+  local trace_file="$root/no_dm_sess.trace"
+  env -i HOME="$home" USER=testuser PATH="$bin:$preflight_bin" \
+    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKGS="plasma-desktop i3-wm" PREFLIGHT_DM="" \
+    "${preflight_env[@]}" DM_STATE_FILE="$dm_state" SESSION_ROOT="$root/empty_sess" \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
+    LIGHTDM_CONF="$root/no-lightdm.conf" GDM_CUSTOM_CONF="$root/no-gdm.conf" LXDM_CONF="$root/no-lxdm.conf" \
+    PS4='+ ' "$preflight_bash" -x "$REPO_ROOT/install.sh" --preflight >/dev/null 2>"$trace_file" || return 1
+  if grep -Eq 'dm_autologin_user|dm_default_session' "$trace_file"; then
+    echo "no-dm trace unexpectedly called dm_autologin_user or dm_default_session"
+    return 1
+  fi
+)
+if pf_dm_sess_out="$(pf_dm_session_case 2>&1)"; then
+  pass "install.sh --preflight and --preflight --json prefer enabled display-manager default session (built-in, custom, ~/.dmrc fallback, safety checks)"
+else
+  fail "install.sh --preflight display-manager session: $pf_dm_sess_out"
+fi
+
 doctor_dir="$TMP_DIR/doctor_test"
 doctor_home="$doctor_dir/home"
 doctor_state="$doctor_dir/state"

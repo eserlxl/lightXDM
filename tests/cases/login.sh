@@ -605,6 +605,115 @@ else
   fail "install.sh --guided display-manager autologin: $guided_dm_auto_out"
 fi
 
+# --guided Step 1 moves the enabled DM's mapped built-in or custom session to position 1 with "(your current <dm> session)".
+guided_dm_session_case() (
+  local root="$guided_case/dm_session"
+  local home="$root/home" sddm_dir="$root/sddm.conf.d" lightdm_file="$root/lightdm.conf"
+  local dm_state="$root/disabled-display-managers"
+  local out="" rc=0
+  rm -rf "$root"
+  mkdir -p "$home" "$sddm_dir" "$root/empty-sddm.d"
+  : >"$guided_case/sudo.log"
+
+  run_guided_dm_sess() {
+    local input="$1" sess="$2" pkgs="$3" dm="$4"
+    shift 4
+    printf '%b' "$input" | env HOME="$home" USER=testuser PATH="$guided_case/bin" \
+      GUIDED_SHELL=/bin/bash GUIDED_PKGS="$pkgs" GUIDED_DM="$dm" \
+      SESSION_ROOT="$guided_case/$sess" \
+      DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+      DM_STATE_FILE="$dm_state" \
+      SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/no-sddm.conf" \
+      LIGHTDM_CONF="$root/no-lightdm.conf" \
+      GDM_CUSTOM_CONF="$root/no-gdm.conf" \
+      LXDM_CONF="$root/no-lxdm.conf" \
+      "$@" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1
+  }
+
+  # 1. SDDM Session=i3.desktop with plasma+i3 detected -> entry 1 is i3 with suffix, picking 1 selects --de i3.
+  printf '[Autologin]\nSession=i3.desktop\n' >"$sddm_dir/autologin.conf"
+  local want_sddm_menu="  1) i3 (detected built-in desktop) (your current sddm session)
+  2) plasma (detected built-in desktop)
+  3) Choose another built-in desktop to install packages for"
+  rc=0
+  out="$(run_guided_dm_sess '1\n1\n' empty_sess "plasma-desktop i3-wm" sddm.service \
+    SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$want_sddm_menu"* ||
+    "$out" != *"Display manager session: sddm starts i3 — suggested --de i3"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de i3 --password-login"$'\n'* ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "sddm i3 reorder failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2. LightDM user-session=i3.desktop -> entry 1 is i3 with "(your current lightdm session)".
+  printf '[Seat:*]\nuser-session=i3.desktop\n' >"$lightdm_file"
+  local want_lightdm_menu="  1) i3 (detected built-in desktop) (your current lightdm session)
+  2) plasma (detected built-in desktop)
+  3) Choose another built-in desktop to install packages for"
+  rc=0
+  out="$(run_guided_dm_sess 'q\n' empty_sess "plasma-desktop i3-wm" lightdm.service \
+    LIGHTDM_CONF="$lightdm_file")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$want_lightdm_menu"* || -s "$guided_case/sudo.log" ]]; then
+    echo "lightdm i3 reorder failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 3. Custom session promoted ahead of built-in desktops with suffix; picking 1 selects --install-session.
+  printf '[Autologin]\nSession=hyprland.desktop\n' >"$sddm_dir/autologin.conf"
+  local hypr_entry="$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop"
+  local want_custom_menu="  1) Hyprland ($hypr_entry — ready custom wayland session) (your current sddm session)
+  2) plasma (detected built-in desktop)
+  3) i3 (detected built-in desktop)
+  4) Choose another built-in desktop to install packages for"
+  rc=0
+  out="$(run_guided_dm_sess '1\n1\n' sess "plasma-desktop i3-wm" sddm.service \
+    SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$want_custom_menu"* ||
+    "$out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --password-login"$'\n'* ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "sddm custom hyprland reorder failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 4. Unknown session, symlinked ~/.dmrc, and non-enabled DM keep plasma first without suffix.
+  local want_default_menu="  1) plasma (detected built-in desktop)
+  2) i3 (detected built-in desktop)
+  3) Choose another built-in desktop to install packages for"
+  printf '[Autologin]\nSession=unknown-wm.desktop\n' >"$sddm_dir/autologin.conf"
+  rc=0
+  out="$(run_guided_dm_sess 'q\n' empty_sess "plasma-desktop i3-wm" sddm.service \
+    SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$want_default_menu"* || "$out" == *"your current"* ]]; then
+    echo "unknown session changed guided menu (rc=$rc): $out"
+    return 1
+  fi
+
+  printf '[Desktop]\nSession=i3.desktop\n' >"$root/real-dmrc"
+  ln -s "$root/real-dmrc" "$home/.dmrc"
+  rc=0
+  out="$(run_guided_dm_sess 'q\n' empty_sess "plasma-desktop i3-wm" gdm.service)" || rc=$?
+  rm -f "$home/.dmrc"
+  if [[ $rc -ne 0 || "$out" != *"$want_default_menu"* || "$out" == *"your current"* ]]; then
+    echo "symlinked dmrc changed guided menu (rc=$rc): $out"
+    return 1
+  fi
+
+  printf '[Autologin]\nSession=i3.desktop\n' >"$sddm_dir/autologin.conf"
+  rc=0
+  out="$(run_guided_dm_sess 'q\n' empty_sess "plasma-desktop i3-wm" "" \
+    SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$want_default_menu"* || "$out" == *"your current"* ]]; then
+    echo "non-enabled dm changed guided menu (rc=$rc): $out"
+    return 1
+  fi
+)
+if guided_dm_sess_out="$(guided_dm_session_case 2>&1)"; then
+  pass "install.sh --guided Step 1 promotes enabled display-manager session to position 1 with suffix"
+else
+  fail "install.sh --guided display-manager session: $guided_dm_sess_out"
+fi
+
 # Non-owner and unowned --guided runs skip Step 2 and shared login flags while fresh-machine installs keep them.
 guided_owner_case() (
   local root="$guided_case/owner_cases" other_uid="$((EUID + 1))"

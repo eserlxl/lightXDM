@@ -8,16 +8,20 @@ run_preflight() {
   local detected_des=()
   local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
   local _PREFLIGHT_DM_AUTOLOGIN_DM="" _PREFLIGHT_DM_AUTOLOGIN_USER=""
+  local _PREFLIGHT_DM_SESSION_DM="" _PREFLIGHT_DM_SESSION_ID="" _PREFLIGHT_DM_SESSION_ENTRY=""
   run_preflight_checks "$@"
 }
 
-# Fill the caller's detected_des, _CUSTOM_SESSION_* and _PREFLIGHT_DM_AUTOLOGIN_* state during preflight for reuse by the guided menu.
+# Fill the caller's detected_des, _CUSTOM_SESSION_*, _PREFLIGHT_DM_AUTOLOGIN_* and _PREFLIGHT_DM_SESSION_* state during preflight for reuse by the guided menu.
 run_preflight_checks() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
   _DIAG_CHECKS=()
   _PREFLIGHT_DM_AUTOLOGIN_DM=""
   _PREFLIGHT_DM_AUTOLOGIN_USER=""
+  _PREFLIGHT_DM_SESSION_DM=""
+  _PREFLIGHT_DM_SESSION_ID=""
+  _PREFLIGHT_DM_SESSION_ENTRY=""
 
   local blockers=0 warnings=0 diag_msg="" install_cmd=""
   install_cmd="$(script_cmd install.sh)"
@@ -110,6 +114,8 @@ run_preflight_checks() {
     blockers=$((blockers + 1))
   fi
 
+  collect_ready_custom_sessions
+
   local enabled_dms=()
   if [[ $have_systemctl -eq 1 ]]; then
     diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
@@ -152,15 +158,23 @@ run_preflight_checks() {
       diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
     fi
 
-    if [[ -n "$current_user" && ${#enabled_dms[@]} -gt 0 ]]; then
-      local enabled_dm dm_auto_user=""
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      local enabled_dm dm_auto_user="" dm_sess_id="" dm_sess_entry=""
       for enabled_dm in "${enabled_dms[@]}"; do
-        if dm_autologin_user "$enabled_dm" dm_auto_user && [[ "$dm_auto_user" == "$current_user" ]]; then
+        if [[ -z "$_PREFLIGHT_DM_AUTOLOGIN_DM" && -n "$current_user" ]] &&
+          dm_autologin_user "$enabled_dm" dm_auto_user && [[ "$dm_auto_user" == "$current_user" ]]; then
           _PREFLIGHT_DM_AUTOLOGIN_DM="$enabled_dm"
           _PREFLIGHT_DM_AUTOLOGIN_USER="$dm_auto_user"
           printf -v diag_msg '%s logs %s in without a password; to keep that on TTY1: %s --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it' \
             "$enabled_dm" "$dm_auto_user" "$install_cmd"
           diag_record_check "$json_mode" "Display manager autologin" "info" "$diag_msg" "$diag_msg"
+        fi
+        if [[ -z "$_PREFLIGHT_DM_SESSION_DM" ]] && dm_default_session "$enabled_dm" dm_sess_id dm_sess_entry; then
+          _PREFLIGHT_DM_SESSION_DM="$enabled_dm"
+          _PREFLIGHT_DM_SESSION_ID="$dm_sess_id"
+          _PREFLIGHT_DM_SESSION_ENTRY="$dm_sess_entry"
+        fi
+        if [[ ( -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" || -z "$current_user" ) && -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
           break
         fi
       done
@@ -276,7 +290,6 @@ run_preflight_checks() {
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   fi
 
-  collect_ready_custom_sessions
   local custom_session_entries=() custom_session_labels=() first_custom_type="" first_custom_entry=""
   if [[ ${#_CUSTOM_SESSION_ENTRIES[@]} -gt 0 ]]; then
     custom_session_entries=("${_CUSTOM_SESSION_ENTRIES[@]}")
@@ -285,11 +298,22 @@ run_preflight_checks() {
     first_custom_type="${_CUSTOM_SESSION_TYPES[0]}"
   fi
 
-  local custom_summary="" ci=0
+  local custom_summary="" ci=0 dm_session_matched=0 dm_custom_type=""
   for ((ci = 0; ci < ${#custom_session_labels[@]}; ci++)); do
     [[ $ci -eq 0 ]] || custom_summary+=", "
     custom_summary+="${custom_session_labels[$ci]}"
   done
+  if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+    for ((ci = 0; ci < ${#_CUSTOM_SESSION_ENTRIES[@]}; ci++)); do
+      if [[ "${_CUSTOM_SESSION_ENTRIES[$ci]}" == "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+        first_custom_entry="${_CUSTOM_SESSION_ENTRIES[$ci]}"
+        first_custom_type="${_CUSTOM_SESSION_TYPES[$ci]}"
+        dm_custom_type="$first_custom_type"
+        dm_session_matched=1
+        break
+      fi
+    done
+  fi
 
   local detected_raw="" first_de="" next_step="" hook_flag=""
   [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
@@ -298,13 +322,30 @@ run_preflight_checks() {
     if [[ -n "$detected_raw" && "$detected_raw" != "unknown" ]]; then
       mapfile -t detected_des <<<"$detected_raw"
       first_de="${detected_des[0]}"
+      if [[ -n "$_PREFLIGHT_DM_SESSION_DM" && -z "$_PREFLIGHT_DM_SESSION_ENTRY" &&
+        " ${detected_des[*]} " == *" $_PREFLIGHT_DM_SESSION_ID "* ]]; then
+        first_de="$_PREFLIGHT_DM_SESSION_ID"
+        dm_session_matched=1
+      fi
       diag_record_check "$json_mode" "Detected desktop(s)" "info" "${detected_des[*]}" "${detected_des[*]}"
       if [[ " ${detected_des[*]} " == *" gnome "* ]]; then
         diag_msg="GNOME cannot lock the screen without GDM (see $(doc_path installation.md))"
         diag_record_check "$json_mode" "GNOME note" "info" "$diag_msg" "$diag_msg"
       fi
       if [[ $blockers -eq 0 ]]; then
-        if [[ -n "$existing_de" ]]; then
+        if [[ $dm_session_matched -eq 1 && -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+          local dm_wayland_flag=""
+          if [[ "$dm_custom_type" == wayland ]]; then
+            dm_wayland_flag=" --wayland"
+          fi
+          if [[ -n "$existing_de" ]]; then
+            printf -v next_step '%s --update --dry-run   (or %s --install-session %q%s --dry-run%s)' \
+              "$install_cmd" "$install_cmd" "$first_custom_entry" "$dm_wayland_flag" "$hook_flag"
+          else
+            printf -v next_step '%s --install-session %q%s --dry-run%s   (or %s --list-sessions, or %s)' \
+              "$install_cmd" "$first_custom_entry" "$dm_wayland_flag" "$hook_flag" "$install_cmd" "$install_cmd"
+          fi
+        elif [[ -n "$existing_de" ]]; then
           printf -v next_step '%s --update --dry-run   (or %s --dry-run --de %s%s)' \
             "$install_cmd" "$install_cmd" "$first_de" "$hook_flag"
         else
@@ -329,6 +370,24 @@ run_preflight_checks() {
       fi
     fi
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
+    if [[ $dm_session_matched -eq 1 ]]; then
+      if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+        local dm_sess_wl=""
+        if [[ "$dm_custom_type" == wayland ]]; then
+          dm_sess_wl=" --wayland"
+        fi
+        printf -v diag_msg '%s starts %s — suggested --install-session %q%s' \
+          "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ENTRY" "$dm_sess_wl"
+      else
+        printf -v diag_msg '%s starts %s — suggested --de %s' \
+          "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ID"
+      fi
+      diag_record_check "$json_mode" "Display manager session" "info" "$diag_msg" "$diag_msg"
+    else
+      _PREFLIGHT_DM_SESSION_DM=""
+      _PREFLIGHT_DM_SESSION_ID=""
+      _PREFLIGHT_DM_SESSION_ENTRY=""
+    fi
     local pf_wayland_target=0
     resolve_wayland_target "$existing_de" "${detected_des[@]}" && pf_wayland_target=1
     if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == wayland ]]; then
@@ -365,6 +424,19 @@ run_preflight_checks() {
   else
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
     diag_record_check "$json_mode" "Detected desktop(s)" "skipped" "pacman unavailable"
+    if [[ $dm_session_matched -eq 1 && -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+      local dm_sess_wl=""
+      if [[ "$dm_custom_type" == wayland ]]; then
+        dm_sess_wl=" --wayland"
+      fi
+      printf -v diag_msg '%s starts %s — suggested --install-session %q%s' \
+        "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ENTRY" "$dm_sess_wl"
+      diag_record_check "$json_mode" "Display manager session" "info" "$diag_msg" "$diag_msg"
+    else
+      _PREFLIGHT_DM_SESSION_DM=""
+      _PREFLIGHT_DM_SESSION_ID=""
+      _PREFLIGHT_DM_SESSION_ENTRY=""
+    fi
     local pf_wayland_target=0
     resolve_wayland_target "$existing_de" && pf_wayland_target=1
     if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && "$first_custom_type" == wayland ]]; then
@@ -453,6 +525,13 @@ run_preflight_checks() {
         "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_DM")" "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_USER")"
     else
       printf '  "display_manager_autologin": null,\n'
+    fi
+    if [[ -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
+      printf '  "display_manager_session": {"display_manager": %s, "id": %s, "entry": %s},\n' \
+        "$(json_str "$_PREFLIGHT_DM_SESSION_DM")" "$(json_str "$_PREFLIGHT_DM_SESSION_ID")" \
+        "$(json_str_or_null "$_PREFLIGHT_DM_SESSION_ENTRY")"
+    else
+      printf '  "display_manager_session": null,\n'
     fi
     printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
     printf '  "summary": %s,\n' "$(json_str "$summary_msg")"

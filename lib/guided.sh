@@ -10,6 +10,7 @@ run_guided_wizard() {
   local detected_des=()
   local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
   local _PREFLIGHT_DM_AUTOLOGIN_DM="" _PREFLIGHT_DM_AUTOLOGIN_USER=""
+  local _PREFLIGHT_DM_SESSION_DM="" _PREFLIGHT_DM_SESSION_ID="" _PREFLIGHT_DM_SESSION_ENTRY=""
   if ! run_preflight_checks; then
     log "Preflight checks failed; resolve the blocker(s) above before running --guided."
     return 1
@@ -61,6 +62,33 @@ run_guided_wizard() {
     menu_types+=("${_CUSTOM_SESSION_TYPES[$idx]}")
     menu_labels+=("${_CUSTOM_SESSION_NAMES[$idx]} (${_CUSTOM_SESSION_ENTRIES[$idx]} — ready custom ${_CUSTOM_SESSION_TYPES[$idx]} session)")
   done
+
+  if [[ -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
+    local dm_idx=-1
+    if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
+        if [[ "${menu_kinds[$idx]}" == custom && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+          dm_idx=$idx
+          break
+        fi
+      done
+    elif [[ -n "$_PREFLIGHT_DM_SESSION_ID" ]]; then
+      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
+        if [[ "${menu_kinds[$idx]}" == builtin && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ID" ]]; then
+          dm_idx=$idx
+          break
+        fi
+      done
+    fi
+    if [[ $dm_idx -ge 0 ]]; then
+      local dm_kind="${menu_kinds[$dm_idx]}" dm_val="${menu_values[$dm_idx]}" dm_type="${menu_types[$dm_idx]}"
+      local dm_label="${menu_labels[$dm_idx]} (your current $_PREFLIGHT_DM_SESSION_DM session)"
+      menu_kinds=("$dm_kind" "${menu_kinds[@]:0:$dm_idx}" "${menu_kinds[@]:$((dm_idx + 1))}")
+      menu_values=("$dm_val" "${menu_values[@]:0:$dm_idx}" "${menu_values[@]:$((dm_idx + 1))}")
+      menu_types=("$dm_type" "${menu_types[@]:0:$dm_idx}" "${menu_types[@]:$((dm_idx + 1))}")
+      menu_labels=("$dm_label" "${menu_labels[@]:0:$dm_idx}" "${menu_labels[@]:$((dm_idx + 1))}")
+    fi
+  fi
 
   local has_discovered=0
   if [[ ${#menu_kinds[@]} -gt 0 ]]; then
