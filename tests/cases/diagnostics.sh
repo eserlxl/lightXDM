@@ -2242,6 +2242,188 @@ if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS
   doctor_report+=" pam-pwless-no-keyring rc=$doc_rc out=[$doc_out];"
 fi
 
+# (f) stop-at-keyring same-file return: sufficient pam_fprintd.so placed after login's keyring auth line gives no warning row
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+auth       sufficient pam_fprintd.so
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-after-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
+# (g) stop-at-keyring stopped=1 propagation: keyring auth rule in included file stops walking later sufficient pam_fprintd.so in login
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth required pam_unix.so\nauth optional pam_gnome_keyring.so\n' >"$doctor_etc/pam.d/system-local-login"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+auth       sufficient pam_fprintd.so
+auth       optional   pam_gnome_keyring.so
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$doctor_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-stopped-include rc=$doc_rc out=[$doc_out];"
+fi
+
+# (h) success=done control: [success=done default=ignore] pam_howdy.so warns naming pam_howdy.so
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth [success=done default=ignore] pam_howdy.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_howdy.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-success-done rc=$doc_rc out=[$doc_out];"
+fi
+
+# (i) success=0 guard: [success=0 default=ignore] pam_u2f.so is not flagged and gives no warning row
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth [success=0 default=ignore] pam_u2f.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-success-zero rc=$doc_rc out=[$doc_out];"
+fi
+
+# (j) -auth prefix strip: -auth sufficient pam_fprintd.so warns naming pam_fprintd.so
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\n-auth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-dash-auth rc=$doc_rc out=[$doc_out];"
+fi
+
+# (k) substack include branch: auth substack system-login reaches sufficient pam_fprintd.so in system-login
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth substack system-login\n' >"$doctor_etc/pam.d/system-local-login"
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-substack rc=$doc_rc out=[$doc_out];"
+fi
+
+# (l) @include directive branch: @include system-login reaches sufficient pam_fprintd.so in system-login
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\n@include system-login\n' >"$doctor_etc/pam.d/system-local-login"
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-at-include rc=$doc_rc out=[$doc_out];"
+fi
+
+# (m) backslash continuation branch: rule split with a trailing backslash warns naming pam_fprintd.so
+reset_doctor_gnome_fixture
+cat >"$doctor_etc/pam.d/system-local-login" <<'EOF'
+#%PAM-1.0
+auth sufficient \
+  pam_fprintd.so
+auth required pam_unix.so
+EOF
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-continuation rc=$doc_rc out=[$doc_out];"
+fi
+
+# (n) absolute module path strip: /usr/lib/security/pam_u2f.so is reported as pam_u2f.so
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth sufficient /usr/lib/security/pam_u2f.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_u2f.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" == *"/usr/lib/security/pam_u2f.so"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-abs-module rc=$doc_rc out=[$doc_out];"
+fi
+
+# (o) kwallet keyring detail branch: kwallet login fixture warns naming pam_kwallet5.so
+reset_doctor_gnome_fixture
+mv "$doctor_home/.gpg-agent-gnome" "$doctor_home/.gpg-agent-kwallet"
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doctor_home/.wayland-session"
+chmod 755 "$doctor_home/.wayland-session"
+mkdir -p "$doctor_root/usr/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/lib/plasma-dbus-run-session-if-needed"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_root/usr/bin/startplasma-wayland"
+chmod +x "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+printf 'kwallet\n' >"$doctor_etc/lightxdm/pam-keyring"
+cat >"$doctor_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+$PAM_KWALLET_AUTH
+session    include      system-local-login
+$PAM_KWALLET_SESSION
+EOF
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -f "$doctor_root/usr/lib/security/pam_kwallet5.so" "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_kwallet5.so needs;"* ||
+  "$doc_out" == *"pam_gnome_keyring.so"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-kwallet rc=$doc_rc out=[$doc_out];"
+fi
+
+# (p) visited-set guard: two-file include cycle with sufficient pam_fprintd.so after the cycle's include warns once
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth include login\nauth sufficient pam_fprintd.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "${doc_out#*"PAM password-less login:"}" == *"PAM password-less login:"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-visited-cycle rc=$doc_rc out=[$doc_out];"
+fi
+
 if [[ $EUID -ne 0 ]]; then
   reset_doctor_gnome_fixture
   mkdir -p "$doctor_etc/priv_pamd"
