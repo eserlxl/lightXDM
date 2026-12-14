@@ -92,11 +92,11 @@ status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 (completing Wave 4). `lib/paths.sh`, `lib/display-managers.sh` and `lib/owner.sh` are extracted
 (completing Wave 5's three seams), and `lib/verify-session.sh` is extracted (the first move of
 [Wave 6 (planned)](#wave-6-planned)). The `install_main` option loop is extracted into
-`install.sh`'s own `parse_install_args`, described under [Wave 5 (planned)](#wave-5-planned).
+`install.sh`'s own `parse_install_args`, described under [Wave 5 (complete)](#wave-5-complete).
 `uninstall.sh` sources `lib/common.sh`, `lib/uninstall-home.sh` (target-home cleanup),
 `lib/uninstall-pam.sh` (login PAM rollback), `lib/uninstall-display-managers.sh`
 (display-manager rollback) and `lib/uninstall-preview.sh` (dry-run preview collectors),
-completing [Uninstall wave 2 (planned)](#uninstall-wave-2-planned), while keeping autologin,
+completing [Uninstall wave 2 (complete)](#uninstall-wave-2-complete), while keeping autologin,
 Polkit, the `DRY_*` preview globals/helpers, the `$EUID` helpers and `main` in `uninstall.sh`.
 
 A module holds functions only, moved from its entry script unchanged; the entry script keeps its
@@ -1218,7 +1218,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
 | `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
 | `first_invalid_dm_record_unit` | `check_dm_record_units`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `show_install_status` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
-| `check_dm_record_units` | `check_dm_record_handover`, `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before sudo and any disable, when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
+| `check_dm_record_units` | `check_dm_record_handover`, `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `check_dm_record_handover` and `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `check_dm_record_handover` | `preview_install` and `install_main` (`install.sh`) | Reads `UPDATE_RUN`, `DM_STATE_FILE`; skips under `--update` and when no display manager is enabled, and refuses a readable, non-symlinked record with an invalid unit before sudo; calls `detect_enabled_dms`, `check_dm_record_units` |
 | `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
 | `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
@@ -1299,7 +1299,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `write_machine_owner` (subshell) | `set_machine_owner`, `install_main` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
 | `set_machine_owner` | `install_main` (`install.sh`, `--set-owner`, through `set_owner_cli_case` in `tests/cases/packages.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
 
-### Wave 5 (planned)
+### Wave 5 (complete)
 
 Wave 5 moves the three seams the Wave 4 sections reserve: the shared home/state path guards
 (`paths`), owner/identity, and the display-manager handover. It also records where two stray
@@ -1491,7 +1491,7 @@ phases kept in `install.sh` (`run_install_mode`, `resolve_install_desktop`, `app
   text only in `install.sh` and `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the
   phases in `install.sh` keeps every installer `$EUID` check in the patched files with no fixture
   change. (2) Under the same dynamic-scope contract as `parse_install_args` (`install.sh:718-1073`,
-  see [Wave 5 (planned)](#wave-5-planned)), all four phases read and write `install_main`'s locals
+  see [Wave 5 (complete)](#wave-5-complete)), all four phases read and write `install_main`'s locals
   (`:1076-1120`, `:1712`, `:1885`) and `main`'s locals (`:709`: `install_uid`, `shared_login`,
   `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in `install.sh` lets
   `shellcheck -x -a install.sh` see declarations and uses in one file with zero new suppressions,
@@ -1601,7 +1601,7 @@ phases kept in `install.sh` (`run_install_mode`, `resolve_install_desktop`, `app
     `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:700-701`), and `. ".../lib/{gpg,login-mode}.sh"`
     (`:703-704`).
 - **Decision: stay in `install.sh`.**
-  - **Too small and split in purpose for a new module:** adding a 24th `lib/` module (with
+  - **Too small and split in purpose for a new module:** adding a 25th `lib/` module (with
     `lint.sh`, `docs/development.md` and `check_module_docs` bookkeeping) for 54 lines of marker
     helpers (`_check_fenced_block_markers`..`_write_managed_fenced_block`, `:643-696`), 119 lines
     of Run 2, or 170 lines mixing `lib/dotfiles.sh`'s path normalizer (`_normalize_abs_dir_path`)
@@ -1701,7 +1701,7 @@ re-check them before each later move.
 - **Source point:** `uninstall.sh`, where `load_dm_state_records` stood: after
   `lib/uninstall-pam.sh` (`restore_login_pam_backup`) and before `lib/uninstall-preview.sh`. The module holds
   `load_dm_state_records`..`moved_display_manager_hint` with their leading comments, moved
-  unchanged as the first step of [Uninstall wave 2 (planned)](#uninstall-wave-2-planned). The
+  unchanged as the first step of [Uninstall wave 2 (complete)](#uninstall-wave-2-complete). The
   inline service-name check in `load_dm_state_records` ("Same service-name check as
   `valid_dm_unit` in lib/display-managers.sh") moved with it; `lib/display-managers.sh` stays installer-only.
 - **Entry-script settings & caller-scoped variables:** reads `DM_STATE_FILE`,
@@ -1744,7 +1744,7 @@ re-check them before each later move.
 - **Source point:** `uninstall.sh`, where `pam_matches_backup_stream` stood: right after the
   `lib/uninstall-home.sh` source line and before `lib/uninstall-display-managers.sh`. The module
   holds two runs in their original order, moved unchanged as the second step of
-  [Uninstall wave 2 (planned)](#uninstall-wave-2-planned):
+  [Uninstall wave 2 (complete)](#uninstall-wave-2-complete):
   - **Run 1:** `pam_matches_backup_stream`..`restore_login_pam_backup` (with their leading comments).
   - **Run 2:** `login_pam_backup`..`warn_remaining_keyring_pam` (with their leading comments), moved
     up from after `preview_uninstall`.
@@ -1792,7 +1792,7 @@ re-check them before each later move.
   `lib/uninstall-display-managers.sh` source line and before `shared_login_state_present`. The
   module holds `preview_keep_home_state`..`preview_uninstall` with their leading comments, moved
   unchanged as the third and final step of
-  [Uninstall wave 2 (planned)](#uninstall-wave-2-planned).
+  [Uninstall wave 2 (complete)](#uninstall-wave-2-complete).
 - **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
   `LIGHTXDM_KEYRING_LINES`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`,
   `PAM_KEYRING_STATE`, `POLKIT_RULE`, `OVERRIDE_DIR`, `DM_STATE_FILE`, `DISPLAY_MANAGER_LINK`,
@@ -1832,7 +1832,7 @@ re-check them before each later move.
 | `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`; writes `preview_uninstall`'s status locals; calls `path_needs_sudo`, `autologin_hint_user`, `is_lightxdm_polkit_rule` and the `dry_*` helpers (`uninstall.sh`), `save_edited_dotfile` (`lib/uninstall-home.sh`), the PAM and display-manager helpers (`lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`), `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `preview_uninstall` | `main` (`uninstall.sh`, `--dry-run [--json]`) | Reads `DRY_RUN_JSON`, `OWNER_NOTE`, `OVERRIDE_DIR`, `MACHINE_OWNER_UID`, `main`'s `shared_login` (`SC2154` standalone); resets and reads the `DRY_*` globals; calls `preview_shared_uninstall`, `preview_owner_blocked`, `preview_home_dotfiles` (`lib/uninstall-home.sh`), `json_str`, `json_str_or_null`, `print_json_string_array` (`lib/common.sh`) |
 
-### Uninstall wave 2 (planned)
+### Uninstall wave 2 (complete)
 
 The second `uninstall.sh` wave (after `lib/uninstall-home.sh`) moves three seams into modules:
 PAM rollback, display-manager rollback and the dry-run preview collectors. All three are now
