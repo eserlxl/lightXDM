@@ -2270,9 +2270,9 @@ gains:
   first;
 - `disable_autologin` (`enable-autologin.sh:302`) already removes that file whatever it holds
   (`:307-311`), so `--disable`, `--login-mode password` (through `configure_password_login`,
-  `lib/login-mode.sh:533`) and the full uninstall (`uninstall.sh:1217`, `disable_autologin 0`)
+  `lib/login-mode.sh:533`) and the full uninstall (`uninstall.sh:444`, `disable_autologin 0`)
   remove a preset with no change; the dry-run line in `preview_shared_uninstall`
-  (`uninstall.sh:524`) says "Would disable TTY1 autologin" and needs only a wording branch;
+  (`lib/uninstall-preview.sh:232`) says "Would disable TTY1 autologin" and needs only a wording branch;
 - `validate_override_paths` (`enable-autologin.sh:281`), `_login_mode_check_dropin_paths`
   (`lib/login-mode.sh:115`) and the legacy `override.conf` cleanup apply unchanged.
 
@@ -2321,7 +2321,7 @@ keyring warning in `configure_pam` (`lib/pam.sh:549`), `check_active_autologin_d
   `PRESET_USER_EXEC_RE` line in `lightxdm-autologin.conf` (a later plain `ExecStart=` resets it,
   as for autologin). The first text line stays `enabled for <user> (<file>)` or `disabled`, which
   these parsers read: `lib/status.sh:970` and `:1010`, `lib/doctor.sh:1292`,
-  `lib/login-mode.sh:447`, `lib/pam.sh:574`, `uninstall.sh:493` and `:1205`. A preset adds a second line
+  `lib/login-mode.sh:447`, `lib/pam.sh:574`, `lib/uninstall-preview.sh:201` and `uninstall.sh:431`. A preset adds a second line
   `preset user <user> (<file>)`; autologin and preset never show together because they share the
   file. `--status --json` (`:251-278`) keeps `"state"` as the autologin answer and adds
   `"preset_user": "<user>" | null`. Foreign preset drop-ins are not reported (they request a

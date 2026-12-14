@@ -201,7 +201,7 @@ follow_home_link() {
   [[ -n "$home" ]] || return 0
   home_link_is_trusted --if-linked "$home" "$EUID" || return 1
   [[ -n "$HOME_LINK_REAL" ]] || return 0
-  # shellcheck disable=SC2034  # read by lib/gpg.sh
+  # shellcheck disable=SC2034  # read by lib/gpg.sh and lib/verify-session.sh
   HOME_LINK_SESSION_HOME="$HOME" HOME_LINK_SESSION_GNUPGHOME="${GNUPGHOME-}"
   for name in ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME GNUPGHOME; do
     value="${!name-}"
