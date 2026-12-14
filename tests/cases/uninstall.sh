@@ -4660,3 +4660,126 @@ elif output="$(uninstall_nonroot_guards_case 2>&1)"; then
 else
   fail "non-root live uninstall guards (output=$output)"
 fi
+
+# Display-manager rollback runs under set -e: failing to remove DM_STATE_FILE or a kept dangling
+# display-manager.service alias aborts before deleting the machine owner record or completing.
+uninstall_dm_rm_fail_case() (
+  local root="$TMP_DIR/uninstall_dm_rm_fail"
+  local state_dir="$root/state" home="$root/home" units_dir="$root/units"
+  local dm_bin="$root/dm_rm_bin" link_bin="$root/link_rm_bin"
+  local owner_file="$state_dir/owner-uid"
+  local dm_state="$state_dir/disabled-display-managers"
+  local dm_link="$units_dir/display-manager.service"
+  local real_rm="" out="" rc=0 log_content=""
+  local dm_link_state="" dm_state_present="" owner_present=""
+
+  real_rm="$(command -p -v rm)" || return 1
+  rm -rf -- "$root"
+  mkdir -p "$state_dir" "$home" "$units_dir" "$root/getty.d" "$dm_bin" "$link_bin" || return 1
+  chmod 755 -- "$state_dir" || return 1
+  printf '%s\n' '#%PAM-1.0' >"$state_dir/login" || return 1
+
+  write_rm_stub() {
+    local stub_path="$1" fail_target="$2"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'fail_target=%q\n' "$fail_target"
+      printf 'real_rm=%q\n' "$real_rm"
+      cat <<'EOF'
+for arg in "$@"; do
+  if [[ "$arg" == "$fail_target" ]]; then
+    exit 1
+  fi
+done
+exec "$real_rm" "$@"
+EOF
+    } >"$stub_path" || return 1
+    chmod +x "$stub_path" || return 1
+  }
+
+  write_rm_stub "$dm_bin/rm" "$dm_state" || return 1
+  write_rm_stub "$link_bin/rm" "$dm_link" || return 1
+  cat >"$link_bin/systemd-analyze" <<'EOF' || return 1
+#!/usr/bin/env bash
+[[ "$*" != unit-paths ]] || printf '%s\n' "${DISPLAY_MANAGER_LINK%/*}"
+EOF
+  chmod +x "$link_bin/systemd-analyze" || return 1
+
+  # 1. Failing rm on DM_STATE_FILE after both recorded units re-enable stops before deleting owner-uid.
+  printf '1000\n' >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf 'sddm.service\ngreetd.service\n' >"$dm_state" || return 1
+  : >"$STUB_LOG"
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      -u STUB_SYSTEMCTL_EXIT -u STUB_SYSTEMCTL_FAIL_UNIT -u STUB_SYSTEMCTL_FAIL_LINK -u STUB_SYSTEMCTL_STATE \
+      PATH="$dm_bin:$PATH" \
+      TARGET_HOME="$home" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$state_dir/login" \
+      GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$state_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
+      DM_STATE_FILE="$dm_state" \
+      DISPLAY_MANAGER_LINK="$root/no-dm-link" \
+      OVERRIDE_DIR="$root/getty.d" \
+      POLKIT_RULE="$state_dir/49-nopasswd.rules" \
+      "${uninstall_runner[@]}" 2>&1
+  )" || rc=$?
+  log_content="$(<"$STUB_LOG")"
+  if [[ $rc -eq 0 || "$out" == *"Uninstall complete"* || ! -f "$dm_state" || ! -f "$owner_file" ]] ||
+    [[ "$log_content" != $'systemctl enable greetd.service\nsystemctl enable sddm.service' ]]; then
+    dm_state_present=missing
+    [[ ! -f "$dm_state" ]] || dm_state_present=present
+    owner_present=missing
+    [[ ! -f "$owner_file" ]] || owner_present=present
+    echo "dm_state rm fail: rc=$rc dm_state=$dm_state_present owner=$owner_present log=$log_content out=$out"
+    return 1
+  fi
+
+  # 2. Failing rm on a kept dangling display-manager.service alias inside remove_kept_dangling_alias
+  # aborts under set -e instead of returning 0, removing DM_STATE_FILE and owner-uid, and completing.
+  printf '1000\n' >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf 'sddm.service\ngreetd.service\n' >"$dm_state" || return 1
+  ln -sfn -- "$units_dir/greetd.service" "$dm_link" || return 1
+  : >"$STUB_LOG"
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      -u STUB_SYSTEMCTL_EXIT -u STUB_SYSTEMCTL_FAIL_UNIT -u STUB_SYSTEMCTL_FAIL_LINK \
+      STUB_SYSTEMCTL_STATE=disabled \
+      PATH="$link_bin:$PATH" \
+      TARGET_HOME="$home" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$state_dir/login" \
+      GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$state_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
+      DM_STATE_FILE="$dm_state" \
+      DISPLAY_MANAGER_LINK="$dm_link" \
+      OVERRIDE_DIR="$root/getty.d" \
+      POLKIT_RULE="$state_dir/49-nopasswd.rules" \
+      "${uninstall_runner[@]}" 2>&1
+  )" || rc=$?
+  log_content="$(<"$STUB_LOG")"
+  if [[ $rc -eq 0 || "$out" == *"Uninstall complete"* || ! -L "$dm_link" || ! -f "$dm_state" || ! -f "$owner_file" ]] ||
+    [[ "$log_content" == *"systemctl enable "* ]]; then
+    dm_link_state=missing
+    [[ ! -L "$dm_link" ]] || dm_link_state=present
+    dm_state_present=missing
+    [[ ! -f "$dm_state" ]] || dm_state_present=present
+    owner_present=missing
+    [[ ! -f "$owner_file" ]] || owner_present=present
+    echo "dangling alias rm fail: rc=$rc dm_link=$dm_link_state dm_state=$dm_state_present owner=$owner_present log=$log_content out=$out"
+    return 1
+  fi
+)
+if [[ $can_unshare -eq 0 ]]; then
+  skip "uninstall.sh stops before removing owner record when display-manager rollback rm fails (unshare -r unavailable)"
+elif output="$(uninstall_dm_rm_fail_case 2>&1)"; then
+  pass "uninstall.sh exits non-zero and preserves DM_STATE_FILE and owner-uid when display-manager rollback rm fails"
+else
+  fail "uninstall.sh display-manager rollback rm failure (output=$output)"
+fi

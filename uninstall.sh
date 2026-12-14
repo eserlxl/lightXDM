@@ -476,7 +476,7 @@ main() {
 
   # Re-enable only display managers disabled by the installer
   local re_enabled=() failed=() dm_dir
-  reenable_recorded_display_managers || return 1
+  reenable_recorded_display_managers
   # Judged from the units re-enabled: none when the record is a link or missing.
   moved_display_manager_hint "${re_enabled[@]}" >&2 || true
   if [[ ${#failed[@]} -eq 0 ]]; then
