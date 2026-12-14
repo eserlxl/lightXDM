@@ -2066,6 +2066,79 @@ else
   fail "install.sh --login-mode checks:$lm_report"
 fi
 
+# Password-less PAM auth rules before the appended keyring line note on --login-mode password --dry-run
+# and log WARNING on live --login-mode password while still appending keyring lines; optional rules print nothing.
+lm_passwordless_case() (
+  local mode="$1" original="$lm_case" lm_case="$TMP_DIR/login-mode-passwordless-$1"
+  local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  local lm_sudo_log="$lm_case/sudo.log"
+  local want_msg="" out="" opt_out="" rc=0 opt_rc=0
+  mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "$lm_case/systemd_run"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin" "$lm_case/bin"
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$pam/login"
+  cp "$pam/login" "$pam/login.lightxdm.bak"
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$dropins/lightxdm-autologin.conf"
+  printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam/system-local-login"
+  want_msg="$pam/system-local-login: pam_fprintd.so (sufficient) can finish TTY1 login before pam_gnome_keyring.so gets the password; type the password at TTY1 to unlock it"
+  : >"$lm_sudo_log"
+
+  if [[ "$mode" == preview ]]; then
+    out="$(run_lm_sim_cmd --login-mode password --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -s "$lm_sudo_log" || "$out" != *"  note: $want_msg"* ||
+      ! -f "$dropins/lightxdm-autologin.conf" ]] ||
+      grep -q 'pam_gnome_keyring\.so' "$pam/login"; then
+      echo "sufficient dry-run failed (rc=$rc): $out"
+      return 1
+    fi
+    printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth required pam_unix.so\n' >"$pam/system-local-login"
+    opt_out="$(run_lm_sim_cmd --login-mode password --dry-run 2>&1)" || opt_rc=$?
+    if [[ $opt_rc -ne 0 || -s "$lm_sudo_log" ||
+      "$opt_out" != *"$PAM_GNOME_KEYRING_AUTH"* ||
+      "$opt_out" == *"can finish TTY1 login before"* || "$opt_out" == *"pam_fprintd.so"* ]]; then
+      echo "optional dry-run failed (rc=$opt_rc): $opt_out"
+      return 1
+    fi
+    return 0
+  fi
+
+  out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"WARNING: $want_msg."* ||
+    -e "$dropins/lightxdm-autologin.conf" ||
+    "$(cat "$record_dir/pam-keyring" 2>/dev/null || true)" != "gnome" ]] ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$pam/login" ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$pam/login"; then
+    echo "sufficient live failed (rc=$rc): $out"
+    return 1
+  fi
+  cp "$pam/login.lightxdm.bak" "$pam/login"
+  rm -f "$record_dir/pam-keyring"
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$dropins/lightxdm-autologin.conf"
+  printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth required pam_unix.so\n' >"$pam/system-local-login"
+  opt_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || opt_rc=$?
+  if [[ $opt_rc -ne 0 ||
+    "$opt_out" == *"can finish TTY1 login before"* || "$opt_out" == *"pam_fprintd.so"* ||
+    -e "$dropins/lightxdm-autologin.conf" ]] ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$pam/login" ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$pam/login"; then
+    echo "optional live failed (rc=$opt_rc): $opt_out"
+    return 1
+  fi
+)
+if lm_pwless_out="$(lm_passwordless_case preview 2>&1)"; then
+  pass "--login-mode password --dry-run notes sufficient pam_fprintd.so (lib/pam.sh preview passwordless_hit block) and skips optional"
+else
+  fail "--login-mode password --dry-run (lib/pam.sh preview passwordless_hit block): $lm_pwless_out"
+fi
+if lm_pwless_out="$(lm_passwordless_case live 2>&1)"; then
+  pass "--login-mode password warns on sufficient pam_fprintd.so while appending keyring lines (lib/pam.sh live passwordless_hit block) and skips optional"
+else
+  fail "--login-mode password live (lib/pam.sh live passwordless_hit block): $lm_pwless_out"
+fi
+
 # Apply each guided password choice with the real login-mode helpers in the fixture.
 cp "$REPO_ROOT/dotfiles"/{.bash_profile,.xinitrc-xfce,.xinitrc-i3,.gpg-agent-gnome,lightxdm-gpg-agent-tty.desktop} "$lm_case/sim/dotfiles/"
 lm_login="$lm_case/etc/pam.d/login"

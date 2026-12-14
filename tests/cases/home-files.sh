@@ -4506,6 +4506,68 @@ else
   fail "install.sh --fix:$fix_report"
 fi
 
+# Password-less PAM auth rules before the keyring line note on --fix --dry-run and log WARNING on live --fix
+# on a partial-keyring fixture; optional rules print nothing on either path.
+fix_passwordless_case() (
+  local mode="$1" want_msg="" out="" opt_out="" rc=0 opt_rc=0
+  reset_fix_fixture plasma
+  rm -f "$fix_etc/lightxdm/pam-keyring"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n%s\n' "$PAM_KWALLET_AUTH" >"$fix_etc/pam.d/login"
+  printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$fix_etc/pam.d/system-local-login"
+  want_msg="$fix_etc/pam.d/system-local-login: pam_fprintd.so (sufficient) can finish TTY1 login before pam_kwallet5.so gets the password; type the password at TTY1 to unlock it"
+  : >"$fix_sudo_log"
+
+  if [[ "$mode" == preview ]]; then
+    out="$(run_fix_cmd --fix --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -s "$fix_sudo_log" || "$out" != *"  note: $want_msg"* ]] ||
+      grep -Fq -- "$PAM_KWALLET_SESSION" "$fix_etc/pam.d/login"; then
+      echo "sufficient --fix --dry-run failed (rc=$rc): $out"
+      return 1
+    fi
+    printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth required pam_unix.so\n' >"$fix_etc/pam.d/system-local-login"
+    opt_out="$(run_fix_cmd --fix --dry-run 2>&1)" || opt_rc=$?
+    if [[ $opt_rc -ne 0 || -s "$fix_sudo_log" ||
+      "$opt_out" != *"$PAM_KWALLET_SESSION"* ||
+      "$opt_out" == *"can finish TTY1 login before"* || "$opt_out" == *"pam_fprintd.so"* ]]; then
+      echo "optional --fix --dry-run failed (rc=$opt_rc): $opt_out"
+      return 1
+    fi
+    return 0
+  fi
+
+  out="$(run_fix_cmd --fix --non-interactive 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"WARNING: $want_msg."* ||
+    "$out" != *"Doctor: PASS"* ||
+    "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+    ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$fix_etc/pam.d/login"; then
+    echo "sufficient live --fix failed (rc=$rc): $out"
+    return 1
+  fi
+
+  reset_fix_fixture plasma
+  rm -f "$fix_etc/lightxdm/pam-keyring"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n%s\n' "$PAM_KWALLET_AUTH" >"$fix_etc/pam.d/login"
+  printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth required pam_unix.so\n' >"$fix_etc/pam.d/system-local-login"
+  opt_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || opt_rc=$?
+  if [[ $opt_rc -ne 0 || "$opt_out" != *"Doctor: PASS"* || "$opt_out" == *"warning(s)"* ||
+    "$opt_out" == *"can finish TTY1 login before"* || "$opt_out" == *"pam_fprintd.so"* ||
+    "$(cat "$fix_etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
+    ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$fix_etc/pam.d/login"; then
+    echo "optional live --fix failed (rc=$opt_rc): $opt_out"
+    return 1
+  fi
+)
+if fx_pwless_out="$(fix_passwordless_case preview 2>&1)"; then
+  pass "--fix --dry-run notes sufficient pam_fprintd.so on partial keyring PAM (lib/pam.sh preview passwordless_hit block) and skips optional"
+else
+  fail "--fix --dry-run (lib/pam.sh preview passwordless_hit block): $fx_pwless_out"
+fi
+if fx_pwless_out="$(fix_passwordless_case live 2>&1)"; then
+  pass "--fix warns on sufficient pam_fprintd.so while repairing partial keyring PAM (lib/pam.sh live passwordless_hit block) and skips optional"
+else
+  fail "--fix live (lib/pam.sh live passwordless_hit block): $fx_pwless_out"
+fi
+
 # PAM preview/status/--update/backup alignment with inspect_login_pam_path and symlinked/unsearchable PAM dirs.
 pam_parity_case="$TMP_DIR/pam_parity"
 mkdir -p "$pam_parity_case/bin" "$pam_parity_case/real_pamd" "$pam_parity_case/etc_sym" \
