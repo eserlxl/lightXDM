@@ -959,7 +959,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   `GNOME_SESSION_TYPE_DEST`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`,
   `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`,
   and `LIGHTXDM_KEYRING_LINES` (kept in `install.sh` and `uninstall.sh` for the static drift check
-  in `tests/cases/sessions.sh`). Reads env overrides `SESSION_ROOT`, `BASH`, `PATH` (plus
+  in `tests/cases/sessions.sh`). Reads env overrides `SESSION_ROOT`, `PAM_VENDOR_DIR`, `BASH`, `PATH` (plus
   `HOME`/`XDG_STATE_HOME` via `read_install_choices` and `xinitrc_template`). Reads cross-module
   globals and caller-scoped locals `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`
   (written in `lib/choices.sh` or `install_main`), `PREVIEW_INSTALLS_PACKAGES` (scoped in
@@ -1022,7 +1022,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
 | `check_login_pam_auth` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_auth_stack_problem` and `log` (`lib/common.sh`) |
-| `pam_passwordless_auth_before_keyring` (with nested `_follow_pam_target`, `_walk_pam_auth`) | `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `SESSION_ROOT`; calls `read_pam_file` |
+| `pam_passwordless_auth_before_keyring` (with nested `_follow_pam_target`, `_walk_pam_auth`) | `configure_pam`, `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_VENDOR_DIR`, `SESSION_ROOT`; calls `read_pam_file` |
 | `read_pam_state_file` | `configure_pam`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
 | `read_pam_backup_file` | `backup_login_pam_file`, `pam_lines_to_remove`, `login_file_replaced_by_package` (`lib/choices.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
 | `backup_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `pam_path_needs_sudo`, `read_pam_backup_file`, `log` (`lib/common.sh`) |

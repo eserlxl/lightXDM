@@ -289,6 +289,7 @@ for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnam
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
 export SESSION_ROOT="$TMP_DIR/session_root"
+export PAM_VENDOR_DIR="$TMP_DIR/pam-vendor"
 mkdir -p "$SESSION_ROOT/usr/lib/security" "$SESSION_ROOT/usr/bin"
 touch "$SESSION_ROOT/usr/lib/security/pam_kwallet5.so" "$SESSION_ROOT/usr/lib/security/pam_gnome_keyring.so"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed"

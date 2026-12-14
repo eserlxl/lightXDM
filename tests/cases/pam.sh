@@ -200,3 +200,191 @@ if [[ "$missing_module_ok" -eq 1 ]]; then
 else
   fail "configure_pam missing keyring module warning or configuration"
 fi
+
+# Case 8d: install, --pam-only and --dry-run warn when a password-less PAM auth rule precedes the keyring line
+pam_pwless_dir="$TMP_DIR/pam_passwordless"
+pam_pwless_home="$pam_pwless_dir/home"
+pam_pwless_state="$pam_pwless_dir/state"
+pam_pwless_etc="$pam_pwless_dir/etc"
+pam_pwless_vendor="$pam_pwless_dir/vendor"
+pam_pwless_bin="$pam_pwless_dir/bin"
+pam_pwless_sudo_log="$pam_pwless_dir/sudo.log"
+mkdir -p "$pam_pwless_bin"
+cat >"$pam_pwless_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PAM_PWLESS_SUDO_LOG:-/dev/null}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+[[ $# -gt 0 ]] || exit 0
+exec "$@"
+EOF
+cat >"$pam_pwless_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:1000::%s:/bin/bash\n' "${2:-testuser}" "$EUID" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$pam_pwless_bin/sudo" "$pam_pwless_bin/getent"
+
+reset_pam_pwless_fixture() {
+  rm -rf "$pam_pwless_home" "$pam_pwless_state" "$pam_pwless_etc" "$pam_pwless_vendor" "$pam_pwless_sudo_log"
+  mkdir -p "$pam_pwless_home" "$pam_pwless_state" "$pam_pwless_etc/pam.d" "$pam_pwless_etc/lightxdm" \
+    "$pam_pwless_etc/getty@tty1.service.d" "$pam_pwless_etc/systemd/system" "$pam_pwless_vendor"
+  write_stock_login "$pam_pwless_etc/pam.d/login"
+}
+
+run_pam_pwless_install() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+    HOME="$pam_pwless_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$pam_pwless_state" \
+    LOGIN_FILE="$pam_pwless_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$pam_pwless_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$pam_pwless_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_pwless_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$pam_pwless_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$pam_pwless_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$pam_pwless_etc/getty@tty1.service.d" \
+    PAM_PWLESS_SUDO_LOG="$pam_pwless_sudo_log" \
+    PATH="$pam_pwless_bin:$STUB_BIN:$PATH" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+# Preview (--dry-run and --pam-only --dry-run) notes a sufficient pam_fprintd.so include before the appended keyring line
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_etc/pam.d/system-local-login"
+pam_pwless_want_msg="$pam_pwless_etc/pam.d/system-local-login: pam_fprintd.so (sufficient) can finish TTY1 login before pam_gnome_keyring.so gets the password; type the password at TTY1 to unlock it"
+pam_pwless_rc=0
+pam_pwless_dry_out="$(run_pam_pwless_install --dry-run --de i3 --no-packages 2>&1)" || pam_pwless_rc=$?
+pam_pwless_pam_dry_rc=0
+pam_pwless_pam_dry_out="$(run_pam_pwless_install --pam-only --dry-run --de i3 2>&1)" || pam_pwless_pam_dry_rc=$?
+if [[ $pam_pwless_rc -eq 0 && $pam_pwless_pam_dry_rc -eq 0 && ! -s "$pam_pwless_sudo_log" &&
+  "$pam_pwless_dry_out" == *"  note: $pam_pwless_want_msg"* &&
+  "$pam_pwless_pam_dry_out" == *"  note: $pam_pwless_want_msg"* ]] &&
+  ! grep -q 'pam_gnome_keyring\.so' "$pam_pwless_etc/pam.d/login"; then
+  pass "configure_pam preview notes sufficient pam_fprintd.so before appended keyring line"
+else
+  fail "configure_pam preview password-less rule (rc=$pam_pwless_rc/$pam_pwless_pam_dry_rc, dry=$pam_pwless_dry_out, pam_dry=$pam_pwless_pam_dry_out)"
+fi
+
+# Live install and --pam-only log WARNING and still append keyring lines; no-additions calls without --appended
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_etc/pam.d/system-local-login"
+pam_pwless_rc=0
+pam_pwless_live_out="$(run_pam_pwless_install --de i3 --no-packages 2>&1)" || pam_pwless_rc=$?
+pam_pwless_live_ok=0
+if [[ $pam_pwless_rc -eq 0 && "$pam_pwless_live_out" == *"WARNING: $pam_pwless_want_msg."* ]] &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$pam_pwless_etc/pam.d/login" &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$pam_pwless_etc/pam.d/login"; then
+  pam_pwless_live_ok=1
+fi
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_etc/pam.d/system-local-login"
+pam_pwless_pam_rc=0
+pam_pwless_pam_out="$(run_pam_pwless_install --pam-only --de i3 2>&1)" || pam_pwless_pam_rc=$?
+pam_pwless_rerun_dry_rc=0
+pam_pwless_rerun_dry_out="$(run_pam_pwless_install --pam-only --dry-run --de i3 2>&1)" || pam_pwless_rerun_dry_rc=$?
+pam_pwless_rerun_rc=0
+pam_pwless_rerun_out="$(run_pam_pwless_install --pam-only --de i3 2>&1)" || pam_pwless_rerun_rc=$?
+cat >"$pam_pwless_etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       requisite    pam_nologin.so
+$PAM_GNOME_KEYRING_AUTH
+auth       include      system-local-login
+session    include      system-local-login
+$PAM_GNOME_KEYRING_SESSION
+EOF
+pam_pwless_after_dry_rc=0
+pam_pwless_after_dry_out="$(run_pam_pwless_install --pam-only --dry-run --de i3 2>&1)" || pam_pwless_after_dry_rc=$?
+pam_pwless_after_rc=0
+pam_pwless_after_out="$(run_pam_pwless_install --pam-only --de i3 2>&1)" || pam_pwless_after_rc=$?
+if [[ $pam_pwless_live_ok -eq 1 && $pam_pwless_pam_rc -eq 0 &&
+  "$pam_pwless_pam_out" == *"WARNING: $pam_pwless_want_msg."* &&
+  $pam_pwless_rerun_dry_rc -eq 0 && "$pam_pwless_rerun_dry_out" == *"no lines to add (already configured)"* &&
+  "$pam_pwless_rerun_dry_out" == *"  note: $pam_pwless_want_msg"* &&
+  $pam_pwless_rerun_rc -eq 0 && "$pam_pwless_rerun_out" == *"already exists. Skipping."* &&
+  "$pam_pwless_rerun_out" == *"WARNING: $pam_pwless_want_msg."* &&
+  $pam_pwless_after_dry_rc -eq 0 && "$pam_pwless_after_dry_out" != *"can finish TTY1 login before"* &&
+  $pam_pwless_after_rc -eq 0 && "$pam_pwless_after_out" != *"can finish TTY1 login before"* ]]; then
+  pass "configure_pam live install and --pam-only warn on sufficient pam_fprintd.so and respect existing keyring position"
+else
+  fail "configure_pam live password-less rule (live_ok=$pam_pwless_live_ok, pam_rc=$pam_pwless_pam_rc, rerun_dry_rc=$pam_pwless_rerun_dry_rc, rerun_rc=$pam_pwless_rerun_rc, after_dry_rc=$pam_pwless_after_dry_rc, after_rc=$pam_pwless_after_rc, live=$pam_pwless_live_out, pam=$pam_pwless_pam_out)"
+fi
+
+# An optional pam_fprintd.so rule cannot finish login alone and prints neither note nor WARNING
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_etc/pam.d/system-local-login"
+pam_pwless_opt_dry_rc=0
+pam_pwless_opt_dry_out="$(run_pam_pwless_install --dry-run --de i3 --no-packages 2>&1)" || pam_pwless_opt_dry_rc=$?
+pam_pwless_opt_live_rc=0
+pam_pwless_opt_live_out="$(run_pam_pwless_install --de i3 --no-packages 2>&1)" || pam_pwless_opt_live_rc=$?
+if [[ $pam_pwless_opt_dry_rc -eq 0 && $pam_pwless_opt_live_rc -eq 0 &&
+  "$pam_pwless_opt_dry_out" != *"can finish TTY1 login before"* && "$pam_pwless_opt_dry_out" != *"pam_fprintd.so"* &&
+  "$pam_pwless_opt_live_out" != *"can finish TTY1 login before"* && "$pam_pwless_opt_live_out" != *"pam_fprintd.so"* ]] &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$pam_pwless_etc/pam.d/login"; then
+  pass "configure_pam prints no password-less warning for optional pam_fprintd.so"
+else
+  fail "configure_pam optional pam_fprintd.so (dry_rc=$pam_pwless_opt_dry_rc, live_rc=$pam_pwless_opt_live_rc, dry=$pam_pwless_opt_dry_out, live=$pam_pwless_opt_live_out)"
+fi
+
+# PAM_VENDOR_DIR fallback is read without sudo when the included file is absent beside LOGIN_FILE
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_vendor/system-local-login"
+pam_pwless_vendor_msg="$pam_pwless_vendor/system-local-login: pam_fprintd.so (sufficient) can finish TTY1 login before pam_gnome_keyring.so gets the password; type the password at TTY1 to unlock it"
+pam_pwless_vend_dry_rc=0
+pam_pwless_vend_dry_out="$(PAM_VENDOR_DIR="$pam_pwless_vendor" run_pam_pwless_install --dry-run --de i3 --no-packages 2>&1)" || pam_pwless_vend_dry_rc=$?
+pam_pwless_vend_live_rc=0
+pam_pwless_vend_live_out="$(PAM_VENDOR_DIR="$pam_pwless_vendor" run_pam_pwless_install --pam-only --de i3 2>&1)" || pam_pwless_vend_live_rc=$?
+pam_pwless_nosudo_ok=1
+if [[ $EUID -ne 0 ]]; then
+  reset_pam_pwless_fixture
+  printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_vendor/system-local-login"
+  chmod 000 "$pam_pwless_vendor/system-local-login"
+  pam_pwless_unr_rc=0
+  pam_pwless_unr_out="$(PAM_VENDOR_DIR="$pam_pwless_vendor" run_pam_pwless_install --pam-only --de i3 2>&1)" || pam_pwless_unr_rc=$?
+  chmod 644 "$pam_pwless_vendor/system-local-login"
+  if [[ $pam_pwless_unr_rc -ne 0 || "$pam_pwless_unr_out" == *"can finish TTY1 login before"* ]] ||
+    grep -Fq -- "$pam_pwless_vendor/system-local-login" "$pam_pwless_sudo_log"; then
+    pam_pwless_nosudo_ok=0
+  fi
+fi
+if [[ $pam_pwless_vend_dry_rc -eq 0 && $pam_pwless_vend_live_rc -eq 0 && $pam_pwless_nosudo_ok -eq 1 &&
+  "$pam_pwless_vend_dry_out" == *"  note: $pam_pwless_vendor_msg"* &&
+  "$pam_pwless_vend_live_out" == *"WARNING: $pam_pwless_vendor_msg."* ]]; then
+  pass "configure_pam reads PAM_VENDOR_DIR fallback without sudo"
+else
+  fail "configure_pam PAM_VENDOR_DIR fallback (dry_rc=$pam_pwless_vend_dry_rc, live_rc=$pam_pwless_vend_live_rc, nosudo_ok=$pam_pwless_nosudo_ok, dry=$pam_pwless_vend_dry_out, live=$pam_pwless_vend_live_out)"
+fi
+
+# --no-keyring runs skip configure_pam and print no password-less warning in preview or live runs
+reset_pam_pwless_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$pam_pwless_etc/pam.d/system-local-login"
+pam_pwless_nk_dry_rc=0
+pam_pwless_nk_dry_out="$(run_pam_pwless_install --dry-run --de i3 --no-packages --no-keyring 2>&1)" || pam_pwless_nk_dry_rc=$?
+pam_pwless_nk_live_rc=0
+pam_pwless_nk_live_out="$(run_pam_pwless_install --de i3 --no-packages --no-keyring 2>&1)" || pam_pwless_nk_live_rc=$?
+pam_pwless_nk_pam_dry_rc=0
+pam_pwless_nk_pam_dry_out="$(run_pam_pwless_install --pam-only --dry-run --de i3 --no-keyring 2>&1)" || pam_pwless_nk_pam_dry_rc=$?
+pam_pwless_nk_pam_live_rc=0
+pam_pwless_nk_pam_live_out="$(run_pam_pwless_install --pam-only --de i3 --no-keyring 2>&1)" || pam_pwless_nk_pam_live_rc=$?
+if [[ $pam_pwless_nk_dry_rc -eq 0 && $pam_pwless_nk_live_rc -eq 0 &&
+  $pam_pwless_nk_pam_dry_rc -eq 0 && $pam_pwless_nk_pam_live_rc -eq 0 &&
+  "$pam_pwless_nk_dry_out" != *"can finish TTY1 login before"* && "$pam_pwless_nk_dry_out" != *"pam_fprintd.so"* &&
+  "$pam_pwless_nk_live_out" != *"can finish TTY1 login before"* && "$pam_pwless_nk_live_out" != *"pam_fprintd.so"* &&
+  "$pam_pwless_nk_pam_dry_out" != *"can finish TTY1 login before"* && "$pam_pwless_nk_pam_dry_out" != *"pam_fprintd.so"* &&
+  "$pam_pwless_nk_pam_live_out" != *"can finish TTY1 login before"* && "$pam_pwless_nk_pam_live_out" != *"pam_fprintd.so"* ]] &&
+  ! grep -q 'pam_gnome_keyring\.so' "$pam_pwless_etc/pam.d/login"; then
+  pass "configure_pam password-less warning is omitted on --no-keyring runs"
+else
+  fail "configure_pam --no-keyring password-less warning (rcs=$pam_pwless_nk_dry_rc/$pam_pwless_nk_live_rc/$pam_pwless_nk_pam_dry_rc/$pam_pwless_nk_pam_live_rc)"
+fi

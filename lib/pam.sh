@@ -155,9 +155,14 @@ check_login_pam_auth() (
 # Print "<file>: <module> (<control>)" for the first password-less auth rule (pam_fprintd.so,
 # pam_u2f.so, or pam_howdy.so with sufficient or a bracketed success=done/jump control) that
 # precedes the first keyring auth rule in $LOGIN_FILE (following include, substack, and @include
-# without sudo, capped at depth 10 with a visited set). Returns 1 when none is found.
+# without sudo, capped at depth 10 with a visited set). With --appended, treat the end of
+# $LOGIN_FILE as the keyring position when no keyring auth rule is reached. Returns 1 when none is found.
 pam_passwordless_auth_before_keyring() (
   local LC_ALL=C
+  local appended=0
+  if [[ "${1:-}" == "--appended" ]]; then
+    appended=1
+  fi
   local login_dir="." candidate="" saw_keyring=0 stopped=0
   local -A visited=()
   if [[ "$LOGIN_FILE" == */* ]]; then
@@ -172,7 +177,7 @@ pam_passwordless_auth_before_keyring() (
     elif [[ "$target" != */* ]]; then
       resolved="${login_dir}/${target}"
       if [[ ! -e "$resolved" && ! -L "$resolved" ]]; then
-        resolved="${SESSION_ROOT:-}/usr/lib/pam.d/${target}"
+        resolved="${PAM_VENDOR_DIR:-${SESSION_ROOT:-}/usr/lib/pam.d}/${target}"
       fi
     else
       resolved="${login_dir}/${target}"
@@ -299,7 +304,7 @@ pam_passwordless_auth_before_keyring() (
   }
 
   _walk_pam_auth "$LOGIN_FILE" 0
-  if (( saw_keyring )) && [[ -n "$candidate" ]]; then
+  if (( saw_keyring || appended )) && [[ -n "$candidate" ]]; then
     printf '%s\n' "$candidate"
     return 0
   fi
@@ -635,6 +640,15 @@ configure_pam() {
       [[ "$module" == pam_kwallet5.so ]] && module_package=kwallet-pam
       printf '  note: %s is not installed (/usr/lib/security/%s); install %s or the keyring will not unlock at login\n' "$module" "$module" "$module_package"
     fi
+    local passwordless_hit=""
+    if [[ $'\n'"$additions"$'\n' == *$'\n'"$auth_line"$'\n'* ]]; then
+      passwordless_hit="$(pam_passwordless_auth_before_keyring --appended)" || passwordless_hit=""
+    else
+      passwordless_hit="$(pam_passwordless_auth_before_keyring)" || passwordless_hit=""
+    fi
+    if [[ -n "$passwordless_hit" ]]; then
+      printf '  note: %s can finish TTY1 login before %s gets the password; type the password at TTY1 to unlock it\n' "$passwordless_hit" "$module"
+    fi
     local autologin_note=""
     if [[ $warn_autologin -eq 1 ]] && check_active_autologin_dropin autologin_note; then
       printf '  note: TTY1 autologin is %s\n' "$autologin_note"
@@ -694,6 +708,16 @@ configure_pam() {
     "$(stat -c %a -- "$PAM_KEYRING_STATE" 2>/dev/null)" != 644 ||
     "$(cat -- "$PAM_KEYRING_STATE" 2>/dev/null)" != "$backend" ]]; then
     printf '%s\n' "$backend" | sudo install -TDm644 /dev/stdin "$PAM_KEYRING_STATE" || return 1
+  fi
+
+  local passwordless_hit=""
+  if [[ $'\n'"$additions"$'\n' == *$'\n'"$auth_line"$'\n'* ]]; then
+    passwordless_hit="$(pam_passwordless_auth_before_keyring --appended)" || passwordless_hit=""
+  else
+    passwordless_hit="$(pam_passwordless_auth_before_keyring)" || passwordless_hit=""
+  fi
+  if [[ -n "$passwordless_hit" ]]; then
+    log "WARNING: $passwordless_hit can finish TTY1 login before $module gets the password; type the password at TTY1 to unlock it."
   fi
 
   # Autologin passes no password, so keyring unlock cannot work alongside it.
