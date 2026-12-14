@@ -1984,25 +1984,27 @@ re-check them before the final move.
 - **Source point:** `uninstall.sh`, where `load_dm_state_records` stood: after
   `lib/uninstall-pam.sh` (`restore_login_pam_backup`) and before `lib/uninstall-preview.sh`. The module holds
   `load_dm_state_records`..`moved_display_manager_hint` with their leading comments, moved
-  unchanged as the first step of [Uninstall wave 2 (complete)](#uninstall-wave-2-complete). The
+  unchanged as the first step of [Uninstall wave 2 (complete)](#uninstall-wave-2-complete), plus
+  `reenable_recorded_display_managers` (moved from `uninstall.sh` `main`). The
   inline service-name check in `load_dm_state_records` ("Same service-name check as
   `valid_dm_unit` in lib/display-managers.sh") moved with it; `lib/display-managers.sh` stays installer-only.
 - **Entry-script settings & caller-scoped variables:** reads `DM_STATE_FILE`,
   `DISPLAY_MANAGER_LINK` and the env override `SYSTEMD_UNIT_DIRS`. `load_dm_state_records` writes
   its caller's `dm_units`, `dm_records` and `dm_state_issue` (locals of `main` and
   `preview_shared_uninstall`). `dm_block_fix` writes the caller's `dm_why`, `dm_fix`, `dm_target`
-  and `dm_kept`.
+  and `dm_kept`. `reenable_recorded_display_managers` reads `main`'s `dm_units` and `dm_records`
+  and writes `main`'s `re_enabled`, `failed` and `dm_dir`.
 - **Preview outputs & privileges:** never runs `sudo` itself (`main` runs as root). In preview
   (`$2 == 1`) `restore_dm_link` only calls `dry_action`/`dry_warn_out` (`uninstall.sh`). The live
-  path runs `systemctl link`, and `remove_kept_dangling_alias` removes a dangling
-  `display-manager.service`.
+  path runs `systemctl link`, `remove_kept_dangling_alias` removes a dangling
+  `display-manager.service`, and `reenable_recorded_display_managers` runs `systemctl enable` and
+  removes or rewrites `DM_STATE_FILE`.
 - **Package & lint:** `/usr/share/lightxdm/lib/uninstall-display-managers.sh` (world-readable
   `0644`, tracked as `100644`, because `run_in_target_home` re-sources `uninstall.sh` as the
   target user); listed in `lint.sh` `scripts=()` and followed by `shellcheck -x -a` from
-  `uninstall.sh`. Standalone ShellCheck wants `SC2034` only on `dm_fix` and `dm_kept` in
-  `dm_block_fix` (read by `main` and `preview_shared_uninstall`); `dm_units`/`dm_records` need
-  none. The `dm_kept` directive stands before its `case` statement, since ShellCheck takes no
-  directive on a case branch.
+  `uninstall.sh`. Standalone ShellCheck needs no `SC2034` directives
+  (`reenable_recorded_display_managers` reads `dm_units`, `dm_records`, `dm_fix` and `dm_kept` in
+  the same module, and both writes and reads `re_enabled`, `failed` and `dm_dir`).
 - **Fixtures:** `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and
   `$uopm_sim` (`tests/cases/options-rollback.sh`) symlink the module into their `lib/`. A symlink
   is enough: the module holds no `$EUID` comparison, which Case 56b keeps true. `$dm_blk_sim`,
@@ -2014,13 +2016,14 @@ re-check them before the final move.
 | `load_dm_state_records` | `read_dm_records`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `DM_STATE_FILE`; writes caller-local `dm_units`, `dm_records`, `dm_state_issue` |
 | `read_dm_records` | `main` (`uninstall.sh`) | Scopes `dm_state_issue` local; fills `main`'s `dm_units`, `dm_records` through `load_dm_state_records` |
 | `valid_dm_link_target` | `restore_dm_link` | None |
-| `restore_dm_link` | `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`), `main` (`uninstall.sh`, `$2=0`) | Reads `SYSTEMD_UNIT_DIRS`; calls `valid_dm_link_target`, `dry_action` and `dry_warn_out` (`uninstall.sh`) |
-| `first_non_template_unit` | `moved_display_manager_hint`, `preview_shared_uninstall`, `main` | None |
-| `other_enabled_display_manager` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK` |
+| `restore_dm_link` | `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`), `reenable_recorded_display_managers` (`$2=0`) | Reads `SYSTEMD_UNIT_DIRS`; calls `valid_dm_link_target`, `dry_action` and `dry_warn_out` (`uninstall.sh`) |
+| `first_non_template_unit` | `moved_display_manager_hint`, `preview_shared_uninstall`, `reenable_recorded_display_managers` | None |
+| `other_enabled_display_manager` | `preview_shared_uninstall`, `reenable_recorded_display_managers` | Reads `DISPLAY_MANAGER_LINK` |
 | `dm_link_errno` | `remove_kept_dangling_alias`, `dm_block_fix` | Reads `DISPLAY_MANAGER_LINK` |
-| `remove_kept_dangling_alias` | `main` | Reads `DISPLAY_MANAGER_LINK`; calls `dm_link_errno` |
-| `dm_block_fix` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK`; writes caller-local `dm_why`, `dm_fix`, `dm_target`, `dm_kept`; calls `dm_link_errno` |
+| `remove_kept_dangling_alias` | `reenable_recorded_display_managers` | Reads `DISPLAY_MANAGER_LINK`; calls `dm_link_errno` |
+| `dm_block_fix` | `preview_shared_uninstall`, `reenable_recorded_display_managers` | Reads `DISPLAY_MANAGER_LINK`; writes caller-local `dm_why`, `dm_fix`, `dm_target`, `dm_kept`; calls `dm_link_errno` |
 | `moved_display_manager_hint` | `preview_shared_uninstall`, `main` | Reads `DISPLAY_MANAGER_LINK`; calls `first_non_template_unit` |
+| `reenable_recorded_display_managers` | `main` (`uninstall.sh`) | Reads `DM_STATE_FILE` and `main`'s `dm_units`, `dm_records`; writes `main`'s `re_enabled`, `failed`, `dm_dir`; calls `restore_dm_link`, `remove_kept_dangling_alias`, `first_non_template_unit`, `other_enabled_display_manager`, `dm_block_fix` |
 
 ### `lib/uninstall-pam.sh` (extracted: login PAM rollback)
 
@@ -2095,9 +2098,9 @@ re-check them before the final move.
   `preview_keep_home_state` (scoped local for `resolve_uninstall_state_dir` in
   `lib/uninstall-home.sh`) and `SC2154` on `shared_login` in `preview_uninstall` (scoped in
   `uninstall.sh` `main`). The four `# shellcheck disable=SC2034` comments in
-  `lib/uninstall-home.sh` and the two in `lib/uninstall-pam.sh` now name `lib/uninstall-preview.sh`, and the
-  two in `lib/uninstall-display-managers.sh` name `main` (`uninstall.sh`) and `preview_shared_uninstall`
-  (`lib/uninstall-preview.sh`).
+  `lib/uninstall-home.sh` and the two in `lib/uninstall-pam.sh` now name `lib/uninstall-preview.sh`
+  (the two in `lib/uninstall-display-managers.sh` became unnecessary once
+  `reenable_recorded_display_managers` moved into that module).
 - **Fixtures:** `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and
   `$uopm_sim` (`tests/cases/options-rollback.sh`) symlink the module into their `lib/`. A symlink
   is enough: the module holds no `$EUID` comparison, which Case 56b keeps true. The simulated-root

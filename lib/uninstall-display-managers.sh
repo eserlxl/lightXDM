@@ -208,7 +208,6 @@ dm_block_fix() {
       dm_target="${dm_target##*/}"
       printf -v dm_fix 'sudo rm -- %q' "$DISPLAY_MANAGER_LINK"
       if [[ " $* " == *" $dm_target "* ]]; then
-        # shellcheck disable=SC2034  # read by main (uninstall.sh) and preview_shared_uninstall (lib/uninstall-preview.sh)
         case "$(systemctl is-enabled "$dm_target" 2>/dev/null || true)" in
           masked | masked-runtime | not-found) ;;
           *) dm_kept="$dm_target" dm_fix="" ;;
@@ -226,7 +225,6 @@ dm_block_fix() {
   elif [[ -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" && ! -f "$DISPLAY_MANAGER_LINK" ]]; then
     dm_why="is not a unit file or link"
     [[ ! -d "$DISPLAY_MANAGER_LINK" ]] || dm_why="is a directory, not a unit file or link"
-    # shellcheck disable=SC2034  # read by main (uninstall.sh) and preview_shared_uninstall (lib/uninstall-preview.sh)
     printf -v dm_fix 'sudo mv -T --backup=numbered -- %q %q' "$DISPLAY_MANAGER_LINK" "$DISPLAY_MANAGER_LINK.lightxdm-moved"
   fi
 }
@@ -242,4 +240,84 @@ moved_display_manager_hint() {
   ! first_non_template_unit "$@" >/dev/null || return 1
   printf 'Warning: display-manager.service was moved aside to %s; move it back with: sudo mv -T -- %q %q && sudo systemctl daemon-reload\n' \
     "$moved" "$moved" "$DISPLAY_MANAGER_LINK"
+}
+
+# Re-enable display managers disabled by the installer; reads caller-local
+# dm_units and dm_records and fills caller-local re_enabled, failed and dm_dir.
+reenable_recorded_display_managers() {
+  IFS= read -r -d '' dm_dir < <(dirname -z -- "$DM_STATE_FILE") || return 1
+  if [[ -L "$DM_STATE_FILE" ]]; then
+    rm -f -- "$DM_STATE_FILE"
+  elif [[ -f "$DM_STATE_FILE" ]]; then
+    local dm_pending=() dm_left=() dm_unit dm_record dm_idx dm_kept
+    for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
+      dm_unit="${dm_units[$dm_idx]}"
+      dm_record="${dm_records[$dm_idx]}"
+      if restore_dm_link "$dm_record" 0; then
+        [[ "$dm_unit" == *@* ]] || remove_kept_dangling_alias "$dm_unit"
+        if systemctl enable "$dm_unit"; then
+          re_enabled+=("$dm_unit")
+          continue
+        fi
+        # A name-only record can be retired when the unit was removed or masked since install.
+        if [[ "$dm_record" == "$dm_unit" ]]; then
+          case "$(systemctl is-enabled "$dm_unit" 2>/dev/null)" in
+            not-found) echo "Warning: $dm_unit is not installed any more; skipping it." >&2; continue ;;
+            masked | masked-runtime) echo "Warning: $dm_unit is masked; unmask it to use it again." >&2; continue ;;
+          esac
+        fi
+      fi
+      dm_pending[dm_idx]="$dm_unit"
+    done
+    # Only one display manager can own display-manager.service: once one is back, or when it already points
+    # at another enabled unit (one enabled since install) or is a unit file of its own (a non-empty regular file, or
+    # a link to one outside systemd's unit directories; an empty file is a mask and keeps the record), the rest are
+    # warnings. A template instance such as ly@tty1 never takes display-manager.service: it is never kept and never
+    # skipped, so its failure stays an error.
+    dm_kept="$(first_non_template_unit "${re_enabled[@]}")" || true
+    if [[ -z "$dm_kept" ]] && first_non_template_unit "${dm_pending[@]}" >/dev/null; then
+      dm_kept="$(other_enabled_display_manager "${dm_units[@]}")" || true
+    fi
+    # Iterate in original record order. A failed linked unit still needs its target, even if another unit is enabled.
+    for dm_idx in "${!dm_pending[@]}"; do
+      dm_unit="${dm_pending[$dm_idx]}"
+      dm_record="${dm_records[$dm_idx]}"
+      if [[ -n "$dm_kept" && "$dm_record" == "$dm_unit" && "$dm_unit" != *@* ]]; then
+        echo "Warning: $dm_unit not re-enabled: only one display manager can be enabled; kept $dm_kept." >&2
+      else
+        failed+=("$dm_unit")
+        dm_left+=("$dm_record")
+      fi
+    done
+    if [[ ${#failed[@]} -eq 0 ]]; then
+      rm -f -- "$DM_STATE_FILE"
+    else
+      echo "Failed to re-enable display manager(s): ${failed[*]}" >&2
+      # Name the fix when display-manager.service blocks a failed unit, as the preview does; a template instance never
+      # takes it, and the fix is the same for every other unit, so it is printed once. dm_block_fix gets no recorded
+      # unit to keep: one re-enabled would have cleared these failures, so the link's target was not re-enabled either.
+      local dm_why dm_fix dm_target
+      for dm_unit in "${failed[@]}"; do
+        [[ "$dm_unit" != *@* ]] || continue
+        dm_block_fix "$dm_unit"
+        if [[ -n "$dm_fix" ]]; then
+          echo "display-manager.service ${dm_why:-points at $dm_target}, which blocks the re-enable: run '$dm_fix', then run the uninstall again." >&2
+          break
+        fi
+      done
+      local dm_tmp=""
+      if dm_tmp="$(mktemp "$dm_dir/.disabled-display-managers.XXXXXX")" &&
+        printf '%s\n' "${dm_left[@]}" >"$dm_tmp" &&
+        chmod 644 -- "$dm_tmp" &&
+        mv -Tf -- "$dm_tmp" "$DM_STATE_FILE"; then
+        :
+      else
+        [[ -z "$dm_tmp" ]] || rm -f -- "$dm_tmp" 2>/dev/null || true
+        echo "Warning: Could not update $DM_STATE_FILE." >&2
+      fi
+    fi
+  elif [[ -e "$DM_STATE_FILE" ]]; then
+    echo "Error: $DM_STATE_FILE is not a regular file." >&2
+    return 1
+  fi
 }
