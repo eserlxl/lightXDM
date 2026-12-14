@@ -6985,6 +6985,237 @@ else
   fail "bash completion option values:$comp_b_report"
 fi
 
+# User session directories for --install-session/--from-session (shared fixtures + helper for bash, fish, and zsh).
+comp_usess_dir="$comp_dir/user_sess"
+rm -rf "$comp_usess_dir"
+mkdir -p \
+  "$comp_usess_dir/home/.local/share/xsessions" \
+  "$comp_usess_dir/home/.local/share/wayland-sessions" \
+  "$comp_usess_dir/xdg/xsessions" \
+  "$comp_usess_dir/xdg/wayland-sessions" \
+  "$comp_usess_dir/custom_wl" \
+  "$comp_usess_dir/cwd/rel_xdg/xsessions" \
+  "$comp_usess_dir/cwd/rel_xdg/wayland-sessions" \
+  "$comp_usess_dir/noaccess"
+: >"$comp_usess_dir/home/.local/share/xsessions/home-x11-only.desktop"
+: >"$comp_usess_dir/home/.local/share/wayland-sessions/home-wl-only.desktop"
+: >"$comp_usess_dir/xdg/xsessions/xdg-x11-only.desktop"
+: >"$comp_usess_dir/xdg/xsessions/.hidden-user.desktop"
+: >"$comp_usess_dir/xdg/wayland-sessions/xdg-wl-only.desktop"
+: >"$comp_usess_dir/custom_wl/custom-user-wl.desktop"
+: >"$comp_usess_dir/cwd/rel_xdg/xsessions/rel-xdg-ignored.desktop"
+: >"$comp_usess_dir/cwd/rel_xdg/wayland-sessions/rel-xdg-wl-ignored.desktop"
+: >"$comp_usess_dir/noaccess/secret-user.desktop"
+comp_usess_home_before="$(cd "$comp_usess_dir/home" && find . | LC_ALL=C sort)"
+
+comp_check_user_session_sections() {
+  local rc="$1" raw_out="$2" report="" sec="" line word
+  local sec_xdg_inst="" sec_xdg_from="" sec_root="" sec_root_from=""
+  local sec_wl_root="" sec_wl_from="" sec_wl_alone="" sec_rel_xdg="" sec_dedup=""
+  if [[ "$rc" -ne 0 ]]; then
+    printf ' [rc=%s]' "$rc"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      ===XDG_INST=== | ===XDG_FROM=== | ===ROOT=== | ===ROOT_FROM=== | \
+        ===USER_WL_ROOT=== | ===USER_WL_FROM=== | ===USER_WL_ALONE=== | \
+        ===REL_XDG=== | ===DEDUP===)
+        sec="$line"
+        continue
+        ;;
+    esac
+    word="${line%%$'\t'*}"
+    [[ -n "$word" ]] || continue
+    case "$sec" in
+      ===XDG_INST===) sec_xdg_inst+="${sec_xdg_inst:+$'\n'}$word" ;;
+      ===XDG_FROM===) sec_xdg_from+="${sec_xdg_from:+$'\n'}$word" ;;
+      ===ROOT===) sec_root+="${sec_root:+$'\n'}$word" ;;
+      ===ROOT_FROM===) sec_root_from+="${sec_root_from:+$'\n'}$word" ;;
+      ===USER_WL_ROOT===) sec_wl_root+="${sec_wl_root:+$'\n'}$word" ;;
+      ===USER_WL_FROM===) sec_wl_from+="${sec_wl_from:+$'\n'}$word" ;;
+      ===USER_WL_ALONE===) sec_wl_alone+="${sec_wl_alone:+$'\n'}$word" ;;
+      ===REL_XDG===) sec_rel_xdg+="${sec_rel_xdg:+$'\n'}$word" ;;
+      ===DEDUP===) sec_dedup+="${sec_dedup:+$'\n'}$word" ;;
+    esac
+  done <<<"$raw_out"
+
+  local entry cnt
+  for entry in xdg-x11-only.desktop xdg-wl-only.desktop; do
+    grep -Fxq -- "$entry" <<<"$sec_xdg_inst" || report+=" [xdg --install-session missing $entry]"
+    grep -Fxq -- "$entry" <<<"$sec_xdg_from" || report+=" [xdg --from-session missing $entry]"
+  done
+  for entry in .hidden-user.desktop home-x11-only.desktop home-wl-only.desktop; do
+    if grep -Fxq -- "$entry" <<<"$sec_xdg_inst"; then
+      report+=" [xdg --install-session unexpected $entry]"
+    fi
+    if grep -Fxq -- "$entry" <<<"$sec_xdg_from"; then
+      report+=" [xdg --from-session unexpected $entry]"
+    fi
+  done
+
+  for entry in openbox.desktop sway.desktop; do
+    grep -Fxq -- "$entry" <<<"$sec_root" || report+=" [SESSION_ROOT --install-session missing $entry]"
+    grep -Fxq -- "$entry" <<<"$sec_root_from" || report+=" [SESSION_ROOT --from-session missing $entry]"
+  done
+  for entry in xdg-x11-only.desktop xdg-wl-only.desktop home-x11-only.desktop home-wl-only.desktop; do
+    if grep -Fxq -- "$entry" <<<"$sec_root"; then
+      report+=" [SESSION_ROOT --install-session unexpected $entry]"
+    fi
+    if grep -Fxq -- "$entry" <<<"$sec_root_from"; then
+      report+=" [SESSION_ROOT --from-session unexpected $entry]"
+    fi
+  done
+
+  for entry in custom-user-wl.desktop openbox.desktop sway.desktop; do
+    grep -Fxq -- "$entry" <<<"$sec_wl_root" || report+=" [USER_WAYLAND_SESSIONS_DIR+root --install-session missing $entry]"
+    grep -Fxq -- "$entry" <<<"$sec_wl_from" || report+=" [USER_WAYLAND_SESSIONS_DIR+root --from-session missing $entry]"
+  done
+  for entry in xdg-x11-only.desktop xdg-wl-only.desktop; do
+    if grep -Fxq -- "$entry" <<<"$sec_wl_root"; then
+      report+=" [USER_WAYLAND_SESSIONS_DIR+root --install-session unexpected $entry]"
+    fi
+    if grep -Fxq -- "$entry" <<<"$sec_wl_from"; then
+      report+=" [USER_WAYLAND_SESSIONS_DIR+root --from-session unexpected $entry]"
+    fi
+  done
+
+  for entry in custom-user-wl.desktop xdg-x11-only.desktop; do
+    grep -Fxq -- "$entry" <<<"$sec_wl_alone" || report+=" [USER_WAYLAND_SESSIONS_DIR alone missing $entry]"
+  done
+  if grep -Fxq -- "xdg-wl-only.desktop" <<<"$sec_wl_alone"; then
+    report+=" [USER_WAYLAND_SESSIONS_DIR alone unexpected xdg-wl-only.desktop]"
+  fi
+
+  for entry in home-x11-only.desktop home-wl-only.desktop; do
+    grep -Fxq -- "$entry" <<<"$sec_rel_xdg" || report+=" [relative XDG_DATA_HOME missing HOME fallback $entry]"
+  done
+  for entry in rel-xdg-ignored.desktop rel-xdg-wl-ignored.desktop; do
+    if grep -Fxq -- "$entry" <<<"$sec_rel_xdg"; then
+      report+=" [relative XDG_DATA_HOME offered $entry]"
+    fi
+  done
+
+  for entry in openbox.desktop sway.desktop; do
+    cnt="$(grep -Fxc -- "$entry" <<<"$sec_dedup" || true)"
+    if [[ "$cnt" != "1" ]]; then
+      report+=" [dedup $entry count=$cnt]"
+    fi
+  done
+
+  printf '%s' "$report"
+}
+
+set +e
+comp_b_user_out="$(
+  cd "$comp_usess_dir/cwd" || exit 1
+  export HOME="$comp_usess_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  export XDG_DATA_HOME="$comp_usess_dir/xdg"
+  printf '===XDG_INST===\n'
+  shopt -s dotglob
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  shopt -u dotglob
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  printf '===XDG_FROM===\n'
+  COMP_WORDS=(lightxdm-install --from-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  export SESSION_ROOT="$comp_dir/sess"
+  printf '===ROOT===\n'
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  printf '===ROOT_FROM===\n'
+  COMP_WORDS=(lightxdm-install --from-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  export USER_WAYLAND_SESSIONS_DIR="$comp_usess_dir/custom_wl"
+  printf '===USER_WL_ROOT===\n'
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  printf '===USER_WL_FROM===\n'
+  COMP_WORDS=(lightxdm-install --from-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  unset SESSION_ROOT
+  printf '===USER_WL_ALONE===\n'
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  unset USER_WAYLAND_SESSIONS_DIR
+  export XDG_DATA_HOME="rel_xdg"
+  printf '===REL_XDG===\n'
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  unset XDG_DATA_HOME
+  export XSESSIONS_DIR="$comp_dir/sess/usr/share/xsessions//" \
+    USER_XSESSIONS_DIR="$comp_dir/sess/usr/share/xsessions" \
+    WAYLAND_SESSIONS_DIR="$comp_dir/sess/usr/share/wayland-sessions" \
+    USER_WAYLAND_SESSIONS_DIR="$comp_dir/sess/usr/share/wayland-sessions/"
+  printf '===DEDUP===\n'
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+)"
+comp_b_user_rc=$?
+set -e
+comp_b_user_report="$(comp_check_user_session_sections "$comp_b_user_rc" "$comp_b_user_out")"
+
+if [[ $EUID -ne 0 ]]; then
+  chmod 000 "$comp_usess_dir/noaccess"
+  set +e
+  comp_b_noacc_out="$(
+    cd "$comp_usess_dir/cwd" || exit 1
+    export HOME="$comp_usess_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess" \
+      USER_XSESSIONS_DIR="$comp_usess_dir/noaccess"
+    unset XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --install-session "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+  )" 2>"$comp_usess_dir/noacc.err"
+  comp_b_noacc_rc=$?
+  set -e
+  chmod 755 "$comp_usess_dir/noaccess"
+  if [[ $comp_b_noacc_rc -ne 0 || -s "$comp_usess_dir/noacc.err" ]] ||
+    grep -Fxq -- "secret-user.desktop" <<<"$comp_b_noacc_out"; then
+    comp_b_user_report+=" [unreadable user dir: rc=$comp_b_noacc_rc err=$(<"$comp_usess_dir/noacc.err")]"
+  fi
+fi
+
+comp_usess_home_after="$(cd "$comp_usess_dir/home" && find . | LC_ALL=C sort)"
+if [[ "$comp_usess_home_after" != "$comp_usess_home_before" ]]; then
+  comp_b_user_report+=" [HOME modified during bash completion]"
+fi
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_b_user_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_b_user_report" ]]; then
+  pass "bash completion for --install-session/--from-session scans user session dirs by XDG_DATA_HOME, HOME, and USER_* rules without sudo or HOME writes"
+else
+  fail "bash completion user session dirs:$comp_b_user_report"
+fi
+
 # (c) lightxdm-uninstall, lightxdm-update, and lightxdm-autologin loader files and completions.
 comp_c_report=""
 set +e
@@ -7116,7 +7347,15 @@ if [[ -f "$REPO_ROOT/completions/zsh/_lightxdm" ]]; then
     '_LIGHTXDM_HELP_CACHE' \
     'compadd --' \
     '_files' \
-    '_users'; do
+    '_users' \
+    '${USER_XSESSIONS_DIR:-}' \
+    '${USER_WAYLAND_SESSIONS_DIR:-}' \
+    '[[ -z "${SESSION_ROOT:-}" && -z "${XSESSIONS_DIR:-}" && -z "${WAYLAND_SESSIONS_DIR:-}" ]]' \
+    '"${XDG_DATA_HOME:-}" == /*' \
+    '${xdg_data_dir%/}/.local/share' \
+    '[[ "$user_xsessions_dir" == "$xsessions_dir" ]]' \
+    '[[ "$user_wayland_dir" == "$wayland_dir" ]]' \
+    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"; do'; do
     if ! grep -Fq -- "$comp_zsh_pat" "$REPO_ROOT/completions/zsh/_lightxdm"; then
       comp_zf_static_report+=" [zsh missing: $comp_zsh_pat]"
     fi
@@ -7131,7 +7370,15 @@ if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
     "string match -q -- '/*' \"\$cmd_path\"" \
     'string match -r --' \
     '(__fish_complete_path "$cur")' \
-    "complete -c lightxdm-install -f -a '(__lightxdm_complete)'"; do
+    "complete -c lightxdm-install -f -a '(__lightxdm_complete)'" \
+    'USER_XSESSIONS_DIR' \
+    'USER_WAYLAND_SESSIONS_DIR' \
+    'has_system_override' \
+    "string match -q -- '/*' \"\$XDG_DATA_HOME\"" \
+    '"$home_trimmed/.local/share"' \
+    'test "$user_xsessions_dir" = "$xsessions_dir"' \
+    'test "$user_wayland_dir" = "$wayland_dir"' \
+    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"'; do
     if ! grep -Fq -- "$comp_fish_pat" "$REPO_ROOT/completions/fish/lightxdm-install.fish"; then
       comp_zf_static_report+=" [fish lightxdm-install missing: $comp_fish_pat]"
     fi
@@ -7310,6 +7557,157 @@ else
   fail "completion --help grammar parity:$comp_pat_report"
 fi
 
+# Bash, zsh, and fish completion files: user session directory rules parity (runs on every host).
+comp_udir_report=""
+declare -A comp_udir_blocks=()
+for comp_udir_shell in bash zsh fish; do
+  comp_udir_rel="${comp_pat_files[$comp_udir_shell]}"
+  comp_udir_path="$REPO_ROOT/$comp_udir_rel"
+  if [[ ! -f "$comp_udir_path" || ! -r "$comp_udir_path" ]]; then
+    comp_udir_report+=" [$comp_udir_rel missing or unreadable]"
+    continue
+  fi
+  comp_udir_in=0
+  comp_udir_blk=""
+  while IFS= read -r comp_udir_line || [[ -n "$comp_udir_line" ]]; do
+    if [[ $comp_udir_in -eq 0 && "$comp_udir_line" == *"--install-session"*"--from-session"* ]]; then
+      comp_udir_in=1
+    fi
+    if [[ $comp_udir_in -eq 1 ]]; then
+      comp_udir_blk+="$comp_udir_line"$'\n'
+      if [[ "$comp_udir_line" =~ ^[[:space:]]*return[[:space:]]+0[[:space:]]*$ ]]; then
+        break
+      fi
+    fi
+  done <"$comp_udir_path"
+  if [[ -z "$comp_udir_blk" ]]; then
+    comp_udir_report+=" [$comp_udir_rel missing --install-session/--from-session block]"
+    continue
+  fi
+  comp_udir_blocks["$comp_udir_shell"]="$comp_udir_blk"
+  # shellcheck disable=SC2016  # literal completion variable and path tokens
+  for comp_udir_tok in \
+    'SESSION_ROOT' \
+    'XSESSIONS_DIR' \
+    'WAYLAND_SESSIONS_DIR' \
+    'USER_XSESSIONS_DIR' \
+    'USER_WAYLAND_SESSIONS_DIR' \
+    'XDG_DATA_HOME' \
+    'HOME' \
+    '.local/share' \
+    '/xsessions' \
+    '/wayland-sessions' \
+    'user_xsessions_dir' \
+    'user_wayland_dir' \
+    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"' \
+    '-d "$dir"' \
+    '-r "$dir"' \
+    '-x "$dir"' \
+    '.*'; do
+    if ! grep -Fq -- "$comp_udir_tok" <<<"$comp_udir_blk"; then
+      comp_udir_report+=" [$comp_udir_rel session block missing: $comp_udir_tok]"
+    fi
+  done
+  if grep -Eq '(^|[^[:alnum:]_])sudo([^[:alnum:]_]|$)' <<<"$comp_udir_blk"; then
+    comp_udir_report+=" [$comp_udir_rel session block mentions sudo]"
+  fi
+done
+
+if [[ -n "${comp_udir_blocks[bash]:-}" && -n "${comp_udir_blocks[zsh]:-}" ]]; then
+  comp_udir_bash_res=""
+  comp_udir_zsh_res=""
+  comp_udir_in=0
+  while IFS= read -r comp_udir_line; do
+    if [[ $comp_udir_in -eq 0 && "$comp_udir_line" == *'local session_root='* ]]; then
+      comp_udir_in=1
+    fi
+    if [[ $comp_udir_in -eq 1 ]]; then
+      if [[ "$comp_udir_line" == *'local old_nullglob='* ]]; then
+        break
+      fi
+      comp_udir_bash_res+="$comp_udir_line"$'\n'
+    fi
+  done <<<"${comp_udir_blocks[bash]}"
+  comp_udir_in=0
+  while IFS= read -r comp_udir_line; do
+    if [[ $comp_udir_in -eq 0 && "$comp_udir_line" == *'local session_root='* ]]; then
+      comp_udir_in=1
+    fi
+    if [[ $comp_udir_in -eq 1 ]]; then
+      if [[ "$comp_udir_line" == *'for dir in '* ]]; then
+        break
+      fi
+      comp_udir_zsh_res+="$comp_udir_line"$'\n'
+    fi
+  done <<<"${comp_udir_blocks[zsh]}"
+  if [[ -z "$comp_udir_bash_res" || -z "$comp_udir_zsh_res" ]]; then
+    comp_udir_report+=" [could not extract bash/zsh session dir resolution block]"
+  elif [[ "$comp_udir_bash_res" != "$comp_udir_zsh_res" ]]; then
+    comp_udir_report+=" [bash and zsh session dir resolution blocks differ]"
+  fi
+fi
+
+if [[ -n "${comp_udir_blocks[fish]:-}" ]]; then
+  comp_fish_u_blk="${comp_udir_blocks[fish]}"
+  # shellcheck disable=SC2016  # literal fish syntax checks
+  for comp_fish_u_pat in \
+    'set -l has_system_override 0' \
+    'if test $has_system_override -eq 0' \
+    "string match -q -- '/*' \"\$XDG_DATA_HOME\"" \
+    'set -- xdg_data_dir "$home_trimmed/.local/share"' \
+    'if test -n "$user_xsessions_dir"; and test "$user_xsessions_dir" = "$xsessions_dir"' \
+    'if test -n "$user_wayland_dir"; and test "$user_wayland_dir" = "$wayland_dir"' \
+    'test -n "$dir"; and test -d "$dir"; and test -r "$dir"; and test -x "$dir"'; do
+    if ! grep -Fq -- "$comp_fish_u_pat" <<<"$comp_fish_u_blk"; then
+      comp_udir_report+=" [fish session block missing: $comp_fish_u_pat]"
+    fi
+  done
+  comp_fish_ln_user_wl=0
+  comp_fish_ln_override=0
+  comp_fish_ln_xdg_abs=0
+  comp_fish_ln_home_share=0
+  comp_fish_ln_drop_wl=0
+  comp_fish_ln_for_dir=0
+  comp_fish_ln=0
+  while IFS= read -r comp_udir_line; do
+    comp_fish_ln=$((comp_fish_ln + 1))
+    # shellcheck disable=SC2016  # literal fish variable names
+    case "$comp_udir_line" in
+      *USER_WAYLAND_SESSIONS_DIR*) [[ $comp_fish_ln_user_wl -eq 0 ]] && comp_fish_ln_user_wl=$comp_fish_ln ;;
+      *'if test $has_system_override -eq 0'*) [[ $comp_fish_ln_override -eq 0 ]] && comp_fish_ln_override=$comp_fish_ln ;;
+      *"'/*' \"\$XDG_DATA_HOME\""*) [[ $comp_fish_ln_xdg_abs -eq 0 ]] && comp_fish_ln_xdg_abs=$comp_fish_ln ;;
+      *'$home_trimmed/.local/share'*) [[ $comp_fish_ln_home_share -eq 0 ]] && comp_fish_ln_home_share=$comp_fish_ln ;;
+      *'test "$user_wayland_dir" = "$wayland_dir"'*) [[ $comp_fish_ln_drop_wl -eq 0 ]] && comp_fish_ln_drop_wl=$comp_fish_ln ;;
+      *'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"'*) [[ $comp_fish_ln_for_dir -eq 0 ]] && comp_fish_ln_for_dir=$comp_fish_ln ;;
+    esac
+  done <<<"$comp_fish_u_blk"
+  if ! (( comp_fish_ln_user_wl > 0 && comp_fish_ln_user_wl < comp_fish_ln_override &&
+    comp_fish_ln_override < comp_fish_ln_xdg_abs &&
+    comp_fish_ln_xdg_abs < comp_fish_ln_home_share &&
+    comp_fish_ln_home_share < comp_fish_ln_drop_wl &&
+    comp_fish_ln_drop_wl < comp_fish_ln_for_dir )); then
+    comp_udir_report+=" [fish user-dir rule ordering: wl=$comp_fish_ln_user_wl ov=$comp_fish_ln_override xdg=$comp_fish_ln_xdg_abs home=$comp_fish_ln_home_share drop=$comp_fish_ln_drop_wl for=$comp_fish_ln_for_dir]"
+  fi
+  comp_fish_opens=0
+  comp_fish_closes=0
+  while IFS= read -r comp_udir_line || [[ -n "$comp_udir_line" ]]; do
+    if [[ "$comp_udir_line" =~ ^[[:space:]]*(function|if|for|while|switch|begin)([[:space:]]|$) ]]; then
+      comp_fish_opens=$((comp_fish_opens + 1))
+    elif [[ "$comp_udir_line" =~ ^[[:space:]]*end([[:space:]]|$) ]]; then
+      comp_fish_closes=$((comp_fish_closes + 1))
+    fi
+  done <"$REPO_ROOT/completions/fish/lightxdm-install.fish"
+  if [[ $comp_fish_opens -ne $comp_fish_closes || $comp_fish_opens -eq 0 ]]; then
+    comp_udir_report+=" [fish block balance opens=$comp_fish_opens closes=$comp_fish_closes]"
+  fi
+fi
+
+if [[ -z "$comp_udir_report" ]]; then
+  pass "bash, zsh, and fish completion files share user session directory rules, guards, and dedup inside --install-session/--from-session"
+else
+  fail "completion user session directory parity:$comp_udir_report"
+fi
+
 # (a) Fish completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
 # --install-session/--from-session, and once-per-shell --help caching.
 if comp_fish_path="$(command -v fish)"; then
@@ -7463,6 +7861,68 @@ if comp_fish_path="$(command -v fish)"; then
   fi
 else
   skip "fish completion for lightxdm-install options, values, --de, sessions, and --help caching (fish missing)"
+fi
+
+if comp_fish_path="$(command -v fish)"; then
+  set +e
+  # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_user_out="$(
+    cd "$comp_usess_dir/cwd" || exit 1
+    export HOME="$comp_usess_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      COMP_USESS_DIR="$comp_usess_dir" COMP_SESS_DIR="$comp_dir/sess" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+    "$comp_fish_path" --no-config -c '
+      set -p fish_complete_path "$COMP_FISH_DIR"
+      set -gx XDG_DATA_HOME "$COMP_USESS_DIR/xdg"
+      printf "===XDG_INST===\n"
+      complete -C "lightxdm-install --install-session "
+      printf "===XDG_FROM===\n"
+      complete -C "lightxdm-install --from-session "
+      set -gx SESSION_ROOT "$COMP_SESS_DIR"
+      printf "===ROOT===\n"
+      complete -C "lightxdm-install --install-session "
+      printf "===ROOT_FROM===\n"
+      complete -C "lightxdm-install --from-session "
+      set -gx USER_WAYLAND_SESSIONS_DIR "$COMP_USESS_DIR/custom_wl"
+      printf "===USER_WL_ROOT===\n"
+      complete -C "lightxdm-install --install-session "
+      printf "===USER_WL_FROM===\n"
+      complete -C "lightxdm-install --from-session "
+      set -e SESSION_ROOT
+      printf "===USER_WL_ALONE===\n"
+      complete -C "lightxdm-install --install-session "
+      set -e USER_WAYLAND_SESSIONS_DIR
+      set -gx XDG_DATA_HOME rel_xdg
+      printf "===REL_XDG===\n"
+      complete -C "lightxdm-install --install-session "
+      set -e XDG_DATA_HOME
+      set -gx XSESSIONS_DIR "$COMP_SESS_DIR/usr/share/xsessions//"
+      set -gx USER_XSESSIONS_DIR "$COMP_SESS_DIR/usr/share/xsessions"
+      set -gx WAYLAND_SESSIONS_DIR "$COMP_SESS_DIR/usr/share/wayland-sessions"
+      set -gx USER_WAYLAND_SESSIONS_DIR "$COMP_SESS_DIR/usr/share/wayland-sessions/"
+      printf "===DEDUP===\n"
+      complete -C "lightxdm-install --install-session "
+    '
+  )"
+  comp_fish_user_rc=$?
+  set -e
+  comp_fish_user_report="$(comp_check_user_session_sections "$comp_fish_user_rc" "$comp_fish_user_out")"
+  comp_usess_home_after="$(cd "$comp_usess_dir/home" && find . | LC_ALL=C sort)"
+  if [[ "$comp_usess_home_after" != "$comp_usess_home_before" ]]; then
+    comp_fish_user_report+=" [HOME modified during fish completion]"
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_fish_user_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+  if [[ -z "$comp_fish_user_report" ]]; then
+    pass "fish completion for --install-session/--from-session scans user session dirs by XDG_DATA_HOME, HOME, and USER_* rules without sudo or HOME writes"
+  else
+    fail "fish completion user session dirs:$comp_fish_user_report"
+  fi
+else
+  skip "fish completion for --install-session/--from-session user session dirs (fish missing)"
 fi
 
 # (b) Zsh completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
@@ -7630,6 +8090,85 @@ if comp_zsh_path="$(command -v zsh)"; then
   fi
 else
   skip "zsh completion for lightxdm-install options, values, --de, sessions, and --help caching (zsh missing)"
+fi
+
+if comp_zsh_path="$(command -v zsh)"; then
+  set +e
+  # shellcheck disable=SC2016  # expand inside child zsh
+  comp_zsh_user_out="$(
+    cd "$comp_usess_dir/cwd" || exit 1
+    export HOME="$comp_usess_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      COMP_USESS_DIR="$comp_usess_dir" COMP_SESS_DIR="$comp_dir/sess" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+    "$comp_zsh_path" -f -c '
+      fpath=("$COMP_ZSH_DIR" $fpath)
+      autoload -Uz _lightxdm
+      compadd() {
+        while (( $# > 0 )); do
+          case "$1" in
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        (( $# > 0 )) && printf "%s\n" "$@"
+      }
+      _files() {
+        local f
+        for f in *(N); do
+          printf "%s\n" "$f"
+        done
+      }
+      export XDG_DATA_HOME="$COMP_USESS_DIR/xdg"
+      print "===XDG_INST==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      print "===XDG_FROM==="
+      words=(lightxdm-install --from-session ""); CURRENT=3; _lightxdm
+      export SESSION_ROOT="$COMP_SESS_DIR"
+      print "===ROOT==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      print "===ROOT_FROM==="
+      words=(lightxdm-install --from-session ""); CURRENT=3; _lightxdm
+      export USER_WAYLAND_SESSIONS_DIR="$COMP_USESS_DIR/custom_wl"
+      print "===USER_WL_ROOT==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      print "===USER_WL_FROM==="
+      words=(lightxdm-install --from-session ""); CURRENT=3; _lightxdm
+      unset SESSION_ROOT
+      print "===USER_WL_ALONE==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      unset USER_WAYLAND_SESSIONS_DIR
+      export XDG_DATA_HOME="rel_xdg"
+      print "===REL_XDG==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      unset XDG_DATA_HOME
+      export XSESSIONS_DIR="$COMP_SESS_DIR/usr/share/xsessions//"
+      export USER_XSESSIONS_DIR="$COMP_SESS_DIR/usr/share/xsessions"
+      export WAYLAND_SESSIONS_DIR="$COMP_SESS_DIR/usr/share/wayland-sessions"
+      export USER_WAYLAND_SESSIONS_DIR="$COMP_SESS_DIR/usr/share/wayland-sessions/"
+      print "===DEDUP==="
+      words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+    '
+  )"
+  comp_zsh_user_rc=$?
+  set -e
+  comp_zsh_user_report="$(comp_check_user_session_sections "$comp_zsh_user_rc" "$comp_zsh_user_out")"
+  comp_usess_home_after="$(cd "$comp_usess_dir/home" && find . | LC_ALL=C sort)"
+  if [[ "$comp_usess_home_after" != "$comp_usess_home_before" ]]; then
+    comp_zsh_user_report+=" [HOME modified during zsh completion]"
+  fi
+  if [[ -s "$comp_sudo_log" ]]; then
+    comp_zsh_user_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+  fi
+  if [[ -z "$comp_zsh_user_report" ]]; then
+    pass "zsh completion for --install-session/--from-session scans user session dirs by XDG_DATA_HOME, HOME, and USER_* rules without sudo or HOME writes"
+  else
+    fail "zsh completion user session dirs:$comp_zsh_user_report"
+  fi
+else
+  skip "zsh completion for --install-session/--from-session user session dirs (zsh missing)"
 fi
 
 # (c) Fish sibling files and zsh #compdef complete lightxdm-uninstall, lightxdm-update, and lightxdm-autologin (<username> gives users).

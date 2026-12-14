@@ -145,19 +145,77 @@ function __lightxdm_complete
             end
         end
         set -l session_root ""
-        if set -q SESSION_ROOT
+        if set -q SESSION_ROOT; and test -n "$SESSION_ROOT"
             set -- session_root (string replace -r '/+$' '' -- "$SESSION_ROOT")
         end
         set -l -- xsessions_dir "$session_root/usr/share/xsessions"
         if set -q XSESSIONS_DIR; and test -n "$XSESSIONS_DIR"
-            set -- xsessions_dir "$XSESSIONS_DIR"
+            set -- xsessions_dir (string replace -r '/+$' '' -- "$XSESSIONS_DIR")
+            if test -z "$xsessions_dir"
+                set -- xsessions_dir /
+            end
         end
         set -l -- wayland_dir "$session_root/usr/share/wayland-sessions"
         if set -q WAYLAND_SESSIONS_DIR; and test -n "$WAYLAND_SESSIONS_DIR"
-            set -- wayland_dir "$WAYLAND_SESSIONS_DIR"
+            set -- wayland_dir (string replace -r '/+$' '' -- "$WAYLAND_SESSIONS_DIR")
+            if test -z "$wayland_dir"
+                set -- wayland_dir /
+            end
         end
-        for dir in "$xsessions_dir" "$wayland_dir"
-            test -d "$dir"; and test -r "$dir"; and test -x "$dir"
+        set -l user_xsessions_dir ""
+        if set -q USER_XSESSIONS_DIR; and test -n "$USER_XSESSIONS_DIR"
+            set -- user_xsessions_dir (string replace -r '/+$' '' -- "$USER_XSESSIONS_DIR")
+            if test -z "$user_xsessions_dir"
+                set -- user_xsessions_dir /
+            end
+        end
+        set -l user_wayland_dir ""
+        if set -q USER_WAYLAND_SESSIONS_DIR; and test -n "$USER_WAYLAND_SESSIONS_DIR"
+            set -- user_wayland_dir (string replace -r '/+$' '' -- "$USER_WAYLAND_SESSIONS_DIR")
+            if test -z "$user_wayland_dir"
+                set -- user_wayland_dir /
+            end
+        end
+        set -l has_system_override 0
+        if set -q SESSION_ROOT; and test -n "$SESSION_ROOT"
+            set has_system_override 1
+        else if set -q XSESSIONS_DIR; and test -n "$XSESSIONS_DIR"
+            set has_system_override 1
+        else if set -q WAYLAND_SESSIONS_DIR; and test -n "$WAYLAND_SESSIONS_DIR"
+            set has_system_override 1
+        end
+        if test $has_system_override -eq 0
+            set -l xdg_data_dir ""
+            if set -q XDG_DATA_HOME; and test -n "$XDG_DATA_HOME"; and string match -q -- '/*' "$XDG_DATA_HOME"
+                set -- xdg_data_dir (string replace -r '/+$' '' -- "$XDG_DATA_HOME")
+                if test -z "$xdg_data_dir"
+                    set -- xdg_data_dir /
+                end
+            else if set -q HOME; and test -n "$HOME"
+                set -l -- home_trimmed (string replace -r '/+$' '' -- "$HOME")
+                set -- xdg_data_dir "$home_trimmed/.local/share"
+            end
+            if test -n "$xdg_data_dir"
+                set -l -- xdg_prefix "$xdg_data_dir"
+                if test "$xdg_prefix" = /
+                    set -- xdg_prefix ""
+                end
+                if test -z "$user_xsessions_dir"
+                    set -- user_xsessions_dir "$xdg_prefix/xsessions"
+                end
+                if test -z "$user_wayland_dir"
+                    set -- user_wayland_dir "$xdg_prefix/wayland-sessions"
+                end
+            end
+        end
+        if test -n "$user_xsessions_dir"; and test "$user_xsessions_dir" = "$xsessions_dir"
+            set -- user_xsessions_dir ""
+        end
+        if test -n "$user_wayland_dir"; and test "$user_wayland_dir" = "$wayland_dir"
+            set -- user_wayland_dir ""
+        end
+        for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"
+            test -n "$dir"; and test -d "$dir"; and test -r "$dir"; and test -x "$dir"
             or continue
             for f in "$dir"/*.desktop
                 test -f "$f"

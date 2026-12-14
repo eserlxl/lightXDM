@@ -121,12 +121,60 @@ _lightxdm() {
     local -a matches
     local -A match_seen
     local session_root="${SESSION_ROOT:-}"
-    session_root="${session_root%/}"
+    while [[ "$session_root" == */ && "$session_root" != "/" ]]; do
+      session_root="${session_root%/}"
+    done
+    if [[ "$session_root" == "/" ]]; then
+      session_root=""
+    fi
     local xsessions_dir="${XSESSIONS_DIR:-${session_root}/usr/share/xsessions}"
+    while [[ "$xsessions_dir" == */ && "$xsessions_dir" != "/" ]]; do
+      xsessions_dir="${xsessions_dir%/}"
+    done
     local wayland_dir="${WAYLAND_SESSIONS_DIR:-${session_root}/usr/share/wayland-sessions}"
-    for dir in "$xsessions_dir" "$wayland_dir"; do
-      [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || continue
-      for f in "$dir"/*.desktop(N); do
+    while [[ "$wayland_dir" == */ && "$wayland_dir" != "/" ]]; do
+      wayland_dir="${wayland_dir%/}"
+    done
+    local user_xsessions_dir="${USER_XSESSIONS_DIR:-}"
+    while [[ "$user_xsessions_dir" == */ && "$user_xsessions_dir" != "/" ]]; do
+      user_xsessions_dir="${user_xsessions_dir%/}"
+    done
+    local user_wayland_dir="${USER_WAYLAND_SESSIONS_DIR:-}"
+    while [[ "$user_wayland_dir" == */ && "$user_wayland_dir" != "/" ]]; do
+      user_wayland_dir="${user_wayland_dir%/}"
+    done
+    local xdg_data_dir=""
+    if [[ -z "${SESSION_ROOT:-}" && -z "${XSESSIONS_DIR:-}" && -z "${WAYLAND_SESSIONS_DIR:-}" ]]; then
+      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME:-}" == /* ]]; then
+        xdg_data_dir="${XDG_DATA_HOME:-}"
+        while [[ "$xdg_data_dir" == */ && "$xdg_data_dir" != "/" ]]; do
+          xdg_data_dir="${xdg_data_dir%/}"
+        done
+      elif [[ -n "${HOME:-}" ]]; then
+        xdg_data_dir="${HOME:-}"
+        while [[ "$xdg_data_dir" == */ && "$xdg_data_dir" != "/" ]]; do
+          xdg_data_dir="${xdg_data_dir%/}"
+        done
+        xdg_data_dir="${xdg_data_dir%/}/.local/share"
+      fi
+      if [[ -n "$xdg_data_dir" ]]; then
+        if [[ -z "$user_xsessions_dir" ]]; then
+          user_xsessions_dir="${xdg_data_dir%/}/xsessions"
+        fi
+        if [[ -z "$user_wayland_dir" ]]; then
+          user_wayland_dir="${xdg_data_dir%/}/wayland-sessions"
+        fi
+      fi
+    fi
+    if [[ "$user_xsessions_dir" == "$xsessions_dir" ]]; then
+      user_xsessions_dir=""
+    fi
+    if [[ "$user_wayland_dir" == "$wayland_dir" ]]; then
+      user_wayland_dir=""
+    fi
+    for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"; do
+      [[ -n "$dir" && -d "$dir" && -r "$dir" && -x "$dir" ]] || continue
+      for f in "${dir%/}"/*.desktop(N); do
         [[ -f "$f" ]] || continue
         base="${f##*/}"
         if [[ "$base" != .* && -z "${match_seen[$base]+x}" ]]; then
