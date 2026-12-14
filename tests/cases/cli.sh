@@ -2626,6 +2626,11 @@ EOF
     ls_json_ok=0
     ls_json_report+=" [help missing --list-sessions --json]"
   fi
+  # --verify-session's help names all six checks, the systemd user activation display included.
+  if [[ "$help_ls_out" != *"systemd user activation display"* ]]; then
+    ls_json_ok=0
+    ls_json_report+=" [help missing the activation display check]"
+  fi
 
   # Empty isolated --list-sessions --json
   : >"$STUB_LOG"
