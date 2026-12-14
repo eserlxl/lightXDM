@@ -12,16 +12,25 @@ _lightxdm_complete() {
   if (( cword > 0 )); then
     prev="${COMP_WORDS[cword - 1]:-}"
   fi
-  [[ -n "$cmd" && "$cmd" != -* ]] || return 0
+  # Run only one of the four launchers, found on PATH at an absolute path. Completion fires for a typed path
+  # whose last part matches (./x/lightxdm-install) and type -P follows a relative PATH entry such as ".", so
+  # either could run an untrusted file at TAB.
+  case "$cmd" in
+    lightxdm-install | lightxdm-update | lightxdm-uninstall | lightxdm-autologin) ;;
+    *) return 0 ;;
+  esac
+  local cmd_path=""
+  cmd_path="$(type -P "$cmd")" || return 0
+  [[ "$cmd_path" == /* ]] || return 0
 
   declare -gA _LIGHTXDM_HELP_CACHE
   local help_text=""
-  if [[ -n "${_LIGHTXDM_HELP_CACHE["$cmd"]+x}" ]]; then
-    help_text="${_LIGHTXDM_HELP_CACHE["$cmd"]}"
+  if [[ -n "${_LIGHTXDM_HELP_CACHE["$cmd_path"]+x}" ]]; then
+    help_text="${_LIGHTXDM_HELP_CACHE["$cmd_path"]}"
   else
-    help_text="$("$cmd" --help 2>/dev/null)" || return 0
+    help_text="$("$cmd_path" --help 2>/dev/null)" || return 0
     [[ -n "$help_text" ]] || return 0
-    _LIGHTXDM_HELP_CACHE["$cmd"]="$help_text"
+    _LIGHTXDM_HELP_CACHE["$cmd_path"]="$help_text"
   fi
 
   local line opt rest vals de_builtins=""

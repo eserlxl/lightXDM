@@ -7023,6 +7023,28 @@ comp_c_bare="$(
   if declare -F _lightxdm_complete >/dev/null; then printf 'defined\n'; else printf 'undefined\n'; fi
 )"
 comp_c_bare_rc=$?
+# Completion must not run an untrusted file named like a launcher: neither a typed path whose last part
+# matches (bash completes ./x/lightxdm-install with the lightxdm-install compspec) nor one reached through a
+# relative PATH entry.
+comp_exec_dir="$comp_dir/decoy-exec"
+mkdir -p "$comp_exec_dir"
+printf '#!/bin/sh\n: >"%s/decoy-exec-ran"\nprintf "  --decoy\\n"\n' "$comp_exec_dir" >"$comp_exec_dir/lightxdm-install"
+chmod 755 "$comp_exec_dir/lightxdm-install"
+comp_c_exec="$(
+  cd "$comp_exec_dir" || exit 1
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(./lightxdm-install --)
+  COMP_CWORD=1
+  _lightxdm_complete ./lightxdm-install
+  printf 'path:%s\n' "${COMPREPLY[*]}"
+  PATH=".:$PATH"
+  COMP_WORDS=(lightxdm-install --)
+  _lightxdm_complete lightxdm-install
+  printf 'relpath:%s\n' "${COMPREPLY[*]}"
+)"
+comp_c_exec_rc=$?
 set -e
 
 if [[ $comp_c_uninst_rc -ne 0 ||
@@ -7039,6 +7061,9 @@ if [[ $comp_c_auto_rc -ne 0 ||
 fi
 if [[ $comp_c_bare_rc -ne 0 || "$comp_c_bare" != "undefined" || -e "$comp_decoy_dir/decoy-ran" ]]; then
   comp_c_report+=" [bare loader from an untrusted directory: rc=$comp_c_bare_rc, out=$comp_c_bare, decoy ran: $([[ -e "$comp_decoy_dir/decoy-ran" ]] && echo yes || echo no)]"
+fi
+if [[ $comp_c_exec_rc -ne 0 || "$comp_c_exec" != $'path:\nrelpath:' || -e "$comp_exec_dir/decoy-exec-ran" ]]; then
+  comp_c_report+=" [untrusted launcher at TAB: rc=$comp_c_exec_rc, out=$comp_c_exec, decoy ran: $([[ -e "$comp_exec_dir/decoy-exec-ran" ]] && echo yes || echo no)]"
 fi
 if [[ -s "$comp_sudo_log" ]]; then
   comp_c_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
