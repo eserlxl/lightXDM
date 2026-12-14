@@ -1394,8 +1394,16 @@ run_doctor() {
       diag_record_check "$json_mode" "Session wrapper" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
+    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_fix=""
     if [[ "$(autostart_delay_state)" == ignored ]]; then
-      printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it' "$HOME/.config/lightxdm/autostart-delay"
+      if [[ -L "$delay_file" ]]; then
+        printf -v delay_fix 'replace the link with a regular file: rm -- %q && echo 5 > ~/.config/lightxdm/autostart-delay' "$delay_file"
+      elif [[ ! -f "$delay_file" ]]; then
+        delay_fix="move it aside: $(move_aside_cmd "$delay_file" .off)"
+      else
+        delay_fix='fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it'
+      fi
+      printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — %s' "$delay_file" "$delay_fix"
       diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi

@@ -2206,9 +2206,10 @@ doc_hook_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
 doc_hook_delay="$doctor_home/.config/lightxdm/autostart-delay"
 doc_hook_target="$doctor_dir/hook_target"
 printf -v doc_hook_wrapper_q '%q' "$doc_hook_wrapper"
+printf -v doc_hook_delay_q '%q' "$doc_hook_delay"
 doc_hook_wrapper_head="$doc_hook_wrapper is not a regular executable file you own, so the login hooks skip it — "
-doc_hook_delay_detail="$doc_hook_delay is ignored: its first line must be a whole number of seconds from 1 to 30 — fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it"
-for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-symlink wrapper-usable delay-valid absent; do
+doc_hook_delay_head="$doc_hook_delay is ignored: its first line must be a whole number of seconds from 1 to 30 — "
+for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-symlink delay-dir wrapper-usable delay-valid absent; do
   rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target"
   doc_hook_name="" doc_hook_detail=""
   case "$doc_hook_case" in
@@ -2229,12 +2230,16 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
       ;;
     delay-0 | delay-31)
       printf '%s\n' "${doc_hook_case#delay-}" >"$doc_hook_delay"
-      doc_hook_name="Auto-start delay" doc_hook_detail="$doc_hook_delay_detail"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it"
       ;;
     delay-symlink)
       printf '5\n' >"$doc_hook_target"
       ln -s "$doc_hook_target" "$doc_hook_delay"
-      doc_hook_name="Auto-start delay" doc_hook_detail="$doc_hook_delay_detail"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}replace the link with a regular file: rm -- $doc_hook_delay_q && echo 5 > ~/.config/lightxdm/autostart-delay"
+      ;;
+    delay-dir)
+      mkdir "$doc_hook_delay"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}move it aside: mv -T --backup=numbered -- $doc_hook_delay_q $doc_hook_delay_q.off"
       ;;
     wrapper-usable)
       printf '#!/bin/sh\nexec "$@"\n' >"$doc_hook_wrapper"
