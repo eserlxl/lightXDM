@@ -54,6 +54,93 @@ print_diag_checks_json() {
   printf '  ]\n'
 }
 
+# Warn-only environment checks (session wrapper, auto-start delay, keymap, locale, kernel modules,
+# NVIDIA DRM modeset and Xauthority), updating run_doctor's locals through dynamic scope.
+doctor_check_environment() {
+  # The login hooks skip a session wrapper or delay file they cannot trust with a stderr warning the desktop covers at
+  # once, so the feature silently stays off; named here only below the real, searchable directories they read.
+  if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
+    -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" ]]; then
+    local wrapper_file="$HOME/.config/lightxdm/session-wrapper" wrapper_fix=""
+    if [[ "$(session_wrapper_state)" == ignored ]]; then
+      if [[ -L "$wrapper_file" ]]; then
+        wrapper_fix="replace the link with the file it points to"
+      elif [[ ! -f "$wrapper_file" ]]; then
+        wrapper_fix="move it aside: $(move_aside_cmd "$wrapper_file" .off)"
+      else
+        perm_fix u+x "$wrapper_file"
+        wrapper_fix="$PERM_ADVICE"
+      fi
+      printf -v diag_msg '%s is not a regular executable file you own, so the login hooks skip it — %s' "$wrapper_file" "$wrapper_fix"
+      diag_record_check "$json_mode" "Session wrapper" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_fix=""
+    if [[ "$(autostart_delay_state)" == ignored ]]; then
+      if [[ -L "$delay_file" ]]; then
+        printf -v delay_fix 'replace the link with a regular file: rm -- %q && echo 5 > ~/.config/lightxdm/autostart-delay' "$delay_file"
+      elif [[ ! -f "$delay_file" ]]; then
+        delay_fix="move it aside: $(move_aside_cmd "$delay_file" .off)"
+      elif [[ ! -r "$delay_file" ]]; then
+        perm_fix u+r "$delay_file"
+        delay_fix="$PERM_ADVICE"
+      else
+        delay_fix='fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it'
+      fi
+      printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — %s' "$delay_file" "$delay_fix"
+      diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
+  if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
+    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local missing_locale=""
+  if ! check_system_locale missing_locale; then
+    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
+    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  if ! check_kernel_modules diag_msg; then
+    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local doctor_wayland_target=0
+  if [[ -n "$de" ]]; then
+    is_wayland_target "$de" && doctor_wayland_target=1
+  elif [[ "$active_launcher" == "$wl" ]]; then
+    doctor_wayland_target=1
+  fi
+  if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
+    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local doctor_x11_target=0
+  if [[ -n "$de" ]]; then
+    is_x11_target "$de" && doctor_x11_target=1
+  elif [[ "$expected_mode" == x11 || "$active_launcher" == "$xi" ]]; then
+    doctor_x11_target=1
+  fi
+  if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+    local xauth_wait="${dm_wait:-$home_wait}"
+    if [[ -n "$fix_de_arg" || -n "$xauth_wait" ]]; then
+      local xauth_fix_from=" — run $install_cmd --fix to "
+      if [[ "$diag_msg" == *"$xauth_fix_from"* ]]; then
+        diag_msg="${diag_msg%"$xauth_fix_from"*} — run $install_cmd --fix$fix_de_arg to ${diag_msg##*"$xauth_fix_from"}$xauth_wait"
+      fi
+    fi
+    diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -1393,88 +1480,7 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  # The login hooks skip a session wrapper or delay file they cannot trust with a stderr warning the desktop covers at
-  # once, so the feature silently stays off; named here only below the real, searchable directories they read.
-  if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
-    -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" ]]; then
-    local wrapper_file="$HOME/.config/lightxdm/session-wrapper" wrapper_fix=""
-    if [[ "$(session_wrapper_state)" == ignored ]]; then
-      if [[ -L "$wrapper_file" ]]; then
-        wrapper_fix="replace the link with the file it points to"
-      elif [[ ! -f "$wrapper_file" ]]; then
-        wrapper_fix="move it aside: $(move_aside_cmd "$wrapper_file" .off)"
-      else
-        perm_fix u+x "$wrapper_file"
-        wrapper_fix="$PERM_ADVICE"
-      fi
-      printf -v diag_msg '%s is not a regular executable file you own, so the login hooks skip it — %s' "$wrapper_file" "$wrapper_fix"
-      diag_record_check "$json_mode" "Session wrapper" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_fix=""
-    if [[ "$(autostart_delay_state)" == ignored ]]; then
-      if [[ -L "$delay_file" ]]; then
-        printf -v delay_fix 'replace the link with a regular file: rm -- %q && echo 5 > ~/.config/lightxdm/autostart-delay' "$delay_file"
-      elif [[ ! -f "$delay_file" ]]; then
-        delay_fix="move it aside: $(move_aside_cmd "$delay_file" .off)"
-      elif [[ ! -r "$delay_file" ]]; then
-        perm_fix u+r "$delay_file"
-        delay_fix="$PERM_ADVICE"
-      else
-        delay_fix='fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it'
-      fi
-      printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — %s' "$delay_file" "$delay_fix"
-      diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-  fi
-
-  if ! check_console_keymap diag_msg "$de" "$expected_mode"; then
-    diag_record_check "$json_mode" "Console keymap" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local missing_locale=""
-  if ! check_system_locale missing_locale; then
-    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
-    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  if ! check_kernel_modules diag_msg; then
-    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local doctor_wayland_target=0
-  if [[ -n "$de" ]]; then
-    is_wayland_target "$de" && doctor_wayland_target=1
-  elif [[ "$active_launcher" == "$wl" ]]; then
-    doctor_wayland_target=1
-  fi
-  if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
-    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
-    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local doctor_x11_target=0
-  if [[ -n "$de" ]]; then
-    is_x11_target "$de" && doctor_x11_target=1
-  elif [[ "$expected_mode" == x11 || "$active_launcher" == "$xi" ]]; then
-    doctor_x11_target=1
-  fi
-  if [[ $doctor_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
-    local xauth_wait="${dm_wait:-$home_wait}"
-    if [[ -n "$fix_de_arg" || -n "$xauth_wait" ]]; then
-      local xauth_fix_from=" — run $install_cmd --fix to "
-      if [[ "$diag_msg" == *"$xauth_fix_from"* ]]; then
-        diag_msg="${diag_msg%"$xauth_fix_from"*} — run $install_cmd --fix$fix_de_arg to ${diag_msg##*"$xauth_fix_from"}$xauth_wait"
-      fi
-    fi
-    diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
+  doctor_check_environment
 
   local summary_msg=""
   if [[ $issues -eq 0 && $warnings -eq 0 ]]; then
