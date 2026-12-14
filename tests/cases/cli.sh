@@ -6455,3 +6455,203 @@ if [[ -z "$lp_flag_report" ]]; then
 else
   fail "install.sh --list-packages login-flag guard:$lp_flag_report"
 fi
+
+# --- Exclusive install modes refuse every other option from parse_install_args ---
+excl_dir="$TMP_DIR/exclusive_mode_options"
+excl_bin="$excl_dir/bin"
+excl_err="$excl_dir/err"
+excl_sudo_log="$excl_dir/sudo.log"
+excl_cmd_log="$excl_dir/cmd.log"
+rm -rf "$excl_dir"
+mkdir -p "$excl_bin"
+cat >"$excl_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$EXCL_SUDO_LOG"
+exit 99
+EOF
+cat >"$excl_bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >>"$EXCL_CMD_LOG"
+exit 99
+EOF
+cat >"$excl_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"$EXCL_CMD_LOG"
+exit 99
+EOF
+chmod +x "$excl_bin/sudo" "$excl_bin/pacman" "$excl_bin/systemctl"
+
+# Derive the option list and placeholder values from parse_install_args so new options join automatically.
+excl_opts=()
+while IFS= read -r excl_spec; do
+  [[ -n "$excl_spec" ]] || continue
+  excl_name="${excl_spec%% *}"
+  case "$excl_name" in
+    -h | --help | --set-owner) continue ;;
+  esac
+  excl_opts+=("$excl_spec")
+done < <(
+  LC_ALL=C awk '
+    function flush_arm(    i, val) {
+      val = takes_arg ? (first_val != "" ? first_val : "placeholder") : ""
+      for (i = 1; i <= n_arm_opts; i++) {
+        print arm_opts[i] (val != "" ? " " val : "")
+      }
+      n_arm_opts = 0
+      takes_arg = 0
+      first_val = ""
+    }
+    /^parse_install_args\(\)/ { in_fn = 1; next }
+    in_fn && /^\}/ { flush_arm(); exit }
+    !in_fn { next }
+    in_heredoc {
+      line = $0
+      if (heredoc_tab) sub(/^\t+/, "", line)
+      if (line == heredoc_end) in_heredoc = 0
+      next
+    }
+    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
+      s = $0
+      heredoc_tab = (s ~ /<<-/)
+      sub(/^.*<<-?/, "", s)
+      gsub(/[\047"[:space:]]/, "", s)
+      heredoc_end = s
+      in_heredoc = 1
+      next
+    }
+    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
+    /^[[:space:]]*esac([[:space:]]|$)/ {
+      if (case_depth == 1) flush_arm()
+      case_depth--
+      next
+    }
+    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
+      flush_arm()
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      all_opts = (n > 0)
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+        if (parts[i] !~ /^-[A-Za-z0-9-]+$/) all_opts = 0
+      }
+      if (all_opts) {
+        for (i = 1; i <= n; i++) arm_opts[++n_arm_opts] = parts[i]
+        if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+        if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      }
+      next
+    }
+    case_depth == 1 && n_arm_opts > 0 {
+      if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+      if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      next
+    }
+    case_depth == 2 && n_arm_opts > 0 && first_val == "" && /\)/ {
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[1])
+      if (parts[1] ~ /^[A-Za-z0-9_.-]+$/) first_val = parts[1]
+    }
+  ' "$REPO_ROOT/install.sh"
+)
+
+for excl_mode in --status --list-sessions --preflight --doctor; do
+  excl_mode_home="$excl_dir/home-${excl_mode#--}"
+  mkdir -p "$excl_mode_home"
+  excl_report=""
+  excl_checked=0
+  excl_saw_self=0
+  if [[ ${#excl_opts[@]} -lt 25 ]]; then
+    excl_report+=" [extracted only ${#excl_opts[@]} options from parse_install_args (expected >= 25)]"
+  fi
+  case "$excl_mode" in
+    --status) excl_mode_msg="--status cannot be combined with any other option." ;;
+    --list-sessions) excl_mode_msg="--list-sessions cannot be combined with any other option (except --json)." ;;
+    --preflight) excl_mode_msg="--preflight cannot be combined with any other option (except --json)." ;;
+    --doctor) excl_mode_msg="--doctor cannot be combined with any other option (except --json)." ;;
+  esac
+  for excl_spec in "${excl_opts[@]}"; do
+    excl_opt="${excl_spec%% *}"
+    excl_val=""
+    if [[ "$excl_spec" == *" "* ]]; then
+      excl_val="${excl_spec#* }"
+    fi
+    if [[ "$excl_opt" == "--de" ]]; then
+      excl_val="i3"
+    fi
+    if [[ "$excl_opt" == "$excl_mode" ]]; then
+      excl_saw_self=1
+      continue
+    fi
+    # All four exclusive modes allow --json.
+    if [[ "$excl_opt" == "--json" ]]; then
+      continue
+    fi
+    excl_argv=("$excl_mode" "$excl_opt")
+    if [[ -n "$excl_val" ]]; then
+      excl_argv+=("$excl_val")
+    fi
+    excl_checked=$((excl_checked + 1))
+
+    # Earlier-dispatched exclusive modes in install_main report their own refusal first;
+    # --gpg-ssh also hits an upfront --setup-gpg prerequisite check before all four modes.
+    excl_alt_msg=""
+    case "$excl_mode:$excl_opt" in
+      *:--gpg-ssh)
+        excl_alt_msg="--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
+        ;;
+      --list-sessions:--status | --preflight:--status | --doctor:--status)
+        excl_alt_msg="--status cannot be combined with any other option."
+        ;;
+      --preflight:--list-sessions | --doctor:--list-sessions)
+        excl_alt_msg="--list-sessions cannot be combined with any other option (except --json)."
+        ;;
+      --preflight:--shell-snippet | --doctor:--shell-snippet)
+        excl_alt_msg="--shell-snippet cannot be combined with any other option."
+        ;;
+      --doctor:--preflight)
+        excl_alt_msg="--preflight cannot be combined with any other option (except --json)."
+        ;;
+    esac
+
+    : >"$excl_sudo_log"
+    : >"$excl_cmd_log"
+    : >"$excl_err"
+    set +e
+    excl_out="$(
+      HOME="$excl_mode_home" USER=testuser PATH="$excl_bin:$STUB_BIN:$PATH" \
+        EXCL_SUDO_LOG="$excl_sudo_log" EXCL_CMD_LOG="$excl_cmd_log" \
+        bash "$REPO_ROOT/install.sh" "${excl_argv[@]}" 2>"$excl_err"
+    )"
+    excl_rc=$?
+    set -e
+    excl_err_text="$(<"$excl_err")"
+    excl_msg_ok=0
+    if [[ "$excl_err_text" == *"$excl_mode_msg"* ]] ||
+      [[ -n "$excl_alt_msg" && "$excl_err_text" == *"$excl_alt_msg"* ]]; then
+      excl_msg_ok=1
+    fi
+    if [[ $excl_rc -ne 1 || -n "$excl_out" || $excl_msg_ok -ne 1 ||
+      "$excl_err_text" != *"Usage: "* || -s "$excl_sudo_log" || -s "$excl_cmd_log" ]]; then
+      excl_report+=" [${excl_argv[*]}: rc=$excl_rc, out=$excl_out, err=$excl_err_text, sudo=$(<"$excl_sudo_log"), cmd=$(<"$excl_cmd_log")]"
+    fi
+  done
+  if [[ $excl_saw_self -ne 1 ]]; then
+    excl_report+=" [$excl_mode missing from extracted options]"
+  fi
+  if [[ -n "$(ls -A "$excl_mode_home")" ]]; then
+    excl_report+=" [home modified: $(ls -A "$excl_mode_home")]"
+  fi
+  if [[ $excl_checked -lt 25 ]]; then
+    excl_report+=" [checked only $excl_checked pairs (expected >= 25)]"
+  fi
+  if [[ -z "$excl_report" ]]; then
+    pass "install.sh $excl_mode refuses all $excl_checked other parse_install_args options without sudo"
+  else
+    fail "install.sh $excl_mode exclusive-option refusal:$excl_report"
+  fi
+done
