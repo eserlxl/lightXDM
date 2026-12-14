@@ -419,9 +419,10 @@ Options:
   --check-keyring <gnome|kwallet|auto> report the existing collection's state from your desktop session and exit
                     (use alone or with --json, without sudo; no service activation or prompts; 0=unlocked, 1=locked, 2=unavailable;
                     auto picks the backend as --setup-gpg auto does and names it on stderr)
-  --verify-session  verify the live desktop session (TTY1, session type vs template, keyring unlock, power-off via pkcheck)
-                    and exit (use alone or with --json, without sudo; uses loginctl if XDG_SESSION_ID is unset; skips
-                    keyring on --no-keyring or unconfigured PAM and power-off if pkcheck is missing; 0=ok, 1=mismatch)
+  --verify-session  verify the live desktop session (TTY1, session type vs template, keyring unlock, power-off via pkcheck,
+                    and gpg-agent SSH display) and exit (use alone or with --json, without sudo; uses loginctl if
+                    XDG_SESSION_ID is unset; skips keyring on --no-keyring or unconfigured PAM, power-off if pkcheck is
+                    missing, and gpg-agent display unless SSH_AUTH_SOCK uses gpg-agent with a display; 0=ok, 1=mismatch)
   --no-keyring      skip keyring packages and keyring PAM lines (use with autologin)
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
   --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM

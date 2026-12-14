@@ -61,7 +61,7 @@ check_keyring_unlocked() {
   return "$result"
 }
 
-# Verify the live desktop session (TTY1, session type against saved template, and keyring unlock).
+# Verify the live desktop session (TTY1, session type against saved template, keyring unlock, power-off, and gpg-agent display).
 run_verify_session() {
   local LC_ALL=C json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
@@ -278,6 +278,90 @@ run_verify_session() {
     fi
   fi
 
+  local gpg_status="ok" gpg_detail="" gpg_fix=""
+  if ! command -v gpgconf >/dev/null 2>&1; then
+    gpg_status="skip"
+    gpg_detail="gpgconf not found"
+  elif ! command -v gpg-connect-agent >/dev/null 2>&1; then
+    gpg_status="skip"
+    gpg_detail="gpg-connect-agent not found"
+  elif [[ -z "${SSH_AUTH_SOCK:-}" ]]; then
+    gpg_status="skip"
+    gpg_detail="SSH_AUTH_SOCK is not set to gpg-agent's SSH socket"
+  else
+    local gpg_ssh_sock="" gpg_var="" gpg_expected_val=""
+    gpg_ssh_sock="$(gpgconf --list-dirs agent-ssh-socket 2>/dev/null)" || gpg_ssh_sock=""
+    gpg_ssh_sock="${gpg_ssh_sock%$'\r'}"
+    if [[ -z "$gpg_ssh_sock" || "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
+      gpg_status="skip"
+      gpg_detail="SSH_AUTH_SOCK is not gpg-agent's SSH socket"
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+      gpg_var="WAYLAND_DISPLAY"
+      gpg_expected_val="$WAYLAND_DISPLAY"
+    elif [[ -n "${DISPLAY:-}" ]]; then
+      gpg_var="DISPLAY"
+      gpg_expected_val="$DISPLAY"
+    else
+      gpg_status="skip"
+      gpg_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
+    fi
+
+    if [[ -n "$gpg_var" ]]; then
+      local gpg_out="" gpg_rc=0
+      gpg_out="$(
+        set -o pipefail
+        gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye </dev/null 2>/dev/null | tr '\0' '\n'
+      )" || gpg_rc=$?
+      if [[ $gpg_rc -ne 0 ]]; then
+        gpg_status="skip"
+        gpg_detail="gpg-agent is not running"
+      else
+        local gpg_line="" gpg_field="" gpg_in_data=0 gpg_matched=0 gpg_seen=0 gpg_seen_val=""
+        local gpg_expected="${gpg_var}=${gpg_expected_val}"
+        while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
+          gpg_line="${gpg_line%$'\r'}"
+          if [[ "$gpg_line" == "D "* ]]; then
+            gpg_in_data=1
+            gpg_field="${gpg_line#D }"
+          elif [[ $gpg_in_data -eq 1 && -n "$gpg_line" ]]; then
+            case "$gpg_line" in
+              OK | "OK "* | "ERR "* | "S "* | "INQUIRE "* | "#"* )
+                gpg_in_data=0
+                continue
+                ;;
+              *)
+                gpg_field="$gpg_line"
+                ;;
+            esac
+          else
+            gpg_in_data=0
+            continue
+          fi
+          if [[ "$gpg_field" == "$gpg_expected" ]]; then
+            gpg_matched=1
+            break
+          elif [[ "$gpg_field" == "${gpg_var}="* ]]; then
+            gpg_seen=1
+            gpg_seen_val="${gpg_field#"${gpg_var}="}"
+          fi
+        done <<<"$gpg_out"
+
+        if [[ $gpg_matched -eq 1 ]]; then
+          gpg_detail="startup env has $gpg_expected"
+        else
+          gpg_status="fail"
+          if [[ $gpg_seen -eq 1 ]]; then
+            gpg_detail="startup env has ${gpg_var}=${gpg_seen_val}, expected ${gpg_expected_val}"
+          else
+            gpg_detail="startup env is missing ${gpg_var} (expected ${gpg_expected_val})"
+          fi
+          gpg_fix="gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart, add it to its startup; see $(doc_path gpg-agent.md))"
+          failures=$((failures + 1))
+        fi
+      fi
+    fi
+  fi
+
   if [[ $json_mode -eq 1 ]]; then
     local ok_bool="false" overall_status="fail"
     if [[ $failures -eq 0 ]]; then
@@ -314,8 +398,10 @@ run_verify_session() {
       "$(json_str "$type_status")" "$(json_str "$type_detail")" "$(json_str_or_null "$type_fix")"
     printf '    {"name": "keyring", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$keyring_status")" "$(json_str "$keyring_detail")" "$(json_str_or_null "$keyring_fix")"
-    printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s}\n' \
+    printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$power_status")" "$(json_str "$power_detail")" "$(json_str_or_null "$power_fix")"
+    printf '    {"name": "gpg_agent_display", "status": %s, "detail": %s, "fix": %s}\n' \
+      "$(json_str "$gpg_status")" "$(json_str "$gpg_detail")" "$(json_str_or_null "$gpg_fix")"
     printf '  ]\n'
     printf '}\n'
     if [[ $failures -eq 0 ]]; then
@@ -325,11 +411,11 @@ run_verify_session() {
   fi
 
   local label check_status check_detail check_fix idx
-  local -a check_labels=("TTY" "Session type" "Keyring" "Power-off")
-  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status" "$power_status")
-  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail" "$power_detail")
-  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix" "$power_fix")
-  for idx in 0 1 2 3; do
+  local -a check_labels=("TTY" "Session type" "Keyring" "Power-off" "GPG agent display")
+  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status" "$power_status" "$gpg_status")
+  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail" "$power_detail" "$gpg_detail")
+  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix" "$power_fix" "$gpg_fix")
+  for idx in 0 1 2 3 4; do
     label="${check_labels[$idx]}"
     check_status="${check_statuses[$idx]}"
     check_detail="${check_details[$idx]}"

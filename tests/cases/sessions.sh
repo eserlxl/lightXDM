@@ -4511,6 +4511,29 @@ fi
 exit "${PKCHECK_EXIT:-0}"
 EOF
 chmod +x "$vs_dir/bin/pkcheck"
+cat >"$vs_dir/bin/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${GPGCONF_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$GPGCONF_LOG"
+fi
+if [[ "${1:-}" == "--list-dirs" && "${2:-}" == "agent-ssh-socket" ]]; then
+  printf '%s\n' "${GPGCONF_SSH_SOCKET:-}"
+  exit "${GPGCONF_EXIT:-0}"
+fi
+exit "${GPGCONF_EXIT:-0}"
+EOF
+chmod +x "$vs_dir/bin/gpgconf"
+cat >"$vs_dir/bin/gpg-connect-agent" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${GPG_AGENT_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$GPG_AGENT_LOG"
+fi
+if [[ -n "${GPG_AGENT_OUTPUT:-}" ]]; then
+  printf '%b' "$GPG_AGENT_OUTPUT"
+fi
+exit "${GPG_AGENT_EXIT:-0}"
+EOF
+chmod +x "$vs_dir/bin/gpg-connect-agent"
 
 if [[ $EUID -eq 0 ]]; then
   skip "--verify-session live session checks (requires a non-root user)"
@@ -4523,7 +4546,7 @@ else
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4550,7 +4573,7 @@ else
   printf 'de=plasma\nno_packages=0\nno_keyring=1\n' >"$vs_nokey_home/state/lightxdm/install-choices"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_nokey_home" XDG_STATE_HOME="$vs_nokey_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_nokey_home" XDG_STATE_HOME="$vs_nokey_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_nokey_home/no-pam-login" PAM_KEYRING_STATE="$vs_nokey_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4577,7 +4600,7 @@ else
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4596,7 +4619,7 @@ else
   printf 'auth required pam_unix.so\n-auth optional pam_kwallet5.so\nsession required pam_unix.so\n' >"$vs_konly_login"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4614,7 +4637,7 @@ else
   printf 'kwallet\n' >"$vs_konly_state"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4631,7 +4654,7 @@ else
   rm -f "$vs_konly_state"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= HOME="$vs_konly_home" XDG_STATE_HOME="$vs_konly_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_konly_login" PAM_KEYRING_STATE="$vs_konly_state" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4669,7 +4692,7 @@ PY
     : >"$ck_dir/busctl.log"
     : >"$STUB_LOG"
     set +e
-    vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
       PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
       LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
       LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4704,6 +4727,7 @@ assert [(c["name"], c["status"], c["fix"]) for c in d["checks"]] == [
     ("type", "ok", None),
     ("keyring", "ok", None),
     ("power_off", "ok", None),
+    ("gpg_agent_display", "skip", None),
 ], d
 PY
     then
@@ -4718,7 +4742,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty2\nType=wayland\nClass=user' \
@@ -4735,7 +4759,7 @@ PY
   fi
 
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty2\nType=wayland\nClass=user' \
@@ -4767,7 +4791,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
     LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
@@ -4790,7 +4814,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
     LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
@@ -4812,7 +4836,7 @@ PY
   mkdir -p "$vs_xfce_home/state/lightxdm"
   printf 'de=xfce\nno_packages=0\n' >"$vs_xfce_home/state/lightxdm/install-choices"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
     LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -4843,7 +4867,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -4864,7 +4888,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -4895,7 +4919,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 SSH_AUTH_SOCK= \
     HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
     LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
@@ -4916,7 +4940,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
     HOME="$vs_gnome_home" XDG_STATE_HOME="$vs_gnome_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=4 \
     LOGIN_FILE="$vs_gnome_home/no-pam-login" PAM_KEYRING_STATE="$vs_gnome_home/no-pam-keyring" \
@@ -4938,7 +4962,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY \
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -4960,7 +4984,7 @@ PY
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
@@ -4978,7 +5002,7 @@ PY
 
   : >"$vs_dir/loginctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unavailable \
@@ -5009,7 +5033,7 @@ PY
   : >"$vs_dir/loginctl.log"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
     LOGIN_FILE="$vs_custom_home/no-pam-login" PAM_KEYRING_STATE="$vs_custom_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5037,7 +5061,7 @@ PY
   : >"$vs_dir/pkcheck.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5058,7 +5082,7 @@ PY
 
   : >"$vs_dir/pkcheck.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5076,7 +5100,7 @@ PY
 
   : >"$vs_dir/pkcheck.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5105,7 +5129,7 @@ PY
 
   : >"$vs_dir/pkcheck.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5123,7 +5147,7 @@ PY
 
   : >"$vs_dir/pkcheck.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
@@ -5153,7 +5177,7 @@ PY
 
   : >"$vs_dir/pkcheck.log"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
@@ -5168,6 +5192,231 @@ PY
     fail "--verify-session power-off unset XDG_SESSION_ID (status=$vs_status, out=$vs_output, pkcheck=$(cat "$vs_dir/pkcheck.log"))"
   fi
 
+  # 5b-gpg) GPG agent display check (Wayland ok, stale Wayland fail with fix, X11 ok, other socket skip, missing display skip, stopped agent skip, missing gpg-connect-agent skip without stub call, JSON order).
+  vs_gpg_sock="$vs_dir/S.gpg-agent.ssh"
+  : >"$vs_dir/gpgconf.log"
+  : >"$vs_dir/gpg-agent.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_LOG="$vs_dir/gpgconf.log" GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    GPG_AGENT_OUTPUT='D GPG_TTY=/dev/tty1\000\nD DISPLAY=:0\000\nD WAYLAND_DISPLAY=wayland-1\000\nOK\n' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  vs_gcargs="$(cat "$vs_dir/gpgconf.log")"
+  vs_gaargs="$(cat "$vs_dir/gpg-agent.log")"
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* &&
+    "$vs_output" != *"ignored null byte"* &&
+    "$vs_gcargs" == "--list-dirs agent-ssh-socket" &&
+    "$vs_gaargs" == "--no-autostart GETINFO std_startup_env /bye" && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session reports GPG agent display ok on Wayland using --no-autostart"
+  else
+    fail "--verify-session gpg-agent Wayland ok (status=$vs_status, out=$vs_output, gpgconf=$vs_gcargs, agent=$vs_gaargs)"
+  fi
+
+  : >"$vs_dir/gpgconf.log"
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_LOG="$vs_dir/gpgconf.log" GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    GPG_AGENT_OUTPUT='D GPG_TTY=/dev/tty1\000\nD WAYLAND_DISPLAY=wayland-0\000\nOK\n' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart, add it to its startup; see $REPO_ROOT/docs/gpg-agent.md)"* ]]; then
+    pass "--verify-session fails GPG agent display with fix when startup env names another WAYLAND_DISPLAY"
+  else
+    fail "--verify-session gpg-agent stale Wayland (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+    LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    GPG_AGENT_OUTPUT='D GPG_TTY=/dev/tty1\000\nD DISPLAY=:0\000\nOK\n' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"GPG agent display: ok (startup env has DISPLAY=:0)"* ]]; then
+    pass "--verify-session reports GPG agent display ok on X11 when startup env matches DISPLAY"
+  else
+    fail "--verify-session gpg-agent X11 ok (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/gpgconf.log"
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_dir/other-ssh.sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_LOG="$vs_dir/gpgconf.log" GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpg-agent.log" &&
+    "$vs_output" == *"GPG agent display: skip (SSH_AUTH_SOCK is not gpg-agent's SSH socket)"* ]]; then
+    pass "--verify-session skips GPG agent display when SSH_AUTH_SOCK is another socket"
+  else
+    fail "--verify-session gpg-agent other socket (status=$vs_status, out=$vs_output, agent=$(cat "$vs_dir/gpg-agent.log"))"
+  fi
+
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpg-agent.log" &&
+    "$vs_output" == *"GPG agent display: skip (neither WAYLAND_DISPLAY nor DISPLAY is set)"* ]]; then
+    pass "--verify-session skips GPG agent display when neither WAYLAND_DISPLAY nor DISPLAY is set"
+  else
+    fail "--verify-session gpg-agent missing display (status=$vs_status, out=$vs_output, agent=$(cat "$vs_dir/gpg-agent.log"))"
+  fi
+
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" GPG_AGENT_LOG="$vs_dir/gpg-agent.log" GPG_AGENT_EXIT=1 \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"GPG agent display: skip (gpg-agent is not running)"* &&
+    "$(cat "$vs_dir/gpg-agent.log")" == "--no-autostart GETINFO std_startup_env /bye" ]]; then
+    pass "--verify-session skips GPG agent display with a note when gpg-agent is not running"
+  else
+    fail "--verify-session gpg-agent stopped (status=$vs_status, out=$vs_output, agent=$(cat "$vs_dir/gpg-agent.log"))"
+  fi
+
+  vs_nogpg_bin="$vs_dir/nogpg-bin"
+  mkdir -p "$vs_nogpg_bin"
+  for vs_tool in env bash awk cat dirname grep id readlink sed stat tr; do
+    if command -v "$vs_tool" >/dev/null 2>&1; then
+      ln -sf "$(command -v "$vs_tool")" "$vs_nogpg_bin/$vs_tool"
+    fi
+  done
+  ln -sf "$vs_dir/bin/loginctl" "$vs_nogpg_bin/loginctl"
+  ln -sf "$vs_dir/bin/pkcheck" "$vs_nogpg_bin/pkcheck"
+  ln -sf "$vs_dir/bin/gpgconf" "$vs_nogpg_bin/gpgconf"
+  ln -sf "$ck_dir/bin/busctl" "$vs_nogpg_bin/busctl"
+  : >"$vs_dir/gpgconf.log"
+  : >"$vs_dir/gpg-agent.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_nogpg_bin" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_LOG="$vs_dir/gpgconf.log" GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpgconf.log" && ! -s "$vs_dir/gpg-agent.log" &&
+    "$vs_output" == *"GPG agent display: skip (gpg-connect-agent not found)"* ]]; then
+    pass "--verify-session skips GPG agent display without a stub call when gpg-connect-agent is missing"
+  else
+    fail "--verify-session missing gpg-connect-agent (status=$vs_status, out=$vs_output, gpgconf=$(cat "$vs_dir/gpgconf.log"), agent=$(cat "$vs_dir/gpg-agent.log"))"
+  fi
+
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_OUTPUT='D GPG_TTY=/dev/tty1\000\nD WAYLAND_DISPLAY=wayland-1\000\nOK\n' \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display"], d
+assert d["checks"][-1] == {
+    "name": "gpg_agent_display",
+    "status": "ok",
+    "detail": "startup env has WAYLAND_DISPLAY=wayland-1",
+    "fix": None,
+}, d
+PY
+  then
+    pass "--verify-session --json carries gpg_agent_display last with status ok"
+  else
+    fail "--verify-session --json gpg_agent_display ok (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
+    GPG_AGENT_OUTPUT='D GPG_TTY=/dev/tty1\000\nD WAYLAND_DISPLAY=wayland-0\000\nOK\n' \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display"], d
+last = d["checks"][-1]
+assert last["status"] == "fail", d
+assert "WAYLAND_DISPLAY=wayland-0" in last["detail"] and "wayland-1" in last["detail"], d
+assert "gpg-connect-agent updatestartuptty /bye" in last["fix"] and "docs/gpg-agent.md" in last["fix"], d
+PY
+  then
+    pass "--verify-session --json carries gpg_agent_display last with fail and fix on stale WAYLAND_DISPLAY"
+  else
+    fail "--verify-session --json gpg_agent_display fail (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
   # 5c) Unset XDG_SESSION_ID resolves the session via `loginctl show-session auto -p Id` when available.
   : >"$vs_dir/loginctl.log"
   : >"$vs_dir/loginctl-auto.log"
@@ -5175,7 +5424,7 @@ PY
   : >"$vs_dir/pkcheck.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -5208,7 +5457,7 @@ PY
   : >"$vs_dir/pkcheck.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -5234,7 +5483,7 @@ PY
   : >"$vs_dir/pkcheck.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY \
+  vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
@@ -5284,7 +5533,7 @@ for vs_reject in combined combined-reversed combined-json combined-json-reversed
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     bash "$REPO_ROOT/install.sh" "${vs_reject_args[@]}" 2>&1)"
   vs_status=$?
@@ -5302,7 +5551,7 @@ for vs_help_order in "--verify-session --help" "--help --verify-session"; do
   : >"$vs_dir/loginctl.log"
   : >"$ck_dir/busctl.log"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     bash "$REPO_ROOT/install.sh" "${vs_help_args[@]}" 2>&1)"
   vs_status=$?
@@ -5323,7 +5572,7 @@ else
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
-  vs_output="$(env -u SHELLOPTS HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
     LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     "${ck_root_runner[@]}" bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
   vs_status=$?
