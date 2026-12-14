@@ -874,6 +874,164 @@ EOF
   fi
 }
 
+# Run the live installation steps and own the EXIT trap lifecycle, reading and writing
+# install_main's and main's locals through dynamic scope. Declares only scratch locals.
+apply_install() {
+  # Globals, not locals: the EXIT trap runs after main's locals are gone.
+  install_step=""
+  completed_steps=()
+  # shellcheck disable=SC2154  # install_status is assigned inside the trap string
+  trap '
+    install_status=$?
+    if [[ $install_status -ne 0 && -n "${install_step:-}" ]]; then
+      log "Install stopped during $install_step; already done: ${completed_steps[*]:-none}"
+      log "After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
+    fi
+    exit "$install_status"
+  ' EXIT
+
+  if [[ $claim_owner -eq 1 ]]; then
+    write_machine_owner "$install_uid" sudo || exit 1
+    log "Machine login owner: UID $install_uid."
+  fi
+  RECORDED_PACKAGES=()
+  if [[ $shared_login -eq 0 ]]; then
+    log "Configuring home files only."
+  elif [[ $no_packages -eq 1 ]]; then
+    log "Skipping package installation (--no-packages)."
+  else
+    install_step="install_packages"
+    if [[ $no_keyring -eq 1 ]]; then
+      install_packages "$de" --no-keyring
+    else
+      install_packages "$de"
+    fi
+    completed_steps+=("$install_step")
+  fi
+  install_step="check_session_commands"
+  check_session_commands "$template" || exit 1
+  install_step="copy_dotfiles"
+  copy_dotfiles "$de"
+  completed_steps+=("$install_step")
+  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+    install_step="refresh_shell_hooks"
+    refresh_managed_shell_hooks_on_update 0
+    completed_steps+=("$install_step")
+  fi
+  local resolved_setup_shell=""
+  if [[ -n "$setup_shell" ]]; then
+    install_step="apply_shell_hook"
+    apply_shell_hook "$setup_shell" 0 || exit 1
+    resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || exit 1
+    completed_steps+=("$install_step")
+  fi
+  if [[ -n "$setup_gpg" ]]; then
+    install_step="apply_gpg_setup"
+    apply_gpg_setup gpg_edit 0 || exit 1
+    completed_steps+=("$install_step")
+  fi
+  local shell_hook_configured=0
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY=""
+  inspect_shell_hook_status "$real_user"
+  login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  if [[ -n "$login_shell" && "$login_shell" != *bash && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
+    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
+    case "$login_shell" in
+      *zsh) main_hook_kind="zsh" ;;
+      *fish) main_hook_kind="fish" ;;
+    esac
+    if [[ -n "$main_hook_kind" ]]; then
+      if [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
+        shell_hook_configured=1
+      else
+        case "$SHELL_HOOK_STATUS_STATE" in
+          outside-home)
+            main_env_outside=1
+            case "$main_hook_kind" in
+              zsh) shell_profile="\$ZDOTDIR/.zprofile" ;;
+              fish) shell_profile="\$XDG_CONFIG_HOME/fish/config.fish" ;;
+            esac
+            shell_hint="configured shell directory is outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually with '$(script_cmd install.sh) --shell-snippet $main_hook_kind'"
+            ;;
+          custom)
+            shell_hook_configured=1
+            ;;
+          managed)
+            shell_hook_configured=1
+            if ! managed_shell_hook_is_current "$main_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
+              log "WARNING: $SHELL_HOOK_STATUS_DISPLAY has an older lightXDM TTY1 auto-start block; update it with '$(script_cmd install.sh) --setup-shell $main_hook_kind'."
+            fi
+            ;;
+          symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
+            main_hook_problem=1
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
+            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and update with $shell_hint."
+            ;;
+          *)
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
+            ;;
+        esac
+      fi
+    else
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      shell_profile="~/.profile"
+      shell_hint="see $(doc_path startx-autologin.md)"
+    fi
+    if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
+      if [[ $main_env_outside -eq 1 ]]; then
+        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile ($shell_hint)."
+      else
+        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile. Add the TTY1 auto-start block to $shell_profile ($shell_hint)."
+      fi
+    fi
+  fi
+  if [[ $shared_login -eq 1 ]]; then
+    if [[ "$install_login" == --password-login ]]; then
+      install_step="configure_password_login"
+      configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
+      completed_steps+=("$install_step")
+    elif [[ $no_keyring -eq 1 ]]; then
+      log "Skipping keyring PAM configuration (--no-keyring)."
+    else
+      install_step="configure_pam"
+      configure_pam "$de" 0 "$keyring"
+      completed_steps+=("$install_step")
+    fi
+    install_step="configure_gnome_session_type"
+    configure_gnome_session_type "$de" "$real_user"
+    completed_steps+=("$install_step")
+    install_step="disable_display_managers"
+    disable_display_managers
+    completed_steps+=("$install_step")
+    if [[ "$install_login" == --autologin ]]; then
+      install_step="enable_autologin"
+      enable_autologin "$real_user"
+      completed_steps+=("$install_step")
+    fi
+  fi
+  install_step="save_install_choices"
+  local saved_keyring="" saved_no_keyring="$no_keyring"
+  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    if read_install_choices; then
+      saved_keyring="$SAVED_CHOICES_KEYRING"
+      saved_no_keyring="$SAVED_CHOICES_NO_KEYRING"
+      if [[ $shared_login -eq 0 ]]; then
+        read -r -a RECORDED_PACKAGES <<<"$SAVED_CHOICES_PACKAGES"
+      fi
+    else
+      saved_no_keyring=""
+    fi
+  elif [[ $no_keyring -eq 0 ]]; then
+    saved_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")"
+  fi
+  save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}" || exit $?
+  trap - EXIT
+}
+
 install_main() {
   local DESKTOP_USER="$DESKTOP_USER" set_owner=""
   local installing_template=""
@@ -920,6 +1078,7 @@ install_main() {
   local login_mode=""
   local dotfile_updates=""
   local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
+  local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
 
@@ -1652,159 +1811,7 @@ install_main() {
   fi
   check_template_not_self "$de" "$template" || exit 1
 
-  # Globals, not locals: the EXIT trap runs after main's locals are gone.
-  install_step=""
-  completed_steps=()
-  # shellcheck disable=SC2154  # install_status is assigned inside the trap string
-  trap '
-    install_status=$?
-    if [[ $install_status -ne 0 && -n "${install_step:-}" ]]; then
-      log "Install stopped during $install_step; already done: ${completed_steps[*]:-none}"
-      log "After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
-    fi
-    exit "$install_status"
-  ' EXIT
-
-  if [[ $claim_owner -eq 1 ]]; then
-    write_machine_owner "$install_uid" sudo || exit 1
-    log "Machine login owner: UID $install_uid."
-  fi
-  RECORDED_PACKAGES=()
-  if [[ $shared_login -eq 0 ]]; then
-    log "Configuring home files only."
-  elif [[ $no_packages -eq 1 ]]; then
-    log "Skipping package installation (--no-packages)."
-  else
-    install_step="install_packages"
-    if [[ $no_keyring -eq 1 ]]; then
-      install_packages "$de" --no-keyring
-    else
-      install_packages "$de"
-    fi
-    completed_steps+=("$install_step")
-  fi
-  install_step="check_session_commands"
-  check_session_commands "$template" || exit 1
-  install_step="copy_dotfiles"
-  copy_dotfiles "$de"
-  completed_steps+=("$install_step")
-  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
-    install_step="refresh_shell_hooks"
-    refresh_managed_shell_hooks_on_update 0
-    completed_steps+=("$install_step")
-  fi
-  local resolved_setup_shell=""
-  if [[ -n "$setup_shell" ]]; then
-    install_step="apply_shell_hook"
-    apply_shell_hook "$setup_shell" 0 || exit 1
-    resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || exit 1
-    completed_steps+=("$install_step")
-  fi
-  if [[ -n "$setup_gpg" ]]; then
-    install_step="apply_gpg_setup"
-    apply_gpg_setup gpg_edit 0 || exit 1
-    completed_steps+=("$install_step")
-  fi
-  local login_shell shell_profile="" shell_hint="" shell_hook_configured=0
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
-  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status "$real_user"
-  login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
-  if [[ -n "$login_shell" && "$login_shell" != *bash && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
-    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
-    case "$login_shell" in
-      *zsh) main_hook_kind="zsh" ;;
-      *fish) main_hook_kind="fish" ;;
-    esac
-    if [[ -n "$main_hook_kind" ]]; then
-      if [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
-        shell_hook_configured=1
-      else
-        case "$SHELL_HOOK_STATUS_STATE" in
-          outside-home)
-            main_env_outside=1
-            case "$main_hook_kind" in
-              zsh) shell_profile="\$ZDOTDIR/.zprofile" ;;
-              fish) shell_profile="\$XDG_CONFIG_HOME/fish/config.fish" ;;
-            esac
-            shell_hint="configured shell directory is outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually with '$(script_cmd install.sh) --shell-snippet $main_hook_kind'"
-            ;;
-          custom)
-            shell_hook_configured=1
-            ;;
-          managed)
-            shell_hook_configured=1
-            if ! managed_shell_hook_is_current "$main_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
-              log "WARNING: $SHELL_HOOK_STATUS_DISPLAY has an older lightXDM TTY1 auto-start block; update it with '$(script_cmd install.sh) --setup-shell $main_hook_kind'."
-            fi
-            ;;
-          symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
-            main_hook_problem=1
-            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
-            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and update with $shell_hint."
-            ;;
-          *)
-            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
-            ;;
-        esac
-      fi
-    else
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      shell_profile="~/.profile"
-      shell_hint="see $(doc_path startx-autologin.md)"
-    fi
-    if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
-      if [[ $main_env_outside -eq 1 ]]; then
-        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile ($shell_hint)."
-      else
-        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile. Add the TTY1 auto-start block to $shell_profile ($shell_hint)."
-      fi
-    fi
-  fi
-  if [[ $shared_login -eq 1 ]]; then
-    if [[ "$install_login" == --password-login ]]; then
-      install_step="configure_password_login"
-      configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
-      completed_steps+=("$install_step")
-    elif [[ $no_keyring -eq 1 ]]; then
-      log "Skipping keyring PAM configuration (--no-keyring)."
-    else
-      install_step="configure_pam"
-      configure_pam "$de" 0 "$keyring"
-      completed_steps+=("$install_step")
-    fi
-    install_step="configure_gnome_session_type"
-    configure_gnome_session_type "$de" "$real_user"
-    completed_steps+=("$install_step")
-    install_step="disable_display_managers"
-    disable_display_managers
-    completed_steps+=("$install_step")
-    if [[ "$install_login" == --autologin ]]; then
-      install_step="enable_autologin"
-      enable_autologin "$real_user"
-      completed_steps+=("$install_step")
-    fi
-  fi
-  install_step="save_install_choices"
-  local saved_keyring="" saved_no_keyring="$no_keyring"
-  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
-    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
-    if read_install_choices; then
-      saved_keyring="$SAVED_CHOICES_KEYRING"
-      saved_no_keyring="$SAVED_CHOICES_NO_KEYRING"
-      if [[ $shared_login -eq 0 ]]; then
-        read -r -a RECORDED_PACKAGES <<<"$SAVED_CHOICES_PACKAGES"
-      fi
-    else
-      saved_no_keyring=""
-    fi
-  elif [[ $no_keyring -eq 0 ]]; then
-    saved_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")"
-  fi
-  save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}" || exit $?
-  trap - EXIT
+  apply_install
   print_install_summary
 }
 

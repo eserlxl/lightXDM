@@ -95,8 +95,8 @@ status, repair and doctor (plus `lib/x11-startup.sh`). `lib/common.sh`,
 `lib/desktops.sh`, `lib/pam.sh`, `lib/choices.sh` and `lib/dotfiles.sh` are extracted
 (completing Wave 4). `lib/paths.sh`, `lib/display-managers.sh` and `lib/owner.sh` are extracted
 (completing Wave 5's three seams), and `lib/verify-session.sh` plus `install.sh`'s
-`resolve_install_desktop` and `print_install_summary` phases are extracted (Moves 1–3 of
-[Wave 6 (planned)](#wave-6-planned)).
+`resolve_install_desktop`, `print_install_summary` and `apply_install` phases are extracted
+(Moves 1–4 of [Wave 6 (planned)](#wave-6-planned)).
 The `install_main` option loop is extracted into `install.sh`'s own `parse_install_args`,
 described under [Wave 5 (complete)](#wave-5-complete).
 `uninstall.sh` sources `lib/common.sh`, `lib/uninstall-home.sh` (target-home cleanup),
@@ -247,8 +247,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `json_str_or_null` | `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_str`) |
 | `json_string_array` | `print_json_string_array`, `print_json_string_array` override (`install.sh`) | None (calls `json_str`) |
 | `print_json_string_array` | `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) (`install.sh` overrides it with a keyed property printer) | None (calls `json_string_array`) |
-| `script_cmd` | `inspect_machine_owner`, `print_install_summary` and `install_main` (`install.sh`), `run_verify_session` (`lib/verify-session.sh`), `set_machine_owner` (`lib/owner.sh`), `update_dotfile` (`lib/dotfiles.sh`), `configure_pam`, `check_active_autologin_dropin` and `configure_gnome_session_type` (`lib/pam.sh`), `record_and_disable_unit` (`lib/display-managers.sh`), `saved_install_de` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de`, `run_recover` and `run_fix` (`lib/repair.sh`), `list_desktop_sessions` and `init_xinitrc_template` (`lib/sessions.sh`), `check_xauthority` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_login_mode_print_keyring_only_preview` and `run_login_mode` (`lib/login-mode.sh`), `main` (`uninstall.sh`) | Reads `SCRIPT_DIR` |
-| `doc_path` | `run_verify_session` (`lib/verify-session.sh`), `print_install_summary` and `install_main` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
+| `script_cmd` | `inspect_machine_owner`, `print_install_summary`, `apply_install` and `install_main` (`install.sh`), `run_verify_session` (`lib/verify-session.sh`), `set_machine_owner` (`lib/owner.sh`), `update_dotfile` (`lib/dotfiles.sh`), `configure_pam`, `check_active_autologin_dropin` and `configure_gnome_session_type` (`lib/pam.sh`), `record_and_disable_unit` (`lib/display-managers.sh`), `saved_install_de` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de`, `run_recover` and `run_fix` (`lib/repair.sh`), `list_desktop_sessions` and `init_xinitrc_template` (`lib/sessions.sh`), `check_xauthority` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_login_mode_print_keyring_only_preview` and `run_login_mode` (`lib/login-mode.sh`), `main` (`uninstall.sh`) | Reads `SCRIPT_DIR` |
+| `doc_path` | `run_verify_session` (`lib/verify-session.sh`), `print_install_summary` and `apply_install` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
 | `check_root` | `claim_install_owner` (`lib/owner.sh`), `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
 | `pam_rules_awk` | `pam_has_keyring_rule`, `pam_auth_stack_problem`, `gnome_pam_precedes_registration` (`lib/status.sh`) | None |
 | `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `warn_remaining_keyring_pam` (`lib/uninstall-pam.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
@@ -284,8 +284,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `autologin_note_needs_root` | `show_install_status`, `run_doctor` (`lib/doctor.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `AUTOLOGIN_DROPIN_DIR` |
 | `shell_file_has_trigger` | `shell_hook_file_state`, `shell_has_tty1_hook` (`lib/shell-hooks.sh`) | Reads `SCRIPT_DIR` |
 | `shell_hook_file_state` | `inspect_shell_hook_status`, `validate_setup_shell` and `apply_shell_hook` (`lib/shell-hooks.sh`) | None |
-| `inspect_shell_hook_status` | `show_install_status`, `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `install_main` | Reads `HOME` (plus `ZDOTDIR`, `XDG_CONFIG_HOME` via path helpers); writes caller-local `SHELL_HOOK_STATUS_LOGIN_SHELL`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT` |
-| `managed_shell_hook_is_current` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `install_main` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
+| `inspect_shell_hook_status` | `show_install_status`, `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `apply_install` (`install.sh`) | Reads `HOME` (plus `ZDOTDIR`, `XDG_CONFIG_HOME` via path helpers); writes caller-local `SHELL_HOOK_STATUS_LOGIN_SHELL`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT` |
+| `managed_shell_hook_is_current` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `apply_install` (`install.sh`) | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
 | `inspect_gpg_setup_status` | `show_install_status`, `run_doctor` (`lib/doctor.sh`) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`, `PINENTRY_GNOME_BIN`, `PINENTRY_QT_BIN`; writes caller-local `GPG_SETUP_STATUS_*` (`PIN_OUTSIDE` and `PIN_OUTSIDE_OK` are read only by `run_doctor`, SC2034 standalone) |
 | `session_wrapper_state` | `show_install_status`, `doctor_check_environment` and `run_doctor` (`lib/doctor.sh`) | Reads `HOME` |
 | `autostart_delay_state` | `show_install_status` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
@@ -691,7 +691,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `unrecord_shell_hooks` | `apply_shell_hook` (`remove`) | None (uses `state_path_is_safe` in `lib/paths.sh`) |
 | `shell_has_tty1_hook` | `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME`; calls `shell_file_has_trigger` (`lib/status.sh`) |
 | `print_shell_snippet` | `install_main` (`--shell-snippet`), `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `shell_file_has_trigger` and `managed_shell_hook_is_current` (`lib/status.sh`) | Reads `SCRIPT_DIR` |
-| `resolve_setup_shell` | `validate_setup_shell`, `apply_shell_hook`, `install_main`, `run_recover` (`lib/repair.sh`) | None (uses `desktop_user` in `lib/owner.sh`) |
+| `resolve_setup_shell` | `validate_setup_shell`, `apply_shell_hook`, `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`) | None (uses `desktop_user` in `lib/owner.sh`) |
 | `check_shell_hook_path_safe` | `_validate_shell_hook_remove_candidates`, `validate_setup_shell`, `apply_shell_hook` | None (wraps `_check_home_relpath_safe` in `install.sh`, reading `HOME`) |
 | `check_shell_hook_markers` | `_validate_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `shell_hook_file_state` (`lib/status.sh`) | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (wraps `_check_fenced_block_markers` in `install.sh`) |
 | `_is_safe_shell_hook_relpath` | `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` | None |
@@ -700,8 +700,8 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `validate_setup_shell` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `install_main`, `run_doctor` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics.sh` | Reads `HOME`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 | `_write_managed_shell_hook_block` | `refresh_managed_shell_hooks_on_update`, `apply_shell_hook` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (wraps `_write_managed_fenced_block` in `install.sh`) |
 | `_infer_managed_shell_hook_kind` | `refresh_managed_shell_hooks_on_update` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
-| `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `install_main` (`--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user` (`lib/owner.sh`), `state_path_is_safe` (`lib/paths.sh`), `symlinked_state_remedy` (`lib/choices.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
-| `apply_shell_hook` | `install_main` (standalone `--setup-shell`, combined preview and live install), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
+| `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `apply_install` (`install.sh`, `--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user` (`lib/owner.sh`), `state_path_is_safe` (`lib/paths.sh`), `symlinked_state_remedy` (`lib/choices.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
+| `apply_shell_hook` | `install_main` (standalone `--setup-shell` and combined preview), `apply_install` (`install.sh`, combined live install), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 
 ### `lib/gpg.sh` (extracted: GPG pinentry and agent configuration)
 
@@ -741,7 +741,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `resolve_setup_gpg` | `validate_setup_gpg`, `run_verify_session` (`lib/verify-session.sh`), `install_main` (`--check-keyring auto`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; scopes `SAVED_CHOICES_*` local for `read_install_choices` (`SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_NO_KEYRING` unread in module, SC2034 standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`), `detect_de` (`lib/desktops.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `_reload_gpg_agent` | `apply_gpg_setup` | Reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_GNUPGHOME` (restores session env locally for `gpgconf --kill gpg-agent`) |
 | `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (`["kind"]`, `["note"]`, `["backend"]` quoted for standalone SC2154); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
-| `apply_gpg_setup` | `install_main` (standalone `--setup-gpg`, combined dry-run preview and live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`) |
+| `apply_gpg_setup` | `install_main` (standalone `--setup-gpg` and combined dry-run preview), `apply_install` (`install.sh`, combined live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`) |
 
 ### `lib/sessions.sh` (extracted: freedesktop session discovery, custom templates and launcher checks)
 
@@ -805,7 +805,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `check_template_syntax` | `check_reused_session_template`, `preview_install`, `run_dotfile_updates`, `install_main`, `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` and `run_fix` (`lib/repair.sh`), `tests/cases/uninstall.sh`, `tests/cases/login.sh` | None |
 | `check_template_not_self` | `check_reused_session_template`, `preview_install`, `install_main`, `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `tests/cases/login.sh` | Reads `HOME` |
 | `template_session_exec` | `check_session_commands`, `needs_gnome_session_type` (`lib/pam.sh`) | None |
-| `check_session_commands` | `check_reused_session_template`, `preview_install`, `install_main`, `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` and `run_fix` (`lib/repair.sh`), `tests/cases/sessions.sh`, `tests/cases/uninstall.sh`, `tests/cases/home-files.sh`, `tests/cases/login.sh` | Scopes `_UWSM_WRAPPED_*` local |
+| `check_session_commands` | `check_reused_session_template`, `preview_install`, `apply_install` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` and `run_fix` (`lib/repair.sh`), `tests/cases/sessions.sh`, `tests/cases/uninstall.sh`, `tests/cases/home-files.sh`, `tests/cases/login.sh` | Scopes `_UWSM_WRAPPED_*` local |
 | `collect_ready_custom_sessions` | `run_preflight_checks` (`lib/preflight.sh`; arrays scoped in `run_preflight` in `lib/preflight.sh` and `run_guided_wizard` in `lib/guided.sh`) | Reads `HOME`; scopes `_SESSION_*`, `SESSION_ENTRY_*` local; writes caller-local `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` |
 
 ### `lib/checks.sh` (extracted: environment, desktop-target and Xauthority checks)
@@ -1014,7 +1014,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `_login_mode_print_keyring_only_preview` | `run_login_mode`, `configure_password_login` | Reads `LOGIN_FILE`; calls `script_cmd` (`lib/common.sh`) |
 | `_login_mode_keyring_only` | `configure_password_login` | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script` |
 | `_login_mode_sudo_script` | `_login_mode_keyring_only`, `run_login_mode`, `configure_password_login`, `enable_autologin` (`lib/login-mode.sh`) (`tests/cases/login.sh` and `tests/cases/uninstall.sh` override after sourcing `install.sh`) | Reads `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `SYSTEMD_RUN_DIR`, and `main`'s `owner_lock_fd` (via `${owner_lock_fd:-0}`); calls `_login_mode_has_custom_env` |
-| `enable_autologin` | `install_main` (`install.sh`), `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script`, `log` (`lib/common.sh`) |
+| `enable_autologin` | `apply_install` (`install.sh`), `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script`, `log` (`lib/common.sh`) |
 | `_lm_test_path` | `check_install_directory`, `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `run_login_mode`, `check_install_pam_state_target` | None |
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `check_login_pam_edit_dirs` | `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
@@ -1025,7 +1025,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `check_password_login_paths` | `run_login_mode`, `check_install_login_paths`, `configure_password_login` | Reads `SCRIPT_DIR`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`; calls `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `needs_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_login_paths` | `install_main` (`install.sh`), `tests/cases/packages.sh` | Reads `PAM_KEYRING_STATE`; scopes `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local for `select_keyring_pam_rules`/`plan_keyring_pam_edits`; calls `_login_mode_check_dropin_paths`, `check_password_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs`, and `require_login_pam_file`, `check_login_pam_auth`, `select_keyring_pam_rules`, `plan_keyring_pam_edits`, `backup_login_pam_file`, `configure_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_pam_state_target` | `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`, `check_install_directory`, `_lm_test_path`, `log`) |
-| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `install_main` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone) local; calls `is_legacy_autologin_override`, `log` (`lib/common.sh`), `autologin_note_needs_root`, `inspect_gnome_pam_status` (`lib/status.sh`), `check_password_login_paths`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file` (`lib/pam.sh`) |
+| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone) local; calls `is_legacy_autologin_override`, `log` (`lib/common.sh`), `autologin_note_needs_root`, `inspect_gnome_pam_status` (`lib/status.sh`), `check_password_login_paths`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file` (`lib/pam.sh`) |
 
 ### `lib/desktops.sh` (extracted: desktop detection, selection menus and package management)
 
@@ -1038,9 +1038,9 @@ re-check them before each later move (every earlier extraction inserts a functio
   `readonly` constants directly; reads env override `PACMAN_DB_DIR` (default `/var/lib/pacman`, in
   `pacman_sync_db_stale`) and `UPDATE_RUN` (global set by `start_update_run` or `install_main`,
   read via `${UPDATE_RUN:-0}` in `install_packages`). Writes and reads global array
-  `RECORDED_PACKAGES` (initialized in `install_main`, populated by `install_packages` and
+  `RECORDED_PACKAGES` (initialized in `apply_install`, populated by `install_packages` and
   `update_packages`, read in `update_packages` to preserve previously recorded keyring packages on
-  `--no-keyring` updates, and passed by `install_main` to `save_install_choices`).
+  `--no-keyring` updates, and passed by `apply_install` to `save_install_choices`).
   `resolve_package_groups` mutates the caller's package array in place via `local -n targets="$1"`
   (`todo` in `install_packages`, `added` in `update_package_plan`).
 - **Preview outputs & privileges:** `check_package_dependencies`, `detect_de`, `de_label`,
@@ -1077,7 +1077,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `list_packages` | `install_packages`, `update_packages` (`lib/desktops.sh`), `preview_install` and `install_main` (`install.sh`, `--list-packages`), `tests/run.sh`, `tests/qemu-arch.sh`, `tests/cases/cli.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` | None (calls `log` in `lib/common.sh`) |
 | `pacman_sync_db_stale` | `install_packages`, `update_packages`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `PACMAN_DB_DIR` |
 | `resolve_package_groups` | `install_packages`, `update_package_plan` | Reads and writes caller array via nameref `targets` (`$1`); calls `check_package_dependencies` |
-| `install_packages` | `install_main` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `update_packages`, `check_package_dependencies`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
+| `install_packages` | `apply_install` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `update_packages`, `check_package_dependencies`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
 | `update_package_plan` | `update_packages` (`lib/desktops.sh`), `preview_install` (`install.sh`), `tests/cases/packages.sh` | None directly (reads `HOME`/`XDG_STATE_HOME` via `install_choices_file`; calls `install_choices_file` and `install_choices_readable` in `lib/choices.sh`, `check_package_dependencies`, `resolve_package_groups`) |
 | `update_packages` | `install_packages` | Reads and writes `RECORDED_PACKAGES`; calls `update_package_plan`, `list_packages`, `pacman_sync_db_stale`, `install_choices_file` and `install_choices_readable` (`lib/choices.sh`), `log` (`lib/common.sh`) |
 
@@ -1170,7 +1170,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `dotfile_update_targets` | `run_dotfile_updates`, `run_doctor` (`lib/doctor.sh`), `run_recover` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`; writes caller array via nameref `result` (`$1`); calls `gpg_autostart_file`, and `home_target_parent_is_safe` (`lib/paths.sh`) |
 | `gpg_helper_file` | `copy_dotfiles`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
 | `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
-| `copy_dotfiles` | `preview_install` and `install_main` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
+| `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `install_main` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `tests/cases/options-rollback.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `preserve_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 
 ### `lib/pam.sh` (extracted: PAM keyring rules, backups and GNOME TTY1 session-type configuration)
@@ -1259,19 +1259,19 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `adopt_legacy_pam_backup` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `log` (`lib/common.sh`) |
 | `pam_lines_to_add` | `plan_keyring_pam_edits`, `configure_pam`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_has_keyring_rule` (`lib/common.sh`) |
 | `pam_lines_to_remove` | `plan_keyring_pam_edits` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `UPDATE_RUN`; calls `pam_path_needs_sudo`, `legacy_pam_backup_candidate`, `read_pam_backup_file`, `read_pam_file`, `log` (`lib/common.sh`) |
-| `builtin_de_keyring_backend` | `pam_restore_hint`, `select_keyring_pam_rules` (`lib/pam.sh`), `install_main` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`) | None |
+| `builtin_de_keyring_backend` | `pam_restore_hint`, `select_keyring_pam_rules` (`lib/pam.sh`), `apply_install` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`) | None |
 | `pam_restore_hint` | `configure_pam` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/options-rollback.sh` | Reads `GNOME_SESSION_TYPE_DEST`; calls `builtin_de_keyring_backend` |
 | `gnome_pam_restore_cmd` | `run_verify_session` (`lib/verify-session.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Scopes `SAVED_CHOICES_*` local for `read_install_choices` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread in module, `SC2034` standalone); calls `keyring_unlock_removed`, `read_install_choices` (`lib/choices.sh`) |
 | `pam_write_failed` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `log` (`lib/common.sh`) |
 | `write_keyring_pam_lines` | `configure_pam` | Reads `LOGIN_FILE`; carries `SC2024`; calls `publish_login_pam_file` (`lib/common.sh`) |
 | `select_keyring_pam_rules` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`; writes caller-local `backend`, `module`, `auth_line`, `session_line`; calls `builtin_de_keyring_backend` |
 | `plan_keyring_pam_edits` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads caller-local `module`, `auth_line`, `session_line`; writes caller-local `removals`, `additions`; calls `pam_lines_to_remove`, `pam_lines_to_add` |
-| `configure_pam` | `preview_pam_only`, `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/home-files.sh`, `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/pam.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`, `SESSION_ROOT`, `PREVIEW_INSTALLS_PACKAGES`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `module`, `auth_line`, `session_line`, `backend`, `removals`, `additions` local; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `dropin_enables_autologin`, `is_legacy_autologin_override`, `pam_has_keyring_rule`, `script_cmd`, `log` (`lib/common.sh`) |
+| `configure_pam` | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/home-files.sh`, `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/pam.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`, `SESSION_ROOT`, `PREVIEW_INSTALLS_PACKAGES`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `module`, `auth_line`, `session_line`, `backend`, `removals`, `additions` local; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `dropin_enables_autologin`, `is_legacy_autologin_override`, `pam_has_keyring_rule`, `script_cmd`, `log` (`lib/common.sh`) |
 | `check_active_autologin_dropin` | `configure_pam`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE`, `SCRIPT_DIR`, `BASH`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `script_cmd` (`lib/common.sh`) |
 | `gnome_session_type_block` | `configure_gnome_session_type`, `inspect_gnome_pam_status` (`lib/status.sh`), `tests/cases/packages.sh` | Reads `GNOME_SESSION_TYPE_DEST` |
 | `needs_gnome_session_type` | `configure_gnome_session_type` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `save_install_choices` (`lib/choices.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_login_mode`, `check_password_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads caller-scoped `installing_template`, `INSTALL_SESSION_GNOME_TEMPLATE`, `UPDATE_RUN`, and in its subshell `SAVED_CHOICES_DE`, `SAVED_CHOICES_GNOME_SESSION_TYPE`; scopes `_UWSM_WRAPPED_*` local; calls `starts_gnome_session`, `read_install_choices` (`lib/choices.sh`), `is_builtin_de_id`, `xinitrc_template`, `template_session_exec`, `unwrap_uwsm_start_exec` (`lib/sessions.sh`) |
 | `starts_gnome_session` | `needs_gnome_session_type`, `prepare_install_session` (`lib/sessions.sh`) | None (carries `SC2162`) |
-| `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
+| `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
 | `keyring_unlock_removed` | `gnome_pam_restore_cmd` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; calls `pam_path_needs_sudo`, `pam_has_keyring_rule` (`lib/common.sh`) |
 
 ### `lib/choices.sh` (extracted: install-choices persistence, .pacnew tracking and --update arguments)
@@ -1341,8 +1341,8 @@ re-check them before each later move (every earlier extraction inserts a functio
 | --- | --- | --- |
 | `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `preview_install` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
 | `install_choices_readable` | `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
-| `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `install_main` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/packages.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
-| `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `install_main` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/packages.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
+| `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `apply_install` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/packages.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
+| `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `apply_install` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/packages.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
 | `update_install_choices_keyring` | `install_main` (`install.sh`, `--pam-only`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/packages.sh` | Scopes `SAVED_CHOICES_*` local; calls `install_choices_file`, `read_install_choices`, `save_install_choices`, `log` (`lib/common.sh`) |
 | `login_file_replaced_by_package` | `capture_replaced_login_sum`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/home-files.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file` (`lib/pam.sh`) |
 | `pacman_log_times` | `login_pacnew_logged` | None |
@@ -1472,7 +1472,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `record_and_disable_unit` | `disable_display_managers`, `run_fix` (`lib/repair.sh`), `tests/cases/packages.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
 | `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
 | `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
-| `disable_display_managers` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
+| `disable_display_managers` | `preview_install` and `apply_install` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
 | `detect_enabled_dms` (Run 3) | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
 
 ### `lib/owner.sh` (extracted: desktop account identity and machine login owner)
@@ -1499,7 +1499,7 @@ re-check them before each later move (every earlier extraction inserts a functio
   only when `$1 == 1`. `claim_install_owner` may authenticate `sudo` (`authenticate_sudo`) to
   create the owner directory or read root-only login paths. `set_machine_owner` writes only as
   root and only when `preview == 0`. `write_machine_owner` runs its command prefix (`sudo` from
-  `install_main`, none from `set_machine_owner`).
+  `apply_install`, none from `set_machine_owner`).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/owner.sh` (`0644`, auto-packaged by
   `aur/aurgen.install.yaml`'s `lib:` section and verified by `check_launcher_paths` as a module
   sourced by `install.sh`); listed in `lint.sh` `scripts=()` (checked standalone and via
@@ -1542,7 +1542,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `machine_login_is_fresh` | `plan_install_owner`, `claim_install_owner` | Reads `DM_STATE_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LIGHTXDM_KEYRING_LINES`; calls `install_choices_file` (`lib/choices.sh`), `pam_path_needs_sudo` and `read_pam_file` (`lib/pam.sh`), `is_legacy_autologin_override` (`lib/common.sh`) |
 | `plan_install_owner` | `install_main` (`install.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_login_mode` (`lib/login-mode.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `MACHINE_OWNER_UID`; reads and writes `main`'s `install_uid`, `shared_login`, `claim_owner`, `claim_pending`; writes `OWNER_NOTE`; calls `resolve_desktop_user`, `machine_login_is_fresh`, `login_actor_uid`, `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner` (`lib/common.sh`) |
 | `claim_install_owner` | `install_main` (`install.sh`) | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
-| `write_machine_owner` (subshell) | `set_machine_owner`, `install_main` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
+| `write_machine_owner` (subshell) | `set_machine_owner`, `apply_install` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
 | `set_machine_owner` | `install_main` (`install.sh`, `--set-owner`, through `set_owner_cli_case` in `tests/cases/packages.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
 
 ### Wave 5 (complete)
@@ -1685,17 +1685,17 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 Status: `lib/verify-session.sh` (see
 [`lib/verify-session.sh`](#libverify-sessionsh-extracted-session-and-keyring-verification) above),
-`resolve_install_desktop` (`install.sh:740-793`) and `print_install_summary` (`install.sh:797-875`)
-are extracted; the remaining two `install_main` phases below remain planned. Function ranges and
-line numbers below are from the 1,816-line `install.sh` after Move 3 (where `parse_install_args`
-spans `:378-736`, `resolve_install_desktop` spans `:740-793`, `print_install_summary` spans
-`:797-875`, and `install_main` spans `:877-1809`); re-check line numbers before implementing each
-remaining item.
+`resolve_install_desktop` (`install.sh:740-793`), `print_install_summary` (`install.sh:797-875`)
+and `apply_install` (`install.sh:879-1033`) are extracted; `run_install_mode` remains planned.
+Function ranges and line numbers below are from the 1,823-line `install.sh` after Move 4 (where
+`parse_install_args` spans `:378-736`, `resolve_install_desktop` spans `:740-793`,
+`print_install_summary` spans `:797-875`, `apply_install` spans `:879-1033`, and `install_main`
+spans `:1035-1816`); re-check line numbers before implementing the remaining item.
 
 Wave 6 extracts the session-verification seam that Wave 5 marked as a later candidate into
 `lib/verify-session.sh` (extracted above), splits the originally 1,061-line `install_main` into
-four named phases kept in `install.sh` (`resolve_install_desktop` and `print_install_summary`
-extracted; `apply_install` and `run_install_mode` planned), and records why the shared path and
+four named phases kept in `install.sh` (`resolve_install_desktop`, `print_install_summary` and
+`apply_install` extracted; `run_install_mode` planned), and records why the shared path and
 fenced-block helpers stay in `install.sh`.
 
 - **Rules carried from Waves 1–5:** each `lib/` module holds functions only, moved unchanged, and
@@ -1713,10 +1713,10 @@ fenced-block helpers stay in `install.sh`.
   `### lib/` heading for an untracked module and fails once the file is tracked if any of those
   lists miss it.
 - **Whole-file `$EUID` check:** every remaining `$EUID` comparison in `install.sh` lies inside
-  `install_main` (`:1058`, `:1083`, `:1103`, `:1141`, `:1164`, `:1308`, `:1393`, `:1415`, `:1592`).
-  Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`, `print_install_summary`, nor
-  the fenced-block helpers compare `$EUID`. Keeping the four `install_main` phases in `install.sh`
-  keeps all nine comparisons in `install.sh` so `set_owner_cli_case`
+  `install_main` (`:1217`, `:1242`, `:1262`, `:1300`, `:1323`, `:1467`, `:1552`, `:1574`, `:1751`).
+  Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`, `print_install_summary`,
+  `apply_install`, nor the fenced-block helpers compare `$EUID`. Keeping the four `install_main`
+  phases in `install.sh` keeps all nine comparisons in `install.sh` so `set_owner_cli_case`
   (`tests/cases/packages.sh:6621,6664`) needs no fixture change.
 - **Order:** (1) `lib/verify-session.sh` first (extracted) — removes ~340 lines from `install.sh`
   with zero `$EUID` or dynamic-scope risk before touching `install_main`. (2)
@@ -1724,9 +1724,11 @@ fenced-block helpers stay in `install.sh`.
   moved unchanged from pre-Move-2 `:1458-1509`, one caller-scoped variable `de`). (3)
   `print_install_summary` (extracted, `:797-875`) — read-only tail phase (76-line body moved
   unchanged from pre-Move-3 `:1709-1725` and `:1745-1803`), leaving the live-apply block contiguous
-  for step 4. (4) `apply_install` — contiguous live-apply and `EXIT`-trap block (153 lines across
-  `:1655-1807`). (5) `run_install_mode` last — largest phase (524 lines across `:953-1476`, 8
-  `$EUID` checks, return-code protocol and recursive `--update`/`--guided` hand-off).
+  for step 4. (4) `apply_install` (extracted, `:879-1033`) — contiguous live-apply and `EXIT`-trap
+  block (153-line body moved from pre-Move-4 `:1655-1807`, with the five shell-hook summary locals
+  hoisted into `install_main` at `:1081`). (5) `run_install_mode` last — largest phase (524 lines
+  across `:1112-1635`, 8 `$EUID` checks, return-code protocol and recursive `--update`/`--guided`
+  hand-off).
 - **Expected lint suppressions:**
   - `lib/verify-session.sh`: **one new** standalone suppression — `# shellcheck disable=SC2034` on
     `local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""`
@@ -1736,99 +1738,106 @@ fenced-block helpers stay in `install.sh`.
     carried; `shellcheck -x -a install.sh` stays clean.
   - Named phases in `install.sh`: **zero new** suppressions, because `shellcheck -x -a install.sh`
     sees `main`, `install_main` and all five phase functions in one file. The four existing inline
-    directives in `install_main` stay intact: `SC2034` on `local -A gpg_edit` (`:902`, stays in
-    `install_main`), `SC2088` on `manual_start="~/.wayland-session"` (`:1642`, stays in
-    `install_main`), `SC2154` on the `EXIT` trap (`:1658`, moves into `apply_install`), and
-    `SC2088` on `shell_profile="~/.profile"` (`:1754`, moves into `apply_install`).
+    directives in `install_main` stay intact: `SC2034` on `local -A gpg_edit` (`:1060`, stays in
+    `install_main`), `SC2088` on `manual_start="~/.wayland-session"` (`:1801`, stays in
+    `install_main`), `SC2154` on the `EXIT` trap (`:883`, in `apply_install`), and
+    `SC2088` on `shell_profile="~/.profile"` (`:979`, in `apply_install`).
 
 #### Named `install_main` phases (kept in `install.sh`)
 
 - **Why kept in `install.sh`:** (1) All nine `$EUID` comparisons remaining in `install.sh`
-  (`:1058`, `:1083`, `:1103`, `:1141`, `:1164`, `:1308`, `:1393`, `:1415`, `:1592`) sit inside
-  `install_main` — eight in `run_install_mode`'s range and the ninth (`:1592`) in the live
+  (`:1217`, `:1242`, `:1262`, `:1300`, `:1323`, `:1467`, `:1552`, `:1574`, `:1751`) sit inside
+  `install_main` — eight in `run_install_mode`'s range and the ninth (`:1751`) in the live
   elevation check. `set_owner_cli_case` (`tests/cases/packages.sh:6621,6664`) patches `$EUID` by
   text only in `install.sh` and `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the
   phases in `install.sh` keeps every installer `$EUID` check in the patched files with no fixture
   change. (2) Under the same dynamic-scope contract as `parse_install_args` (`install.sh:378-736`,
   see [Wave 5 (complete)](#wave-5-complete)), all four phases read and write `install_main`'s locals
-  (`:878-922`, `:1514`, `:1636`) and `main`'s locals (`:369`: `install_uid`, `shared_login`,
+  (`:1036-1081`, `:1673`, `:1795`) and `main`'s locals (`:369`: `install_uid`, `shared_login`,
   `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in `install.sh` lets
   `shellcheck -x -a install.sh` see declarations and uses in one file with zero new suppressions,
   instead of dozens of standalone `SC2154`/`SC2034` directives in a `lib/` module. Define all four
   right after `parse_install_args` and before `install_main` (`resolve_install_desktop` now stands
-  at `:740-793` and `print_install_summary` at `:797-875`).
-- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:878-922`),
-  `real_user` (`:1514`), `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:1636`), plus
-  the phase hand-off locals: `mode_rc=0`, `mode_dispatch=0`, `saved_args=()` (for
-  `run_install_mode`) and `login_shell=""`, `shell_profile=""`, `shell_hint=""`,
-  `SHELL_HOOK_STATUS_STATE=""`, `SHELL_HOOK_STATUS_TEXT=""` (hoisted from `:1708-1710` so
-  `apply_install`'s writes survive to `print_install_summary`). None of the four phase functions
-  declares any of those shared variables `local`; each declares only its own scratch locals.
-- **`run_install_mode` (planned, `install.sh:953-1476`, 524 lines):** holds the exclusive/standalone
+  at `:740-793`, `print_install_summary` at `:797-875` and `apply_install` at `:879-1033`).
+- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:1036-1080`),
+  `real_user` (`:1673`), `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:1795`), plus
+  the phase hand-off locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`,
+  `SHELL_HOOK_STATUS_STATE=""`, `SHELL_HOOK_STATUS_TEXT=""` (hoisted to `:1081` from pre-Move-4
+  `:1708-1710` so `apply_install`'s writes survive to `print_install_summary`) and (planned for
+  `run_install_mode`) `mode_rc=0`, `mode_dispatch=0`, `saved_args=()`. None of the four phase
+  functions declares any of those shared variables `local`; each declares only its own scratch
+  locals.
+- **`run_install_mode` (planned, `install.sh:1112-1635`, 524 lines):** holds the exclusive/standalone
   modes and option-combination checks, keeping exact branch order (from `if [[ $status_only -eq 1 ]]`
-  at `:953` through the `if [[ $list_only -eq 1 ]]` block ending at `:1476`). Post-parse
-  `--set-owner` (`:926-933`), `--json` (`:935-939`), `--gpg-ssh` (`:941-945`) and
-  `follow_home_link || true` (`:949-951`) stay in `install_main` right before it.
+  at `:1112` through the `if [[ $list_only -eq 1 ]]` block ending at `:1635`). Post-parse
+  `--set-owner` (`:1085-1092`), `--json` (`:1094-1098`), `--gpg-ssh` (`:1100-1104`) and
+  `follow_home_link || true` (`:1108-1110`) stay in `install_main` right before it.
   - **Return-code protocol for "mode handled":** `install_main` calls
     `run_install_mode || mode_dispatch=$?` and dispatches on `mode_dispatch`:
     - `0` (**mode handled**): `install_main` returns `"$mode_rc"`. Each non-recursive exclusive
-      mode (`--status` `:953-969`, `--list-sessions` `:971-988`, `--shell-snippet` `:990-998`,
-      `--preflight` `:1000-1017`, `--doctor` `:1019-1036`, `--recover` `:1038-1066`, `--fix`
-      `:1068-1091`, `--login-mode` `:1187-1216`, `--dotfile-updates` `:1218-1232`, standalone
-      `--setup-shell` `:1387-1401`, standalone `--setup-gpg` `:1409-1424`) records its exit code in
+      mode (`--status` `:1112-1128`, `--list-sessions` `:1130-1147`, `--shell-snippet` `:1149-1157`,
+      `--preflight` `:1159-1176`, `--doctor` `:1178-1195`, `--recover` `:1197-1225`, `--fix`
+      `:1227-1250`, `--login-mode` `:1346-1375`, `--dotfile-updates` `:1377-1391`, standalone
+      `--setup-shell` `:1546-1560`, standalone `--setup-gpg` `:1568-1583`) records its exit code in
       `mode_rc` and returns `0`. Modes that already `exit` directly (usage errors, `--check-keyring`
-      `:1136-1158`, `--verify-session` `:1159-1175`, `--init-template` `:1296-1327`,
-      `--list-packages` `:1451-1476`) keep `exit` unchanged. Using `mode_rc` instead of overloading
+      `:1295-1317`, `--verify-session` `:1318-1334`, `--init-template` `:1455-1486`,
+      `--list-packages` `:1610-1635`) keep `exit` unchanged. Using `mode_rc` instead of overloading
       `$?` with a magic sentinel avoids collisions with arbitrary mode exit codes (such as `2` from
       `--check-keyring` or `23` in `STUB_FAIL_STATUS` tests).
     - `1` (**not handled; continue with install**): no exclusive mode ran; option-combination
-      checks (`:1234-1270`, `:1360-1385`, `:1403-1407`, `:1426-1449`) passed and fall-through setup
-      branches (`--pam-only` `:1272-1294` and `--install-session` `:1329-1358`) updated
+      checks (`:1393-1429`, `:1519-1544`, `:1562-1566`, `:1585-1608`) passed and fall-through setup
+      branches (`--pam-only` `:1431-1453` and `--install-session` `:1488-1517`) updated
       `install_main`'s locals (`de`, `de_specified`, `pam_only_saved`, `no_packages`,
       `install_session*`, `INSTALL_SESSION_GNOME_TEMPLATE`).
     - `2` (**recursive dispatch hand-off for `--update` and `--guided`**): running
       `run_install_mode || mode_dispatch=$?` suppresses `set -e` across the entire dynamic call
       stack inside `run_install_mode`, which would disable `set -e` and the `EXIT` trap during the
-      recursive `install_main "${saved_args[@]}"` (`:1133`) and `run_guided_wizard` →
+      recursive `install_main "${saved_args[@]}"` (`:1292`) and `run_guided_wizard` →
       `main "${guided_args[@]}"` (`lib/guided.sh:377`, tested by `guided_pkg_fail` in
-      `tests/cases/login.sh:345`). Instead, `--update` (`:1093-1135`) completes owner planning,
+      `tests/cases/login.sh:345`). Instead, `--update` (`:1252-1294`) completes owner planning,
       choice checks, upfront `sudo`, `start_update_run` and populates `install_main`'s `saved_args`
-      array, then returns `2`; `--guided` (`:1177-1185`) validates `argument_count`, then returns
+      array, then returns `2`; `--guided` (`:1336-1344`) validates `argument_count`, then returns
       `2`. In the `2)` branch of `case "$mode_dispatch"`, `install_main` calls
       `run_guided_wizard "$dry_run"` or `install_main "${saved_args[@]}"` (followed by `return`)
       outside `||` so `set -e` stays active.
   - **Conversion rules inside `run_install_mode`:** because `set -e` is suppressed inside
     `run_install_mode`, every bare command before `return`/`exit` (`show_install_status`
-    `:964,966`, `list_desktop_sessions` `:983,985`, `print_shell_snippet` `:996`,
-    `start_update_run` `:1119`, `init_xinitrc_template` `:1325`, `list_packages` `:1465,1467`) must
+    `:1123,1125`, `list_desktop_sessions` `:1142,1144`, `print_shell_snippet` `:1155`,
+    `start_update_run` `:1278`, `init_xinitrc_template` `:1484`, `list_packages` `:1624,1626`) must
     capture or propagate its non-zero status explicitly (`|| mode_rc=$?`,
     `|| { mode_rc=$?; return 0; }`, or `|| exit $?`). Likewise, the three `|| return 1` error exits
-    in `:953-1476` (`plan_install_owner` at `:1102` in `--update`, `plan_install_owner` at `:1282`
-    in `--pam-only`, and `validate_setup_gpg` at `:1420` in standalone `--setup-gpg`) must become
+    in `:1112-1635` (`plan_install_owner` at `:1261` in `--update`, `plan_install_owner` at `:1441`
+    in `--pam-only`, and `validate_setup_gpg` at `:1579` in standalone `--setup-gpg`) must become
     `|| { mode_rc=1; return 0; }` — leaving `return 1` would be misread as "not handled" and fall
     through into live install.
-- **`resolve_install_desktop` (extracted, `install.sh:740-793`; called at `:1597`):** holds the
+- **`resolve_install_desktop` (extracted, `install.sh:740-793`; called at `:1756`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
   pre-Move-1 `:1795-1846`), reading and writing `install_main`'s `local de` through dynamic scope
   with only its own scratch locals (`detected_output`, `detected_des`, `candidate`,
   `supported_des`, `menu_rc`). Keeps `exit 0` on menu Quit (`menu_rc == 2`) and `exit 1` on
-  EOF/error; called as a bare command under `set -e` at `:1597`. Holds no `$EUID` comparison and
+  EOF/error; called as a bare command under `set -e` at `:1756`. Holds no `$EUID` comparison and
   adds zero ShellCheck suppressions.
-- **`apply_install` (planned, `install.sh:1655-1807`, 153 contiguous lines):** owns the complete
-  live-apply and `EXIT`-trap lifecycle. Sets the globals `install_step=""`, `completed_steps=()`
-  and `RECORDED_PACKAGES=()` (kept global, not `local`, because the `EXIT` trap runs after function
-  locals are gone), arms `trap '...' EXIT` (`:1659-1666`, carrying `SC2154` at `:1658`), runs every
+- **`apply_install` (extracted, `install.sh:879-1033`; called at `:1814`):** owns the complete
+  live-apply and `EXIT`-trap lifecycle, holding the 153-line body moved from pre-Move-4
+  `:1655-1807` with only the five shell-hook summary locals (`login_shell`, `shell_profile`,
+  `shell_hint`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT`) hoisted into `install_main` at
+  `:1081` (leaving `resolved_setup_shell`, `shell_hook_configured`,
+  `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY}`, `main_*`, `saved_*` and `SAVED_CHOICES_*` as
+  `apply_install` scratch locals). Sets the globals `install_step=""`, `completed_steps=()` and
+  `RECORDED_PACKAGES=()` (kept global, not `local`, because the `EXIT` trap runs after function
+  locals are gone), arms `trap '...' EXIT` (`:884-891`, carrying `SC2154` at `:883`), runs every
   live step (owner write, `install_packages`, `check_session_commands`, `copy_dotfiles`,
   `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `apply_gpg_setup`,
-  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1754`, the
-  `shared_login == 1` PAM/GNOME/DM/autologin steps, and `save_install_choices` at `:1790-1806`),
-  and disarms the trap with `trap - EXIT` (`:1807`). Called as a bare command under `set -e` so
-  every failing step aborts with its exact status into the `EXIT` trap
-  (`tests/cases/uninstall.sh:277,329,352`, `tests/cases/login.sh:345`). Pre-trap template checks
-  (`:1636-1653`, declaring `template`, `is_wayland`, `session_dotfile`, `manual_start` with
-  `SC2088` at `:1642`) stay in `install_main` right before `apply_install`.
-- **`print_install_summary` (extracted, `install.sh:797-875`; called at `:1808`):** pure
+  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:979`, the
+  `shared_login == 1` PAM/GNOME/DM/autologin steps, and `save_install_choices` at `:1015-1031`),
+  and disarms the trap with `trap - EXIT` (`:1032`). Called as a bare command under `set -e` at
+  `:1814` right before `print_install_summary` so every failing step aborts with its exact status
+  into the `EXIT` trap (`tests/cases/uninstall.sh:277,329,352`, `tests/cases/login.sh:345`); holds
+  no `$EUID` comparison and adds zero ShellCheck suppressions. Pre-trap template checks
+  (`:1795-1812`, declaring `template`, `is_wayland`, `session_dotfile`, `manual_start` with
+  `SC2088` at `:1801`) stay in `install_main` right before `apply_install`.
+- **`print_install_summary` (extracted, `install.sh:797-875`; called at `:1815`):** pure
   output-only final phase of `install_main`, holding the 76-line body moved unchanged from
   pre-Move-3 `:1709-1725` and `:1745-1803` (separated by a blank line at `:815`), reading
   `install_main`'s and `main`'s locals (`de`, `real_user`, `no_keyring`, `install_login`,
@@ -1837,23 +1846,23 @@ fenced-block helpers stay in `install.sh`.
   `SHELL_HOOK_STATUS_TEXT`) through dynamic scope with only its own scratch locals
   (`unlock_summary`, `test_summary`, `test_summary_after_then`, `PAUSE_RESUME`, `PAUSE_FIRST`,
   `pause_run`, `lock_note`). Reordering `:798-814` (`unlock_summary`, `test_summary`,
-  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1790-1807`) has no side
+  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1015-1032`) has no side
   effects (those lines only read `display_manager_disabled`, `no_keyring`, `install_login` and
-  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1790-1807` modifies). Handles
+  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1015-1032` modifies). Handles
   the `shared_login == 0` short summary (`return 0` skipping the lock warnings), the five
   full-summary variants (`ambiguous`, paused `no-autostart` via `pause_marker_remedy`, Wayland,
   X11, non-bash shell without hook), and the GNOME / `light-locker` screen-lock warnings
-  (`:869-874`). Called as a bare command under `set -e` right after `trap - EXIT` at `:1808`; holds
-  no `$EUID` comparison and adds zero ShellCheck suppressions.
-- **What stays in `install_main` (~260 lines):** local declarations (`:878-922` plus the phase
-  hand-off locals), `parse_install_args "$@"` (`:924`), post-parse validation and
-  `follow_home_link || true` (`:926-951`), `run_install_mode` dispatch and recursive
-  `--update`/`--guided` calls, custom `--de` validation / home checks / `plan_install_owner` /
-  `dry_run` preview / pre-sudo checks / `claim_install_owner` / `sudo` elevation (`:1478-1595`,
-  holding the ninth `$EUID` check at `:1592`), `resolve_install_desktop` (`:1597`, extracted),
-  template & login-path checks + live `--pam-only` + live `--install-session` template creation +
-  template syntax/self checks (`:1599-1653`), `apply_install`, and `print_install_summary`
-  (`:1808`, extracted).
+  (`:869-874`). Called as a bare command under `set -e` right after `apply_install` at `:1815`;
+  holds no `$EUID` comparison and adds zero ShellCheck suppressions.
+- **What stays in `install_main` (~260 lines):** local declarations (`:1036-1081`, plus the
+  remaining `run_install_mode` hand-off locals), `parse_install_args "$@"` (`:1083`), post-parse
+  validation and `follow_home_link || true` (`:1085-1110`), `run_install_mode` dispatch and
+  recursive `--update`/`--guided` calls, custom `--de` validation / home checks /
+  `plan_install_owner` / `dry_run` preview / pre-sudo checks / `claim_install_owner` / `sudo`
+  elevation (`:1637-1754`, holding the ninth `$EUID` check at `:1751`), `resolve_install_desktop`
+  (`:1756`, extracted), template & login-path checks + live `--pam-only` + live `--install-session`
+  template creation + template syntax/self checks (`:1758-1812`), `apply_install` (`:1814`,
+  extracted), and `print_install_summary` (`:1815`, extracted).
 
 #### Fenced-block helpers (planned: stay in `install.sh`)
 
@@ -1911,15 +1920,15 @@ fenced-block helpers stay in `install.sh`.
 | `parse_install_args` (`:378-736`) | Option parser called only by `install_main`; sets its option locals through dynamic scope |
 | `resolve_install_desktop` (`:740-793`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
 | `print_install_summary` (`:797-875`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
-| `run_install_mode` (planned, from `:953-1476`) | Exclusive-mode dispatcher and option-combination validator; holds 8 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
-| `apply_install` (planned, from `:1655-1807`) | Live-apply phase owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
-| `install_main` (`:877-1809`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:1592`), pre-apply checks and the named phases |
+| `apply_install` (`:879-1033`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
+| `run_install_mode` (planned, from `:1112-1635`) | Exclusive-mode dispatcher and option-combination validator; holds 8 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
+| `install_main` (`:1035-1816`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:1751`), pre-apply checks and the named phases |
 
 #### Follow-up items
 
-Ordered; one item per move. Line numbers in the remaining `[ ]` items below are from the
-1,816-line `install.sh` after Move 3 (completed `[x]` items keep their pre-move evidence lines);
-re-check them before each later move.
+Ordered; one item per move. Line numbers in the remaining `[ ]` item below are from the
+1,823-line `install.sh` after Move 4 (completed `[x]` items keep their pre-move evidence lines);
+re-check them before the final move.
 
 ```text
 - [x] Extract lib/verify-session.sh from install.sh
@@ -1949,10 +1958,10 @@ re-check them before each later move.
   - Development: Move install.sh:1709-1725 and :1745-1803 into `print_install_summary` defined beside `resolve_install_desktop`, reading `install_main`'s and `main`'s locals through dynamic scope, and call `print_install_summary` right after `trap - EXIT`; keep `:1727-1744` (`save_install_choices` and `trap - EXIT`) immediately after the live steps; mark the phase extracted in Wave 6 docs.
   - Acceptance: Summary output for non-owner (`shared_login == 0`), ambiguous shell hook, paused `no-autostart`, Wayland, X11, non-bash shell without hook, disabled display manager, `--autologin`, `--password-login`, and GNOME/light-locker warnings passes all existing tests unchanged; zero new ShellCheck suppressions.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract apply_install inside install.sh
+- [x] Extract apply_install inside install.sh
   - Mode: code
   - Rationale: Encapsulates the contiguous live installation steps and the complete EXIT-trap lifecycle (arm through `save_install_choices` and disarm) in one named phase.
-  - Evidence: install.sh:1655-1807 holds the contiguous EXIT trap setup, live steps, `save_install_choices` (:1790-1806), and `trap - EXIT` (:1807); `:1708-1710` declares the five shell-hook summary locals read by `print_install_summary`.
+  - Evidence: install.sh:1655-1807 holds the contiguous EXIT trap setup, live steps, `save_install_choices` (:1790-1806), and `trap - EXIT` (:1807); `:1708-1710` declares the five shell-hook summary locals read by `print_install_summary`; extracted to `apply_install` at install.sh:879-1033, called at :1814.
   - Surfaces: install.sh, docs/development.md
   - New Surfaces: (none)
   - Development: Hoist `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""` and `SHELL_HOOK_STATUS_TEXT=""` into `install_main`'s locals; move the contiguous EXIT-trap + live-step + `save_install_choices` + `trap - EXIT` block into `apply_install` (keeping `install_step`, `completed_steps` and `RECORDED_PACKAGES` global, and carrying the existing `SC2154` trap and `SC2088` `~/.profile` directives); call `apply_install` as a bare command under `set -e` right before `print_install_summary`; mark the phase extracted in Wave 6 docs.
@@ -1961,10 +1970,10 @@ re-check them before each later move.
 - [ ] Extract run_install_mode inside install.sh
   - Mode: code
   - Rationale: Isolates the 524-line exclusive-mode dispatcher and option-combination validation while keeping all 8 `$EUID` checks in install.sh (for `set_owner_cli_case`) and preserving `set -e` across recursive `--update` and `--guided` installs.
-  - Evidence: install.sh:953-1476 holds all exclusive modes (`--status`..`--list-packages`), 8 `$EUID` checks (`:1058`..`:1415`), 3 `|| return 1` error exits (`:1102`, `:1282`, `:1420`), and recursive `--update` (`:1133`) / `--guided` (`:1183`).
+  - Evidence: install.sh:1112-1635 holds all exclusive modes (`--status`..`--list-packages`), 8 `$EUID` checks (`:1217`..`:1574`), 3 `|| return 1` error exits (`:1261`, `:1441`, `:1579`), and recursive `--update` (`:1292`) / `--guided` (`:1342`).
   - Surfaces: install.sh, docs/development.md
   - New Surfaces: (none)
-  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=()` in `install_main`; move install.sh:953-1476 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc`, `1` = not handled / continue to install, `2` = recursive `--update` or `--guided` hand-off run outside `||` in `install_main` so `set -e` stays active); convert the three `|| return 1` exits (`:1102`, `:1282`, `:1420`) to `|| { mode_rc=1; return 0; }` and add explicit status propagation on the bare mode calls (`show_install_status`, `list_desktop_sessions`, `print_shell_snippet`, `start_update_run`, `init_xinitrc_template`, `list_packages`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
+  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=()` in `install_main`; move install.sh:1112-1635 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc`, `1` = not handled / continue to install, `2` = recursive `--update` or `--guided` hand-off run outside `||` in `install_main` so `set -e` stays active); convert the three `|| return 1` exits (`:1261`, `:1441`, `:1579`) to `|| { mode_rc=1; return 0; }` and add explicit status propagation on the bare mode calls (`show_install_status`, `list_desktop_sessions`, `print_shell_snippet`, `start_update_run`, `init_xinitrc_template`, `list_packages`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
   - Acceptance: Every exclusive mode, invalid option-combination error, recursive `--update` and `--guided` (`guided_pkg_fail` EXIT trap), and `set_owner_cli_case` passes unchanged; zero new ShellCheck suppressions; `install.sh` passes `shellcheck -x -a`.
   - Verification: bash tests/run.sh && bash lint.sh
 ```
