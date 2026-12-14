@@ -718,7 +718,7 @@ EOF
         ;;
       --de)
         if [[ $# -lt 2 || "$2" == -* ]]; then
-          log "Missing argument for --de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
+          log "Missing argument for --de (valid ids: $(builtin_de_ids))"
           echo "$usage" >&2
           exit 1
         fi
@@ -1396,12 +1396,10 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    case "$de" in
-      plasma | gnome | budgie | xfce | lxqt | lxde | mate | cinnamon | i3)
-        log "--from-session is only for custom ids; $de has a built-in template."
-        exit 1
-        ;;
-    esac
+    if is_builtin_de_id "$de"; then
+      log "--from-session is only for custom ids; $de has a built-in template."
+      exit 1
+    fi
   fi
 
   if [[ $wayland -eq 1 && $init_template -eq 0 && -z "$install_session" ]]; then
@@ -1525,12 +1523,10 @@ install_main() {
       log "--keyring requires --de <custom-id>."
       exit 1
     fi
-    case "$de" in
-      plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
-        log "--keyring is only for custom ids; $de already has a keyring backend."
-        exit 1
-        ;;
-    esac
+    if is_builtin_de_id "$de"; then
+      log "--keyring is only for custom ids; $de already has a keyring backend."
+      exit 1
+    fi
   fi
 
   if [[ $non_interactive -eq 1 && $de_specified -eq 0 ]]; then
@@ -1614,49 +1610,41 @@ install_main() {
       exit 1
     fi
     if [[ $de_specified -eq 0 ]]; then
-      log "--list-packages requires --de <id> (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
+      log "--list-packages requires --de <id> (valid ids: $(builtin_de_ids))"
       echo "$usage" >&2
       exit 1
     fi
-    case "$de" in
-      plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
-        if [[ $no_keyring -eq 1 ]]; then
-          list_packages "$de" --no-keyring
-        else
-          list_packages "$de"
-        fi
-        exit 0
-        ;;
-      *)
-        log "Unsupported desktop environment: $de; --list-packages requires a built-in desktop id (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
-        exit 1
-        ;;
-    esac
+    if is_builtin_de_id "$de"; then
+      if [[ $no_keyring -eq 1 ]]; then
+        list_packages "$de" --no-keyring
+      else
+        list_packages "$de"
+      fi
+      exit 0
+    else
+      log "Unsupported desktop environment: $de; --list-packages requires a built-in desktop id (valid ids: $(builtin_de_ids))"
+      exit 1
+    fi
   fi
 
-  if [[ $de_specified -eq 1 && -z "$install_session" && $pam_only_saved -eq 0 ]]; then
-    case "$de" in
-      plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
-      *)
-        local custom_template=""
-        if is_valid_de_id "$de"; then
-          custom_template="$(xinitrc_template "$de")" || exit 1
+  if [[ $de_specified -eq 1 && -z "$install_session" && $pam_only_saved -eq 0 ]] && ! is_builtin_de_id "$de"; then
+    local custom_template=""
+    if is_valid_de_id "$de"; then
+      custom_template="$(xinitrc_template "$de")" || exit 1
+    fi
+    if [[ $no_packages -ne 1 ]] || ! is_valid_de_id "$de" || [[ ! -f "$custom_template" ]]; then
+      log "Unsupported desktop environment: $de (valid ids: $(builtin_de_ids))"
+      if is_valid_de_id "$de"; then
+        if [[ ! -f "$custom_template" ]]; then
+          local init_wayland_flag=""
+          [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
+          log "For a custom session, create its template first: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $de"
+        else
+          log "Custom sessions need --no-packages (install their packages yourself): $(script_cmd install.sh) --no-packages --de $de"
         fi
-        if [[ $no_packages -ne 1 ]] || ! is_valid_de_id "$de" || [[ ! -f "$custom_template" ]]; then
-          log "Unsupported desktop environment: $de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
-          if is_valid_de_id "$de"; then
-            if [[ ! -f "$custom_template" ]]; then
-              local init_wayland_flag=""
-              [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
-              log "For a custom session, create its template first: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $de"
-            else
-              log "Custom sessions need --no-packages (install their packages yourself): $(script_cmd install.sh) --no-packages --de $de"
-            fi
-          fi
-          exit 1
-        fi
-        ;;
-    esac
+      fi
+      exit 1
+    fi
   fi
 
   # The install writes dotfiles under $HOME: refuse an unsafe one before the preview and before sudo.

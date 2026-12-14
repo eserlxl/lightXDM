@@ -9,15 +9,12 @@ validate_repair_target_de() {
   if [[ -z "$target_de" ]]; then
     target_de="$(saved_install_de)" || return 1
   fi
-  case "$target_de" in
-    plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) is_builtin=1 ;;
-    *)
-      if ! is_valid_de_id "$target_de"; then
-        log "Unsupported desktop environment for $caller_flag: $target_de"
-        return 1
-      fi
-      ;;
-  esac
+  if is_builtin_de_id "$target_de"; then
+    is_builtin=1
+  elif ! is_valid_de_id "$target_de"; then
+    log "Unsupported desktop environment for $caller_flag: $target_de"
+    return 1
+  fi
 
   template="$(xinitrc_template "$target_de")" || return 1
   if [[ ! -f "$template" ]]; then

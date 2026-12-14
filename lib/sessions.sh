@@ -224,6 +224,11 @@ lowercase_ascii() {
   printf '%s\n' "${1,,}"
 }
 
+# Print lightXDM's built-in desktop ids in --help order.
+builtin_de_ids() {
+  printf '%s\n' "plasma gnome xfce lxqt lxde mate cinnamon budgie i3"
+}
+
 # Return 0 when $1 is one of lightXDM's built-in desktop ids.
 is_builtin_de_id() {
   case "$1" in
@@ -922,12 +927,10 @@ init_xinitrc_template() {
   local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
   local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
   if [[ -n "$from_session" ]]; then
-    case "$id" in
-      plasma | gnome | budgie | xfce | lxqt | lxde | mate | cinnamon | i3)
-        log "--from-session is only for custom ids; $id has a built-in template."
-        return 1
-        ;;
-    esac
+    if is_builtin_de_id "$id"; then
+      log "--from-session is only for custom ids; $id has a built-in template."
+      return 1
+    fi
     if [[ $wayland -eq 0 ]] && session_entry_is_wayland "$from_session"; then
       wayland=1
     fi
@@ -978,18 +981,15 @@ init_xinitrc_template() {
       log "$dest already exists; edit it, or remove it to start over."
       return 1
     fi
-    case "$id" in
-      plasma | gnome | budgie | xfce | lxqt | lxde | mate | cinnamon | i3) ;;
-      *)
-        # install.sh refuses a custom id with both templates, so never create the second one.
-        local sibling="$HOME/.config/lightxdm/.wayland-session-$id"
-        [[ $wayland -eq 1 ]] && sibling="$HOME/.config/lightxdm/.xinitrc-$id"
-        if [[ -e "$sibling" || -L "$sibling" ]]; then
-          log "$sibling already exists for $id; a custom id uses one session template: edit it, or remove it to switch."
-          return 1
-        fi
-        ;;
-    esac
+    if ! is_builtin_de_id "$id"; then
+      # install.sh refuses a custom id with both templates, so never create the second one.
+      local sibling="$HOME/.config/lightxdm/.wayland-session-$id"
+      [[ $wayland -eq 1 ]] && sibling="$HOME/.config/lightxdm/.xinitrc-$id"
+      if [[ -e "$sibling" || -L "$sibling" ]]; then
+        log "$sibling already exists for $id; a custom id uses one session template: edit it, or remove it to switch."
+        return 1
+      fi
+    fi
   fi
   if [[ $uwsm -eq 1 && ( "$SESSION_ENTRY_EXEC_CMD" == "uwsm" || "$SESSION_ENTRY_EXEC_CMD" == */uwsm ) ]]; then
     log "Session entry already starts uwsm: $from_session (rerun with --wayland instead of --uwsm)."
@@ -1157,12 +1157,10 @@ prepare_install_session() {
       log "Invalid desktop id: $target_de (use lowercase letters, digits, _ and -)"
       return 1
     fi
-    case "$target_de" in
-      plasma | gnome | budgie | xfce | lxqt | lxde | mate | cinnamon | i3)
-        log "--install-session is only for custom ids; $target_de has a built-in template."
-        return 1
-        ;;
-    esac
+    if is_builtin_de_id "$target_de"; then
+      log "--install-session is only for custom ids; $target_de has a built-in template."
+      return 1
+    fi
   fi
 
   if ! parse_desktop_session_entry "$entry"; then

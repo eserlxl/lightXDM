@@ -323,24 +323,21 @@ run_login_mode() {
   fi
 
   if [[ $de_specified -eq 1 ]]; then
-    case "$target_de" in
-      plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3) ;;
-      *)
-        if ! is_valid_de_id "$target_de"; then
-          log "Unsupported desktop environment: $target_de (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)"
-          return 1
-        fi
-        local custom_template=""
-        custom_template="$(xinitrc_template "$target_de")" || return 1
-        if [[ ! -f "$custom_template" ]]; then
-          local init_wayland_flag=""
-          [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
-          log "No custom session template found for $target_de: $custom_template"
-          log "Create its template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
-          return 1
-        fi
-        ;;
-    esac
+    if ! is_builtin_de_id "$target_de"; then
+      if ! is_valid_de_id "$target_de"; then
+        log "Unsupported desktop environment: $target_de (valid ids: $(builtin_de_ids))"
+        return 1
+      fi
+      local custom_template=""
+      custom_template="$(xinitrc_template "$target_de")" || return 1
+      if [[ ! -f "$custom_template" ]]; then
+        local init_wayland_flag=""
+        [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
+        log "No custom session template found for $target_de: $custom_template"
+        log "Create its template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
+        return 1
+      fi
+    fi
   else
     target_de="$(saved_install_de)" || return 1
   fi

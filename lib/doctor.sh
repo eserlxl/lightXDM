@@ -508,16 +508,13 @@ run_doctor() {
     if ! tmpl_err="$(check_template_syntax "$template" 2>&1)" ||
       ! tmpl_err="$(check_template_not_self "$de" "$template" 2>&1)" ||
       ! tmpl_err="$(check_session_commands "$template" 2>&1)"; then
-      case "$de" in
-        plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
-          printf -v diag_msg '%s — To fall back to the bundled %s template, move the user template aside: %s' \
-            "${tmpl_err#=> }" "$de" "$(move_aside_cmd "$template" .broken)"
-          ;;
-        *)
-          printf -v diag_msg '%s — Fix %s (custom desktop %s has no bundled fallback).' \
-            "${tmpl_err#=> }" "$template" "$de"
-          ;;
-      esac
+      if is_builtin_de_id "$de"; then
+        printf -v diag_msg '%s — To fall back to the bundled %s template, move the user template aside: %s' \
+          "${tmpl_err#=> }" "$de" "$(move_aside_cmd "$template" .broken)"
+      else
+        printf -v diag_msg '%s — Fix %s (custom desktop %s has no bundled fallback).' \
+          "${tmpl_err#=> }" "$template" "$de"
+      fi
       diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
       issues=$((issues + 1))
     elif [[ -n "$active_launcher" && -r "$active_launcher" ]] &&

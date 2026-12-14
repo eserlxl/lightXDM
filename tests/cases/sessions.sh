@@ -8076,3 +8076,297 @@ if output="$(autologin_identity_guards_case 2>&1)"; then
 else
   fail "enable-autologin.sh numeric-UID and owner/actor guards (output=$output)"
 fi
+
+# Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help, prompt_de_selection, and lib/guided.sh,
+# and no nine-id case arm or hand-typed valid-ids list remains outside lib/sessions.sh's helpers.
+builtin_de_id_lists_case() (
+  local builtin_raw="" is_builtin_raw="" help_out="" help_raw="" prompt_raw="" guided_raw=""
+  local set_builtin="" set_is_builtin="" set_help="" set_prompt="" set_guided=""
+  local line="" id="" bad_id="" stray_arms="" hand_valid_ids=""
+  local msg_home="$TMP_DIR/builtin_de_id_lists_home" msg_out="" msg_rc=0
+  local want_ids="valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3"
+  local msg_case="" want_msg=""
+  local -a msg_args=() lm_env=()
+
+  normalize_id_set() {
+    local words_lines="" sorted="" deduped=""
+    words_lines="$(printf '%s\n' "$1" | awk '{ for (i = 1; i <= NF; i++) print $i }')"
+    [[ -n "$words_lines" ]] || return 1
+    sorted="$(printf '%s\n' "$words_lines" | LC_ALL=C sort)"
+    deduped="$(printf '%s\n' "$sorted" | LC_ALL=C uniq)"
+    [[ "$sorted" == "$deduped" ]] || return 1
+    printf '%s\n' "$sorted"
+  }
+
+  # 1. builtin_de_ids (pure bash: works with empty PATH)
+  builtin_raw="$(PATH="" builtin_de_ids)" || {
+    echo "builtin_de_ids failed with empty PATH"
+    return 1
+  }
+  if [[ "$builtin_raw" == *$'\n'* ]]; then
+    echo "builtin_de_ids returned multiple lines: $builtin_raw"
+    return 1
+  fi
+  set_builtin="$(normalize_id_set "$builtin_raw")" || {
+    echo "builtin_de_ids returned empty or duplicate ids: [$builtin_raw]"
+    return 1
+  }
+
+  # 2. is_builtin_de_id (case pattern + pure-bash runtime checks)
+  is_builtin_raw="$(
+    declare -f is_builtin_de_id | awk '
+      /^[[:space:]]*case[[:space:]]/ { in_case = 1; next }
+      /^[[:space:]]*esac([[:space:];]|$)/ { in_case = 0; next }
+      in_case && /\)/ {
+        line = $0
+        sub(/\).*$/, "", line)
+        sub(/^[[:space:]]*\(?[[:space:]]*/, "", line)
+        n = split(line, parts, /\|/)
+        for (i = 1; i <= n; i++) {
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+          if (parts[i] != "") print parts[i]
+        }
+      }
+    '
+  )"
+  set_is_builtin="$(normalize_id_set "$is_builtin_raw")" || {
+    echo "could not parse is_builtin_de_id case arms: [$is_builtin_raw]"
+    return 1
+  }
+  while IFS= read -r id; do
+    if ! ( PATH="" is_builtin_de_id "$id" ); then
+      echo "is_builtin_de_id rejected built-in id: $id"
+      return 1
+    fi
+  done <<<"$set_builtin"
+  for bad_id in "" bogus sway plasma-custom PLASMA "plasma "; do
+    if ( PATH="" is_builtin_de_id "$bad_id" ); then
+      echo "is_builtin_de_id accepted non-built-in id: [$bad_id]"
+      return 1
+    fi
+  done
+
+  # 3. install.sh --help --de list (also defines builtin_de_ids' output order)
+  help_out="$(bash "$REPO_ROOT/install.sh" --help)" || {
+    echo "install.sh --help failed"
+    return 1
+  }
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*--de[[:space:]]+\<id\>[[:space:]]+configure\ this\ desktop:\ ([^,]+), ]]; then
+      help_raw="${BASH_REMATCH[1]}"
+      break
+    fi
+  done <<<"$help_out"
+  set_help="$(normalize_id_set "$help_raw")" || {
+    echo "could not parse --help --de list: [$help_raw]"
+    return 1
+  }
+  if [[ "$builtin_raw" != "$help_raw" ]]; then
+    echo "builtin_de_ids order [$builtin_raw] differs from --help --de [$help_raw]"
+    return 1
+  fi
+
+  # 4. prompt_de_selection (lib/desktops.sh)
+  prompt_raw="$(
+    # shellcheck disable=SC2329  # invoked indirectly by prompt_de_selection
+    select_de_from_menu() {
+      shift
+      printf '%s\n' "$@"
+    }
+    prompt_de_selection 2>/dev/null
+  )" || {
+    echo "prompt_de_selection failed"
+    return 1
+  }
+  set_prompt="$(normalize_id_set "$prompt_raw")" || {
+    echo "prompt_de_selection returned empty or duplicate ids: [$prompt_raw]"
+    return 1
+  }
+
+  # 5. lib/guided.sh builtin_ids array
+  guided_raw="$(
+    awk '
+      /^[[:space:]]*local[[:space:]]+-a[[:space:]]+builtin_ids=\(/ {
+        line = $0
+        sub(/^.*builtin_ids=\(/, "", line)
+        while (index(line, ")") == 0 && (getline next_line) > 0) {
+          line = line " " next_line
+        }
+        sub(/\).*$/, "", line)
+        print line
+        found = 1
+        exit
+      }
+      END { exit (found ? 0 : 1) }
+    ' "$REPO_ROOT/lib/guided.sh"
+  )" || {
+    echo "could not parse builtin_ids from lib/guided.sh"
+    return 1
+  }
+  set_guided="$(normalize_id_set "$guided_raw")" || {
+    echo "lib/guided.sh builtin_ids empty or duplicate: [$guided_raw]"
+    return 1
+  }
+
+  if ! [[ "$set_is_builtin" == "$set_builtin" && "$set_help" == "$set_builtin" &&
+    "$set_prompt" == "$set_builtin" && "$set_guided" == "$set_builtin" ]]; then
+    printf 'built-in desktop id set mismatch:\n  builtin_de_ids: %s\n  is_builtin_de_id: %s\n  --help --de: %s\n  prompt_de_selection: %s\n  lib/guided.sh: %s\n' \
+      "${set_builtin//$'\n'/ }" "${set_is_builtin//$'\n'/ }" "${set_help//$'\n'/ }" \
+      "${set_prompt//$'\n'/ }" "${set_guided//$'\n'/ }"
+    return 1
+  fi
+
+  # 6. No nine-id case arm remains outside is_builtin_de_id in production scripts
+  stray_arms="$(
+    awk -v ids="$builtin_raw" '
+      BEGIN {
+        n_ids = split(ids, id_list, /[[:space:]]+/)
+        for (i = 1; i <= n_ids; i++) {
+          if (id_list[i] != "") want[id_list[i]] = 1
+        }
+        want_count = 0
+        for (k in want) want_count++
+        seen_helper = 0
+      }
+      FNR == 1 {
+        in_fn = ""
+        pending = ""
+        pending_line = 0
+      }
+      {
+        raw = $0
+        if (raw ~ /^[[:space:]]*#/) next
+        if (pending == "" && raw ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*[\{\(]/) {
+          in_fn = raw
+          sub(/[[:space:]]*\(\).*$/, "", in_fn)
+        }
+        if (pending == "") pending_line = FNR
+        combined = (pending != "" ? pending " " raw : raw)
+        trimmed = combined
+        sub(/[[:space:]]+$/, "", trimmed)
+        if (trimmed ~ /\\$/) {
+          sub(/\\$/, "", trimmed)
+          pending = trimmed
+          next
+        }
+        if (trimmed ~ /\|$/) {
+          pending = trimmed
+          next
+        }
+        pending = ""
+        if (combined ~ /\|/ && combined ~ /\)/) {
+          pat = combined
+          sub(/\).*$/, "", pat)
+          sub(/^[[:space:]]*case[[:space:]][^;]*[[:space:]]in[[:space:]]+/, "", pat)
+          sub(/^[[:space:]]*\(?[[:space:]]*/, "", pat)
+          n_alt = split(pat, alts, /\|/)
+          delete seen
+          matched = 0
+          for (i = 1; i <= n_alt; i++) {
+            a = alts[i]
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", a)
+            if ((a in want) && !(a in seen)) {
+              seen[a] = 1
+              matched++
+            }
+          }
+          if (matched == want_count && want_count > 0) {
+            if ((FILENAME == "lib/sessions.sh" || FILENAME ~ /\/lib\/sessions\.sh$/) && in_fn == "is_builtin_de_id") {
+              seen_helper++
+            } else {
+              printf "%s:%d:%s\n", FILENAME, pending_line, combined
+            }
+          }
+        }
+        if (raw ~ /^[\}\)]/) {
+          in_fn = ""
+        }
+      }
+      END {
+        if (seen_helper != 1) {
+          printf "expected 1 built-in case arm in is_builtin_de_id, found %d\n", seen_helper
+        }
+      }
+    ' "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$REPO_ROOT"/lib/*.sh
+  )"
+  if [[ -n "$stray_arms" ]]; then
+    echo "built-in desktop id case arm(s) outside is_builtin_de_id:"
+    printf '%s\n' "$stray_arms"
+    return 1
+  fi
+
+  # 7. No hand-typed "valid ids: ..." list remains in production scripts, and every user-visible
+  #    valid-ids and built-in template message stays byte-identical.
+  hand_valid_ids="$(grep -Fn -- "valid ids: $builtin_raw" \
+    "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$REPO_ROOT"/lib/*.sh || true)"
+  if [[ -n "$hand_valid_ids" ]]; then
+    echo "hand-typed valid ids message(s) remain:"
+    printf '%s\n' "$hand_valid_ids"
+    return 1
+  fi
+
+  rm -rf -- "$msg_home"
+  mkdir -p "$msg_home" "$msg_home/owner" || return 1
+  chmod 755 -- "$msg_home/owner" || return 1
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$msg_home/owner/owner-uid" || return 1
+  chmod 644 -- "$msg_home/owner/owner-uid" || return 1
+  lm_env=(HOME="$msg_home" MACHINE_OWNER_FILE="$msg_home/owner/owner-uid")
+  if [[ $EUID -eq 0 ]]; then
+    lm_env+=(SUDO_UID=1000 SUDO_USER=testuser)
+  fi
+  for msg_case in missing-de list-no-de list-bad-de bad-de login-mode-bad-de from-session-builtin; do
+    case "$msg_case" in
+      missing-de)
+        msg_args=(--de)
+        want_msg="=> Missing argument for --de ($want_ids)"
+        ;;
+      list-no-de)
+        msg_args=(--list-packages)
+        want_msg="=> --list-packages requires --de <id> ($want_ids)"
+        ;;
+      list-bad-de)
+        msg_args=(--list-packages --de bogus)
+        want_msg="=> Unsupported desktop environment: bogus; --list-packages requires a built-in desktop id ($want_ids)"
+        ;;
+      bad-de)
+        msg_args=(--de bogus)
+        want_msg="=> Unsupported desktop environment: bogus ($want_ids)"
+        ;;
+      login-mode-bad-de)
+        msg_args=(--login-mode password --dry-run --de BAD)
+        want_msg="=> Unsupported desktop environment: BAD ($want_ids)"
+        ;;
+      from-session-builtin)
+        msg_args=(--init-template --from-session "$msg_home/fake.desktop" --de plasma)
+        want_msg="=> --from-session is only for custom ids; plasma has a built-in template."
+        ;;
+    esac
+    msg_rc=0
+    msg_out="$(env "${lm_env[@]}" bash "$REPO_ROOT/install.sh" "${msg_args[@]}" 2>&1)" || msg_rc=$?
+    if [[ $msg_rc -ne 1 ]] || ! grep -Fxq -- "$want_msg" <<<"$msg_out"; then
+      echo "$msg_case: rc=$msg_rc expected line [$want_msg], got [$msg_out]"
+      return 1
+    fi
+  done
+
+  msg_rc=0
+  msg_out="$(HOME="$msg_home" init_xinitrc_template plasma 0 "$msg_home/fake.desktop" 2>&1)" || msg_rc=$?
+  want_msg="=> --from-session is only for custom ids; plasma has a built-in template."
+  if [[ $msg_rc -ne 1 || "$msg_out" != "$want_msg" ]]; then
+    echo "init_xinitrc_template built-in: rc=$msg_rc expected [$want_msg], got [$msg_out]"
+    return 1
+  fi
+
+  msg_rc=0
+  msg_out="$(HOME="$msg_home" prepare_install_session "$msg_home/fake.desktop" plasma 1 2>&1)" || msg_rc=$?
+  want_msg="=> --install-session is only for custom ids; plasma has a built-in template."
+  if [[ $msg_rc -ne 1 || "$msg_out" != "$want_msg" ]]; then
+    echo "prepare_install_session built-in: rc=$msg_rc expected [$want_msg], got [$msg_out]"
+    return 1
+  fi
+)
+if output="$(builtin_de_id_lists_case 2>&1)"; then
+  pass "built-in desktop id lists stay in sync across helpers, --help, menus, and messages without duplicate case arms"
+else
+  fail "built-in desktop id lists consistency (output=$output)"
+fi
