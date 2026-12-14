@@ -3187,29 +3187,35 @@ PY
 done
 
 # 3d) A display-manager record line uninstall.sh refuses is named in both outputs, as --doctor does: alone (no valid unit
-# left, state stays none) and beside a valid unit (still listed); valid and missing records keep their row, invalid_unit null.
+# left, state stays none), with a tab-led empty unit (still named with invalid_unit "", not null), and beside a valid unit
+# (still listed); valid and missing records keep their row, invalid_unit null.
 mkdir -p "$js_dir/dm_rec"
 printf 'bad name\n' >"$js_dir/dm_rec/bad"
+printf '\tgdm.service\n' >"$js_dir/dm_rec/tab"
 printf 'gdm.service\nbad name\n' >"$js_dir/dm_rec/mixed"
 printf 'sddm.service\n' >"$js_dir/dm_rec/valid"
 dm_rec_remedy='uninstall.sh refuses the file'
-for dm_rec_case in bad mixed valid missing; do
+for dm_rec_case in bad tab mixed valid missing; do
   case "$dm_rec_case" in
     bad)
       dm_rec_line="Disabled display managers: invalid record (line bad\\ name: $dm_rec_remedy; edit or remove that line with sudo)"
-      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid='bad name'
+      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid_json='"bad name"'
+      ;;
+    tab)
+      dm_rec_line="Disabled display managers: invalid record (line '': $dm_rec_remedy; edit or remove that line with sudo)"
+      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid_json='""'
       ;;
     mixed)
       dm_rec_line="Disabled display managers: gdm.service; invalid record line bad\\ name: $dm_rec_remedy (edit or remove that line with sudo)"
-      dm_rec_state=recorded dm_rec_units='[{"unit": "gdm.service", "state": "unknown"}]' dm_rec_invalid='bad name'
+      dm_rec_state=recorded dm_rec_units='[{"unit": "gdm.service", "state": "unknown"}]' dm_rec_invalid_json='"bad name"'
       ;;
     valid)
       dm_rec_line="Disabled display managers: sddm.service (disabled)"
-      dm_rec_state=recorded dm_rec_units='[{"unit": "sddm.service", "state": "disabled"}]' dm_rec_invalid=''
+      dm_rec_state=recorded dm_rec_units='[{"unit": "sddm.service", "state": "disabled"}]' dm_rec_invalid_json='null'
       ;;
     missing)
       dm_rec_line="Disabled display managers: none recorded"
-      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid=''
+      dm_rec_state=none dm_rec_units='[]' dm_rec_invalid_json='null'
       ;;
   esac
   dm_rec_env=(env -u XDG_STATE_HOME USER="${USER:-tester}" HOME="$js_dir/home_empty" PATH="$js_dir/bin:$STUB_BIN:$PATH"
@@ -3224,13 +3230,13 @@ for dm_rec_case in bad mixed valid missing; do
   set -e
   dm_rec_got="$(grep '^Disabled display managers:' <<<"$dm_rec_text" || true)"
   if [[ $dm_rec_text_rc -ne 0 || "$dm_rec_got" != "$dm_rec_line" || $dm_rec_js_rc -ne 0 || -s "$js_dir/dm_rec.err" ]] ||
-    ! JSON_OUT="$dm_rec_js_out" WANT_STATE="$dm_rec_state" WANT_UNITS="$dm_rec_units" WANT_INVALID="$dm_rec_invalid" \
+    ! JSON_OUT="$dm_rec_js_out" WANT_STATE="$dm_rec_state" WANT_UNITS="$dm_rec_units" WANT_INVALID_JSON="$dm_rec_invalid_json" \
       PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])["disabled_display_managers"]
 assert d["state"] == os.environ["WANT_STATE"], d
 assert d["units"] == json.loads(os.environ["WANT_UNITS"]), d
-assert d["invalid_unit"] == (os.environ["WANT_INVALID"] or None), d
+assert d["invalid_unit"] == json.loads(os.environ["WANT_INVALID_JSON"]), d
 PY
   then
     js_report+=" [dm record $dm_rec_case: text_rc=$dm_rec_text_rc row=$dm_rec_got js_rc=$dm_rec_js_rc err=$(cat "$js_dir/dm_rec.err") out=$dm_rec_js_out]"
