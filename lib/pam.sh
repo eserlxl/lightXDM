@@ -152,6 +152,160 @@ check_login_pam_auth() (
   return 1
 )
 
+# Print "<file>: <module> (<control>)" for the first password-less auth rule (pam_fprintd.so,
+# pam_u2f.so, or pam_howdy.so with sufficient or a bracketed success=done/jump control) that
+# precedes the first keyring auth rule in $LOGIN_FILE (following include, substack, and @include
+# without sudo, capped at depth 10 with a visited set). Returns 1 when none is found.
+pam_passwordless_auth_before_keyring() (
+  local LC_ALL=C
+  local login_dir="." candidate="" saw_keyring=0 stopped=0
+  local -A visited=()
+  if [[ "$LOGIN_FILE" == */* ]]; then
+    login_dir="${LOGIN_FILE%/*}"
+  fi
+
+  _follow_pam_target() {
+    local target="$1" depth="$2" resolved=""
+    [[ -n "$target" ]] || return 0
+    if [[ "$target" == /* ]]; then
+      resolved="$target"
+    elif [[ "$target" != */* ]]; then
+      resolved="${login_dir}/${target}"
+      if [[ ! -e "$resolved" && ! -L "$resolved" ]]; then
+        resolved="${SESSION_ROOT:-}/usr/lib/pam.d/${target}"
+      fi
+    else
+      resolved="${login_dir}/${target}"
+    fi
+    _walk_pam_auth "$resolved" $((depth + 1))
+  }
+
+  _walk_pam_auth() {
+    local file="$1" depth="$2"
+    if [[ -z "$file" ]] || (( depth > 10 || stopped )) || [[ -n "${visited[$file]+x}" ]]; then
+      return 0
+    fi
+    visited["$file"]=1
+
+    local content=""
+    content="$(read_pam_file "$file" 1)" || return 0
+    [[ -n "$content" ]] || return 0
+
+    local -a lines=()
+    mapfile -t lines <<<"$content"
+
+    local continued="" raw_line="" line="" type="" rest="" type_lc=""
+    local control="" control_lc="" module="" after="" target="" bracket_inner=""
+    local is_passwordless_control=0 token="" success_action=""
+    local -a bracket_tokens=()
+    for raw_line in "${lines[@]}"; do
+      line="${raw_line%%#*}"
+      line="${line%"${line##*[![:space:]]}"}"
+      line="${continued}${line}"
+      if [[ "$line" == *\\ ]]; then
+        continued="${line%\\}"
+        continue
+      fi
+      continued=""
+      line="${line#"${line%%[![:space:]]*}"}"
+      [[ -n "$line" ]] || continue
+
+      type="${line%%[[:space:]]*}"
+      rest="${line#"$type"}"
+      rest="${rest#"${rest%%[![:space:]]*}"}"
+      [[ -n "$rest" ]] || continue
+      type_lc="${type,,}"
+
+      if [[ "$type_lc" == "@include" ]]; then
+        target="${rest%%[[:space:]]*}"
+        _follow_pam_target "$target" "$depth"
+        if (( stopped )); then
+          return 0
+        fi
+        continue
+      fi
+      type_lc="${type_lc#-}"
+      [[ "$type_lc" == "auth" ]] || continue
+
+      control=""
+      module=""
+      is_passwordless_control=0
+      if [[ "$rest" == \[* ]]; then
+        [[ "$rest" == *\]* ]] || continue
+        bracket_inner="${rest#\[}"
+        bracket_inner="${bracket_inner%%\]*}"
+        after="${rest#*\]}"
+        [[ "$after" == [[:space:]]* ]] || continue
+        after="${after#"${after%%[![:space:]]*}"}"
+        [[ -n "$after" ]] || continue
+        control="[${bracket_inner}]"
+        module="${after%%[[:space:]]*}"
+        bracket_tokens=()
+        success_action=""
+        IFS=$' \t' read -r -a bracket_tokens <<<"${bracket_inner,,}" || true
+        for token in "${bracket_tokens[@]}"; do
+          if [[ "$token" == success=* ]]; then
+            success_action="${token#success=}"
+          fi
+        done
+        if [[ "$success_action" == "done" ]] ||
+          { [[ "$success_action" =~ ^[0-9]+$ ]] && (( 10#$success_action > 0 )); }; then
+          is_passwordless_control=1
+        fi
+      else
+        control="${rest%%[[:space:]]*}"
+        after="${rest#"$control"}"
+        after="${after#"${after%%[![:space:]]*}"}"
+        [[ -n "$after" ]] || continue
+        control_lc="${control,,}"
+        if [[ "$control_lc" == "include" || "$control_lc" == "substack" ]]; then
+          target="${after%%[[:space:]]*}"
+          _follow_pam_target "$target" "$depth"
+          if (( stopped )); then
+            return 0
+          fi
+          continue
+        fi
+        case "$control_lc" in
+          sufficient)
+            control="sufficient"
+            is_passwordless_control=1
+            ;;
+          required | requisite | optional)
+            control="$control_lc"
+            ;;
+          *)
+            continue
+            ;;
+        esac
+        module="${after%%[[:space:]]*}"
+      fi
+
+      module="${module##*/}"
+      case "$module" in
+        pam_gnome_keyring.so | pam_kwallet5.so)
+          saw_keyring=1
+          stopped=1
+          return 0
+          ;;
+        pam_fprintd.so | pam_u2f.so | pam_howdy.so)
+          if (( is_passwordless_control )) && [[ -z "$candidate" ]]; then
+            candidate="${file}: ${module} (${control})"
+          fi
+          ;;
+      esac
+    done
+    return 0
+  }
+
+  _walk_pam_auth "$LOGIN_FILE" 0
+  if (( saw_keyring )) && [[ -n "$candidate" ]]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  return 1
+)
+
 # Print regular non-symlink PAM backup or state file $1; use sudo only during a real run ($2 == 0).
 read_pam_state_file() {
   local file="$1" preview="${2:-0}" dir

@@ -2167,6 +2167,81 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(
   doctor_report+=" sym-pamd-dir rc=$doc_rc out=[$doc_out];"
 fi
 
+# Password-less PAM auth rules (sufficient or bracketed success=done/jump) before the keyring rule warn in --doctor
+# (a) sufficient pam_fprintd.so in included system-local-login warns in both text and --json without failing --doctor
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth include system-login\n' >"$doctor_etc/pam.d/system-local-login"
+printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-login"
+doc_pwless_detail="$doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_gnome_keyring.so needs; after a fingerprint or key login the keyring stays locked — type the password at TTY1 (skip the scan) or unlock it in the desktop"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_rc=0
+doc_js_pwless="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_pwless_a.err")" || doc_js_rc=$?
+if [[ $doc_rc -ne 0 || $doc_js_rc -ne 0 || -s "$doctor_dir/doc_pwless_a.err" || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doc_pwless_detail)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+  ! JSON_OUT="$doc_js_pwless" WANT_DETAIL="$doc_pwless_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "warn", d
+assert d["issues"] == 0 and d["warnings"] == 1, d
+hits = [c for c in d["checks"] if c["name"] == "PAM password-less login"]
+assert hits == [{"name": "PAM password-less login", "status": "warn", "detail": os.environ["WANT_DETAIL"]}], hits
+PY
+then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-fprintd rc=$doc_rc js_rc=$doc_js_rc err=$(cat "$doctor_dir/doc_pwless_a.err") out=[$doc_out] js=[$doc_js_pwless];"
+fi
+rm -f "$doctor_dir/doc_pwless_a.err"
+
+# (b) optional pam_fprintd.so cannot finish login alone: no warning row
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth optional pam_fprintd.so\nauth include system-login\n' >"$doctor_etc/pam.d/system-local-login"
+printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-optional rc=$doc_rc out=[$doc_out];"
+fi
+
+# (c) bracketed jump control [success=1 default=ignore] pam_u2f.so before pam_unix.so warns naming pam_u2f.so
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth [success=1 default=ignore] pam_u2f.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+  "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_u2f.so can finish TTY1 login without the password pam_gnome_keyring.so needs;"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-u2f-jump rc=$doc_rc out=[$doc_out];"
+fi
+
+# (d) self-including system-local-login terminates via the visited set and emits no warning row
+reset_doctor_gnome_fixture
+printf '#%%PAM-1.0\nauth include system-local-login\n' >"$doctor_etc/pam.d/system-local-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-self-include rc=$doc_rc out=[$doc_out];"
+fi
+
+# (e) no_keyring=1 in install-choices suppresses the password-less login warning row
+reset_doctor_gnome_fixture
+printf 'no_keyring=1\n' >>"$doctor_state/lightxdm/install-choices"
+printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth include system-login\n' >"$doctor_etc/pam.d/system-local-login"
+printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || "$doc_out" != *"Doctor: PASS" ||
+  "$doc_out" == *"warning(s)"* || "$doc_out" == *"WARN"* || "$doc_out" == *"PAM password-less login"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-no-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
 if [[ $EUID -ne 0 ]]; then
   reset_doctor_gnome_fixture
   mkdir -p "$doctor_etc/priv_pamd"
