@@ -1403,6 +1403,9 @@ run_doctor() {
         printf -v delay_fix 'replace the link with a regular file: rm -- %q && echo 5 > ~/.config/lightxdm/autostart-delay' "$delay_file"
       elif [[ ! -f "$delay_file" ]]; then
         delay_fix="move it aside: $(move_aside_cmd "$delay_file" .off)"
+      elif [[ ! -r "$delay_file" ]]; then
+        perm_fix u+r "$delay_file"
+        delay_fix="$PERM_ADVICE"
       else
         delay_fix='fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it'
       fi

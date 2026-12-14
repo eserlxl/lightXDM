@@ -2267,7 +2267,7 @@ printf -v doc_hook_wrapper_q '%q' "$doc_hook_wrapper"
 printf -v doc_hook_delay_q '%q' "$doc_hook_delay"
 doc_hook_wrapper_head="$doc_hook_wrapper is not a regular executable file you own, so the login hooks skip it — "
 doc_hook_delay_head="$doc_hook_delay is ignored: its first line must be a whole number of seconds from 1 to 30 — "
-for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-symlink delay-dir wrapper-usable delay-valid absent; do
+for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-unreadable delay-symlink delay-dir wrapper-usable delay-valid absent; do
   rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target"
   doc_hook_name="" doc_hook_detail=""
   case "$doc_hook_case" in
@@ -2289,6 +2289,12 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
     delay-0 | delay-31)
       printf '%s\n' "${doc_hook_case#delay-}" >"$doc_hook_delay"
       doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it"
+      ;;
+    delay-unreadable)
+      [[ $EUID -ne 0 ]] || continue
+      printf '5\n' >"$doc_hook_delay"
+      chmod 000 "$doc_hook_delay"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}fix with: chmod u+r -- $doc_hook_delay_q"
       ;;
     delay-symlink)
       printf '5\n' >"$doc_hook_target"
@@ -2322,6 +2328,7 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
   fi
   doc_rc=0
   doc_js_hook="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_hook.err")" || doc_rc=$?
+  [[ "$doc_hook_case" != delay-unreadable ]] || chmod 644 "$doc_hook_delay"
   if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_hook.err" ]] ||
     ! JSON_OUT="$doc_js_hook" WANT_NAME="$doc_hook_name" WANT_DETAIL="$doc_hook_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
