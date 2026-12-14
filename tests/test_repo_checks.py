@@ -1117,6 +1117,253 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("Missing module documentation: docs/development.md", missing.stderr)
 
+    def test_module_docs_function_and_caller_tables(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+
+            (root / "lib" / "common.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "helper_a() {\n"
+                "  echo ok\n"
+                "}\n"
+                "sub_helper() (\n"
+                "  helper_a\n"
+                ")\n"
+                "one_line_helper() { helper_a; }\n"
+                "shared_printer() {\n"
+                "  echo base\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "lib" / "status.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "dup_helper() {\n"
+                "  echo install\n"
+                "}\n"
+                "show_status_view() {\n"
+                "  _nested_fn() { echo nested; }\n"
+                "  _nested_fn\n"
+                "  dup_helper\n"
+                "  sub_helper\n"
+                "  shared_printer\n"
+                "}\n"
+                "indirect_target() {\n"
+                "  echo dynamic\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "lib" / "uninst.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "dup_helper() {\n"
+                "  echo uninstall\n"
+                "}\n"
+                "uninst_run() {\n"
+                "  dup_helper\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "install.sh").write_text(
+                '#!/usr/bin/env bash\n'
+                '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
+                '. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"\n'
+                "shared_printer() {\n"
+                "  echo override\n"
+                "}\n"
+                "install_main() {\n"
+                "  # comment mentioning one_line_helper\n"
+                "  cat <<'EOF'\n"
+                "one_line_helper\n"
+                "EOF\n"
+                "  show_status_view\n"
+                '  local fn=indirect_target; "$fn"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "uninstall.sh").write_text(
+                '#!/usr/bin/env bash\n'
+                '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
+                '. "$(dirname "${BASH_SOURCE[0]}")/lib/uninst.sh"\n'
+                f"LIGHTXDM_OLD_POLKIT_HASHES=(\n  {FROZEN_POLKIT_SHA256}\n)\n"
+                "main() {\n"
+                "  shared_printer\n"
+                "  uninst_run\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "enable-autologin.sh").write_text(
+                '#!/usr/bin/env bash\n'
+                'SCRIPT_DIR="$(CDPATH=\'\' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
+                '. "$SCRIPT_DIR/lib/common.sh"\n'
+                "change_autologin() {\n"
+                "  one_line_helper\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            valid_doc = """\
+# Development
+
+## Project Structure
+```
+lightXDM/
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh)
+├── docs/
+```
+
+- **Lint entries:** `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
+  in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
+
+### `lib/common.sh` (shared helpers)
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `helper_a` | `sub_helper`, `one_line_helper` | None |
+| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |
+| `one_line_helper` | `change_autologin` (`enable-autologin.sh`), `tests/cases/cli.sh` | None |
+| `shared_printer` | `main` (`uninstall.sh`) (`install.sh` overrides it) | None |
+
+### `lib/status.sh` (extracted: installer status inspection)
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `dup_helper` | `show_status_view` | None |
+| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |
+| `indirect_target` | `install_main` (indirect) | None |
+
+### `lib/uninst.sh` (extracted: uninstall helpers)
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `dup_helper` | `uninst_run` | None |
+| `uninst_run` | `main` (`uninstall.sh`) | None |
+"""
+            doc = root / "docs" / "development.md"
+            doc.write_text(valid_doc, encoding="utf-8")
+            ok = _run_integrity(root)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # Missing row in table fails.
+            with self.subTest(case="missing_row"):
+                doc.write_text(
+                    valid_doc.replace("| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |\n", ""),
+                    encoding="utf-8",
+                )
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("lib/common.sh table is missing function 'sub_helper'", proc.stderr)
+
+            # Extra row for a non-existent function fails.
+            with self.subTest(case="extra_row"):
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `uninst_run` | `main` (`uninstall.sh`) | None |\n",
+                        "| `uninst_run` | `main` (`uninstall.sh`) | None |\n| `ghost_fn` | `main` | None |\n",
+                    ),
+                    encoding="utf-8",
+                )
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("lib/uninst.sh table lists 'ghost_fn', which is not defined in lib/uninst.sh", proc.stderr)
+
+            # Duplicate row for the same function fails.
+            with self.subTest(case="duplicate_row"):
+                dup_row = "| `uninst_run` | `main` (`uninstall.sh`) | None |\n"
+                doc.write_text(valid_doc.replace(dup_row, dup_row + dup_row), encoding="utf-8")
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("lib/uninst.sh table lists duplicate function 'uninst_run'", proc.stderr)
+
+            # Missing caller fails (even when parenthesized file qualifier stays behind).
+            with self.subTest(case="missing_caller"):
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                        "| `show_status_view` (with nested `_nested_fn`) | (`install.sh`, `--status`) | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(
+                    "lib/status.sh function 'show_status_view' missing caller(s): install_main (install.sh)",
+                    proc.stderr,
+                )
+
+            # Stale caller fails.
+            with self.subTest(case="stale_caller"):
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`), `install_main` (`install.sh`) | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("lib/common.sh function 'sub_helper' has stale caller(s): install_main", proc.stderr)
+
+            # Indirect call requires explicit (indirect) marker, and does not hide sibling stale callers.
+            with self.subTest(case="indirect_marker"):
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `indirect_target` | `install_main` (indirect) | None |",
+                        "| `indirect_target` | `install_main` | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                unmarked = _run_integrity(root)
+                self.assertNotEqual(unmarked.returncode, 0)
+                self.assertIn("lib/status.sh function 'indirect_target' has stale caller(s): install_main", unmarked.stderr)
+
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `indirect_target` | `install_main` (indirect) | None |",
+                        "| `indirect_target` | `install_main` (`install.sh`, indirect) | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                qualified = _run_integrity(root)
+                self.assertEqual(qualified.returncode, 0, qualified.stderr)
+
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `indirect_target` | `install_main` (indirect) | None |",
+                        "| `indirect_target` | `install_main` (indirect), `uninst_run` (`lib/uninst.sh`) | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                with_stale_sibling = _run_integrity(root)
+                self.assertNotEqual(with_stale_sibling.returncode, 0)
+                self.assertIn(
+                    "lib/status.sh function 'indirect_target' has stale caller(s): uninst_run",
+                    with_stale_sibling.stderr,
+                )
+                self.assertNotIn("install_main", with_stale_sibling.stderr)
+
+            # File-level caller patterns cover functions in matching files and fail when stale or incomplete.
+            with self.subTest(case="file_pattern_callers"):
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `helper_a` | `sub_helper`, `one_line_helper` | None |",
+                        "| `helper_a` | `lib/*` modules | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                glob_ok = _run_integrity(root)
+                self.assertEqual(glob_ok.returncode, 0, glob_ok.stderr)
+
+                doc.write_text(
+                    valid_doc.replace(
+                        "| `helper_a` | `sub_helper`, `one_line_helper` | None |",
+                        "| `helper_a` | `lib/*` modules, `enable-autologin.sh` | None |",
+                    ),
+                    encoding="utf-8",
+                )
+                stale_file = _run_integrity(root)
+                self.assertNotEqual(stale_file.returncode, 0)
+                self.assertIn("lib/common.sh function 'helper_a' has stale caller(s): enable-autologin.sh", stale_file.stderr)
+
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

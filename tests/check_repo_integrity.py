@@ -81,6 +81,16 @@ STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
 LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
 MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
+PROD_ENTRY_SCRIPTS = ("install.sh", "uninstall.sh", "enable-autologin.sh")
+ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
+FUNC_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*[{(](.*)$")
+NESTED_FUNC_DEF_RE = re.compile(r"^[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*[{(](.*)$")
+SHELL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+CMD_PREFIX_KEYWORDS = {"!", "if", "elif", "while", "until", "then", "do", "else", "{", "time"}
+BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+INDIRECT_MARKER_RE = re.compile(r"\((?:[^()]*,\s*)?indirect(?:\b[^()]*)?\)")
+TABLE_SEP_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
 HOOK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
@@ -1008,8 +1018,242 @@ def check_no_bytecode_artifacts(root: Path, errors: list[str]) -> None:
                 errors.append(f"Unexpected Python bytecode file present: {rel}")
 
 
+def _extract_called_commands(logical_line: str) -> set[str]:
+    """Extract shell command names invoked on a logical line, including inside subshells."""
+    nested = NESTED_FUNC_DEF_RE.match(logical_line)
+    if nested:
+        logical_line = nested.group(1)
+        if not logical_line.strip():
+            return set()
+    cmds: set[str] = set()
+    for snippet in (logical_line, *_extract_subshells(logical_line)):
+        for stmt in _split_shell_statements(snippet):
+            idx = 0
+            while idx < len(stmt):
+                tok = stmt[idx]
+                if tok in CMD_PREFIX_KEYWORDS or SHELL_ASSIGN_RE.match(tok):
+                    idx += 1
+                    continue
+                break
+            if idx < len(stmt) and SHELL_IDENT_RE.match(stmt[idx]):
+                cmds.add(stmt[idx])
+    return cmds
+
+
+def _parse_shell_functions(script_path: Path) -> list[tuple[str, set[str]]]:
+    """Parse top-level shell function definitions and the command names called in each body."""
+    lines = script_path.read_text(encoding="utf-8").splitlines()
+    logical = _logical_shell_lines(lines)
+    defs: list[tuple[int, str, str]] = []
+    for pos, (_, logical_line) in enumerate(logical):
+        match = FUNC_DEF_RE.match(logical_line)
+        if match:
+            defs.append((pos, match.group(1), match.group(2)))
+    parsed: list[tuple[str, set[str]]] = []
+    for idx, (pos, name, rest) in enumerate(defs):
+        end_pos = defs[idx + 1][0] if idx + 1 < len(defs) else len(logical)
+        cmds = _extract_called_commands(rest) if rest.strip() else set()
+        for _, body_line in logical[pos + 1 : end_pos]:
+            cmds.update(_extract_called_commands(body_line))
+        parsed.append((name, cmds))
+    return parsed
+
+
+def _build_entry_function_scopes(
+    root: Path,
+    entry_scripts: list[str],
+    funcs_by_file: dict[str, list[str]],
+) -> dict[str, tuple[set[str], dict[str, str]]]:
+    """Map each entry script to its loaded file set and last-defined active function owners."""
+    scopes: dict[str, tuple[set[str], dict[str, str]]] = {}
+    for entry in entry_scripts:
+        script_path = root / entry
+        if not script_path.is_file():
+            continue
+        loaded = {entry}
+        active_def: dict[str, str] = {}
+        lines = script_path.read_text(encoding="utf-8").splitlines()
+        for _, logical_line in _logical_shell_lines(lines):
+            source_match = SOURCED_LIB_RE.match(logical_line)
+            if source_match:
+                mod = source_match.group(1)
+                raw_parts = mod.split("/")
+                if not _is_safe_rel_path(mod) or any(part in ("", ".", "..") for part in raw_parts):
+                    continue
+                mod_rel = PurePosixPath("lib", mod).as_posix()
+                loaded.add(mod_rel)
+                for fn in funcs_by_file.get(mod_rel, ()):
+                    active_def[fn] = mod_rel
+                continue
+            func_match = FUNC_DEF_RE.match(logical_line)
+            if func_match:
+                active_def[func_match.group(1)] = entry
+        scopes[entry] = (loaded, active_def)
+    return scopes
+
+
+def _caller_reaches_module_func(
+    caller_rel: str,
+    target_rel: str,
+    func_name: str,
+    defining_files: dict[str, set[str]],
+    entry_scopes: dict[str, tuple[set[str], dict[str, str]]],
+) -> bool:
+    """Return True if calls to func_name from caller_rel can resolve to target_rel's definition."""
+    if len(defining_files.get(func_name, ())) <= 1:
+        return True
+    matching_scopes = [active for loaded, active in entry_scopes.values() if caller_rel in loaded]
+    if not matching_scopes:
+        return caller_rel == target_rel
+    return any(active.get(func_name) == target_rel for active in matching_scopes)
+
+
+def _split_markdown_table_row(line: str) -> list[str]:
+    """Split a Markdown table row into stripped cells, keeping escaped pipes intact."""
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def _parse_callers_cell(
+    cell: str,
+    prod_files: list[str],
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    """Extract documented caller names, indirect caller names, and production file/glob callers."""
+    tokens: list[tuple[int, int, str]] = []
+    comma_positions: list[int] = []
+    paren_depth = 0
+    i = 0
+    n = len(cell)
+    while i < n:
+        ch = cell[i]
+        if ch == "`":
+            end = cell.find("`", i + 1)
+            if end == -1:
+                break
+            if paren_depth == 0:
+                tokens.append((i, end + 1, cell[i + 1 : end]))
+            i = end + 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "," and paren_depth == 0:
+            comma_positions.append(i)
+        i += 1
+
+    doc_funcs: set[str] = set()
+    indirect_funcs: set[str] = set()
+    doc_file_pats: set[str] = set()
+    indirect_file_pats: set[str] = set()
+    for idx, (_, tok_end, tok) in enumerate(tokens):
+        next_start = tokens[idx + 1][0] if idx + 1 < len(tokens) else n
+        stop = next((pos for pos in comma_positions if tok_end <= pos < next_start), next_start)
+        is_indirect = bool(INDIRECT_MARKER_RE.search(cell[tok_end:stop]))
+        if "/" in tok or ".sh" in tok:
+            if any(fnmatchcase(rel, tok) for rel in prod_files) or (
+                not tok.startswith("tests/") and tok.startswith("lib/")
+            ):
+                doc_file_pats.add(tok)
+                if is_indirect:
+                    indirect_file_pats.add(tok)
+        elif SHELL_IDENT_RE.match(tok):
+            doc_funcs.add(tok)
+            if is_indirect:
+                indirect_funcs.add(tok)
+    return doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats
+
+
+def _check_module_function_tables(
+    root: Path,
+    package_files: set[Path],
+    modules: list[str],
+    headings: set[str],
+    module_tables: dict[str, list[tuple[int, str, str | None]]],
+    errors: list[str],
+) -> None:
+    """Verify each ### `lib/<name>.sh` function table matches code definitions and production callers."""
+    entry_scripts = [entry for entry in PROD_ENTRY_SCRIPTS if Path(entry) in package_files]
+    prod_files = [*entry_scripts, *(f"lib/{name}" for name in modules)]
+    funcs_by_file: dict[str, list[str]] = {}
+    defining_files: dict[str, set[str]] = {}
+    caller_commands: list[tuple[str, str, set[str]]] = []
+    for rel in prod_files:
+        parsed = _parse_shell_functions(root / rel)
+        funcs_by_file[rel] = [fn for fn, _ in parsed]
+        for fn, cmds in parsed:
+            defining_files.setdefault(fn, set()).add(rel)
+            caller_commands.append((rel, fn, cmds))
+
+    entry_scopes = _build_entry_function_scopes(root, entry_scripts, funcs_by_file)
+
+    for name in modules:
+        if name not in headings:
+            continue
+        mod_rel = f"lib/{name}"
+        actual_funcs = funcs_by_file.get(mod_rel, [])
+        actual_func_set = set(actual_funcs)
+        seen_doc_funcs: set[str] = set()
+        for line_no, col1, col2 in module_tables.get(name, ()):
+            if col2 is None:
+                errors.append(f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} table row is missing Callers column")
+                continue
+            fn_match = BACKTICK_SPAN_RE.search(col1)
+            if fn_match is None or not SHELL_IDENT_RE.match(fn_match.group(1)):
+                errors.append(
+                    f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} table row has invalid function name {col1!r}"
+                )
+                continue
+            fn = fn_match.group(1)
+            if fn in seen_doc_funcs:
+                errors.append(f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} table lists duplicate function '{fn}'")
+                continue
+            seen_doc_funcs.add(fn)
+            if fn not in actual_func_set:
+                errors.append(
+                    f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} table lists '{fn}', which is not defined in {mod_rel}"
+                )
+                continue
+
+            doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats = _parse_callers_cell(col2, prod_files)
+            actual_callers = [
+                (caller_rel, caller_fn)
+                for caller_rel, caller_fn, cmds in caller_commands
+                if not (caller_rel == mod_rel and caller_fn == fn)
+                and fn in cmds
+                and _caller_reaches_module_func(caller_rel, mod_rel, fn, defining_files, entry_scopes)
+            ]
+            missing = sorted({
+                f"{caller_fn} ({caller_rel})"
+                for caller_rel, caller_fn in actual_callers
+                if caller_fn not in doc_funcs
+                and not any(fnmatchcase(caller_rel, pat) for pat in doc_file_pats)
+            })
+            if missing:
+                errors.append(
+                    f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} function '{fn}' missing caller(s): {', '.join(missing)}"
+                )
+            actual_names = {caller_fn for _, caller_fn in actual_callers}
+            actual_files = {caller_rel for caller_rel, _ in actual_callers}
+            stale = sorted(
+                (doc_funcs - actual_names - indirect_funcs)
+                | {
+                    pat
+                    for pat in doc_file_pats - indirect_file_pats
+                    if not any(fnmatchcase(rel, pat) for rel in actual_files)
+                }
+            )
+            if stale:
+                errors.append(
+                    f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} function '{fn}' has stale caller(s): {', '.join(stale)}"
+                )
+
+        for fn in actual_funcs:
+            if fn not in seen_doc_funcs:
+                errors.append(f"{MODULE_DOCS_PATH} {mod_rel} table is missing function '{fn}'")
+
+
 def check_module_docs(root: Path, errors: list[str]) -> None:
-    """Check that docs/development.md names every tracked lib/*.sh module, and no other, in each module list."""
+    """Check docs/development.md module lists and each module section's function/caller table."""
     doc_path = root / MODULE_DOCS_PATH
     if not doc_path.is_file():
         errors.append(f"Missing module documentation: {MODULE_DOCS_PATH}")
@@ -1024,8 +1268,17 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
     structure: set[str] | None = None
     lint_entries: set[str] | None = None
     headings: set[str] = set()
+    module_tables: dict[str, list[tuple[int, str, str | None]]] = {}
     in_lint_bullet = False
-    for line in doc_path.read_text(encoding="utf-8").splitlines():
+    in_fence = False
+    current_module: str | None = None
+    in_func_table = False
+    for line_no, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            in_func_table = False
+            continue
         if line.startswith("- **Lint entries:**"):
             in_lint_bullet = True
             lint_entries = set()
@@ -1036,9 +1289,34 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
         match = STRUCTURE_LIB_LINE_RE.match(line)
         if match and structure is None:
             structure = set(MODULE_NAME_RE.findall(match.group(1)))
+        if in_fence:
+            continue
         match = MODULE_HEADING_RE.match(line)
         if match:
-            headings.add(match.group(1))
+            current_module = match.group(1)
+            headings.add(current_module)
+            module_tables.setdefault(current_module, [])
+            in_func_table = False
+            continue
+        if current_module is not None and ANY_HEADING_RE.match(line):
+            current_module = None
+            in_func_table = False
+            continue
+        if current_module is None:
+            continue
+        if not in_func_table:
+            if line.startswith("|"):
+                cells = _split_markdown_table_row(line)
+                if len(cells) >= 2 and cells[0].lower() == "function":
+                    in_func_table = True
+            continue
+        if TABLE_SEP_RE.match(line.strip()):
+            continue
+        if line.startswith("|"):
+            cells = _split_markdown_table_row(line)
+            module_tables[current_module].append((line_no, cells[0], cells[1] if len(cells) >= 2 else None))
+        else:
+            in_func_table = False
 
     if structure is None:
         errors.append(f"{MODULE_DOCS_PATH} Project Structure has no commented lib/ line")
@@ -1061,6 +1339,8 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
         for name in sorted(names.difference(modules)):
             errors.append(f"{MODULE_DOCS_PATH} {label} names lib/{name}, which is not a tracked lib module")
 
+    _check_module_function_tables(root, package_files, modules, headings, module_tables, errors)
+
 
 def check_repo_integrity(root: Path) -> list[str]:
     """Run all repository integrity checks against root and return a list of error strings."""
@@ -1079,7 +1359,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify aurgen manifest, ALPM hook path, frozen SHA-256 checksums, -B Python hygiene, "
-            "and the lib/ module lists in docs/development.md."
+            "and the lib/ module docs in docs/development.md."
         )
     )
     parser.add_argument(
