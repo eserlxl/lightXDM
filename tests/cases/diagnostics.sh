@@ -323,6 +323,7 @@ case "${1:-}:${2:-}" in
   is-enabled:getty@tty1.service) printf '%s\n' "${FAKE_GETTY_STATE:-enabled}" ;;
   is-enabled:sddm.service) printf '%s\n' "${FAKE_SDDM_STATE:-disabled}" ;;
   is-enabled:lightdm.service) printf '%s\n' "${FAKE_LIGHTDM_STATE:-disabled}" ;;
+  is-enabled:greetd.service) printf '%s\n' "${FAKE_GREETD_STATE:-disabled}" ;;
   list-unit-files:) printf 'getty@tty1.service enabled\nsddm.service disabled\nlightdm.service disabled\n' ;;
 esac
 EOF
@@ -2031,6 +2032,31 @@ for dm_rec_lightdm in enabled disabled; do
     fi
   fi
 done
+# An invalid DM_STATE_FILE line beside a re-enabled recorded unit outside DM_LIST still causes --fix (and its dry
+# run) to refuse before sudo, and keeps --doctor's wait clause on remedies.
+printf 'bad name\ngreetd.service\n' >"$dm_rec_file"
+for dm_rec_args in \
+  "--fix --dry-run --de gnome" \
+  "--fix --de gnome"; do
+  rm -f "$doctor_dir/sudo.log"
+  dm_rec_rc=0
+  # shellcheck disable=SC2086  # dm_rec_args is a word list
+  dm_rec_out="$(FAKE_GREETD_STATE=enabled FAKE_LIGHTDM_STATE=disabled run_doctor_cmd $dm_rec_args 2>&1)" || dm_rec_rc=$?
+  if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"$dm_rec_refuse"* || -e "$doctor_dir/sudo.log" ]]; then
+    doctor_ok=0
+    doctor_report+=" dm-record-invalid-unit-extra-refuse[$dm_rec_args] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+  fi
+done
+rm -f "$doctor_dir/sudo.log"
+doc_rc=0
+doc_out="$(FAKE_GREETD_STATE=enabled FAKE_LIGHTDM_STATE=disabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"Display managers: FAIL (greetd enabled ($dm_rec_detail))"* ||
+  "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix once the Display managers check passes)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-invalid-unit-extra-wait rc=$doc_rc out=[$doc_out];"
+fi
+printf 'bad name\ngdm.service\n' >"$dm_rec_file"
 # With a runtime-masked display-manager.service link alongside a blocking invalid record, remedies still wait for the
 # Display managers check rather than unmasking alone.
 mkdir -p "$doctor_dir/dm_rec_units"
