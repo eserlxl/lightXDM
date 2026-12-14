@@ -5621,3 +5621,437 @@ if output="$(state_path_outside_home_ancestors_case 2>&1)"; then
 else
   fail "state_path_is_safe out-of-HOME ancestor checks (output=$output)"
 fi
+
+# --- install.sh --autostart-delay <seconds|off>: standalone, combined, safety, validation, and root checks ---
+autostart_delay_cli_case() (
+  local root="$TMP_DIR/autostart_delay_cli"
+  local home="$root/home"
+  local state="$root/state"
+  local etc="$root/etc"
+  local bin="$root/bin"
+  local sess="$root/sess"
+  local sudo_log="$root/sudo.log"
+  local delay_file="$home/.config/lightxdm/autostart-delay"
+  local out="" rc=0 mode="" bad_val="" bad_combo="" tmp_left=""
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$sess/usr/share/wayland-sessions" "$sess/usr/bin"
+
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${AD_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "${2:-testuser}" "${AD_UID:-1000}" "${AD_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${AD_SUDO_LOG:?}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[[ $# -eq 0 ]] && exit 0
+"$@"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n'
+      exit 0
+    fi
+    printf 'disabled\n'
+    exit 1
+    ;;
+  list-unit-files)
+    printf 'getty@tty1.service enabled\n'
+    ;;
+  is-active) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/pacman"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
+  chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
+  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+
+  cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway
+Exec=/usr/bin/fake-sway
+TryExec=/usr/bin/fake-sway
+DesktopNames=sway
+EOF
+
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  reset_ad_fixture() {
+    rm -rf -- "$home" "$state" "$etc"
+    mkdir -p "$home" "$state" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d"
+    chmod 755 "$etc/lightxdm"
+    printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+    printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+    chmod 644 "$etc/lightxdm/owner-uid"
+    : >"$sudo_log"
+  }
+
+  run_ad() {
+    env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+      HOME="$home" \
+      USER="testuser" \
+      AD_UID="$caller_uid" \
+      AD_SUDO_LOG="$sudo_log" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sess" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Standalone --dry-run (no file or directory created, no sudo).
+  reset_ad_fixture
+  rc=0
+  out="$(run_ad --autostart-delay 5 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"would set 5 s in $delay_file"* ]]; then
+    echo "dry-run set failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_ad --autostart-delay off --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"nothing to remove"* ]]; then
+    echo "dry-run off absent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 2. Standalone write across bounds (1, 5, 30), mode 0644, no temp files, overwrite (including read-only).
+  for val in 1 5 30; do
+    reset_ad_fixture
+    rc=0
+    out="$(run_ad --autostart-delay "$val" 2>&1)" || rc=$?
+    mode="$(stat -c '%a' -- "$delay_file" 2>/dev/null || true)"
+    tmp_left="$(find "$home/.config/lightxdm" -maxdepth 1 -name '.autostart-delay.*' 2>/dev/null || true)"
+    if [[ $rc -ne 0 || -s "$sudo_log" || ! -f "$delay_file" || -L "$delay_file" ||
+      "$mode" != "644" || "$(cat -- "$delay_file")" != "$val" || -n "$tmp_left" ]]; then
+      echo "write $val failed: rc=$rc mode=$mode tmp=[$tmp_left] out=[$out]"
+      return 1
+    fi
+  done
+
+  # Overwrite existing regular file (and read-only regular file) atomically with mode 644.
+  chmod 444 -- "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay 12 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$delay_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$mode" != "644" || "$(cat -- "$delay_file")" != "12" ]]; then
+    echo "overwrite read-only failed: rc=$rc mode=$mode content=[$(cat -- "$delay_file" 2>/dev/null)] out=[$out]"
+    return 1
+  fi
+
+  # 3. Standalone off: dry-run preserves file, live removes regular file, rerun is no-op,
+  #    removes symlink (valid and dangling) without touching target, refuses directory/FIFO.
+  rc=0
+  out="$(run_ad --autostart-delay off --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$delay_file" || "$(cat -- "$delay_file")" != "12" || "$out" != *"would remove $delay_file"* ]]; then
+    echo "off dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$delay_file" || -L "$delay_file" ]]; then
+    echo "off live regular failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$out" != *"already off"* ]]; then
+    echo "off live absent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  printf 'keep-me\n' >"$root/outside_target"
+  ln -s "$root/outside_target" "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -L "$delay_file" || -e "$delay_file" || "$(cat -- "$root/outside_target")" != "keep-me" ]]; then
+    echo "off symlink failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  ln -s "$root/no-such-target" "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -L "$delay_file" || -e "$delay_file" ]]; then
+    echo "off dangling symlink failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  mkdir -p "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -d "$delay_file" || "$out" != *"Refusing non-regular"* ]]; then
+    echo "off dir refusal failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rmdir "$delay_file"
+  mkfifo "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -p "$delay_file" || "$out" != *"Refusing non-regular"* ]]; then
+    echo "off fifo refusal failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$delay_file"
+
+  # 4. Symlinked/non-directory ~/.config and ~/.config/lightxdm, and symlinked/dir target on write are refused.
+  local sym_outside="$root/sym_outside"
+  mkdir -p "$sym_outside/lightxdm"
+  printf '9\n' >"$sym_outside/lightxdm/autostart-delay"
+  printf '9\n' >"$sym_outside/autostart-delay"
+
+  # Symlinked ~/.config
+  reset_ad_fixture
+  ln -s "$sym_outside" "$home/.config"
+  for bad_val in 5 off; do
+    rc=0
+    out="$(run_ad --autostart-delay "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* || "$(cat -- "$sym_outside/lightxdm/autostart-delay")" != "9" ]]; then
+      echo "symlinked .config ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # Symlinked ~/.config/lightxdm (both valid and dangling)
+  reset_ad_fixture
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  for bad_val in 5 off; do
+    rc=0
+    out="$(run_ad --autostart-delay "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* || "$(cat -- "$sym_outside/autostart-delay")" != "9" ]]; then
+      echo "symlinked .config/lightxdm ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  rc=0
+  out="$(run_ad --autostart-delay 5 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* ]]; then
+    echo "symlinked .config/lightxdm dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  ln -sfn "$root/missing-dir" "$home/.config/lightxdm"
+  rc=0
+  out="$(run_ad --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* ]]; then
+    echo "dangling .config/lightxdm failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # Non-directory ~/.config and ~/.config/lightxdm
+  reset_ad_fixture
+  printf 'file-cfg\n' >"$home/.config"
+  rc=0
+  out="$(run_ad --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path"* || "$(cat -- "$home/.config")" != "file-cfg" ]]; then
+    echo "non-dir .config failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  reset_ad_fixture
+  mkdir -p "$home/.config"
+  printf 'file-lxdm\n' >"$home/.config/lightxdm"
+  rc=0
+  out="$(run_ad --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path"* || "$(cat -- "$home/.config/lightxdm")" != "file-lxdm" ]]; then
+    echo "non-dir .config/lightxdm failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # Symlinked or directory target file refused on write
+  reset_ad_fixture
+  mkdir -p "$home/.config/lightxdm"
+  ln -s "$root/outside_target" "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -L "$delay_file" || "$(cat -- "$root/outside_target")" != "keep-me" || "$out" != *"Refusing symlinked"* ]]; then
+    echo "symlinked target write failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$delay_file"
+  mkdir -p "$delay_file"
+  rc=0
+  out="$(run_ad --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -d "$delay_file" || "$out" != *"Refusing non-regular"* ]]; then
+    echo "dir target write failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 5. Out-of-range, leading-zero, missing, and malformed values refused without changing existing file.
+  reset_ad_fixture
+  run_ad --autostart-delay 5 >/dev/null 2>&1 || { echo "seed delay 5 failed"; return 1; }
+  rc=0
+  out="$(run_ad --autostart-delay 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"1-30 or off"* || "$(cat -- "$delay_file")" != "5" ]]; then
+    echo "missing arg failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  for bad_val in "" "--dry-run" "0" "00" "01" "05" "07" "007" "31" "100" "-1" "+5" "5s" " 5" "5 " "on" "abc"; do
+    rc=0
+    out="$(run_ad --autostart-delay "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"1-30 or off"* || -s "$sudo_log" || "$(cat -- "$delay_file")" != "5" ]]; then
+      echo "bad value ($bad_val) failed: rc=$rc out=[$out] content=[$(cat -- "$delay_file")]"
+      return 1
+    fi
+  done
+
+  # 6. Standalone root execution is refused without touching HOME.
+  if [[ $can_unshare -eq 1 ]]; then
+    reset_ad_fixture
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --autostart-delay 5 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -e "$delay_file" || "$out" != *"Do not run --autostart-delay standalone as root"* ]]; then
+      echo "root standalone set failed: rc=$rc out=[$out]"
+      return 1
+    fi
+    mkdir -p "$home/.config/lightxdm"
+    printf '5\n' >"$delay_file"
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --autostart-delay off 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -f "$delay_file" || "$out" != *"Do not run --autostart-delay standalone as root"* ]]; then
+      echo "root standalone off failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # 7. Disallowed combinations refused without sudo or home edits.
+  reset_ad_fixture
+  for bad_combo in \
+    "--status --autostart-delay 5" \
+    "--list-sessions --autostart-delay 5" \
+    "--preflight --autostart-delay 5" \
+    "--doctor --autostart-delay 5" \
+    "--update --autostart-delay 5" \
+    "--recover --autostart-delay 5" \
+    "--fix --autostart-delay 5" \
+    "--login-mode password --autostart-delay 5" \
+    "--dotfile-updates diff --autostart-delay 5" \
+    "--pam-only --de i3 --autostart-delay 5" \
+    "--init-template --de i3 --autostart-delay 5" \
+    "--list-packages --de i3 --autostart-delay 5" \
+    "--no-packages --autostart-delay 5" \
+    "--setup-shell zsh --autostart-delay 5" \
+    "--setup-gpg auto --autostart-delay 5"; do
+    local -a combo_args=()
+    read -r -a combo_args <<<"$bad_combo"
+    : >"$sudo_log"
+    rc=0
+    run_ad "${combo_args[@]}" >/dev/null 2>&1 || rc=$?
+    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$delay_file" ]]; then
+      echo "bad combo ($bad_combo) failed: rc=$rc sudo=$(<"$sudo_log")"
+      return 1
+    fi
+  done
+
+  # 8. Combined install and --install-session (dry-run, live, summary wording, and pre-sudo symlink refusal).
+  reset_ad_fixture
+  rc=0
+  out="$(run_ad --de i3 --no-packages --no-keyring --autostart-delay 5 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$delay_file" || -e "$home/.bash_profile" ||
+    "$out" != *"Desktop: i3"* || "$out" != *"Auto-start delay: would set 5 s in $delay_file"* ]]; then
+    echo "combined dry-run failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_ad --de i3 --no-packages --no-keyring --autostart-delay 5 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$delay_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || ! -f "$home/.bash_profile" || ! -f "$home/.xinitrc" ||
+    ! -f "$delay_file" || "$mode" != "644" || "$(cat -- "$delay_file")" != "5" ||
+    "$out" != *"TTY1 auto-start waits 5 s for a key press to open a shell"* ]]; then
+    echo "combined live set failed: rc=$rc mode=$mode out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_ad --de i3 --no-packages --no-keyring --autostart-delay off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$delay_file" || "$out" != *"--autostart-delay 5"* ]]; then
+    echo "combined live off failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_ad_fixture
+  rc=0
+  out="$(run_ad --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --autostart-delay 7 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$delay_file" || -e "$home/.wayland-session" ||
+    "$out" != *"Auto-start delay: would set 7 s in $delay_file"* ]]; then
+    echo "install-session dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_ad --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --autostart-delay 7 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$delay_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || ! -f "$home/.wayland-session" || ! -f "$delay_file" || "$mode" != "644" ||
+    "$(cat -- "$delay_file")" != "7" || "$out" != *"TTY1 auto-start waits 7 s for a key press to open a shell"* ]]; then
+    echo "install-session live failed: rc=$rc mode=$mode out=[$out]"
+    return 1
+  fi
+
+  # Pre-sudo refusal on combined install when ~/.config/lightxdm is a symlink.
+  reset_ad_fixture
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  rc=0
+  out="$(run_ad --de i3 --no-packages --no-keyring --autostart-delay 5 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -s "$sudo_log" || -e "$home/.bash_profile" || "$out" != *"Refusing symlinked directory"* ]]; then
+    echo "combined symlink refusal failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+
+  # 9. --help and bash completion list --autostart-delay.
+  out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
+  if [[ "$out" != *$'\n'"  --autostart-delay <seconds|off>"* ]]; then
+    echo "--help missing --autostart-delay line"
+    return 1
+  fi
+  local comp_out=""
+  comp_out="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --autostart-)
+    COMP_CWORD=1
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  if [[ "$comp_out" != "--autostart-delay" ]]; then
+    echo "bash completion missing --autostart-delay: got [$comp_out]"
+    return 1
+  fi
+)
+if output="$(autostart_delay_cli_case 2>&1)"; then
+  pass "install.sh --autostart-delay writes/overwrites/removes atomically with mode 0644, refuses unsafe dirs/values/root, and combines with install and --install-session"
+else
+  fail "install.sh --autostart-delay (output=$output)"
+fi
+rm -rf "$TMP_DIR/autostart_delay_cli"

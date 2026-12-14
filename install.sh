@@ -363,6 +363,142 @@ GPG_CONF_END="# <<< lightXDM GPG setup <<<"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/gpg.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/login-mode.sh"
 
+# Validate the --autostart-delay value (1-30 without leading zeros, or off) and target path safety.
+check_autostart_delay_path() {
+  local value="$1" preview="${2:-0}" home="${HOME:-}" seg="" parent="" check_dir="" writable_parent="" target=""
+  case "$value" in
+    off | [123456789] | [12][0123456789] | 30) ;;
+    *)
+      log "Invalid value for --autostart-delay: $value (valid values: 1-30 or off)"
+      return 1
+      ;;
+  esac
+  if [[ -z "$home" ]]; then
+    log "HOME is unset; cannot locate auto-start delay file."
+    return 1
+  fi
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
+  [[ -n "$home" ]] || home="/"
+  if [[ -L "$home" || ! -d "$home" ]]; then
+    log "Refusing unsafe home directory for auto-start delay: $HOME"
+    return 1
+  fi
+  if [[ ! -x "$home" ]]; then
+    log "Cannot search home directory for auto-start delay: $home"
+    return 1
+  fi
+  writable_parent="$home"
+  for seg in .config lightxdm; do
+    parent+="/$seg"
+    [[ "$home" == "/" ]] && check_dir="$parent" || check_dir="${home}${parent}"
+    if [[ -L "$check_dir" ]]; then
+      log "Refusing symlinked directory for auto-start delay: $check_dir (make it a real directory, then re-run)."
+      return 1
+    fi
+    if [[ -e "$check_dir" && ! -d "$check_dir" ]]; then
+      log "Refusing non-directory path for auto-start delay: $check_dir (make it a real directory, then re-run)."
+      return 1
+    fi
+    if [[ -d "$check_dir" ]]; then
+      if [[ ! -x "$check_dir" ]]; then
+        log "Cannot search directory for auto-start delay: $check_dir"
+        return 1
+      fi
+      writable_parent="$check_dir"
+    fi
+  done
+  [[ "$home" == "/" ]] && target="/.config/lightxdm/autostart-delay" || target="${home}/.config/lightxdm/autostart-delay"
+  if [[ "$value" == "off" ]]; then
+    if [[ ! -e "$target" && ! -L "$target" ]]; then
+      return 0
+    fi
+    if [[ ! -L "$target" && ! -f "$target" ]]; then
+      log "Refusing non-regular auto-start delay file: $target (move it aside, then re-run)."
+      return 1
+    fi
+    if [[ $preview -eq 0 && ! -w "$writable_parent" ]]; then
+      log "Cannot write directory for auto-start delay: $writable_parent"
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "$target" ]]; then
+    log "Refusing symlinked auto-start delay file: $target"
+    return 1
+  fi
+  if [[ -e "$target" && ! -f "$target" ]]; then
+    log "Refusing non-regular auto-start delay file: $target (move it aside, then re-run)."
+    return 1
+  fi
+  if [[ $preview -eq 0 && ! -w "$writable_parent" ]]; then
+    log "Cannot write directory for auto-start delay: $writable_parent"
+    return 1
+  fi
+  return 0
+}
+
+# Atomically write (1-30) or remove (off) ~/.config/lightxdm/autostart-delay without sudo.
+apply_autostart_delay() {
+  local value="$1" preview="${2:-0}" home="${HOME:-}" delay_dir="" target="" tmp=""
+  check_autostart_delay_path "$value" "$preview" || return 1
+  while [[ "$home" == */ ]]; do
+    home="${home%/}"
+  done
+  [[ -n "$home" ]] || home="/"
+  if [[ "$home" == "/" ]]; then
+    delay_dir="/.config/lightxdm"
+  else
+    delay_dir="${home}/.config/lightxdm"
+  fi
+  target="${delay_dir}/autostart-delay"
+
+  if [[ "$value" == "off" ]]; then
+    if [[ ! -e "$target" && ! -L "$target" ]]; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'Auto-start delay: off (%s not present; nothing to remove)\n' "$target"
+      else
+        log "Auto-start delay is already off ($target not present)."
+      fi
+      return 0
+    fi
+    if [[ $preview -eq 1 ]]; then
+      printf 'Auto-start delay: would remove %s\n' "$target"
+      return 0
+    fi
+    if ! rm -f -- "$target"; then
+      log "Failed removing auto-start delay file $target."
+      return 1
+    fi
+    log "Disabled TTY1 auto-start delay (removed $target)."
+    return 0
+  fi
+
+  if [[ $preview -eq 1 ]]; then
+    printf 'Auto-start delay: would set %s s in %s\n' "$value" "$target"
+    return 0
+  fi
+  if [[ ! -d "$delay_dir" ]]; then
+    mkdir -p -- "$delay_dir" || {
+      log "Failed creating directory for auto-start delay: $delay_dir"
+      return 1
+    }
+  fi
+  check_autostart_delay_path "$value" 0 || return 1
+  tmp="$(mktemp -- "${delay_dir}/.autostart-delay.XXXXXX")" || {
+    log "Failed writing auto-start delay file $target."
+    return 1
+  }
+  if ! { printf '%s\n' "$value" >|"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
+    rm -f -- "$tmp" 2>/dev/null || true
+    log "Failed writing auto-start delay file $target."
+    return 1
+  fi
+  log "Configured TTY1 auto-start delay: ${value} s ($target)."
+  return 0
+}
+
 # --- Main ---
 
 main() {
@@ -406,7 +542,7 @@ Options:
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
-                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh)
+                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh, --autostart-delay)
                     the stock GNOME Wayland entry defaults to the built-in gnome launcher
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
@@ -456,6 +592,9 @@ Options:
                     auto leave gpg-agent.conf as it is, with no reload, when a pinentry-program line outside the block exists
                     (--gpg-ssh then adds nothing)
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
+  --autostart-delay <seconds|off> set (1-30) or remove (off) ~/.config/lightxdm/autostart-delay for the TTY1
+                    "press any key for a shell" escape window without sudo (standalone with optional --dry-run,
+                    or combined with install / --install-session)
   --preflight       check user/sudo, the home directory (an unset, missing or non-directory $HOME, or a symlinked one
                     root alone does not control, is a blocker, as the installer refuses it),
                     pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
@@ -569,6 +708,21 @@ EOF
       --gpg-ssh)
         gpg_ssh=1
         shift
+        ;;
+      --autostart-delay)
+        if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -h ]]; then
+          log "Missing argument for --autostart-delay (valid values: 1-30 or off)"
+          echo "$usage" >&2
+          exit 1
+        fi
+        case "$2" in
+          off | [123456789] | [12][0123456789] | 30) autostart_delay="$2" ;;
+          *)
+            log "Invalid value for --autostart-delay: $2 (valid values: 1-30 or off)"
+            exit 1
+            ;;
+        esac
+        shift 2
         ;;
       --dry-run)
         dry_run=1
@@ -813,8 +967,24 @@ print_install_summary() {
     unlock_summary+="; TTY1 requires a password"
   fi
 
+  local summary_delay="" summary_delay_file="$HOME/.config/lightxdm/autostart-delay" summary_delay_line=""
+  if [[ -n "$autostart_delay" && "$autostart_delay" != off ]]; then
+    summary_delay="$autostart_delay"
+  elif [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" &&
+    -f "$summary_delay_file" && ! -L "$summary_delay_file" ]]; then
+    { IFS= read -r summary_delay_line <"$summary_delay_file"; } 2>/dev/null || :
+    if [[ -n "$summary_delay_line" && ${#summary_delay_line} -le 2 && "$summary_delay_line" != *[!0123456789]* ]] &&
+      ((10#$summary_delay_line >= 1 && 10#$summary_delay_line <= 30)); then
+      summary_delay="$((10#$summary_delay_line))"
+    fi
+  fi
+
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
+    if [[ -n "$summary_delay" ]]; then
+      printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
+        "$summary_delay" "$(script_cmd install.sh)"
+    fi
     return 0
   fi
   if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
@@ -864,6 +1034,14 @@ lightXDM install complete!
 
 Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
 EOF
+  fi
+
+  if [[ -n "$summary_delay" ]]; then
+    printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
+      "$summary_delay" "$(script_cmd install.sh)"
+  else
+    printf 'For a TTY1 key-press window to open a shell before the desktop starts, run: %s --autostart-delay 5\n' \
+      "$(script_cmd install.sh)"
   fi
 
   local lock_note=""
@@ -928,6 +1106,11 @@ apply_install() {
   if [[ -n "$setup_gpg" ]]; then
     install_step="apply_gpg_setup"
     apply_gpg_setup gpg_edit 0 || exit 1
+    completed_steps+=("$install_step")
+  fi
+  if [[ -n "$autostart_delay" ]]; then
+    install_step="apply_autostart_delay"
+    apply_autostart_delay "$autostart_delay" 0 || exit 1
     completed_steps+=("$install_step")
   fi
   local shell_hook_configured=0
@@ -1057,6 +1240,7 @@ install_main() {
   local setup_shell=""
   local setup_gpg=""
   local gpg_ssh=0
+  local autostart_delay=""
   # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
   local -A gpg_edit
   local preflight_only=0
@@ -1077,7 +1261,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1110,7 +1294,7 @@ install_main() {
   fi
 
   if [[ $status_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 ||
@@ -1128,7 +1312,7 @@ install_main() {
   fi
 
   if [[ $list_sessions -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
       $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
       -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
@@ -1157,7 +1341,7 @@ install_main() {
   fi
 
   if [[ $preflight_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
@@ -1176,7 +1360,7 @@ install_main() {
   fi
 
   if [[ $doctor_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
@@ -1195,7 +1379,7 @@ install_main() {
   fi
 
   if [[ $recover -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" || $preflight_only -eq 1 ||
+    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$install_session" || $preflight_only -eq 1 ||
       $guided -eq 1 || $doctor_only -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
       -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
       $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ||
@@ -1225,7 +1409,7 @@ install_main() {
   fi
 
   if [[ $fix_mode -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
       $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
@@ -1250,7 +1434,7 @@ install_main() {
   fi
 
   if [[ $update -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$install_session" ||
       $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" ||
       -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || $init_template -eq 1 ||
       $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 ||
@@ -1344,7 +1528,7 @@ install_main() {
   fi
 
   if [[ -n "$login_mode" ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$dotfile_updates" ||
       $no_packages -eq 1 || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
@@ -1375,7 +1559,7 @@ install_main() {
   fi
 
   if [[ -n "$dotfile_updates" ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 ||
+    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ||
       -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 ||
       $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
       $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
@@ -1427,8 +1611,8 @@ install_main() {
   fi
 
   if [[ $pam_only -eq 1 ]]; then
-    if [[ -n "$install_login" || $list_only -eq 1 || $init_template -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
-      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg or --install-session."
+    if [[ -n "$install_login" || $list_only -eq 1 || $init_template -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$install_session" ]]; then
+      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay or --install-session."
       echo "$usage" >&2
       exit 1
     fi
@@ -1451,7 +1635,7 @@ install_main() {
   fi
 
   if [[ $init_template -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_session" ]]; then
+    if [[ $list_only -eq 1 || $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$install_session" ]]; then
       log "--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing."
       echo "$usage" >&2
       exit 1
@@ -1540,7 +1724,7 @@ install_main() {
   fi
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_gpg" || $gpg_ssh -eq 1 ]]; then
+    if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" ]]; then
       log "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
       echo "$usage" >&2
       exit 1
@@ -1562,7 +1746,7 @@ install_main() {
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ]]; then
+    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || -n "$autostart_delay" ]]; then
       log "Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
@@ -1576,6 +1760,22 @@ install_main() {
     local setup_gpg_status=0
     apply_gpg_setup gpg_edit "$dry_run" || setup_gpg_status=$?
     return "$setup_gpg_status"
+  fi
+
+  if [[ -n "$autostart_delay" && $de_specified -eq 0 ]]; then
+    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ]]; then
+      log "Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session)."
+      echo "$usage" >&2
+      exit 1
+    fi
+    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+      log "Do not run --autostart-delay standalone as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    check_home_dir_safe || exit 1
+    local autostart_delay_status=0
+    apply_autostart_delay "$autostart_delay" "$dry_run" || autostart_delay_status=$?
+    return "$autostart_delay_status"
   fi
 
   if [[ -n "$setup_gpg" ]]; then
@@ -1604,6 +1804,11 @@ install_main() {
   fi
 
   if [[ $list_only -eq 1 ]]; then
+    if [[ -n "$autostart_delay" ]]; then
+      log "--list-packages cannot be combined with --autostart-delay."
+      echo "$usage" >&2
+      exit 1
+    fi
     if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_login" ]]; then
       log "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
       echo "$usage" >&2
@@ -1657,6 +1862,9 @@ install_main() {
   if [[ -n "$setup_gpg" ]]; then
     validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" || return 1
   fi
+  if [[ -n "$autostart_delay" ]]; then
+    check_autostart_delay_path "$autostart_delay" "$dry_run" || return 1
+  fi
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
   if [[ $shared_login -eq 0 && $claim_pending -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
@@ -1703,6 +1911,9 @@ install_main() {
       if [[ -n "$setup_gpg" ]]; then
         apply_gpg_setup gpg_edit 1 || return $?
       fi
+      if [[ -n "$autostart_delay" ]]; then
+        apply_autostart_delay "$autostart_delay" 1 || return $?
+      fi
     else
       preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
       if [[ -n "$setup_shell" ]]; then
@@ -1710,6 +1921,9 @@ install_main() {
       fi
       if [[ -n "$setup_gpg" ]]; then
         apply_gpg_setup gpg_edit 1 || return $?
+      fi
+      if [[ -n "$autostart_delay" ]]; then
+        apply_autostart_delay "$autostart_delay" 1 || return $?
       fi
     fi
     return $?

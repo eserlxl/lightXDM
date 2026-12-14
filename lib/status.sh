@@ -963,8 +963,9 @@ show_install_status() {
   # The install command that makes the saved choices again: the arguments --update reruns with
   # (read-only preview, no sudo), plus --autologin when this user's lightXDM autologin drop-in is
   # active and keyring unlock is off (install.sh refuses --autologin without --no-keyring),
-  # --setup-shell <zsh|fish> when the shell hook state is managed, and --setup-gpg <backend>
-  # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed.
+  # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
+  # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed, and
+  # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay.
   local reproduce_output="" reproduce_text="" reproduce_arg reproduce_line reproduce_no_keyring=0
   local reproduce_args=()
   if [[ "$choices_kind" == readable && -n "$de" ]] &&
@@ -1001,6 +1002,9 @@ show_install_status() {
       if [[ "$GPG_SETUP_STATUS_SSH" == "true" ]]; then
         reproduce_args+=(--gpg-ssh)
       fi
+    fi
+    if [[ -n "$autostart_delay" && "$autostart_delay" != *[!0123456789]* ]]; then
+      reproduce_args+=(--autostart-delay "$autostart_delay")
     fi
     printf -v reproduce_text ' %q' "${reproduce_args[@]}"
   fi

@@ -8516,3 +8516,274 @@ else
   fail "install.sh --doctor systemd-homed autologin wait clause: $doc_homed_wait_out"
 fi
 rm -rf "$doctor_dir/wait_clause_homed"
+
+# ---------------------------------------------------------------------------
+# --status and --status --json include --autostart-delay <n> in reproduce_args
+# only when ~/.config/lightxdm/autostart-delay is a valid regular file (1-30),
+# and --doctor's Auto-start delay row behaves unchanged.
+# ---------------------------------------------------------------------------
+status_autostart_delay_reproduce_case() (
+  local root="$TMP_DIR/status_autostart_delay_reproduce"
+  local home="$root/home" etc="$root/etc" bin="$root/bin" sysroot="$root/sysroot"
+  local sudo_log="$root/sudo.log" err_file="$root/json.err"
+  local delay_file="$home/.config/lightxdm/autostart-delay"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local txt="" js="" rc=0 jrc=0 doc_out="" doc_rc=0
+
+  rm -rf -- "$root"
+  mkdir -p "$home/.config/lightxdm" "$home/.local/state/lightxdm" \
+    "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
+    "$bin" "$sysroot/usr/lib/security"
+  chmod 755 "$etc/lightxdm"
+  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+  chmod 644 "$etc/lightxdm/owner-uid"
+  printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+  install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${SD_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:%s\n' "${2:-testuser}" "${SD_UID:-1000}" "${SD_UID:-1000}" "${HOME:-/tmp}" "${SD_SHELL:-/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${SD_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  is-enabled:*) printf 'disabled\n'; exit 1 ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\n' ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
+  cat >"$bin/locale" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == "-a" ]] && printf 'C\nC.utf8\nPOSIX\n'
+EOF
+  cat >"$bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$bin/"{id,getent,sudo,systemctl,startx,i3,pinentry-gnome3,locale,homectl}
+
+  run_sd() {
+    env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      SD_UID="$caller_uid" \
+      SD_SUDO_LOG="$sudo_log" \
+      SD_SHELL="${SD_SHELL:-/bin/bash}" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/missing-pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/missing-gnome.conf" \
+      DM_STATE_FILE="$etc/lightxdm/missing-dm-state" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. After --autostart-delay 5: --status and --status --json carry --autostart-delay 5, and --doctor passes cleanly.
+  : >"$sudo_log"
+  run_sd --autostart-delay 5 >/dev/null 2>&1 || { echo "apply --autostart-delay 5 failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(run_sd --status 2>&1)" || rc=$?
+  js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+  doc_rc=0
+  doc_out="$(run_sd --doctor 2>&1)" || doc_rc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt" != *"Auto-start delay: 5 s ($delay_file)"* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay 5"$'\n'* ||
+    "$doc_out" == *"Auto-start delay:"* || "$doc_out" != *"Doctor: PASS"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_delay_seconds"] == 5, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring", "--autostart-delay", "5",
+], d["install_choices"]
+PY
+  then
+    echo "valid 5 failed (rc=$rc/$jrc/$doc_rc): txt=$txt json=$js doc=$doc_out"
+    return 1
+  fi
+
+  # 2. Range bounds (1, 30) and hand-written leading-zero (07 -> 7) normalize cleanly in reproduce_args.
+  local spec raw want_n
+  for spec in "1:1" "30:30" "07:7"; do
+    raw="${spec%%:*}"
+    want_n="${spec#*:}"
+    printf '%s\n' "$raw" >"$delay_file"
+    rc=0 jrc=0
+    txt="$(run_sd --status 2>&1)" || rc=$?
+    js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+    if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay $want_n"$'\n'* ]] ||
+      ! JSON_OUT="$js" WANT_N="$want_n" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+n = os.environ["WANT_N"]
+assert d["tty1"]["autostart_delay_seconds"] == int(n), d["tty1"]
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring", "--autostart-delay", n,
+], d["install_choices"]
+PY
+    then
+      echo "bound $spec failed (rc=$rc/$jrc): txt=$txt json=$js"
+      return 1
+    fi
+  done
+
+  # 3. After --autostart-delay off: absent file omits --autostart-delay from reproduce_args.
+  run_sd --autostart-delay off >/dev/null 2>&1 || { echo "apply --autostart-delay off failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(run_sd --status 2>&1)" || rc=$?
+  js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -e "$delay_file" ||
+    "$txt" == *"Auto-start delay:"* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "after off failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+
+  # 4. Invalid content, symlinked file, directory target, and symlinked parent omit --autostart-delay from reproduce_args.
+  printf '5\n' >"$root/delay_link_target"
+  local bad_kind
+  for bad_kind in zero over30 alpha empty symlink dir; do
+    rm -rf -- "$delay_file"
+    case "$bad_kind" in
+      zero) printf '0\n' >"$delay_file" ;;
+      over30) printf '31\n' >"$delay_file" ;;
+      alpha) printf 'abc\n' >"$delay_file" ;;
+      empty) : >"$delay_file" ;;
+      symlink) ln -s "$root/delay_link_target" "$delay_file" ;;
+      dir) mkdir -p "$delay_file" ;;
+    esac
+    rc=0 jrc=0
+    txt="$(run_sd --status 2>&1)" || rc=$?
+    js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+    doc_rc=0
+    doc_out="$(run_sd --doctor 2>&1)" || doc_rc=$?
+    if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$err_file" ||
+      "$txt" != *"Auto-start delay: ignored"* ||
+      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+      "$txt" == *"--autostart-delay"* ||
+      "$doc_out" != *"Auto-start delay: WARN"* ]] ||
+      ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+    then
+      echo "invalid $bad_kind failed (rc=$rc/$jrc/$doc_rc): txt=$txt json=$js doc=$doc_out"
+      return 1
+    fi
+  done
+
+  # Symlinked ~/.config/lightxdm omits --autostart-delay from reproduce_args even if target holds a valid file.
+  rm -rf -- "$home/.config/lightxdm"
+  mkdir -p "$root/sym_lxdm"
+  printf '5\n' >"$root/sym_lxdm/autostart-delay"
+  ln -s "$root/sym_lxdm" "$home/.config/lightxdm"
+  rc=0 jrc=0
+  txt="$(run_sd --status 2>&1)" || rc=$?
+  js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+    "$txt" != *"Auto-start delay: unknown"* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+    "$txt" == *"--autostart-delay"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "symlinked parent failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+  rm -f -- "$home/.config/lightxdm"
+  mkdir -p "$home/.config/lightxdm"
+
+  # 5. Combined with managed --setup-shell and --setup-gpg --gpg-ssh in reproduce_args.
+  run_sd --setup-shell zsh >/dev/null 2>&1 || { echo "setup-shell zsh failed"; return 1; }
+  run_sd --setup-gpg gnome --gpg-ssh >/dev/null 2>&1 || { echo "setup-gpg gnome failed"; return 1; }
+  run_sd --autostart-delay 5 >/dev/null 2>&1 || { echo "autostart-delay 5 failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(SD_SHELL=/usr/bin/zsh run_sd --status 2>&1)" || rc=$?
+  js="$(SD_SHELL=/usr/bin/zsh run_sd --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring",
+    "--setup-shell", "zsh", "--setup-gpg", "gnome", "--gpg-ssh",
+    "--autostart-delay", "5",
+], d["install_choices"]
+PY
+  then
+    echo "combined reproduce_args failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+
+  # 6. Without install-choices, reproduce_args stays null even with a valid delay file.
+  rm -f -- "$home/.local/state/lightxdm/install-choices"
+  rc=0 jrc=0
+  txt="$(run_sd --status 2>&1)" || rc=$?
+  js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -s "$sudo_log" ||
+    "$txt" != *"Auto-start delay: 5 s ($delay_file)"* || "$txt" == *"Reproduce with:"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["autostart_delay_seconds"] == 5, d["tty1"]
+assert d["install_choices"]["reproduce_args"] is None, d["install_choices"]
+PY
+  then
+    echo "no install-choices failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+)
+if status_delay_repro_out="$(status_autostart_delay_reproduce_case 2>&1)"; then
+  pass "install.sh --status [--json] carries --autostart-delay in reproduce_args only for a valid delay file and keeps --doctor unchanged"
+else
+  fail "install.sh --status autostart-delay reproduce_args: $status_delay_repro_out"
+fi
+rm -rf "$TMP_DIR/status_autostart_delay_reproduce"
