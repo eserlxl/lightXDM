@@ -49,13 +49,25 @@ case "${1:-}" in
         echo "${GUIDED_GETTY:-enabled}"
         [[ "${GUIDED_GETTY:-enabled}" == "enabled" ]]
         ;;
+      "${GUIDED_DM:-}")
+        if [[ -n "${GUIDED_DM:-}" ]]; then
+          echo enabled
+          exit 0
+        fi
+        echo disabled
+        exit 1
+        ;;
       *)
         echo disabled
         exit 1
         ;;
     esac
     ;;
-  list-unit-files) ;;
+  list-unit-files)
+    if [[ -n "${GUIDED_DM:-}" ]]; then
+      printf '%s enabled -\n' "$GUIDED_DM"
+    fi
+    ;;
 esac
 EOF
 chmod +x "$guided_case/bin"/{id,getent,sudo,pacman,systemctl}
@@ -487,6 +499,110 @@ if [[ $guided_ok -eq 1 ]]; then
   pass "install.sh --guided interactive onboarding (preflight gate, custom/built-in menus, GNOME confirm, shell hook, preview, cancel/EOF, live confirm)"
 else
   fail "install.sh --guided onboarding checks:$guided_report"
+fi
+
+# --guided Step 2 flags the autologin option with a note only when an enabled DM logs DESKTOP_USER in without a password,
+# keeping default choice 1 -> --password-login and leaving secondary-account Step 2 skip untouched.
+guided_dm_autologin_case() (
+  local root="$guided_case/dm_autologin" sddm_dir="$guided_case/dm_autologin/sddm.conf.d"
+  local out="" rc=0
+  rm -rf "$root"
+  mkdir -p "$sddm_dir" "$root/home" "$root/sec/etc/lightxdm" "$root/sec/etc/pam.d" "$root/sec/getty.d" "$root/sec/home"
+  : >"$guided_case/sudo.log"
+
+  run_guided_dm() {
+    local input="$1" sess="$2"
+    shift 2
+    printf '%b' "$input" | env HOME="$root/home" USER=testuser PATH="$guided_case/bin" \
+      GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/$sess" \
+      DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+      SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
+      DM_STATE_FILE="$root/sec/etc/lightxdm/disabled-display-managers" \
+      "$@" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1
+  }
+
+  printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/autologin.conf"
+
+  # 1. Built-in desktop with matching SDDM autologin: Step 2 carries label and note, default "1" and empty still yield --password-login.
+  for choice in "1" ""; do
+    rc=0
+    out="$(run_guided_dm "4\n${choice}\n" empty_sess GUIDED_DM=sddm.service)" || rc=$?
+    if [[ $rc -ne 0 ||
+      "$out" != *"Display manager autologin: sddm logs testuser in without a password;"* ||
+      "$out" != *"Note: sddm currently logs testuser in without a password; pick 3 to keep that on TTY1"* ||
+      "$out" != *"  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
+      "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+      "$out" == *"--autologin"$'\n'* || -s "$guided_case/sudo.log" ]]; then
+      echo "builtin default (${choice:-empty}) failed (rc=$rc): $out"
+      return 1
+    fi
+  done
+
+  # 2. Built-in desktop choosing option 3 selects --no-keyring --autologin.
+  rc=0
+  out="$(run_guided_dm '4\n3\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --autologin"$'\n'* ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "builtin option 3 failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 3. Custom session with matching SDDM autologin: Step 2 option 4 carries label and note, default "1" still yields --password-login.
+  rc=0
+  out="$(run_guided_dm '1\n1\n' sess GUIDED_DM=sddm.service)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Note: sddm currently logs testuser in without a password; pick 4 to keep that on TTY1"* ||
+    "$out" != *"  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
+    "$out" != *"Equivalent command:"*"hyprland.desktop --wayland --password-login"$'\n'* ||
+    -s "$guided_case/sudo.log" ]]; then
+    echo "custom default 1 failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 4. Another user in SDDM config -> no label and no note in Step 2.
+  printf '[Autologin]\nUser=otheruser\n' >"$sddm_dir/autologin.conf"
+  rc=0
+  out="$(run_guided_dm '4\n1\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"matches your current"* || "$out" == *"currently logs"* ||
+    "$out" == *"Display manager autologin"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    echo "other-user case failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 5. Secondary account still skips Step 2 unchanged even when SDDM autologin matches testuser.
+  printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/autologin.conf"
+  chmod 755 "$root/sec/etc/lightxdm"
+  printf '%s\n' "$((EUID + 1))" >"$root/sec/etc/lightxdm/owner-uid"
+  chmod 644 "$root/sec/etc/lightxdm/owner-uid"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$root/sec/etc/pam.d/login"
+  rc=0
+  out="$(printf '4\n' | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+    HOME="$root/sec/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+    GUIDED_SHELL=/bin/bash GUIDED_PKGS="" GUIDED_DM=sddm.service \
+    SESSION_ROOT="$guided_case/empty_sess" \
+    DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+    SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
+    MACHINE_OWNER_FILE="$root/sec/etc/lightxdm/owner-uid" \
+    LOGIN_FILE="$root/sec/etc/pam.d/login" \
+    DM_STATE_FILE="$root/sec/etc/lightxdm/disabled-display-managers" \
+    PAM_KEYRING_STATE="$root/sec/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$root/sec/etc/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$root/sec/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$root/sec/getty.d" OVERRIDE_DIR="$root/sec/getty.d" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 2"* || "$out" == *"matches your current"* ||
+    "$out" != *"Skipping login and keyring settings (home files only)."* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ]]; then
+    echo "secondary-account case failed (rc=$rc): $out"
+    return 1
+  fi
+)
+if guided_dm_auto_out="$(guided_dm_autologin_case 2>&1)"; then
+  pass "install.sh --guided Step 2 labels the autologin option for matching enabled DM autologin while keeping default 1 -> --password-login"
+else
+  fail "install.sh --guided display-manager autologin: $guided_dm_auto_out"
 fi
 
 # Non-owner and unowned --guided runs skip Step 2 and shared login flags while fresh-machine installs keep them.

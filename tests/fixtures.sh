@@ -349,6 +349,12 @@ mkdir -p "$TMP_DIR/etc" && : >"$TMP_DIR/etc/locale.conf"
 export LOCALE_CONF="$TMP_DIR/etc/locale.conf"
 # --preflight and --doctor read nvidia_drm modeset parameter; keep every run off host /sys.
 export NVIDIA_DRM_MODESET="$TMP_DIR/nonexistent-nvidia-drm-modeset"
+# --preflight and --guided read enabled display-manager configs for autologin; keep every run off host /etc.
+export SDDM_CONF_DIRS="$TMP_DIR/nonexistent-sddm.conf.d"
+export SDDM_CONF="$TMP_DIR/nonexistent-sddm.conf"
+export LIGHTDM_CONF="$TMP_DIR/nonexistent-lightdm.conf"
+export GDM_CUSTOM_CONF="$TMP_DIR/nonexistent-gdm-custom.conf"
+export LXDM_CONF="$TMP_DIR/nonexistent-lxdm.conf"
 # --preflight and --doctor check /usr/lib/modules/$(uname -r); keep every run off the host's /usr/lib/modules.
 mkdir -p "$TMP_DIR/kernel_modules/$(uname -r)"
 export KERNEL_MODULES_DIR="$TMP_DIR/kernel_modules"

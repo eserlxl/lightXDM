@@ -876,13 +876,14 @@ re-check them before each later move (every earlier extraction inserts a functio
   `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `HOME`,
   `XDG_STATE_HOME` and check env overrides via helpers in `install.sh`, `lib/sessions.sh` and
   `lib/checks.sh`). `run_preflight_checks` populates its caller's `detected_des` and
-  `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}` arrays (scoped local in `run_preflight` for
-  standalone `--preflight`, and in `run_guided_wizard` in `lib/guided.sh` so the guided
-  menu reuses preflight discovery without re-scanning).
+  `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}` arrays plus `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`
+  (scoped local in `run_preflight` for standalone `--preflight`, and in `run_guided_wizard` in
+  `lib/guided.sh` so the guided menu reuses preflight discovery without re-scanning).
 - **Preview outputs & privileges:** Read-only and never runs `sudo` (flags `EUID -eq 0` as a
   `User/sudo` blocker). Emits prose check lines plus `Next step:` and `Preflight: PASS|FAIL ...`,
   or a `--json` report (`mode`, `ready`, `status`, `blockers`, `warnings`, `detected_desktops`,
-  `detected_custom_sessions`, `enabled_display_managers`, `next_step`, `summary`, `checks`) via
+  `detected_custom_sessions`, `enabled_display_managers`, `display_manager_autologin`, `next_step`,
+  `summary`, `checks`) via
   `json_str`/`json_str_or_null` (`lib/common.sh`), `print_json_string_array` (`install.sh`) and
   `print_diag_checks_json` (`lib/doctor.sh`).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/preflight.sh`; listed in `lint.sh`
@@ -901,8 +902,8 @@ re-check them before each later move (every earlier extraction inserts a functio
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`), `lib/display-managers.sh` (`detect_enabled_dms`, `display_manager_losses`, `display_manager_unit_file`, `first_invalid_dm_record_unit`), `lib/owner.sh` (`desktop_user`) and `install.sh` helpers (`check_home_dir_safe`, `state_path_is_safe`, `print_json_string_array`) |
+| `run_preflight` | `install_main` (`--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS`, `_PREFLIGHT_DM_AUTOLOGIN_DM`, `_PREFLIGHT_DM_AUTOLOGIN_USER` local; delegates to `run_preflight_checks` |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `check_install_choices_path`), `lib/display-managers.sh` (`detect_enabled_dms`, `dm_autologin_user`, `display_manager_losses`, `display_manager_unit_file`, `first_invalid_dm_record_unit`), `lib/owner.sh` (`desktop_user`) and `install.sh` helpers (`check_home_dir_safe`, `state_path_is_safe`, `print_json_string_array`) |
 
 ### `lib/guided.sh` (extracted: interactive guided onboarding wizard)
 
@@ -912,8 +913,10 @@ re-check them before each later move (every earlier extraction inserts a functio
   top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** Reads `HOME`, `DESKTOP_USER` (set by
   `resolve_desktop_user` in `lib/owner.sh`) and `OWNER_NOTE` (scoped local and set by
-  `plan_install_owner 1 1`). Scopes `detected_des` and `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`
-  local so `run_preflight_checks` (`lib/preflight.sh`) populates them for the Step 1 menu,
+  `plan_install_owner 1 1`). Scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`
+  and `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`
+  local so `run_preflight_checks` (`lib/preflight.sh`) populates them for the Step 1 menu and
+  Step 2 autologin note,
   and scopes `SAVED_CHOICES_*`, `SESSION_ENTRY_*`, `shared_login`/`claim_owner`/`claim_pending`/
   `install_uid`/`OWNER_NOTE`, and `SHELL_HOOK_STATUS_*` local so helper calls stay isolated from
   `main`'s outer owner-plan locals before re-entering `main`.
@@ -942,7 +945,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `resolve_desktop_user`, `plan_install_owner` (`lib/owner.sh`), and `main` (`install.sh`) |
+| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell` (`lib/shell-hooks.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `resolve_desktop_user`, `plan_install_owner` (`lib/owner.sh`), and `main` (`install.sh`) |
 
 ### `lib/login-mode.sh` (extracted: login-mode switching and privileged system path checks)
 
@@ -1432,16 +1435,17 @@ re-check them before each later move (every earlier extraction inserts a functio
   All top-level sourcing finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** reads the `install.sh` constants
   `DM_LIST`, `DISPLAY_MANAGER_LINK`, `SYSTEMD_DEFAULT_UNIT_DIRS` and `DM_STATE_FILE`, and the env
-  override `SYSTEMD_UNIT_DIRS`. Reads `UPDATE_RUN` via `${UPDATE_RUN:-0}`.
+  overrides `SYSTEMD_UNIT_DIRS`, `SDDM_CONF_DIRS`, `SDDM_CONF`, `LIGHTDM_CONF`, `GDM_CUSTOM_CONF`
+  and `LXDM_CONF`. Reads `UPDATE_RUN` via `${UPDATE_RUN:-0}`.
   `disable_display_managers` writes `install_main`'s `display_manager_disabled` through dynamic
-  scope (tests set it at top level before calling). `linked_unit_file`, `display_manager_losses`
-  and `display_manager_unit_file` write caller variables named in their arguments (`printf -v`).
+  scope (tests set it at top level before calling). `linked_unit_file`, `display_manager_losses`,
+  `display_manager_unit_file` and `dm_autologin_user` write caller variables named in their arguments (`printf -v`).
   `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback and
   its copy of the `valid_dm_unit` check (the "keep in sync" comments name each other). The module is sourced by `install.sh` only.
 - **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
   `first_invalid_dm_record_unit`, `check_dm_record_units`, `check_dm_record_handover`,
   `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
-  `check_display_manager_unit_file` and `detect_enabled_dms` never run `sudo`. When `preview == 1`,
+  `check_display_manager_unit_file`, `detect_enabled_dms` and `dm_autologin_user` never run `sudo`. When `preview == 1`,
   `record_and_disable_unit` and `disable_display_managers` print the plan and run no `sudo`.
   `--update` disables nothing. The live path, after `install_main` or `run_fix` authenticates sudo,
   runs `sudo` for the `DM_STATE_FILE` record (`record_disabled_unit`), `systemctl disable` and
@@ -1475,6 +1479,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
 | `disable_display_managers` | `preview_install` and `apply_install` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,packages,sessions,uninstall}.sh` (`tests/run.sh` and `tests/cases/{login,options-rollback,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
 | `detect_enabled_dms` (Run 3) | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
+| `dm_autologin_user` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `SDDM_CONF_DIRS`, `SDDM_CONF`, `LIGHTDM_CONF`, `GDM_CUSTOM_CONF`, `LXDM_CONF`; writes caller variable named in `$2` (`printf -v`) or stdout |
 
 ### `lib/owner.sh` (extracted: desktop account identity and machine login owner)
 

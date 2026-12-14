@@ -7,14 +7,17 @@
 run_preflight() {
   local detected_des=()
   local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  local _PREFLIGHT_DM_AUTOLOGIN_DM="" _PREFLIGHT_DM_AUTOLOGIN_USER=""
   run_preflight_checks "$@"
 }
 
-# Fill the caller's detected_des and _CUSTOM_SESSION_* arrays during preflight for reuse by the guided menu.
+# Fill the caller's detected_des, _CUSTOM_SESSION_* and _PREFLIGHT_DM_AUTOLOGIN_* state during preflight for reuse by the guided menu.
 run_preflight_checks() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
   _DIAG_CHECKS=()
+  _PREFLIGHT_DM_AUTOLOGIN_DM=""
+  _PREFLIGHT_DM_AUTOLOGIN_USER=""
 
   local blockers=0 warnings=0 diag_msg="" install_cmd=""
   install_cmd="$(script_cmd install.sh)"
@@ -147,6 +150,20 @@ run_preflight_checks() {
       diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
     else
       diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
+    fi
+
+    if [[ -n "$current_user" && ${#enabled_dms[@]} -gt 0 ]]; then
+      local enabled_dm dm_auto_user=""
+      for enabled_dm in "${enabled_dms[@]}"; do
+        if dm_autologin_user "$enabled_dm" dm_auto_user && [[ "$dm_auto_user" == "$current_user" ]]; then
+          _PREFLIGHT_DM_AUTOLOGIN_DM="$enabled_dm"
+          _PREFLIGHT_DM_AUTOLOGIN_USER="$dm_auto_user"
+          printf -v diag_msg '%s logs %s in without a password; to keep that on TTY1: %s --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it' \
+            "$enabled_dm" "$dm_auto_user" "$install_cmd"
+          diag_record_check "$json_mode" "Display manager autologin" "info" "$diag_msg" "$diag_msg"
+          break
+        fi
+      done
     fi
   else
     diag_record_check "$json_mode" "getty@tty1.service" "skipped" "systemctl unavailable"
@@ -431,6 +448,12 @@ run_preflight_checks() {
       print_json_string_array "enabled_display_managers"
     fi
     printf ',\n'
+    if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" ]]; then
+      printf '  "display_manager_autologin": {"display_manager": %s, "user": %s},\n' \
+        "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_DM")" "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_USER")"
+    else
+      printf '  "display_manager_autologin": null,\n'
+    fi
     printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
     printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
     if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then

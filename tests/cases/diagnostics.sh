@@ -5,6 +5,14 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
+preflight_env+=(
+  SDDM_CONF_DIRS="$SDDM_CONF_DIRS"
+  SDDM_CONF="$SDDM_CONF"
+  LIGHTDM_CONF="$LIGHTDM_CONF"
+  GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
+  LXDM_CONF="$LXDM_CONF"
+)
+
 # --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
 # reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.
 pf_link_report=""
@@ -299,6 +307,198 @@ if [[ $pf_auto_ok -eq 1 ]]; then
   pass "install.sh --preflight warns (or reports info with no_keyring=1) when a lightXDM or foreign TTY1 autologin drop-in is active"
 else
   fail "install.sh --preflight autologin drop-in check:$pf_auto_report"
+fi
+
+# --preflight and --preflight --json report an enabled display manager's autologin only when it matches the current user,
+# reading only regular, non-symlink, readable files in the configured order without sudo.
+pf_dm_autologin_case() (
+  local root="$preflight_dir/dm_autologin_fixtures"
+  local sddm_dir="$root/sddm.conf.d" sddm_dir2="$root/sddm2.conf.d" sddm_file="$root/sddm.conf"
+  local lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
+  local out="" js="" rc=0 jrc=0 err="" want_detail=""
+  rm -rf "$root"
+  mkdir -p "$sddm_dir" "$sddm_dir2"
+  : >"$preflight_log"
+
+  run_pf_dm() {
+    local mode="$1" dm="$2"
+    shift 2
+    if [[ "$mode" == json ]]; then
+      env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+        PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM="$dm" \
+        "${preflight_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$root/json.err"
+    else
+      env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+        PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM="$dm" \
+        "${preflight_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1
+    fi
+  }
+
+  assert_dm_match() {
+    local label="$1" dm="$2"
+    shift 2
+    want_detail="$dm logs testuser in without a password; to keep that on TTY1: $CMD_INSTALL --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it"
+    rc=0 jrc=0
+    out="$(run_pf_dm prose "${dm}.service" "$@")" || rc=$?
+    js="$(run_pf_dm json "${dm}.service" "$@")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" != *"Display manager autologin: $want_detail"* || "$out" != *"Preflight: PASS"* ]] ||
+      ! JSON_OUT="$js" WANT_DM="$dm" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+dm = os.environ["WANT_DM"]
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+assert d["enabled_display_managers"] == [dm], d
+assert d["display_manager_autologin"] == {"display_manager": dm, "user": "testuser"}, d
+chk = {c["name"]: c for c in d["checks"]}["Display manager autologin"]
+assert chk["status"] == "info" and chk["detail"] == os.environ["WANT_DETAIL"], chk
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+      return 1
+    fi
+  }
+
+  assert_dm_none() {
+    local label="$1" dm_unit="$2"
+    shift 2
+    rc=0 jrc=0
+    out="$(run_pf_dm prose "$dm_unit" "$@")" || rc=$?
+    js="$(run_pf_dm json "$dm_unit" "$@")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" == *"Display manager autologin"* || "$out" == *"Permission denied"* || "$out" != *"Preflight: PASS"* ]] ||
+      ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+assert d["display_manager_autologin"] is None, d
+assert all(c["name"] != "Display manager autologin" for c in d["checks"]), d["checks"]
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+      return 1
+    fi
+  }
+
+  # 1. SDDM drop-in for current user -> prose row + JSON field.
+  printf '[Autologin]\nUser=testuser\nSession=plasma\n' >"$sddm_dir/autologin.conf"
+  assert_dm_match "sddm-current-user" sddm SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  # 2. SDDM DM not enabled -> file is not read and dm_autologin_user is not called.
+  assert_dm_none "sddm-not-enabled" "" SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  assert_dm_none "sddm-other-dm-enabled" lightdm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  local trace_file="$root/no_dm.trace"
+  env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM="" \
+    "${preflight_env[@]}" SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
+    PS4='+ ' "$preflight_bash" -x "$REPO_ROOT/install.sh" --preflight >/dev/null 2>"$trace_file" || return 1
+  if grep -Fq 'dm_autologin_user' "$trace_file"; then
+    echo "sddm-not-enabled trace unexpectedly called dm_autologin_user"
+    return 1
+  fi
+
+  # 3. Another user's name -> no row, JSON null, no leak of other username.
+  printf '[Autologin]\nUser=otheruser\n' >"$sddm_dir/autologin.conf"
+  assert_dm_none "sddm-other-user" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  if [[ "$out" == *"otheruser"* || "$js" == *"otheruser"* ]]; then
+    echo "sddm-other-user leaked username: out=$out json=$js"
+    return 1
+  fi
+
+  # 4. SDDM last-value-wins across lexical drop-ins, multiple conf dirs, and sddm.conf (plus empty clear & section isolation).
+  rm -f "$sddm_dir"/*.conf "$sddm_dir2"/*.conf "$sddm_file"
+  printf '[Autologin]\nUser=otheruser\n' >"$sddm_dir/10-first.conf"
+  printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/20-second.conf"
+  printf '[Theme]\nCurrent=breeze\nUser=wronguser\n' >"$sddm_file"
+  assert_dm_match "sddm-lexical-last-wins" sddm SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$sddm_file" || return 1
+
+  printf '[Autologin]\nUser=otheruser\n' >"$sddm_dir2/05-override.conf"
+  assert_dm_none "sddm-second-dir-wins" sddm.service SDDM_CONF_DIRS="$sddm_dir $sddm_dir2" SDDM_CONF="$sddm_file" || return 1
+
+  printf '[Autologin]\nUser=testuser\n' >"$sddm_file"
+  assert_dm_match "sddm-conf-overrides-dirs" sddm SDDM_CONF_DIRS="$sddm_dir $sddm_dir2" SDDM_CONF="$sddm_file" || return 1
+
+  printf '[Autologin]\nUser=\n' >"$sddm_file"
+  assert_dm_none "sddm-empty-clears" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$sddm_file" || return 1
+
+  rm -f "$sddm_dir"/*.conf "$sddm_file"
+  printf '[Autologin]\nUser=otheruser\nUser=testuser\n[Theme]\nUser=wronguser\n' >"$sddm_dir/10-multi.conf"
+  assert_dm_match "sddm-same-file-last-wins" sddm SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  # 5. Symlinked file, symlinked dir, unreadable file, and malformed config -> no row and no error.
+  local real_src="$root/real-autologin.conf" sym_dir="$root/sym_sddm.conf.d"
+  printf '[Autologin]\nUser=testuser\n' >"$real_src"
+  rm -f "$sddm_dir"/*.conf
+  ln -s "$real_src" "$sddm_dir/autologin.conf"
+  assert_dm_none "sddm-symlink-dropin" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  rm -f "$sddm_dir/autologin.conf"
+
+  ln -s "$real_src" "$root/sddm-link.conf"
+  assert_dm_none "sddm-symlink-conf" sddm.service SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/sddm-link.conf" || return 1
+
+  mkdir -p "$root/real-dir"
+  printf '[Autologin]\nUser=testuser\n' >"$root/real-dir/autologin.conf"
+  ln -s "$root/real-dir" "$sym_dir"
+  assert_dm_none "sddm-symlink-dir" sddm.service SDDM_CONF_DIRS="$sym_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  assert_dm_none "sddm-symlink-dir-slash" sddm.service SDDM_CONF_DIRS="$sym_dir/" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  if [[ $EUID -ne 0 ]]; then
+    printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/unreadable.conf"
+    chmod 000 "$sddm_dir/unreadable.conf"
+    assert_dm_none "sddm-unreadable-dropin" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || {
+      chmod 600 "$sddm_dir/unreadable.conf"
+      return 1
+    }
+    chmod 600 "$sddm_dir/unreadable.conf"
+    rm -f "$sddm_dir/unreadable.conf"
+
+    printf '[Autologin]\nUser=testuser\n' >"$sddm_file"
+    chmod 000 "$sddm_file"
+    assert_dm_none "sddm-unreadable-conf" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$sddm_file" || {
+      chmod 600 "$sddm_file"
+      return 1
+    }
+    chmod 600 "$sddm_file"
+    rm -f "$sddm_file"
+  fi
+
+  printf '[Autologin\nUser=testuser\n' >"$sddm_dir/malformed.conf"
+  assert_dm_none "sddm-malformed-section" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  printf '[Autologin]\nUser=testuser;evil\n' >"$sddm_dir/malformed.conf"
+  assert_dm_none "sddm-malformed-user" sddm.service SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+
+  # 6. LightDM ([Seat:*] and [SeatDefaults], ignoring autologin-user-timeout and comments).
+  printf '[Seat:*]\n#autologin-user=otheruser\nautologin-user=testuser\nautologin-user-timeout=0\n' >"$lightdm_file"
+  assert_dm_match "lightdm-seat-star" lightdm LIGHTDM_CONF="$lightdm_file" || return 1
+  printf '[SeatDefaults]\nautologin-user = testuser\n' >"$lightdm_file"
+  assert_dm_match "lightdm-seat-defaults" lightdm LIGHTDM_CONF="$lightdm_file" || return 1
+  printf '[Seat:*]\n#autologin-user=testuser\n' >"$lightdm_file"
+  assert_dm_none "lightdm-commented" lightdm.service LIGHTDM_CONF="$lightdm_file" || return 1
+
+  # 7. GDM ([daemon] AutomaticLoginEnable=true/True + AutomaticLogin=, either order; false/missing ignored).
+  printf '[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=testuser\n' >"$gdm_file"
+  assert_dm_match "gdm-enabled" gdm GDM_CUSTOM_CONF="$gdm_file" || return 1
+  printf '[daemon]\nAutomaticLogin=testuser\nAutomaticLoginEnable=true\n' >"$gdm_file"
+  assert_dm_match "gdm-reverse-order" gdm GDM_CUSTOM_CONF="$gdm_file" || return 1
+  printf '[daemon]\nAutomaticLoginEnable=false\nAutomaticLogin=testuser\n' >"$gdm_file"
+  assert_dm_none "gdm-disabled" gdm.service GDM_CUSTOM_CONF="$gdm_file" || return 1
+  printf '[daemon]\nAutomaticLogin=testuser\n' >"$gdm_file"
+  assert_dm_none "gdm-missing-enable" gdm.service GDM_CUSTOM_CONF="$gdm_file" || return 1
+
+  # 8. LXDM ([base] autologin=, ignoring comments).
+  printf '[base]\n# autologin=otheruser\nautologin=testuser\n' >"$lxdm_file"
+  assert_dm_match "lxdm-enabled" lxdm LXDM_CONF="$lxdm_file" || return 1
+  printf '[base]\n# autologin=testuser\n' >"$lxdm_file"
+  assert_dm_none "lxdm-commented" lxdm.service LXDM_CONF="$lxdm_file" || return 1
+)
+if pf_dm_auto_out="$(pf_dm_autologin_case 2>&1)"; then
+  pass "install.sh --preflight and --preflight --json report enabled display-manager autologin for the current user only"
+else
+  fail "install.sh --preflight display-manager autologin: $pf_dm_auto_out"
 fi
 
 doctor_dir="$TMP_DIR/doctor_test"

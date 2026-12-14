@@ -9,6 +9,7 @@ run_guided_wizard() {
   resolve_desktop_user || return 1
   local detected_des=()
   local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  local _PREFLIGHT_DM_AUTOLOGIN_DM="" _PREFLIGHT_DM_AUTOLOGIN_USER=""
   if ! run_preflight_checks; then
     log "Preflight checks failed; resolve the blocker(s) above before running --guided."
     return 1
@@ -235,16 +236,25 @@ run_guided_wizard() {
   plan_install_owner 1 1 || return 1
 
   local chosen_keyring="" chosen_no_keyring="" chosen_login=""
+  local dm_autologin_dm="" dm_autologin_suffix=""
+  if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" && -n "$DESKTOP_USER" && "$_PREFLIGHT_DM_AUTOLOGIN_USER" == "$DESKTOP_USER" ]]; then
+    dm_autologin_dm="$_PREFLIGHT_DM_AUTOLOGIN_DM"
+    dm_autologin_suffix=" (matches your current $dm_autologin_dm autologin)"
+  fi
   if [[ $shared_login -eq 0 ]]; then
     printf '\n%s\nSkipping login and keyring settings (home files only).\n' "$OWNER_NOTE"
   elif [[ "$chosen_kind" == custom ]]; then
     chosen_login=--password-login
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_entry"
+      if [[ -n "$dm_autologin_dm" ]]; then
+        printf 'Note: %s currently logs %s in without a password; pick 4 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
+          "$dm_autologin_dm" "$DESKTOP_USER"
+      fi
       printf '  1) Password login at TTY1 + GNOME Keyring auto-unlock (default)\n'
       printf '  2) Password login at TTY1 + KWallet auto-unlock (--keyring kwallet)\n'
       printf '  3) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
-      printf '  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)\n'
+      printf '  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
       printf 'Choice [1-4, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
@@ -268,9 +278,13 @@ run_guided_wizard() {
     [[ "$chosen_de" == plasma ]] && unlock_label="KWallet"
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_de"
+      if [[ -n "$dm_autologin_dm" ]]; then
+        printf 'Note: %s currently logs %s in without a password; pick 3 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
+          "$dm_autologin_dm" "$DESKTOP_USER"
+      fi
       printf '  1) Password login at TTY1 + %s auto-unlock (recommended)\n' "$unlock_label"
       printf '  2) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
-      printf '  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)\n'
+      printf '  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
       printf 'Choice [1-3, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."

@@ -397,3 +397,111 @@ detect_enabled_dms() {
     printf '%s\n' "${enabled_dms[@]}"
   fi
 }
+
+# Read the configured autologin user for display manager $1 into $2 (or stdout when omitted).
+# Reads only regular, non-symlink, readable files at the known config paths without sudo.
+# Returns 0 when a valid user is configured, 1 otherwise (leaving $2 empty).
+dm_autologin_user() {
+  local LC_ALL=C
+  local dm="${1:-}" out_var="${2:-}" user="" conf_dir conf_file
+  [[ -z "$out_var" ]] || printf -v "$out_var" '%s' ""
+
+  local -a files=()
+  case "$dm" in
+    sddm)
+      local -a conf_dirs=()
+      read -r -a conf_dirs <<<"${SDDM_CONF_DIRS:-/usr/lib/sddm/sddm.conf.d /etc/sddm.conf.d}"
+      for conf_dir in "${conf_dirs[@]}"; do
+        conf_dir="${conf_dir%/}"
+        [[ -n "$conf_dir" ]] || conf_dir="/"
+        [[ ! -L "$conf_dir" && -d "$conf_dir" && -r "$conf_dir" && -x "$conf_dir" ]] || continue
+        for conf_file in "$conf_dir"/*.conf; do
+          [[ ! -L "$conf_file" && -f "$conf_file" && -r "$conf_file" ]] || continue
+          files+=("$conf_file")
+        done
+      done
+      conf_file="${SDDM_CONF:-/etc/sddm.conf}"
+      if [[ ! -L "$conf_file" && -f "$conf_file" && -r "$conf_file" ]]; then
+        files+=("$conf_file")
+      fi
+      ;;
+    lightdm)
+      conf_file="${LIGHTDM_CONF:-/etc/lightdm/lightdm.conf}"
+      if [[ ! -L "$conf_file" && -f "$conf_file" && -r "$conf_file" ]]; then
+        files+=("$conf_file")
+      fi
+      ;;
+    gdm)
+      conf_file="${GDM_CUSTOM_CONF:-/etc/gdm/custom.conf}"
+      if [[ ! -L "$conf_file" && -f "$conf_file" && -r "$conf_file" ]]; then
+        files+=("$conf_file")
+      fi
+      ;;
+    lxdm)
+      conf_file="${LXDM_CONF:-/etc/lxdm/lxdm.conf}"
+      if [[ ! -L "$conf_file" && -f "$conf_file" && -r "$conf_file" ]]; then
+        files+=("$conf_file")
+      fi
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+
+  [[ ${#files[@]} -gt 0 ]] || return 1
+
+  local file line section key val gdm_enable="" gdm_user=""
+  local section_re='^\[([^][]+)\]$'
+  for file in "${files[@]}"; do
+    section=""
+    {
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -n "$line" && "$line" != \#* && "$line" != \;* ]] || continue
+        if [[ "$line" == \[* ]]; then
+          if [[ "$line" =~ $section_re ]]; then
+            section="${BASH_REMATCH[1]}"
+          else
+            section=""
+          fi
+          continue
+        fi
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        key="${key%"${key##*[![:space:]]}"}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case "$dm:$section:$key" in
+          sddm:Autologin:User) user="$val" ;;
+          lightdm:"Seat:*":autologin-user | lightdm:SeatDefaults:autologin-user) user="$val" ;;
+          gdm:daemon:AutomaticLoginEnable) gdm_enable="${val,,}" ;;
+          gdm:daemon:AutomaticLogin) gdm_user="$val" ;;
+          lxdm:base:autologin) user="$val" ;;
+        esac
+      done <"$file"
+    } 2>/dev/null || true
+  done
+
+  if [[ "$dm" == gdm ]]; then
+    if [[ "$gdm_enable" == true ]]; then
+      user="$gdm_user"
+    else
+      user=""
+    fi
+  fi
+
+  # Allow only portable passwd usernames (spelled out so locale ranges never drift).
+  if [[ -z "$user" || "$user" == -* || "$user" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
+    return 1
+  fi
+
+  if [[ -n "$out_var" ]]; then
+    printf -v "$out_var" '%s' "$user"
+  else
+    printf '%s\n' "$user"
+  fi
+  return 0
+}
