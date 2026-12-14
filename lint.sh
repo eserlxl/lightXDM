@@ -24,6 +24,7 @@ scripts=(
   lib/paths.sh
   lib/display-managers.sh
   lib/owner.sh
+  lib/verify-session.sh
   lib/pam.sh
   lib/choices.sh
   lib/dotfiles.sh
