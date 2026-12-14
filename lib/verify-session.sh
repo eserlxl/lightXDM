@@ -61,6 +61,27 @@ check_keyring_unlocked() {
   return "$result"
 }
 
+# Query gpgconf or gpg-connect-agent with the session's HOME and GNUPGHOME.
+_verify_session_gpg_query() {
+  # gpg finds the session's agent socket from the HOME and GNUPGHOME strings, so ask with the session's,
+  # not with the ones follow_home_link moved to the real directory (a local of an exported name stays exported).
+  local HOME="${HOME_LINK_SESSION_HOME:-$HOME}" GNUPGHOME="${HOME_LINK_SESSION_GNUPGHOME-${GNUPGHOME-}}"
+  case "$1" in
+    ssh-socket)
+      gpgconf --list-dirs agent-ssh-socket 2>/dev/null
+      ;;
+    startup-env)
+      (
+        set -o pipefail
+        gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye </dev/null 2>/dev/null | tr '\0' '\n'
+      )
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 # Verify the live desktop session (TTY1, session type against saved template, keyring unlock, power-off, gpg-agent display, and activation display).
 run_verify_session() {
   local LC_ALL=C json_mode=0
@@ -290,7 +311,7 @@ run_verify_session() {
     gpg_detail="SSH_AUTH_SOCK is not set to gpg-agent's SSH socket"
   else
     local gpg_ssh_sock="" gpg_var="" gpg_expected_val=""
-    gpg_ssh_sock="$(gpgconf --list-dirs agent-ssh-socket 2>/dev/null)" || gpg_ssh_sock=""
+    gpg_ssh_sock="$(_verify_session_gpg_query ssh-socket)" || gpg_ssh_sock=""
     gpg_ssh_sock="${gpg_ssh_sock%$'\r'}"
     if [[ -z "$gpg_ssh_sock" || "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
       gpg_status="skip"
@@ -308,10 +329,7 @@ run_verify_session() {
 
     if [[ -n "$gpg_var" ]]; then
       local gpg_out="" gpg_rc=0
-      gpg_out="$(
-        set -o pipefail
-        gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye </dev/null 2>/dev/null | tr '\0' '\n'
-      )" || gpg_rc=$?
+      gpg_out="$(_verify_session_gpg_query startup-env)" || gpg_rc=$?
       if [[ $gpg_rc -ne 0 ]]; then
         gpg_status="skip"
         gpg_detail="gpg-agent is not running"

@@ -1367,7 +1367,7 @@ shrinks `run_doctor`).
   `lib/choices.sh`, `lib/status.sh`, `lib/doctor.sh`, `lib/repair.sh` and `lib/shell-hooks.sh`
   read them. `follow_home_link` rewrites `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
   `XDG_DATA_HOME` and `GNUPGHOME` (`printf -v`). It also writes `HOME_LINK_SESSION_HOME` and
-  `HOME_LINK_SESSION_GNUPGHOME`, which `lib/gpg.sh` reads. It reads `HOME_LINK_REAL` and
+  `HOME_LINK_SESSION_GNUPGHOME`, which `lib/gpg.sh` and `lib/verify-session.sh` read. It reads `HOME_LINK_REAL` and
   `HOME_LINK_ISSUE` from `home_link_is_trusted` (`lib/common.sh`).
 - **Preview outputs & privileges:** never runs `sudo`. Every function only inspects paths or
   prints a remedy; `follow_home_link` changes shell variables only.
@@ -1381,7 +1381,7 @@ shrinks `run_doctor`).
     `check_dotfile_dir_writable` (read by `lib/choices.sh`, `lib/status.sh`, `lib/doctor.sh`,
     `lib/repair.sh` and `lib/shell-hooks.sh`).
   - `# shellcheck disable=SC2034` on the `HOME_LINK_SESSION_HOME`/`HOME_LINK_SESSION_GNUPGHOME`
-    assignment in `follow_home_link` (read by `lib/gpg.sh`).
+    assignment in `follow_home_link` (read by `lib/gpg.sh` and `lib/verify-session.sh`).
   Whole-`lib/` copy/symlink fixtures auto-include `lib/paths.sh`. `set_owner_cli_case`'s
   `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
   and symlinks the other `lib/*.sh`; it is unaffected: `--set-owner` returns before `install_main` calls `follow_home_link`, so
@@ -1631,19 +1631,24 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   All top-level sourcing finishes before `main "$@"` invokes either function. Installer-only:
   `uninstall.sh` and `enable-autologin.sh` never source it.
 - **Entry-script settings, globals & env vars:** `check_keyring_unlocked` reads or writes no
-  globals. `run_verify_session` reads the `install.sh` `readonly` constant `LOGIN_FILE` and env
+  globals. `_verify_session_gpg_query` reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME` and
+  `HOME_LINK_SESSION_GNUPGHOME` (set by `follow_home_link` in `lib/paths.sh`) so `gpgconf` and
+  `gpg-connect-agent` query the session's original homedir under a trusted home link.
+  `run_verify_session` reads the `install.sh` `readonly` constant `LOGIN_FILE` and env
   vars `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_AUTH_SOCK` and `PKCHECK_BIN`
-  (default `pkcheck`). It scopes `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`,
+  (default `pkcheck`, plus `GNUPGHOME`, `HOME_LINK_SESSION_HOME` and `HOME_LINK_SESSION_GNUPGHOME`
+  via `_verify_session_gpg_query`). It scopes `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`,
   `SAVED_CHOICES_KEYRING` and `SAVED_CHOICES_NO_KEYRING` local for `read_install_choices`
   (`lib/choices.sh`), reading only `SAVED_CHOICES_DE` and `SAVED_CHOICES_NO_KEYRING`.
-- **Outputs & privileges:** Both functions are read-only and never run `sudo` (`install_main`
-  refuses `EUID -eq 0` before calling them). Each emits prose or `--json` stdout.
-  `check_keyring_unlocked` queries the user D-Bus via `busctl --user --auto-start=no` (returning
-  `0` unlocked, `1` locked, `2` unavailable); `run_verify_session` inspects `loginctl`,
-  `check_keyring_unlocked`, `$pkcheck_bin`, `gpgconf`/`gpg-connect-agent` (`gpg_agent_display`),
-  and `systemctl --user show-environment` (`activation_display`, checking that `WAYLAND_DISPLAY`
-  or `DISPLAY` matches the systemd user environment for portals and D-Bus-activated services)
-  (returning `0` pass, `1` failure).
+- **Outputs & privileges:** All functions in this module are read-only and never run `sudo`
+  (`install_main` refuses `EUID -eq 0` before calling them). Each entry point emits prose or
+  `--json` stdout. `check_keyring_unlocked` queries the user D-Bus via
+  `busctl --user --auto-start=no` (returning `0` unlocked, `1` locked, `2` unavailable);
+  `run_verify_session` inspects `loginctl`, `check_keyring_unlocked`, `$pkcheck_bin`,
+  `gpgconf`/`gpg-connect-agent` (`gpg_agent_display`, via `_verify_session_gpg_query` with
+  `--no-autostart`), and `systemctl --user show-environment` (`activation_display`, checking that
+  `WAYLAND_DISPLAY` or `DISPLAY` matches the systemd user environment for portals and
+  D-Bus-activated services) (returning `0` pass, `1` failure).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/verify-session.sh` (`0644`, tracked as
   `100644`, auto-packaged by `aur/aurgen.install.yaml`'s `lib:` section and verified by
   `check_launcher_paths` as a module sourced by `install.sh`); listed in `lint.sh` `scripts=()`
@@ -1665,7 +1670,8 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `check_keyring_unlocked` | `run_verify_session`, `install_main` (`install.sh`, `--check-keyring`), CLI tests in `tests/cases/sessions.sh` and `tests/qemu/vmtest.py` | None (calls `json_str`, `json_str_or_null`, `log` in `lib/common.sh` and `busctl`) |
-| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/sessions.sh` and `tests/cases/cli.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_AUTH_SOCK`, `PKCHECK_BIN`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin`, `gpgconf`, `gpg-connect-agent`, `systemctl` |
+| `_verify_session_gpg_query` | `run_verify_session` | Reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_GNUPGHOME` (restores session env locally for `gpgconf --list-dirs agent-ssh-socket` and `gpg-connect-agent --no-autostart`) |
+| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/sessions.sh`, `tests/cases/cli.sh` and `tests/cases/diagnostics.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_AUTH_SOCK`, `PKCHECK_BIN`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME` (the last three via `_verify_session_gpg_query`); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `_verify_session_gpg_query`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin`, `gpgconf`, `gpg-connect-agent`, `systemctl` |
 
 ### Wave 6 (planned)
 

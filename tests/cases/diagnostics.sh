@@ -4483,17 +4483,33 @@ cat >"$sym_home_dir/bin/sudo" <<'EOF'
 printf 'sudo %s\n' "$*" >>"${SYM_HOME_SUDO_LOG:?}"
 exit 1
 EOF
-# Records the HOME and GNUPGHOME the gpg-agent reload asks with.
+# Records the HOME and GNUPGHOME gpgconf asks with, and derives agent-ssh-socket from GNUPGHOME.
 cat >"$sym_home_dir/bin/gpgconf" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s|%s\n' "$*" "$HOME" "${GNUPGHOME-unset}" >>"${SYM_HOME_GPGCONF_LOG:?}"
+if [[ "${1:-}" == "--list-dirs" && "${2:-}" == "agent-ssh-socket" ]]; then
+  printf '%s/S.gpg-agent.ssh\n' "${GNUPGHOME:-$HOME/.gnupg}"
+fi
 EOF
+# Records the HOME and GNUPGHOME gpg-connect-agent asks with and answers only when GNUPGHOME matches SSH_AUTH_SOCK.
+cat >"$sym_home_dir/bin/gpg-connect-agent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$*" "$HOME" "${GNUPGHOME-unset}" >>"${SYM_HOME_GPG_AGENT_LOG:?}"
+if [[ "${GNUPGHOME:-$HOME/.gnupg}/S.gpg-agent.ssh" != "${SSH_AUTH_SOCK:-}" ]]; then
+  exit 1
+fi
+printf 'D GPG_TTY=/dev/tty1\000\nD WAYLAND_DISPLAY=wayland-1\000\nOK\n'
+EOF
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$sym_home_dir/bin/loginctl"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sym_home_dir/bin/pinentry-gnome3"
-chmod +x "$sym_home_dir/bin/sudo" "$sym_home_dir/bin/gpgconf" "$sym_home_dir/bin/pinentry-gnome3"
+chmod +x "$sym_home_dir/bin/sudo" "$sym_home_dir/bin/gpgconf" "$sym_home_dir/bin/gpg-connect-agent" \
+  "$sym_home_dir/bin/loginctl" "$sym_home_dir/bin/pinentry-gnome3"
 # install.sh as testuser through the link; SYM_HOME_HOME and SYM_HOME_SEAM (empty: none) replace HOME and the seam.
 run_sym_home() {
   env -u SUDO_USER HOME="${SYM_HOME_HOME:-$sym_home_link}" USER=testuser LIGHTXDM_TRUSTED_ROOT="${SYM_HOME_SEAM-$sym_home_dir}" \
     SYM_HOME_SUDO_LOG="$sym_home_dir/sudo.log" SYM_HOME_GPGCONF_LOG="$sym_home_dir/gpgconf.log" \
+    SYM_HOME_GPG_AGENT_LOG="$sym_home_dir/gpg-agent.log" \
+    LOGIN_FILE="${SYM_HOME_LOGIN_FILE:-$LOGIN_FILE}" PAM_KEYRING_STATE="${SYM_HOME_PAM_KEYRING_STATE:-$PAM_KEYRING_STATE}" \
     PATH="$sym_home_dir/bin:$PATH" bash "$REPO_ROOT/install.sh" "$@" 2>&1
 }
 sym_home_report=""
@@ -4709,6 +4725,61 @@ if [[ -z "$sym_home_report" ]]; then
   pass "every mode follows a symlinked \$HOME root alone controls to the real directory, with the variables under it"
 else
   fail "trusted symlinked \$HOME:$sym_home_report"
+fi
+
+# --verify-session's gpg-agent display check asks gpgconf and gpg-connect-agent with the session's HOME and GNUPGHOME.
+if [[ $EUID -eq 0 ]]; then
+  skip "--verify-session gpg-agent display check under a trusted home link (requires a non-root user)"
+else
+  sym_vs_report=""
+  : >"$sym_home_dir/no-pam-login"
+  sym_vs_before="$(ls -A "$sym_home_real")"
+  : >"$sym_home_dir/gpgconf.log"
+  : >"$sym_home_dir/gpg-agent.log"
+  sym_vs_sock="$sym_home_link/.gnupg-custom/S.gpg-agent.ssh"
+  sym_vs_rc=0
+  sym_vs_out="$(
+    unset XDG_SESSION_ID DISPLAY
+    export GNUPGHOME="$sym_home_link/.gnupg-custom" SSH_AUTH_SOCK="$sym_vs_sock" WAYLAND_DISPLAY=wayland-1 \
+      SYM_HOME_LOGIN_FILE="$sym_home_dir/no-pam-login" SYM_HOME_PAM_KEYRING_STATE="$sym_home_dir/no-pam-keyring" \
+      PKCHECK_BIN=/nonexistent STUB_SYSTEMCTL_EXIT=1
+    run_sym_home --verify-session
+  )" || sym_vs_rc=$?
+  sym_vs_gc="$(cat "$sym_home_dir/gpgconf.log")"
+  sym_vs_ga="$(cat "$sym_home_dir/gpg-agent.log")"
+  sym_vs_after="$(ls -A "$sym_home_real")"
+  if [[ $sym_vs_rc -ne 0 || "$sym_vs_out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$sym_vs_out" == *"GPG agent display: skip"* || "$sym_vs_after" != "$sym_vs_before" ||
+    -e "$sym_home_real/.gnupg-custom" || -e "$sym_home_dir/sudo.log" ||
+    "$sym_vs_gc" != "--list-dirs agent-ssh-socket|$sym_home_link|$sym_home_link/.gnupg-custom" ||
+    "$sym_vs_ga" != "--no-autostart GETINFO std_startup_env /bye|$sym_home_link|$sym_home_link/.gnupg-custom" ]]; then
+    sym_vs_report+=" [GNUPGHOME custom: rc=$sym_vs_rc, out=$sym_vs_out, gpgconf=$sym_vs_gc, agent=$sym_vs_ga]"
+  fi
+  : >"$sym_home_dir/gpgconf.log"
+  : >"$sym_home_dir/gpg-agent.log"
+  sym_vs_rc=0
+  sym_vs_out="$(
+    unset XDG_SESSION_ID DISPLAY GNUPGHOME
+    export SSH_AUTH_SOCK="$sym_home_link/.gnupg/S.gpg-agent.ssh" WAYLAND_DISPLAY=wayland-1 \
+      SYM_HOME_LOGIN_FILE="$sym_home_dir/no-pam-login" SYM_HOME_PAM_KEYRING_STATE="$sym_home_dir/no-pam-keyring" \
+      PKCHECK_BIN=/nonexistent STUB_SYSTEMCTL_EXIT=1
+    run_sym_home --verify-session
+  )" || sym_vs_rc=$?
+  sym_vs_gc="$(cat "$sym_home_dir/gpgconf.log")"
+  sym_vs_ga="$(cat "$sym_home_dir/gpg-agent.log")"
+  sym_vs_after="$(ls -A "$sym_home_real")"
+  if [[ $sym_vs_rc -ne 0 || "$sym_vs_out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$sym_vs_out" == *"GPG agent display: skip"* || "$sym_vs_after" != "$sym_vs_before" ||
+    -e "$sym_home_dir/sudo.log" ||
+    "$sym_vs_gc" != "--list-dirs agent-ssh-socket|$sym_home_link|unset" ||
+    "$sym_vs_ga" != "--no-autostart GETINFO std_startup_env /bye|$sym_home_link|unset" ]]; then
+    sym_vs_report+=" [GNUPGHOME unset: rc=$sym_vs_rc, out=$sym_vs_out, gpgconf=$sym_vs_gc, agent=$sym_vs_ga]"
+  fi
+  if [[ -z "$sym_vs_report" ]]; then
+    pass "--verify-session queries gpg-agent display with the session's HOME and GNUPGHOME under a trusted home link"
+  else
+    fail "--verify-session gpg-agent display under trusted home link:$sym_vs_report"
+  fi
 fi
 
 # Symlinked ancestors along $HOME and $TARGET_HOME follow the same trust policy as a final home link:
