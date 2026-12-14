@@ -80,10 +80,11 @@ run_doctor() {
     home_wait=" once the Home directory check passes"
   fi
   # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
-  # below fails on, so a remedy naming either applies once that check passes too; ${dm_wait:-$home_wait} words it. When
-  # that check's remedy unmasks a display manager masked for this boot only, they run once it is unmasked: the unit is
-  # then enabled, which they disable (and the check fails until they do).
-  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait=""
+  # below fails on, or while an enabled display manager is blocked by an invalid DM_STATE_FILE line, so a remedy naming
+  # either applies once that check passes too; ${dm_wait:-$home_wait} words it. When that check's remedy unmasks a
+  # display manager masked for this boot only, they run once it is unmasked: the unit is then enabled, which they
+  # disable (and the check fails until they do).
+  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait="" dm_record_blocks=0
   if command -v systemctl >/dev/null 2>&1; then
     local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
     dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
@@ -99,6 +100,7 @@ run_doctor() {
       # uninstall.sh refuses the whole record on the first line whose unit fails valid_dm_unit.
       if dm_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
         printf -v dm_state_bad '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_unit"
+        dm_record_blocks=1
       fi
       while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
         [[ -n "$dm_unit" ]] || continue
@@ -108,6 +110,7 @@ run_doctor() {
           enabled_dms+=("$dm_short")
         fi
       done < <(recorded_dm_units "$dm_state_content")
+      [[ ${#enabled_dms[@]} -gt 0 ]] || dm_record_blocks=0
     elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
       dm_state_unreadable=1
     fi
@@ -116,10 +119,10 @@ run_doctor() {
       dm_unit_fix="point the unit link directly at a regular file with the same unit name before retrying"
     fi
   fi
-  if [[ -n "$dm_unit_what" ]]; then
+  if [[ -n "$dm_unit_what" || $dm_record_blocks -eq 1 ]]; then
     dm_wait=" once the Display managers check passes"
     [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
-    [[ -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
+    [[ $dm_record_blocks -eq 1 || -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
   fi
 
   local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0

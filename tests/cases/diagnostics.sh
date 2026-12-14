@@ -2007,6 +2007,64 @@ if [[ $dm_rec_rc -eq 0 || "$dm_rec_out" != *"Display managers: FAIL ($doctor_etc
   doctor_report+=" dm-record-preflight-rank-unit-file rc=$dm_rec_rc out=[$dm_rec_out];"
 fi
 rm -f "$doctor_dir/sudo.log" "$doctor_dir/dm_rec.err"
+# While the invalid DM_STATE_FILE line blocks a handover (with an enabled display manager), --doctor's --fix and
+# install remedies wait for the Display managers check (and combine with the Home directory check when refused); with
+# no enabled display manager they do not.
+rm -f "$doctor_home/.gpg-agent-gnome"
+for dm_rec_lightdm in enabled disabled; do
+  doc_rc=0
+  doc_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$dm_rec_lightdm" == enabled ]]; then
+    if [[ $doc_rc -ne 1 ||
+      "$doc_out" != *"Display managers: FAIL (lightdm enabled ($dm_rec_detail))"* ||
+      "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix once the Display managers check passes)"* ]]; then
+      doctor_ok=0
+      doctor_report+=" dm-record-invalid-unit-wait-enabled rc=$doc_rc out=[$doc_out];"
+    fi
+  else
+    if [[ $doc_rc -ne 1 ||
+      "$doc_out" != *"Display managers: FAIL ($dm_rec_detail)"* ||
+      "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix)"* ||
+      "$doc_out" == *" once the Display managers check passes"* ]]; then
+      doctor_ok=0
+      doctor_report+=" dm-record-invalid-unit-wait-disabled rc=$doc_rc out=[$doc_out];"
+    fi
+  fi
+done
+# With a runtime-masked display-manager.service link alongside a blocking invalid record, remedies still wait for the
+# Display managers check rather than unmasking alone.
+mkdir -p "$doctor_dir/dm_rec_units"
+printf '[Service]\nExecStart=/usr/bin/sddm\n[Install]\nAlias=display-manager.service\n' >"$doctor_dir/dm_rec_units/sddm.service"
+ln -s -- "$doctor_dir/dm_rec_units/sddm.service" "$doctor_etc/systemd/system/display-manager.service"
+doc_rc=0
+doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_dir/dm_rec_units" FAKE_SDDM_STATE=masked-runtime FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -rf "$doctor_dir/dm_rec_units" "$doctor_etc/systemd/system/display-manager.service"
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"Display managers: FAIL (lightdm enabled ($dm_rec_detail))"* ||
+  "$doc_out" != *"Helper dotfiles: FAIL ($doctor_home/.gpg-agent-gnome is missing — inspect or restore with: $CMD_INSTALL --fix once the Display managers check passes)"* ||
+  "$doc_out" == *"sddm.service is unmasked"* ]]; then
+  doctor_ok=0
+  doctor_report+=" dm-record-invalid-unit-wait-mask rc=$doc_rc out=[$doc_out];"
+fi
+install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$doctor_home/.gpg-agent-gnome"
+mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/dm_rec_choices_target"
+ln -s "$doctor_dir/dm_rec_choices_target" "$doctor_state/lightxdm/install-choices"
+for dm_rec_lightdm in enabled disabled; do
+  doc_rc=0
+  doc_out="$(FAKE_LIGHTDM_STATE="$dm_rec_lightdm" doctor_home="$doctor_dir/missing_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ "$dm_rec_lightdm" == enabled ]]; then
+    dm_rec_wait=" once the Home directory and Display managers checks pass"
+  else
+    dm_rec_wait=" once the Home directory check passes"
+  fi
+  if [[ $doc_rc -ne 1 ||
+    "$doc_out" != *"Install choices: FAIL ($doctor_state/lightxdm/install-choices is a symlink; re-run $CMD_INSTALL --de <id>$dm_rec_wait)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" dm-record-invalid-unit-home-wait-$dm_rec_lightdm rc=$doc_rc out=[$doc_out];"
+  fi
+done
+rm -f "$doctor_state/lightxdm/install-choices"
+mv "$doctor_dir/dm_rec_choices_target" "$doctor_state/lightxdm/install-choices"
 printf 'sddm.service\t%s\n\nlightdm.service\n' "$doctor_etc/sddm.service" >"$dm_rec_file"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
