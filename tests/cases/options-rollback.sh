@@ -1263,10 +1263,17 @@ EOF
         ;;
       paused)
         snippet_title="$snippet_shell TTY1 snippet respects no-autostart"
-        if [[ $snippet_status -eq 0 && ! -e "$case_home/session-started" && ! -e "$case_home/startx-started" ]]; then
+        snippet_hint_cmd="install.sh"
+        if PATH="$snippet_dir/bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
+          snippet_hint_cmd="lightxdm-install"
+        fi
+        if [[ $snippet_status -eq 0 && -f "$case_home/after-source" &&
+          ! -e "$case_home/session-started" && ! -e "$case_home/startx-started" && ! -e "$attempts" ]] &&
+          grep -Fxq "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $snippet_hint_cmd --doctor; restore and resume: $snippet_hint_cmd --recover" \
+            "$case_home/err"; then
           pass "$snippet_title"
         else
-          fail "$snippet_title (status=$snippet_status)"
+          fail "$snippet_title (status=$snippet_status, err=$(<"$case_home/err"))"
         fi
         ;;
       startx_*)
@@ -1431,6 +1438,11 @@ EOF
     zsh_err="$(cat "$err_file" 2>/dev/null || true)"
   }
 
+  zsh_host_cmd="install.sh"
+  if PATH="$zsh_bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
+    zsh_host_cmd="lightxdm-install"
+  fi
+  zsh_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor"
   zsh_attempts="$zsh_home/.local/state/lightxdm/startx-attempts"
   mkdir -p "${zsh_attempts%/*}"
   printf -v zsh_now '%(%s)T' -1
@@ -1438,7 +1450,7 @@ EOF
   run_zsh_tty1
   if [[ $zsh_status -eq 0 && -z "$zsh_log" && -z "$zsh_err" ]] &&
     [[ -f "$zsh_home/.config/lightxdm/no-autostart" && ! -s "$zsh_attempts" ]] &&
-    [[ "$zsh_out" == *"TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."* ]] &&
+    [[ "$zsh_out" == *"$zsh_pause_msg"* ]] &&
     [[ "$zsh_out" == *$'\n'"after|" ]]; then
     pass "zsh TTY1 snippet pauses after three recent attempts, clears attempts, and unsets helpers"
   else
@@ -1453,7 +1465,7 @@ EOF
     run_zsh_tty1 "" "" "$zsh_nullcmd_setup"
     if [[ $zsh_status -eq 0 && -z "$zsh_log" && -z "$zsh_err" ]] &&
       [[ -f "$zsh_home/.config/lightxdm/no-autostart" && ! -s "$zsh_attempts" ]] &&
-      [[ "$zsh_out" == *"TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume."* ]]; then
+      [[ "$zsh_out" == *"$zsh_pause_msg"* ]]; then
       pass "zsh TTY1 snippet pauses after three recent attempts with '${zsh_nullcmd_setup%;}' set before it"
     else
       fail "zsh TTY1 snippet pause under '${zsh_nullcmd_setup%;}' (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
@@ -1668,6 +1680,108 @@ EOF
   else
     fail "zsh TTY1 snippet autostart-delay key press (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
+
+  # Paused-marker and no-launcher hints go to stderr on interactive TTY1 without DISPLAY/WAYLAND_DISPLAY,
+  # name lightxdm-install when on PATH (else install.sh), never run a launcher or record an attempt, and stay
+  # quiet off TTY1, under DISPLAY/WAYLAND_DISPLAY, or in non-interactive shells.
+  zsh_hint_bin="$zsh_suite/bin_hint"
+  mkdir -p "$zsh_hint_bin"
+  cat >"$zsh_hint_bin/tty" <<'EOF'
+#!/bin/sh
+IFS= read -r device <"$HOME/tty"
+printf '%s\n' "$device"
+EOF
+  chmod +x "$zsh_hint_bin/tty"
+
+  run_zsh_hint_probe() {
+    local probe_tty="$1" probe_disp="$2" probe_wl="$3" probe_interactive="$4"
+    local -a probe_opts=(-f -o NO_UNSET -o NO_CLOBBER -o SH_WORD_SPLIT +m)
+    [[ "$probe_interactive" != 1 ]] || probe_opts+=(-o interactive)
+    local err_file="$zsh_home/zsh.err"
+    printf '%s\n' "$probe_tty" >"$zsh_home/tty"
+    : >"$zsh_home/zsh.log"
+    rm -f "$err_file"
+    zsh_status=0
+    # shellcheck disable=SC2016  # expand inside child zsh
+    zsh_out="$(timeout 20 env -i HOME="$zsh_home" PATH="$zsh_hint_bin" TERM=dumb \
+      DISPLAY="$probe_disp" WAYLAND_DISPLAY="$probe_wl" \
+      "$zsh_path" "${probe_opts[@]}" \
+      -c 'exec 2>|"$HOME/zsh.err"; source "$1"; print -r -- "after|${(j:,:)${(k)parameters[(I)_lightxdm_*]}}"' zsh "$zsh_snippet" </dev/null)" || zsh_status=$?
+    zsh_log="$(cat "$zsh_home/zsh.log")"
+    zsh_err="$(cat "$err_file" 2>/dev/null || true)"
+  }
+
+  # (a) Marker present
+  cat >"$zsh_home/.wayland-session" <<'EOF'
+#!/bin/sh
+printf 'wayland-session|%s\n' "$PATH" >>"$HOME/zsh.log"
+EOF
+  chmod 755 "$zsh_home/.wayland-session"
+  mkdir -p "$zsh_home/.config/lightxdm"
+  : >"$zsh_home/.config/lightxdm/no-autostart"
+  rm -f "$zsh_attempts" "$zsh_hint_bin/lightxdm-install"
+  zsh_paused_ok=1
+  zsh_paused_detail=""
+  for zsh_paused_cmd in install.sh lightxdm-install; do
+    if [[ "$zsh_paused_cmd" == lightxdm-install ]]; then
+      printf '#!/bin/sh\nexit 0\n' >"$zsh_hint_bin/lightxdm-install"
+      chmod 755 "$zsh_hint_bin/lightxdm-install"
+    fi
+    run_zsh_hint_probe /dev/tty1 "" "" 1
+    zsh_paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $zsh_paused_cmd --doctor; restore and resume: $zsh_paused_cmd --recover"
+    if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -e "$zsh_attempts" ||
+      "$zsh_err" != "$zsh_paused_want" || "$(wc -l <"$zsh_home/zsh.err")" -ne 1 ]]; then
+      zsh_paused_ok=0
+      zsh_paused_detail+=" [$zsh_paused_cmd status=$zsh_status log=$zsh_log out=$zsh_out err=$zsh_err]"
+    fi
+  done
+  rm -f "$zsh_hint_bin/lightxdm-install"
+  for zsh_paused_quiet in "tty2|/dev/tty2|||1" "display|/dev/tty1|:0||1" "wayland|/dev/tty1||wayland-0|1" "non-interactive|/dev/tty1|||0"; do
+    IFS='|' read -r zpq_name zpq_tty zpq_disp zpq_wl zpq_int <<<"$zsh_paused_quiet"
+    run_zsh_hint_probe "$zpq_tty" "$zpq_disp" "$zpq_wl" "$zpq_int"
+    if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -n "$zsh_err" || -e "$zsh_attempts" ]]; then
+      zsh_paused_ok=0
+      zsh_paused_detail+=" [$zpq_name status=$zsh_status log=$zsh_log out=$zsh_out err=$zsh_err]"
+    fi
+  done
+  rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_home/.wayland-session"
+  if [[ $zsh_paused_ok -eq 1 ]]; then
+    pass "zsh TTY1 snippet prints a one-line stderr hint naming --doctor and --recover when paused on TTY1 and stays quiet elsewhere"
+  else
+    fail "zsh TTY1 snippet paused-marker stderr hint:$zsh_paused_detail"
+  fi
+
+  # (b) No launcher
+  rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_home/.wayland-session" "$zsh_attempts" "$zsh_hint_bin/lightxdm-install"
+  zsh_nolaunch_ok=1
+  zsh_nolaunch_detail=""
+  for zsh_nolaunch_cmd in install.sh lightxdm-install; do
+    if [[ "$zsh_nolaunch_cmd" == lightxdm-install ]]; then
+      printf '#!/bin/sh\nexit 0\n' >"$zsh_hint_bin/lightxdm-install"
+      chmod 755 "$zsh_hint_bin/lightxdm-install"
+    fi
+    run_zsh_hint_probe /dev/tty1 "" "" 1
+    zsh_nolaunch_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $zsh_nolaunch_cmd --doctor"
+    if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -e "$zsh_attempts" ||
+      "$zsh_err" != "$zsh_nolaunch_want" || "$(wc -l <"$zsh_home/zsh.err")" -ne 1 ]]; then
+      zsh_nolaunch_ok=0
+      zsh_nolaunch_detail+=" [$zsh_nolaunch_cmd status=$zsh_status log=$zsh_log out=$zsh_out err=$zsh_err]"
+    fi
+  done
+  rm -f "$zsh_hint_bin/lightxdm-install"
+  for zsh_nolaunch_quiet in "tty2|/dev/tty2|||1" "display|/dev/tty1|:0||1" "wayland|/dev/tty1||wayland-0|1" "non-interactive|/dev/tty1|||0"; do
+    IFS='|' read -r znq_name znq_tty znq_disp znq_wl znq_int <<<"$zsh_nolaunch_quiet"
+    run_zsh_hint_probe "$znq_tty" "$znq_disp" "$znq_wl" "$znq_int"
+    if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -n "$zsh_err" || -e "$zsh_attempts" ]]; then
+      zsh_nolaunch_ok=0
+      zsh_nolaunch_detail+=" [$znq_name status=$zsh_status log=$zsh_log out=$zsh_out err=$zsh_err]"
+    fi
+  done
+  if [[ $zsh_nolaunch_ok -eq 1 ]]; then
+    pass "zsh TTY1 snippet prints a one-line stderr hint naming --doctor with no launcher on TTY1, records no attempt, and stays quiet elsewhere"
+  else
+    fail "zsh TTY1 snippet no-launcher stderr hint:$zsh_nolaunch_detail"
+  fi
 fi
 
 zsh_snippet_check="$TMP_DIR/zsh_snippet_check"
@@ -1676,10 +1790,14 @@ bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$zsh_snippet_check"
 if grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$zsh_snippet_check" &&
   grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$zsh_snippet_check" &&
   grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$zsh_snippet_check" &&
-  grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$zsh_snippet_check"; then
-  pass "zsh TTY1 snippet includes the lightxdm.autostart=0 kernel command line check and the autostart-delay keypress window"
+  grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$zsh_snippet_check" &&
+  grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$zsh_snippet_check" &&
+  grep -Fq 'elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then' "$zsh_snippet_check" &&
+  grep -Fq 'TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover' "$zsh_snippet_check" &&
+  grep -Fq 'Diagnose: $cmd --doctor' "$zsh_snippet_check"; then
+  pass "zsh TTY1 snippet includes the lightxdm.autostart=0 check, autostart-delay keypress window, and paused/no-launcher recovery hints"
 else
-  fail "zsh TTY1 snippet lightxdm.autostart=0 kernel command line check or autostart-delay keypress window"
+  fail "zsh TTY1 snippet lightxdm.autostart=0 / autostart-delay / paused or no-launcher hints contract"
 fi
 
 fish_snippet_check="$TMP_DIR/fish_snippet_check"
@@ -1691,6 +1809,10 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$fish_snippet_check" &&
   grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$fish_snippet_check" &&
   grep -Fq 'no-autostart' "$fish_snippet_check" &&
+  grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$fish_snippet_check" &&
+  grep -Fq 'else if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and test -e "$HOME/.config/lightxdm/no-autostart"' "$fish_snippet_check" &&
+  grep -Fq 'TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover' "$fish_snippet_check" &&
+  grep -Fq 'Diagnose: $cmd --doctor' "$fish_snippet_check" &&
   grep -Fq 'session-journal' "$fish_snippet_check" &&
   grep -Fq 'systemd-cat -t lightxdm' "$fish_snippet_check" &&
   grep -Fq 'XDG_STATE_HOME' "$fish_snippet_check" &&
@@ -1703,9 +1825,9 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher' "$fish_snippet_check" &&
   grep -Fq 'exec systemd-cat -t lightxdm $_lightxdm_command' "$fish_snippet_check" &&
   grep -Fxq '      exec $_lightxdm_command' "$fish_snippet_check"; then
-  pass "fish TTY1 snippet includes crash-loop auto-pause, the lightxdm.autostart=0 check, the autostart-delay keypress window, session-journal wiring, the return-to-shell marker and the session wrapper"
+  pass "fish TTY1 snippet includes crash-loop auto-pause, lightxdm.autostart=0, autostart-delay, paused/no-launcher hints, session-journal, return-to-shell and session wrapper"
 else
-  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/session-journal/return-to-shell/session-wrapper contract"
+  fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/hints/session-journal/return-to-shell/session-wrapper contract"
 fi
 if fish_path="$(command -v fish)"; then
   if "$fish_path" --no-config -n "$fish_snippet_check"; then
