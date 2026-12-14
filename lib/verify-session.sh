@@ -61,7 +61,7 @@ check_keyring_unlocked() {
   return "$result"
 }
 
-# Verify the live desktop session (TTY1, session type against saved template, keyring unlock, power-off, and gpg-agent display).
+# Verify the live desktop session (TTY1, session type against saved template, keyring unlock, power-off, gpg-agent display, and activation display).
 run_verify_session() {
   local LC_ALL=C json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
@@ -362,6 +362,61 @@ run_verify_session() {
     fi
   fi
 
+  local activation_status="ok" activation_detail="" activation_fix=""
+  local activation_var="" activation_expected_val=""
+  if ! command -v systemctl >/dev/null 2>&1; then
+    activation_status="skip"
+    activation_detail="systemctl not found"
+  elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    activation_var="WAYLAND_DISPLAY"
+    activation_expected_val="$WAYLAND_DISPLAY"
+  elif [[ -n "${DISPLAY:-}" ]]; then
+    activation_var="DISPLAY"
+    activation_expected_val="$DISPLAY"
+  else
+    activation_status="skip"
+    activation_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
+  fi
+
+  if [[ -n "$activation_var" ]]; then
+    local activation_out="" activation_rc=0
+    activation_out="$(systemctl --user show-environment </dev/null 2>/dev/null)" || activation_rc=$?
+    if [[ $activation_rc -ne 0 ]]; then
+      activation_status="skip"
+      activation_detail="systemd user manager is not reachable"
+    else
+      local activation_line="" activation_matched=0 activation_seen=0 activation_seen_val=""
+      local activation_expected="${activation_var}=${activation_expected_val}"
+      while IFS= read -r activation_line || [[ -n "$activation_line" ]]; do
+        activation_line="${activation_line%$'\r'}"
+        if [[ "$activation_line" == "$activation_expected" ]]; then
+          activation_matched=1
+          break
+        elif [[ "$activation_line" == "${activation_var}="* ]]; then
+          activation_seen=1
+          activation_seen_val="${activation_line#"${activation_var}="}"
+        fi
+      done <<<"$activation_out"
+
+      if [[ $activation_matched -eq 1 ]]; then
+        activation_detail="systemd user environment has $activation_expected"
+      else
+        activation_status="fail"
+        if [[ $activation_seen -eq 1 ]]; then
+          activation_detail="systemd user environment has ${activation_var}=${activation_seen_val}, expected ${activation_expected_val}"
+        else
+          activation_detail="systemd user environment is missing ${activation_var} (expected ${activation_expected_val})"
+        fi
+        if [[ "$activation_var" == "WAYLAND_DISPLAY" ]]; then
+          activation_fix="dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP (run from the compositor's own startup, e.g. exec in sway or Hyprland config)"
+        else
+          activation_fix="dbus-update-activation-environment --systemd DISPLAY XAUTHORITY (run from ~/.xinitrc or your window manager's startup)"
+        fi
+        failures=$((failures + 1))
+      fi
+    fi
+  fi
+
   if [[ $json_mode -eq 1 ]]; then
     local ok_bool="false" overall_status="fail"
     if [[ $failures -eq 0 ]]; then
@@ -400,8 +455,10 @@ run_verify_session() {
       "$(json_str "$keyring_status")" "$(json_str "$keyring_detail")" "$(json_str_or_null "$keyring_fix")"
     printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$power_status")" "$(json_str "$power_detail")" "$(json_str_or_null "$power_fix")"
-    printf '    {"name": "gpg_agent_display", "status": %s, "detail": %s, "fix": %s}\n' \
+    printf '    {"name": "gpg_agent_display", "status": %s, "detail": %s, "fix": %s},\n' \
       "$(json_str "$gpg_status")" "$(json_str "$gpg_detail")" "$(json_str_or_null "$gpg_fix")"
+    printf '    {"name": "activation_display", "status": %s, "detail": %s, "fix": %s}\n' \
+      "$(json_str "$activation_status")" "$(json_str "$activation_detail")" "$(json_str_or_null "$activation_fix")"
     printf '  ]\n'
     printf '}\n'
     if [[ $failures -eq 0 ]]; then
@@ -411,11 +468,11 @@ run_verify_session() {
   fi
 
   local label check_status check_detail check_fix idx
-  local -a check_labels=("TTY" "Session type" "Keyring" "Power-off" "GPG agent display")
-  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status" "$power_status" "$gpg_status")
-  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail" "$power_detail" "$gpg_detail")
-  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix" "$power_fix" "$gpg_fix")
-  for idx in 0 1 2 3 4; do
+  local -a check_labels=("TTY" "Session type" "Keyring" "Power-off" "GPG agent display" "Activation display")
+  local -a check_statuses=("$tty_status" "$type_status" "$keyring_status" "$power_status" "$gpg_status" "$activation_status")
+  local -a check_details=("$tty_detail" "$type_detail" "$keyring_detail" "$power_detail" "$gpg_detail" "$activation_detail")
+  local -a check_fixes=("$tty_fix" "$type_fix" "$keyring_fix" "$power_fix" "$gpg_fix" "$activation_fix")
+  for idx in 0 1 2 3 4 5; do
     label="${check_labels[$idx]}"
     check_status="${check_statuses[$idx]}"
     check_detail="${check_details[$idx]}"

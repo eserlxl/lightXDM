@@ -1403,15 +1403,18 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   `uninstall.sh` and `enable-autologin.sh` never source it.
 - **Entry-script settings, globals & env vars:** `check_keyring_unlocked` reads or writes no
   globals. `run_verify_session` reads the `install.sh` `readonly` constant `LOGIN_FILE` and env
-  vars `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY` and `PKCHECK_BIN` (default
-  `pkcheck`). It scopes `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`,
+  vars `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_AUTH_SOCK` and `PKCHECK_BIN`
+  (default `pkcheck`). It scopes `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`,
   `SAVED_CHOICES_KEYRING` and `SAVED_CHOICES_NO_KEYRING` local for `read_install_choices`
   (`lib/choices.sh`), reading only `SAVED_CHOICES_DE` and `SAVED_CHOICES_NO_KEYRING`.
 - **Outputs & privileges:** Both functions are read-only and never run `sudo` (`install_main`
   refuses `EUID -eq 0` before calling them). Each emits prose or `--json` stdout.
   `check_keyring_unlocked` queries the user D-Bus via `busctl --user --auto-start=no` (returning
   `0` unlocked, `1` locked, `2` unavailable); `run_verify_session` inspects `loginctl`,
-  `check_keyring_unlocked` and `$pkcheck_bin` (returning `0` pass, `1` failure).
+  `check_keyring_unlocked`, `$pkcheck_bin`, `gpgconf`/`gpg-connect-agent` (`gpg_agent_display`),
+  and `systemctl --user show-environment` (`activation_display`, checking that `WAYLAND_DISPLAY`
+  or `DISPLAY` matches the systemd user environment for portals and D-Bus-activated services)
+  (returning `0` pass, `1` failure).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/verify-session.sh` (`0644`, tracked as
   `100644`, auto-packaged by `aur/aurgen.install.yaml`'s `lib:` section and verified by
   `check_launcher_paths` as a module sourced by `install.sh`); listed in `lint.sh` `scripts=()`
@@ -1428,12 +1431,12 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   (neither function compares `$EUID`, and `--set-owner` never calls them). CLI tests in
   `tests/cases/sessions.sh`, `tests/cases/cli.sh` and `tests/qemu/vmtest.py` work unchanged, and
   `tests/cases/sessions.sh`'s `doc_path` grep covers `lib/*.sh` automatically (`run_verify_session`
-  uses `doc_path polkit-support.md`).
+  uses `doc_path polkit-support.md` and `doc_path gpg-agent.md`).
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `check_keyring_unlocked` | `run_verify_session`, `install_main` (`install.sh`, `--check-keyring`), CLI tests in `tests/cases/sessions.sh` and `tests/qemu/vmtest.py` | None (calls `json_str`, `json_str_or_null`, `log` in `lib/common.sh` and `busctl`) |
-| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/sessions.sh` and `tests/cases/cli.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `PKCHECK_BIN`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin` |
+| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/sessions.sh` and `tests/cases/cli.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_AUTH_SOCK`, `PKCHECK_BIN`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin`, `gpgconf`, `gpg-connect-agent`, `systemctl` |
 
 ### Wave 6 (planned)
 

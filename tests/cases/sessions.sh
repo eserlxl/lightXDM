@@ -4482,7 +4482,7 @@ else
   fi
 fi
 
-# --verify-session checks live TTY1, session type against saved template, and keyring unlock.
+# --verify-session checks live TTY1, session type against saved template, keyring unlock, power-off, gpg-agent display, and activation display.
 vs_dir="$TMP_DIR/verify-session"
 mkdir -p "$vs_dir/bin"
 cat >"$vs_dir/bin/loginctl" <<'EOF'
@@ -4500,6 +4500,25 @@ fi
 printf '%s\n' "${LOGINCTL_OUTPUT:-}"
 EOF
 chmod +x "$vs_dir/bin/loginctl"
+cat >"$vs_dir/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${SYSTEMCTL_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$SYSTEMCTL_LOG"
+fi
+if [[ "${1:-}" == "--user" && "${2:-}" == "show-environment" ]]; then
+  if [[ -n "${SYSTEMCTL_EXIT:-}" ]]; then
+    [[ "$SYSTEMCTL_EXIT" == 0 ]] || exit "$SYSTEMCTL_EXIT"
+  elif [[ -z "${SYSTEMCTL_ENV_OUTPUT+x}" ]]; then
+    exit 1
+  fi
+  if [[ -n "${SYSTEMCTL_ENV_OUTPUT:-}" ]]; then
+    printf '%s\n' "$SYSTEMCTL_ENV_OUTPUT"
+  fi
+  exit 0
+fi
+exit "${SYSTEMCTL_EXIT:-1}"
+EOF
+chmod +x "$vs_dir/bin/systemctl"
 cat >"$vs_dir/bin/pkcheck" <<'EOF'
 #!/usr/bin/env bash
 if [[ -n "${PKCHECK_LOG:-}" ]]; then
@@ -4728,6 +4747,7 @@ assert [(c["name"], c["status"], c["fix"]) for c in d["checks"]] == [
     ("keyring", "ok", None),
     ("power_off", "ok", None),
     ("gpg_agent_display", "skip", None),
+    ("activation_display", "skip", None),
 ], d
 PY
     then
@@ -5338,6 +5358,7 @@ PY
   ln -sf "$ck_dir/bin/busctl" "$vs_nogpg_bin/busctl"
   : >"$vs_dir/gpgconf.log"
   : >"$vs_dir/gpg-agent.log"
+  : >"$vs_dir/systemctl.log"
   set +e
   vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK="$vs_gpg_sock" \
     HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
@@ -5346,15 +5367,16 @@ PY
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
     KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     GPGCONF_LOG="$vs_dir/gpgconf.log" GPGCONF_SSH_SOCKET="$vs_gpg_sock" \
-    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" \
+    GPG_AGENT_LOG="$vs_dir/gpg-agent.log" SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
     bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
   vs_status=$?
   set -e
-  if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpgconf.log" && ! -s "$vs_dir/gpg-agent.log" &&
-    "$vs_output" == *"GPG agent display: skip (gpg-connect-agent not found)"* ]]; then
-    pass "--verify-session skips GPG agent display without a stub call when gpg-connect-agent is missing"
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpgconf.log" && ! -s "$vs_dir/gpg-agent.log" && ! -s "$vs_dir/systemctl.log" &&
+    "$vs_output" == *"GPG agent display: skip (gpg-connect-agent not found)"* &&
+    "$vs_output" == *"Activation display: skip (systemctl not found)"* ]]; then
+    pass "--verify-session skips GPG agent display and Activation display when gpg-connect-agent and systemctl are missing"
   else
-    fail "--verify-session missing gpg-connect-agent (status=$vs_status, out=$vs_output, gpgconf=$(cat "$vs_dir/gpgconf.log"), agent=$(cat "$vs_dir/gpg-agent.log"))"
+    fail "--verify-session missing gpg-connect-agent/systemctl (status=$vs_status, out=$vs_output, gpgconf=$(cat "$vs_dir/gpgconf.log"), agent=$(cat "$vs_dir/gpg-agent.log"), systemctl=$(cat "$vs_dir/systemctl.log"))"
   fi
 
   set +e
@@ -5374,8 +5396,8 @@ PY
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
-assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display"], d
-assert d["checks"][-1] == {
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display", "activation_display"], d
+assert d["checks"][4] == {
     "name": "gpg_agent_display",
     "status": "ok",
     "detail": "startup env has WAYLAND_DISPLAY=wayland-1",
@@ -5383,7 +5405,7 @@ assert d["checks"][-1] == {
 }, d
 PY
   then
-    pass "--verify-session --json carries gpg_agent_display last with status ok"
+    pass "--verify-session --json carries gpg_agent_display in order with status ok"
   else
     fail "--verify-session --json gpg_agent_display ok (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
@@ -5405,16 +5427,217 @@ PY
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
-assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display"], d
-last = d["checks"][-1]
-assert last["status"] == "fail", d
-assert "WAYLAND_DISPLAY=wayland-0" in last["detail"] and "wayland-1" in last["detail"], d
-assert "gpg-connect-agent updatestartuptty /bye" in last["fix"] and "docs/gpg-agent.md" in last["fix"], d
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display", "activation_display"], d
+gpg = d["checks"][4]
+assert gpg["status"] == "fail", d
+assert "WAYLAND_DISPLAY=wayland-0" in gpg["detail"] and "wayland-1" in gpg["detail"], d
+assert "gpg-connect-agent updatestartuptty /bye" in gpg["fix"] and "docs/gpg-agent.md" in gpg["fix"], d
 PY
   then
-    pass "--verify-session --json carries gpg_agent_display last with fail and fix on stale WAYLAND_DISPLAY"
+    pass "--verify-session --json carries gpg_agent_display in order with fail and fix on stale WAYLAND_DISPLAY"
   else
     fail "--verify-session --json gpg_agent_display fail (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 5b-activation) Systemd user activation display check (Wayland ok + precedence, stale Wayland fail, missing Wayland fail, X11 ok + missing fail, unreachable user manager skip, missing display skip, JSON last).
+  : >"$vs_dir/systemctl.log"
+  : >"$STUB_LOG"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 SSH_AUTH_SOCK= \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    SYSTEMCTL_ENV_OUTPUT=$'HOME=/home/user\nDISPLAY=:99\nWAYLAND_DISPLAY=wayland-1' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  vs_scargs="$(cat "$vs_dir/systemctl.log")"
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* &&
+    "$vs_scargs" == "--user show-environment" && ! -s "$STUB_LOG" ]]; then
+    pass "--verify-session reports Activation display ok when systemd user environment matches WAYLAND_DISPLAY"
+  else
+    fail "--verify-session activation Wayland ok (status=$vs_status, out=$vs_output, systemctl=$vs_scargs, stub=$(cat "$STUB_LOG"))"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    SYSTEMCTL_ENV_OUTPUT=$'HOME=/home/user\nWAYLAND_DISPLAY=wayland-0' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Activation display: fail (systemd user environment has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP ("* ]]; then
+    pass "--verify-session fails Activation display with fix when systemd user environment has stale WAYLAND_DISPLAY"
+  else
+    fail "--verify-session activation stale Wayland (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
+    HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
+    LOGIN_FILE="$vs_custom_home/no-pam-login" PAM_KEYRING_STATE="$vs_custom_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    SYSTEMCTL_ENV_OUTPUT=$'XDG_CURRENT_DESKTOP=sway\nXDG_SESSION_TYPE=wayland' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Activation display: fail (systemd user environment is missing WAYLAND_DISPLAY (expected wayland-1)) — fix: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP ("* ]]; then
+    pass "--verify-session fails Activation display with fix when systemd user environment is missing WAYLAND_DISPLAY"
+  else
+    fail "--verify-session activation missing Wayland (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 SSH_AUTH_SOCK= \
+    HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+    LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    SYSTEMCTL_ENV_OUTPUT=$'HOME=/home/user\nDISPLAY=:0' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Activation display: ok (systemd user environment has DISPLAY=:0)"* ]]; then
+    pass "--verify-session reports Activation display ok on X11 when systemd user environment matches DISPLAY"
+  else
+    fail "--verify-session activation X11 ok (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY DISPLAY=:0 SSH_AUTH_SOCK= \
+    HOME="$vs_xfce_home" XDG_STATE_HOME="$vs_xfce_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+    LOGIN_FILE="$vs_xfce_home/no-pam-login" PAM_KEYRING_STATE="$vs_xfce_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    SYSTEMCTL_ENV_OUTPUT=$'HOME=/home/user' \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 &&
+    "$vs_output" == *"Activation display: fail (systemd user environment is missing DISPLAY (expected :0)) — fix: dbus-update-activation-environment --systemd DISPLAY XAUTHORITY ("* ]]; then
+    pass "--verify-session fails Activation display with X11 fix when systemd user environment is missing DISPLAY"
+  else
+    fail "--verify-session activation X11 missing (status=$vs_status, out=$vs_output)"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" SYSTEMCTL_EXIT=1 \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 &&
+    "$vs_output" == *"Activation display: skip (systemd user manager is not reachable)"* &&
+    "$(cat "$vs_dir/systemctl.log")" == "--user show-environment" ]]; then
+    pass "--verify-session skips Activation display when systemd user manager is not reachable"
+  else
+    fail "--verify-session activation unreachable (status=$vs_status, out=$vs_output, systemctl=$(cat "$vs_dir/systemctl.log"))"
+  fi
+
+  : >"$vs_dir/systemctl.log"
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_LOG="$vs_dir/systemctl.log" \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/systemctl.log" &&
+    "$vs_output" == *"Activation display: skip (neither WAYLAND_DISPLAY nor DISPLAY is set)"* ]]; then
+    pass "--verify-session skips Activation display without calling systemctl when no display variable is set"
+  else
+    fail "--verify-session activation missing display (status=$vs_status, out=$vs_output, systemctl=$(cat "$vs_dir/systemctl.log"))"
+  fi
+
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
+    HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_ENV_OUTPUT=$'HOME=/home/user\nWAYLAND_DISPLAY=wayland-1' \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display", "activation_display"], d
+assert d["checks"][-1] == {
+    "name": "activation_display",
+    "status": "ok",
+    "detail": "systemd user environment has WAYLAND_DISPLAY=wayland-1",
+    "fix": None,
+}, d
+PY
+  then
+    pass "--verify-session --json puts activation_display last with status ok"
+  else
+    fail "--verify-session --json activation_display ok (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  set +e
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY WAYLAND_DISPLAY=wayland-1 SSH_AUTH_SOCK= \
+    HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
+    LOGIN_FILE="$vs_custom_home/no-pam-login" PAM_KEYRING_STATE="$vs_custom_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    SYSTEMCTL_ENV_OUTPUT=$'XDG_CURRENT_DESKTOP=sway' \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
+  vs_status=$?
+  set -e
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
+assert [c["name"] for c in d["checks"]] == ["tty", "type", "keyring", "power_off", "gpg_agent_display", "activation_display"], d
+last = d["checks"][-1]
+assert last["status"] == "fail", d
+assert last["detail"] == "systemd user environment is missing WAYLAND_DISPLAY (expected wayland-1)", d
+assert "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP" in last["fix"], d
+PY
+  then
+    pass "--verify-session --json puts activation_display last with fail and fix when WAYLAND_DISPLAY is missing"
+  else
+    fail "--verify-session --json activation_display fail (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
 
   # 5c) Unset XDG_SESSION_ID resolves the session via `loginctl show-session auto -p Id` when available.
@@ -5530,16 +5753,17 @@ for vs_reject in combined combined-reversed combined-json combined-json-reversed
     *) vs_reject_args+=("$vs_reject") ;;
   esac
   : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/systemctl.log"
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
   vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
-    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" SYSTEMCTL_LOG="$vs_dir/systemctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     bash "$REPO_ROOT/install.sh" "${vs_reject_args[@]}" 2>&1)"
   vs_status=$?
   set -e
   if [[ $vs_status -eq 1 && "$vs_output" == *"$vs_message"* &&
-    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
+    ! -s "$vs_dir/loginctl.log" && ! -s "$vs_dir/systemctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
     pass "--verify-session rejects $vs_reject before loginctl, busctl, or sudo"
   else
     fail "--verify-session rejection $vs_reject (status=$vs_status, output=$vs_output)"
@@ -5549,16 +5773,17 @@ done
 for vs_help_order in "--verify-session --help" "--help --verify-session"; do
   read -r -a vs_help_args <<<"$vs_help_order"
   : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/systemctl.log"
   : >"$ck_dir/busctl.log"
   set +e
   vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
-    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" SYSTEMCTL_LOG="$vs_dir/systemctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     bash "$REPO_ROOT/install.sh" "${vs_help_args[@]}" 2>&1)"
   vs_status=$?
   set -e
   if [[ $vs_status -eq 0 && "$vs_output" == *"--verify-session [--json]"* &&
     "$vs_output" == *"--verify-session  verify"* &&
-    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" ]]; then
+    ! -s "$vs_dir/loginctl.log" && ! -s "$vs_dir/systemctl.log" && ! -s "$ck_dir/busctl.log" ]]; then
     pass "--help with --verify-session ($vs_help_order) prints usage without running the checks"
   else
     fail "--help with --verify-session ($vs_help_order) (status=$vs_status, output=$vs_output)"
@@ -5569,16 +5794,17 @@ if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
   skip "--verify-session refuses root (unshare -r unavailable)"
 else
   : >"$vs_dir/loginctl.log"
+  : >"$vs_dir/systemctl.log"
   : >"$ck_dir/busctl.log"
   : >"$STUB_LOG"
   set +e
   vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$ck_dir/home" PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
-    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" SYSTEMCTL_LOG="$vs_dir/systemctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
     "${ck_root_runner[@]}" bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
   vs_status=$?
   set -e
   if [[ $vs_status -eq 1 && "$vs_output" == *'Do not run --verify-session as root'* &&
-    ! -s "$vs_dir/loginctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
+    ! -s "$vs_dir/loginctl.log" && ! -s "$vs_dir/systemctl.log" && ! -s "$ck_dir/busctl.log" && ! -s "$STUB_LOG" ]]; then
     pass "--verify-session refuses root before loginctl, busctl, or sudo"
   else
     fail "--verify-session root refusal (status=$vs_status, output=$vs_output)"
