@@ -1,0 +1,564 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lib/uninstall-preview.sh: dry-run preview collectors
+
+preview_keep_home_state() {
+  # shellcheck disable=SC2034  # scoped for resolve_uninstall_state_dir in lib/uninstall-home.sh
+  local state_dir saved_state_home
+  resolve_uninstall_state_dir "$TARGET_HOME"
+  DRY_STATE_DIR="$state_dir"
+  DRY_STATE_DIR_STATUS=kept
+}
+
+# Stop the dry-run preview before home cleanup when shared login lacks a valid owner.
+preview_owner_blocked() {
+  local issue="$1"
+  preview_stopped=1
+  pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+  polkit_status=kept autologin_status=kept dm_status=kept
+  [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
+  [[ $keyring_only -eq 1 ]] || preview_keep_home_state
+  dry_warn_err "Warning: $issue Uninstall would stop before making changes."
+}
+
+# Stop the dry-run preview before PAM when the display-manager rollback record is damaged.
+preview_dm_state_blocked() {
+  local issue="$1"
+  preview_stopped=1
+  pam_status=kept
+  [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
+  pam_keyring_status=kept
+  gnome_session_status=kept
+  pam_login_base_status=kept
+  polkit_status=kept
+  autologin_status=kept
+  dm_status="needs-review"
+  preview_keep_home_state
+  dry_warn_err "Warning: $issue Uninstall would stop before making changes."
+}
+
+# Stop the dry-run preview at PAM when manual review is required so downstream steps stay kept.
+preview_pam_needs_review() {
+  local issue="$1"
+  preview_stopped=1
+  pam_status="needs-review"
+  [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
+  pam_keyring_status=kept
+  if [[ $keyring_only -eq 0 ]]; then
+    gnome_session_status=kept pam_login_base_status=kept
+    polkit_status=kept autologin_status=kept dm_status=kept
+    preview_keep_home_state
+  fi
+  dry_warn_err "Warning: $issue"
+}
+
+# Stop the dry-run preview at autologin when an unsafe getty path stops the live run after PAM.
+preview_autologin_refused() {
+  local issue="$1"
+  preview_stopped=1
+  autologin_status="refused-unsafe-path"
+  polkit_status=kept
+  dm_status=kept
+  preview_keep_home_state
+  dry_warn_err "Warning: $issue"
+}
+
+# Print the full rollback plan without modifying PAM, systemd units, Polkit rules, or dotfiles.
+preview_shared_uninstall() {
+  local dm_state_issue="" dm_units=() dm_records=() dm_records_loaded=0
+  if [[ $keyring_only -eq 0 ]]; then
+    if [[ ! -L "$DM_STATE_FILE" && -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
+      load_dm_state_records || true
+      preview_dm_state_blocked "$dm_state_issue"
+      return 0
+    elif [[ ! -L "$DM_STATE_FILE" && -f "$DM_STATE_FILE" ]] && ! path_needs_sudo "$DM_STATE_FILE"; then
+      if ! load_dm_state_records; then
+        preview_dm_state_blocked "$dm_state_issue"
+        return 0
+      fi
+      dm_records_loaded=1
+    fi
+  fi
+
+  if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
+    pam_unknown=1
+    pam_status="unknown-needs-root"
+    DRY_NEEDS_ROOT=true
+    dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
+  fi
+
+  local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
+  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
+    if ! plan_gnome_pam_removal "$backup_file"; then
+      preview_pam_needs_review "$gnome_pam_issue"
+      return 0
+    fi
+  fi
+  if [[ $pam_unknown -eq 0 && -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
+    if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
+      preview_pam_needs_review "$LOGIN_FILE is not a regular file."
+      return 0
+    fi
+    if [[ ! -e "$LOGIN_FILE" ]] && ! validate_missing_login_pam_backup "$backup_file"; then
+      preview_pam_needs_review "$pam_backup_issue"
+      return 0
+    fi
+  fi
+  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
+    # Each block adds one -e pair and removes four lines.
+    gnome_hits=$(( ${#gnome_pam_sed[@]} * 4 / 2 ))
+    if [[ $gnome_hits -gt 0 ]]; then
+      dry_action "Would remove $gnome_hits GNOME session-type PAM line(s) from $LOGIN_FILE."
+    fi
+  fi
+
+  if [[ $keyring_only -eq 0 ]]; then
+    if path_needs_sudo "$GNOME_SESSION_TYPE_DEST" || [[ $pam_unknown -eq 1 && ( -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ) ]]; then
+      gnome_session_status="unknown-needs-root"
+      DRY_NEEDS_ROOT=true
+      dry_action "GNOME session-type config ($GNOME_SESSION_TYPE_DEST): unknown (needs root)."
+    elif [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+      if [[ $gnome_config_in_use -eq 1 ]]; then
+        gnome_session_status="kept"
+        dry_action "Would keep $GNOME_SESSION_TYPE_DEST because $LOGIN_FILE would still reference it."
+      else
+        gnome_session_status="remove"
+        dry_action "Would remove $GNOME_SESSION_TYPE_DEST."
+      fi
+    else
+      gnome_session_status="absent"
+    fi
+    if path_needs_sudo "$PAM_LOGIN_BASE_STATE"; then
+      pam_login_base_status="unknown-needs-root"
+      DRY_NEEDS_ROOT=true
+      dry_action "PAM login base state ($PAM_LOGIN_BASE_STATE): unknown (needs root)."
+    elif [[ -e "$PAM_LOGIN_BASE_STATE" || -L "$PAM_LOGIN_BASE_STATE" ]]; then
+      pam_login_base_status="remove"
+      dry_action "Would remove $PAM_LOGIN_BASE_STATE."
+    else
+      pam_login_base_status="absent"
+    fi
+  fi
+
+  if [[ $pam_unknown -eq 0 ]]; then
+    if [[ -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
+      if [[ ! -e "$LOGIN_FILE" ]]; then
+        restore_login_pam_backup "$backup_file" 1
+      elif [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
+        local pam_sed=() pam_line pam_re hits
+        for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+          pam_re="^${pam_line//./\\.}\$"
+          if [[ -z "$(sed -n "/${pam_re}/p" "$backup_file")" ]]; then
+            pam_sed+=(-e "/${pam_re}/d")
+            hits="$(grep -Ec -- "${pam_re}" "$LOGIN_FILE" || true)"
+            keyring_hits=$((keyring_hits + hits))
+          fi
+        done
+        local all_sed=("${gnome_pam_sed[@]}" "${pam_sed[@]}")
+        if (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) | pam_matches_backup_stream "$backup_file"; then
+          restore_login_pam_backup "$backup_file" 1
+        else
+          pam_status="remove-lines-keep-backup"
+          pam_keep_backup=true
+          if [[ $((gnome_hits + keyring_hits)) -eq 0 ]]; then
+            dry_action "No lightXDM PAM lines in $LOGIN_FILE to remove; backup would be kept for review ($backup_file)."
+          else
+            dry_action "Would remove $((gnome_hits + keyring_hits)) lightXDM PAM line(s) from $LOGIN_FILE; backup would be kept for review ($backup_file)."
+          fi
+        fi
+        if [[ $keyring_only -eq 1 ]] &&
+          (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) |
+          pam_has_keyring_rule; then
+          pam_residual_warning=true
+          dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
+        fi
+      fi
+    else
+      pam_status="skip-no-backup"
+      dry_action "No $backup_file found; would skip PAM restore."
+      if [[ $keyring_only -eq 1 && -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
+        pam_has_keyring_rule <"$LOGIN_FILE"; then
+        pam_residual_warning=true
+        dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
+      fi
+    fi
+  fi
+
+  if path_needs_sudo "$PAM_KEYRING_STATE"; then
+    pam_keyring_status="unknown-needs-root"
+    DRY_NEEDS_ROOT=true
+    dry_action "PAM keyring state ($PAM_KEYRING_STATE): unknown (needs root)."
+  elif [[ -e "$PAM_KEYRING_STATE" || -L "$PAM_KEYRING_STATE" ]]; then
+    pam_keyring_status="remove"
+    dry_action "Would remove $PAM_KEYRING_STATE."
+  fi
+
+  if [[ $keyring_only -eq 1 ]]; then
+    dry_note "Dry run (--keyring-only): dotfiles, autologin, the Polkit rule and display managers would stay unchanged."
+    local autologin_status_text
+    autologin_status_text="$(OVERRIDE_DIR="$override_dir" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null || true)"
+    if [[ "$autologin_status_text" != "enabled for"* && "$autologin_status_text" != *"still enables autologin."* ]]; then
+      autologin_recommended_cmd="sudo $(printf 'bash %q' "$SCRIPT_DIR/enable-autologin.sh") $(autologin_hint_user)"
+      dry_note "To log in on TTY1 without a password, run: $autologin_recommended_cmd"
+    fi
+    if [[ $DRY_RUN_JSON -eq 0 ]]; then
+      return 0
+    fi
+  else
+
+    local override_file="$override_dir/lightxdm-autologin.conf"
+    local legacy_override="$override_dir/override.conf"
+    local autologin_seen=0
+    # enable-autologin.sh --disable refuses these paths (validate_override_paths 0), and the live run's
+    # set -e stops there, after the PAM restore. A trailing slash would hide a symlink from -L.
+    local clean_override_dir="$override_dir"
+    while [[ "$clean_override_dir" != "/" && "$clean_override_dir" == */ ]]; do
+      clean_override_dir="${clean_override_dir%/}"
+    done
+    if [[ -L "$clean_override_dir" || ( -e "$clean_override_dir" && ! -d "$clean_override_dir" ) ]]; then
+      preview_autologin_refused "$clean_override_dir must be a directory (refusing symlink or non-directory path); uninstall would stop at the autologin step, after the PAM restore."
+      return 0
+    elif [[ -d "$clean_override_dir" && -d "$override_file" && ! -L "$override_file" ]]; then
+      preview_autologin_refused "$override_file is a directory; expected a systemd drop-in file; uninstall would stop at the autologin step, after the PAM restore."
+      return 0
+    elif path_needs_sudo "$override_file" || path_needs_sudo "$legacy_override"; then
+      autologin_status="unknown-needs-root"
+      DRY_NEEDS_ROOT=true
+      dry_action "TTY1 autologin ($override_dir): unknown (needs root)."
+    else
+      autologin_status="absent"
+      if [[ -f "$override_file" || -L "$override_file" ]]; then
+        dry_action "Would disable TTY1 autologin (remove $override_file)."
+        autologin_remove_files+=("$override_file")
+        autologin_seen=1
+      fi
+      if [[ -f "$legacy_override" || -L "$legacy_override" ]]; then
+        if is_legacy_autologin_override "$legacy_override"; then
+          dry_action "Would remove legacy autologin override: $legacy_override."
+          autologin_remove_files+=("$legacy_override")
+          autologin_seen=1
+        else
+          dry_action "Would keep $legacy_override (not written by lightXDM)."
+          autologin_keep_files+=("$legacy_override")
+        fi
+      fi
+      local autologin_probe status_line remove_file skip_warn
+      autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+      while IFS= read -r status_line || [[ -n "$status_line" ]]; do
+        if [[ "$status_line" == Warning:* ]]; then
+          if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ]]; then
+            continue
+          fi
+          skip_warn=0
+          for remove_file in "${autologin_remove_files[@]}"; do
+            if [[ "$status_line" == "Warning: $remove_file still enables autologin." ]]; then
+              skip_warn=1
+              break
+            fi
+          done
+          [[ $skip_warn -eq 1 ]] && continue
+          dry_warn_out "$status_line"
+        elif [[ "$status_line" == Note:* ]]; then
+          dry_note "$status_line"
+          if [[ "$status_line" == "Note: cannot read "* || "$status_line" == *"with sudo"* ]]; then
+            DRY_NEEDS_ROOT=true
+          fi
+        fi
+      done <<<"$autologin_probe"
+      if [[ $autologin_seen -eq 0 ]]; then
+        dry_action "No lightXDM autologin drop-in found; would skip."
+        [[ ${#autologin_keep_files[@]} -gt 0 ]] && autologin_status="keep-custom"
+      else
+        autologin_status="disable"
+      fi
+    fi
+
+    if path_needs_sudo "$POLKIT_RULE" || path_needs_sudo "${POLKIT_RULE}.lightxdm.bak" || path_needs_sudo "${POLKIT_RULE}.lightxdm.absent"; then
+      polkit_status="unknown-needs-root"
+      DRY_NEEDS_ROOT=true
+      dry_action "Polkit rule ($POLKIT_RULE): unknown (needs root)."
+    elif [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
+      polkit_status="restore-from-backup"
+      if [[ -L "$POLKIT_RULE" ]] || { [[ -e "$POLKIT_RULE" && -r "$POLKIT_RULE" ]] && ! is_lightxdm_polkit_rule "$POLKIT_RULE"; }; then
+        DRY_LAST_EDITED_DEST=""
+        save_edited_dotfile "$POLKIT_RULE" 1
+        polkit_edited_backup="$DRY_LAST_EDITED_DEST"
+      elif [[ -e "$POLKIT_RULE" && ! -r "$POLKIT_RULE" ]]; then
+        polkit_status="restore-from-backup-unreadable"
+        DRY_NEEDS_ROOT=true
+        dry_action "Would restore $POLKIT_RULE from backup (existing rule unreadable without root to check edits)."
+      fi
+      dry_action "Would restore $POLKIT_RULE from backup (${POLKIT_RULE}.lightxdm.bak)."
+    elif [[ -e "${POLKIT_RULE}.lightxdm.absent" || -L "${POLKIT_RULE}.lightxdm.absent" ]]; then
+      polkit_status="remove-absent-marker"
+      if [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
+        if [[ -r "$POLKIT_RULE" ]] && is_lightxdm_polkit_rule "$POLKIT_RULE"; then
+          polkit_status="remove"
+          dry_action "Would remove Polkit rule: $POLKIT_RULE."
+        else
+          DRY_LAST_EDITED_DEST=""
+          save_edited_dotfile "$POLKIT_RULE" 1
+          polkit_edited_backup="$DRY_LAST_EDITED_DEST"
+          polkit_status="save-edited-and-remove-absent"
+        fi
+      fi
+      dry_action "Would remove ${POLKIT_RULE}.lightxdm.absent."
+    elif is_lightxdm_polkit_rule "$POLKIT_RULE"; then
+      polkit_status="remove"
+      dry_action "Would remove Polkit rule: $POLKIT_RULE."
+    elif [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
+      polkit_status="keep"
+      dry_action "Would keep $POLKIT_RULE (not an unmodified lightXDM rule)."
+    else
+      polkit_status="absent"
+      dry_action "No Polkit rule found; would skip."
+    fi
+
+    if path_needs_sudo "$DM_STATE_FILE"; then
+      dm_status="unknown-needs-root"
+      DRY_NEEDS_ROOT=true
+      dry_action "Disabled display managers ($DM_STATE_FILE): unknown (needs root)."
+    elif [[ -L "$DM_STATE_FILE" ]]; then
+      dm_status="unlink-symlink"
+      dry_action "Would unlink symlinked $DM_STATE_FILE without re-enabling display managers."
+    elif [[ $dm_records_loaded -eq 1 ]]; then
+      local dm_unit dm_record dm_state dm_idx dm_kept dm_target dm_why dm_fix
+      for ((dm_idx = ${#dm_units[@]} - 1; dm_idx >= 0; dm_idx--)); do
+        dm_unit="${dm_units[$dm_idx]}"
+        dm_record="${dm_records[$dm_idx]}"
+        if ! restore_dm_link "$dm_record" 1; then
+          dm_fail+=("$dm_unit")
+          continue
+        fi
+        dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
+        if [[ "$dm_state" == not-found && "$dm_record" == "$dm_unit" ]]; then
+          dry_warn_out "Warning: $dm_unit is not installed any more; would skip it."
+          dm_skip+=("$dm_unit")
+          continue
+        fi
+        if [[ "$dm_state" == masked || "$dm_state" == masked-runtime ]]; then
+          if [[ "$dm_record" == "$dm_unit" ]]; then
+            dry_warn_out "Warning: $dm_unit is masked; would warn and skip re-enabling."
+            dm_skip+=("$dm_unit")
+          else
+            dry_warn_out "$dm_unit is masked. Uninstall would keep its link target recorded for retry."
+            dm_fail+=("$dm_unit")
+          fi
+          continue
+        fi
+        # The live run keeps the newest unit it re-enables, or else the enabled unit display-manager.service
+        # already points at; a unit that cannot be enabled next to the kept one is a warning. A template
+        # instance such as ly@tty1 never takes display-manager.service: it is never kept and never skipped.
+        # The alias lookup leaves out only the unit judged, so a recorded unit enabled there is kept for
+        # the others and is itself re-enabled. A dangling display-manager.service blocks nothing: systemctl enable
+        # replaces it, and the live run first removes the one systemctl would keep (named after the unit it
+        # re-enables, in the unit path), so the lookup skips one whatever its target name reports. It skips a link
+        # that loops or passes through a non-directory as well: that fails the enable, and dm_block_fix names it.
+        # The lookup keeps a unit file of its own there (a non-empty regular file, or a link to one outside
+        # systemd's unit directories). With nothing kept, dm_block_fix judges what else is there: a recorded
+        # unit the link points at may still be kept, and any other block makes this unit fail with the fix the
+        # live run names too, so the record stays.
+        dm_kept="" dm_fix="" dm_why=""
+        if [[ "$dm_unit" != *@* ]]; then
+          dm_kept="$(first_non_template_unit "${dm_reenable[@]}")" ||
+            { [[ -e "$DISPLAY_MANAGER_LINK" ]] && dm_kept="$(other_enabled_display_manager "$dm_unit")"; } || true
+          [[ -n "$dm_kept" ]] || dm_block_fix "$dm_unit" "${dm_units[@]}"
+        fi
+        if [[ -n "$dm_kept" ]]; then
+          dry_warn_out "Warning: $dm_unit would not be re-enabled if it cannot be enabled next to $dm_kept: only one display manager can be enabled."
+          if [[ "$dm_record" == "$dm_unit" ]]; then
+            dm_skip+=("$dm_unit")
+          else
+            dm_fail+=("$dm_unit")
+          fi
+        elif [[ -n "$dm_fix" ]]; then
+          dry_warn_out "Warning: $dm_unit cannot be re-enabled while display-manager.service ${dm_why:-points at $dm_target}: uninstall would keep it recorded and exit with an error (run '$dm_fix' first)."
+          dm_fail+=("$dm_unit")
+        else
+          dry_action "Would re-enable display manager: $dm_unit (current state: ${dm_state:-unknown})."
+          dm_reenable+=("$dm_unit")
+        fi
+      done
+      if [[ ${#dm_units[@]} -eq 0 ]]; then
+        dm_status="empty"
+        dry_action "No disabled display managers listed in $DM_STATE_FILE."
+      elif [[ ${#dm_fail[@]} -gt 0 ]]; then
+        dm_status="fail"
+      elif [[ ${#dm_reenable[@]} -gt 0 ]]; then
+        dm_status="reenable"
+      else
+        dm_status="skip-only"
+      fi
+      [[ ${#dm_fail[@]} -gt 0 ]] || dry_action "Would remove $DM_STATE_FILE."
+    else
+      dm_status="absent"
+      dry_action "No disabled display managers recorded ($DM_STATE_FILE)."
+    fi
+    # As the live run judges it, from the units it would re-enable (none for a symlinked or missing record); an
+    # unreadable record leaves them unknown.
+    if [[ "$dm_status" != unknown-needs-root ]] && dm_hint="$(moved_display_manager_hint "${dm_reenable[@]}")"; then
+      dry_warn_out "$dm_hint"
+    fi
+  fi
+}
+
+preview_uninstall() {
+  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}"
+  DRY_NEEDS_ROOT=false
+  DRY_ACTIONS=()
+  DRY_WARNINGS=()
+  DRY_NOTES=()
+  DRY_DOTFILE_JSON=()
+  DRY_SHELL_HOOK_JSON=()
+  DRY_STATE_FILE_JSON=()
+  DRY_STATE_DIR=""
+  DRY_STATE_DIR_STATUS="absent"
+  DRY_STATE_DIR_REMOVE=false
+
+  [[ $DRY_RUN_JSON -eq 0 ]] && echo "Dry run: no files or systemd units will be modified."
+
+  local pam_unknown=0 pam_status="skip-no-backup" pam_keep_backup=false pam_residual_warning=false
+  local gnome_hits=0 keyring_hits=0
+  local gnome_session_status="kept-keyring-only" pam_login_base_status="kept-keyring-only" pam_keyring_status="absent"
+  local polkit_status="kept-keyring-only" polkit_edited_backup=""
+  local override_dir="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
+  local autologin_status="kept-keyring-only" autologin_recommended_cmd=""
+  local -a autologin_remove_files=() autologin_keep_files=()
+  local dm_status="kept-keyring-only" dm_hint=""
+  local -a dm_reenable=() dm_skip=() dm_fail=()
+  local preview_stopped=0
+
+  dry_note "$OWNER_NOTE"
+  # shellcheck disable=SC2154  # shared_login is scoped in uninstall.sh main
+  if [[ $shared_login -eq 1 ]]; then
+    preview_shared_uninstall
+  elif [[ -n "$owner_blocked_issue" ]]; then
+    preview_owner_blocked "$owner_blocked_issue"
+  else
+    pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+    polkit_status=kept autologin_status=kept dm_status=kept
+    [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
+  fi
+  if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
+    local home_cleanup_status=0 shared_status shared_unknown=0
+    preview_home_dotfiles || home_cleanup_status=$?
+    for shared_status in "$pam_status" "$gnome_session_status" "$pam_login_base_status" \
+      "$pam_keyring_status" "$autologin_status" "$polkit_status" "$dm_status"; do
+      if [[ "$shared_status" == unknown-needs-root || "$shared_status" == restore-from-backup-unreadable ]]; then
+        shared_unknown=1
+        break
+      fi
+    done
+    if [[ $shared_login -eq 1 && $home_cleanup_status -eq 0 && ${#dm_fail[@]} -eq 0 && $pam_unknown -eq 0 && $shared_unknown -eq 0 ]]; then
+      dry_action "Would release machine login ownership after a successful uninstall."
+    fi
+  fi
+
+  if [[ $DRY_RUN_JSON -eq 0 ]]; then
+    echo "Dry run complete: no files or systemd units were modified."
+    return 0
+  fi
+
+  local keyring_json="false" target_home_val="" idx
+  if [[ $keyring_only -eq 1 ]]; then
+    keyring_json="true"
+  else
+    target_home_val="${TARGET_HOME:-}"
+  fi
+  local state_dir_val="" state_status_val="kept-keyring-only"
+  if [[ $keyring_only -eq 0 ]]; then
+    state_dir_val="$DRY_STATE_DIR"
+    state_status_val="$DRY_STATE_DIR_STATUS"
+  fi
+
+  printf '{\n'
+  printf '  "mode": "uninstall-dry-run",\n'
+  printf '  "keyring_only": %s,\n' "$keyring_json"
+  local owner_json=null
+  [[ "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] && owner_json="$MACHINE_OWNER_UID"
+  printf '  "machine_owner_uid": %s,\n' "$owner_json"
+  printf '  "target_home": %s,\n' "$(json_str_or_null "$target_home_val")"
+  printf '  "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
+  printf '  "needs_root": %s,\n' "$DRY_NEEDS_ROOT"
+  printf '  "pam": {\n'
+  printf '    "status": %s,\n' "$(json_str "$pam_status")"
+  printf '    "backup_file": %s,\n' "$(json_str "$backup_file")"
+  printf '    "gnome_lines_to_remove": %d,\n' "$gnome_hits"
+  printf '    "lightxdm_lines_to_remove": %d,\n' "$((gnome_hits + keyring_hits))"
+  printf '    "keep_backup": %s,\n' "$pam_keep_backup"
+  printf '    "residual_keyring_warning": %s\n' "$pam_residual_warning"
+  printf '  },\n'
+  printf '  "gnome_session_type": {\n'
+  printf '    "path": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
+  printf '    "status": %s\n' "$(json_str "$gnome_session_status")"
+  printf '  },\n'
+  printf '  "pam_keyring_state": {\n'
+  printf '    "path": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
+  printf '    "status": %s\n' "$(json_str "$pam_keyring_status")"
+  printf '  },\n'
+  printf '  "pam_login_base_state": {\n'
+  printf '    "path": %s,\n' "$(json_str "$PAM_LOGIN_BASE_STATE")"
+  printf '    "status": %s\n' "$(json_str "$pam_login_base_status")"
+  printf '  },\n'
+  printf '  "polkit": {\n'
+  printf '    "path": %s,\n' "$(json_str "$POLKIT_RULE")"
+  printf '    "status": %s,\n' "$(json_str "$polkit_status")"
+  printf '    "edited_backup": %s\n' "$(json_str_or_null "$polkit_edited_backup")"
+  printf '  },\n'
+  printf '  "autologin": {\n'
+  printf '    "override_dir": %s,\n' "$(json_str "$override_dir")"
+  printf '    "status": %s,\n' "$(json_str "$autologin_status")"
+  printf '    "remove_files": '
+  print_json_string_array "${autologin_remove_files[@]}"
+  printf ',\n'
+  printf '    "keep_files": '
+  print_json_string_array "${autologin_keep_files[@]}"
+  printf ',\n'
+  printf '    "recommended_command": %s\n' "$(json_str_or_null "$autologin_recommended_cmd")"
+  printf '  },\n'
+  printf '  "display_managers": {\n'
+  printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
+  printf '    "status": %s,\n' "$(json_str "$dm_status")"
+  printf '    "reenable": '
+  print_json_string_array "${dm_reenable[@]}"
+  printf ',\n'
+  printf '    "skip": '
+  print_json_string_array "${dm_skip[@]}"
+  printf ',\n'
+  printf '    "fail": '
+  print_json_string_array "${dm_fail[@]}"
+  printf '\n  },\n'
+  printf '  "dotfiles": [\n'
+  for ((idx = 0; idx < ${#DRY_DOTFILE_JSON[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ',\n'
+    printf '    %s' "${DRY_DOTFILE_JSON[$idx]}"
+  done
+  printf '\n  ],\n'
+  printf '  "shell_hooks": [\n'
+  for ((idx = 0; idx < ${#DRY_SHELL_HOOK_JSON[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ',\n'
+    printf '    %s' "${DRY_SHELL_HOOK_JSON[$idx]}"
+  done
+  printf '\n  ],\n'
+  printf '  "state_files": {\n'
+  printf '    "dir": %s,\n' "$(json_str_or_null "$state_dir_val")"
+  printf '    "status": %s,\n' "$(json_str "$state_status_val")"
+  printf '    "remove_dir_if_empty": %s,\n' "$DRY_STATE_DIR_REMOVE"
+  printf '    "files": ['
+  for ((idx = 0; idx < ${#DRY_STATE_FILE_JSON[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ', '
+    printf '%s' "${DRY_STATE_FILE_JSON[$idx]}"
+  done
+  printf ']\n'
+  printf '  },\n'
+  printf '  "actions": '
+  print_json_string_array "${DRY_ACTIONS[@]}"
+  printf ',\n'
+  printf '  "warnings": '
+  print_json_string_array "${DRY_WARNINGS[@]}"
+  printf ',\n'
+  printf '  "notes": '
+  print_json_string_array "${DRY_NOTES[@]}"
+  printf '\n}\n'
+}

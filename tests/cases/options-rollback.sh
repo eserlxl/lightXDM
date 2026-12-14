@@ -3108,6 +3108,7 @@ if [[ $EUID -ne 0 ]]; then
   ln -s "$REPO_ROOT/lib/common.sh" "$unr_bak_sim/lib/common.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$unr_bak_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$unr_bak_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$unr_bak_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$unr_bak_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$unr_bak_sim/enable-autologin.sh"
 
@@ -3613,6 +3614,7 @@ else
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uop_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uop_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uop_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uop_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uop_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uop_sim/enable-autologin.sh"
   uop_root_runner=(bash)
@@ -3861,6 +3863,7 @@ else
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uod_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uod_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uod_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uod_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uod_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uod_sim/enable-autologin.sh"
   cat >"$uod_sim/bin/getent" <<'EOF'
@@ -4193,6 +4196,7 @@ else
     "$REPO_ROOT/lib/uninstall-home.sh" >"$bth_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$bth_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$bth_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$bth_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$bth_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$bth_sim/enable-autologin.sh"
   bth_root_runner=(bash)
@@ -4838,6 +4842,7 @@ if [[ $EUID -ne 0 ]]; then
   ln -s "$REPO_ROOT/lib/common.sh" "$upw_sim/lib/common.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$upw_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$upw_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$upw_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$upw_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$upw_sim/enable-autologin.sh"
 
@@ -5315,6 +5320,7 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
   ln -s "$REPO_ROOT/lib/common.sh" "$uos_sim/lib/common.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uos_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uos_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uos_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uos_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uos_sim/enable-autologin.sh"
 
@@ -5570,6 +5576,7 @@ else
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uopm_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uopm_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uopm_sim/lib/uninstall-display-managers.sh"
+  ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uopm_sim/lib/uninstall-preview.sh"
   ln -s "$REPO_ROOT/dotfiles" "$uopm_sim/dotfiles"
   ln -s "$REPO_ROOT/enable-autologin.sh" "$uopm_sim/enable-autologin.sh"
   cat >"$uopm_sim/bin/getent" <<'EOF'

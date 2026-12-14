@@ -109,11 +109,11 @@ restore_login_pam_backup() {
     return 1
   fi
   if [[ $preview -eq 1 ]]; then
-    # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+    # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
     pam_status="restore-from-backup"
     local action="remove backup"
     if [[ $keep -eq 1 ]]; then
-      # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+      # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
       pam_keep_backup=true
       action="keep backup as a record of the original GNOME PAM rules"
     fi

@@ -826,7 +826,7 @@ cleanup_home_state_dir() {
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
   [[ -n "$state_dir" ]] || resolve_uninstall_state_dir "$home"
-  # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+  # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
   DRY_STATE_DIR="$state_dir"
   DRY_STATE_DIR_STATUS="absent"
   DRY_STATE_DIR_REMOVE=false
@@ -840,7 +840,7 @@ cleanup_home_state_dir() {
       if [[ $dry_run -eq 1 ]]; then
         state_unknown_status="unknown-access-failed"
         if dry_caller_is_unprivileged; then
-          # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+          # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
           DRY_NEEDS_ROOT=true
           state_unknown_status="unknown-needs-root"
         fi
@@ -882,9 +882,9 @@ cleanup_home_state_dir() {
     DRY_STATE_DIR_STATUS="keep"
   elif [[ $dry_run -eq 1 ]]; then
     dry_action "Would remove $state_dir if empty."
-    # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+    # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
     DRY_STATE_DIR_STATUS="remove"
-    # shellcheck disable=SC2034  # read by preview_uninstall in uninstall.sh
+    # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
     DRY_STATE_DIR_REMOVE=true
   else
     rmdir --ignore-fail-on-non-empty -- "$state_dir"
