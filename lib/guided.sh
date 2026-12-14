@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lib/guided.sh: Interactive guided onboarding wizard
 
-# Interactive first-run guided onboarding wizard: preflight -> desktop/custom session -> keyring/autologin -> shell hook -> dry-run preview -> confirm.
+# Interactive first-run guided onboarding wizard: preflight -> desktop/custom session -> keyring/autologin -> shell hook -> GPG pinentry -> dry-run preview -> confirm.
 run_guided_wizard() {
   local dry_run="${1:-0}"
   resolve_desktop_user || return 1
@@ -350,6 +350,99 @@ run_guided_wizard() {
     fi
   fi
 
+  local chosen_setup_gpg="" chosen_gpg_ssh=0
+  local gpg_dir="${GNUPGHOME:-${HOME%/}/.gnupg}"
+  if command -v gpg >/dev/null 2>&1 && [[ -d "$gpg_dir" ]]; then
+    local gpg_backend="" gpg_arg=""
+    if [[ -n "$chosen_keyring" ]]; then
+      gpg_backend="$chosen_keyring"
+    elif [[ "$chosen_kind" == builtin ]] && gpg_backend="$(builtin_de_keyring_backend "$chosen_de" 2>/dev/null)"; then
+      :
+    else
+      gpg_backend="gnome"
+    fi
+    if [[ "$chosen_no_keyring" == 1 ]]; then
+      gpg_arg="$gpg_backend"
+    else
+      gpg_arg="auto"
+    fi
+
+    local -A gpg_gate=()
+    if validate_setup_gpg gpg_gate "$gpg_backend" 1 0 >/dev/null 2>&1 &&
+      [[ "${gpg_gate[kind]}" == managed ]]; then
+      local gpg_line="" gpg_in_block=0 gpg_block_pin="" gpg_block_backend=""
+      if [[ "${gpg_gate[marker_rc]}" -eq 2 ]]; then
+        while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
+          if [[ "$gpg_line" == "$GPG_CONF_BEGIN" ]]; then
+            gpg_in_block=1
+          elif [[ "$gpg_line" == "$GPG_CONF_END" ]]; then
+            gpg_in_block=0
+          elif [[ $gpg_in_block -eq 1 ]]; then
+            if [[ "$gpg_line" =~ ^[[:space:]]*pinentry-program[[:space:]]+(.*[^[:space:]]) ]]; then
+              gpg_block_pin="${BASH_REMATCH[1]}"
+              if [[ "$gpg_block_pin" == \"* ]]; then
+                gpg_block_pin="${gpg_block_pin#\"}"
+                gpg_block_pin="${gpg_block_pin%\"}"
+              fi
+              [[ "$gpg_block_pin" != \~/* ]] || gpg_block_pin="${HOME%/}/${gpg_block_pin#\~/}"
+            elif [[ "$gpg_line" =~ ^[[:space:]]*pinentry-program[[:space:]]*$ ]]; then
+              gpg_block_pin=""
+            fi
+          fi
+        done <"${gpg_gate[target]}"
+        if [[ -n "$gpg_block_pin" ]]; then
+          if [[ "$gpg_block_pin" == "${gpg_gate[pinentry_bin]}" ]]; then
+            gpg_block_backend="${gpg_gate[backend]}"
+          elif [[ "$gpg_block_pin" == "${PINENTRY_QT_BIN:-/usr/bin/pinentry-qt}" || "$gpg_block_pin" == *pinentry-qt* || "$gpg_block_pin" == *kwallet* ]]; then
+            gpg_block_backend="kwallet"
+          elif [[ "$gpg_block_pin" == "${PINENTRY_GNOME_BIN:-/usr/bin/pinentry-gnome3}" || "$gpg_block_pin" == *pinentry-gnome* ]]; then
+            gpg_block_backend="gnome"
+          fi
+        fi
+      fi
+
+      if [[ "$gpg_block_backend" != "$gpg_backend" ]]; then
+        local gpg_action="Configure"
+        [[ "${gpg_gate[marker_rc]}" -eq 2 ]] && gpg_action="Update"
+        printf '\nStep 4 — GPG passphrase prompts:\n'
+        while true; do
+          printf '%s %s pinentry in ~/%s (--setup-gpg %s)? [Y/n]: ' "$gpg_action" "$gpg_backend" "${gpg_gate[rel]}" "$gpg_arg"
+          if ! IFS= read -r reply; then
+            log "Input closed (EOF) during guided setup; no changes were made."
+            return 1
+          fi
+          case "$reply" in
+            "" | y | Y | yes | YES) chosen_setup_gpg="$gpg_arg"; break ;;
+            n | N | no | NO) chosen_setup_gpg=""; break ;;
+            q | Q | quit | QUIT)
+              log "Cancelled by user; no changes were made."
+              return 0
+              ;;
+            *) printf 'Please enter y or n.\n' ;;
+          esac
+        done
+        if [[ -n "$chosen_setup_gpg" ]]; then
+          while true; do
+            printf 'Also use gpg-agent as your SSH agent (--gpg-ssh)? [y/N]: '
+            if ! IFS= read -r reply; then
+              log "Input closed (EOF) during guided setup; no changes were made."
+              return 1
+            fi
+            case "$reply" in
+              y | Y | yes | YES) chosen_gpg_ssh=1; break ;;
+              "" | n | N | no | NO) chosen_gpg_ssh=0; break ;;
+              q | Q | quit | QUIT)
+                log "Cancelled by user; no changes were made."
+                return 0
+                ;;
+              *) printf 'Please enter y or n.\n' ;;
+            esac
+          done
+        fi
+      fi
+    fi
+  fi
+
   local -a guided_args=()
   if [[ "$chosen_kind" == custom ]]; then
     guided_args+=(--install-session "$chosen_entry")
@@ -362,6 +455,8 @@ run_guided_wizard() {
   [[ "$chosen_no_keyring" == 1 ]] && guided_args+=(--no-keyring)
   [[ -n "$chosen_login" ]] && guided_args+=("$chosen_login")
   [[ -n "$chosen_setup_shell" ]] && guided_args+=(--setup-shell "$chosen_setup_shell")
+  [[ -n "$chosen_setup_gpg" ]] && guided_args+=(--setup-gpg "$chosen_setup_gpg")
+  [[ $chosen_gpg_ssh -eq 1 ]] && guided_args+=(--gpg-ssh)
 
   local cmd_preview="" arg=""
   cmd_preview="$(script_cmd install.sh)"

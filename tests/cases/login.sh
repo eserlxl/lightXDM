@@ -757,6 +757,276 @@ else
   fail "install.sh --guided ownership handling: $guided_owner_out"
 fi
 
+# --guided Step 4 offers --setup-gpg and --gpg-ssh only when gpg exists, GNUPGHOME/.gnupg is a directory,
+# and validate_setup_gpg reports managed without an existing lightXDM block for the target backend;
+# passes explicit backend instead of auto under --no-keyring, leaves gpg-agent.conf untouched on --dry-run,
+# and applies GPG config after copy_dotfiles on live runs.
+guided_gpg_case() (
+  local root="$guided_case/gpg_step"
+  local out="" rc=0 conf="" sha_before="" steps=""
+  rm -rf "$root"
+  mkdir -p "$root/bin_gpg" "$root/bin_tools" "$root/etc/pam.d" "$root/etc/lightxdm" "$root/getty.d" "$root/dm" \
+    "$root/home_dry/.gnupg" "$root/home_unm/.gnupg" "$root/home_no_gnupg" "$root/home_no_gpg/.gnupg" \
+    "$root/home_same/.gnupg" "$root/home_other/.gnupg" "$root/home_refused/.gnupg" \
+    "$root/home_nokr/.gnupg" "$root/home_live/.gnupg"
+  chmod 755 "$root/etc/lightxdm"
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$root/etc/lightxdm/owner-uid"
+  chmod 644 "$root/etc/lightxdm/owner-uid"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$root/etc/pam.d/login"
+  printf '#!/bin/bash\nexit 0\n' >"$root/bin_gpg/gpg"
+  cat >"$root/bin_gpg/gpgconf" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>"$root/gpgconf.log"
+exit 0
+EOF
+  printf '#!/bin/bash\nexit 0\n' >"$root/bin_tools/pinentry-gnome3"
+  printf '#!/bin/bash\nexit 0\n' >"$root/bin_tools/pinentry-qt"
+  chmod +x "$root/bin_gpg/gpg" "$root/bin_gpg/gpgconf" "$root/bin_tools/pinentry-gnome3" "$root/bin_tools/pinentry-qt"
+  local tool="" tool_path=""
+  for tool in tail wc sed; do
+    if tool_path="$(PATH="/usr/bin:/bin" command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$root/bin_tools/$tool"
+    fi
+  done
+  : >"$guided_case/sudo.log"
+  : >"$root/gpgconf.log"
+
+  run_guided_gpg() {
+    local input="$1" home="$2" sess="$3" with_gpg="$4"
+    shift 4
+    local run_path="$root/bin_tools:$guided_case/bin"
+    [[ "$with_gpg" == 1 ]] && run_path="$root/bin_gpg:$run_path"
+    printf '%b' "$input" | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u ZDOTDIR -u GNUPGHOME \
+      HOME="$home" USER=testuser PATH="$run_path" \
+      GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/$sess" \
+      DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+      SYSTEMD_UNIT_DIRS="$root/systemd-units" \
+      MACHINE_OWNER_FILE="$root/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$root/etc/pam.d/login" \
+      DM_STATE_FILE="$root/etc/lightxdm/disabled-display-managers" \
+      PAM_KEYRING_STATE="$root/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$root/etc/lightxdm/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" OVERRIDE_DIR="$root/getty.d" \
+      SDDM_CONF_DIRS="$root/no-sddm.conf.d" SDDM_CONF="$root/no-sddm.conf" \
+      LIGHTDM_CONF="$root/no-lightdm.conf" GDM_CUSTOM_CONF="$root/no-gdm-custom.conf" \
+      LXDM_CONF="$root/no-lxdm.conf" \
+      PINENTRY_GNOME_BIN="$root/bin_tools/pinentry-gnome3" \
+      PINENTRY_QT_BIN="$root/bin_tools/pinentry-qt" \
+      "$@"
+  }
+
+  # 1. Home with .gnupg/ + stub gpg + PINENTRY_GNOME_BIN, xfce/1/Y/y -> --setup-gpg auto --gpg-ssh and dry-run GPG line.
+  rc=0
+  out="$(run_guided_gpg '4\n1\nY\ny\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Step 4 — GPG passphrase prompts:"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
+    "$out" != *"GPG configuration (gnome): would create $root/home_dry/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3 + enable-ssh-support)"* ||
+    "$out" != *"Guided dry run complete; no changes were made."* ||
+    -e "$root/home_dry/.gnupg/gpg-agent.conf" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
+    echo "row 1 (xfce/1/Y/y dry-run) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 1b. Empty defaults accept --setup-gpg and decline --gpg-ssh; n declines Step 4; q cancels at either prompt.
+  rc=0
+  out="$(run_guided_gpg '4\n1\n\n\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto"$'\n'* ||
+    "$out" == *"enable-ssh-support"* ||
+    "$out" != *"GPG configuration (gnome): would create $root/home_dry/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
+    echo "row 1b (defaults Y/N) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '4\n1\nn\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"--gpg-ssh"* || "$out" == *"GPG configuration"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    echo "row 1b (decline) failed (rc=$rc): $out"
+    return 1
+  fi
+  for q_in in '4\n1\nq\n' '4\n1\nY\nq\n'; do
+    rc=0
+    out="$(run_guided_gpg "$q_in" "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Cancelled by user; no changes were made."* || "$out" == *"Equivalent command:"* ]]; then
+      echo "row 1b (quit $q_in) failed (rc=$rc): $out"
+      return 1
+    fi
+  done
+
+  # 2a. Unmanaged pinentry-program outside the block -> no Step 4 and gpg-agent.conf stays untouched.
+  conf="$root/home_unm/.gnupg/gpg-agent.conf"
+  printf 'pinentry-program /usr/bin/pinentry-curses\n' >"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
+    echo "row 2a (unmanaged pinentry-program) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2b. Fresh home without .gnupg/ (even with gpg on PATH) -> no Step 4.
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_no_gnupg" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    -e "$root/home_no_gnupg/.gnupg" ]]; then
+    echo "row 2b (no .gnupg) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2c. .gnupg/ present but gpg absent from PATH -> no Step 4.
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_no_gpg" empty_sess 0 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    echo "row 2c (no gpg binary) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2d. Existing lightXDM block already matching target backend (gnome) -> no Step 4.
+  conf="$root/home_same/.gnupg/gpg-agent.conf"
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n' \
+    "$root/bin_tools/pinentry-gnome3" >"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_same" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
+    echo "row 2d (managed block already target backend) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2e. Existing lightXDM block with the other backend (kwallet while selecting xfce) -> offers Step 4 and leaves file untouched on dry-run.
+  conf="$root/home_other/.gnupg/gpg-agent.conf"
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n' \
+    "$root/bin_tools/pinentry-qt" >"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"GPG configuration (gnome): would update managed block in $conf"* ||
+    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
+    echo "row 2e (managed block other backend) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 2f. Refused line outside block -> gate closed silently and file untouched.
+  conf="$root/home_refused/.gnupg/gpg-agent.conf"
+  printf 'enable-ssh-support # note\n' >"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"trailing text"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
+    echo "row 2f (refused line outside block) failed (rc=$rc): $out"
+    return 1
+  fi
+
+  # 3. --no-keyring passes explicit backend (gnome for xfce/custom, kwallet for plasma), never auto.
+  rc=0
+  out="$(run_guided_gpg '4\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
+    "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
+    echo "row 3a (xfce --no-keyring) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '4\n3\nY\ny\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --autologin --setup-gpg gnome --gpg-ssh"$'\n'* ||
+    "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3 + enable-ssh-support)"* ]]; then
+    echo "row 3b (xfce --no-keyring --autologin) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --no-keyring --password-login --setup-gpg kwallet"$'\n'* ||
+    "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
+    echo "row 3c (plasma --no-keyring) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --keyring kwallet --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
+    echo "row 3d (custom --keyring kwallet) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '1\n3\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
+    "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
+    echo "row 3e (custom --no-keyring) failed (rc=$rc): $out"
+    return 1
+  fi
+  if [[ -e "$root/home_nokr/.gnupg/gpg-agent.conf" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
+    echo "row 3 side effects detected (sudo=$(cat "$guided_case/sudo.log") gpgconf=$(cat "$root/gpgconf.log"))"
+    return 1
+  fi
+
+  # 4. Live run: step log records GPG apply right after copy_dotfiles, writes gpg-agent.conf (mode 600), and reloads gpg-agent.
+  local live_log="$root/live.log"
+  : >"$live_log"
+  cat >"$root/run_live_gpg.sh" <<'EOF'
+#!/bin/bash
+source "$1/install.sh"
+_orig_apply_gpg_body="$(declare -f apply_gpg_setup)"
+eval "_orig_${_orig_apply_gpg_body}"
+check_root() { :; }
+authenticate_sudo() { printf 'sudo:%s\n' "${2:-}" >>"$GUIDED_LOG"; }
+check_template_syntax() { :; }
+check_tty1_getty() { :; }
+check_template_not_self() { :; }
+install_packages() { printf 'pkg:%s\n' "$1" >>"$GUIDED_LOG"; }
+disable_display_managers() { :; }
+check_session_commands() { :; }
+copy_dotfiles() { printf 'copy:%s\n' "$1" >>"$GUIDED_LOG"; }
+apply_gpg_setup() {
+  local -n _wrap_gpg="$1"
+  if [[ "${2:-0}" == 0 ]]; then
+    printf 'gpg:%s:%s:%s\n' "${_wrap_gpg[backend]}" "${_wrap_gpg[include_ssh]}" "$2" >>"$GUIDED_LOG"
+  fi
+  _orig_apply_gpg_setup "$1" "$2"
+}
+_login_mode_sudo_script() { printf 'login:%s\n' "${*:2}" >>"$GUIDED_LOG"; }
+configure_pam() { printf 'pam:%s\n' "$1" >>"$GUIDED_LOG"; }
+configure_gnome_session_type() { :; }
+save_install_choices() { printf 'save:%s\n' "$1" >>"$GUIDED_LOG"; }
+main --guided
+EOF
+  conf="$root/home_live/.gnupg/gpg-agent.conf"
+  rc=0
+  out="$(run_guided_gpg '4\n1\nY\ny\ny\n' "$root/home_live" empty_sess 1 env GUIDED_LOG="$live_log" bash "$root/run_live_gpg.sh" "$REPO_ROOT" 2>&1)" || rc=$?
+  steps="$(cat "$live_log" 2>/dev/null || true)"
+  if [[ $rc -ne 0 ||
+    "$out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
+    "$out" != *"lightXDM install complete!"* ||
+    "$steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\ngpg:gnome:1:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ||
+    ! -f "$conf" || "$(stat -c %a "$conf")" != "600" ]] ||
+    ! grep -Fxq "pinentry-program $root/bin_tools/pinentry-gnome3" "$conf" ||
+    ! grep -Fxq "enable-ssh-support" "$conf" ||
+    ! grep -Fxq -- "--kill gpg-agent" "$root/gpgconf.log"; then
+    echo "row 4 (live gpg apply) failed (rc=$rc steps=$steps gpgconf=$(cat "$root/gpgconf.log") out=$out)"
+    return 1
+  fi
+)
+if guided_gpg_out="$(guided_gpg_case 2>&1)"; then
+  pass "install.sh --guided Step 4 offers --setup-gpg/--gpg-ssh under the .gnupg gate, passes explicit backend with --no-keyring, and applies GPG config after dotfiles"
+else
+  fail "install.sh --guided GPG step: $guided_gpg_out"
+fi
+
 # --login-mode <password|autologin>: option validation, dry-run previews, preflight guards, and live password <-> autologin round-trips
 lm_case="$TMP_DIR/login_mode"
 mkdir -p "$lm_case/home/.config/lightxdm" "$lm_case/home/.local/state/lightxdm" \
