@@ -1,6 +1,6 @@
 # Installation
 
-Everything `install.sh` does, every option, the two login modes, and uninstalling.
+Everything `install.sh` does, every option, the two login modes, and uninstalling. See [cli-reference.md](cli-reference.md) for the per-option reference for `install.sh` (`lightxdm-install`).
 
 ## Install from the AUR
 
