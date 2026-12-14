@@ -8571,3 +8571,83 @@ if comp_zsh_path="$(command -v zsh)"; then
 else
   skip "zsh completion tracks --help option removal and addition (zsh missing)"
 fi
+
+# docs/cli-reference.md covers every option in install.sh --help's Options section.
+cli_ref_doc="$REPO_ROOT/docs/cli-reference.md"
+cli_ref_report=""
+set +e
+cli_ref_help_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
+cli_ref_help_rc=$?
+set -e
+
+cli_ref_help_opts=()
+declare -A cli_ref_help_seen=()
+cli_ref_in_options=0
+cli_ref_re_opt='^  (--[A-Za-z0-9][A-Za-z0-9-]*)([[:space:]]|$)'
+if [[ $cli_ref_help_rc -ne 0 ]]; then
+  cli_ref_report+=" [install.sh --help rc=$cli_ref_help_rc]"
+else
+  while IFS= read -r cli_ref_line || [[ -n "$cli_ref_line" ]]; do
+    if [[ "$cli_ref_line" =~ ^Options:[[:space:]]*$ ]]; then
+      cli_ref_in_options=1
+      continue
+    fi
+    if [[ $cli_ref_in_options -eq 1 ]]; then
+      if [[ -z "$cli_ref_line" || "$cli_ref_line" != [[:space:]]* ]]; then
+        cli_ref_in_options=0
+        continue
+      fi
+      if [[ "$cli_ref_line" =~ $cli_ref_re_opt ]]; then
+        cli_ref_opt="${BASH_REMATCH[1]}"
+        if [[ -z "${cli_ref_help_seen["$cli_ref_opt"]+x}" ]]; then
+          cli_ref_help_opts+=("$cli_ref_opt")
+          cli_ref_help_seen["$cli_ref_opt"]=1
+        fi
+      fi
+    fi
+  done <<<"$cli_ref_help_out"
+fi
+
+if (( ${#cli_ref_help_opts[@]} < 25 )); then
+  cli_ref_report+=" [found only ${#cli_ref_help_opts[@]} options in install.sh --help Options section; expected >= 25]"
+fi
+
+declare -A cli_ref_doc_opts=()
+cli_ref_bt='`'
+cli_ref_re_bullet="^-[[:space:]]+${cli_ref_bt}([^${cli_ref_bt}]+)${cli_ref_bt}"
+if [[ ! -r "$cli_ref_doc" ]]; then
+  cli_ref_report+=" [missing or unreadable $cli_ref_doc]"
+else
+  while IFS= read -r cli_ref_line || [[ -n "$cli_ref_line" ]]; do
+    if [[ "$cli_ref_line" =~ $cli_ref_re_bullet ]]; then
+      cli_ref_span="${BASH_REMATCH[1]}"
+      cli_ref_tokens=()
+      IFS=$' \t' read -r -a cli_ref_tokens <<<"$cli_ref_span" || true
+      if (( ${#cli_ref_tokens[@]} > 0 )); then
+        for cli_ref_tok in "${cli_ref_tokens[@]}"; do
+          if [[ "$cli_ref_tok" =~ ^--[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+            cli_ref_doc_opts["$cli_ref_tok"]=1
+          fi
+        done
+      fi
+    fi
+  done <"$cli_ref_doc"
+fi
+
+cli_ref_missing=()
+if (( ${#cli_ref_help_opts[@]} > 0 )); then
+  for cli_ref_opt in "${cli_ref_help_opts[@]}"; do
+    if [[ -z "${cli_ref_doc_opts["$cli_ref_opt"]+x}" ]]; then
+      cli_ref_missing+=("$cli_ref_opt")
+    fi
+  done
+fi
+if (( ${#cli_ref_missing[@]} > 0 )); then
+  cli_ref_report+=" [missing from docs/cli-reference.md: ${cli_ref_missing[*]}]"
+fi
+
+if [[ -z "$cli_ref_report" ]]; then
+  pass "docs/cli-reference.md has a bullet for all ${#cli_ref_help_opts[@]} install.sh --help options"
+else
+  fail "docs/cli-reference.md option coverage:$cli_ref_report"
+fi
