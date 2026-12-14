@@ -1,0 +1,7 @@
+# shellcheck shell=bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# shellcheck source=lightxdm-install disable=SC1091
+# Load the shared function from beside this file only, never from the current directory.
+declare -F _lightxdm_complete >/dev/null || if [[ ${BASH_SOURCE[0]} == */* ]]; then . "${BASH_SOURCE[0]%/*}/lightxdm-install"; fi
+complete -F _lightxdm_complete lightxdm-uninstall

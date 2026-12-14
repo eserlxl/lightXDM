@@ -1,0 +1,185 @@
+# shellcheck shell=bash
+# SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bash completion for lightxdm-* commands, generated from their --help output.
+
+_lightxdm_complete() {
+  COMPREPLY=()
+  local cmd="${1:-${COMP_WORDS[0]:-}}"
+  local cword="${COMP_CWORD:-0}"
+  local cur="${COMP_WORDS[cword]:-}"
+  local prev=""
+  if (( cword > 0 )); then
+    prev="${COMP_WORDS[cword - 1]:-}"
+  fi
+  [[ -n "$cmd" && "$cmd" != -* ]] || return 0
+
+  declare -gA _LIGHTXDM_HELP_CACHE
+  local help_text=""
+  if [[ -n "${_LIGHTXDM_HELP_CACHE["$cmd"]+x}" ]]; then
+    help_text="${_LIGHTXDM_HELP_CACHE["$cmd"]}"
+  else
+    help_text="$("$cmd" --help 2>/dev/null)" || return 0
+    [[ -n "$help_text" ]] || return 0
+    _LIGHTXDM_HELP_CACHE["$cmd"]="$help_text"
+  fi
+
+  local line opt rest vals de_builtins=""
+  local has_help=0 has_username_pos=0
+  local -a opts=()
+  local -A opt_seen=() opt_values=() opt_user=()
+  local re_opt='^  (--[[:alnum:]][[:alnum:]-]*)([[:space:]]+(.*))?$'
+  local re_short_long='^  -[[:alnum:]],[[:space:]]+(--[[:alnum:]][[:alnum:]-]*)([[:space:]]+(.*))?$'
+  local re_enum='^<([^>|[:space:]]+(\|[^>|[:space:]]+)+)>'
+  local re_user_arg='^<user(name)?>'
+  local re_de_list='^<id>[[:space:]]+configure this desktop:[[:space:]]+([^,]+),'
+  local re_usage_help='^Usage:.*--help([^[:alnum:]-]|$)'
+  local re_pos_user='^  <username>[[:space:]]'
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    opt=""
+    rest=""
+    if [[ "$line" =~ $re_opt ]]; then
+      opt="${BASH_REMATCH[1]}"
+      rest="${BASH_REMATCH[3]:-}"
+    elif [[ "$line" =~ $re_short_long ]]; then
+      opt="${BASH_REMATCH[1]}"
+      rest="${BASH_REMATCH[3]:-}"
+    elif [[ "$line" =~ $re_pos_user ]]; then
+      has_username_pos=1
+    fi
+    if [[ "$line" =~ $re_usage_help ]]; then
+      has_help=1
+    fi
+    [[ -n "$opt" ]] || continue
+    if [[ -z "${opt_seen["$opt"]+x}" ]]; then
+      opts+=("$opt")
+      opt_seen["$opt"]=1
+    fi
+    if [[ "$rest" =~ $re_enum ]]; then
+      vals="${BASH_REMATCH[1]//|/ }"
+      opt_values["$opt"]="$vals"
+    elif [[ "$opt" == "--de" && "$rest" =~ $re_de_list ]]; then
+      de_builtins="${BASH_REMATCH[1]}"
+    elif [[ "$rest" =~ $re_user_arg ]]; then
+      opt_user["$opt"]=1
+    fi
+  done <<<"$help_text"
+
+  if [[ $has_help -eq 1 && -z "${opt_seen[--help]+x}" ]]; then
+    opts+=(--help)
+    opt_seen[--help]=1
+  fi
+
+  local val f base id dir
+  if [[ "$prev" == "--de" && -n "${opt_seen[--de]+x}" ]]; then
+    local -a de_cands=() builtin_arr=()
+    local -A de_seen=()
+    if [[ -z "$de_builtins" ]]; then
+      de_builtins="plasma gnome xfce lxqt lxde mate cinnamon budgie i3"
+    fi
+    IFS=' ' read -r -a builtin_arr <<<"$de_builtins"
+    for id in "${builtin_arr[@]}"; do
+      if [[ -n "$id" && -z "${de_seen["$id"]+x}" ]]; then
+        de_cands+=("$id")
+        de_seen["$id"]=1
+      fi
+    done
+    local cfg_dir="${HOME:-}"
+    if [[ -n "$cfg_dir" ]]; then
+      cfg_dir="${cfg_dir%/}/.config/lightxdm"
+      if [[ -d "$cfg_dir" && -r "$cfg_dir" && -x "$cfg_dir" ]]; then
+        local old_nullglob=0 old_failglob=0
+        if shopt -q nullglob; then old_nullglob=1; fi
+        if shopt -q failglob; then old_failglob=1; fi
+        shopt -s nullglob
+        shopt -u failglob
+        for f in "$cfg_dir"/.xinitrc-* "$cfg_dir"/.wayland-session-*; do
+          [[ -f "$f" ]] || continue
+          base="${f##*/}"
+          id="${base#.xinitrc-}"
+          id="${id#.wayland-session-}"
+          if [[ -n "$id" && "$id" != -* && "$id" != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* && -z "${de_seen["$id"]+x}" ]]; then
+            de_cands+=("$id")
+            de_seen["$id"]=1
+          fi
+        done
+        if (( ! old_nullglob )); then shopt -u nullglob; fi
+        if (( old_failglob )); then shopt -s failglob; fi
+      fi
+    fi
+    for id in "${de_cands[@]}"; do
+      if [[ "$id" == "$cur"* ]]; then
+        COMPREPLY+=("$id")
+      fi
+    done
+    return 0
+  fi
+
+  if [[ ( "$prev" == "--install-session" || "$prev" == "--from-session" ) && -n "${opt_seen["$prev"]+x}" ]]; then
+    local -a matches=()
+    local -A match_seen=()
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      if [[ -z "${match_seen["$f"]+x}" ]]; then
+        matches+=("$f")
+        match_seen["$f"]=1
+      fi
+    done < <(compgen -f -- "$cur" || true)
+
+    local session_root="${SESSION_ROOT:-}"
+    session_root="${session_root%/}"
+    local xsessions_dir="${XSESSIONS_DIR:-${session_root}/usr/share/xsessions}"
+    local wayland_dir="${WAYLAND_SESSIONS_DIR:-${session_root}/usr/share/wayland-sessions}"
+    local old_nullglob=0 old_failglob=0
+    if shopt -q nullglob; then old_nullglob=1; fi
+    if shopt -q failglob; then old_failglob=1; fi
+    shopt -s nullglob
+    shopt -u failglob
+    for dir in "$xsessions_dir" "$wayland_dir"; do
+      [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || continue
+      for f in "$dir"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        base="${f##*/}"
+        if [[ "$base" != .* && "$base" == "$cur"* && -z "${match_seen["$base"]+x}" ]]; then
+          matches+=("$base")
+          match_seen["$base"]=1
+        fi
+      done
+    done
+    if (( ! old_nullglob )); then shopt -u nullglob; fi
+    if (( old_failglob )); then shopt -s failglob; fi
+    COMPREPLY=("${matches[@]}")
+    compopt -o filenames 2>/dev/null || true
+    return 0
+  fi
+
+  if [[ -n "$prev" && -n "${opt_values["$prev"]+x}" ]]; then
+    local -a enum_vals=()
+    IFS=' ' read -r -a enum_vals <<<"${opt_values["$prev"]}"
+    for val in "${enum_vals[@]}"; do
+      if [[ "$val" == "$cur"* ]]; then
+        COMPREPLY+=("$val")
+      fi
+    done
+    return 0
+  fi
+
+  if [[ -n "$prev" && -n "${opt_user["$prev"]+x}" ]] ||
+    [[ $has_username_pos -eq 1 && $cword -eq 1 && -n "$cur" && "$cur" != -* ]]; then
+    while IFS= read -r val; do
+      if [[ -n "$val" ]]; then
+        COMPREPLY+=("$val")
+      fi
+    done < <(compgen -u -- "$cur" || true)
+    return 0
+  fi
+
+  for opt in "${opts[@]}"; do
+    if [[ "$opt" == "$cur"* ]]; then
+      COMPREPLY+=("$opt")
+    fi
+  done
+}
+
+complete -F _lightxdm_complete lightxdm-install

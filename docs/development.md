@@ -35,6 +35,8 @@ lightXDM/
 ├── aur/
 │   └── aurgen.install.yaml  # aurgen config of the lightxdm AUR package; aurgen generates the other aur/ files
 ├── bin/                     # lightxdm-install, -update, -uninstall, -autologin: the package's /usr/bin launchers
+├── completions/
+│   └── bash/                # lightxdm-install, -update, -uninstall, -autologin: /usr/share/bash-completion/completions scripts derived from --help
 ├── dotfiles/
 │   ├── .gpg-agent-gnome
 │   ├── lightxdm-gpg-agent-tty.desktop
@@ -139,7 +141,12 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook`, validates its `[Trigger]`
   (`Operation = Upgrade`, `Type = Path`, `Target = etc/pam.d/login`) and `[Action]`
   (`When = PostTransaction`, `Exec =`) sections, and verifies the `Exec =` script target exists
-  under `pam/` and is packaged under `/usr/share/lightxdm/pam/`.
+  under `pam/` and is packaged under `/usr/share/lightxdm/pam/`. The `completions:` section
+  (`source: completions/bash`, `destination: usr/share/bash-completion/completions`,
+  `permissions: read-only`) installs the four `0644` bash completion files (`lightxdm-install`
+  defines `_lightxdm_complete` from each command's cached `--help` output; the other three source it
+  and register `complete -F`), verified by `CONDITIONAL_MAPPINGS` in `tests/check_repo_integrity.py`
+  and listed in `lint.sh` `scripts=()`.
 - **Lint entries:** `lib/common.sh`, `lib/x11-startup.sh`, `lib/status.sh`, `lib/doctor.sh`,
   `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/sessions.sh`, `lib/checks.sh`,
   `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `lib/desktops.sh`, `lib/pam.sh`,

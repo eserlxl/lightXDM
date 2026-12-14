@@ -74,6 +74,13 @@ docs:
   permissions: read-only
   exclude: []
 
+# Bash tab completion for the lightxdm-* launchers
+completions:
+  source: completions/bash
+  destination: usr/share/bash-completion/completions
+  permissions: read-only
+  exclude: []
+
 # AUR Integration Configuration
 aur_integration:
   # Local AUR repositories directory

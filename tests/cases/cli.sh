@@ -6661,3 +6661,391 @@ for excl_mode in --status --list-sessions --preflight --doctor; do
     fail "install.sh $excl_mode exclusive-option refusal:$excl_report"
   fi
 done
+
+# Bash completion for lightxdm-* commands derived from --help text.
+comp_dir="$TMP_DIR/bash_completions"
+rm -rf "$comp_dir"
+mkdir -p "$comp_dir/home" "$comp_dir/bin" "$comp_dir/mut_bin" "$comp_dir/cwd" \
+  "$comp_dir/sess/usr/share/xsessions" "$comp_dir/sess/usr/share/wayland-sessions"
+comp_sudo_log="$comp_dir/sudo.log"
+comp_help_log="$comp_dir/help.log"
+: >"$comp_sudo_log"
+: >"$comp_help_log"
+
+cat >"$comp_dir/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$COMP_SUDO_LOG"
+exit 99
+EOF
+chmod +x "$comp_dir/bin/sudo"
+
+cat >"$comp_dir/mut_bin/lightxdm-install" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$COMP_HELP_LOG"
+case "${COMP_MUTATE_MODE:-}" in
+  drop)
+    "$COMP_REAL_BIN/lightxdm-install" "$@" | grep -v '^  --setup-gpg '
+    ;;
+  add)
+    "$COMP_REAL_BIN/lightxdm-install" "$@"
+    printf '  --synthetic-flag <alpha|beta>  synthetic help-only option\n'
+    ;;
+  *)
+    exec "$COMP_REAL_BIN/lightxdm-install" "$@"
+    ;;
+esac
+EOF
+chmod +x "$comp_dir/mut_bin/lightxdm-install"
+
+# (a) Every --opt) label in parse_install_args except deprecated --no-polkit-rule is offered for
+# lightxdm-install --<TAB>, plus prefix/value completion, once-per-shell caching, and --help mutation/addition.
+mapfile -t comp_expected_install_opts < <(
+  LC_ALL=C awk '
+    /^parse_install_args\(\)/ { in_fn = 1; next }
+    in_fn && /^\}/ { exit }
+    !in_fn { next }
+    in_heredoc {
+      line = $0
+      if (heredoc_tab) sub(/^\t+/, "", line)
+      if (line == heredoc_end) in_heredoc = 0
+      next
+    }
+    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
+      s = $0
+      heredoc_tab = (s ~ /<<-/)
+      sub(/^.*<<-?/, "", s)
+      gsub(/[\047"[:space:]]/, "", s)
+      heredoc_end = s
+      in_heredoc = 1
+      next
+    }
+    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
+    /^[[:space:]]*esac([[:space:]]|$)/ { case_depth--; next }
+    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+        if (parts[i] ~ /^--[A-Za-z0-9-]+$/ && parts[i] != "--no-polkit-rule") {
+          print parts[i]
+        }
+      }
+    }
+  ' "$REPO_ROOT/install.sh"
+)
+
+comp_a_report=""
+if [[ ${#comp_expected_install_opts[@]} -lt 30 ]]; then
+  comp_a_report+=" [extracted only ${#comp_expected_install_opts[@]} options from parse_install_args]"
+fi
+
+set +e
+comp_install_all="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+)"
+comp_install_all_rc=$?
+comp_install_gpg="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --setup-g)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  printf 'PREFIX:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --setup-gpg "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'VALUES:%s\n' "${COMPREPLY[*]}"
+)"
+comp_install_gpg_rc=$?
+set -e
+
+if [[ $comp_install_all_rc -ne 0 ]]; then
+  comp_a_report+=" [all opts rc=$comp_install_all_rc]"
+else
+  mapfile -t comp_got_install_opts <<<"$comp_install_all"
+  for comp_opt in "${comp_expected_install_opts[@]}"; do
+    if ! grep -Fxq -- "$comp_opt" <<<"$comp_install_all"; then
+      comp_a_report+=" [missing $comp_opt]"
+    fi
+  done
+  if grep -Fxq -- "--no-polkit-rule" <<<"$comp_install_all"; then
+    comp_a_report+=" [unexpected deprecated --no-polkit-rule]"
+  fi
+  if [[ ${#comp_got_install_opts[@]} -ne ${#comp_expected_install_opts[@]} ]]; then
+    comp_a_report+=" [count mismatch: got ${#comp_got_install_opts[@]}, expected ${#comp_expected_install_opts[@]}]"
+  fi
+fi
+
+if [[ $comp_install_gpg_rc -ne 0 ||
+  "$comp_install_gpg" != $'PREFIX:--setup-gpg\nVALUES:gnome kwallet auto remove' ]]; then
+  comp_a_report+=" [--setup-g/--setup-gpg: rc=$comp_install_gpg_rc, out=$comp_install_gpg]"
+fi
+
+# Caching check: two completions in one shell run --help only once.
+: >"$comp_help_log"
+set +e
+comp_cache_out="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" \
+    PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  COMP_WORDS=(lightxdm-install --setup-g)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  printf '%s\n' "${COMPREPLY[*]}"
+)"
+comp_cache_rc=$?
+set -e
+if [[ $comp_cache_rc -ne 0 || "$comp_cache_out" != "--setup-gpg" || "$(<"$comp_help_log")" != "--help" ]]; then
+  comp_a_report+=" [cache check: rc=$comp_cache_rc, out=$comp_cache_out, log=$(tr '\n' ';' <"$comp_help_log")]"
+fi
+
+# Mutation check: removing one option line from --help drops it from completion.
+: >"$comp_help_log"
+set +e
+comp_drop_out="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=drop \
+    PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+)"
+comp_drop_rc=$?
+set -e
+if [[ $comp_drop_rc -ne 0 ]] || grep -Fxq -- "--setup-gpg" <<<"$comp_drop_out" ||
+  ! grep -Fxq -- "--setup-shell" <<<"$comp_drop_out"; then
+  comp_a_report+=" [mutation drop --setup-gpg: rc=$comp_drop_rc]"
+fi
+
+# Addition check: a new option line added to --help appears with its <a|b> values without editing completion.
+: >"$comp_help_log"
+set +e
+comp_add_out="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=add \
+    PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --synt)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  printf 'OPT:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --synthetic-flag "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'VAL:%s\n' "${COMPREPLY[*]}"
+)"
+comp_add_rc=$?
+set -e
+if [[ $comp_add_rc -ne 0 || "$comp_add_out" != $'OPT:--synthetic-flag\nVAL:alpha beta' ]]; then
+  comp_a_report+=" [mutation add option: rc=$comp_add_rc, out=$comp_add_out]"
+fi
+
+if [[ -s "$comp_sudo_log" || -n "$(ls -A "$comp_dir/home")" ]]; then
+  comp_a_report+=" [side effect: sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_dir/home")]"
+fi
+
+if [[ -z "$comp_a_report" ]]; then
+  pass "bash completion for lightxdm-install covers all ${#comp_expected_install_opts[@]} parse_install_args options, caches --help, and tracks --help changes without sudo"
+else
+  fail "bash completion lightxdm-install options:$comp_a_report"
+fi
+
+# (b) --setup-shell <TAB>, --de <TAB> (built-ins + custom templates), and --install-session/--from-session <TAB>.
+mkdir -p "$comp_dir/home/.config/lightxdm"
+: >"$comp_dir/home/.config/lightxdm/.xinitrc-myx11"
+: >"$comp_dir/home/.config/lightxdm/.wayland-session-mywl"
+: >"$comp_dir/home/.config/lightxdm/.xinitrc-xfce"
+: >"$comp_dir/home/.config/lightxdm/.xinitrc-xfce.broken"
+: >"$comp_dir/sess/usr/share/xsessions/openbox.desktop"
+: >"$comp_dir/sess/usr/share/wayland-sessions/sway.desktop"
+: >"$comp_dir/cwd/local-wm.desktop"
+
+comp_b_report=""
+set +e
+comp_b_out="$(
+  cd "$comp_dir/cwd" || exit 1
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --setup-shell "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'SHELL:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --login-mode "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'LOGIN:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --de "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'DE:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --install-session "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'SESS:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --from-session sw)
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'FROM:%s\n' "${COMPREPLY[*]}"
+)"
+comp_b_rc=$?
+set -e
+
+comp_b_shell=""
+comp_b_login=""
+comp_b_de=""
+comp_b_sess=""
+comp_b_from=""
+while IFS= read -r comp_b_line; do
+  case "$comp_b_line" in
+    SHELL:*) comp_b_shell="${comp_b_line#SHELL:}" ;;
+    LOGIN:*) comp_b_login="${comp_b_line#LOGIN:}" ;;
+    DE:*) comp_b_de="${comp_b_line#DE:}" ;;
+    SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
+    FROM:*) comp_b_from="${comp_b_line#FROM:}" ;;
+  esac
+done <<<"$comp_b_out"
+
+if [[ $comp_b_rc -ne 0 ]]; then
+  comp_b_report+=" [rc=$comp_b_rc]"
+fi
+if [[ "$comp_b_shell" != "zsh fish auto remove" ]]; then
+  comp_b_report+=" [--setup-shell got '$comp_b_shell', expected 'zsh fish auto remove']"
+fi
+if [[ "$comp_b_login" != "password autologin" ]]; then
+  comp_b_report+=" [--login-mode got '$comp_b_login', expected 'password autologin']"
+fi
+for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
+  if [[ " $comp_b_de " != *" $comp_de "* ]]; then
+    comp_b_report+=" [--de missing '$comp_de' in '$comp_b_de']"
+  fi
+done
+if [[ " $comp_b_de " == *" xfce.broken "* ]]; then
+  comp_b_report+=" [--de offered broken backup in '$comp_b_de']"
+fi
+comp_xfce_count=0
+for comp_de in $comp_b_de; do
+  [[ "$comp_de" == "xfce" ]] && comp_xfce_count=$((comp_xfce_count + 1))
+done
+if [[ $comp_xfce_count -ne 1 ]]; then
+  comp_b_report+=" [--de xfce count=$comp_xfce_count in '$comp_b_de']"
+fi
+for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+  if [[ " $comp_b_sess " != *" $comp_sess "* ]]; then
+    comp_b_report+=" [--install-session missing '$comp_sess' in '$comp_b_sess']"
+  fi
+done
+if [[ "$comp_b_from" != "sway.desktop" ]]; then
+  comp_b_report+=" [--from-session sw got '$comp_b_from', expected 'sway.desktop']"
+fi
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_b_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_b_report" ]]; then
+  pass "bash completion completes --setup-shell, --login-mode, --de (built-ins + custom ids), and --install-session/--from-session"
+else
+  fail "bash completion option values:$comp_b_report"
+fi
+
+# (c) lightxdm-uninstall, lightxdm-update, and lightxdm-autologin loader files and completions.
+comp_c_report=""
+set +e
+comp_c_uninst="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-uninstall disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-uninstall"
+  COMP_WORDS=(lightxdm-uninstall --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-uninstall
+  printf 'OPTS:%s\n' "${COMPREPLY[*]}"
+  printf 'REG:%s\n' "$(complete -p lightxdm-uninstall)"
+)"
+comp_c_uninst_rc=$?
+comp_c_update="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-update disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-update"
+  COMP_WORDS=(lightxdm-update --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-update
+  printf 'OPTS:%s\n' "${COMPREPLY[*]}"
+  printf 'REG:%s\n' "$(complete -p lightxdm-update)"
+)"
+comp_c_update_rc=$?
+comp_c_auto="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-autologin disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-autologin"
+  COMP_WORDS=(lightxdm-autologin --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-autologin
+  printf 'OPTS:%s\n' "${COMPREPLY[*]}"
+  printf 'REG:%s\n' "$(complete -p lightxdm-autologin)"
+)"
+comp_c_auto_rc=$?
+# A loader sourced by a bare name must never load lightxdm-install from the current directory: an
+# untrusted directory could hold a file of that name, and tab completion would run it.
+comp_decoy_dir="$comp_dir/decoy"
+mkdir -p "$comp_decoy_dir"
+cp -- "$REPO_ROOT/completions/bash/lightxdm-uninstall" "$comp_decoy_dir/lightxdm-uninstall"
+printf ': >"%s/decoy-ran"\n_lightxdm_complete() { COMPREPLY=(decoy); }\n' "$comp_decoy_dir" >"$comp_decoy_dir/lightxdm-install"
+comp_c_bare="$(
+  cd "$comp_decoy_dir" || exit 1
+  shopt -u sourcepath
+  export HOME="$comp_dir/home"
+  # shellcheck source=completions/bash/lightxdm-uninstall disable=SC1091
+  source lightxdm-uninstall
+  if declare -F _lightxdm_complete >/dev/null; then printf 'defined\n'; else printf 'undefined\n'; fi
+)"
+comp_c_bare_rc=$?
+set -e
+
+if [[ $comp_c_uninst_rc -ne 0 ||
+  "$comp_c_uninst" != $'OPTS:--keyring-only --dry-run --json --help\nREG:complete -F _lightxdm_complete lightxdm-uninstall' ]]; then
+  comp_c_report+=" [uninstall: rc=$comp_c_uninst_rc, out=$comp_c_uninst]"
+fi
+if [[ $comp_c_update_rc -ne 0 ||
+  "$comp_c_update" != $'OPTS:--dry-run --non-interactive --help\nREG:complete -F _lightxdm_complete lightxdm-update' ]]; then
+  comp_c_report+=" [update: rc=$comp_c_update_rc, out=$comp_c_update]"
+fi
+if [[ $comp_c_auto_rc -ne 0 ||
+  "$comp_c_auto" != $'OPTS:--disable --require-password --status --json --help\nREG:complete -F _lightxdm_complete lightxdm-autologin' ]]; then
+  comp_c_report+=" [autologin: rc=$comp_c_auto_rc, out=$comp_c_auto]"
+fi
+if [[ $comp_c_bare_rc -ne 0 || "$comp_c_bare" != "undefined" || -e "$comp_decoy_dir/decoy-ran" ]]; then
+  comp_c_report+=" [bare loader from an untrusted directory: rc=$comp_c_bare_rc, out=$comp_c_bare, decoy ran: $([[ -e "$comp_decoy_dir/decoy-ran" ]] && echo yes || echo no)]"
+fi
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_c_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_c_report" ]]; then
+  pass "bash completion loaders for lightxdm-uninstall, lightxdm-update, and lightxdm-autologin register and complete options from --help"
+else
+  fail "bash completion sibling loaders:$comp_c_report"
+fi

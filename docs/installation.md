@@ -9,7 +9,7 @@ yay -S lightxdm    # or: paru -S lightxdm
 lightxdm-install   # as your regular user, not root
 ```
 
-The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
+The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, bash completion scripts in `/usr/share/bash-completion/completions`, and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
 
 | Command | Runs |
 |---------|------|
@@ -17,6 +17,8 @@ The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs o
 | `lightxdm-update [--dry-run] [--non-interactive]` | `install.sh --update`: applies a newer lightXDM to your last install, leaving what you changed alone |
 | `sudo lightxdm-uninstall [--keyring-only] [--dry-run [--json]]` | `uninstall.sh` (`--dry-run` previews changes without modifying anything and runs without sudo on readable files) |
 | `sudo lightxdm-autologin <user>`, `sudo lightxdm-autologin --disable`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh` |
+
+With `bash-completion` installed (or after sourcing `/usr/share/bash-completion/completions/lightxdm-install` and its sibling loaders), bash tab-completes options and `<a|b|c>` value lists for all four `lightxdm-*` commands from each command's `--help` output (cached once per shell; only `--help` runs, never `sudo`), built-in and `~/.config/lightxdm/` custom desktop IDs for `--de`, and file paths plus `/usr/share/{xsessions,wayland-sessions}/*.desktop` basenames for `--install-session` and `--from-session`.
 
 A package update replaces the files shipped by lightXDM. Each configured user can run `lightxdm-update` to refresh their home files. The machine login owner also updates PAM. On an older installation without an owner record, first run `sudo lightxdm-install --set-owner <user>` so the owner's uninstall can restore the shared login settings. Before removing the package with `sudo pacman -R lightxdm`, run `sudo lightxdm-uninstall` from the machine login owner's account to restore shared login settings and remove that account's files, and run `lightxdm-uninstall` (without `sudo`) from any other configured account whose home configuration you want to remove. Removing the package alone leaves the setup in place, and reinstalling it brings `lightxdm-uninstall` back.
 
