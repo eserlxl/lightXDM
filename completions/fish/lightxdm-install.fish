@@ -137,7 +137,7 @@ function __lightxdm_complete
     if contains -- "$prev" --install-session --from-session; and contains -- "$prev" $opts
         set -l matches
         if functions -q __fish_complete_path
-            for f in (__fish_complete_path)
+            for f in (__fish_complete_path "$cur")
                 set -l -- clean (string replace -r '\t.*$' '' -- "$f")
                 if test -n "$clean"; and not contains -- "$clean" $matches
                     set -a -- matches "$clean"

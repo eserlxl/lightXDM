@@ -6879,6 +6879,8 @@ mkdir -p "$comp_dir/home/.config/lightxdm"
 : >"$comp_dir/sess/usr/share/xsessions/openbox.desktop"
 : >"$comp_dir/sess/usr/share/wayland-sessions/sway.desktop"
 : >"$comp_dir/cwd/local-wm.desktop"
+mkdir -p "$comp_dir/cwd/sub"
+: >"$comp_dir/cwd/sub/nested-wm.desktop"
 
 comp_b_report=""
 set +e
@@ -6904,6 +6906,10 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'SESS:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --install-session sub/ne)
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'SESS_SUB:%s\n' "${COMPREPLY[*]}"
   COMP_WORDS=(lightxdm-install --from-session sw)
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
@@ -6916,6 +6922,7 @@ comp_b_shell=""
 comp_b_login=""
 comp_b_de=""
 comp_b_sess=""
+comp_b_sess_sub=""
 comp_b_from=""
 while IFS= read -r comp_b_line; do
   case "$comp_b_line" in
@@ -6923,6 +6930,7 @@ while IFS= read -r comp_b_line; do
     LOGIN:*) comp_b_login="${comp_b_line#LOGIN:}" ;;
     DE:*) comp_b_de="${comp_b_line#DE:}" ;;
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
+    SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
     FROM:*) comp_b_from="${comp_b_line#FROM:}" ;;
   esac
 done <<<"$comp_b_out"
@@ -6956,6 +6964,9 @@ for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
     comp_b_report+=" [--install-session missing '$comp_sess' in '$comp_b_sess']"
   fi
 done
+if [[ "$comp_b_sess_sub" != "sub/nested-wm.desktop" ]]; then
+  comp_b_report+=" [--install-session sub/ne got '$comp_b_sess_sub', expected 'sub/nested-wm.desktop']"
+fi
 if [[ "$comp_b_from" != "sway.desktop" ]]; then
   comp_b_report+=" [--from-session sw got '$comp_b_from', expected 'sway.desktop']"
 fi
@@ -7114,6 +7125,7 @@ if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
     'command -s -- "$cmd"' \
     "string match -q -- '/*' \"\$cmd_path\"" \
     'string match -r --' \
+    '(__fish_complete_path "$cur")' \
     "complete -c lightxdm-install -f -a '(__lightxdm_complete)'"; do
     if ! grep -Fq -- "$comp_fish_pat" "$REPO_ROOT/completions/fish/lightxdm-install.fish"; then
       comp_zf_static_report+=" [fish lightxdm-install missing: $comp_fish_pat]"
@@ -7165,6 +7177,8 @@ if comp_fish_path="$(command -v fish)"; then
       complete -C "lightxdm-install --de "
       printf "===SESS===\n"
       complete -C "lightxdm-install --install-session "
+      printf "===SESS_SUB===\n"
+      complete -C "lightxdm-install --install-session sub/ne"
       printf "===FROM===\n"
       complete -C "lightxdm-install --from-session sw"
     '
@@ -7178,10 +7192,11 @@ if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_login=""
   comp_fish_a_de=""
   comp_fish_a_sess=""
+  comp_fish_a_sess_sub=""
   comp_fish_a_from=""
   while IFS= read -r comp_fish_line; do
     case "$comp_fish_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS=== | ===FROM===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
         comp_fish_a_sec="$comp_fish_line"
         continue
         ;;
@@ -7194,6 +7209,7 @@ if comp_fish_path="$(command -v fish)"; then
       ===LOGIN===) comp_fish_a_login+="${comp_fish_a_login:+$'\n'}$comp_fish_word" ;;
       ===DE===) comp_fish_a_de+="${comp_fish_a_de:+$'\n'}$comp_fish_word" ;;
       ===SESS===) comp_fish_a_sess+="${comp_fish_a_sess:+$'\n'}$comp_fish_word" ;;
+      ===SESS_SUB===) comp_fish_a_sess_sub+="${comp_fish_a_sess_sub:+$'\n'}$comp_fish_word" ;;
       ===FROM===) comp_fish_a_from+="${comp_fish_a_from:+$'\n'}$comp_fish_word" ;;
     esac
   done <<<"$comp_fish_a_out"
@@ -7252,6 +7268,9 @@ if comp_fish_path="$(command -v fish)"; then
         comp_fish_a_report+=" [--install-session missing $comp_sess]"
       fi
     done
+    if [[ "$comp_fish_a_sess_sub" != "sub/nested-wm.desktop" ]]; then
+      comp_fish_a_report+=" [--install-session sub/ne got '$comp_fish_a_sess_sub']"
+    fi
     if [[ "$comp_fish_a_from" != "sway.desktop" ]]; then
       comp_fish_a_report+=" [--from-session sw got '$comp_fish_a_from']"
     fi
