@@ -1781,7 +1781,6 @@ install_main() {
   fi
 
   local template="$installing_template" is_wayland=0 session_dotfile=".xinitrc" manual_start="startx"
-  install_step="check_template_syntax"
   check_template_syntax "$template" || exit 1
   if [[ "${template##*/}" == .wayland-session-* ]]; then
     is_wayland=1
