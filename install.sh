@@ -792,6 +792,88 @@ resolve_install_desktop() {
   fi
 }
 
+# Print the post-install completion summary and screen-lock warnings, reading install_main's
+# and main's locals through dynamic scope. Declares only scratch locals.
+print_install_summary() {
+  local unlock_summary="Auto-unlock is set"
+  local test_summary="Reboot or log out to test"
+  local test_summary_after_then="reboot or log out to test"
+  if [[ $display_manager_disabled -eq 1 ]]; then
+    test_summary="Reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"
+    test_summary_after_then="reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"
+  fi
+  if [[ $no_keyring -eq 1 ]]; then
+    unlock_summary="Keyring setup skipped"
+  fi
+
+  if [[ "$install_login" == --autologin ]]; then
+    unlock_summary+="; TTY1 autologin is enabled (sudo $(script_cmd enable-autologin.sh) --disable reverts it)"
+  elif [[ "$install_login" == --password-login ]]; then
+    [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
+    unlock_summary+="; TTY1 requires a password"
+  fi
+
+  if [[ $shared_login -eq 0 ]]; then
+    printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
+    return 0
+  fi
+  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+    printf '\nlightXDM install complete!\n- %s is configured in ~/%s for %s\n- %s\n- %s\n' \
+      "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT"
+  elif [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
+    pause_marker_remedy
+    pause_run="Run '$PAUSE_RESUME'"
+    [[ -z "$PAUSE_FIRST" ]] || pause_run="First $PAUSE_FIRST, then run '$PAUSE_RESUME'"
+    cat <<EOF
+
+lightXDM install complete!
+- $de is configured in ~/$session_dotfile for $real_user
+- $unlock_summary
+- Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists
+
+$pause_run to start $de automatically at the next TTY1 login, then $test_summary_after_then.
+EOF
+  elif [[ -z "$shell_profile" && $is_wayland -eq 1 ]]; then
+    cat <<EOF
+
+lightXDM install complete!
+- $de will auto-start on TTY1 for $real_user
+- $unlock_summary
+- $test_summary
+
+On next boot, after logging in, your desktop environment will start automatically on TTY1.
+EOF
+  elif [[ -z "$shell_profile" ]]; then
+    cat <<EOF
+
+lightXDM install complete!
+- $de will auto-start on TTY1 for $real_user
+- $unlock_summary
+- $test_summary
+
+On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.
+EOF
+  else
+    cat <<EOF
+
+lightXDM install complete!
+- $de is configured in ~/$session_dotfile for $real_user (auto-start requires $shell_profile)
+- $unlock_summary
+- Add the TTY1 auto-start block to $shell_profile ($shell_hint), then $test_summary_after_then
+
+Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
+EOF
+  fi
+
+  local lock_note=""
+  if [[ "$de" == gnome ]]; then
+    log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
+  elif light_locker_target "$de" && light_locker_note lock_note; then
+    log "WARNING: $lock_note."
+  fi
+}
+
 install_main() {
   local DESKTOP_USER="$DESKTOP_USER" set_owner=""
   local installing_template=""
@@ -1705,25 +1787,6 @@ install_main() {
       completed_steps+=("$install_step")
     fi
   fi
-
-  local unlock_summary="Auto-unlock is set"
-  local test_summary="Reboot or log out to test"
-  local test_summary_after_then="reboot or log out to test"
-  if [[ $display_manager_disabled -eq 1 ]]; then
-    test_summary="Reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"
-    test_summary_after_then="reboot to test (the disabled display manager keeps running until then, so logging out returns to it)"
-  fi
-  if [[ $no_keyring -eq 1 ]]; then
-    unlock_summary="Keyring setup skipped"
-  fi
-
-  if [[ "$install_login" == --autologin ]]; then
-    unlock_summary+="; TTY1 autologin is enabled (sudo $(script_cmd enable-autologin.sh) --disable reverts it)"
-  elif [[ "$install_login" == --password-login ]]; then
-    [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
-    unlock_summary+="; TTY1 requires a password"
-  fi
-
   install_step="save_install_choices"
   local saved_keyring="" saved_no_keyring="$no_keyring"
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
@@ -1742,65 +1805,7 @@ install_main() {
   fi
   save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}" || exit $?
   trap - EXIT
-  if [[ $shared_login -eq 0 ]]; then
-    printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
-    return 0
-  fi
-  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
-    printf '\nlightXDM install complete!\n- %s is configured in ~/%s for %s\n- %s\n- %s\n' \
-      "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT"
-  elif [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
-    local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
-    pause_marker_remedy
-    pause_run="Run '$PAUSE_RESUME'"
-    [[ -z "$PAUSE_FIRST" ]] || pause_run="First $PAUSE_FIRST, then run '$PAUSE_RESUME'"
-    cat <<EOF
-
-lightXDM install complete!
-- $de is configured in ~/$session_dotfile for $real_user
-- $unlock_summary
-- Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists
-
-$pause_run to start $de automatically at the next TTY1 login, then $test_summary_after_then.
-EOF
-  elif [[ -z "$shell_profile" && $is_wayland -eq 1 ]]; then
-    cat <<EOF
-
-lightXDM install complete!
-- $de will auto-start on TTY1 for $real_user
-- $unlock_summary
-- $test_summary
-
-On next boot, after logging in, your desktop environment will start automatically on TTY1.
-EOF
-  elif [[ -z "$shell_profile" ]]; then
-    cat <<EOF
-
-lightXDM install complete!
-- $de will auto-start on TTY1 for $real_user
-- $unlock_summary
-- $test_summary
-
-On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.
-EOF
-  else
-    cat <<EOF
-
-lightXDM install complete!
-- $de is configured in ~/$session_dotfile for $real_user (auto-start requires $shell_profile)
-- $unlock_summary
-- Add the TTY1 auto-start block to $shell_profile ($shell_hint), then $test_summary_after_then
-
-Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
-EOF
-  fi
-
-  local lock_note=""
-  if [[ "$de" == gnome ]]; then
-    log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
-  elif light_locker_target "$de" && light_locker_note lock_note; then
-    log "WARNING: $lock_note."
-  fi
+  print_install_summary
 }
 
 # Run only when executed directly, so tests can source the functions.
