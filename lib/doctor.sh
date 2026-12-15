@@ -408,6 +408,72 @@ doctor_check_boot() {
   return 0
 }
 
+# Return 0 when the backend's encrypted keyring file was last written on a day strictly earlier
+# than the account's last password change, writing the path and ISO dates into $3, $4 and $5.
+keyring_predates_password_change() {
+  local _kp_backend="$1" _kp_user="$2" _kp_out_file="${3:-}" _kp_out_file_day="${4:-}" _kp_out_change_day="${5:-}"
+  local LC_ALL=C _kp_data_home="${XDG_DATA_HOME:-}" _kp_file="" _kp_magic=""
+  local _kp_chage_out="" _kp_line="" _kp_pw_change="" _kp_change_day="" _kp_mtime="" _kp_file_day=""
+  local _kp_re='^Last password change[[:space:]]*:[[:space:]]*(.*)$'
+
+  [[ -n "$_kp_user" && "$_kp_user" != -* ]] || return 1
+  if [[ -z "$_kp_data_home" ]]; then
+    [[ -n "${HOME:-}" && -d "$HOME" ]] || return 1
+    _kp_data_home="${HOME%/}/.local/share"
+  fi
+  case "$_kp_backend" in
+    gnome) _kp_file="${_kp_data_home%/}/keyrings/login.keyring" ;;
+    kwallet) _kp_file="${_kp_data_home%/}/kwalletd/kdewallet.kwl" ;;
+    *) return 1 ;;
+  esac
+  [[ ! -L "$_kp_file" && -f "$_kp_file" && -r "$_kp_file" ]] || return 1
+
+  _kp_magic="$(od -An -vtx1 -N 16 -- "$_kp_file" 2>/dev/null)" || return 1
+  _kp_magic="${_kp_magic//[[:space:]]/}"
+  case "$_kp_backend" in
+    # Encrypted GNOME keyring magic: "GnomeKeyring\n\r\0\n" (16 bytes).
+    gnome)
+      [[ "$_kp_magic" == "476e6f6d654b657972696e670a0d000a" ]] || return 1
+      ;;
+    # Encrypted KWallet header: "KWALLET\n\r\0\r\n" (12 bytes) + major, minor, cipher (0x00/0x03 Blowfish), hash.
+    kwallet)
+      [[ "$_kp_magic" == 4b57414c4c45540a0d000d0a????0[03]?? ]] || return 1
+      ;;
+  esac
+
+  command -v chage >/dev/null 2>&1 || return 1
+  _kp_chage_out="$(LC_ALL=C chage -l "$_kp_user" 2>/dev/null)" || return 1
+  while IFS= read -r _kp_line || [[ -n "$_kp_line" ]]; do
+    _kp_line="${_kp_line%$'\r'}"
+    if [[ "$_kp_line" =~ $_kp_re ]]; then
+      _kp_pw_change="${BASH_REMATCH[1]}"
+      _kp_pw_change="${_kp_pw_change%"${_kp_pw_change##*[![:space:]]}"}"
+      break
+    fi
+  done <<<"$_kp_chage_out"
+  case "${_kp_pw_change,,}" in
+    "" | never | "password must be changed") return 1 ;;
+  esac
+  if [[ ! "$_kp_pw_change" =~ ^[A-Za-z]+[[:space:]]+[0-9]{1,2},[[:space:]]*[0-9]{4}$ &&
+    ! "$_kp_pw_change" =~ ^[0-9]{1,2}[[:space:]]+[A-Za-z]+[[:space:]]+[0-9]{4}$ &&
+    ! "$_kp_pw_change" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    return 1
+  fi
+
+  _kp_change_day="$(LC_ALL=C date -d "$_kp_pw_change" +%Y-%m-%d 2>/dev/null)" || return 1
+  [[ "$_kp_change_day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  _kp_mtime="$(stat -c %Y -- "$_kp_file" 2>/dev/null)" || return 1
+  [[ "$_kp_mtime" =~ ^[0-9]+$ ]] || return 1
+  _kp_file_day="$(LC_ALL=C date -d "@$_kp_mtime" +%Y-%m-%d 2>/dev/null)" || return 1
+  [[ "$_kp_file_day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  [[ "$_kp_file_day" < "$_kp_change_day" ]] || return 1
+
+  [[ -z "$_kp_out_file" ]] || printf -v "$_kp_out_file" '%s' "$_kp_file"
+  [[ -z "$_kp_out_file_day" ]] || printf -v "$_kp_out_file_day" '%s' "$_kp_file_day"
+  [[ -z "$_kp_out_change_day" ]] || printf -v "$_kp_out_change_day" '%s' "$_kp_change_day"
+  return 0
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -1374,6 +1440,7 @@ run_doctor() {
         expected_backend="$pam_expected"
       fi
     fi
+    local keyring_file="" keyring_day="" pw_change_day=""
     if [[ "$expected_backend" == gnome ]]; then
       local gnome_default_file="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings/default"
       if [[ -e "$gnome_default_file" || -L "$gnome_default_file" ]]; then
@@ -1387,6 +1454,12 @@ run_doctor() {
           diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
+      fi
+      if keyring_predates_password_change gnome "$real_user" keyring_file keyring_day pw_change_day; then
+        printf -v diag_msg '%s was last written on %s, before the last password change on %s; PAM cannot unlock it if it still uses the old password — open seahorse, select the Login keyring, choose Change Password, and enter the old password first, then the login password' \
+          "$keyring_file" "$keyring_day" "$pw_change_day"
+        diag_record_check "$json_mode" "Keyring password" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
       fi
     elif [[ "$expected_backend" == kwallet ]]; then
       local kwallet_rc="${XDG_CONFIG_HOME:-$HOME/.config}/kwalletrc"
@@ -1428,6 +1501,12 @@ run_doctor() {
           diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         fi
+      fi
+      if keyring_predates_password_change kwallet "$real_user" keyring_file keyring_day pw_change_day; then
+        printf -v diag_msg '%s was last written on %s, before the last password change on %s; PAM cannot unlock it if it still uses the old password — open kwalletmanager and use Change Password on kdewallet to match the login password' \
+          "$keyring_file" "$keyring_day" "$pw_change_day"
+        diag_record_check "$json_mode" "Keyring password" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
       fi
     fi
 
