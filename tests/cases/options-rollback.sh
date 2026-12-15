@@ -6228,3 +6228,102 @@ assert d["dotfiles"] == [{"dotfile": ".bash_profile", "path": "/home/partial/.ba
     fail "root uninstall --dry-run partial fd-3 state stream handling:$pfd_report"
   fi
 fi
+
+# --- Exclusive modes and standalone pairings refuse --session-journal without sudo or home writes ---
+session_journal_exclusive_refusal_case() (
+  local root="$TMP_DIR/session_journal_excl"
+  local home="$root/home"
+  local state="$root/state"
+  local etc="$root/etc"
+  local bin="$root/bin"
+  local sudo_log="$root/sudo.log"
+  local journal_file="$home/.config/lightxdm/session-journal"
+  local combo="" rc=0 out=""
+
+  rm -rf -- "$root"
+  mkdir -p "$home" "$state" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" "$bin"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SJX_SUDO_LOG:?}"
+exit 99
+EOF
+  cat >"$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >>"${SJX_SUDO_LOG:?}"
+exit 99
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"${SJX_SUDO_LOG:?}"
+exit 99
+EOF
+  chmod +x "$bin/sudo" "$bin/pacman" "$bin/systemctl"
+
+  for combo in \
+    "--status --session-journal on" \
+    "--list-sessions --session-journal on" \
+    "--shell-snippet zsh --session-journal on" \
+    "--preflight --session-journal on" \
+    "--doctor --session-journal on" \
+    "--update --session-journal on" \
+    "--recover --session-journal on" \
+    "--fix --session-journal on" \
+    "--check-keyring gnome --session-journal on" \
+    "--verify-session --session-journal on" \
+    "--guided --session-journal on" \
+    "--login-mode password --session-journal on" \
+    "--dotfile-updates diff --session-journal on" \
+    "--pam-only --de i3 --session-journal on" \
+    "--init-template --de i3 --session-journal on" \
+    "--list-packages --de i3 --session-journal on" \
+    "--list-packages --session-journal on" \
+    "--set-owner testuser --session-journal on" \
+    "--no-packages --session-journal on" \
+    "--setup-shell zsh --session-journal on" \
+    "--setup-gpg auto --session-journal on" \
+    "--autostart-delay 5 --session-journal on" \
+    "--json --session-journal on" \
+    "--status --session-journal off"; do
+    local -a argv=()
+    read -r -a argv <<<"$combo"
+    : >"$sudo_log"
+    rc=0
+    out="$(
+      env -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+        HOME="$home" \
+        USER="testuser" \
+        SJX_SUDO_LOG="$sudo_log" \
+        XDG_STATE_HOME="$state" \
+        MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+        LOGIN_FILE="$etc/pam.d/login" \
+        GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+        PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+        DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+        DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+        AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+        PATH="$bin:$STUB_BIN:/usr/bin:/bin" \
+        bash "$REPO_ROOT/install.sh" "${argv[@]}" 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$journal_file" || -e "$home/.config" ]]; then
+      echo "combo ($combo) failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+      return 1
+    fi
+    if [[ "$combo" == "--pam-only --de i3 --session-journal on" && "$out" != *"--session-journal"* ]]; then
+      echo "pam-only message missing --session-journal: out=[$out]"
+      return 1
+    fi
+    if [[ "$combo" == "--list-packages --de i3 --session-journal on" &&
+      "$out" != *"--list-packages cannot be combined with --session-journal."* ]]; then
+      echo "list-packages message mismatch: out=[$out]"
+      return 1
+    fi
+  done
+)
+if sj_excl_out="$(session_journal_exclusive_refusal_case 2>&1)"; then
+  pass "install.sh refuses --session-journal in every exclusive mode and invalid standalone combination without sudo or home writes"
+else
+  fail "install.sh --session-journal exclusive-mode refusal: $sj_excl_out"
+fi
+rm -rf "$TMP_DIR/session_journal_excl"

@@ -331,7 +331,7 @@ status_active_rc=$?
 set -e
 if [[ $status_active_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_active_out" != *"Install choices: de=gnome, --no-packages"* ||
-  "$status_active_out" != *$'\n'"Reproduce with: bash install.sh --de gnome --no-packages"$'\n'* ||
+  "$status_active_out" != *$'\n'"Reproduce with: bash install.sh --de gnome --no-packages --session-journal on"$'\n'* ||
   "$status_active_out" != *"Session template: $status_cmd_dir/active_home/.config/lightxdm/.wayland-session-gnome (user template)"* ||
   "$status_active_out" != *"TTY1 launcher: $status_cmd_dir/active_home/.wayland-session (Wayland)"* ||
   "$status_active_out" != *"TTY1 auto-start: paused"* ||
@@ -641,7 +641,7 @@ rm -f "$status_cmd_dir/active_login.pacnew"
 for status_skip_pac_case in \
   "uninstalled|$status_cmd_dir/fresh_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|" \
   "no-keyring|$status_cmd_dir/nokey_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|--de xfce --no-packages --no-keyring" \
-  "healthy|$status_cmd_dir/active_home|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages"; do
+  "healthy|$status_cmd_dir/active_home|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --session-journal on"; do
   IFS='|' read -r status_skip_name status_skip_home status_skip_login status_skip_pam status_skip_repro <<<"$status_skip_pac_case"
   status_skip_out=""
   status_skip_json=""
@@ -3008,7 +3008,7 @@ assert d["install_choices"] == {
     "state": "readable",
     "de": "gnome",
     "no_packages": True,
-    "reproduce_args": ["--de", "gnome", "--no-packages"],
+    "reproduce_args": ["--de", "gnome", "--no-packages", "--session-journal", "on"],
 }
 assert d["session_template"] == {
     "de": "gnome",
@@ -8651,3 +8651,437 @@ if [[ -z "$cli_ref_report" ]]; then
 else
   fail "docs/cli-reference.md option coverage:$cli_ref_report"
 fi
+
+# --- install.sh --session-journal <on|off>: standalone, combined, safety, validation, and root checks ---
+session_journal_cli_case() (
+  local root="$TMP_DIR/session_journal_cli"
+  local home="$root/home"
+  local state="$root/state"
+  local etc="$root/etc"
+  local bin="$root/bin"
+  local sess="$root/sess"
+  local sudo_log="$root/sudo.log"
+  local journal_file="$home/.config/lightxdm/session-journal"
+  local delay_file="$home/.config/lightxdm/autostart-delay"
+  local out="" rc=0 mode="" size="" bad_val="" tmp_left=""
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$sess/usr/share/wayland-sessions" "$sess/usr/bin"
+
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${SJ_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "${2:-testuser}" "${SJ_UID:-1000}" "${SJ_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SJ_SUDO_LOG:?}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[[ $# -eq 0 ]] && exit 0
+"$@"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n'
+      exit 0
+    fi
+    printf 'disabled\n'
+    exit 1
+    ;;
+  list-unit-files)
+    printf 'getty@tty1.service enabled\n'
+    ;;
+  is-active) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/pacman"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
+  chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
+  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+
+  cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway
+Exec=/usr/bin/fake-sway
+TryExec=/usr/bin/fake-sway
+DesktopNames=sway
+EOF
+
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  reset_sj_fixture() {
+    rm -rf -- "$home" "$state" "$etc"
+    mkdir -p "$home" "$state" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d"
+    chmod 755 "$etc/lightxdm"
+    printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+    printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+    chmod 644 "$etc/lightxdm/owner-uid"
+    : >"$sudo_log"
+  }
+
+  run_sj() {
+    env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      SJ_UID="$caller_uid" \
+      SJ_SUDO_LOG="$sudo_log" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sess" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Standalone --dry-run (no file or directory created, no sudo).
+  reset_sj_fixture
+  rc=0
+  out="$(run_sj --session-journal on --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"Session journal: would create $journal_file"* ]]; then
+    echo "dry-run on failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_sj --session-journal off --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"nothing to remove"* ]]; then
+    echo "dry-run off absent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 2. Standalone on: creates empty 0644 regular file atomically with no temp files or sudo;
+  #    overwrites an existing read-only regular file atomically with empty 0644 file.
+  reset_sj_fixture
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$journal_file" 2>/dev/null || true)"
+  size="$(stat -c '%s' -- "$journal_file" 2>/dev/null || true)"
+  tmp_left="$(find "$home/.config/lightxdm" -maxdepth 1 -name '.session-journal.*' 2>/dev/null || true)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || ! -f "$journal_file" || -L "$journal_file" ||
+    "$mode" != "644" || "$size" != "0" || -n "$tmp_left" ]]; then
+    echo "on live failed: rc=$rc mode=$mode size=$size tmp=[$tmp_left] out=[$out]"
+    return 1
+  fi
+
+  printf 'stale-bytes\n' >"$journal_file"
+  chmod 444 -- "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$journal_file" 2>/dev/null || true)"
+  size="$(stat -c '%s' -- "$journal_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$mode" != "644" || "$size" != "0" ]]; then
+    echo "overwrite read-only failed: rc=$rc mode=$mode size=$size out=[$out]"
+    return 1
+  fi
+
+  # 3. Standalone off: dry-run preserves file, live removes regular file, rerun is no-op,
+  #    removes symlink (valid and dangling) without touching target, refuses directory/FIFO.
+  rc=0
+  out="$(run_sj --session-journal off --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$journal_file" || "$out" != *"Session journal: would remove $journal_file"* ]]; then
+    echo "off dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$journal_file" || -L "$journal_file" ]]; then
+    echo "off live regular failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$out" != *"already off"* ]]; then
+    echo "off live absent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  printf 'keep-me\n' >"$root/outside_target"
+  ln -s "$root/outside_target" "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -L "$journal_file" || -e "$journal_file" || "$(cat -- "$root/outside_target")" != "keep-me" ]]; then
+    echo "off symlink failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  ln -s "$root/no-such-target" "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -L "$journal_file" || -e "$journal_file" ]]; then
+    echo "off dangling symlink failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  mkdir -p "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -d "$journal_file" || "$out" != *"Refusing non-regular session journal file"* ]]; then
+    echo "off dir refusal failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rmdir "$journal_file"
+  mkfifo "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -p "$journal_file" || "$out" != *"Refusing non-regular session journal file"* ]]; then
+    echo "off fifo refusal failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$journal_file"
+
+  # 4. Symlinked/non-directory ~/.config and ~/.config/lightxdm, symlinked/dir target on write, and read-only parent refused.
+  local sym_outside="$root/sym_outside"
+  mkdir -p "$sym_outside/lightxdm"
+  printf 'keep-outside\n' >"$sym_outside/lightxdm/session-journal"
+  printf 'keep-outside\n' >"$sym_outside/session-journal"
+
+  reset_sj_fixture
+  ln -s "$sym_outside" "$home/.config"
+  for bad_val in on off; do
+    rc=0
+    out="$(run_sj --session-journal "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory for session journal"* ||
+      "$(cat -- "$sym_outside/lightxdm/session-journal")" != "keep-outside" ]]; then
+      echo "symlinked .config ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  rc=0
+  out="$(run_sj --session-journal on --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory for session journal"* ]]; then
+    echo "symlinked .config dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_sj_fixture
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  for bad_val in on off; do
+    rc=0
+    out="$(run_sj --session-journal "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory for session journal"* ||
+      "$(cat -- "$sym_outside/session-journal")" != "keep-outside" ]]; then
+      echo "symlinked .config/lightxdm ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  ln -sfn "$root/missing-dir" "$home/.config/lightxdm"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory for session journal"* ]]; then
+    echo "dangling .config/lightxdm failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_sj_fixture
+  printf 'file-cfg\n' >"$home/.config"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path for session journal"* || "$(cat -- "$home/.config")" != "file-cfg" ]]; then
+    echo "non-dir .config failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  reset_sj_fixture
+  mkdir -p "$home/.config"
+  printf 'file-lxdm\n' >"$home/.config/lightxdm"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path for session journal"* || "$(cat -- "$home/.config/lightxdm")" != "file-lxdm" ]]; then
+    echo "non-dir .config/lightxdm failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_sj_fixture
+  mkdir -p "$home/.config/lightxdm"
+  ln -s "$root/outside_target" "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -L "$journal_file" || "$(cat -- "$root/outside_target")" != "keep-me" ||
+    "$out" != *"Refusing symlinked session journal file"* ]]; then
+    echo "symlinked target write failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$journal_file"
+  mkdir -p "$journal_file"
+  rc=0
+  out="$(run_sj --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -d "$journal_file" || "$out" != *"Refusing non-regular session journal file"* ]]; then
+    echo "dir target write failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rmdir "$journal_file"
+  if [[ $EUID -ne 0 ]]; then
+    chmod 555 -- "$home/.config/lightxdm"
+    rc=0
+    out="$(run_sj --session-journal on 2>&1)" || rc=$?
+    chmod 755 -- "$home/.config/lightxdm"
+    if [[ $rc -ne 1 || -e "$journal_file" || "$out" != *"Cannot write directory for session journal"* ]]; then
+      echo "read-only parent write failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # 5. Missing and invalid values refused without touching existing file.
+  reset_sj_fixture
+  run_sj --session-journal on >/dev/null 2>&1 || { echo "seed session-journal on failed"; return 1; }
+  rc=0
+  out="$(run_sj --session-journal 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"on or off"* || ! -f "$journal_file" ]]; then
+    echo "missing arg failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  for bad_val in "" "--dry-run" "1" "0" "true" "false" "yes" "no" "ON" "OFF" "-x"; do
+    rc=0
+    out="$(run_sj --session-journal "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"on or off"* || -s "$sudo_log" || ! -f "$journal_file" ]]; then
+      echo "bad value ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # 6. Standalone root execution is refused without touching HOME.
+  if [[ $can_unshare -eq 1 ]]; then
+    reset_sj_fixture
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --session-journal on 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -e "$journal_file" || "$out" != *"Do not run --session-journal standalone as root"* ]]; then
+      echo "root standalone on failed: rc=$rc out=[$out]"
+      return 1
+    fi
+    mkdir -p "$home/.config/lightxdm"
+    : >"$journal_file"
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --session-journal off 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -f "$journal_file" || "$out" != *"Do not run --session-journal standalone as root"* ]]; then
+      echo "root standalone off failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # 7. Combined install and --install-session (dry-run, live on/off, paired with --autostart-delay, and pre-sudo refusal).
+  reset_sj_fixture
+  rc=0
+  out="$(run_sj --de i3 --no-packages --no-keyring --session-journal on --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$journal_file" || -e "$home/.bash_profile" ||
+    "$out" != *"Desktop: i3"* || "$out" != *"Session journal: would create $journal_file"* ]]; then
+    echo "combined dry-run failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_sj --de i3 --no-packages --no-keyring --session-journal on 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$journal_file" 2>/dev/null || true)"
+  size="$(stat -c '%s' -- "$journal_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || ! -f "$home/.bash_profile" || ! -f "$home/.xinitrc" ||
+    ! -f "$journal_file" || -L "$journal_file" || "$mode" != "644" || "$size" != "0" ]]; then
+    echo "combined live on failed: rc=$rc mode=$mode size=$size out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_sj --de i3 --no-packages --no-keyring --session-journal off 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$journal_file" || -L "$journal_file" ]]; then
+    echo "combined live off failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_sj --de i3 --no-packages --no-keyring --autostart-delay 5 --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$delay_file" || "$(cat -- "$delay_file")" != "5" ||
+    ! -f "$journal_file" || "$(stat -c '%a' -- "$journal_file")" != "644" ]]; then
+    echo "combined autostart-delay + session-journal failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_sj_fixture
+  rc=0
+  out="$(run_sj --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --session-journal on --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$journal_file" || -e "$home/.wayland-session" ||
+    "$out" != *"Session journal: would create $journal_file"* ]]; then
+    echo "install-session dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_sj --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --session-journal on 2>&1)" || rc=$?
+  mode="$(stat -c '%a' -- "$journal_file" 2>/dev/null || true)"
+  size="$(stat -c '%s' -- "$journal_file" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || ! -f "$home/.wayland-session" || ! -f "$journal_file" || "$mode" != "644" || "$size" != "0" ]]; then
+    echo "install-session live failed: rc=$rc mode=$mode size=$size out=[$out]"
+    return 1
+  fi
+
+  # Pre-sudo refusal on combined install when ~/.config/lightxdm is a symlink.
+  reset_sj_fixture
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  rc=0
+  out="$(run_sj --de i3 --no-packages --no-keyring --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -s "$sudo_log" || -e "$home/.bash_profile" || "$out" != *"Refusing symlinked directory for session journal"* ]]; then
+    echo "combined symlink refusal failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+
+  # 8. --help and bash completion discover --session-journal and its on/off values dynamically.
+  out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
+  if [[ "$out" != *$'\n'"  --session-journal <on|off>"* ]]; then
+    echo "--help missing --session-journal line"
+    return 1
+  fi
+  local comp_opt="" comp_vals=""
+  comp_opt="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --session-)
+    COMP_CWORD=1
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  comp_vals="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --session-journal "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  if [[ "$comp_opt" != "--session-journal" || "$comp_vals" != "on off" ]]; then
+    echo "bash completion mismatch: opt=[$comp_opt] vals=[$comp_vals]"
+    return 1
+  fi
+)
+if sj_cli_out="$(session_journal_cli_case 2>&1)"; then
+  pass "install.sh --session-journal creates/removes empty 0644 marker atomically, refuses unsafe dirs/values/root, and combines with install and --install-session"
+else
+  fail "install.sh --session-journal (output=$sj_cli_out)"
+fi
+rm -rf "$TMP_DIR/session_journal_cli"

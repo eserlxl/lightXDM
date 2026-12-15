@@ -716,7 +716,7 @@ run_doctor() {
     issues=$((issues + 1))
   elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
     # The remedy --recover and --fix give when they refuse a marker they cannot delete (check_pause_marker_removable);
-    # the permission fix comes first, as touching session-journal needs it too.
+    # the permission fix comes first, as --session-journal on needs it too.
     # shellcheck disable=SC2088 # literal home-relative display path for user instructions
     local PAUSE_RESUME="" PAUSE_FIRST="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start' pause_first=""
     pause_marker_remedy
@@ -736,10 +736,10 @@ run_doctor() {
       if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
         pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
       fi
-      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$PAUSE_RESUME"
+      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$install_cmd" "$home_wait" "$PAUSE_RESUME"
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
     else
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal), then resume: $PAUSE_RESUME"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: $install_cmd --session-journal on$home_wait), then resume: $PAUSE_RESUME"
     fi
     issues=$((issues + 1))
   else
@@ -749,7 +749,7 @@ run_doctor() {
       diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
       warnings=$((warnings + 1))
     elif [[ $recent_count -gt 0 ]]; then
-      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal' "$recent_count" "$pause_user_log"
+      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s' "$recent_count" "$pause_user_log" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else

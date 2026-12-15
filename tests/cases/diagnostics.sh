@@ -1133,7 +1133,8 @@ reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* || "$doc_out" != *"journalctl --user -b"* ||
   "$doc_out" == *"journalctl -b -t lightxdm"* || "$doc_out" == *"Xorg.0.log"* ]]; then
   doctor_ok=0
@@ -1146,6 +1147,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   "$doc_out" != *"journalctl -b -t lightxdm"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"--session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" == *"Xorg.0.log"* ]]; then
   doctor_ok=0
@@ -1188,7 +1190,8 @@ doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   "$doc_out" != *"~/.local/share/xorg/Xorg.0.log"* ||
-  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
   "$doc_out" == *"journalctl"* ]]; then
   doctor_ok=0
@@ -1209,7 +1212,8 @@ doc_rc=0
 doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_x11_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   "$doc_out" != *"$doctor_dir/custom_x11_data/xorg/Xorg.0.log"* ||
-  "$doc_out" != *"touch ~/.config/lightxdm/session-journal"* ||
+  "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
+  "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
   "$doc_out" == *"journalctl"* ]]; then
   doctor_ok=0
@@ -1222,6 +1226,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
   "$doc_out" != *"journalctl -b -t lightxdm"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
+  "$doc_out" == *"--session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" == *"Xorg.0.log"* ]]; then
   doctor_ok=0
@@ -1351,10 +1356,10 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
   for doc_pause_case in dir read-only recent; do
     [[ $doc_pause_case != read-only || $EUID -ne 0 ]] || continue
     doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
-    doc_pause_log='session journal capture is off (enable for next start: touch ~/.config/lightxdm/session-journal)'
+    doc_pause_log="session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
     if [[ $doc_pause_branch == x11* ]]; then
       printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
-      doc_pause_log='check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: touch ~/.config/lightxdm/session-journal)'
+      doc_pause_log="check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
     elif [[ $doc_pause_branch == plasma ]]; then
       printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
       mv "$doc_pause_home/.gpg-agent-gnome" "$doc_pause_home/.gpg-agent-kwallet"
@@ -1397,8 +1402,8 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     else
       printf -v doc_pause_now '%(%s)T' -1
       printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
-      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or touch ~/.config/lightxdm/session-journal)' \
-        "$doc_pause_hint"
+      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on)' \
+        "$doc_pause_hint" "$CMD_INSTALL"
     fi
     doc_rc=0
     doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -9053,3 +9058,230 @@ else
   fail "install.sh --status autostart-delay reproduce_args: $status_delay_repro_out"
 fi
 rm -rf "$TMP_DIR/status_autostart_delay_reproduce"
+
+# ---------------------------------------------------------------------------
+# --status and --status --json include --session-journal on in reproduce_args
+# only when ~/.config/lightxdm/session-journal is enabled below real dirs.
+# ---------------------------------------------------------------------------
+status_session_journal_reproduce_case() (
+  local root="$TMP_DIR/status_session_journal_reproduce"
+  local home="$root/home" etc="$root/etc" bin="$root/bin" sysroot="$root/sysroot"
+  local sudo_log="$root/sudo.log" err_file="$root/json.err"
+  local journal_file="$home/.config/lightxdm/session-journal"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local txt="" js="" rc=0 jrc=0 doc_out="" doc_rc=0
+
+  rm -rf -- "$root"
+  mkdir -p "$home/.config/lightxdm" "$home/.local/state/lightxdm" \
+    "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
+    "$bin" "$sysroot/usr/lib/security"
+  chmod 755 "$etc/lightxdm"
+  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+  chmod 644 "$etc/lightxdm/owner-uid"
+  printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+  install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${SJR_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:%s\n' "${2:-testuser}" "${SJR_UID:-1000}" "${SJR_UID:-1000}" "${HOME:-/tmp}" "${SJR_SHELL:-/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${SJR_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  is-enabled:*) printf 'disabled\n'; exit 1 ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\n' ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
+  cat >"$bin/locale" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == "-a" ]] && printf 'C\nC.utf8\nPOSIX\n'
+EOF
+  cat >"$bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$bin/"{id,getent,sudo,systemctl,startx,i3,pinentry-gnome3,locale,homectl}
+
+  run_sjr() {
+    env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      SJR_UID="$caller_uid" \
+      SJR_SUDO_LOG="$sudo_log" \
+      SJR_SHELL="${SJR_SHELL:-/bin/bash}" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/missing-pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/missing-gnome.conf" \
+      DM_STATE_FILE="$etc/lightxdm/missing-dm-state" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. After --session-journal on: --status and --status --json carry --session-journal on, and --doctor passes cleanly.
+  : >"$sudo_log"
+  run_sjr --session-journal on >/dev/null 2>&1 || { echo "apply --session-journal on failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(run_sjr --status 2>&1)" || rc=$?
+  js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
+  doc_rc=0
+  doc_out="$(run_sjr --doctor 2>&1)" || doc_rc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$txt" != *"Session journal: enabled ($journal_file exists)"* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --session-journal on"$'\n'* ||
+    "$doc_out" != *"Doctor: PASS"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["session_journal"] is True, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring", "--session-journal", "on",
+], d["install_choices"]
+PY
+  then
+    echo "on reproduce failed (rc=$rc/$jrc/$doc_rc): txt=$txt json=$js doc=$doc_out"
+    return 1
+  fi
+
+  # 2. After --session-journal off: absent file omits --session-journal from reproduce_args.
+  run_sjr --session-journal off >/dev/null 2>&1 || { echo "apply --session-journal off failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(run_sjr --status 2>&1)" || rc=$?
+  js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -e "$journal_file" ||
+    "$txt" != *"Session journal: disabled"* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+    "$txt" == *"--session-journal"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["session_journal"] is False, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "after off failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+
+  # 3. Dangling symlink at session-journal and symlinked ~/.config/lightxdm omit --session-journal from reproduce_args.
+  ln -s "$root/missing-journal-target" "$journal_file"
+  rc=0 jrc=0
+  txt="$(run_sjr --status 2>&1)" || rc=$?
+  js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+    "$txt" != *"Session journal: disabled"* ||
+    "$txt" == *"--session-journal"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["session_journal"] is False, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "dangling symlink failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+  rm -rf -- "$home/.config/lightxdm"
+  mkdir -p "$root/sym_lxdm"
+  : >"$root/sym_lxdm/session-journal"
+  ln -s "$root/sym_lxdm" "$home/.config/lightxdm"
+  rc=0 jrc=0
+  txt="$(run_sjr --status 2>&1)" || rc=$?
+  js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+    "$txt" != *"Session journal: unknown"* ||
+    "$txt" == *"--session-journal"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["session_journal"] is None, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+PY
+  then
+    echo "symlinked parent failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+  rm -f -- "$home/.config/lightxdm"
+  mkdir -p "$home/.config/lightxdm"
+
+  # 4. Combined with managed --setup-shell, --setup-gpg --gpg-ssh, and --autostart-delay in reproduce_args.
+  run_sjr --setup-shell zsh >/dev/null 2>&1 || { echo "setup-shell zsh failed"; return 1; }
+  run_sjr --setup-gpg gnome --gpg-ssh >/dev/null 2>&1 || { echo "setup-gpg gnome failed"; return 1; }
+  run_sjr --autostart-delay 5 >/dev/null 2>&1 || { echo "autostart-delay 5 failed"; return 1; }
+  run_sjr --session-journal on >/dev/null 2>&1 || { echo "session-journal on failed"; return 1; }
+  rc=0 jrc=0
+  txt="$(SJR_SHELL=/usr/bin/zsh run_sjr --status 2>&1)" || rc=$?
+  js="$(SJR_SHELL=/usr/bin/zsh run_sjr --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5 --session-journal on"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring",
+    "--setup-shell", "zsh", "--setup-gpg", "gnome", "--gpg-ssh",
+    "--autostart-delay", "5", "--session-journal", "on",
+], d["install_choices"]
+PY
+  then
+    echo "combined reproduce_args failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+
+  # 5. Without install-choices, reproduce_args stays null even when session-journal is enabled.
+  rm -f -- "$home/.local/state/lightxdm/install-choices"
+  rc=0 jrc=0
+  txt="$(run_sjr --status 2>&1)" || rc=$?
+  js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
+  if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -s "$sudo_log" ||
+    "$txt" != *"Session journal: enabled ($journal_file exists)"* || "$txt" == *"Reproduce with:"* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["session_journal"] is True, d["tty1"]
+assert d["install_choices"]["reproduce_args"] is None, d["install_choices"]
+PY
+  then
+    echo "no install-choices failed (rc=$rc/$jrc): txt=$txt json=$js"
+    return 1
+  fi
+)
+if status_journal_repro_out="$(status_session_journal_reproduce_case 2>&1)"; then
+  pass "install.sh --status [--json] carries --session-journal on in reproduce_args only when enabled below real directories"
+else
+  fail "install.sh --status session-journal reproduce_args: $status_journal_repro_out"
+fi
+rm -rf "$TMP_DIR/status_session_journal_reproduce"
