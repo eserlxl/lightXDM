@@ -1166,7 +1166,7 @@ EOF
       >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
   }
 
-  for snippet_case in wayland relative-state paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure return-to-shell wrapper wrapper-noexec; do
+  for snippet_case in wayland relative-state paused startx_missing startx_nonexecutable fifo symlink dangling-link linked-dir hardlink read-only publish-failure return-to-shell wrapper wrapper-noexec crash-window; do
     case_home="$snippet_dir/$snippet_case/home"
     snippet_state="$case_home/state"
     attempts="$case_home/state/lightxdm/startx-attempts"
@@ -1237,6 +1237,11 @@ EOF
         else
           chmod 644 "$snippet_wrapper"
         fi
+        ;;
+      crash-window)
+        mkdir -p "$case_home/.config/lightxdm"
+        printf -v snippet_now '%(%s)T' -1
+        printf '%s\n' "$((snippet_now - 45))" "$((snippet_now - 30))" "$((snippet_now - 15))" >"$attempts"
         ;;
     esac
     if [[ "$snippet_case" == paused ]]; then
@@ -1386,6 +1391,46 @@ EOF
           fail "$snippet_title (status=$snippet_status, err=$(<"$case_home/err"))"
         fi
         ;;
+      crash-window)
+        snippet_cw_ok=1
+        snippet_cw_detail=""
+        if [[ $snippet_status -ne 0 || ! -f "$case_home/startx-started" || -e "$case_home/after-source" ||
+          -e "$case_home/.config/lightxdm/no-autostart" ]] ||
+          grep -Fq 'TTY1 crash window ignored' "$case_home/err"; then
+          snippet_cw_ok=0
+          snippet_cw_detail+=" [default status=$snippet_status out=$(<"$case_home/out") err=$(<"$case_home/err")]"
+        fi
+        rm -f "$case_home/startx-started" "$case_home/after-source" "$case_home/.config/lightxdm/no-autostart"
+        printf '60\n' >"$case_home/.config/lightxdm/crash-window"
+        printf -v snippet_now '%(%s)T' -1
+        printf '%s\n' "$((snippet_now - 45))" "$((snippet_now - 30))" "$((snippet_now - 15))" >"$attempts"
+        run_tty1_snippet
+        if [[ $snippet_status -ne 0 || -e "$case_home/startx-started" || ! -f "$case_home/after-source" ||
+          ! -f "$case_home/.config/lightxdm/no-autostart" || -s "$attempts" ]] ||
+          grep -Fq 'TTY1 crash window ignored' "$case_home/err" ||
+          ! grep -Fq '3 times within 60s' "$case_home/out"; then
+          snippet_cw_ok=0
+          snippet_cw_detail+=" [60s status=$snippet_status out=$(<"$case_home/out") err=$(<"$case_home/err")]"
+        fi
+        rm -f "$case_home/startx-started" "$case_home/after-source" "$case_home/.config/lightxdm/no-autostart"
+        printf '29\n' >"$case_home/.config/lightxdm/crash-window"
+        printf -v snippet_now '%(%s)T' -1
+        printf '%s\n' "$((snippet_now - 45))" "$((snippet_now - 30))" "$((snippet_now - 15))" >"$attempts"
+        run_tty1_snippet
+        if [[ $snippet_status -ne 0 || ! -f "$case_home/startx-started" || -e "$case_home/after-source" ||
+          -e "$case_home/.config/lightxdm/no-autostart" ]] ||
+          ! grep -Fxq "TTY1 crash window ignored: $case_home/.config/lightxdm/crash-window must be a regular file whose first line is 30 to 300 seconds; using 30s." \
+            "$case_home/err"; then
+          snippet_cw_ok=0
+          snippet_cw_detail+=" [invalid status=$snippet_status out=$(<"$case_home/out") err=$(<"$case_home/err")]"
+        fi
+        snippet_title="$snippet_shell TTY1 snippet honors crash-window 60 for 15s crash cycles and falls back to 30s when absent or invalid"
+        if [[ $snippet_cw_ok -eq 1 ]]; then
+          pass "$snippet_title"
+        else
+          fail "$snippet_title:$snippet_cw_detail"
+        fi
+        ;;
     esac
   done
 done
@@ -1455,6 +1500,23 @@ EOF
     pass "zsh TTY1 snippet pauses after three recent attempts, clears attempts, and unsets helpers"
   else
     fail "zsh TTY1 snippet pause on three recent attempts (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
+  fi
+
+  zsh_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor"
+  rm -f "$zsh_home/.config/lightxdm/no-autostart"
+  mkdir -p "$zsh_home/.config/lightxdm"
+  printf '60\n' >"$zsh_home/.config/lightxdm/crash-window"
+  printf -v zsh_now '%(%s)T' -1
+  printf '%s\n' "$((zsh_now - 45))" "$((zsh_now - 30))" "$((zsh_now - 15))" >"$zsh_attempts"
+  run_zsh_tty1
+  rm -f "$zsh_home/.config/lightxdm/crash-window"
+  if [[ $zsh_status -eq 0 && -z "$zsh_log" && -z "$zsh_err" ]] &&
+    [[ -f "$zsh_home/.config/lightxdm/no-autostart" && ! -s "$zsh_attempts" ]] &&
+    [[ "$zsh_out" == *"$zsh_pause_msg_60"* ]] &&
+    [[ "$zsh_out" == *$'\n'"after|" ]]; then
+    pass "zsh TTY1 snippet pauses on stamps at now-45/-30/-15 with crash-window 60 and prints within 60s"
+  else
+    fail "zsh TTY1 snippet crash-window 60 pause (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
 
   # A user's redirection options must not change the crash guard's decision.
@@ -1790,6 +1852,7 @@ bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$zsh_snippet_check"
 if grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$zsh_snippet_check" &&
   grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$zsh_snippet_check" &&
   grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$zsh_snippet_check" &&
+  grep -Fq 'local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""' "$zsh_snippet_check" &&
   grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$zsh_snippet_check" &&
   grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$zsh_snippet_check" &&
   grep -Fq 'elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then' "$zsh_snippet_check" &&
@@ -1807,6 +1870,7 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$fish_snippet_check" &&
   grep -Fq 'if [[ " $cmdline " == *" lightxdm.autostart=0 "* ]]; then' "$fish_snippet_check" &&
   grep -Fq 'local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""' "$fish_snippet_check" &&
+  grep -Fq 'local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""' "$fish_snippet_check" &&
   grep -Fq 'if read -rsn1 -t "$((10#$delay))"; then' "$fish_snippet_check" &&
   grep -Fq 'no-autostart' "$fish_snippet_check" &&
   grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$fish_snippet_check" &&

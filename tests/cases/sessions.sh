@@ -1177,6 +1177,98 @@ else
   fail ".bash_profile resume after removing no-autostart (status=$status, log=$actual_log, count=${#recorded_lines[@]}, output=$output, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
+# Slow crash loops (stamps at now-45/-30/-15) do not pause without crash-window, pause with crash-window 60,
+# and fall back to 30s with an ignored warning when crash-window is invalid or symlinked.
+profile_window_file="$profile_home/.config/lightxdm/crash-window"
+profile_window_warn="TTY1 crash window ignored: $profile_window_file must be a regular file whose first line is 30 to 300 seconds; using 30s."
+profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor"
+rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+run_tty1_profile
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" && ! -s "$profile_home/profile.err" &&
+  ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+  pass ".bash_profile without crash-window does not pause when earlier starts span 45s"
+else
+  fail ".bash_profile slow stamps without crash-window (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+profile_window_pause_ok=1
+profile_window_pause_detail=""
+for profile_window_raw in 60 060; do
+  rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+  printf '%s\n' "$profile_window_raw" >"$profile_window_file"
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+  run_tty1_profile
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || -s "$profile_home/profile.err" ||
+    ! -f "$profile_home/.config/lightxdm/no-autostart" || -s "$profile_attempts" ||
+    "$output" != "$profile_pause_msg_60"$'\n'"after|" ]]; then
+    profile_window_pause_ok=0
+    profile_window_pause_detail+=" [raw=$profile_window_raw status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+done
+if [[ $EUID -ne 0 ]]; then
+  rm -rf "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+  printf '60\n' >"$profile_window_file"
+  chmod 555 "$profile_home/.config/lightxdm"
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+  run_tty1_profile
+  chmod 755 "$profile_home/.config/lightxdm"
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || "$output" != "after|" ||
+    "$(cat "$profile_home/profile.err")" != "TTY1 auto-start paused for this login after 3 starts within 60s. Could not create $profile_home/.config/lightxdm/no-autostart." ]]; then
+    profile_window_pause_ok=0
+    profile_window_pause_detail+=" [ro-marker status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+fi
+if [[ $profile_window_pause_ok -eq 1 ]]; then
+  pass ".bash_profile pauses on stamps at now-45/-30/-15 with crash-window 60 and names the window in pause messages"
+else
+  fail ".bash_profile crash-window 60 pause:$profile_window_pause_detail"
+fi
+
+profile_window_bad_ok=1
+profile_window_bad_detail=""
+printf '60\n' >"$TMP_DIR/bash_profile/window-target"
+for profile_window_case in 29 301 1000 0060 suffix space empty directory symlink dangling; do
+  rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+  case "$profile_window_case" in
+    29 | 301 | 1000 | 0060) printf '%s\n' "$profile_window_case" >"$profile_window_file" ;;
+    suffix) printf '60s\n' >"$profile_window_file" ;;
+    space) printf ' 60\n' >"$profile_window_file" ;;
+    empty) : >"$profile_window_file" ;;
+    directory) mkdir "$profile_window_file" ;;
+    symlink) ln -s "$TMP_DIR/bash_profile/window-target" "$profile_window_file" ;;
+    dangling) ln -s "$TMP_DIR/bash_profile/window-missing" "$profile_window_file" ;;
+  esac
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+  run_tty1_profile
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" || -n "$output" ||
+    "$(cat "$profile_home/profile.err")" != "$profile_window_warn" || -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    profile_window_bad_ok=0
+    profile_window_bad_detail+=" [slow:$profile_window_case status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 1))" >"$profile_attempts"
+  run_tty1_profile
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" ||
+    "$output" != "$profile_pause_msg"$'\n'"after|" ||
+    "$(cat "$profile_home/profile.err")" != "$profile_window_warn" ||
+    ! -f "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    profile_window_bad_ok=0
+    profile_window_bad_detail+=" [fast:$profile_window_case status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+done
+rm -rf "$profile_window_file" "$TMP_DIR/bash_profile/window-target" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+if [[ $profile_window_bad_ok -eq 1 ]]; then
+  pass ".bash_profile an invalid or symlinked crash-window falls back to 30s with a warning"
+else
+  fail ".bash_profile invalid crash-window:$profile_window_bad_detail"
+fi
+
 # A session wrapper that fails at once still trips the pause: each login records its attempt before the wrapper runs.
 rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
 cat >"$profile_wrapper" <<'EOF'

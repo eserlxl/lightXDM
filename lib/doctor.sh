@@ -82,11 +82,11 @@ print_diag_checks_json() {
   printf '  ]\n'
 }
 
-# Warn-only environment checks (session wrapper, auto-start delay, keymap, locale, kernel modules,
+# Warn-only environment checks (session wrapper, auto-start delay, crash window, keymap, locale, kernel modules,
 # NVIDIA DRM modeset and Xauthority), updating run_doctor's locals through dynamic scope.
 doctor_check_environment() {
-  # The login hooks skip a session wrapper or delay file they cannot trust with a stderr warning the desktop covers at
-  # once, so the feature silently stays off; named here only below the real, searchable directories they read.
+  # The login hooks skip a session wrapper, delay, or crash-window file they cannot trust with a stderr warning the desktop covers at
+  # once, so the feature silently stays off or defaults; named here only below the real, searchable directories they read.
   if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
     -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" ]]; then
     local wrapper_file="$HOME/.config/lightxdm/session-wrapper" wrapper_fix=""
@@ -117,6 +117,22 @@ doctor_check_environment() {
       fi
       printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — %s' "$delay_file" "$delay_fix"
       diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+    local window_file="$HOME/.config/lightxdm/crash-window" window_fix=""
+    if [[ "$(crash_window_state)" == ignored ]]; then
+      if [[ -L "$window_file" ]]; then
+        window_fix="replace the link: $install_cmd --crash-window default$home_wait, then $install_cmd --crash-window 60"
+      elif [[ ! -f "$window_file" ]]; then
+        window_fix="move it aside: $(move_aside_cmd "$window_file" .off)"
+      elif [[ ! -r "$window_file" ]]; then
+        perm_fix u+r "$window_file"
+        window_fix="$PERM_ADVICE"
+      else
+        window_fix="fix with: $install_cmd --crash-window 60$home_wait (or --crash-window default)"
+      fi
+      printf -v diag_msg '%s is ignored (using 30s): its first line must be a whole number of seconds from 30 to 300 — %s' "$window_file" "$window_fix"
+      diag_record_check "$json_mode" "Crash window" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
   fi
@@ -224,13 +240,14 @@ doctor_check_autostart() {
     fi
     issues=$((issues + 1))
   else
-    local recent_count=0
-    recent_count="$(recent_launch_attempts_count)"
+    local crash_window=30 recent_count=0
+    crash_window="$(crash_window_seconds)"
+    recent_count="$(recent_launch_attempts_count "$crash_window")"
     if kernel_autostart_skipped; then
       diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
       warnings=$((warnings + 1))
     elif [[ $recent_count -gt 0 ]]; then
-      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s' "$recent_count" "$pause_user_log" "$install_cmd" "$home_wait"
+      printf -v diag_msg '%d launch attempt(s) in last %ss — %scheck journalctl -b -t lightxdm or %s --session-journal on%s' "$recent_count" "$crash_window" "$pause_user_log" "$install_cmd" "$home_wait"
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else

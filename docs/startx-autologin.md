@@ -24,7 +24,7 @@ The installer writes `~/.bash_profile` by default. If your login shell is zsh or
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
 bash install.sh --setup-shell remove   # strip lightXDM's managed zsh/fish blocks without uninstalling (supports --dry-run, no sudo)
 ```
-or add the equivalent block yourself (`--setup-shell` honors in-home `$ZDOTDIR/.zprofile` and `$XDG_CONFIG_HOME/fish/config.fish` automatically, manages `# >>> lightXDM TTY1 auto-start >>>` .. `# <<< lightXDM TTY1 auto-start <<<` markers safely, records custom hook paths in `${XDG_STATE_HOME:-~/.local/state}/lightxdm/installed-shell-hooks`, and saves a custom state root in `~/.lightxdm-state-home`; standalone `--setup-shell remove` with optional `--dry-run` removes only lightXDM's managed blocks across default, in-home `$ZDOTDIR`/`$XDG_CONFIG_HOME`, and recorded paths without sudo, drops those paths from `${XDG_STATE_HOME:-~/.local/state}/lightxdm/installed-shell-hooks`, and leaves surrounding lines and unmanaged triggers untouched; `uninstall.sh` locates that record from the custom root saved in `~/.lightxdm-state-home`—falling back to an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` for older installations, or `~/.local/state/lightxdm/` by default—and also checks `~/.zprofile` and `~/.config/fish/config.fish`, plus in-home `$ZDOTDIR`/`$XDG_CONFIG_HOME` paths only when those variables reach it (plain `sudo` drops them), to clean up only that fenced block). These snippets match `~/.bash_profile` in honoring `~/.config/lightxdm/no-autostart`, pausing TTY1 auto-start after 3 launches within 30 seconds, wrapping launches in `systemd-cat -t lightxdm` when `~/.config/lightxdm/session-journal` exists, skipping auto-start for one boot when `lightxdm.autostart=0` is on the kernel command line, waiting for a key when `~/.config/lightxdm/autostart-delay` sets a delay, staying in the shell after the desktop exits when `~/.config/lightxdm/return-to-shell` exists, and running `~/.config/lightxdm/session-wrapper` in front of the session (`lightxdm-update`, `--setup-shell <zsh|fish|auto>`, and `--fix` upgrade an older managed block in place while leaving unmanaged custom hooks untouched).
+or add the equivalent block yourself (`--setup-shell` honors in-home `$ZDOTDIR/.zprofile` and `$XDG_CONFIG_HOME/fish/config.fish` automatically, manages `# >>> lightXDM TTY1 auto-start >>>` .. `# <<< lightXDM TTY1 auto-start <<<` markers safely, records custom hook paths in `${XDG_STATE_HOME:-~/.local/state}/lightxdm/installed-shell-hooks`, and saves a custom state root in `~/.lightxdm-state-home`; standalone `--setup-shell remove` with optional `--dry-run` removes only lightXDM's managed blocks across default, in-home `$ZDOTDIR`/`$XDG_CONFIG_HOME`, and recorded paths without sudo, drops those paths from `${XDG_STATE_HOME:-~/.local/state}/lightxdm/installed-shell-hooks`, and leaves surrounding lines and unmanaged triggers untouched; `uninstall.sh` locates that record from the custom root saved in `~/.lightxdm-state-home`—falling back to an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` for older installations, or `~/.local/state/lightxdm/` by default—and also checks `~/.zprofile` and `~/.config/fish/config.fish`, plus in-home `$ZDOTDIR`/`$XDG_CONFIG_HOME` paths only when those variables reach it (plain `sudo` drops them), to clean up only that fenced block). These snippets match `~/.bash_profile` in honoring `~/.config/lightxdm/no-autostart`, pausing TTY1 auto-start after 3 launches within 30 seconds (or the window set in `~/.config/lightxdm/crash-window`), wrapping launches in `systemd-cat -t lightxdm` when `~/.config/lightxdm/session-journal` exists, skipping auto-start for one boot when `lightxdm.autostart=0` is on the kernel command line, waiting for a key when `~/.config/lightxdm/autostart-delay` sets a delay, staying in the shell after the desktop exits when `~/.config/lightxdm/return-to-shell` exists, and running `~/.config/lightxdm/session-wrapper` in front of the session (`lightxdm-update`, `--setup-shell <zsh|fish|auto>`, and `--fix` upgrade an older managed block in place while leaving unmanaged custom hooks untouched).
 
 You can also print either snippet directly to stdout without opening this file (for example under a package install with `lightxdm-install`):
 ```sh
@@ -87,6 +87,19 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         fi
     fi
 
+    # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
+    local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
+    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
+        if [[ -f $window_file && ! -L $window_file ]]; then
+            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+            window=$((10#$window_raw))
+        else
+            printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+        fi
+    fi
+
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
         dir=${file%/*}
@@ -123,7 +136,7 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
             [[ -f $file && -r $file ]] || continue
             while IFS= read -r ts || [[ -n $ts ]]; do
                 if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
-                    (( now - 10#$ts >= 0 && now - 10#$ts <= 30 )); then
+                    (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\''\n'\''
                     if (( ++count >= 3 )); then break; fi
                 fi
@@ -143,10 +156,10 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
             if command -v lightxdm-install >/dev/null 2>&1; then
                 cmd="lightxdm-install"
             fi
-            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within 30s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume. Diagnose: $cmd --doctor"
+            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume. Diagnose: $cmd --doctor"
         else
             [[ -z $tmp ]] || rm -f -- "$tmp"
-            printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $marker." >&2
+            printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within ${window}s. Could not create $marker." >&2
         fi
         return 1
     fi
@@ -251,6 +264,19 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         fi
     fi
 
+    # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
+    local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
+    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
+        if [[ -f $window_file && ! -L $window_file ]]; then
+            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+            window=$((10#$window_raw))
+        else
+            printf "%s\\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+        fi
+    fi
+
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
         dir=${file%/*}
@@ -287,7 +313,7 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
             [[ -f $file && -r $file ]] || continue
             while IFS= read -r ts || [[ -n $ts ]]; do
                 if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
-                    (( now - 10#$ts >= 0 && now - 10#$ts <= 30 )); then
+                    (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\''\\n'\''
                     if (( ++count >= 3 )); then break; fi
                 fi
@@ -307,10 +333,10 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
             if command -v lightxdm-install >/dev/null 2>&1; then
                 cmd="lightxdm-install"
             fi
-            printf "%s\\n" "TTY1 auto-start paused: the session was started 3 times within 30s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume. Diagnose: $cmd --doctor"
+            printf "%s\\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run '\''rm ~/.config/lightxdm/no-autostart'\'' to resume. Diagnose: $cmd --doctor"
         else
             [[ -z $tmp ]] || rm -f -- "$tmp"
-            printf "%s\\n" "TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $marker." >&2
+            printf "%s\\n" "TTY1 auto-start paused for this login after 3 starts within ${window}s. Could not create $marker." >&2
         fi
         return 1
     fi
@@ -411,7 +437,7 @@ This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accept
 
 Before starting the desktop, the Bash, zsh, and fish TTY1 hooks record the attempt by atomically renaming a temporary file to `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, falling back to `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` if you own the runtime directory and its mode is `700`. If neither location can record the attempt, the hook prints a diagnostic and leaves you at the interactive TTY1 shell.
 
-When a TTY1 login finds three attempts across both counters within the past 30 seconds, it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`/`--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
+When a TTY1 login finds three attempts across both counters within the past 30 seconds (or the configured crash window in `~/.config/lightxdm/crash-window`, from 30 to 300 seconds), it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. Run `bash install.sh --crash-window <seconds|default>` (`lightxdm-install` with the package; `30-300` writes `~/.config/lightxdm/crash-window` and `default` removes it, without `sudo`, standalone with optional `--dry-run` or combined with install / `--install-session`; see [cli-reference.md](cli-reference.md)) to raise the window when a desktop crashes more than 10 seconds after starting (so three starts no longer fit in 30 seconds). The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 30 to 300; anything else prints `TTY1 crash window ignored: ...` on stderr and falls back to 30 seconds. `install.sh --status` shows `Crash window: <n> s (<file>)` (or `ignored` / `unknown`, omitted when absent) and `Recent TTY1 launch attempts (<window>s): <n>` (`--status --json` adds `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts` while keeping `tty1.recent_launch_attempts_30s` at 30 seconds), and `--doctor` uses the configured window in its `Auto-start status` warning and adds a `Crash window` warning with a remedy when `~/.config/lightxdm/crash-window` is ignored. `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`/`--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
 
 You can also create the marker manually as your user from another TTY or SSH:
 ```sh
@@ -427,7 +453,7 @@ To get a shell from the TTY1 keyboard at any boot, with no second TTY, SSH, or m
 mkdir -p ~/.config/lightxdm
 echo 5 > ~/.config/lightxdm/autostart-delay
 ```
-Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular file that is not a symlink and accept only the digits 1 to 30; anything else prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within 30 seconds, and the crash-loop pause never triggers; the key press is then your way out of a crash loop. `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`. The hooks' warning scrolls away as soon as the desktop starts, so `--doctor` adds an `Auto-start delay` warning for a file they ignore, with a remedy for the cause: `bash install.sh --autostart-delay 5` (or `--autostart-delay off`) for a regular file whose first line is invalid, `chmod u+r -- <path>` for an unreadable regular file (with a `sudo chown` first when someone else owns it), `bash install.sh --autostart-delay off`, then `bash install.sh --autostart-delay 5` to replace a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0. Remove the file to start the desktop without waiting.
+Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular file that is not a symlink and accept only the digits 1 to 30; anything else prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within the default 30-second window (raise `--crash-window` if you want the pause to still trigger, or use the key press as your way out of a crash loop). `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`. The hooks' warning scrolls away as soon as the desktop starts, so `--doctor` adds an `Auto-start delay` warning for a file they ignore, with a remedy for the cause: `bash install.sh --autostart-delay 5` (or `--autostart-delay off`) for a regular file whose first line is invalid, `chmod u+r -- <path>` for an unreadable regular file (with a `sudo chown` first when someone else owns it), `bash install.sh --autostart-delay off`, then `bash install.sh --autostart-delay 5` to replace a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0. Remove the file to start the desktop without waiting.
 
 To restore desktop auto-start at the next TTY1 login:
 ```sh
@@ -457,7 +483,7 @@ exec systemd-run --user --scope --quiet -p MemoryMax=8G -- "$@"
 
 The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds; `--doctor` then names it in the `Auto-start pause` advice (`mv ~/.config/lightxdm/session-wrapper{,.off}`). `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). The stderr warning scrolls away as soon as the desktop starts, so `--doctor` adds a `Session wrapper` warning for a wrapper the hooks ignore, with a remedy for the cause: `chmod u+x -- <path>` for a file that is not executable (with a `sudo chown` first when someone else owns it), replacing the link with the file it points to for a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0, and both doctor rows appear only when `~/.config` and `~/.config/lightxdm` are real, searchable directories. Remove the file to start the launcher directly again.
 
-`uninstall.sh` keeps `~/.config/lightxdm` and every file inside it in place, so these settings (`no-autostart`, `autostart-delay`, `session-journal`, `return-to-shell`, `session-wrapper`) and any user session templates survive an uninstall and take effect again on a reinstall; see [What uninstall keeps](installation.md#what-uninstall-keeps) for why they are kept and how to remove the directory.
+`uninstall.sh` keeps `~/.config/lightxdm` and every file inside it in place, so these settings (`no-autostart`, `autostart-delay`, `crash-window`, `session-journal`, `return-to-shell`, `session-wrapper`) and any user session templates survive an uninstall and take effect again on a reinstall; see [What uninstall keeps](installation.md#what-uninstall-keeps) for why they are kept and how to remove the directory.
 
 ### Automated Diagnostics and Repair
 

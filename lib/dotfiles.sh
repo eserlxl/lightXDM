@@ -112,10 +112,28 @@ runtime_attempts_file() {
   printf '%s\n' "$file"
 }
 
-# Count recent TTY1 launch timestamps (within 30s) across the persistent and safe runtime counters.
+# Print the effective TTY1 crash-guard window in seconds (30-300 from ~/.config/lightxdm/crash-window, else 30).
+crash_window_seconds() {
+  local window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
+  if [[ -n "${HOME:-}" ]] && home_target_parent_is_safe "$window_file" && [[ -f "$window_file" && ! -L "$window_file" ]]; then
+    { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+    if [[ -n "$window_raw" && ${#window_raw} -le 3 && "$window_raw" != *[!0123456789]* ]] &&
+      ((10#$window_raw >= 30 && 10#$window_raw <= 300)); then
+      printf '%d\n' "$((10#$window_raw))"
+      return 0
+    fi
+  fi
+  printf '30\n'
+}
+
+# Count recent TTY1 launch timestamps (within $1 seconds, defaulting to crash_window_seconds)
+# across the persistent and safe runtime counters.
 recent_launch_attempts_count() {
-  local persistent runtime_file="" now count=0 file attempt_ts
+  local window="${1:-}" persistent runtime_file="" now count=0 file attempt_ts
   local -a files=() attempt_lines=()
+  if [[ -z "$window" ]]; then
+    window="$(crash_window_seconds)"
+  fi
   persistent="$(user_state_file startx-attempts)"
   if state_path_is_safe "$persistent" && [[ -f "$persistent" && ! -L "$persistent" && -r "$persistent" ]]; then
     files+=("$persistent")
@@ -129,7 +147,7 @@ recent_launch_attempts_count() {
     mapfile -t attempt_lines 2>/dev/null <"$file" || :
     for attempt_ts in "${attempt_lines[@]}"; do
       if [[ -n "$attempt_ts" && ${#attempt_ts} -le 18 && "$attempt_ts" != *[!0123456789]* ]] &&
-        ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= 30)); then
+        ((now - 10#$attempt_ts >= 0 && now - 10#$attempt_ts <= window)); then
         count=$((count + 1))
       fi
     done

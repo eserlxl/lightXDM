@@ -3186,17 +3186,20 @@ then
 fi
 rm -f "$doctor_home/.bash_profile.lightxdm-new"
 
-# A session wrapper or autostart-delay file the login hooks ignore gets one warn row with its remedy (text and JSON);
-# a usable, absent or valid one adds none, and the run still passes either way.
+# A session wrapper, autostart-delay, or crash-window file the login hooks ignore gets one warn row with its remedy
+# (text and JSON); a usable, absent or valid one adds none, and the run still passes either way.
 doc_hook_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
 doc_hook_delay="$doctor_home/.config/lightxdm/autostart-delay"
+doc_hook_window="$doctor_home/.config/lightxdm/crash-window"
 doc_hook_target="$doctor_dir/hook_target"
 printf -v doc_hook_wrapper_q '%q' "$doc_hook_wrapper"
 printf -v doc_hook_delay_q '%q' "$doc_hook_delay"
+printf -v doc_hook_window_q '%q' "$doc_hook_window"
 doc_hook_wrapper_head="$doc_hook_wrapper is not a regular executable file you own, so the login hooks skip it — "
 doc_hook_delay_head="$doc_hook_delay is ignored: its first line must be a whole number of seconds from 1 to 30 — "
-for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-unreadable delay-symlink delay-dir wrapper-usable delay-valid absent; do
-  rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target"
+doc_hook_window_head="$doc_hook_window is ignored (using 30s): its first line must be a whole number of seconds from 30 to 300 — "
+for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 delay-unreadable delay-symlink delay-dir window-29 window-301 window-unreadable window-symlink window-dir wrapper-usable delay-valid window-valid absent; do
+  rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_window" "$doc_hook_target"
   doc_hook_name="" doc_hook_detail=""
   case "$doc_hook_case" in
     wrapper-0644)
@@ -3233,11 +3236,31 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
       mkdir "$doc_hook_delay"
       doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}move it aside: mv -T --backup=numbered -- $doc_hook_delay_q $doc_hook_delay_q.off"
       ;;
+    window-29 | window-301)
+      printf '%s\n' "${doc_hook_case#window-}" >"$doc_hook_window"
+      doc_hook_name="Crash window" doc_hook_detail="${doc_hook_window_head}fix with: $CMD_INSTALL --crash-window 60 (or --crash-window default)"
+      ;;
+    window-unreadable)
+      [[ $EUID -ne 0 ]] || continue
+      printf '60\n' >"$doc_hook_window"
+      chmod 000 "$doc_hook_window"
+      doc_hook_name="Crash window" doc_hook_detail="${doc_hook_window_head}fix with: chmod u+r -- $doc_hook_window_q"
+      ;;
+    window-symlink)
+      printf '60\n' >"$doc_hook_target"
+      ln -s "$doc_hook_target" "$doc_hook_window"
+      doc_hook_name="Crash window" doc_hook_detail="${doc_hook_window_head}replace the link: $CMD_INSTALL --crash-window default, then $CMD_INSTALL --crash-window 60"
+      ;;
+    window-dir)
+      mkdir "$doc_hook_window"
+      doc_hook_name="Crash window" doc_hook_detail="${doc_hook_window_head}move it aside: mv -T --backup=numbered -- $doc_hook_window_q $doc_hook_window_q.off"
+      ;;
     wrapper-usable)
       printf '#!/bin/sh\nexec "$@"\n' >"$doc_hook_wrapper"
       chmod 755 "$doc_hook_wrapper"
       ;;
     delay-valid) printf '30\n' >"$doc_hook_delay" ;;
+    window-valid) printf '60\n' >"$doc_hook_window" ;;
   esac
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -3248,7 +3271,7 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
   else
     doc_hook_ok=0
     [[ $doc_rc -eq 0 && "$doc_out" != *"Session wrapper"* && "$doc_out" != *"Auto-start delay"* &&
-      "$doc_out" == *"Doctor: PASS"* && "$doc_out" != *"warning(s)"* ]] && doc_hook_ok=1
+      "$doc_out" != *"Crash window"* && "$doc_out" == *"Doctor: PASS"* && "$doc_out" != *"warning(s)"* ]] && doc_hook_ok=1
   fi
   if [[ $doc_hook_ok -ne 1 ]]; then
     doctor_ok=0
@@ -3257,12 +3280,13 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
   doc_rc=0
   doc_js_hook="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_hook.err")" || doc_rc=$?
   [[ "$doc_hook_case" != delay-unreadable ]] || chmod 644 "$doc_hook_delay"
+  [[ "$doc_hook_case" != window-unreadable ]] || chmod 644 "$doc_hook_window"
   if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_hook.err" ]] ||
     ! JSON_OUT="$doc_js_hook" WANT_NAME="$doc_hook_name" WANT_DETAIL="$doc_hook_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 name, detail = os.environ["WANT_NAME"], os.environ["WANT_DETAIL"]
-rows = [c for c in d["checks"] if c["name"] in ("Session wrapper", "Auto-start delay")]
+rows = [c for c in d["checks"] if c["name"] in ("Session wrapper", "Auto-start delay", "Crash window")]
 assert d["healthy"] is True and d["issues"] == 0, d
 if name:
     assert rows == [{"name": name, "status": "warn", "detail": detail}], rows
@@ -3276,7 +3300,37 @@ PY
     doctor_report+=" login-hook-ignored-json($doc_hook_case) rc=$doc_rc err=$(cat "$doctor_dir/doc_js_hook.err") out=[$doc_js_hook];"
   fi
 done
-rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_target" "$doctor_dir/doc_js_hook.err"
+rm -rf "$doc_hook_wrapper" "$doc_hook_delay" "$doc_hook_window" "$doc_hook_target" "$doctor_dir/doc_js_hook.err"
+
+# --doctor uses ~/.config/lightxdm/crash-window in its Auto-start status recent-launch count and message.
+doc_cw_attempts="$doctor_state/lightxdm/startx-attempts"
+printf -v doc_cw_now '%(%s)T' -1
+printf '%s\n%s\n' "$((doc_cw_now - 45))" "$((doc_cw_now - 40))" >"$doc_cw_attempts"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *$'\n'"Auto-start status: ok (not paused)"$'\n'* || "$doc_out" == *"warning(s)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" crash-window-absent-attempts rc=$doc_rc out=[$doc_out];"
+fi
+printf '60\n' >"$doc_hook_window"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_cw="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_cw.err")" || doc_rc=$?
+if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_cw.err" ||
+  "$doc_out" != *$'\n'"Auto-start status: WARN (2 launch attempt(s) in last 60s — "* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
+  ! JSON_OUT="$doc_js_cw" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "Auto-start status"]
+assert len(rows) == 1 and rows[0]["status"] == "warn" and rows[0]["detail"].startswith("2 launch attempt(s) in last 60s — "), rows
+assert d["warnings"] == 1 and d["issues"] == 0, d
+PY
+then
+  doctor_ok=0
+  doctor_report+=" crash-window-60-attempts rc=$doc_rc err=$(cat "$doctor_dir/doc_js_cw.err") out=[$doc_out] json=[$doc_js_cw];"
+fi
+rm -f "$doc_cw_attempts" "$doc_hook_window" "$doctor_dir/doc_js_cw.err"
 
 # Failing state with tricky quotes/backslash/UTF-8 HOME path, pause marker, and masked getty
 tricky_doc_home="$doctor_dir/home_\"q\"\\türü"

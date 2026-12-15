@@ -10,6 +10,7 @@
 --list-packages	--setup-gpg gnome	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --list-packages	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --list-packages	--autostart-delay off	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
+--list-packages	--crash-window default	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
 --list-packages	--session-journal on	1	0	=> Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session).
 --list-packages	--dry-run	1	0	=> --dry-run requires --de <id>
 --list-packages	--non-interactive	1	0	=> --non-interactive requires --de <id>
@@ -46,6 +47,7 @@
 --set-owner testuser	--setup-gpg gnome	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--gpg-ssh	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--autostart-delay off	1	0	=> --set-owner takes only the account name and optional --dry-run.
+--set-owner testuser	--crash-window default	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--session-journal on	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--dry-run	0	0	=> Machine login owner: UID <UID> (testuser).
 --set-owner testuser	--non-interactive	1	0	=> --set-owner takes only the account name and optional --dry-run.
@@ -82,6 +84,7 @@
 --list-sessions	--setup-gpg gnome	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --list-sessions	--autostart-delay off	1	0	=> --list-sessions cannot be combined with any other option (except --json).
+--list-sessions	--crash-window default	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--session-journal on	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--dry-run	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--non-interactive	1	0	=> --list-sessions cannot be combined with any other option (except --json).
@@ -118,6 +121,7 @@
 --preflight	--setup-gpg gnome	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --preflight	--autostart-delay off	1	0	=> --preflight cannot be combined with any other option (except --json).
+--preflight	--crash-window default	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--session-journal on	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--dry-run	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--non-interactive	1	0	=> --preflight cannot be combined with any other option (except --json).
@@ -154,6 +158,7 @@
 --guided	--setup-gpg gnome	1	0	=> --guided takes only optional --dry-run.
 --guided	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --guided	--autostart-delay off	1	0	=> --guided takes only optional --dry-run.
+--guided	--crash-window default	1	0	=> --guided takes only optional --dry-run.
 --guided	--session-journal on	1	0	=> --guided takes only optional --dry-run.
 --guided	--dry-run	1	0	=> Input closed (EOF) during guided setup; no changes were made.
 --guided	--non-interactive	1	0	=> --guided takes only optional --dry-run.
@@ -190,6 +195,7 @@
 --doctor	--setup-gpg gnome	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --doctor	--autostart-delay off	1	0	=> --doctor cannot be combined with any other option (except --json).
+--doctor	--crash-window default	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--session-journal on	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--dry-run	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--non-interactive	1	0	=> --doctor cannot be combined with any other option (except --json).
@@ -226,6 +232,7 @@
 --shell-snippet zsh	--setup-gpg gnome	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --shell-snippet zsh	--autostart-delay off	1	0	=> --shell-snippet cannot be combined with any other option.
+--shell-snippet zsh	--crash-window default	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--session-journal on	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--dry-run	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--non-interactive	1	0	=> --shell-snippet cannot be combined with any other option.
@@ -262,6 +269,7 @@
 --setup-shell zsh	--setup-gpg gnome	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
 --setup-shell zsh	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --setup-shell zsh	--autostart-delay off	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
+--setup-shell zsh	--crash-window default	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
 --setup-shell zsh	--session-journal on	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
 --setup-shell zsh	--dry-run	0	0	
 --setup-shell zsh	--non-interactive	1	0	=> --non-interactive requires --de <id>
@@ -298,6 +306,7 @@
 --setup-gpg gnome	--setup-gpg gnome	1	0	=> ERROR: Pinentry executable not found or not executable: /nonexistent. Install 'pinentry' (for example: sudo pacman -S pinentry) and re-run.
 --setup-gpg gnome	--gpg-ssh	1	0	=> ERROR: Pinentry executable not found or not executable: /nonexistent. Install 'pinentry' (for example: sudo pacman -S pinentry) and re-run.
 --setup-gpg gnome	--autostart-delay off	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
+--setup-gpg gnome	--crash-window default	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --setup-gpg gnome	--session-journal on	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --setup-gpg gnome	--dry-run	0	0	=> WARNING: Pinentry executable not found: /nonexistent (install 'pinentry' before applying).
 --setup-gpg gnome	--non-interactive	1	0	=> --non-interactive requires --de <id>
@@ -334,6 +343,7 @@
 --autostart-delay off	--setup-gpg gnome	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --autostart-delay off	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --autostart-delay off	--autostart-delay off	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
+--autostart-delay off	--crash-window default	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
 --autostart-delay off	--session-journal on	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
 --autostart-delay off	--dry-run	0	0	
 --autostart-delay off	--non-interactive	1	0	=> --non-interactive requires --de <id>
@@ -370,6 +380,7 @@
 --session-journal on	--setup-gpg gnome	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --session-journal on	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --session-journal on	--autostart-delay off	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
+--session-journal on	--crash-window default	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
 --session-journal on	--session-journal on	0	0	=> Enabled TTY1 session journal (<HOME>/.config/lightxdm/session-journal).
 --session-journal on	--dry-run	0	0	
 --session-journal on	--non-interactive	1	0	=> --non-interactive requires --de <id>
@@ -406,6 +417,7 @@
 --check-keyring gnome	--setup-gpg gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --check-keyring gnome	--autostart-delay off	1	0	=> --check-keyring cannot be combined with any other option.
+--check-keyring gnome	--crash-window default	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--session-journal on	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--dry-run	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--non-interactive	1	0	=> --check-keyring cannot be combined with any other option.
@@ -442,6 +454,7 @@
 --verify-session	--setup-gpg gnome	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --verify-session	--autostart-delay off	1	0	=> --verify-session cannot be combined with any other option.
+--verify-session	--crash-window default	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--session-journal on	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--dry-run	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--non-interactive	1	0	=> --verify-session cannot be combined with any other option.
@@ -478,6 +491,7 @@
 --update	--setup-gpg gnome	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --update	--autostart-delay off	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
+--update	--crash-window default	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--session-journal on	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --update	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
@@ -514,6 +528,7 @@
 --recover	--setup-gpg gnome	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --recover	--autostart-delay off	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
+--recover	--crash-window default	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--session-journal on	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --recover	--non-interactive	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
@@ -550,6 +565,7 @@
 --fix	--setup-gpg gnome	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --fix	--autostart-delay off	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
+--fix	--crash-window default	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--session-journal on	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --fix	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
@@ -586,6 +602,7 @@
 --status	--setup-gpg gnome	1	0	=> --status cannot be combined with any other option.
 --status	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --status	--autostart-delay off	1	0	=> --status cannot be combined with any other option.
+--status	--crash-window default	1	0	=> --status cannot be combined with any other option.
 --status	--session-journal on	1	0	=> --status cannot be combined with any other option.
 --status	--dry-run	1	0	=> --status cannot be combined with any other option.
 --status	--non-interactive	1	0	=> --status cannot be combined with any other option.
@@ -622,6 +639,7 @@
 --pam-only	--setup-gpg gnome	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session.
 --pam-only	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --pam-only	--autostart-delay off	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session.
+--pam-only	--crash-window default	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session.
 --pam-only	--session-journal on	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session.
 --pam-only	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
@@ -658,6 +676,7 @@
 --init-template	--setup-gpg gnome	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --init-template	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --init-template	--autostart-delay off	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
+--init-template	--crash-window default	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --init-template	--session-journal on	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --init-template	--dry-run	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --init-template	--non-interactive	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
@@ -694,6 +713,7 @@
 --install-session placeholder	--setup-gpg gnome	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --install-session placeholder	--autostart-delay off	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
+--install-session placeholder	--crash-window default	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--session-journal on	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--dry-run	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--non-interactive	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
@@ -730,6 +750,7 @@
 --login-mode password	--setup-gpg gnome	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --login-mode password	--autostart-delay off	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
+--login-mode password	--crash-window default	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--session-journal on	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--dry-run	1	0	=> Machine login owner: UID <UID> (testuser).
 --login-mode password	--non-interactive	1	0	=> Machine login owner: UID <UID> (testuser).
@@ -766,6 +787,7 @@
 --dotfile-updates diff	--setup-gpg gnome	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
 --dotfile-updates diff	--autostart-delay off	1	0	=> --dotfile-updates takes only optional --dry-run.
+--dotfile-updates diff	--crash-window default	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--session-journal on	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--dry-run	0	0	
 --dotfile-updates diff	--non-interactive	1	0	=> --dotfile-updates takes only optional --dry-run.
@@ -791,3 +813,40 @@
 --dotfile-updates diff	--from-session placeholder	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--install-session placeholder	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--de i3	1	0	=> --dotfile-updates takes only optional --dry-run.
+--crash-window default	--list-packages	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run.
+--crash-window default	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json).
+--crash-window default	--preflight	1	0	=> --preflight cannot be combined with any other option (except --json).
+--crash-window default	--guided	1	0	=> --guided takes only optional --dry-run.
+--crash-window default	--doctor	1	0	=> --doctor cannot be combined with any other option (except --json).
+--crash-window default	--shell-snippet zsh	1	0	=> --shell-snippet cannot be combined with any other option.
+--crash-window default	--setup-shell zsh	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
+--crash-window default	--setup-gpg gnome	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
+--crash-window default	--autostart-delay off	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--crash-window default	0	0	=> Crash window is already default (30 s; <HOME>/.config/lightxdm/crash-window not present).
+--crash-window default	--session-journal on	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--dry-run	0	0	
+--crash-window default	--non-interactive	1	0	=> --non-interactive requires --de <id>
+--crash-window default	--no-packages	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--no-keyring	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--keyring gnome	1	0	=> --keyring requires --de <custom-id>.
+--crash-window default	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
+--crash-window default	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
+--crash-window default	--no-polkit-rule	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
+--crash-window default	--password-login	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
+--crash-window default	--update	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
+--crash-window default	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
+--crash-window default	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
+--crash-window default	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
+--crash-window default	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
+--crash-window default	--status	1	0	=> --status cannot be combined with any other option.
+--crash-window default	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session.
+--crash-window default	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
+--crash-window default	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
+--crash-window default	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
+--crash-window default	--json	1	0	=> --json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session.
+--crash-window default	--from-session placeholder	1	0	=> --from-session requires --init-template --de <custom-id>.
+--crash-window default	--install-session placeholder	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
+--crash-window default	--de i3	1	1	=> Machine login owner: UID <UID> (testuser).

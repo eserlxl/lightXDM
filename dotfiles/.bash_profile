@@ -44,6 +44,19 @@ _lightxdm_record_attempt() (
         fi
     fi
 
+    # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
+    local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
+    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
+        if [[ -f $window_file && ! -L $window_file ]]; then
+            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+        fi
+        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+            window=$((10#$window_raw))
+        else
+            printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+        fi
+    fi
+
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
         dir=${file%/*}
@@ -80,7 +93,7 @@ _lightxdm_record_attempt() (
             [[ -f $file && -r $file ]] || continue
             while IFS= read -r ts || [[ -n $ts ]]; do
                 if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
-                    (( now - 10#$ts >= 0 && now - 10#$ts <= 30 )); then
+                    (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\n'
                     if (( ++count >= 3 )); then break; fi
                 fi
@@ -100,10 +113,10 @@ _lightxdm_record_attempt() (
             if command -v lightxdm-install >/dev/null 2>&1; then
                 cmd="lightxdm-install"
             fi
-            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor"
+            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor"
         else
             [[ -z $tmp ]] || rm -f -- "$tmp"
-            printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $marker." >&2
+            printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within ${window}s. Could not create $marker." >&2
         fi
         return 1
     fi

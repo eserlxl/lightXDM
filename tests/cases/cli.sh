@@ -3028,6 +3028,8 @@ assert d["session_template"] == {"de": None, "source": None, "path": None, "dotf
 assert d["tty1"]["autostart_paused"] is False
 assert d["tty1"]["session_journal"] is False
 assert d["tty1"]["recent_launch_attempts_30s"] == 0
+assert d["tty1"]["launch_attempt_window_seconds"] == 30
+assert d["tty1"]["recent_launch_attempts"] == 0
 assert d["pam"]["keyring_record"] == "none"
 assert d["pam"]["keyring_status"] == "missing-login-file"
 assert d["pam"]["gnome_session_type"] == "missing-login-file"
@@ -3126,6 +3128,8 @@ assert d["tty1"] == {
     "session_wrapper": "none",
     "autostart_delay_seconds": None,
     "recent_launch_attempts_30s": 2,
+    "launch_attempt_window_seconds": 30,
+    "recent_launch_attempts": 2,
 }
 by_path = {item["path"]: item for item in d["dotfiles"]}
 assert by_path[os.path.join(rich_home, ".bash_profile")]["state"] == "up-to-date"
@@ -3187,7 +3191,9 @@ assert d["tty1"]["autostart_paused"] is None, d
 assert d["tty1"]["session_journal"] is None, d
 assert d["tty1"]["return_to_shell"] is None, d
 assert d["tty1"]["session_wrapper"] is None, d
-assert d["tty1"]["recent_launch_attempts_30s"] == 0, d
+assert d["tty1"]["recent_launch_attempts_30s"] == 0
+assert d["tty1"]["launch_attempt_window_seconds"] == 30
+assert d["tty1"]["recent_launch_attempts"] == 0, d
 PY
 then
   js_report+=" [symlink config/local status leak: rc=$sym_st_js_rc err=$(cat "$js_dir/sym_status.err") out=$sym_st_js_out]"
@@ -3204,6 +3210,7 @@ ln -s "$js_dir/mk_link_target" "$js_dir/mk_link_home/.config/lightxdm"
 : >"$js_dir/mk_link_target/session-journal"
 : >"$js_dir/mk_link_target/return-to-shell"
 printf '5\n' >"$js_dir/mk_link_target/autostart-delay"
+printf '60\n' >"$js_dir/mk_link_target/crash-window"
 : >"$js_dir/mk_file_home/.config"
 mkdir -p "$js_dir/mk_dangling_home/.config/lightxdm" "$js_dir/mk_loop_home/.config/lightxdm" "$js_dir/mk_target_home/.config/lightxdm"
 for mk_marker in no-autostart session-journal; do
@@ -3224,13 +3231,13 @@ mk_link_unknown="unknown ($js_dir/mk_link_home/.config/lightxdm is not a real di
 for mk_case in link file dangling loop target; do
   if [[ $mk_case == link ]]; then
     mk_json=None mk_pause="TTY1 auto-start: $mk_link_unknown" mk_journal="Session journal: $mk_link_unknown"
-    mk_rts="Return to shell: $mk_link_unknown" mk_delay="Auto-start delay: $mk_link_unknown"
+    mk_rts="Return to shell: $mk_link_unknown" mk_delay="Auto-start delay: $mk_link_unknown" mk_cwin="Crash window: $mk_link_unknown"
   elif [[ $mk_case == target ]]; then
     mk_json=True mk_pause="TTY1 auto-start: paused ($js_dir/mk_target_home/.config/lightxdm/no-autostart exists)"
     mk_journal="Session journal: enabled ($js_dir/mk_target_home/.config/lightxdm/session-journal exists)"
-    mk_rts="" mk_delay=""
+    mk_rts="" mk_delay="" mk_cwin=""
   else
-    mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled" mk_rts="" mk_delay=""
+    mk_json=False mk_pause="TTY1 auto-start: not paused" mk_journal="Session journal: disabled" mk_rts="" mk_delay="" mk_cwin=""
   fi
   set +e
   mk_text="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status 2>&1)"
@@ -3238,11 +3245,12 @@ for mk_case in link file dangling loop target; do
   mk_js_out="$(run_js_markers "$js_dir/mk_${mk_case}_home" --status --json 2>"$js_dir/mk.err")"
   mk_js_rc=$?
   set -e
-  # Without a return-to-shell or autostart-delay file both rows stay silent; under the skipped link both say unknown.
+  # Without a return-to-shell, autostart-delay, or crash-window file those rows stay silent; under the skipped link they say unknown.
   mk_rts_line="$(grep '^Return to shell:' <<<"$mk_text" || true)"
   mk_delay_line="$(grep '^Auto-start delay:' <<<"$mk_text" || true)"
+  mk_cwin_line="$(grep '^Crash window:' <<<"$mk_text" || true)"
   if [[ $mk_text_rc -ne 0 || "$mk_text" != *$'\n'"$mk_pause"$'\n'* || "$mk_text" != *$'\n'"$mk_journal"$'\n'* ||
-    "$mk_rts_line" != "$mk_rts" || "$mk_delay_line" != "$mk_delay" || $mk_js_rc -ne 0 || -s "$js_dir/mk.err" ]] ||
+    "$mk_rts_line" != "$mk_rts" || "$mk_delay_line" != "$mk_delay" || "$mk_cwin_line" != "$mk_cwin" || $mk_js_rc -ne 0 || -s "$js_dir/mk.err" ]] ||
     ! JSON_OUT="$mk_js_out" MK_JSON="$mk_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
@@ -3251,6 +3259,7 @@ assert d["tty1"]["autostart_paused"] is want, d
 assert d["tty1"]["session_journal"] is want, d
 assert d["tty1"]["return_to_shell"] is (None if want is None else False), d
 assert d["tty1"]["autostart_delay_seconds"] is None, d
+assert d["tty1"]["launch_attempt_window_seconds"] == 30, d
 PY
   then
     js_report+=" [markers $mk_case: text_rc=$mk_text_rc text=$mk_text js_rc=$mk_js_rc err=$(cat "$js_dir/mk.err") out=$mk_js_out]"
@@ -7103,6 +7112,10 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'DELAY:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --crash-window "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'CWIN:%s\n' "${COMPREPLY[*]}"
   COMP_WORDS=(lightxdm-install --session-journal "")
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
@@ -7130,6 +7143,7 @@ set -e
 comp_b_shell=""
 comp_b_login=""
 comp_b_delay=""
+comp_b_cwin=""
 comp_b_journal=""
 comp_b_de=""
 comp_b_sess=""
@@ -7140,6 +7154,7 @@ while IFS= read -r comp_b_line; do
     SHELL:*) comp_b_shell="${comp_b_line#SHELL:}" ;;
     LOGIN:*) comp_b_login="${comp_b_line#LOGIN:}" ;;
     DELAY:*) comp_b_delay="${comp_b_line#DELAY:}" ;;
+    CWIN:*) comp_b_cwin="${comp_b_line#CWIN:}" ;;
     JOURNAL:*) comp_b_journal="${comp_b_line#JOURNAL:}" ;;
     DE:*) comp_b_de="${comp_b_line#DE:}" ;;
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
@@ -7159,6 +7174,9 @@ if [[ "$comp_b_login" != "password autologin" ]]; then
 fi
 if [[ "$comp_b_delay" != "off" ]]; then
   comp_b_report+=" [--autostart-delay got '$comp_b_delay', expected 'off']"
+fi
+if [[ "$comp_b_cwin" != "default" ]]; then
+  comp_b_report+=" [--crash-window got '$comp_b_cwin', expected 'default']"
 fi
 if [[ "$comp_b_journal" != "on off" ]]; then
   comp_b_report+=" [--session-journal got '$comp_b_journal', expected 'on off']"
@@ -8020,6 +8038,8 @@ if comp_fish_path="$(command -v fish)"; then
       complete -C "lightxdm-install --login-mode "
       printf "===DELAY===\n"
       complete -C "lightxdm-install --autostart-delay "
+      printf "===CWIN===\n"
+      complete -C "lightxdm-install --crash-window "
       printf "===JOURNAL===\n"
       complete -C "lightxdm-install --session-journal "
       printf "===DE===\n"
@@ -8040,6 +8060,7 @@ if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_shell=""
   comp_fish_a_login=""
   comp_fish_a_delay=""
+  comp_fish_a_cwin=""
   comp_fish_a_journal=""
   comp_fish_a_de=""
   comp_fish_a_sess=""
@@ -8047,7 +8068,7 @@ if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_from=""
   while IFS= read -r comp_fish_line; do
     case "$comp_fish_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===JOURNAL=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
         comp_fish_a_sec="$comp_fish_line"
         continue
         ;;
@@ -8059,6 +8080,7 @@ if comp_fish_path="$(command -v fish)"; then
       ===SHELL===) comp_fish_a_shell+="${comp_fish_a_shell:+$'\n'}$comp_fish_word" ;;
       ===LOGIN===) comp_fish_a_login+="${comp_fish_a_login:+$'\n'}$comp_fish_word" ;;
       ===DELAY===) comp_fish_a_delay+="${comp_fish_a_delay:+$'\n'}$comp_fish_word" ;;
+      ===CWIN===) comp_fish_a_cwin+="${comp_fish_a_cwin:+$'\n'}$comp_fish_word" ;;
       ===JOURNAL===) comp_fish_a_journal+="${comp_fish_a_journal:+$'\n'}$comp_fish_word" ;;
       ===DE===) comp_fish_a_de+="${comp_fish_a_de:+$'\n'}$comp_fish_word" ;;
       ===SESS===) comp_fish_a_sess+="${comp_fish_a_sess:+$'\n'}$comp_fish_word" ;;
@@ -8105,6 +8127,9 @@ if comp_fish_path="$(command -v fish)"; then
 
     if [[ "$comp_fish_a_delay" != "off" ]]; then
       comp_fish_a_report+=" [--autostart-delay got '$comp_fish_a_delay', expected 'off']"
+    fi
+    if [[ "$comp_fish_a_cwin" != "default" ]]; then
+      comp_fish_a_report+=" [--crash-window got '$comp_fish_a_cwin', expected 'default']"
     fi
 
     mapfile -t comp_fish_got_journal <<<"$comp_fish_a_journal"
@@ -8276,6 +8301,8 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-install --login-mode ""); CURRENT=3; _lightxdm
       print "===DELAY==="
       words=(lightxdm-install --autostart-delay ""); CURRENT=3; _lightxdm
+      print "===CWIN==="
+      words=(lightxdm-install --crash-window ""); CURRENT=3; _lightxdm
       print "===JOURNAL==="
       words=(lightxdm-install --session-journal ""); CURRENT=3; _lightxdm
       print "===DE==="
@@ -8292,12 +8319,13 @@ if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_b_shell=""
   comp_zsh_b_login=""
   comp_zsh_b_delay=""
+  comp_zsh_b_cwin=""
   comp_zsh_b_journal=""
   comp_zsh_b_de=""
   comp_zsh_b_sess=""
   while IFS= read -r comp_zsh_line; do
     case "$comp_zsh_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===JOURNAL=== | ===DE=== | ===SESS===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DE=== | ===SESS===)
         comp_zsh_b_sec="$comp_zsh_line"
         continue
         ;;
@@ -8308,6 +8336,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       ===SHELL===) comp_zsh_b_shell+="${comp_zsh_b_shell:+$'\n'}$comp_zsh_line" ;;
       ===LOGIN===) comp_zsh_b_login+="${comp_zsh_b_login:+$'\n'}$comp_zsh_line" ;;
       ===DELAY===) comp_zsh_b_delay+="${comp_zsh_b_delay:+$'\n'}$comp_zsh_line" ;;
+      ===CWIN===) comp_zsh_b_cwin+="${comp_zsh_b_cwin:+$'\n'}$comp_zsh_line" ;;
       ===JOURNAL===) comp_zsh_b_journal+="${comp_zsh_b_journal:+$'\n'}$comp_zsh_line" ;;
       ===DE===) comp_zsh_b_de+="${comp_zsh_b_de:+$'\n'}$comp_zsh_line" ;;
       ===SESS===) comp_zsh_b_sess+="${comp_zsh_b_sess:+$'\n'}$comp_zsh_line" ;;
@@ -8352,6 +8381,9 @@ if comp_zsh_path="$(command -v zsh)"; then
 
     if [[ "$comp_zsh_b_delay" != "off" ]]; then
       comp_zsh_b_report+=" [--autostart-delay got '$comp_zsh_b_delay', expected 'off']"
+    fi
+    if [[ "$comp_zsh_b_cwin" != "default" ]]; then
+      comp_zsh_b_report+=" [--crash-window got '$comp_zsh_b_cwin', expected 'default']"
     fi
 
     mapfile -t comp_zsh_got_journal <<<"$comp_zsh_b_journal"
@@ -9420,6 +9452,429 @@ else
   fail "install.sh --session-journal (output=$sj_cli_out)"
 fi
 rm -rf "$TMP_DIR/session_journal_cli"
+
+# --- install.sh --crash-window <seconds|default>: standalone, combined, status/JSON, safety, validation, and root checks ---
+crash_window_cli_case() (
+  local root="$TMP_DIR/crash_window_cli"
+  local home="$root/home"
+  local state="$root/state"
+  local etc="$root/etc"
+  local bin="$root/bin"
+  local sess="$root/sess"
+  local sudo_log="$root/sudo.log"
+  local window_file="$home/.config/lightxdm/crash-window"
+  local delay_file="$home/.config/lightxdm/autostart-delay"
+  local journal_file="$home/.config/lightxdm/session-journal"
+  local out="" rc=0 mode="" val="" bad_val="" tmp_left="" now_ts="" status_txt="" status_js=""
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$sess/usr/share/wayland-sessions" "$sess/usr/bin"
+
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${CW_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "${2:-testuser}" "${CW_UID:-1000}" "${CW_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${CW_SUDO_LOG:?}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[[ $# -eq 0 ]] && exit 0
+"$@"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    if [[ "${2:-}" == "getty@tty1.service" ]]; then
+      printf 'enabled\n'
+      exit 0
+    fi
+    printf 'disabled\n'
+    exit 1
+    ;;
+  list-unit-files) printf 'getty@tty1.service enabled\n' ;;
+  is-active) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/pacman"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
+  chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
+  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+
+  cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
+[Desktop Entry]
+Name=Sway
+Exec=/usr/bin/fake-sway
+TryExec=/usr/bin/fake-sway
+DesktopNames=sway
+EOF
+
+  reset_cw_fixture() {
+    rm -rf -- "$home" "$state" "$etc"
+    mkdir -p "$home" "$state" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d"
+    chmod 755 "$etc/lightxdm"
+    printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+    printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+    chmod 644 "$etc/lightxdm/owner-uid"
+    : >"$sudo_log"
+  }
+
+  run_cw() {
+    env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      CW_UID="$caller_uid" \
+      CW_SUDO_LOG="$sudo_log" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sess" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Standalone --dry-run changes nothing.
+  reset_cw_fixture
+  rc=0
+  out="$(run_cw --crash-window 60 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"Crash window: would set 60 s in $window_file"* ]]; then
+    echo "standalone dry-run 60 failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_cw --crash-window default --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" || "$out" != *"Crash window: default (30 s; $window_file not present; nothing to remove)"* ]]; then
+    echo "standalone dry-run default absent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 2. Standalone writes bounds (30, 60, 300) atomically with mode 0644, and default removes file or symlink.
+  for val in 30 60 300; do
+    rc=0
+    out="$(run_cw --crash-window "$val" 2>&1)" || rc=$?
+    mode="$(stat -c '%a' -- "$window_file" 2>/dev/null || true)"
+    tmp_left="$(find "$home/.config/lightxdm" -maxdepth 1 -name '.crash-window.*' 2>/dev/null || true)"
+    if [[ $rc -ne 0 || -s "$sudo_log" || ! -f "$window_file" || -L "$window_file" || "$mode" != "644" ||
+      "$(cat -- "$window_file")" != "$val" || -n "$tmp_left" ]]; then
+      echo "standalone write $val failed: rc=$rc mode=$mode tmp=$tmp_left out=[$out]"
+      return 1
+    fi
+  done
+  rc=0
+  out="$(run_cw --crash-window default --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$window_file" || "$(cat -- "$window_file")" != "300" || "$out" != *"Crash window: would remove $window_file"* ]]; then
+    echo "standalone dry-run default present failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_cw --crash-window default 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$window_file" || -L "$window_file" ]]; then
+    echo "standalone default remove failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_cw --crash-window default 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$out" != *"already default"* ]]; then
+    echo "standalone default idempotent failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  printf '60\n' >"$root/outside_target"
+  ln -s "$root/outside_target" "$window_file"
+  rc=0
+  out="$(run_cw --crash-window default 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -L "$window_file" || "$(cat -- "$root/outside_target")" != "60" ]]; then
+    echo "standalone default symlink remove failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 3. Symlinked or non-directory ~/.config / ~/.config/lightxdm and unsafe targets are refused.
+  local sym_outside="$root/sym_outside"
+  mkdir -p "$sym_outside/lightxdm"
+  printf '90\n' >"$sym_outside/lightxdm/crash-window"
+  printf '90\n' >"$sym_outside/crash-window"
+  reset_cw_fixture
+  ln -s "$sym_outside" "$home/.config"
+  for val in 60 default; do
+    rc=0
+    out="$(run_cw --crash-window "$val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* || "$(cat -- "$sym_outside/lightxdm/crash-window")" != "90" ]]; then
+      echo "symlinked ~/.config ($val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  rm -f -- "$home/.config"
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  for val in 60 default; do
+    rc=0
+    out="$(run_cw --crash-window "$val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Refusing symlinked directory"* || "$(cat -- "$sym_outside/crash-window")" != "90" ]]; then
+      echo "symlinked ~/.config/lightxdm ($val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  rm -rf -- "$home/.config"
+  : >"$home/.config"
+  rc=0
+  out="$(run_cw --crash-window 60 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path"* ]]; then
+    echo "non-dir ~/.config failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$home/.config"
+  mkdir -p "$home/.config"
+  : >"$home/.config/lightxdm"
+  rc=0
+  out="$(run_cw --crash-window 60 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Refusing non-directory path"* ]]; then
+    echo "non-dir ~/.config/lightxdm failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$home/.config/lightxdm"
+  mkdir -p "$home/.config/lightxdm"
+  printf 'keep-me\n' >"$root/outside_target"
+  ln -s "$root/outside_target" "$window_file"
+  rc=0
+  out="$(run_cw --crash-window 60 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || ! -L "$window_file" || "$(cat -- "$root/outside_target")" != "keep-me" || "$out" != *"Refusing symlinked crash window file"* ]]; then
+    echo "symlinked target write failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rm -f -- "$window_file"
+  mkdir -p "$window_file"
+  for val in 60 default; do
+    rc=0
+    out="$(run_cw --crash-window "$val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -d "$window_file" || "$out" != *"Refusing non-regular crash window file"* ]]; then
+      echo "dir target ($val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+  rmdir "$window_file"
+  if [[ $EUID -ne 0 ]]; then
+    chmod 555 -- "$home/.config/lightxdm"
+    rc=0
+    out="$(run_cw --crash-window 60 2>&1)" || rc=$?
+    chmod 755 -- "$home/.config/lightxdm"
+    if [[ $rc -ne 1 || -e "$window_file" || "$out" != *"Cannot write directory for crash window"* ]]; then
+      echo "read-only parent write failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # 4. Missing and invalid values refused without touching existing file.
+  reset_cw_fixture
+  run_cw --crash-window 60 >/dev/null 2>&1 || { echo "seed crash-window 60 failed"; return 1; }
+  rc=0
+  out="$(run_cw --crash-window 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"30-300 or default"* || "$(cat -- "$window_file")" != "60" ]]; then
+    echo "missing arg failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  for bad_val in "" "--dry-run" "-h" "0" "29" "301" "060" "60s" "-60" "off" "DEFAULT"; do
+    rc=0
+    out="$(run_cw --crash-window "$bad_val" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"30-300 or default"* || -s "$sudo_log" || "$(cat -- "$window_file")" != "60" ]]; then
+      echo "bad value ($bad_val) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # 5. Standalone root execution is refused without touching HOME.
+  if [[ $can_unshare -eq 1 ]]; then
+    reset_cw_fixture
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --crash-window 60 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -e "$window_file" || "$out" != *"Do not run --crash-window standalone as root"* ]]; then
+      echo "root standalone 60 failed: rc=$rc out=[$out]"
+      return 1
+    fi
+    mkdir -p "$home/.config/lightxdm"
+    printf '60\n' >"$window_file"
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --crash-window default 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -f "$window_file" || "$out" != *"Do not run --crash-window standalone as root"* ]]; then
+      echo "root standalone default failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # 6. Combined install and --install-session (dry-run, live, default, paired, and pre-sudo symlink refusal).
+  reset_cw_fixture
+  rc=0
+  out="$(run_cw --de i3 --no-packages --no-keyring --crash-window 60 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$window_file" || -e "$home/.bash_profile" ||
+    "$out" != *"Desktop: i3"* || "$out" != *"Crash window: would set 60 s in $window_file"* ]]; then
+    echo "combined dry-run failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_cw --de i3 --no-packages --no-keyring --autostart-delay 5 --crash-window 60 --session-journal on 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$home/.bash_profile" || ! -f "$home/.xinitrc" ||
+    ! -f "$delay_file" || "$(cat -- "$delay_file")" != "5" ||
+    ! -f "$window_file" || "$(cat -- "$window_file")" != "60" || "$(stat -c '%a' -- "$window_file")" != "644" ||
+    ! -f "$journal_file" ]]; then
+    echo "combined live install failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # 7. --status and --status --json report Crash window, Reproduce arg, recent_launch_attempts_30s, launch_attempt_window_seconds, and recent_launch_attempts.
+  printf -v now_ts '%(%s)T' -1
+  printf '%s\n%s\n%s\n' "$((now_ts - 45))" "$((now_ts - 40))" "$((now_ts - 15))" >"$state/lightxdm/startx-attempts"
+  status_txt="$(run_cw --status 2>&1)" || { echo "status 60 text failed"; return 1; }
+  status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status 60 json failed"; return 1; }
+  if [[ -s "$root/status.err" ||
+    "$status_txt" != *$'\n'"Crash window: 60 s ($window_file)"$'\n'* ||
+    "$status_txt" != *$'\n'"Recent TTY1 launch attempts (60s): 3"$'\n'* ||
+    "$status_txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay 5 --crash-window 60 --session-journal on"$'\n'* ]] ||
+    ! JSON_OUT="$status_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["recent_launch_attempts_30s"] == 1, d["tty1"]
+assert d["tty1"]["launch_attempt_window_seconds"] == 60, d["tty1"]
+assert d["tty1"]["recent_launch_attempts"] == 3, d["tty1"]
+assert d["install_choices"]["reproduce_args"] == [
+    "--de", "i3", "--no-packages", "--no-keyring",
+    "--autostart-delay", "5", "--crash-window", "60", "--session-journal", "on",
+], d["install_choices"]
+PY
+  then
+    echo "status 60 mismatch: txt=[$status_txt] json=[$status_js]"
+    return 1
+  fi
+
+  # After --crash-window default: text row disappears, count reverts to 30s, Reproduce drops --crash-window.
+  run_cw --crash-window default >/dev/null 2>&1 || { echo "default after status failed"; return 1; }
+  status_txt="$(run_cw --status 2>&1)" || { echo "status default text failed"; return 1; }
+  status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status default json failed"; return 1; }
+  if [[ -s "$root/status.err" || "$status_txt" == *"Crash window:"* || "$status_txt" == *"--crash-window"* ||
+    "$status_txt" != *$'\n'"Recent TTY1 launch attempts (30s): 1"$'\n'* ]] ||
+    ! JSON_OUT="$status_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["recent_launch_attempts_30s"] == 1, d["tty1"]
+assert d["tty1"]["launch_attempt_window_seconds"] == 30, d["tty1"]
+assert d["tty1"]["recent_launch_attempts"] == 1, d["tty1"]
+assert "--crash-window" not in d["install_choices"]["reproduce_args"], d["install_choices"]
+PY
+  then
+    echo "status default mismatch: txt=[$status_txt] json=[$status_js]"
+    return 1
+  fi
+
+  # Invalid crash-window shows ignored row and falls back to 30s without adding --crash-window to Reproduce.
+  printf '29\n' >"$window_file"
+  status_txt="$(run_cw --status 2>&1)" || { echo "status invalid text failed"; return 1; }
+  status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status invalid json failed"; return 1; }
+  if [[ -s "$root/status.err" ||
+    "$status_txt" != *$'\n'"Crash window: ignored ($window_file is not a regular file whose first line is 30 to 300 seconds; using 30s)"$'\n'* ||
+    "$status_txt" != *$'\n'"Recent TTY1 launch attempts (30s): 1"$'\n'* ||
+    "$status_txt" == *"--crash-window"* ]] ||
+    ! JSON_OUT="$status_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["tty1"]["recent_launch_attempts_30s"] == 1, d["tty1"]
+assert d["tty1"]["launch_attempt_window_seconds"] == 30, d["tty1"]
+assert d["tty1"]["recent_launch_attempts"] == 1, d["tty1"]
+assert "--crash-window" not in d["install_choices"]["reproduce_args"], d["install_choices"]
+PY
+  then
+    echo "status invalid mismatch: txt=[$status_txt] json=[$status_js]"
+    return 1
+  fi
+
+  reset_cw_fixture
+  rc=0
+  out="$(run_cw --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --crash-window 90 --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$sudo_log" || -e "$window_file" || -e "$home/.wayland-session" ||
+    "$out" != *"Crash window: would set 90 s in $window_file"* ]]; then
+    echo "install-session dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(run_cw --install-session "$sess/usr/share/wayland-sessions/sway.desktop" --no-keyring --crash-window 90 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$home/.wayland-session" || ! -f "$window_file" || "$(cat -- "$window_file")" != "90" ||
+    "$(stat -c '%a' -- "$window_file")" != "644" ]]; then
+    echo "install-session live failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  reset_cw_fixture
+  mkdir -p "$home/.config"
+  ln -s "$sym_outside" "$home/.config/lightxdm"
+  rc=0
+  out="$(run_cw --de i3 --no-packages --no-keyring --crash-window 60 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -s "$sudo_log" || -e "$home/.bash_profile" || "$out" != *"Refusing symlinked directory for crash window"* ]]; then
+    echo "combined symlink refusal failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
+    return 1
+  fi
+
+  # 8. --help and bash completion discover --crash-window and complete default only.
+  out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
+  if [[ "$out" != *$'\n'"  --crash-window <seconds|default>"* ]]; then
+    echo "--help missing --crash-window line"
+    return 1
+  fi
+  local comp_opt="" comp_vals=""
+  comp_opt="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --crash-)
+    COMP_CWORD=1
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  comp_vals="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --crash-window "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  if [[ "$comp_opt" != "--crash-window" || "$comp_vals" != "default" ]]; then
+    echo "bash completion mismatch: opt=[$comp_opt] vals=[$comp_vals]"
+    return 1
+  fi
+)
+if cw_cli_out="$(crash_window_cli_case 2>&1)"; then
+  pass "install.sh --crash-window writes/removes 0644 file atomically, refuses unsafe dirs/values/root, combines with install/--install-session, and updates --status"
+else
+  fail "install.sh --crash-window (output=$cw_cli_out)"
+fi
+rm -rf "$TMP_DIR/crash_window_cli"
 
 # --- Table-driven exclusive-mode allowlist verdicts (all 22 modes x all 36 parse_install_args options) ---
 exclusive_mode_verdicts_case() (

@@ -693,6 +693,25 @@ autostart_delay_state() {
   fi
 }
 
+# Classify ~/.config/lightxdm/crash-window as the TTY1 login guard does: the window in seconds for a
+# regular, non-symlink file whose first line is 30 to 300; "ignored" for anything else there; else "none".
+crash_window_state() {
+  local window_file="$HOME/.config/lightxdm/crash-window" window_line=""
+  if [[ -f "$window_file" && ! -L "$window_file" ]]; then
+    { IFS= read -r window_line <"$window_file"; } 2>/dev/null || :
+    if [[ -n "$window_line" && ${#window_line} -le 3 && "$window_line" != *[!0123456789]* ]] &&
+      ((10#$window_line >= 30 && 10#$window_line <= 300)); then
+      printf '%s\n' "$((10#$window_line))"
+      return 0
+    fi
+  fi
+  if [[ -e "$window_file" || -L "$window_file" ]]; then
+    printf 'ignored\n'
+  else
+    printf 'none\n'
+  fi
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -797,6 +816,7 @@ show_install_status() {
   # state is unknown; a non-directory parent (rc 2) means no marker can exist.
   local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_parent_rc=0 config_skipped_at=""
   local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""
+  local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""
   home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
   if [[ $config_parent_rc -eq 1 ]]; then
     config_skipped_at="$PATH_ISSUE_AT"
@@ -815,10 +835,18 @@ show_install_status() {
     # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
     autostart_delay="$(autostart_delay_state)"
     [[ "$autostart_delay" != none ]] || autostart_delay=""
+    crash_window_setting="$(crash_window_state)"
+    [[ "$crash_window_setting" != none ]] || crash_window_setting=""
   fi
 
-  local recent_count=0 kernel_skip=0
-  recent_count="$(recent_launch_attempts_count)"
+  local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0
+  crash_window="$(crash_window_seconds)"
+  recent_count_30s="$(recent_launch_attempts_count 30)"
+  if [[ "$crash_window" == 30 ]]; then
+    recent_count="$recent_count_30s"
+  else
+    recent_count="$(recent_launch_attempts_count "$crash_window")"
+  fi
   # The login hooks skip every launch while this boot's kernel command line holds lightxdm.autostart=0.
   ! kernel_autostart_skipped || kernel_skip=1
 
@@ -966,6 +994,7 @@ show_install_status() {
   # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
   # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
   # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
+  # --crash-window <seconds> when ~/.config/lightxdm/crash-window holds a valid window,
   # and --session-journal on when ~/.config/lightxdm/session-journal is a regular, non-symlink
   # file (install.sh refuses symlinked or non-regular markers).
   local reproduce_output="" reproduce_text="" reproduce_arg reproduce_line reproduce_no_keyring=0
@@ -1007,6 +1036,9 @@ show_install_status() {
     fi
     if [[ -n "$autostart_delay" && "$autostart_delay" != *[!0123456789]* ]]; then
       reproduce_args+=(--autostart-delay "$autostart_delay")
+    fi
+    if [[ -n "$crash_window_setting" && "$crash_window_setting" != *[!0123456789]* ]]; then
+      reproduce_args+=(--crash-window "$crash_window_setting")
     fi
     if [[ $session_journal -eq 1 && -f "$HOME/.config/lightxdm/session-journal" && ! -L "$HOME/.config/lightxdm/session-journal" ]]; then
       reproduce_args+=(--session-journal on)
@@ -1095,7 +1127,9 @@ show_install_status() {
     printf '    "return_to_shell": %s,\n' "$return_shell_json"
     printf '    "session_wrapper": %s,\n' "$wrapper_json"
     printf '    "autostart_delay_seconds": %s,\n' "$delay_json"
-    printf '    "recent_launch_attempts_30s": %d\n' "$recent_count"
+    printf '    "recent_launch_attempts_30s": %d,\n' "$recent_count_30s"
+    printf '    "launch_attempt_window_seconds": %d,\n' "$crash_window"
+    printf '    "recent_launch_attempts": %d\n' "$recent_count"
     printf '  },\n'
 
     printf '  "shell_hook": {\n'
@@ -1222,8 +1256,15 @@ show_install_status() {
   elif [[ -n "$autostart_delay" ]]; then
     printf 'Auto-start delay: %s s (%s)\n' "$autostart_delay" "$autostart_delay_file"
   fi
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Crash window: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$crash_window_setting" == ignored ]]; then
+    printf 'Crash window: ignored (%s is not a regular file whose first line is 30 to 300 seconds; using 30s)\n' "$crash_window_file"
+  elif [[ -n "$crash_window_setting" ]]; then
+    printf 'Crash window: %s s (%s)\n' "$crash_window_setting" "$crash_window_file"
+  fi
   if ((recent_count > 0)); then
-    printf 'Recent TTY1 launch attempts (30s): %s\n' "$recent_count"
+    printf 'Recent TTY1 launch attempts (%ss): %s\n' "$crash_window" "$recent_count"
   fi
   printf 'Login shell: %s\n' "$SHELL_HOOK_STATUS_TEXT"
   printf 'GPG agent setup: %s\n' "$GPG_SETUP_STATUS_TEXT"
