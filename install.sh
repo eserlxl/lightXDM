@@ -1801,7 +1801,7 @@ install_main() {
 
   if [[ $pam_only -eq 1 ]]; then
     if ! only_options_seen --pam-only --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
-      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session."
+      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session."
       echo "$usage" >&2
       exit 1
     fi

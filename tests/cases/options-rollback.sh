@@ -6338,7 +6338,7 @@ EOF
     "--guided --session-journal on|--guided takes only" \
     "--login-mode password --session-journal on|--login-mode takes only" \
     "--dotfile-updates diff --session-journal on|--dotfile-updates takes only" \
-    "--pam-only --de i3 --session-journal on|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session." \
+    "--pam-only --de i3 --session-journal on|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session." \
     "--init-template --de i3 --session-journal on|--init-template takes only" \
     "--list-packages --de i3 --session-journal on|--list-packages cannot be combined with --session-journal." \
     "--list-packages --session-journal on|Standalone --session-journal takes only" \

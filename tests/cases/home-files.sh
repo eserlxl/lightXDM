@@ -5964,7 +5964,7 @@ EOF
     "--fix --autostart-delay 5|--fix takes only" \
     "--login-mode password --autostart-delay 5|--login-mode takes only" \
     "--dotfile-updates diff --autostart-delay 5|--dotfile-updates takes only" \
-    "--pam-only --de i3 --autostart-delay 5|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session." \
+    "--pam-only --de i3 --autostart-delay 5|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session." \
     "--init-template --de i3 --autostart-delay 5|--init-template takes only" \
     "--list-packages --de i3 --autostart-delay 5|--list-packages cannot be combined with --autostart-delay." \
     "--no-packages --autostart-delay 5|Standalone --autostart-delay takes only" \
