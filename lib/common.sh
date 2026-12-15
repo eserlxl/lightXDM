@@ -443,6 +443,7 @@ publish_login_pam_file() (
   local elevate=("${@:3}")
   if [[ "$action" != restore || -e "$LOGIN_FILE" ]]; then
     IFS= read -r -d '' target < <("${elevate[@]}" readlink -ez -- "$LOGIN_FILE") || return 1
+    wait "$!" || return 1
     "${elevate[@]}" test -f "$target" || return 1
   elif [[ "$target" != */* ]]; then
     target="./$target"

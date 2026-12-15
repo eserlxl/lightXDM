@@ -108,6 +108,7 @@ check_login_pam_edit_dirs() {
       check_install_directory "$(dirname -- "$backup")" --writable || return 1
     fi
     IFS= read -r -d '' target < <(sudo readlink -ez -- "$LOGIN_FILE") || return 1
+    wait "$!" || return 1
   fi
   check_install_directory "$(dirname -- "$target")" --writable
 }

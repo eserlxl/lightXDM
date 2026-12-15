@@ -661,7 +661,7 @@ fi
 # while previews (--dry-run and --guided --dry-run) remain strictly sudo-free.
 machine_login_restricted_case() (
   local root="$TMP_DIR/machine-login-restricted" sudo_log="$TMP_DIR/machine-login-restricted/sudo.log"
-  local out="" c=""
+  local out="" c="" PRIV_RELOCK_DELAY=""
   local guided_missing="plasma-desktop gnome-shell xfce4-session lxqt-session lxde-common mate-session-manager cinnamon budgie-desktop i3-wm"
   mkdir -p "$root/bin" "$root/empty_sess"
   trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
@@ -686,12 +686,28 @@ IFS=: read -r -a priv_dirs <<<"${PRIV_DIRS:-}"
 IFS=: read -r -a priv_files <<<"${PRIV_FILES:-}"
 locked_dirs=()
 locked_files=()
+overlap_dirs=()
 for d in "${priv_dirs[@]}"; do
-  if [[ -n "$d" && -d "$d" && ! -L "$d" && "$(command -p stat -c %a -- "$d")" == 0 ]]; then
-    locked_dirs+=("$d")
-    chmod 700 -- "$d"
+  if [[ -n "$d" && -d "$d" && ! -L "$d" ]]; then
+    if [[ "$(command -p stat -c %a -- "$d")" == 0 ]]; then
+      locked_dirs+=("$d")
+      chmod 700 -- "$d"
+    elif [[ -n "${PRIV_RELOCK_DELAY:-}" ]]; then
+      overlap_dirs+=("$d")
+    fi
   fi
 done
+if [[ ${#overlap_dirs[@]} -gt 0 ]]; then
+  sleep "$PRIV_RELOCK_DELAY"
+  for d in "${overlap_dirs[@]}"; do
+    for _ in {1..20}; do
+      [[ -d "$d" && ! -L "$d" && "$(command -p stat -c %a -- "$d")" != 0 ]] || break
+      sleep 0.02
+    done
+  done
+  printf 'sudo stub: overlapping call while privileged dir unlocked (%s): %s\n' "${overlap_dirs[*]}" "$*" >&2
+  exit 1
+fi
 for f in "${priv_files[@]}"; do
   if [[ -n "$f" && -f "$f" && ! -L "$f" && "$(command -p stat -c %a -- "$f")" == 0 ]]; then
     locked_files+=("$f")
@@ -700,6 +716,7 @@ for f in "${priv_files[@]}"; do
 done
 "$@"
 rc=$?
+[[ -z "${PRIV_RELOCK_DELAY:-}" ]] || sleep "$PRIV_RELOCK_DELAY"
 for f in "${locked_files[@]}"; do
   if [[ -f "$f" && ! -L "$f" ]]; then
     chmod 000 -- "$f"
@@ -722,6 +739,7 @@ EOF
       -u XSESSIONS_DIR -u WAYLAND_SESSIONS_DIR -u USER_XSESSIONS_DIR -u USER_WAYLAND_SESSIONS_DIR \
       HOME="$dir/home" USER=testuser PATH="$root/bin:$STUB_BIN:$PATH" \
       PRIV_SUDO_LOG="$sudo_log" PRIV_DIRS="$pdirs" PRIV_FILES="$pfiles" \
+      PRIV_RELOCK_DELAY="${PRIV_RELOCK_DELAY:-}" \
       MACHINE_OWNER_FILE="$dir/etc/lightxdm/owner-uid" \
       LOGIN_FILE="$dir/etc/pam.d/login" \
       PAM_KEYRING_STATE="$dir/etc/lightxdm/pam-keyring" \
@@ -815,7 +833,7 @@ EOF
     return 1
   fi
 
-  if ! out="$(run_case "$c" "$c/etc/pam.d:$c/getty.d" "$c/etc/pam.d/login:$c/getty.d/override.conf" --de xfce --no-packages 2>&1)"; then
+  if ! out="$(PRIV_RELOCK_DELAY=0.05 run_case "$c" "$c/etc/pam.d:$c/getty.d" "$c/etc/pam.d/login:$c/getty.d/override.conf" --de xfce --no-packages 2>&1)"; then
     echo "c2 live failed: $out"
     return 1
   fi
