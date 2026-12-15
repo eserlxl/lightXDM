@@ -7400,7 +7400,8 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/xfce4-session"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
-  chmod +x "$bin"/{sudo,getent,startx,startxfce4,xfce4-session,i3}
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sway"
+  chmod +x "$bin"/{sudo,getent,startx,startxfce4,xfce4-session,i3,sway}
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
   printf '%s\n' "$((EUID + 2000))" >"$owner_file"
 
@@ -7455,6 +7456,42 @@ EOF
     echo "no-choices refusal changed (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
     return 1
   fi
+
+  # 1c. Pending custom de=sway (update=0) vs saved de=xfce: names --no-packages only for sway.
+  want_refusal="=> An install for de=sway did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce"
+  printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
+  for flag_set in "--update" "--update --dry-run"; do
+    local -a argv=()
+    read -r -a argv <<<"$flag_set"
+    if [[ $EUID -eq 0 && "$flag_set" == "--update" ]]; then
+      continue
+    fi
+    run_uip "${argv[@]}"
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != "$want_refusal" ||
+      "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+      echo "expected custom-pending refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+  done
+
+  # 1d. Saved custom de=sway vs built-in pending de=i3 (update=0): names --no-packages only for sway.
+  printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$choices"
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --no-packages --de sway"
+  for flag_set in "--update" "--update --dry-run"; do
+    local -a argv=()
+    read -r -a argv <<<"$flag_set"
+    if [[ $EUID -eq 0 && "$flag_set" == "--update" ]]; then
+      continue
+    fi
+    run_uip "${argv[@]}"
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != "$want_refusal" ||
+      "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+      echo "expected custom-saved refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+  done
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
 
   # 2. Pending update=1 (even with another de) and symlinked marker are not refused by --update.
   printf 'de=i3\nupdate=1\nstarted=1700000001\n' >"$pending"
@@ -7520,6 +7557,41 @@ EOF
     run_uip --doctor
     if [[ $rc -ne 0 || -s "$sudo_log" || "$out" == *"Install state:"* || "$out" != *"Doctor: PASS"* ]]; then
       echo "--doctor failed after --de xfce cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+  fi
+
+  # 5. Running the named custom-id command (--no-packages --de sway) is not refused with
+  # "Custom sessions need --no-packages" and clears the pending marker on a live run.
+  mkdir -p "$home/.config/lightxdm"
+  printf '#!/usr/bin/env bash\nexec sway\n' >"$home/.config/lightxdm/.wayland-session-sway"
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  printf 'de=sway\nupdate=0\nstarted=1700000005\n' >"$pending"
+  run_uip --no-packages --de sway --dry-run
+  if [[ $rc -ne 0 || -s "$sudo_log" || "$out" == *"Custom sessions need --no-packages"* ]]; then
+    echo "--no-packages --de sway --dry-run failed (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+    return 1
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    run_uip --no-packages --de sway
+    if [[ $rc -ne 0 || -s "$sudo_log" || -e "$pending" || "$out" == *"Custom sessions need --no-packages"* ]] ||
+      ! grep -Fxq 'de=sway' "$choices"; then
+      echo "--no-packages --de sway did not clear pending marker (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+    run_uip --update --dry-run
+    if [[ $rc -ne 0 || -s "$sudo_log" ]]; then
+      echo "--update --dry-run failed after --no-packages --de sway cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+    run_uip --update
+    if [[ $rc -ne 0 || -s "$sudo_log" || -e "$pending" ]]; then
+      echo "--update failed after --no-packages --de sway cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+    run_uip --doctor
+    if [[ $rc -ne 0 || -s "$sudo_log" || "$out" == *"Install state:"* || "$out" != *"Doctor: PASS"* ]]; then
+      echo "--doctor failed after --no-packages --de sway cleared marker (rc=$rc, out=$out)"
       return 1
     fi
   fi

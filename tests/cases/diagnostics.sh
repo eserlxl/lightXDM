@@ -10331,6 +10331,48 @@ PY
     return 1
   fi
 
+  # 2d. Pending custom de=sway (update=0) against built-in saved de=xfce names --no-packages only for sway.
+  printf 'de=sway\nupdate=0\nstarted=1700000002\n' >"$pending"
+  want_detail="an install for de=sway did not finish — re-run: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending custom-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 2e. Saved custom de=sway against built-in pending de=i3 (update=0) names --no-packages only for sway.
+  printf 'de=sway\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$pending"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --no-packages --de sway"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending custom-saved-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
   # 3. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
   printf 'de=xfce\nupdate=1\nstarted=1700000003\n' >"$pending"
   want_detail="$update_cmd did not finish — re-run it"

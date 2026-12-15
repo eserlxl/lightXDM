@@ -2785,7 +2785,7 @@ fi
 
 # The refused --no-packages installs above leave the install-pending marker; --doctor reports it until a clean run.
 if ! grep -Fxq 'de=hyprland-uwsm' "$uw_wrap_state/lightxdm/install-pending" ||
-  [[ "$(run_uw_wrap_cmd --doctor 2>&1)" != *"Install state: FAIL"*"an install for de=hyprland-uwsm did not finish"* ]]; then
+  [[ "$(run_uw_wrap_cmd --doctor 2>&1)" != *"Install state: FAIL (an install for de=hyprland-uwsm did not finish — re-run: $CMD_INSTALL --no-packages --de hyprland-uwsm)"* ]]; then
   uw_wrap_ok=0
   uw_wrap_report+=" install-pending-after-refusal;"
 fi

@@ -1630,9 +1630,19 @@ install_main() {
     # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
     local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
     if read_install_pending && [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$update_saved_de" ]]; then
-      local install_cmd=""
+      local install_cmd="" pending_cmd="" saved_cmd=""
       install_cmd="$(script_cmd install.sh)"
-      log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $install_cmd --de $INSTALL_PENDING_DE, or keep de=$update_saved_de: $install_cmd --de $update_saved_de"
+      if is_builtin_de_id "$INSTALL_PENDING_DE"; then
+        pending_cmd="$install_cmd --de $INSTALL_PENDING_DE"
+      else
+        pending_cmd="$install_cmd --no-packages --de $INSTALL_PENDING_DE"
+      fi
+      if is_builtin_de_id "$update_saved_de"; then
+        saved_cmd="$install_cmd --de $update_saved_de"
+      else
+        saved_cmd="$install_cmd --no-packages --de $update_saved_de"
+      fi
+      log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $pending_cmd, or keep de=$update_saved_de: $saved_cmd"
       exit 1
     fi
     check_install_choices_path "$(install_choices_file)" || exit 1
