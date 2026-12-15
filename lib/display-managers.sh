@@ -412,7 +412,7 @@ _dm_config_files() {
       _dm_cf_file="${SDDM_CONF:-/etc/sddm.conf}"
       ;;
     lightdm)
-      _dm_cf_dirs_raw="${LIGHTDM_CONF_DIRS:-/usr/share/lightdm/lightdm.conf.d /etc/xdg/lightdm/lightdm.conf.d /etc/lightdm/lightdm.conf.d}"
+      _dm_cf_dirs_raw="${LIGHTDM_CONF_DIRS:-/usr/share/lightdm/lightdm.conf.d /usr/local/share/lightdm/lightdm.conf.d /etc/xdg/lightdm/lightdm.conf.d /etc/lightdm/lightdm.conf.d}"
       _dm_cf_file="${LIGHTDM_CONF:-/etc/lightdm/lightdm.conf}"
       ;;
     gdm)
@@ -572,7 +572,12 @@ dm_default_session() {
           -- "${_dm_files[@]}"
         _dm_auto="${_dm_seat0_auto-$_dm_auto}"
         _dm_user="${_dm_seat0_user-$_dm_user}"
-        _dm_raw="${_dm_auto:-$_dm_user}"
+        # LightDM ignores autologin-session when no autologin-user is configured.
+        if [[ -n "$_dm_auto" ]] && dm_autologin_user "$_dm_dm" >/dev/null; then
+          _dm_raw="$_dm_auto"
+        else
+          _dm_raw="$_dm_user"
+        fi
       fi
       ;;
     gdm | lxdm)
