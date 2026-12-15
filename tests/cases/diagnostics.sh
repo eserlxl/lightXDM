@@ -9888,7 +9888,27 @@ PY
     return 1
   fi
 
-  # 2. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
+  # 1c. Readable install-choices with no desktop recorded keeps the update=0 text unchanged.
+  printf 'no_packages=1\n' >"$state/lightxdm/install-choices"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending no-saved-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 2. Healthy xfce install with update=0 pending marker for another desktop names both remedies (and before dm_wait).
   mkdir -p "$home/.config/autostart"
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
@@ -9897,7 +9917,68 @@ PY
   cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
   chmod 755 "$home/.xinitrc"
   chmod 744 "$home/.gpg-agent-gnome"
-  printf 'de=xfce\nupdate=1\nstarted=1700000001\n' >"$pending"
+  printf 'de=i3\nupdate=0\nstarted=1700000001\n' >"$pending"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install choices: ok (de=xfce, --no-packages)"* ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending different-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 2b. Blocking display-manager.service places dm_wait after the keep-saved remedy.
+  printf '[Unit]\nDescription=custom\n' >"$root/dm/display-manager.service"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce once the Display managers check passes"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  rm -f -- "$root/dm/display-manager.service"
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending different-de dm_wait failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 2c. Pending update=0 naming the same desktop as install-choices keeps today's text unchanged.
+  printf 'de=xfce\nupdate=0\nstarted=1700000002\n' >"$pending"
+  want_detail="an install for de=xfce did not finish — re-run: $CMD_INSTALL --de xfce"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending same-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 3. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
+  printf 'de=xfce\nupdate=1\nstarted=1700000003\n' >"$pending"
   want_detail="$update_cmd did not finish — re-run it"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
@@ -9917,8 +9998,8 @@ PY
     return 1
   fi
 
-  # 3. Symlinked pending marker is ignored and clearing the marker restores Doctor: PASS.
-  printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$root/outside_pending"
+  # 4. Symlinked pending marker is ignored and clearing the marker restores Doctor: PASS.
+  printf 'de=i3\nupdate=0\nstarted=1700000004\n' >"$root/outside_pending"
   rm -f -- "$pending"
   ln -s "$root/outside_pending" "$pending"
   doc_rc=0
@@ -9929,7 +10010,7 @@ PY
   fi
 )
 if doc_pending_out="$(doctor_install_pending_case 2>&1)"; then
-  pass "install.sh --doctor reports unfinished install and --update markers in prose and --json and ignores symlinks"
+  pass "install.sh --doctor reports unfinished install and --update markers in prose and --json (naming the saved desktop when different) and ignores symlinks"
 else
   fail "install.sh --doctor install-pending: $doc_pending_out"
 fi

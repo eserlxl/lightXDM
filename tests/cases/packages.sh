@@ -7378,23 +7378,29 @@ else
 fi
 
 # --update refuses while install-pending (update=0) names a different desktop than install-choices,
-# without invoking sudo or touching dotfiles; same desktop, update=1, and symlinks are not refused.
+# without invoking sudo or touching dotfiles; same desktop, update=1, and symlinks are not refused,
+# and a successful install.sh --de <saved> clears the marker so --update and --doctor pass again.
 update_install_pending_case() (
   local root="$TMP_DIR/update_install_pending"
   local home="$root/home" state="$root/state" bin="$root/bin" etc="$root/etc"
   local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid"
   local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
-  local rc out xinit_before
+  local rc out xinit_before want_refusal
   mkdir -p "$home" "$state/lightxdm" "$bin" "$etc/pam.d" "$etc/lightxdm" "$root/dm" "$root/getty.d"
   cat >"$bin/sudo" <<EOF
 #!/usr/bin/env bash
 echo "sudo \$*" >>"$sudo_log"
 exec "\$@"
 EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:x:1000:1000::%s:/bin/bash\n' "${2:-testuser}" "$HOME"
+EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/xfce4-session"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
-  chmod +x "$bin"/{sudo,startx,xfce4-session,i3}
+  chmod +x "$bin"/{sudo,getent,startx,startxfce4,xfce4-session,i3}
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
   printf '%s\n' "$((EUID + 2000))" >"$owner_file"
 
@@ -7408,7 +7414,7 @@ EOF
     : >"$sudo_log"
     rc=0
     out="$(
-      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR \
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u XDG_RUNTIME_DIR \
         HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
         MACHINE_OWNER_FILE="$owner_file" \
         LOGIN_FILE="$etc/pam.d/login" \
@@ -7422,7 +7428,8 @@ EOF
     )" || rc=$?
   }
 
-  # 1. Pending de=i3 (update=0) vs saved de=xfce: --update and --update --dry-run refuse without sudo or dotfile edits.
+  # 1. Pending de=i3 (update=0) vs saved de=xfce: --update and --update --dry-run refuse naming both remedies without sudo or dotfile edits.
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
   local flag_set
   for flag_set in "--update" "--update --dry-run"; do
@@ -7432,12 +7439,22 @@ EOF
       continue
     fi
     run_uip "${argv[@]}"
-    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != *"install.sh --de i3"* ||
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != "$want_refusal" ||
       "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
       echo "expected refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
       return 1
     fi
   done
+
+  # 1b. With no install-choices, --update keeps the missing-choices error unchanged.
+  mv -- "$choices" "$root/choices.saved"
+  run_uip --update --dry-run
+  mv -- "$root/choices.saved" "$choices"
+  if [[ $rc -ne 1 || -s "$sudo_log" ||
+    "$out" != "=> No saved install choices in $choices; run $CMD_INSTALL with your options first." ]]; then
+    echo "no-choices refusal changed (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+    return 1
+  fi
 
   # 2. Pending update=1 (even with another de) and symlinked marker are not refused by --update.
   printf 'de=i3\nupdate=1\nstarted=1700000001\n' >"$pending"
@@ -7476,9 +7493,39 @@ EOF
       fi
     fi
   done
+
+  # 4. With pending de=i3 vs saved de=xfce, a successful install.sh --de xfce clears the marker
+  # so --update and --doctor pass again.
+  if [[ $EUID -ne 0 ]]; then
+    printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+    chmod 755 "$home/.xinitrc"
+    printf 'de=i3\nupdate=0\nstarted=1700000004\n' >"$pending"
+    run_uip --de xfce
+    if [[ $rc -ne 0 || -s "$sudo_log" || -e "$pending" ]] ||
+      ! grep -Fxq 'de=xfce' "$choices"; then
+      echo "install.sh --de xfce did not clear pending marker (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+    run_uip --update --dry-run
+    if [[ $rc -ne 0 || -s "$sudo_log" ]]; then
+      echo "--update --dry-run failed after --de xfce cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+    run_uip --update
+    if [[ $rc -ne 0 || -s "$sudo_log" || -e "$pending" ]]; then
+      echo "--update failed after --de xfce cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+    run_uip --doctor
+    if [[ $rc -ne 0 || -s "$sudo_log" || "$out" == *"Install state:"* || "$out" != *"Doctor: PASS"* ]]; then
+      echo "--doctor failed after --de xfce cleared marker (rc=$rc, out=$out)"
+      return 1
+    fi
+  fi
 )
 if uip_out="$(update_install_pending_case 2>&1)"; then
-  pass "install.sh --update refuses a pending different desktop without sudo or dotfile changes, and allows/clears same-desktop or update=1 markers"
+  pass "install.sh --update refuses a pending different desktop naming both remedies without sudo or dotfile changes, allows same-desktop/update=1 markers, and passes with --doctor after install.sh --de <saved> clears the marker"
 else
   fail "install.sh --update install-pending: $uip_out"
 fi

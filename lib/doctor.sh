@@ -564,7 +564,11 @@ run_doctor() {
     if [[ "$pending_update" == 1 ]]; then
       printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
     elif [[ -n "$pending_de" ]]; then
-      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s --de %s%s' "$pending_de" "$install_cmd" "$pending_de" "${dm_wait:-$home_wait}"
+      local pending_keep=""
+      if [[ "$choices_kind" == "readable" && -n "$de" && "$de" != "$pending_de" ]]; then
+        printf -v pending_keep ', or keep de=%s: %s --de %s' "$de" "$install_cmd" "$de"
+      fi
+      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s --de %s%s%s' "$pending_de" "$install_cmd" "$pending_de" "$pending_keep" "${dm_wait:-$home_wait}"
     else
       printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id>%s' "$pending_file" "$install_cmd" "${dm_wait:-$home_wait}"
     fi
