@@ -95,9 +95,8 @@ machine_login_is_fresh() {
   if [[ $check_login -eq 1 ]]; then
     # A missing backup or backend record does not make existing managed lines safe to adopt.
     login_content="$(read_pam_file "$LOGIN_FILE" "$((use_sudo == 0))")" || return 1
-    local marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
     local rc=0
-    grep -Fxq -f <(printf '%s\n' "$marker" "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || rc=$?
+    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || rc=$?
     [[ $rc -eq 1 ]] || return 1
   fi
   [[ $needs_sudo -eq 0 ]] || return 2

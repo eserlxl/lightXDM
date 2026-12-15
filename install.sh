@@ -31,6 +31,8 @@ readonly LIGHTXDM_KEYRING_LINES=(
   "auth       optional   pam_gnome_keyring.so auto_start"
   "session    optional   pam_gnome_keyring.so auto_start"
 )
+# uninstall.sh keeps an identical copy.
+readonly GNOME_PAM_MARKER='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
 readonly SESSION_SOURCE_PREFIX='# lightXDM source entry: '
 
 # --- Functions ---

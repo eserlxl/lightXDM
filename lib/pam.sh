@@ -774,7 +774,7 @@ check_active_autologin_dropin() {
 # Print the block shared by the GNOME configuration and its preview.
 gnome_session_type_block() {
   printf '%s\n' \
-    '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' \
+    "$GNOME_PAM_MARKER" \
     'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' \
     "session    [success=1 default=ignore] pam_succeed_if.so quiet user != $1" \
     "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"

@@ -127,6 +127,32 @@ else
   fail "PAM constant drift between install.sh and uninstall.sh (${pam_sync_errors[*]})"
 fi
 
+# GNOME_PAM_MARKER stays readonly in install.sh, emitted by gnome_session_type_block, unused as a literal under lib/, and identical in uninstall.sh.
+gnome_marker_errors=()
+gnome_marker_decl="$(declare -p GNOME_PAM_MARKER 2>/dev/null || true)"
+if [[ "$gnome_marker_decl" != "declare -r GNOME_PAM_MARKER="* || -z "${GNOME_PAM_MARKER-}" ]]; then
+  gnome_marker_errors+=("not-readonly")
+fi
+gnome_marker_install="$(sed -n '/^readonly GNOME_PAM_MARKER=/p' "$REPO_ROOT/install.sh")"
+gnome_marker_uninstall="$(sed -n '/^readonly GNOME_PAM_MARKER=/p' "$REPO_ROOT/uninstall.sh")"
+if [[ -z "$gnome_marker_install" || "$gnome_marker_install" == *$'\n'* ||
+  "$gnome_marker_install" != "$gnome_marker_uninstall" ]]; then
+  gnome_marker_errors+=("entry-script-mismatch")
+fi
+gnome_block_lines=()
+mapfile -t gnome_block_lines < <(gnome_session_type_block testuser)
+if [[ -z "${GNOME_PAM_MARKER-}" || "${gnome_block_lines[0]-}" != "${GNOME_PAM_MARKER-}" ]]; then
+  gnome_marker_errors+=("block-header-mismatch")
+fi
+if [[ -n "${GNOME_PAM_MARKER-}" ]] && grep -Fq -- "$GNOME_PAM_MARKER" "$REPO_ROOT"/lib/*.sh; then
+  gnome_marker_errors+=("literal-in-lib")
+fi
+if [[ ${#gnome_marker_errors[@]} -eq 0 ]]; then
+  pass "GNOME_PAM_MARKER stays synced between install.sh, lib/ and uninstall.sh"
+else
+  fail "GNOME_PAM_MARKER drift between install.sh, lib/ and uninstall.sh (${gnome_marker_errors[*]})"
+fi
+
 # An empty or omitted value is JSON null, also under nounset.
 for json_entry in install.sh uninstall.sh enable-autologin.sh; do
   # shellcheck disable=SC2016  # The child shell sources one entry point at a time.
