@@ -2040,26 +2040,29 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 #### `install_main` option parsing (extracted)
 
-- **Layout:** `install_main` opens with 44 `local` declarations: the 34 option variables the
-  parser sets, `usage`, `argument_count=$#` and mode state. It then calls
-  `parse_install_args "$@"`, defined right before it, which holds the
-  `while [[ $# -gt 0 ]]; case "$1"` loop of roughly 350 lines (including the `--help` heredoc),
-  moved unchanged. Post-parse validation follows (`--set-owner` argument count, `--json` and
-  `--gpg-ssh` pairings). After the parse, `install_main` reads no positional parameter.
-- **Contract:** the option locals, `usage` and `argument_count` stay declared in `install_main`.
-  `parse_install_args` declares none of them `local`, so its assignments land in `install_main`'s
+- **Layout:** `install_main` opens with 48 `local` lines (`install.sh:1345-1393`, declaring 53
+  variables): the 36 option variables `parse_install_args` sets directly, `seen_opts` (populated
+  through `record_seen_opt`), `usage`, `argument_count=$#`, mode/install state, and the five
+  hoisted shell-hook summary locals. It then calls `parse_install_args "$@"` (`install.sh:615-1011`),
+  which holds the `while [[ $# -gt 0 ]]; case "$1"` loop of 395 lines (including the `--help`
+  heredoc) and calls `record_seen_opt "$opt"` after `esac`. Post-parse validation follows
+  (`--set-owner` argument count, `--json` and `--gpg-ssh` pairings). After the parse,
+  `install_main` reads no positional parameter.
+- **Contract:** the 36 option locals, `seen_opts`, `usage` and `argument_count` stay declared in
+  `install_main`. `parse_install_args` declares none of them `local` (only its scratch `opt`), so
+  its assignments — and `record_seen_opt`'s appends to `seen_opts` — land in `install_main`'s
   locals through bash dynamic scope. This is the mechanism `plan_install_owner` uses for `main`'s
   `shared_login`, and `validate_setup_gpg` fills `install_main`'s `local -A gpg_edit` the same way
   (through a nameref to the caller's local). The post-parse validation stays in `install_main`,
   because it mixes `return` and `exit` and reads `argument_count`. Behaviour is unchanged: `shift`
   acts on the function's own copy of the arguments; `exit 0` (`--help`) and `exit 1` (errors)
   still end the script, since the call is no subshell; `$0` in `usage` is unchanged.
-- **Reasons:** it gives the roughly 1,420-line `install_main` a named parse phase with one
-  contract (arguments in, `install_main` locals set, exit on bad input). Tests can drive that phase
-  by sourcing `install.sh` and calling it from a function that declares the locals. It stays in
-  `install.sh` (no `lib/` module) because standalone ShellCheck of a module would see 34
-  assignments read only in `install.sh` (`SC2034` each) and `usage` unassigned (`SC2154`). Inside
-  `install.sh` one file holds both sides, so it needed no new suppressions
+- **Reasons:** it gives `install_main` (originally roughly 1,420 lines before Wave 6's extractions)
+  a named parse phase with one contract (arguments in, `install_main` locals set, exit on bad
+  input). Tests can drive that phase by sourcing `install.sh` and calling it from a function that
+  declares the locals. It stays in `install.sh` (no `lib/` module) because standalone ShellCheck of
+  a module would see 36 assignments read only in `install.sh` (`SC2034` each) and `usage` unassigned
+  (`SC2154`). Inside `install.sh` one file holds both sides, so it needed no new suppressions
   (`shellcheck -x -a install.sh` stays clean). It does not shrink `install.sh`; the size win of
   Wave 5 comes from the three modules above.
 - **Fixtures:** the loop holds no `$EUID` comparison, and `set_owner_cli_case` patches by text
@@ -2240,10 +2243,11 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
     `tests/cases/packages.sh:2793`) keep passing. `record_seen_opt` (`:584-592`) and
     `only_options_seen` (`:595-611`) live outside `parse_install_args` (right before it in
-    `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so the `awk`
-    `parse_install_args()` scrapers in `tests/cases/cli.sh:6700-6765` and `:6903-6936` see the
-    exact same `case_depth` and option arms. `only_options_seen <allowed...>` returns `0` iff every
-    element of `seen_opts` matches one of its arguments.
+    `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so all three `awk`
+    `parse_install_args()` scrapers in `tests/cases/cli.sh:6700-6765`, `:6903-6936`, and
+    `:9516-9585` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
+    `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts` matches one of
+    its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
     - `--status` (`:1425`): `! only_options_seen --status --json`
     - `--list-sessions` (`:1439`): `! only_options_seen --list-sessions --json`
