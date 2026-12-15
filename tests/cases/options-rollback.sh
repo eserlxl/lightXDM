@@ -6238,7 +6238,7 @@ session_journal_exclusive_refusal_case() (
   local bin="$root/bin"
   local sudo_log="$root/sudo.log"
   local journal_file="$home/.config/lightxdm/session-journal"
-  local combo="" rc=0 out=""
+  local row="" combo="" expected="" rc=0 out=""
 
   rm -rf -- "$root"
   mkdir -p "$home" "$state" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" "$bin"
@@ -6260,31 +6260,33 @@ exit 99
 EOF
   chmod +x "$bin/sudo" "$bin/pacman" "$bin/systemctl"
 
-  for combo in \
-    "--status --session-journal on" \
-    "--list-sessions --session-journal on" \
-    "--shell-snippet zsh --session-journal on" \
-    "--preflight --session-journal on" \
-    "--doctor --session-journal on" \
-    "--update --session-journal on" \
-    "--recover --session-journal on" \
-    "--fix --session-journal on" \
-    "--check-keyring gnome --session-journal on" \
-    "--verify-session --session-journal on" \
-    "--guided --session-journal on" \
-    "--login-mode password --session-journal on" \
-    "--dotfile-updates diff --session-journal on" \
-    "--pam-only --de i3 --session-journal on" \
-    "--init-template --de i3 --session-journal on" \
-    "--list-packages --de i3 --session-journal on" \
-    "--list-packages --session-journal on" \
-    "--set-owner testuser --session-journal on" \
-    "--no-packages --session-journal on" \
-    "--setup-shell zsh --session-journal on" \
-    "--setup-gpg auto --session-journal on" \
-    "--autostart-delay 5 --session-journal on" \
-    "--json --session-journal on" \
-    "--status --session-journal off"; do
+  for row in \
+    "--status --session-journal on|--status cannot be combined" \
+    "--list-sessions --session-journal on|--list-sessions cannot be combined" \
+    "--shell-snippet zsh --session-journal on|--shell-snippet cannot be combined" \
+    "--preflight --session-journal on|--preflight cannot be combined" \
+    "--doctor --session-journal on|--doctor cannot be combined" \
+    "--update --session-journal on|--update reuses the saved choices" \
+    "--recover --session-journal on|--recover takes only" \
+    "--fix --session-journal on|--fix takes only" \
+    "--check-keyring gnome --session-journal on|--check-keyring cannot be combined" \
+    "--verify-session --session-journal on|--verify-session cannot be combined" \
+    "--guided --session-journal on|--guided takes only" \
+    "--login-mode password --session-journal on|--login-mode takes only" \
+    "--dotfile-updates diff --session-journal on|--dotfile-updates takes only" \
+    "--pam-only --de i3 --session-journal on|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session." \
+    "--init-template --de i3 --session-journal on|--init-template takes only" \
+    "--list-packages --de i3 --session-journal on|--list-packages cannot be combined with --session-journal." \
+    "--list-packages --session-journal on|Standalone --session-journal takes only" \
+    "--set-owner testuser --session-journal on|--set-owner takes only" \
+    "--no-packages --session-journal on|Standalone --session-journal takes only" \
+    "--setup-shell zsh --session-journal on|Standalone --setup-shell takes only" \
+    "--setup-gpg auto --session-journal on|Standalone --setup-gpg takes only" \
+    "--autostart-delay 5 --session-journal on|Standalone --autostart-delay takes only" \
+    "--json --session-journal on|--json requires" \
+    "--status --session-journal off|--status cannot be combined"; do
+    combo="${row%%|*}"
+    expected="${row#*|}"
     local -a argv=()
     read -r -a argv <<<"$combo"
     : >"$sudo_log"
@@ -6306,17 +6308,8 @@ EOF
         PATH="$bin:$STUB_BIN:/usr/bin:/bin" \
         bash "$REPO_ROOT/install.sh" "${argv[@]}" 2>&1
     )" || rc=$?
-    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$journal_file" || -e "$home/.config" ]]; then
-      echo "combo ($combo) failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
-      return 1
-    fi
-    if [[ "$combo" == "--pam-only --de i3 --session-journal on" && "$out" != *"--session-journal"* ]]; then
-      echo "pam-only message missing --session-journal: out=[$out]"
-      return 1
-    fi
-    if [[ "$combo" == "--list-packages --de i3 --session-journal on" &&
-      "$out" != *"--list-packages cannot be combined with --session-journal."* ]]; then
-      echo "list-packages message mismatch: out=[$out]"
+    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$journal_file" || -e "$home/.config" || "$out" != *"$expected"* ]]; then
+      echo "combo ($combo) failed: rc=$rc expect=[$expected] sudo=$(<"$sudo_log") out=[$out]"
       return 1
     fi
   done

@@ -5632,7 +5632,7 @@ autostart_delay_cli_case() (
   local sess="$root/sess"
   local sudo_log="$root/sudo.log"
   local delay_file="$home/.config/lightxdm/autostart-delay"
-  local out="" rc=0 mode="" bad_val="" bad_combo="" tmp_left=""
+  local out="" rc=0 mode="" bad_val="" bad_row="" bad_combo="" bad_expect="" tmp_left=""
 
   rm -rf -- "$root"
   mkdir -p "$bin" "$sess/usr/share/wayland-sessions" "$sess/usr/bin"
@@ -5946,29 +5946,31 @@ EOF
 
   # 7. Disallowed combinations refused without sudo or home edits.
   reset_ad_fixture
-  for bad_combo in \
-    "--status --autostart-delay 5" \
-    "--list-sessions --autostart-delay 5" \
-    "--preflight --autostart-delay 5" \
-    "--doctor --autostart-delay 5" \
-    "--update --autostart-delay 5" \
-    "--recover --autostart-delay 5" \
-    "--fix --autostart-delay 5" \
-    "--login-mode password --autostart-delay 5" \
-    "--dotfile-updates diff --autostart-delay 5" \
-    "--pam-only --de i3 --autostart-delay 5" \
-    "--init-template --de i3 --autostart-delay 5" \
-    "--list-packages --de i3 --autostart-delay 5" \
-    "--no-packages --autostart-delay 5" \
-    "--setup-shell zsh --autostart-delay 5" \
-    "--setup-gpg auto --autostart-delay 5"; do
+  for bad_row in \
+    "--status --autostart-delay 5|--status cannot be combined" \
+    "--list-sessions --autostart-delay 5|--list-sessions cannot be combined" \
+    "--preflight --autostart-delay 5|--preflight cannot be combined" \
+    "--doctor --autostart-delay 5|--doctor cannot be combined" \
+    "--update --autostart-delay 5|--update reuses the saved choices" \
+    "--recover --autostart-delay 5|--recover takes only" \
+    "--fix --autostart-delay 5|--fix takes only" \
+    "--login-mode password --autostart-delay 5|--login-mode takes only" \
+    "--dotfile-updates diff --autostart-delay 5|--dotfile-updates takes only" \
+    "--pam-only --de i3 --autostart-delay 5|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session." \
+    "--init-template --de i3 --autostart-delay 5|--init-template takes only" \
+    "--list-packages --de i3 --autostart-delay 5|--list-packages cannot be combined with --autostart-delay." \
+    "--no-packages --autostart-delay 5|Standalone --autostart-delay takes only" \
+    "--setup-shell zsh --autostart-delay 5|Standalone --setup-shell takes only" \
+    "--setup-gpg auto --autostart-delay 5|Standalone --setup-gpg takes only"; do
+    bad_combo="${bad_row%%|*}"
+    bad_expect="${bad_row#*|}"
     local -a combo_args=()
     read -r -a combo_args <<<"$bad_combo"
     : >"$sudo_log"
     rc=0
-    run_ad "${combo_args[@]}" >/dev/null 2>&1 || rc=$?
-    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$delay_file" ]]; then
-      echo "bad combo ($bad_combo) failed: rc=$rc sudo=$(<"$sudo_log")"
+    out="$(run_ad "${combo_args[@]}" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -s "$sudo_log" || -e "$delay_file" || "$out" != *"$bad_expect"* ]]; then
+      echo "bad combo ($bad_combo) failed: rc=$rc expect=[$bad_expect] sudo=$(<"$sudo_log") out=[$out]"
       return 1
     fi
   done
