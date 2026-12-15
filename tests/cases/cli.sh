@@ -9420,3 +9420,358 @@ else
   fail "install.sh --session-journal (output=$sj_cli_out)"
 fi
 rm -rf "$TMP_DIR/session_journal_cli"
+
+# --- Table-driven exclusive-mode allowlist verdicts (all 20 modes x all 36 parse_install_args options) ---
+exclusive_mode_verdicts_case() (
+  local root="$TMP_DIR/exclusive_mode_verdicts"
+  local fixture="$REPO_ROOT/tests/cases/cli-exclusive-mode-verdicts.tsv"
+  local home="$root/home"
+  local bin="$root/bin"
+  local etc="$root/etc"
+  local state="$root/state"
+  local sess="$root/sess"
+  local pacdb="$root/pacman_db"
+  local kmod=""
+  local sudo_log="$root/sudo.log"
+  local cmd_log="$root/cmd.log"
+  local runner="$root/runner.sh"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local stub="" cmd="" runner_out="" runner_rc=0
+
+  if [[ ! -f "$fixture" ]]; then
+    echo "missing verdict fixture: $fixture"
+    return 1
+  fi
+
+  kmod="$root/kernel_modules/$(uname -r)"
+  rm -rf -- "$root"
+  mkdir -p "$home" "$bin" "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
+    "$state" "$sess/usr/lib/security" "$sess/usr/bin" "$pacdb/sync" "$kmod" "$root/pam-vendor" "$root/systemd-unit-path"
+  : >"$pacdb/sync/core.db"
+  : >"$root/empty-cmdline"
+  : >"$etc/locale.conf"
+  printf 'uk\tgb\tpc105\t-\tterminate:ctrl_alt_bksp\n' >"$root/kbd-model-map"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+  printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+  chmod 755 "$etc/lightxdm"
+  chmod 644 "$etc/lightxdm/owner-uid"
+  touch "$sess/usr/lib/security/pam_kwallet5.so" "$sess/usr/lib/security/pam_gnome_keyring.so"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$EXCL_MAT_SUDO_LOG"
+exit 99
+EOF
+  cat >"$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >>"$EXCL_MAT_CMD_LOG"
+exit 99
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == is-enabled && "${2:-}" == getty@tty1.service ]]; then
+  echo enabled
+  exit 0
+fi
+printf 'systemctl %s\n' "$*" >>"$EXCL_MAT_CMD_LOG"
+exit 1
+EOF
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) echo "testuser" ;;
+  -gn) echo "users" ;;
+  -nG) echo "users wheel" ;;
+  *) echo "${EXCL_MAT_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf 'testuser:x:%s:1000::%s:/bin/bash\n' "${EXCL_MAT_UID:-1000}" "$HOME"
+EOF
+  cat >"$bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ $# -eq 4 && "$1 $2 $3" == "-c %u %a --" && ( "$4" == "${MACHINE_OWNER_FILE:-}" || "$4" == "${MACHINE_OWNER_FILE%/*}" ) ]]; then
+  printf '0 '
+  command -p stat -c %a -- "$4"
+else
+  command -p stat "$@"
+fi
+EOF
+  for stub in busctl loginctl gpgconf gpg-connect-agent pkcheck homectl; do
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/$stub"
+  done
+  for cmd in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/$cmd"
+  done
+  chmod +x "$bin"/*
+
+  cat >"$runner" <<'RUNNER'
+set -euo pipefail
+source "$REPO_ROOT/install.sh"
+printf -v cmd_install 'bash %q' "$REPO_ROOT/install.sh"
+
+# 1) Verify every non-help option currently in parse_install_args is covered by the fixture.
+mapfile -t parsed_opts < <(
+  LC_ALL=C awk '
+    function flush_arm(    i, val, val_out) {
+      val = takes_arg ? (first_val != "" ? first_val : "placeholder") : ""
+      for (i = 1; i <= n_arm_opts; i++) {
+        if (arm_opts[i] == "-h" || arm_opts[i] == "--help") continue
+        if (arm_opts[i] == "--set-owner") val_out = "testuser"
+        else if (arm_opts[i] == "--de") val_out = "i3"
+        else val_out = val
+        print arm_opts[i] (val_out != "" ? " " val_out : "")
+      }
+      n_arm_opts = 0
+      takes_arg = 0
+      first_val = ""
+    }
+    /^parse_install_args\(\)/ { in_fn = 1; next }
+    in_fn && /^\}/ { flush_arm(); exit }
+    !in_fn { next }
+    in_heredoc {
+      line = $0
+      if (heredoc_tab) sub(/^\t+/, "", line)
+      if (line == heredoc_end) in_heredoc = 0
+      next
+    }
+    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
+      s = $0
+      heredoc_tab = (s ~ /<<-/)
+      sub(/^.*<<-?/, "", s)
+      gsub(/[\047"[:space:]]/, "", s)
+      heredoc_end = s
+      in_heredoc = 1
+      next
+    }
+    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
+    /^[[:space:]]*esac([[:space:]]|$)/ {
+      if (case_depth == 1) flush_arm()
+      case_depth--
+      next
+    }
+    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
+      flush_arm()
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      all_opts = (n > 0)
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+        if (parts[i] !~ /^-[A-Za-z0-9-]+$/) all_opts = 0
+      }
+      if (all_opts) {
+        for (i = 1; i <= n; i++) arm_opts[++n_arm_opts] = parts[i]
+        if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+        if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      }
+      next
+    }
+    case_depth == 1 && n_arm_opts > 0 {
+      if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+      if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      next
+    }
+    case_depth == 2 && n_arm_opts > 0 && first_val == "" && /\)/ {
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[1])
+      if (parts[1] ~ /^[A-Za-z0-9_.-]+$/) first_val = parts[1]
+    }
+  ' "$REPO_ROOT/install.sh"
+)
+
+# 2) Direct unit checks on record_seen_opt / only_options_seen and repeated allowed flags.
+seen_opts=()
+if ! only_options_seen --status --json; then
+  echo "only_options_seen failed on empty seen_opts"
+  exit 1
+fi
+record_seen_opt --update
+record_seen_opt --update
+record_seen_opt --dry-run
+record_seen_opt --dry-run
+if [[ ${#seen_opts[@]} -ne 2 ]]; then
+  echo "record_seen_opt did not deduplicate: count=${#seen_opts[@]} (${seen_opts[*]})"
+  exit 1
+fi
+if ! only_options_seen --update --dry-run --non-interactive; then
+  echo "only_options_seen rejected allowed subset: ${seen_opts[*]}"
+  exit 1
+fi
+record_seen_opt --synthetic-unlisted-opt
+if only_options_seen --update --dry-run --non-interactive; then
+  echo "only_options_seen accepted unlisted option: ${seen_opts[*]}"
+  exit 1
+fi
+if only_options_seen --status --json; then
+  echo "only_options_seen accepted unrelated options for --status: ${seen_opts[*]}"
+  exit 1
+fi
+err_file="$FIXTURE_TMP/err"
+set +e
+( main --update --update --dry-run --dry-run --non-interactive --non-interactive ) </dev/null >/dev/null 2>"$err_file"
+rep_rc=$?
+set -e
+rep_err=""
+IFS= read -r rep_err <"$err_file" || true
+if [[ $rep_rc -ne 1 || "$rep_err" != *"No saved install choices"* ]]; then
+  echo "repeated allowed --update flags failed: rc=$rep_rc err=[$rep_err]"
+  exit 1
+fi
+
+# 3) Walk every saved (mode x option) verdict row and compare rc, sudo, and first refusal line.
+declare -A seen_fixture_opts=()
+checked=0
+mismatches=0
+while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
+  [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
+  seen_fixture_opts["$opt_str"]=1
+  read -r -a m_argv <<<"$mode_str"
+  read -r -a o_argv <<<"$opt_str"
+  : >"$EXCL_MAT_SUDO_LOG"
+  set +e
+  ( main "${m_argv[@]}" "${o_argv[@]}" ) </dev/null >/dev/null 2>"$err_file"
+  got_rc=$?
+  set -e
+  got_sudo=0
+  [[ ! -s "$EXCL_MAT_SUDO_LOG" ]] || got_sudo=1
+  got_msg=""
+  while IFS= read -r l; do
+    [[ "$l" == "Usage: "* ]] && continue
+    if [[ -z "$got_msg" ]]; then
+      got_msg="$l"
+      [[ "$l" == "=> --no-polkit-rule is no longer needed:"* ]] || break
+    else
+      got_msg="$l"
+      break
+    fi
+  done <"$err_file"
+  got_msg="${got_msg//"$cmd_install"/<CMD_INSTALL>}"
+  got_msg="${got_msg//"$LOGIN_FILE"/<LOGIN_FILE>}"
+  got_msg="${got_msg//"$HOME"/<HOME>}"
+  got_msg="${got_msg//"$FIXTURE_TMP"/<TMP>}"
+  got_msg="${got_msg//"$REPO_ROOT"/<REPO_ROOT>}"
+  got_msg="${got_msg//"UID ${EXCL_MAT_UID}"/UID <UID>}"
+
+  shopt -s dotglob nullglob
+  home_entries=("$HOME"/*)
+  state_entries=("$XDG_STATE_HOME"/*)
+  shopt -u dotglob nullglob
+  (( ${#home_entries[@]} == 0 )) || rm -rf -- "${home_entries[@]}"
+  (( ${#state_entries[@]} == 0 )) || rm -rf -- "${state_entries[@]}"
+
+  row_ok=1
+  if [[ "$got_rc" != "$exp_rc" || "$got_sudo" != "$exp_sudo" || "$got_msg" != "$exp_msg" ]]; then
+    row_ok=0
+    # When the test suite itself runs as root, accepted non-dry-run combos hit $EUID == 0 guards
+    # after passing their allowlist; refused combos must still match byte-for-byte.
+    if [[ $EUID -eq 0 && "$got_sudo" -eq 0 &&
+      "$exp_msg" != *"cannot be combined"* && "$exp_msg" != *"takes only"* &&
+      "$exp_msg" != *"reuses the saved choices"* && "$exp_msg" != *"requires "* &&
+      "$got_msg" != *"cannot be combined"* && "$got_msg" != *"takes only"* &&
+      "$got_msg" != *"reuses the saved choices"* ]]; then
+      row_ok=1
+    fi
+  fi
+  if [[ $row_ok -ne 1 ]]; then
+    mismatches=$((mismatches + 1))
+    if (( mismatches <= 10 )); then
+      printf 'MISMATCH [%s | %s]: expected (rc=%s sudo=%s msg=%s), got (rc=%s sudo=%s msg=%s)\n' \
+        "$mode_str" "$opt_str" "$exp_rc" "$exp_sudo" "$exp_msg" "$got_rc" "$got_sudo" "$got_msg"
+    fi
+  fi
+  checked=$((checked + 1))
+done <"$EXCL_MAT_FIXTURE"
+
+for parsed_opt in "${parsed_opts[@]}"; do
+  if [[ -z "${seen_fixture_opts[$parsed_opt]+x}" ]]; then
+    printf 'MISSING_FIXTURE_OPT: %s\n' "$parsed_opt"
+    mismatches=$((mismatches + 1))
+  fi
+done
+
+if (( checked < 700 )); then
+  printf 'TOO_FEW_ROWS: checked=%d\n' "$checked"
+  mismatches=$((mismatches + 1))
+fi
+
+if (( mismatches > 0 )); then
+  printf 'TOTAL_MISMATCHES=%d CHECKED=%d\n' "$mismatches" "$checked"
+  exit 1
+fi
+printf 'VERIFIED=%d\n' "$checked"
+RUNNER
+
+  set +e
+  runner_out="$(
+    env -i \
+      HOME="$home" \
+      USER="testuser" \
+      PATH="$bin:/usr/bin:/bin" \
+      EXCL_MAT_UID="$caller_uid" \
+      EXCL_MAT_SUDO_LOG="$sudo_log" \
+      EXCL_MAT_CMD_LOG="$cmd_log" \
+      EXCL_MAT_FIXTURE="$fixture" \
+      XDG_STATE_HOME="$state" \
+      SESSION_ROOT="$sess" \
+      PAM_VENDOR_DIR="$root/pam-vendor" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      SYSTEMD_UNIT_DIRS="$root/systemd-unit-path" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      OVERRIDE_DIR="$etc/getty@tty1.service.d" \
+      POLKIT_RULE="$root/49-nopasswd.rules" \
+      PACMAN_DB_DIR="$pacdb" \
+      PACMAN_LOG_FILE="$root/nonexistent-pacman.log" \
+      KBD_MODEL_MAP="$root/kbd-model-map" \
+      VCONSOLE_CONF=/nonexistent \
+      X11_KEYBOARD_CONF=/nonexistent \
+      KXKB_CONF=/nonexistent \
+      GSETTINGS_BIN=/nonexistent \
+      LIGHT_LOCKER_BIN=/nonexistent \
+      XFCE_KEYBOARD_CONF=/nonexistent \
+      LXQT_KEYBOARD_CONF=/nonexistent \
+      SWAY_CONF=/nonexistent \
+      HYPRLAND_CONF=/nonexistent \
+      LOCALE_CONF="$etc/locale.conf" \
+      NVIDIA_DRM_MODESET=/nonexistent \
+      SDDM_CONF_DIRS=/nonexistent \
+      SDDM_CONF=/nonexistent \
+      LIGHTDM_CONF_DIRS=/nonexistent \
+      LIGHTDM_CONF=/nonexistent \
+      GDM_CUSTOM_CONF=/nonexistent \
+      LXDM_CONF=/nonexistent \
+      KERNEL_MODULES_DIR="$root/kernel_modules" \
+      SYSTEMD_RUN_DIR="$root/run/systemd" \
+      PINENTRY_GNOME_BIN=/nonexistent \
+      PINENTRY_QT_BIN=/nonexistent \
+      PKCHECK_BIN=/nonexistent \
+      KERNEL_CMDLINE_FILE="$root/empty-cmdline" \
+      FIXTURE_TMP="$root" \
+      REPO_ROOT="$REPO_ROOT" \
+      bash "$runner" 2>&1
+  )"
+  runner_rc=$?
+  set -e
+  if [[ $runner_rc -ne 0 || "$runner_out" != "VERIFIED="* ]]; then
+    printf '%s\n' "$runner_out"
+    return 1
+  fi
+  printf '%s\n' "$runner_out"
+)
+if excl_verdict_out="$(exclusive_mode_verdicts_case 2>&1)"; then
+  pass "install.sh exclusive-mode allowlists match all ${excl_verdict_out#VERIFIED=} pre-change mode x option verdicts and refuse unlisted options"
+else
+  fail "install.sh exclusive-mode allowlists (output=$excl_verdict_out)"
+fi
+rm -rf "$TMP_DIR/exclusive_mode_verdicts"

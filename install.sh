@@ -580,10 +580,41 @@ main() {
   return "$rc"
 }
 
+# Record an option seen by parse_install_args in install_main's seen_opts array (deduplicated).
+record_seen_opt() {
+  local opt="$1" existing
+  if (( ${#seen_opts[@]} > 0 )); then
+    for existing in "${seen_opts[@]}"; do
+      [[ "$existing" != "$opt" ]] || return 0
+    done
+  fi
+  seen_opts+=("$opt")
+}
+
+# Succeed iff every option recorded in install_main's seen_opts matches one of the allowed arguments.
+only_options_seen() {
+  local seen allowed matched
+  if (( ${#seen_opts[@]} == 0 )); then
+    return 0
+  fi
+  for seen in "${seen_opts[@]}"; do
+    matched=0
+    for allowed in "$@"; do
+      if [[ "$seen" == "$allowed" ]]; then
+        matched=1
+        break
+      fi
+    done
+    [[ $matched -eq 1 ]] || return 1
+  done
+  return 0
+}
+
 # Parse install.sh's options into install_main's option locals through dynamic scope.
-# Declares no locals of its own; exits on --help and on bad input.
+# Declares only scratch local opt; exits on --help and on bad input.
 parse_install_args() {
   while [[ $# -gt 0 ]]; do
+    local opt="$1"
     case "$1" in
       -h | --help)
         echo "$usage"
@@ -975,6 +1006,7 @@ EOF
         exit 1
         ;;
     esac
+    record_seen_opt "$opt"
   done
 }
 
@@ -1324,6 +1356,7 @@ install_main() {
   local check_keyring=""
   local verify_session=0
   local argument_count=$#
+  local -a seen_opts=()
   local no_polkit_rule=0
   local install_login=""
   local update=0
@@ -1389,11 +1422,7 @@ install_main() {
   fi
 
   if [[ $status_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
-      $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 ||
-      -n "$from_session" || $pam_only -eq 1 ]]; then
+    if ! only_options_seen --status --json; then
       log "--status cannot be combined with any other option."
       echo "$usage" >&2
       exit 1
@@ -1407,12 +1436,7 @@ install_main() {
   fi
 
   if [[ $list_sessions -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
-      $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
-      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
-      $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
+    if ! only_options_seen --list-sessions --json; then
       log "--list-sessions cannot be combined with any other option (except --json)."
       echo "$usage" >&2
       exit 1
@@ -1436,11 +1460,7 @@ install_main() {
   fi
 
   if [[ $preflight_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
-      $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
+    if ! only_options_seen --preflight --json; then
       log "--preflight cannot be combined with any other option (except --json)."
       echo "$usage" >&2
       exit 1
@@ -1455,11 +1475,7 @@ install_main() {
   fi
 
   if [[ $doctor_only -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $dry_run -eq 1 ||
-      $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $status_only -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 ]]; then
+    if ! only_options_seen --doctor --json; then
       log "--doctor cannot be combined with any other option (except --json)."
       echo "$usage" >&2
       exit 1
@@ -1474,11 +1490,7 @@ install_main() {
   fi
 
   if [[ $recover -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" || -n "$install_session" || $preflight_only -eq 1 ||
-      $guided -eq 1 || $doctor_only -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 ||
-      -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" ||
-      $update -eq 1 || $init_template -eq 1 || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ||
-      $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
+    if ! only_options_seen --recover --dry-run --de --setup-shell; then
       log "--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>."
       echo "$usage" >&2
       exit 1
@@ -1504,11 +1516,7 @@ install_main() {
   fi
 
   if [[ $fix_mode -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || -n "$login_mode" || -n "$dotfile_updates" ||
-      $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
+    if ! only_options_seen --fix --dry-run --non-interactive --de; then
       log "--fix takes only optional --dry-run, --non-interactive, and --de <id>."
       echo "$usage" >&2
       exit 1
@@ -1529,11 +1537,7 @@ install_main() {
   fi
 
   if [[ $update -eq 1 ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" || -n "$install_session" ||
-      $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$login_mode" || -n "$dotfile_updates" || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" ||
-      -n "$check_keyring" || $verify_session -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 ||
-      $json_output -eq 1 ]]; then
+    if ! only_options_seen --update --dry-run --non-interactive; then
       log "--update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run $(script_cmd install.sh) with its options."
       exit 1
     fi
@@ -1623,11 +1627,7 @@ install_main() {
   fi
 
   if [[ -n "$login_mode" ]]; then
-    if [[ $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 || -n "$dotfile_updates" ||
-      $no_packages -eq 1 || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
+    if ! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring; then
       log "--login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
       echo "$usage" >&2
       exit 1
@@ -1654,11 +1654,7 @@ install_main() {
   fi
 
   if [[ -n "$dotfile_updates" ]]; then
-    if [[ $de_specified -eq 1 || $list_only -eq 1 || $list_sessions -eq 1 || -n "$shell_snippet" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ||
-      -n "$install_session" || $preflight_only -eq 1 || $guided -eq 1 || $doctor_only -eq 1 || $recover -eq 1 || $fix_mode -eq 1 ||
-      $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || -n "$check_keyring" || $verify_session -eq 1 ||
-      $no_polkit_rule -eq 1 || -n "$install_login" || $update -eq 1 || $init_template -eq 1 ||
-      $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || $pam_only -eq 1 || $status_only -eq 1 || $json_output -eq 1 ]]; then
+    if ! only_options_seen --dotfile-updates --dry-run; then
       log "--dotfile-updates takes only optional --dry-run."
       echo "$usage" >&2
       exit 1
@@ -1706,7 +1702,7 @@ install_main() {
   fi
 
   if [[ $pam_only -eq 1 ]]; then
-    if [[ -n "$install_login" || $list_only -eq 1 || $init_template -eq 1 || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" || -n "$install_session" ]]; then
+    if ! only_options_seen --pam-only --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
       log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --session-journal or --install-session."
       echo "$usage" >&2
       exit 1
@@ -1730,7 +1726,7 @@ install_main() {
   fi
 
   if [[ $init_template -eq 1 ]]; then
-    if [[ $list_only -eq 1 || $dry_run -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" || -n "$install_session" ]]; then
+    if ! only_options_seen --init-template --de --wayland --uwsm --from-session; then
       log "--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing."
       echo "$usage" >&2
       exit 1
@@ -1819,7 +1815,7 @@ install_main() {
   fi
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || $no_polkit_rule -eq 1 || -n "$install_login" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$autostart_delay" || -n "$session_journal" ]]; then
+    if ! only_options_seen --setup-shell --dry-run; then
       log "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
       echo "$usage" >&2
       exit 1
@@ -1841,7 +1837,7 @@ install_main() {
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || -n "$autostart_delay" || -n "$session_journal" ]]; then
+    if ! only_options_seen --setup-gpg --gpg-ssh --dry-run; then
       log "Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
@@ -1858,7 +1854,7 @@ install_main() {
   fi
 
   if [[ -n "$autostart_delay" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" || -n "$session_journal" ]]; then
+    if ! only_options_seen --autostart-delay --dry-run; then
       log "Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
@@ -1874,7 +1870,7 @@ install_main() {
   fi
 
   if [[ -n "$session_journal" && $de_specified -eq 0 ]]; then
-    if [[ $list_only -eq 1 || $non_interactive -eq 1 || $no_packages -eq 1 || $no_keyring -eq 1 || -n "$keyring" || $no_polkit_rule -eq 1 || -n "$install_login" || $wayland -eq 1 || $uwsm -eq 1 || -n "$from_session" ]]; then
+    if ! only_options_seen --session-journal --dry-run; then
       log "Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
