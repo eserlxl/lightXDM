@@ -370,96 +370,61 @@ run_preflight_checks() {
       fi
     fi
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
-    if [[ $dm_session_matched -eq 1 ]]; then
-      if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
-        local dm_sess_wl=""
-        if [[ "$dm_custom_type" == wayland ]]; then
-          dm_sess_wl=" --wayland"
-        fi
-        printf -v diag_msg '%s starts %s — suggested --install-session %q%s' \
-          "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ENTRY" "$dm_sess_wl"
-      else
-        printf -v diag_msg '%s starts %s — suggested --de %s' \
-          "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ID"
-      fi
-      diag_record_check "$json_mode" "Display manager session" "info" "$diag_msg" "$diag_msg"
-    else
-      _PREFLIGHT_DM_SESSION_DM=""
-      _PREFLIGHT_DM_SESSION_ID=""
-      _PREFLIGHT_DM_SESSION_ENTRY=""
-    fi
-    local pf_wayland_target=0
-    resolve_wayland_target "$existing_de" "${detected_des[@]}" && pf_wayland_target=1
-    if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == wayland ]]; then
-      pf_wayland_target=1
-    fi
-    if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
-      printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
-      diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-    local pf_x11_target=0
-    resolve_x11_target "$existing_de" "${detected_des[@]}" && pf_x11_target=1
-    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == x11 ]]; then
-      pf_x11_target=1
-    fi
-    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
-      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-    # The light-locker note needs an X11 target other than Cinnamon: the recorded one, else any detected one, else the
-    # custom session or template above.
-    local pf_lock_target=$pf_x11_target pf_de
-    if [[ -n "$existing_de" ]]; then
-      light_locker_target "$existing_de" || pf_lock_target=0
-    elif [[ ${#detected_des[@]} -gt 0 ]]; then
-      pf_lock_target=0
-      for pf_de in "${detected_des[@]}"; do
-        light_locker_target "$pf_de" && pf_lock_target=1
-      done
-    fi
-    if [[ $pf_lock_target -eq 1 ]] && light_locker_note diag_msg; then
-      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
-    fi
   else
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
     diag_record_check "$json_mode" "Detected desktop(s)" "skipped" "pacman unavailable"
-    if [[ $dm_session_matched -eq 1 && -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+  fi
+
+  if [[ $dm_session_matched -eq 1 ]]; then
+    if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
       local dm_sess_wl=""
       if [[ "$dm_custom_type" == wayland ]]; then
         dm_sess_wl=" --wayland"
       fi
       printf -v diag_msg '%s starts %s — suggested --install-session %q%s' \
         "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ENTRY" "$dm_sess_wl"
-      diag_record_check "$json_mode" "Display manager session" "info" "$diag_msg" "$diag_msg"
     else
-      _PREFLIGHT_DM_SESSION_DM=""
-      _PREFLIGHT_DM_SESSION_ID=""
-      _PREFLIGHT_DM_SESSION_ENTRY=""
+      printf -v diag_msg '%s starts %s — suggested --de %s' \
+        "$_PREFLIGHT_DM_SESSION_DM" "$_PREFLIGHT_DM_SESSION_ID" "$_PREFLIGHT_DM_SESSION_ID"
     fi
-    local pf_wayland_target=0
-    resolve_wayland_target "$existing_de" && pf_wayland_target=1
-    if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && "$first_custom_type" == wayland ]]; then
-      pf_wayland_target=1
-    fi
-    if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
-      printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
-      diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-    local pf_x11_target=0
-    resolve_x11_target "$existing_de" && pf_x11_target=1
-    if [[ $pf_x11_target -eq 0 && -z "$existing_de" && "$first_custom_type" == x11 ]]; then
-      pf_x11_target=1
-    fi
-    if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
-      diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    fi
-    if [[ $pf_x11_target -eq 1 ]] && { [[ -z "$existing_de" ]] || light_locker_target "$existing_de"; } &&
-      light_locker_note diag_msg; then
-      diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
-    fi
+    diag_record_check "$json_mode" "Display manager session" "info" "$diag_msg" "$diag_msg"
+  else
+    _PREFLIGHT_DM_SESSION_DM=""
+    _PREFLIGHT_DM_SESSION_ID=""
+    _PREFLIGHT_DM_SESSION_ENTRY=""
+  fi
+  local pf_wayland_target=0
+  resolve_wayland_target "$existing_de" "${detected_des[@]}" && pf_wayland_target=1
+  if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == wayland ]]; then
+    pf_wayland_target=1
+  fi
+  if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
+    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+  local pf_x11_target=0
+  resolve_x11_target "$existing_de" "${detected_des[@]}" && pf_x11_target=1
+  if [[ $pf_x11_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == x11 ]]; then
+    pf_x11_target=1
+  fi
+  if [[ $pf_x11_target -eq 1 ]] && ! check_xauthority diag_msg; then
+    diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+  # The light-locker note needs an X11 target other than Cinnamon: the recorded one, else any detected one, else the
+  # custom session or template above.
+  local pf_lock_target=$pf_x11_target pf_de
+  if [[ -n "$existing_de" ]]; then
+    light_locker_target "$existing_de" || pf_lock_target=0
+  elif [[ ${#detected_des[@]} -gt 0 ]]; then
+    pf_lock_target=0
+    for pf_de in "${detected_des[@]}"; do
+      light_locker_target "$pf_de" && pf_lock_target=1
+    done
+  fi
+  if [[ $pf_lock_target -eq 1 ]] && light_locker_note diag_msg; then
+    diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
   fi
 
   local keymap_de="$existing_de" keymap_session_type=""
