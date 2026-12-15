@@ -1364,6 +1364,81 @@ lightXDM/
                 self.assertNotEqual(stale_file.returncode, 0)
                 self.assertIn("lib/common.sh function 'helper_a' has stale caller(s): enable-autologin.sh", stale_file.stderr)
 
+            # Parenthesized caller module qualifiers verify the named module defines the caller.
+            with self.subTest(case="caller_module_wrong"):
+                wrong_cases = (
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/common.sh`) | None |",
+                        "lib/common.sh function 'sub_helper' lists caller 'show_status_view' in lib/common.sh, which does not define 'show_status_view'",
+                    ),
+                    (
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`lib/status.sh`, `--status`) | None |",
+                        "lib/status.sh function 'show_status_view' lists caller 'install_main' in lib/status.sh, which does not define 'install_main'",
+                    ),
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (`bin/lightxdm-install`) | None |",
+                        "lib/common.sh function 'sub_helper' lists caller 'show_status_view' in bin/lightxdm-install, which does not define 'show_status_view'",
+                    ),
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/missing.sh`) | None |",
+                        "lib/common.sh function 'sub_helper' lists caller 'show_status_view' in lib/missing.sh, which does not define 'show_status_view'",
+                    ),
+                    (
+                        "| `shared_printer` | `main` (`uninstall.sh`) (`install.sh` overrides it) | None |",
+                        "| `shared_printer` | `main` (`lib/status.sh`) (`install.sh` overrides it) | None |",
+                        "lib/common.sh function 'shared_printer' lists caller 'main' in lib/status.sh, which does not define 'main'",
+                    ),
+                )
+                for old, new, expected in wrong_cases:
+                    with self.subTest(row=new):
+                        self.assertIn(old, valid_doc)
+                        doc.write_text(valid_doc.replace(old, new), encoding="utf-8")
+                        proc = _run_integrity(root)
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(expected, proc.stderr)
+
+            with self.subTest(case="caller_module_valid_forms"):
+                valid_cases = (
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                    ),
+                    (
+                        "| `shared_printer` | `main` (`uninstall.sh`) (`install.sh` overrides it) | None |",
+                        "| `shared_printer` | `main` (`uninstall.sh`) (`install.sh` overrides it with a keyed property printer) | None |",
+                    ),
+                    (
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                    ),
+                    (
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`--status`) | None |",
+                    ),
+                    (
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`install.sh`, `--status`) | None |",
+                        "| `show_status_view` (with nested `_nested_fn`) | `install_main` (`--status`, `lib/common.sh`) | None |",
+                    ),
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (called during status inspection) | None |",
+                    ),
+                    (
+                        "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
+                        "| `sub_helper` (subshell) | `show_status_view` (invoked via `install.sh`) | None |",
+                    ),
+                )
+                for old, new in valid_cases:
+                    with self.subTest(row=new):
+                        self.assertIn(old, valid_doc)
+                        doc.write_text(valid_doc.replace(old, new), encoding="utf-8")
+                        proc = _run_integrity(root)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

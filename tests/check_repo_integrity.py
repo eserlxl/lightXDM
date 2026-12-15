@@ -82,6 +82,7 @@ MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
 LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
 MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
 PROD_ENTRY_SCRIPTS = ("install.sh", "uninstall.sh", "enable-autologin.sh")
+PROD_MODULE_PATH_RE = re.compile(r"^(?:lib/[A-Za-z0-9_-][A-Za-z0-9_./-]*\.sh|bin/[A-Za-z0-9_-][A-Za-z0-9_./-]*)$")
 ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
 FUNC_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*[{(](.*)$")
 NESTED_FUNC_DEF_RE = re.compile(r"^[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*[{(](.*)$")
@@ -1113,14 +1114,33 @@ def _split_markdown_table_row(line: str) -> list[str]:
     return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
+def _is_prod_module_path(path: str) -> bool:
+    """Return True if path names a production entry script, lib/*.sh module, or bin/* executable."""
+    return path in PROD_ENTRY_SCRIPTS or bool(PROD_MODULE_PATH_RE.match(path))
+
+
+def _extract_leading_prod_module(group: str) -> str | None:
+    """Return the leading backticked production path in a parenthesized group, if any."""
+    inner = group.lstrip()
+    if not inner.startswith("`"):
+        return None
+    end = inner.find("`", 1)
+    if end == -1:
+        return None
+    candidate = inner[1:end]
+    return candidate if _is_prod_module_path(candidate) else None
+
+
 def _parse_callers_cell(
     cell: str,
     prod_files: list[str],
-) -> tuple[set[str], set[str], set[str], set[str]]:
-    """Extract documented caller names, indirect caller names, and production file/glob callers."""
+) -> tuple[set[str], set[str], set[str], set[str], set[tuple[str, str]]]:
+    """Extract documented callers, indirect callers, file/glob callers, and (caller, module) pairs."""
     tokens: list[tuple[int, int, str]] = []
+    paren_groups: dict[int, tuple[int, str]] = {}
     comma_positions: list[int] = []
     paren_depth = 0
+    paren_start: int | None = None
     i = 0
     n = len(cell)
     while i < n:
@@ -1134,9 +1154,14 @@ def _parse_callers_cell(
             i = end + 1
             continue
         if ch == "(":
+            if paren_depth == 0:
+                paren_start = i
             paren_depth += 1
         elif ch == ")" and paren_depth > 0:
             paren_depth -= 1
+            if paren_depth == 0 and paren_start is not None:
+                paren_groups[paren_start] = (i + 1, cell[paren_start + 1 : i])
+                paren_start = None
         elif ch == "," and paren_depth == 0:
             comma_positions.append(i)
         i += 1
@@ -1145,6 +1170,7 @@ def _parse_callers_cell(
     indirect_funcs: set[str] = set()
     doc_file_pats: set[str] = set()
     indirect_file_pats: set[str] = set()
+    doc_func_modules: set[tuple[str, str]] = set()
     for idx, (_, tok_end, tok) in enumerate(tokens):
         next_start = tokens[idx + 1][0] if idx + 1 < len(tokens) else n
         stop = next((pos for pos in comma_positions if tok_end <= pos < next_start), next_start)
@@ -1160,7 +1186,16 @@ def _parse_callers_cell(
             doc_funcs.add(tok)
             if is_indirect:
                 indirect_funcs.add(tok)
-    return doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats
+            pos = tok_end
+            while pos < stop and cell[pos].isspace():
+                pos += 1
+            if pos in paren_groups:
+                paren_end, group = paren_groups[pos]
+                if paren_end <= stop:
+                    caller_mod = _extract_leading_prod_module(group)
+                    if caller_mod is not None:
+                        doc_func_modules.add((tok, caller_mod))
+    return doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats, doc_func_modules
 
 
 def _check_module_function_tables(
@@ -1174,6 +1209,7 @@ def _check_module_function_tables(
     """Verify each ### `lib/<name>.sh` function table matches code definitions and production callers."""
     entry_scripts = [entry for entry in PROD_ENTRY_SCRIPTS if Path(entry) in package_files]
     prod_files = [*entry_scripts, *(f"lib/{name}" for name in modules)]
+    bin_scripts = sorted(path.as_posix() for path in package_files if path.parts and path.parts[0] == "bin")
     funcs_by_file: dict[str, list[str]] = {}
     defining_files: dict[str, set[str]] = {}
     caller_commands: list[tuple[str, str, set[str]]] = []
@@ -1183,6 +1219,9 @@ def _check_module_function_tables(
         for fn, cmds in parsed:
             defining_files.setdefault(fn, set()).add(rel)
             caller_commands.append((rel, fn, cmds))
+    module_defs: dict[str, set[str]] = {rel: set(fns) for rel, fns in funcs_by_file.items()}
+    for rel in bin_scripts:
+        module_defs[rel] = {fn for fn, _ in _parse_shell_functions(root / rel)}
 
     entry_scopes = _build_entry_function_scopes(root, entry_scripts, funcs_by_file)
 
@@ -1214,7 +1253,9 @@ def _check_module_function_tables(
                 )
                 continue
 
-            doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats = _parse_callers_cell(col2, prod_files)
+            doc_funcs, indirect_funcs, doc_file_pats, indirect_file_pats, doc_func_modules = _parse_callers_cell(
+                col2, prod_files
+            )
             actual_callers = [
                 (caller_rel, caller_fn)
                 for caller_rel, caller_fn, cmds in caller_commands
@@ -1246,6 +1287,12 @@ def _check_module_function_tables(
                 errors.append(
                     f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} function '{fn}' has stale caller(s): {', '.join(stale)}"
                 )
+            for caller_fn, caller_mod in sorted(doc_func_modules):
+                if caller_fn not in module_defs.get(caller_mod, ()):
+                    errors.append(
+                        f"{MODULE_DOCS_PATH}:{line_no}: {mod_rel} function '{fn}' lists caller "
+                        f"'{caller_fn}' in {caller_mod}, which does not define '{caller_fn}'"
+                    )
 
         for fn in actual_funcs:
             if fn not in seen_doc_funcs:
