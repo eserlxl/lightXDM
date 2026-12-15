@@ -6028,13 +6028,13 @@ EOF
     return 1
   fi
 
-  # 9. --help and bash completion list --autostart-delay.
+  # 9. --help lists --autostart-delay and bash completion offers the option and only its real value (off).
   out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
   if [[ "$out" != *$'\n'"  --autostart-delay <seconds|off>"* ]]; then
     echo "--help missing --autostart-delay line"
     return 1
   fi
-  local comp_out=""
+  local comp_out="" comp_vals=""
   comp_out="$(
     export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
     # shellcheck source=completions/bash/lightxdm-install disable=SC1091
@@ -6044,8 +6044,17 @@ EOF
     _lightxdm_complete lightxdm-install
     printf '%s\n' "${COMPREPLY[*]}"
   )"
-  if [[ "$comp_out" != "--autostart-delay" ]]; then
-    echo "bash completion missing --autostart-delay: got [$comp_out]"
+  comp_vals="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --autostart-delay "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )"
+  if [[ "$comp_out" != "--autostart-delay" || "$comp_vals" != "off" ]]; then
+    echo "bash completion mismatch for --autostart-delay: opt=[$comp_out] vals=[$comp_vals]"
     return 1
   fi
 )

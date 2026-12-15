@@ -35,11 +35,11 @@ _lightxdm() {
     _LIGHTXDM_HELP_CACHE[$cmd_path]="$help_text"
   fi
 
-  local line opt rest de_builtins=""
+  local line opt rest vals raw_enum raw_val de_builtins=""
   local has_help=0 has_username_pos=0
   local MATCH
   local -a match mbegin mend
-  local -a opts
+  local -a opts raw_vals
   local -A opt_seen opt_values opt_user
   local re_opt='^  (--[[:alnum:]][[:alnum:]-]*)([[:space:]]+(.*))?$'
   local re_short_long='^  -[[:alnum:]],[[:space:]]+(--[[:alnum:]][[:alnum:]-]*)([[:space:]]+(.*))?$'
@@ -70,7 +70,18 @@ _lightxdm() {
       opt_seen[$opt]=1
     fi
     if [[ "$rest" =~ $re_enum ]]; then
-      opt_values[$opt]="${match[1]}"
+      # <seconds|off> in --help is a number placeholder, not a value.
+      raw_enum="${match[1]}"
+      raw_vals=(${(s:|:)raw_enum})
+      vals=""
+      for raw_val in "${raw_vals[@]}"; do
+        if [[ -n "$raw_val" && "$raw_val" != "seconds" ]]; then
+          vals+="${vals:+|}$raw_val"
+        fi
+      done
+      if [[ -n "$vals" ]]; then
+        opt_values[$opt]="$vals"
+      fi
     elif [[ "$opt" == "--de" && "$rest" =~ $re_de_list ]]; then
       de_builtins="${match[1]}"
     elif [[ "$rest" =~ $re_user_arg ]]; then

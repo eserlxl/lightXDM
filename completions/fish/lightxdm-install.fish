@@ -83,12 +83,22 @@ function __lightxdm_complete
         set -l em
         set -l dm
         if set -- em (string match -r -- "$re_enum" "$rest")
-            set -l vidx
-            if set vidx (contains -i -- "$opt" $opt_val_keys)
-                set -- opt_val_lists[$vidx] "$em[2]"
-            else
-                set -a -- opt_val_keys "$opt"
-                set -a -- opt_val_lists "$em[2]"
+            # <seconds|off> in --help is a number placeholder, not a value.
+            set -l filtered_vals
+            for raw_val in (string split '|' -- "$em[2]")
+                if test -n "$raw_val"; and test "$raw_val" != "seconds"
+                    set -a -- filtered_vals "$raw_val"
+                end
+            end
+            if test (count $filtered_vals) -gt 0
+                set -l -- joined_vals (string join '|' -- $filtered_vals)
+                set -l vidx
+                if set vidx (contains -i -- "$opt" $opt_val_keys)
+                    set -- opt_val_lists[$vidx] "$joined_vals"
+                else
+                    set -a -- opt_val_keys "$opt"
+                    set -a -- opt_val_lists "$joined_vals"
+                end
             end
         else if test "$opt" = --de; and set -- dm (string match -r -- "$re_de_list" "$rest")
             set -- de_builtins "$dm[2]"

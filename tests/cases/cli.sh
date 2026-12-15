@@ -6875,7 +6875,8 @@ else
   fail "bash completion lightxdm-install options:$comp_a_report"
 fi
 
-# (b) --setup-shell <TAB>, --de <TAB> (built-ins + custom templates), and --install-session/--from-session <TAB>.
+# (b) --setup-shell, --login-mode, --autostart-delay, --session-journal, --de (built-ins + custom templates),
+# and --install-session/--from-session <TAB>.
 mkdir -p "$comp_dir/home/.config/lightxdm"
 : >"$comp_dir/home/.config/lightxdm/.xinitrc-myx11"
 : >"$comp_dir/home/.config/lightxdm/.wayland-session-mywl"
@@ -6903,6 +6904,14 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'LOGIN:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --autostart-delay "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'DELAY:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --session-journal "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'JOURNAL:%s\n' "${COMPREPLY[*]}"
   COMP_WORDS=(lightxdm-install --de "")
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
@@ -6925,6 +6934,8 @@ set -e
 
 comp_b_shell=""
 comp_b_login=""
+comp_b_delay=""
+comp_b_journal=""
 comp_b_de=""
 comp_b_sess=""
 comp_b_sess_sub=""
@@ -6933,6 +6944,8 @@ while IFS= read -r comp_b_line; do
   case "$comp_b_line" in
     SHELL:*) comp_b_shell="${comp_b_line#SHELL:}" ;;
     LOGIN:*) comp_b_login="${comp_b_line#LOGIN:}" ;;
+    DELAY:*) comp_b_delay="${comp_b_line#DELAY:}" ;;
+    JOURNAL:*) comp_b_journal="${comp_b_line#JOURNAL:}" ;;
     DE:*) comp_b_de="${comp_b_line#DE:}" ;;
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
     SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
@@ -6948,6 +6961,12 @@ if [[ "$comp_b_shell" != "zsh fish auto remove" ]]; then
 fi
 if [[ "$comp_b_login" != "password autologin" ]]; then
   comp_b_report+=" [--login-mode got '$comp_b_login', expected 'password autologin']"
+fi
+if [[ "$comp_b_delay" != "off" ]]; then
+  comp_b_report+=" [--autostart-delay got '$comp_b_delay', expected 'off']"
+fi
+if [[ "$comp_b_journal" != "on off" ]]; then
+  comp_b_report+=" [--session-journal got '$comp_b_journal', expected 'on off']"
 fi
 for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
   if [[ " $comp_b_de " != *" $comp_de "* ]]; then
@@ -6980,7 +6999,7 @@ if [[ -s "$comp_sudo_log" ]]; then
 fi
 
 if [[ -z "$comp_b_report" ]]; then
-  pass "bash completion completes --setup-shell, --login-mode, --de (built-ins + custom ids), and --install-session/--from-session"
+  pass "bash completion completes --setup-shell, --login-mode, --autostart-delay (off only), --session-journal, --de (built-ins + custom ids), and --install-session/--from-session"
 else
   fail "bash completion option values:$comp_b_report"
 fi
@@ -7355,7 +7374,9 @@ if [[ -f "$REPO_ROOT/completions/zsh/_lightxdm" ]]; then
     '${xdg_data_dir%/}/.local/share' \
     '[[ "$user_xsessions_dir" == "$xsessions_dir" ]]' \
     '[[ "$user_wayland_dir" == "$wayland_dir" ]]' \
-    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"; do'; do
+    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"; do' \
+    'raw_vals=(${(s:|:)raw_enum})' \
+    '"$raw_val" != "seconds"'; do
     if ! grep -Fq -- "$comp_zsh_pat" "$REPO_ROOT/completions/zsh/_lightxdm"; then
       comp_zf_static_report+=" [zsh missing: $comp_zsh_pat]"
     fi
@@ -7378,7 +7399,10 @@ if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
     '"$home_trimmed/.local/share"' \
     'test "$user_xsessions_dir" = "$xsessions_dir"' \
     'test "$user_wayland_dir" = "$wayland_dir"' \
-    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"'; do
+    'for dir in "$xsessions_dir" "$wayland_dir" "$user_xsessions_dir" "$user_wayland_dir"' \
+    "string split '|' -- \"\$em[2]\"" \
+    'test "$raw_val" != "seconds"' \
+    "string join '|' -- \$filtered_vals"; do
     if ! grep -Fq -- "$comp_fish_pat" "$REPO_ROOT/completions/fish/lightxdm-install.fish"; then
       comp_zf_static_report+=" [fish lightxdm-install missing: $comp_fish_pat]"
     fi
@@ -7406,7 +7430,7 @@ else
   fail "zsh and fish completion static contract:$comp_zf_static_report"
 fi
 
-# Bash, zsh, and fish completion files: shared --help grammar patterns and fallback desktop list (runs on every host).
+# Bash, zsh, and fish completion files: shared --help grammar patterns, fallback desktop list, and enum placeholder filter (runs on every host).
 comp_pat_report=""
 comp_pat_expected=(
   re_opt
@@ -7427,6 +7451,7 @@ declare -A comp_pat_files=(
   [fish]="completions/fish/lightxdm-install.fish"
 )
 declare -A comp_pat_vals=() comp_pat_de_vals=() comp_pat_de_counts=()
+declare -A comp_pat_enum_blks=() comp_pat_enum_drop=() comp_pat_enum_drop_counts=()
 comp_pat_re_sh='^[[:space:]]*local[[:space:]]+(re_[[:alnum:]_]+)='\''([^'\'']*)'\''[[:space:]]*$'
 comp_pat_re_fish='^[[:space:]]*set[[:space:]]+-l[[:space:]]+(re_[[:alnum:]_]+)[[:space:]]+'\''([^'\'']*)'\''[[:space:]]*$'
 # shellcheck disable=SC2016  # literal $de_builtins in regex
@@ -7437,12 +7462,23 @@ comp_pat_de_assign_sh='^[[:space:]]*de_builtins="([^"]*)"[[:space:]]*$'
 comp_pat_de_start_fish='^[[:space:]]*if[[:space:]]+test[[:space:]]+-z[[:space:]]+"\$de_builtins"[[:space:]]*$'
 comp_pat_de_end_fish='^[[:space:]]*end[[:space:]]*$'
 comp_pat_de_assign_fish='^[[:space:]]*set([[:space:]]+--)?[[:space:]]+de_builtins[[:space:]]+"([^"]*)"[[:space:]]*$'
+# shellcheck disable=SC2016  # literal $rest and $re_enum in regex
+comp_pat_enum_start_sh='^[[:space:]]*if[[:space:]]+\[\[[[:space:]]+"\$rest"[[:space:]]+=~[[:space:]]+\$re_enum[[:space:]]+\]\];[[:space:]]*then[[:space:]]*$'
+# shellcheck disable=SC2016  # literal $re_de_list in regex
+comp_pat_enum_end_sh='^[[:space:]]*elif[[:space:]].*\$re_de_list'
+# shellcheck disable=SC2016  # literal $re_enum and $rest in regex
+comp_pat_enum_start_fish='^[[:space:]]*if[[:space:]]+set[[:space:]]+--[[:space:]]+em[[:space:]]+\(string[[:space:]]+match[[:space:]]+-r[[:space:]]+--[[:space:]]+"\$re_enum"[[:space:]]+"\$rest"\)[[:space:]]*$'
+# shellcheck disable=SC2016  # literal $re_de_list in regex
+comp_pat_enum_end_fish='^[[:space:]]*else[[:space:]]+if[[:space:]].*\$re_de_list'
+comp_pat_enum_drop_re='!=[[:space:]]+"([^"]+)"'
 comp_pat_fish_nc='(?:'
 
 for comp_pat_shell in bash zsh fish; do
   comp_pat_rel="${comp_pat_files[$comp_pat_shell]}"
   comp_pat_path="$REPO_ROOT/$comp_pat_rel"
   comp_pat_de_counts["$comp_pat_shell"]=0
+  comp_pat_enum_drop_counts["$comp_pat_shell"]=0
+  comp_pat_enum_blks["$comp_pat_shell"]=""
   if [[ ! -f "$comp_pat_path" || ! -r "$comp_pat_path" ]]; then
     comp_pat_report+=" [$comp_pat_rel missing or unreadable]"
     continue
@@ -7452,13 +7488,18 @@ for comp_pat_shell in bash zsh fish; do
     comp_pat_de_start="$comp_pat_de_start_fish"
     comp_pat_de_end="$comp_pat_de_end_fish"
     comp_pat_de_assign="$comp_pat_de_assign_fish"
+    comp_pat_enum_start="$comp_pat_enum_start_fish"
+    comp_pat_enum_end="$comp_pat_enum_end_fish"
   else
     comp_pat_re_line="$comp_pat_re_sh"
     comp_pat_de_start="$comp_pat_de_start_sh"
     comp_pat_de_end="$comp_pat_de_end_sh"
     comp_pat_de_assign="$comp_pat_de_assign_sh"
+    comp_pat_enum_start="$comp_pat_enum_start_sh"
+    comp_pat_enum_end="$comp_pat_enum_end_sh"
   fi
   comp_pat_in_de=0
+  comp_pat_in_enum=0
   while IFS= read -r comp_pat_line || [[ -n "$comp_pat_line" ]]; do
     if [[ "$comp_pat_line" =~ $comp_pat_re_line ]]; then
       comp_pat_name="${BASH_REMATCH[1]}"
@@ -7500,6 +7541,25 @@ for comp_pat_shell in bash zsh fish; do
     elif [[ "$comp_pat_line" =~ $comp_pat_de_start ]]; then
       comp_pat_in_de=1
     fi
+    if [[ $comp_pat_in_enum -eq 1 ]]; then
+      if [[ "$comp_pat_line" =~ $comp_pat_enum_end ]]; then
+        comp_pat_in_enum=0
+      elif [[ ! "$comp_pat_line" =~ ^[[:space:]]*# ]]; then
+        comp_pat_enum_blks["$comp_pat_shell"]+="$comp_pat_line"$'\n'
+        if [[ "$comp_pat_line" =~ $comp_pat_enum_drop_re ]]; then
+          comp_pat_enum_drop_cnt=${comp_pat_enum_drop_counts["$comp_pat_shell"]}
+          comp_pat_enum_drop_cnt=$((comp_pat_enum_drop_cnt + 1))
+          comp_pat_enum_drop_counts["$comp_pat_shell"]=$comp_pat_enum_drop_cnt
+          if [[ $comp_pat_enum_drop_cnt -eq 1 ]]; then
+            comp_pat_enum_drop["$comp_pat_shell"]="${BASH_REMATCH[1]}"
+          else
+            comp_pat_report+=" [$comp_pat_rel duplicate enum placeholder filter in re_enum block]"
+          fi
+        fi
+      fi
+    elif [[ "$comp_pat_line" =~ $comp_pat_enum_start ]]; then
+      comp_pat_in_enum=1
+    fi
   done <"$comp_pat_path"
   for comp_pat_name in "${comp_pat_expected[@]}"; do
     if [[ -z "${comp_pat_vals["$comp_pat_shell:$comp_pat_name"]+x}" ]]; then
@@ -7508,6 +7568,42 @@ for comp_pat_shell in bash zsh fish; do
   done
   if [[ ${comp_pat_de_counts["$comp_pat_shell"]} -eq 0 ]]; then
     comp_pat_report+=" [$comp_pat_rel missing fallback desktop list (de_builtins)]"
+  fi
+  if [[ $comp_pat_in_enum -ne 0 || -z "${comp_pat_enum_blks["$comp_pat_shell"]:-}" ]]; then
+    comp_pat_report+=" [$comp_pat_rel missing or unterminated re_enum block]"
+  else
+    if [[ ${comp_pat_enum_drop_counts["$comp_pat_shell"]} -eq 0 ]]; then
+      comp_pat_report+=" [$comp_pat_rel re_enum block missing seconds placeholder filter]"
+    elif [[ "${comp_pat_enum_drop["$comp_pat_shell"]:-}" != "seconds" ]]; then
+      comp_pat_report+=" [$comp_pat_rel re_enum block filters '${comp_pat_enum_drop["$comp_pat_shell"]:-}', expected 'seconds']"
+    fi
+    comp_pat_enum_blk="${comp_pat_enum_blks["$comp_pat_shell"]}"
+    case "$comp_pat_shell" in
+      bash)
+        # shellcheck disable=SC2016  # literal bash completion tokens
+        for comp_pat_tok in "IFS='|' read -r -a raw_vals" 'opt_values["$opt"]="$vals"'; do
+          if ! grep -Fq -- "$comp_pat_tok" <<<"$comp_pat_enum_blk"; then
+            comp_pat_report+=" [$comp_pat_rel re_enum block missing: $comp_pat_tok]"
+          fi
+        done
+        ;;
+      zsh)
+        # shellcheck disable=SC2016  # literal zsh completion tokens
+        for comp_pat_tok in 'raw_vals=(${(s:|:)raw_enum})' 'opt_values[$opt]="$vals"'; do
+          if ! grep -Fq -- "$comp_pat_tok" <<<"$comp_pat_enum_blk"; then
+            comp_pat_report+=" [$comp_pat_rel re_enum block missing: $comp_pat_tok]"
+          fi
+        done
+        ;;
+      fish)
+        # shellcheck disable=SC2016  # literal fish completion tokens
+        for comp_pat_tok in "string split '|' -- \"\$em[2]\"" "string join '|' -- \$filtered_vals" 'opt_val_lists'; do
+          if ! grep -Fq -- "$comp_pat_tok" <<<"$comp_pat_enum_blk"; then
+            comp_pat_report+=" [$comp_pat_rel re_enum block missing: $comp_pat_tok]"
+          fi
+        done
+        ;;
+    esac
   fi
 done
 
@@ -7552,7 +7648,7 @@ if [[ ${comp_pat_de_counts[bash]} -eq 1 && -n "${comp_pat_de_vals[bash]:-}" &&
 fi
 
 if [[ -z "$comp_pat_report" ]]; then
-  pass "bash, zsh, and fish completion files share the same 7 --help grammar patterns and fallback desktop list"
+  pass "bash, zsh, and fish completion files share the same 7 --help grammar patterns, fallback desktop list, and seconds placeholder filter"
 else
   fail "completion --help grammar parity:$comp_pat_report"
 fi
@@ -7708,8 +7804,8 @@ else
   fail "completion user session directory parity:$comp_udir_report"
 fi
 
-# (a) Fish completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
-# --install-session/--from-session, and once-per-shell --help caching.
+# (a) Fish completion: lightxdm-install options, --setup-shell, --login-mode, --autostart-delay,
+# --session-journal, --de (built-ins + custom), --install-session/--from-session, and once-per-shell --help caching.
 if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_report=""
   set +e
@@ -7727,6 +7823,10 @@ if comp_fish_path="$(command -v fish)"; then
       complete -C "lightxdm-install --setup-shell "
       printf "===LOGIN===\n"
       complete -C "lightxdm-install --login-mode "
+      printf "===DELAY===\n"
+      complete -C "lightxdm-install --autostart-delay "
+      printf "===JOURNAL===\n"
+      complete -C "lightxdm-install --session-journal "
       printf "===DE===\n"
       complete -C "lightxdm-install --de "
       printf "===SESS===\n"
@@ -7744,13 +7844,15 @@ if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_opts=""
   comp_fish_a_shell=""
   comp_fish_a_login=""
+  comp_fish_a_delay=""
+  comp_fish_a_journal=""
   comp_fish_a_de=""
   comp_fish_a_sess=""
   comp_fish_a_sess_sub=""
   comp_fish_a_from=""
   while IFS= read -r comp_fish_line; do
     case "$comp_fish_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===JOURNAL=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
         comp_fish_a_sec="$comp_fish_line"
         continue
         ;;
@@ -7761,6 +7863,8 @@ if comp_fish_path="$(command -v fish)"; then
       ===OPTS===) comp_fish_a_opts+="${comp_fish_a_opts:+$'\n'}$comp_fish_word" ;;
       ===SHELL===) comp_fish_a_shell+="${comp_fish_a_shell:+$'\n'}$comp_fish_word" ;;
       ===LOGIN===) comp_fish_a_login+="${comp_fish_a_login:+$'\n'}$comp_fish_word" ;;
+      ===DELAY===) comp_fish_a_delay+="${comp_fish_a_delay:+$'\n'}$comp_fish_word" ;;
+      ===JOURNAL===) comp_fish_a_journal+="${comp_fish_a_journal:+$'\n'}$comp_fish_word" ;;
       ===DE===) comp_fish_a_de+="${comp_fish_a_de:+$'\n'}$comp_fish_word" ;;
       ===SESS===) comp_fish_a_sess+="${comp_fish_a_sess:+$'\n'}$comp_fish_word" ;;
       ===SESS_SUB===) comp_fish_a_sess_sub+="${comp_fish_a_sess_sub:+$'\n'}$comp_fish_word" ;;
@@ -7802,6 +7906,20 @@ if comp_fish_path="$(command -v fish)"; then
     done
     if [[ ${#comp_fish_got_login[@]} -ne 2 ]]; then
       comp_fish_a_report+=" [--login-mode count=${#comp_fish_got_login[@]}]"
+    fi
+
+    if [[ "$comp_fish_a_delay" != "off" ]]; then
+      comp_fish_a_report+=" [--autostart-delay got '$comp_fish_a_delay', expected 'off']"
+    fi
+
+    mapfile -t comp_fish_got_journal <<<"$comp_fish_a_journal"
+    for comp_val in on off; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_journal"; then
+        comp_fish_a_report+=" [--session-journal missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_fish_got_journal[@]} -ne 2 ]]; then
+      comp_fish_a_report+=" [--session-journal count=${#comp_fish_got_journal[@]}]"
     fi
 
     for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
@@ -7925,8 +8043,8 @@ else
   skip "fish completion for --install-session/--from-session user session dirs (fish missing)"
 fi
 
-# (b) Zsh completion: lightxdm-install options, --setup-shell, --login-mode, --de (built-ins + custom),
-# --install-session, and once-per-shell --help caching with compadd stubbed.
+# (b) Zsh completion: lightxdm-install options, --setup-shell, --login-mode, --autostart-delay,
+# --session-journal, --de (built-ins + custom), --install-session, and once-per-shell --help caching with compadd stubbed.
 if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_b_report=""
   set +e
@@ -7961,6 +8079,10 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-install --setup-shell ""); CURRENT=3; _lightxdm
       print "===LOGIN==="
       words=(lightxdm-install --login-mode ""); CURRENT=3; _lightxdm
+      print "===DELAY==="
+      words=(lightxdm-install --autostart-delay ""); CURRENT=3; _lightxdm
+      print "===JOURNAL==="
+      words=(lightxdm-install --session-journal ""); CURRENT=3; _lightxdm
       print "===DE==="
       words=(lightxdm-install --de ""); CURRENT=3; _lightxdm
       print "===SESS==="
@@ -7974,11 +8096,13 @@ if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_b_opts=""
   comp_zsh_b_shell=""
   comp_zsh_b_login=""
+  comp_zsh_b_delay=""
+  comp_zsh_b_journal=""
   comp_zsh_b_de=""
   comp_zsh_b_sess=""
   while IFS= read -r comp_zsh_line; do
     case "$comp_zsh_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DE=== | ===SESS===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===JOURNAL=== | ===DE=== | ===SESS===)
         comp_zsh_b_sec="$comp_zsh_line"
         continue
         ;;
@@ -7988,6 +8112,8 @@ if comp_zsh_path="$(command -v zsh)"; then
       ===OPTS===) comp_zsh_b_opts+="${comp_zsh_b_opts:+$'\n'}$comp_zsh_line" ;;
       ===SHELL===) comp_zsh_b_shell+="${comp_zsh_b_shell:+$'\n'}$comp_zsh_line" ;;
       ===LOGIN===) comp_zsh_b_login+="${comp_zsh_b_login:+$'\n'}$comp_zsh_line" ;;
+      ===DELAY===) comp_zsh_b_delay+="${comp_zsh_b_delay:+$'\n'}$comp_zsh_line" ;;
+      ===JOURNAL===) comp_zsh_b_journal+="${comp_zsh_b_journal:+$'\n'}$comp_zsh_line" ;;
       ===DE===) comp_zsh_b_de+="${comp_zsh_b_de:+$'\n'}$comp_zsh_line" ;;
       ===SESS===) comp_zsh_b_sess+="${comp_zsh_b_sess:+$'\n'}$comp_zsh_line" ;;
     esac
@@ -8027,6 +8153,20 @@ if comp_zsh_path="$(command -v zsh)"; then
     done
     if [[ ${#comp_zsh_got_login[@]} -ne 2 ]]; then
       comp_zsh_b_report+=" [--login-mode count=${#comp_zsh_got_login[@]}]"
+    fi
+
+    if [[ "$comp_zsh_b_delay" != "off" ]]; then
+      comp_zsh_b_report+=" [--autostart-delay got '$comp_zsh_b_delay', expected 'off']"
+    fi
+
+    mapfile -t comp_zsh_got_journal <<<"$comp_zsh_b_journal"
+    for comp_val in on off; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_journal"; then
+        comp_zsh_b_report+=" [--session-journal missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_zsh_got_journal[@]} -ne 2 ]]; then
+      comp_zsh_b_report+=" [--session-journal count=${#comp_zsh_got_journal[@]}]"
     fi
 
     for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
