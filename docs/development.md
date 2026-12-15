@@ -358,7 +358,7 @@ lines.
     is the last command inside the `if template="$(xinitrc_template "$de" 2>/dev/null)"` branch
     (`:761-777`), so when `$template` is missing (`template_source="missing"` at `:768-771`), `:777`
     exits `1`; Move 5 must end `status_collect_template` with explicit `return 0` (matching
-    `doctor_check_boot` in `lib/doctor.sh:365`) so a bare call does not abort under `set -e`. In
+    `doctor_check_boot` in `lib/doctor.sh:383`) so a bare call does not abort under `set -e`. In
     Move 2, the `if [[ $json_mode -eq 1 ]]; then ... return 0; fi` wrapper (`:1017`, `:1181-1182`)
     stays in `show_install_status`, calling `status_print_json` (body `:1018-1180`, ending on
     `printf '}\n'`).
@@ -712,23 +712,23 @@ above `show_install_status` and shrinks `show_install_status`).
 
 #### `run_doctor` check groups (planned)
 
-Status: `doctor_check_environment` (`lib/doctor.sh:59-142`, called at `:1493`),
-`doctor_check_autostart` (`lib/doctor.sh:146-222`, called at `:908`) and `doctor_check_boot`
-(`lib/doctor.sh:226-366`, called at `:1491`) are extracted (Moves 1–3); the remaining five check
-groups below remain planned. Line numbers and counts below are from the 1,534-line `lib/doctor.sh`
-after Move 3 (where `diag_record_check`..`print_diag_checks_json` span `:7-55`,
-`doctor_check_environment` spans `:59-142`, `doctor_check_autostart` spans `:146-222`,
-`doctor_check_boot` spans `:226-366`, and `run_doctor` spans `:369-1534`, 1,166 lines); re-check
+Status: `doctor_check_environment` (`lib/doctor.sh:87-160`, called at `:1511`),
+`doctor_check_autostart` (`lib/doctor.sh:164-240`, called at `:926`) and `doctor_check_boot`
+(`lib/doctor.sh:244-384`, called at `:1509`) are extracted (Moves 1–3); the remaining five check
+groups below remain planned. Line numbers and counts below are from the 1,552-line `lib/doctor.sh`
+after Move 3 (where `diag_record_check`..`print_diag_checks_json` span `:7-83`,
+`doctor_check_environment` spans `:87-160`, `doctor_check_autostart` spans `:164-240`,
+`doctor_check_boot` spans `:244-384`, and `run_doctor` spans `:387-1552`, 1,166 lines); re-check
 line numbers before implementing each remaining move.
 
 Splits `run_doctor` into eight named check-group functions kept in `lib/doctor.sh`
 (`doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`,
 `doctor_check_dotfiles`, `doctor_check_pam`, and the extracted `doctor_check_environment`,
 `doctor_check_autostart` and `doctor_check_boot`), defined right before `run_doctor` (after
-`print_diag_checks_json` at `:55`). `run_doctor` keeps its prelude/home check/display-manager wait
-(`:369-437`, 69 lines), target resolution (`:529-541`, 13 lines), the eight bare group calls in
-their existing order (`doctor_check_autostart` at `:908`, `doctor_check_boot` at `:1491`,
-`doctor_check_environment` at `:1493`), and the prose/JSON summary (`:1495-1534`, 40 lines),
+`print_diag_checks_json` at `:83`). `run_doctor` keeps its prelude/home check/display-manager wait
+(`:387-455`, 69 lines), target resolution (`:547-559`, 13 lines), the eight bare group calls in
+their existing order (`doctor_check_autostart` at `:926`, `doctor_check_boot` at `:1509`,
+`doctor_check_environment` at `:1511`), and the prose/JSON summary (`:1513-1552`, 40 lines),
 shrinking `run_doctor` to ~135 lines.
 
 - **Why kept in `lib/doctor.sh`:** Follows the same dynamic-scope pattern as the named
@@ -756,57 +756,57 @@ shrinking `run_doctor` to ~135 lines.
   group functions stay in `lib/doctor.sh`. All 13 existing inline directives move intact with their
   lines (4 already moved with `doctor_check_autostart` and `doctor_check_boot`, 9 remaining in
   `run_doctor`):
-  - `doctor_check_choices`: 1 (`SC2034` at `:440` on `SAVED_CHOICES_*`).
-  - `doctor_check_login_hooks`: 3 (`SC2088` at `:797`, `:889`, `:892`).
-  - `doctor_check_autostart` (extracted): 3 (`SC2162` at `:158`; `SC2088` at `:183`, `:197`).
-  - `doctor_check_dotfiles`: 5 (`SC2034` at `:935`, `:937` on `DOTFILE_STATUS_*`; `:1075`, `:1077`,
-    `:1079` on `GPG_SETUP_STATUS_*`).
-  - `doctor_check_boot` (extracted): 1 (`SC2088` at `:361`).
+  - `doctor_check_choices`: 1 (`SC2034` at `:458` on `SAVED_CHOICES_*`).
+  - `doctor_check_login_hooks`: 3 (`SC2088` at `:815`, `:907`, `:910`).
+  - `doctor_check_autostart` (extracted): 3 (`SC2162` at `:176`; `SC2088` at `:201`, `:215`).
+  - `doctor_check_dotfiles`: 5 (`SC2034` at `:953`, `:955` on `DOTFILE_STATUS_*`; `:1093`, `:1095`,
+    `:1097` on `GPG_SETUP_STATUS_*`).
+  - `doctor_check_boot` (extracted): 1 (`SC2088` at `:379`).
   - `doctor_check_environment` (extracted), `doctor_check_session`, `doctor_check_pam`: 0 existing
     directives.
 - **Move order:** Smallest, least-coupled groups first (all five zero-output, zero-hoist groups
   before the three state-producing groups); PAM last:
-  1. `doctor_check_environment` (**extracted**, `:59-142`, 82-line body from pre-Move-1
-     `:1396-1477`, called at `:1493`) — warn-only (never touches `issues`), 0 downstream outputs,
-     0 hoisted locals, 0 existing directives.
-  2. `doctor_check_autostart` (**extracted**, `:146-222`, 75-line body from pre-Move-2
-     `:684-758`, called at `:908`) — smallest group by line count, 0 downstream outputs, 0 hoisted
+  1. `doctor_check_environment` (**extracted**, `:87-160`, 72-line body, originally 82 lines from
+     pre-Move-1 `:1396-1477`, called at `:1511`) — warn-only (never touches `issues`), 0 downstream
+     outputs, 0 hoisted locals, 0 existing directives.
+  2. `doctor_check_autostart` (**extracted**, `:164-240`, 75-line body from pre-Move-2
+     `:684-758`, called at `:926`) — smallest group by line count, 0 downstream outputs, 0 hoisted
      locals, reads 8 shared locals (`json_mode`, `install_cmd`, `home_wait`, `de`, `expected_mode`,
      `active_launcher`, `wl`, `xi`), 3 existing directives.
-  3. `doctor_check_boot` (**extracted**, `:226-366`, 138-line body from pre-Move-3 `:1347-1484`
-     plus explicit `return 0`, called at `:1491`) — 0 downstream outputs, 0 hoisted locals, 1
+  3. `doctor_check_boot` (**extracted**, `:244-384`, 138-line body from pre-Move-3 `:1347-1484`
+     plus explicit `return 0`, called at `:1509`) — 0 downstream outputs, 0 hoisted locals, 1
      directive (`auto_state` and `auto_needs_root` stay local inside it).
-  4. `doctor_check_login_hooks` (`:753-906`, 154 lines) — 0 downstream outputs, 0 hoisted locals, 3
+  4. `doctor_check_login_hooks` (`:771-924`, 154 lines) — 0 downstream outputs, 0 hoisted locals, 3
      directives.
-  5. `doctor_check_dotfiles` (`:910-1129`, 220 lines) — largest zero-output group, 0 hoisted locals,
+  5. `doctor_check_dotfiles` (`:928-1147`, 220 lines) — largest zero-output group, 0 hoisted locals,
      5 `SC2034` inspector directives.
-  6. `doctor_check_choices` (`:439-527`, 89 lines) — first state-producing group; hoists 4 locals
+  6. `doctor_check_choices` (`:457-545`, 89 lines) — first state-producing group; hoists 4 locals
      (`de`, `saved_keyring`, `choices_no_keyring`, `installed_any`) into `run_doctor`, 1 directive.
-  7. `doctor_check_session` (`:542-751`, 210 lines) — writes `template`, `expected_mode`,
-     `active_launcher` (already declared at `:541`) and hoists `wl`, `xi` (`:563`) into
+  7. `doctor_check_session` (`:560-769`, 210 lines) — writes `template`, `expected_mode`,
+     `active_launcher` (already declared at `:559`) and hoists `wl`, `xi` (`:581`) into
      `run_doctor`, 0 directives.
-  8. `doctor_check_pam` (`:1131-1489`, 359 lines) — largest and most coupled group (10 check names,
-     reads 11 shared locals, hoists `pam_expected` and `keyring_configured` from `:1131` into
+  8. `doctor_check_pam` (`:1149-1507`, 359 lines) — largest and most coupled group (10 check names,
+     reads 11 shared locals, hoists `pam_expected` and `keyring_configured` from `:1149` into
      `run_doctor`), 0 directives.
 
-Nine blank separator lines (`:438`, `:528`, `:752`, `:907`, `:909`, `:1130`, `:1490`, `:1492`,
-`:1494`) divide `run_doctor` (`:369-1534`) into these 11 contiguous slots (`doctor_check_environment`
-now lives at `:59-142` and is called at `:1493`; `doctor_check_autostart` now lives at `:146-222`
-and is called at `:908`; `doctor_check_boot` now lives at `:226-366` and is called at `:1491`):
+Nine blank separator lines (`:456`, `:546`, `:770`, `:925`, `:927`, `:1148`, `:1508`, `:1510`,
+`:1512`) divide `run_doctor` (`:387-1552`) into these 11 contiguous slots (`doctor_check_environment`
+now lives at `:87-160` and is called at `:1511`; `doctor_check_autostart` now lives at `:164-240`
+and is called at `:926`; `doctor_check_boot` now lives at `:244-384` and is called at `:1509`):
 
 | Block / function | Current range | Lines | Check rows emitted | Disposition |
 | --- | --- | --- | --- | --- |
-| `run_doctor` prelude | `:369-437` | 69 | `Home directory` (`:388`); pre-probes DM wait/state for `doctor_check_boot` | Stays in `run_doctor` |
-| `doctor_check_choices` | `:439-527` | 89 | `Install choices`, `Install state` | Move 6 |
-| `run_doctor` target resolution | `:529-541` | 13 | None; sets `saved_de`, `de` (`${2:-$de}`), `fix_de_arg`, `recover_cmd`, `refresh_cmd` and declares `template`, `expected_mode`, `active_launcher` | Stays in `run_doctor` |
-| `doctor_check_session` | `:542-751` | 210 | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` | Move 7 |
-| `doctor_check_login_hooks` | `:753-906` | 154 | `Shell syntax`, `Login shell auto-start` | Move 4 |
-| `doctor_check_autostart` | `:146-222` (called at `:908`) | 75-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
-| `doctor_check_dotfiles` | `:910-1129` | 220 | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` | Move 5 |
-| `doctor_check_pam` | `:1131-1489` | 359 | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `PAM GNOME session type`, `PAM backup`, `PAM login` | Move 8 |
-| `doctor_check_boot` | `:226-366` (called at `:1491`) | 138-line body (+ `return 0`) | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Autologin`, `Return to shell` | Move 3 (extracted) |
-| `doctor_check_environment` | `:59-142` (called at `:1493`) | 82-line body | `Session wrapper`, `Auto-start delay`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
-| `run_doctor` summary | `:1495-1534` | 40 | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` (`:1533`) | Stays in `run_doctor` |
+| `run_doctor` prelude | `:387-455` | 69 | `Home directory` (`:406`); pre-probes DM wait/state for `doctor_check_boot` | Stays in `run_doctor` |
+| `doctor_check_choices` | `:457-545` | 89 | `Install choices`, `Install state` | Move 6 |
+| `run_doctor` target resolution | `:547-559` | 13 | None; sets `saved_de`, `de` (`${2:-$de}`), `fix_de_arg`, `recover_cmd`, `refresh_cmd` and declares `template`, `expected_mode`, `active_launcher` | Stays in `run_doctor` |
+| `doctor_check_session` | `:560-769` | 210 | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` | Move 7 |
+| `doctor_check_login_hooks` | `:771-924` | 154 | `Shell syntax`, `Login shell auto-start` | Move 4 |
+| `doctor_check_autostart` | `:164-240` (called at `:926`) | 75-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
+| `doctor_check_dotfiles` | `:928-1147` | 220 | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` | Move 5 |
+| `doctor_check_pam` | `:1149-1507` | 359 | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `PAM GNOME session type`, `PAM backup`, `PAM login` | Move 8 |
+| `doctor_check_boot` | `:244-384` (called at `:1509`) | 138-line body (+ `return 0`) | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Autologin`, `Return to shell` | Move 3 (extracted) |
+| `doctor_check_environment` | `:87-160` (called at `:1511`) | 72-line body | `Session wrapper`, `Auto-start delay`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
+| `run_doctor` summary | `:1513-1552` | 40 | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` (`:1551`) | Stays in `run_doctor` |
 
 #### `run_doctor` dynamic-scope contract
 
@@ -819,43 +819,43 @@ its own scratch locals (including the inspector output locals `SAVED_CHOICES_*`,
 
 | Local | Current decl | Writer(s) | Reader(s) |
 | --- | --- | --- | --- |
-| `json_mode` | `:370` (stays) | `run_doctor` prelude (`:370-371`) | `run_doctor` prelude (`:388`), all 8 check groups, `run_doctor` summary (`:1506`) |
-| `LC_ALL` | `:374` (`LC_ALL=C`, stays) | `run_doctor` prelude (`:374`) | Inherited via dynamic scope by all 8 check groups and helpers (`doctor_check_login_hooks` also prefixes `LC_ALL=C` at `:756`) |
-| `issues` | `:374` (stays) | `run_doctor` prelude (`:374,:389`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (all groups except warn-only `doctor_check_environment`) | Same writers (`issues=$((issues + 1))`), `run_doctor` summary (`:1496-1533`) |
-| `warnings` | `:374` (stays) | `run_doctor` prelude (`:374`), all 8 check groups | All 8 check groups (`warnings=$((warnings + 1))`), `run_doctor` summary (`:1496-1521`) |
-| `diag_msg` | `:374` (stays; scratch buffer) | `run_doctor` prelude (`:374`), all 8 check groups | All 8 check groups (consumed immediately by `diag_record_check`; never passed across groups) |
-| `install_cmd` | `:375` (stays) | `run_doctor` prelude (`:376`) | `run_doctor` prelude (`:380`), `run_doctor` target resolution (`:534,:538`), all 8 check groups (`doctor_check_autostart` at `:202,:205,:215`; `doctor_check_boot` at `:254,:311`) |
-| `update_cmd` | `:375` (stays) | `run_doctor` prelude (`:378,:380`) | `doctor_check_choices` (`:460`), `run_doctor` target resolution (`:532`), `doctor_check_pam` (`:1184`) |
-| `recover_cmd` | `:375` (stays) | `run_doctor` target resolution (`:534,:537,:540`) | `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_dotfiles` |
-| `real_user` | `:383` (stays) | `run_doctor` prelude (`:384`) | `doctor_check_pam` (`:1368`) |
-| `home_wait` | `:386` (stays) | `run_doctor` prelude (`:386,:391`) | `run_doctor` prelude (`:435-436`), `run_doctor` target resolution (`:532,:538,:540`), all 8 check groups (`doctor_check_autostart` at `:202,:205,:215`; `doctor_check_boot` at `:254,:311`) |
-| `dm_wait` | `:398` (stays) | `run_doctor` prelude (`:398,:434-436`) | `run_doctor` target resolution (`:538`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_environment` |
-| `dm_unit_what` | `:398` (stays) | `run_doctor` prelude (`:398,:428-429`) | `run_doctor` prelude (`:433`), `doctor_check_boot` (`:238,:240`) |
-| `dm_unit_fix` | `:398` (stays) | `run_doctor` prelude (`:398,:428,:430`) | `doctor_check_boot` (`:240`) |
-| `enabled_dms` | `:400` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:400,:402,:421`) | `run_doctor` prelude (`:419,:424,:429`), `doctor_check_boot` (`:231-256`) |
-| `dm_state_unreadable` | `:400` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:400,:426`) | `doctor_check_boot` (`:260`) |
-| `dm_state_bad` | `:400` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:400,:404,:406,:408,:413`) | `doctor_check_boot` (`:230,:232,:234`) |
-| `de` | `:439` (**hoist in Move 6**) | `doctor_check_choices` (`:446`), `run_doctor` target resolution (`:531`, `${2:-$de}`) | `doctor_check_choices` (`:510-514`), `run_doctor` target resolution (`:529,:531,:535-536`), `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart` (`:161`), `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (`:253`), `doctor_check_environment`, `run_doctor` summary (`:1522`) |
-| `saved_keyring` | `:439` (**hoist in Move 6**) | `doctor_check_choices` (`:448`) | `doctor_check_pam` (`:1285,:1298`) |
-| `choices_no_keyring` | `:439` (**hoist in Move 6**) | `doctor_check_choices` (`:449`) | `doctor_check_pam` (`:1280,:1297`) |
-| `installed_any` | `:501` (**hoist in Move 6**) | `doctor_check_choices` (`:504`) | `doctor_check_choices` (`:506`), `doctor_check_session` (`:644`), `doctor_check_login_hooks` (`:773`), `doctor_check_dotfiles` (`:955,:994`) |
-| `saved_de` | `:529` (stays) | `run_doctor` target resolution (`:529`) | `run_doctor` target resolution (`:535`), `doctor_check_pam` (`:1182`) |
-| `fix_de_arg` | `:532` (stays) | `run_doctor` target resolution (`:532,:536`) | `run_doctor` target resolution (`:537-538`), `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (`:254,:311`), `doctor_check_environment` |
-| `refresh_cmd` | `:532` (stays) | `run_doctor` target resolution (`:532,:538`) | `doctor_check_session` (`:747`), `doctor_check_dotfiles` (`:948`) |
-| `template` | `:541` (stays) | `run_doctor` target resolution (`:541`), `doctor_check_session` (`:543`) | `doctor_check_session`, `doctor_check_dotfiles` (`:929,:931`) |
-| `expected_mode` | `:541` (stays) | `run_doctor` target resolution (`:541`), `doctor_check_session` (`:546,:549`) | `doctor_check_session` (`:564,:601`), `doctor_check_autostart` (`:196`), `doctor_check_environment` (`:96,:128`) |
-| `active_launcher` | `:541` (stays) | `run_doctor` target resolution (`:541`), `doctor_check_session` (`:582,:599,:624,:635,:666,:696`) | `doctor_check_session`, `doctor_check_autostart` (`:153,:196`), `doctor_check_dotfiles` (`:929-930`), `doctor_check_environment` (`:116,:128`) |
-| `wl` | `:563` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:541` as `$HOME/.wayland-session`) | `doctor_check_session`, `doctor_check_autostart` (`:153,:156`), `doctor_check_environment` (`:116`) |
-| `xi` | `:563` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:541` as `$HOME/.xinitrc`) | `doctor_check_session`, `doctor_check_autostart` (`:196`), `doctor_check_environment` (`:128`) |
-| `pam_expected` | `:1131` (**hoist in Move 8**) | `doctor_check_pam` (`:1142,:1144`) | `doctor_check_pam`, `doctor_check_boot` (`:314,:326`) |
-| `keyring_configured` | `:1131` (**hoist in Move 8**) | `doctor_check_pam` (`:1257,:1263`) | `doctor_check_pam` (`:1277,:1280`), `doctor_check_boot` (`:314,:326`) |
+| `json_mode` | `:388` (stays) | `run_doctor` prelude (`:388-389`) | `run_doctor` prelude (`:406`), all 8 check groups, `run_doctor` summary (`:1524`) |
+| `LC_ALL` | `:392` (`LC_ALL=C`, stays) | `run_doctor` prelude (`:392`) | Inherited via dynamic scope by all 8 check groups and helpers (`doctor_check_login_hooks` also prefixes `LC_ALL=C` at `:774`) |
+| `issues` | `:392` (stays) | `run_doctor` prelude (`:392,:407`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (all groups except warn-only `doctor_check_environment`) | Same writers (`issues=$((issues + 1))`), `run_doctor` summary (`:1514-1551`) |
+| `warnings` | `:392` (stays) | `run_doctor` prelude (`:392`), all 8 check groups | All 8 check groups (`warnings=$((warnings + 1))`), `run_doctor` summary (`:1514-1539`) |
+| `diag_msg` | `:392` (stays; scratch buffer) | `run_doctor` prelude (`:392`), all 8 check groups | All 8 check groups (consumed immediately by `diag_record_check`; never passed across groups) |
+| `install_cmd` | `:393` (stays) | `run_doctor` prelude (`:394`) | `run_doctor` prelude (`:398`), `run_doctor` target resolution (`:552,:556`), all 8 check groups (`doctor_check_autostart` at `:220,:223,:233`; `doctor_check_boot` at `:272,:329`) |
+| `update_cmd` | `:393` (stays) | `run_doctor` prelude (`:396,:398`) | `doctor_check_choices` (`:478`), `run_doctor` target resolution (`:550`), `doctor_check_pam` (`:1202`) |
+| `recover_cmd` | `:393` (stays) | `run_doctor` target resolution (`:552,:555,:558`) | `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_dotfiles` |
+| `real_user` | `:401` (stays) | `run_doctor` prelude (`:402`) | `doctor_check_pam` (`:1386`) |
+| `home_wait` | `:404` (stays) | `run_doctor` prelude (`:404,:409`) | `run_doctor` prelude (`:453-454`), `run_doctor` target resolution (`:550,:556,:558`), all 8 check groups (`doctor_check_autostart` at `:220,:223,:233`; `doctor_check_boot` at `:272,:329`) |
+| `dm_wait` | `:416` (stays) | `run_doctor` prelude (`:416,:452-454`) | `run_doctor` target resolution (`:556`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_environment` |
+| `dm_unit_what` | `:416` (stays) | `run_doctor` prelude (`:416,:446-447`) | `run_doctor` prelude (`:451`), `doctor_check_boot` (`:256,:258`) |
+| `dm_unit_fix` | `:416` (stays) | `run_doctor` prelude (`:416,:446,:448`) | `doctor_check_boot` (`:258`) |
+| `enabled_dms` | `:418` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:418,:420,:439`) | `run_doctor` prelude (`:437,:442,:447`), `doctor_check_boot` (`:249-274`) |
+| `dm_state_unreadable` | `:418` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:418,:444`) | `doctor_check_boot` (`:278`) |
+| `dm_state_bad` | `:418` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:418,:422,:424,:426,:431`) | `doctor_check_boot` (`:248,:250,:252`) |
+| `de` | `:457` (**hoist in Move 6**) | `doctor_check_choices` (`:464`), `run_doctor` target resolution (`:549`, `${2:-$de}`) | `doctor_check_choices` (`:528-532`), `run_doctor` target resolution (`:547,:549,:553-554`), `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart` (`:179`), `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (`:271`), `doctor_check_environment`, `run_doctor` summary (`:1540`) |
+| `saved_keyring` | `:457` (**hoist in Move 6**) | `doctor_check_choices` (`:466`) | `doctor_check_pam` (`:1303,:1316`) |
+| `choices_no_keyring` | `:457` (**hoist in Move 6**) | `doctor_check_choices` (`:467`) | `doctor_check_pam` (`:1298,:1315`) |
+| `installed_any` | `:519` (**hoist in Move 6**) | `doctor_check_choices` (`:522`) | `doctor_check_choices` (`:524`), `doctor_check_session` (`:662`), `doctor_check_login_hooks` (`:791`), `doctor_check_dotfiles` (`:973,:1012`) |
+| `saved_de` | `:547` (stays) | `run_doctor` target resolution (`:547`) | `run_doctor` target resolution (`:553`), `doctor_check_pam` (`:1200`) |
+| `fix_de_arg` | `:550` (stays) | `run_doctor` target resolution (`:550,:554`) | `run_doctor` target resolution (`:555-556`), `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (`:272,:329`), `doctor_check_environment` |
+| `refresh_cmd` | `:550` (stays) | `run_doctor` target resolution (`:550,:556`) | `doctor_check_session` (`:765`), `doctor_check_dotfiles` (`:966`) |
+| `template` | `:559` (stays) | `run_doctor` target resolution (`:559`), `doctor_check_session` (`:561`) | `doctor_check_session`, `doctor_check_dotfiles` (`:947,:949`) |
+| `expected_mode` | `:559` (stays) | `run_doctor` target resolution (`:559`), `doctor_check_session` (`:564,:567`) | `doctor_check_session` (`:582,:619`), `doctor_check_autostart` (`:214`), `doctor_check_environment` (`:124,:146`) |
+| `active_launcher` | `:559` (stays) | `run_doctor` target resolution (`:559`), `doctor_check_session` (`:600,:617,:642,:653,:684,:714`) | `doctor_check_session`, `doctor_check_autostart` (`:171,:214`), `doctor_check_dotfiles` (`:947-948`), `doctor_check_environment` (`:136,:146`) |
+| `wl` | `:581` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:559` as `$HOME/.wayland-session`) | `doctor_check_session`, `doctor_check_autostart` (`:171,:174`), `doctor_check_environment` (`:136`) |
+| `xi` | `:581` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:559` as `$HOME/.xinitrc`) | `doctor_check_session`, `doctor_check_autostart` (`:214`), `doctor_check_environment` (`:146`) |
+| `pam_expected` | `:1149` (**hoist in Move 8**) | `doctor_check_pam` (`:1160,:1162`) | `doctor_check_pam`, `doctor_check_boot` (`:332,:344`) |
+| `keyring_configured` | `:1149` (**hoist in Move 8**) | `doctor_check_pam` (`:1275,:1281`) | `doctor_check_pam` (`:1295,:1298`), `doctor_check_boot` (`:332,:344`) |
 
 - **Single-group locals not hoisted to `run_doctor`:**
-  - `builtin_backend` (`:1131`) is written at `:1132` and read only inside `doctor_check_pam`
-    (`:1136-1298`), so it stays `local` inside `doctor_check_pam`.
-  - `auto_state` (`:272`) and `auto_needs_root` (`:273`) are written in the `Autologin` block
-    (`:272-319`) and read only inside `doctor_check_boot` (`:306-360`, including
-    `Return to shell` at `:360`), so both stay `local` inside `doctor_check_boot` (hoist them
+  - `builtin_backend` (`:1149`) is written at `:1150` and read only inside `doctor_check_pam`
+    (`:1154-1316`), so it stays `local` inside `doctor_check_pam`.
+  - `auto_state` (`:290`) and `auto_needs_root` (`:291`) are written in the `Autologin` block
+    (`:290-337`) and read only inside `doctor_check_boot` (`:324-378`, including
+    `Return to shell` at `:378`), so both stay `local` inside `doctor_check_boot` (hoist them
     only if `Return to shell` is later split out of `doctor_check_boot`).
   - Prelude scratch locals (`home_reason`, `dm_unmask`, `dm_record_blocks`, `dm_unit`,
     `dm_state_content`, `dm_state_dir`, `dm_short`) and summary scratch locals (`summary_msg`,
