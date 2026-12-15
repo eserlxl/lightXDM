@@ -37,6 +37,34 @@ diag_tty1_getty() {
   fi
 }
 
+# Record the same system-locale warning for --preflight and --doctor.
+diag_system_locale() {
+  local missing_locale="" msg=""
+  if ! check_system_locale missing_locale; then
+    printf -v msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
+    diag_record_check "$1" "System locale" "warn" "$msg"
+    return 1
+  fi
+}
+
+# Record the same kernel-module warning for --preflight and --doctor.
+diag_kernel_modules() {
+  local msg=""
+  if ! check_kernel_modules msg; then
+    diag_record_check "$1" "Kernel modules" "warn" "$msg"
+    return 1
+  fi
+}
+
+# Record the same NVIDIA DRM modeset warning for --preflight and --doctor.
+diag_nvidia_drm_modeset() {
+  if nvidia_drm_modeset_is_off; then
+    diag_record_check "$1" "NVIDIA DRM modeset" "warn" \
+      'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
+    return 1
+  fi
+}
+
 # Print "checks" JSON array property from flat (name, status, detail) triples in $@.
 print_diag_checks_json() {
   local count=0 comma=""
@@ -98,17 +126,9 @@ doctor_check_environment() {
     warnings=$((warnings + 1))
   fi
 
-  local missing_locale=""
-  if ! check_system_locale missing_locale; then
-    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
-    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
+  diag_system_locale "$json_mode" || warnings=$((warnings + 1))
 
-  if ! check_kernel_modules diag_msg; then
-    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
+  diag_kernel_modules "$json_mode" || warnings=$((warnings + 1))
 
   local doctor_wayland_target=0
   if [[ -n "$de" ]]; then
@@ -116,10 +136,8 @@ doctor_check_environment() {
   elif [[ "$active_launcher" == "$wl" ]]; then
     doctor_wayland_target=1
   fi
-  if [[ $doctor_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
-    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
-    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
+  if [[ $doctor_wayland_target -eq 1 ]]; then
+    diag_nvidia_drm_modeset "$json_mode" || warnings=$((warnings + 1))
   fi
 
   local doctor_x11_target=0

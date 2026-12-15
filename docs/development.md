@@ -682,7 +682,8 @@ above `show_install_status` and shrinks `show_install_status`).
 - **Entry-script settings & shared diagnostic array:** `_DIAG_CHECKS=()` stays declared at top level
   in `install.sh` (right after `print_json_string_array`) because both `run_preflight_checks`
   (`lib/preflight.sh`) and `run_doctor` reset `_DIAG_CHECKS=()`, append flat `(name, status, detail)`
-  triples through `diag_record_check` / `diag_tty1_getty`, and pass `"${_DIAG_CHECKS[@]}"` to
+  triples through `diag_record_check` / `diag_tty1_getty` / `diag_system_locale` /
+  `diag_kernel_modules` / `diag_nvidia_drm_modeset`, and pass `"${_DIAG_CHECKS[@]}"` to
   `print_diag_checks_json`. Also reads `SCRIPT_DIR`, `DM_STATE_FILE`, `LOGIN_FILE`,
   `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`, `AUTOLOGIN_DROPIN_DIR`,
   `PAM_GNOME_KEYRING_*`,
@@ -698,10 +699,13 @@ above `show_install_status` and shrinks `show_install_status`).
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `diag_record_check` | `diag_tty1_getty`, `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_boot`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` | Appends `(name, status, detail)` to `_DIAG_CHECKS` in `--json` mode |
+| `diag_record_check` | `diag_tty1_getty`, `diag_system_locale`, `diag_kernel_modules`, `diag_nvidia_drm_modeset`, `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_boot`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` | Appends `(name, status, detail)` to `_DIAG_CHECKS` in `--json` mode |
 | `diag_tty1_getty` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_boot` | None (uses `tty1_getty_ready` from `lib/common.sh` and `diag_record_check`) |
+| `diag_system_locale` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` | None (uses `check_system_locale` from `lib/checks.sh` and `diag_record_check`) |
+| `diag_kernel_modules` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` | None (uses `check_kernel_modules` from `lib/checks.sh` and `diag_record_check`) |
+| `diag_nvidia_drm_modeset` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` | None (uses `nvidia_drm_modeset_is_off` from `lib/checks.sh` and `diag_record_check`) |
 | `print_diag_checks_json` | `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` | None (uses `json_str` from `lib/common.sh`) |
-| `doctor_check_environment` | `run_doctor` | Reads `HOME`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `dm_wait`, `de`, `fix_de_arg`, `expected_mode`, `active_launcher`, `wl`, `xi`); updates `run_doctor`'s `warnings` and scratch `diag_msg` (warn-only; never touches `issues`); calls `diag_record_check`, `session_wrapper_state` and `autostart_delay_state` (`lib/status.sh`), `move_aside_cmd` and `perm_fix` (`lib/paths.sh`), and `check_console_keymap`, `check_system_locale`, `check_kernel_modules`, `is_wayland_target`, `nvidia_drm_modeset_is_off`, `is_x11_target` and `check_xauthority` (`lib/checks.sh`) |
+| `doctor_check_environment` | `run_doctor` | Reads `HOME`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `dm_wait`, `de`, `fix_de_arg`, `expected_mode`, `active_launcher`, `wl`, `xi`); updates `run_doctor`'s `warnings` and scratch `diag_msg` (warn-only; never touches `issues`); calls `diag_record_check`, `diag_system_locale`, `diag_kernel_modules`, `diag_nvidia_drm_modeset`, `session_wrapper_state` and `autostart_delay_state` (`lib/status.sh`), `move_aside_cmd` and `perm_fix` (`lib/paths.sh`), and `check_console_keymap`, `is_wayland_target`, `is_x11_target` and `check_xauthority` (`lib/checks.sh`) |
 | `doctor_check_autostart` | `run_doctor` | Reads `HOME`, `XDG_DATA_HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `de`, `expected_mode`, `active_launcher`, `wl`, `xi`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `PAUSE_RESUME` and `PAUSE_FIRST` local; carries `SC2162` and two `SC2088` directives; calls `diag_record_check`, `perm_fix` (`lib/paths.sh`), `pause_marker_remedy` (`lib/repair.sh`), `session_wrapper_state` (`lib/status.sh`), and `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
 | `doctor_check_boot` | `run_doctor` | Reads `SCRIPT_DIR`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE`, `HOME`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `dm_unit_what`, `dm_unit_fix`, `dm_state_bad`, `dm_state_unreadable`, `enabled_dms`, `de`, `fix_de_arg`, `pam_expected`, `keyring_configured`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; keeps `auto_state` and `auto_needs_root` local; carries `SC2088`; ends with explicit `return 0`; calls `diag_tty1_getty`, `diag_record_check`, `linked_unit_file` (`lib/display-managers.sh`), `autologin_note_needs_root` (`lib/status.sh`) and `script_cmd` (`lib/common.sh`) |
 | `run_doctor` | `install_main` (`--doctor [--json]`), `run_fix` (`lib/repair.sh`, passes `"" "$target_de"` for repair's selected desktop), `tests/cases/diagnostics.sh` | Resets and reads `_DIAG_CHECKS`; reads entry-script PAM/DM/getty settings and `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `PERM_ADVICE`; scopes `SAVED_CHOICES_*`, `SHELL_HOOK_STATUS_*`, `DOTFILE_STATUS_*`, `GPG_SETUP_STATUS_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `doctor_check_autostart`, `doctor_check_boot`, `doctor_check_environment` and `lib/status.sh` inspectors (`doctor_check_autostart` handles `Auto-start pause` and `Auto-start status`; `doctor_check_boot` handles `getty@tty1.service`, `Display managers`, `systemd checks`, `Autologin` and `Return to shell`; `doctor_check_environment` handles the warn-only `Session wrapper`, `Auto-start delay` and `lib/checks.sh` environment rows, checking wrapper/delay only below a real, searchable `~/.config/lightxdm`) |
@@ -1238,15 +1242,15 @@ re-check them before each later move (every earlier extraction inserts a functio
 | --- | --- | --- |
 | `read_desktop_keyboard_layout` | `check_console_keymap` | Reads `EUID`, `HOME`, `XDG_CONFIG_HOME`, `X11_KEYBOARD_CONF`, `KXKB_CONF`, `GSETTINGS_BIN`, `XFCE_KEYBOARD_CONF`, `LXQT_KEYBOARD_CONF`, `SWAY_CONF`, `HYPRLAND_CONF`; writes caller variable via nameref `parsed_layout` (`$2`, carries `SC2034`) |
 | `check_console_keymap` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `VCONSOLE_CONF`, `KBD_MODEL_MAP`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `is_x11_target`, `read_desktop_keyboard_layout` |
-| `check_system_locale` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `LOCALE_CONF`; writes caller variable named in `$1` (`printf -v`) or stdout |
+| `check_system_locale` | `diag_system_locale` (`lib/doctor.sh`) | Reads `LOCALE_CONF`; writes caller variable named in `$1` (`printf -v`) or stdout |
 | `is_wayland_target` | `resolve_wayland_target`, `doctor_check_environment` (`lib/doctor.sh`) | None (calls `is_builtin_de_id`, `xinitrc_template` in `lib/sessions.sh`) |
 | `resolve_wayland_target` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `HOME`; calls `is_wayland_target` |
 | `is_x11_target` | `check_console_keymap`, `resolve_x11_target`, `light_locker_target`, `doctor_check_environment` (`lib/doctor.sh`) | None (calls `is_builtin_de_id`, `xinitrc_template` in `lib/sessions.sh`) |
 | `resolve_x11_target` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `HOME`; calls `is_x11_target` |
 | `light_locker_target` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `print_install_summary` (`install.sh`) | None (calls `is_x11_target`) |
 | `light_locker_note` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `print_install_summary` (`install.sh`) | Reads `LIGHT_LOCKER_BIN`; writes caller variable named in `$1` (`printf -v`); calls `doc_path` (`lib/common.sh`) |
-| `check_kernel_modules` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `KERNEL_MODULES_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout |
-| `nvidia_drm_modeset_is_off` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `NVIDIA_DRM_MODESET` |
+| `check_kernel_modules` | `diag_kernel_modules` (`lib/doctor.sh`) | Reads `KERNEL_MODULES_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout |
+| `nvidia_drm_modeset_is_off` | `diag_nvidia_drm_modeset` (`lib/doctor.sh`) | Reads `NVIDIA_DRM_MODESET` |
 | `resolve_xauthority_file` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`; writes caller variable named in `$1` (`printf -v`) |
 | `xauthority_file_is_owned` | `check_xauthority`, `run_fix` (`lib/repair.sh`) (`tests/cases/home-files.sh` overrides after sourcing `install.sh`) | None |
 | `xauthority_permissions_ok` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | None |
@@ -1265,7 +1269,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 - **Entry-script settings, shared diagnostic array & caller-scoped arrays:** `_DIAG_CHECKS=()`
   stays declared at top level in `install.sh` (right after `print_json_string_array`), shared with
   `run_doctor` (`lib/doctor.sh`): `run_preflight_checks` resets `_DIAG_CHECKS=()`, appends triples
-  through `diag_record_check`/`diag_tty1_getty` (`lib/doctor.sh`), and passes
+  through `diag_record_check`/`diag_tty1_getty`/`diag_system_locale`/`diag_kernel_modules`/`diag_nvidia_drm_modeset` (`lib/doctor.sh`), and passes
   `"${_DIAG_CHECKS[@]}"` to `print_diag_checks_json` (`lib/doctor.sh`). Reads `EUID`,
   `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `HOME`,
   `XDG_STATE_HOME` and check/DM-config env overrides via helpers in `install.sh`, `lib/paths.sh`,

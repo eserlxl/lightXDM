@@ -183,17 +183,9 @@ run_preflight_checks() {
     diag_record_check "$json_mode" "getty@tty1.service" "skipped" "systemctl unavailable"
   fi
 
-  local missing_locale=""
-  if ! check_system_locale missing_locale; then
-    printf -v diag_msg "locale '%s' not generated — uncomment it in /etc/locale.gen, then sudo locale-gen" "$missing_locale"
-    diag_record_check "$json_mode" "System locale" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
+  diag_system_locale "$json_mode" || warnings=$((warnings + 1))
 
-  if ! check_kernel_modules diag_msg; then
-    diag_record_check "$json_mode" "Kernel modules" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
+  diag_kernel_modules "$json_mode" || warnings=$((warnings + 1))
 
   if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
     printf -v diag_msg 'graphical (%s — safe to install; current session will stay running)' "${WAYLAND_DISPLAY:-$DISPLAY}"
@@ -398,10 +390,8 @@ run_preflight_checks() {
   if [[ $pf_wayland_target -eq 0 && -z "$existing_de" && ${#detected_des[@]} -eq 0 && "$first_custom_type" == wayland ]]; then
     pf_wayland_target=1
   fi
-  if [[ $pf_wayland_target -eq 1 ]] && nvidia_drm_modeset_is_off; then
-    printf -v diag_msg 'nvidia_drm modeset is off — add nvidia_drm.modeset=1 to the kernel command line or an options line in /etc/modprobe.d'
-    diag_record_check "$json_mode" "NVIDIA DRM modeset" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
+  if [[ $pf_wayland_target -eq 1 ]]; then
+    diag_nvidia_drm_modeset "$json_mode" || warnings=$((warnings + 1))
   fi
   local pf_x11_target=0
   resolve_x11_target "$existing_de" "${detected_des[@]}" && pf_x11_target=1
