@@ -92,19 +92,20 @@ update_install_choices_keyring() {
 # a merge (login_pacnew_logged can, from pacman's log). Without a backup there is no proof either way,
 # so the answer is no.
 login_file_replaced_by_package() {
-  local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" sum backup_sum base="" owner
+  local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" sum backup_sum base="" owner qii=""
   sum="$(set -o pipefail; read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null | sha256sum)" || return 1
   backup_sum="$(set -o pipefail; read_pam_backup_file "$backup" "$preview" 2>/dev/null | sha256sum)" || return 1
   base="$(read_pam_state_file "$PAM_LOGIN_BASE_STATE" "$preview" 2>/dev/null)" || base=""
   [[ "$sum" != "$backup_sum" && "${sum%% *}" != "$base" ]] || return 1
   owner="$(pacman -Qqo -- "$LOGIN_FILE" 2>/dev/null)" && [[ -n "$owner" ]] || return 1
   if [[ -r "$LOGIN_FILE" ]]; then
-    grep -Fq -- "$LOGIN_FILE [unmodified]" < <(LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)
+    qii="$(LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)" || qii=""
   elif [[ $preview -eq 0 ]]; then
-    grep -Fq -- "$LOGIN_FILE [unmodified]" < <(sudo env LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)
+    qii="$(sudo env LC_ALL=C pacman -Qii -- "$owner" 2>/dev/null)" || qii=""
   else
     return 1
   fi
+  grep -Fq -- "$LOGIN_FILE [unmodified]" <<<"$qii"
 }
 
 # Convert the leading [stamp] of every log line in $1 to epoch seconds. GNU date reads an empty stamp as midnight.

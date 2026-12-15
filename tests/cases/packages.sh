@@ -5888,6 +5888,8 @@ if [[ "${1:-}" == -v ]]; then
 fi
 declare -A dir_modes=() file_modes=() file_inodes=()
 if [[ -n "${UPD_PRIV_ROOT:-}" && -d "$UPD_PRIV_ROOT" ]]; then
+  exec 9>"$UPD_PRIV_ROOT/.stub.lock"
+  flock 9
   for d in "$UPD_PRIV_ROOT"/*; do
     if [[ -d "$d" && ! -L "$d" && "$(stat -c %a -- "$d")" == 600 ]]; then
       dir_modes["$d"]=600
@@ -5902,7 +5904,7 @@ if [[ -n "${UPD_PRIV_ROOT:-}" && -d "$UPD_PRIV_ROOT" ]]; then
     fi
   done
 fi
-"$@"
+"$@" 9>&-
 rc=$?
 for f in "${!file_modes[@]}"; do
   if [[ -f "$f" && ! -L "$f" &&
@@ -6028,6 +6030,69 @@ EOF
     grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$upd_priv_login" ||
     grep -Fxq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$upd_priv_login"; then
     upd_priv_report+=" [000 pacnew second removal not kept: rc=$up_again_rc, out=$up_again]"
+  fi
+
+  # 5. login_file_replaced_by_package waits synchronously for sudo pacman -Qii and keeps return codes.
+  mkdir -p "$upd_priv/sync_bin"
+  cat >"$upd_priv/sync_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+"$UPD_PRIV_REAL_SUDO" "$@"
+rc=$?
+if [[ " $* " == *" -Qii "* ]]; then
+  sleep 0.1
+  : >"$UPD_PRIV_QII_DONE"
+fi
+exit "$rc"
+EOF
+  chmod +x "$upd_priv/sync_bin/sudo"
+  rm -f -- "$upd_priv_base" "$upd_priv/qii_done"
+  cp -- "$upd_priv/stock_login" "$upd_priv_login"
+  chmod 000 "$upd_priv_login" "$upd_priv_login.lightxdm.bak"
+  set +e
+  up_sync_out="$(env -u SHELLOPTS -u STUB_PACMAN_BACKUP -u STUB_PACMAN_EXIT \
+    PATH="$upd_priv/sync_bin:$STUB_BIN:$PATH" \
+    UPD_PRIV_ROOT="$upd_priv/root" UPD_PRIV_SUDO_LOG="$upd_priv_sudo_log" \
+    UPD_PRIV_REAL_SUDO="$upd_priv/bin/sudo" UPD_PRIV_QII_DONE="$upd_priv/qii_done" \
+    LOGIN_FILE="$upd_priv_login" PAM_LOGIN_BASE_STATE="$upd_priv_base" \
+    STUB_PACMAN_OWNER=util-linux STUB_PACMAN_STOCK="$upd_priv/stock_login" \
+    bash -c '
+      # shellcheck disable=SC1091
+      source "$1/install.sh"
+      set +e
+      login_file_replaced_by_package 0
+      rc=$?
+      [[ -f "$UPD_PRIV_QII_DONE" ]] && done=yes || done=no
+      printf "rc=%d done=%s\n" "$rc" "$done"
+    ' _ "$REPO_ROOT" 2>&1)"
+  set -e
+  if [[ "$up_sync_out" != "rc=0 done=yes" ]]; then
+    upd_priv_report+=" [sync sudo pacman -Qii: out=$up_sync_out]"
+  fi
+  set +e
+  : >"$upd_priv_sudo_log"
+  up_rc_out="$(env -u SHELLOPTS -u STUB_PACMAN_BACKUP -u STUB_PACMAN_STOCK -u STUB_PACMAN_EXIT \
+    PATH="$upd_priv/bin:$STUB_BIN:$PATH" \
+    UPD_PRIV_ROOT="$upd_priv/root" UPD_PRIV_SUDO_LOG="$upd_priv_sudo_log" \
+    LOGIN_FILE="$upd_priv_login" PAM_LOGIN_BASE_STATE="$upd_priv_base" \
+    STUB_PACMAN_OWNER=util-linux \
+    bash -c '
+      # shellcheck disable=SC1091
+      source "$1/install.sh"
+      set +e
+      STUB_PACMAN_STOCK="$2" login_file_replaced_by_package 1; p_rc=$?
+      p_sudo=$([[ -s "$UPD_PRIV_SUDO_LOG" ]] && echo yes || echo no)
+      STUB_PACMAN_BACKUP="$LOGIN_FILE [modified]" login_file_replaced_by_package 0; m_rc=$?
+      STUB_PACMAN_EXIT=1 login_file_replaced_by_package 0; e_rc=$?
+      chmod 644 "$LOGIN_FILE" "$LOGIN_FILE.lightxdm.bak"
+      STUB_PACMAN_STOCK="$2" login_file_replaced_by_package 1; rr_rc=$?
+      STUB_PACMAN_BACKUP="$LOGIN_FILE [modified]" login_file_replaced_by_package 1; rm_rc=$?
+      STUB_PACMAN_EXIT=1 login_file_replaced_by_package 1; re_rc=$?
+      printf "p=%d:%s m=%d e=%d rr=%d rm=%d re=%d\n" "$p_rc" "$p_sudo" "$m_rc" "$e_rc" "$rr_rc" "$rm_rc" "$re_rc"
+    ' _ "$REPO_ROOT" "$upd_priv/stock_login" 2>&1)"
+  set -e
+  chmod 644 "$upd_priv_login" "$upd_priv_login.lightxdm.bak" 2>/dev/null || true
+  if [[ "$up_rc_out" != "p=1:no m=1 e=1 rr=0 rm=1 re=1" ]]; then
+    upd_priv_report+=" [login_file_replaced_by_package rc: out=$up_rc_out]"
   fi
 fi
 
