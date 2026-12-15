@@ -221,6 +221,150 @@ doctor_check_autostart() {
   fi
 }
 
+# Boot and login checks (getty@tty1.service, display managers, systemd availability, autologin
+# and return-to-shell marker), updating run_doctor's locals through dynamic scope.
+doctor_check_boot() {
+  if command -v systemctl >/dev/null 2>&1; then
+    diag_tty1_getty "$json_mode" || issues=$((issues + 1))
+
+    if [[ -n "$dm_state_bad" ]]; then
+      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+        printf -v diag_msg '%s enabled (%s)' "${enabled_dms[*]}" "$dm_state_bad"
+      else
+        diag_msg="$dm_state_bad"
+      fi
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ -n "$dm_unit_what" ]]; then
+      # --fix stops until the unit file, mask or unrestorable link has been dealt with.
+      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
+      printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
+      # Like --fix, the manual command links external unit files back after disabling them.
+      # Only the install and --fix record the units for uninstall.
+      for dm_relink_unit in "${enabled_dms[@]}"; do
+        ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
+      done
+      [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
+      # --fix records the unit so uninstall.sh can re-enable it; without a matching saved desktop, name --de.
+      if [[ -n "$de" ]]; then
+        printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
+      else
+        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
+      fi
+      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    elif [[ $dm_state_unreadable -eq 1 ]]; then
+      printf -v diag_msg '%s: unknown (needs root)' "$DM_STATE_FILE"
+      diag_record_check "$json_mode" "Display managers" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
+    fi
+  else
+    diag_record_check "$json_mode" "systemd checks" "warn" "systemctl not available"
+    warnings=$((warnings + 1))
+  fi
+
+  local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
+  local auto_needs_root=0 auto_login_needs_root=0 auto_other_notes=() auto_warn
+  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+    [[ -n "$auto_line" ]] || continue
+    if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \(.*\)$ ]]; then
+      auto_state="enabled"
+      auto_user="${BASH_REMATCH[1]}"
+    elif [[ "$auto_line" == disabled ]]; then
+      auto_state="disabled"
+    elif [[ "$auto_line" == Warning:\ * ]]; then
+      auto_warnings+=("${auto_line#Warning: }")
+    elif [[ "$auto_line" == Note:\ * ]]; then
+      auto_notes+=("$auto_line")
+    fi
+  done <<<"$autologin_out"
+  local note_item
+  for note_item in "${auto_notes[@]}"; do
+    if autologin_note_needs_root "$note_item"; then
+      auto_needs_root=1
+    elif [[ "$note_item" == "Note: cannot read $LOGIN_FILE;"* ]]; then
+      auto_login_needs_root=1
+    else
+      auto_other_notes+=("${note_item#Note: }")
+    fi
+  done
+  local has_keyring_auto_warn=0
+  for auto_warn in "${auto_warnings[@]}"; do
+    if [[ "$auto_warn" == *"PAM keyring"* ]]; then
+      has_keyring_auto_warn=1
+      break
+    fi
+  done
+  local auto_details=("${auto_warnings[@]}")
+  if [[ "$auto_state" == enabled ]]; then
+    # An encrypted systemd-homed home is unlocked by the login password, which
+    # passwordless autologin never supplies; flag it even for drop-ins written
+    # before enable-autologin.sh learned to warn about it.
+    if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
+      local homed_cmd="$install_cmd --login-mode password$fix_de_arg$home_wait"
+      auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $homed_cmd")
+    fi
+    if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
+      if [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
+        printf -v diag_msg 'enabled for %s while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo %s --disable' "$auto_user" "$(script_cmd enable-autologin.sh)"
+        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        auto_state="handled"
+      else
+        auto_details+=("PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
+      fi
+    fi
+    if [[ "$auto_state" == enabled ]]; then
+      [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
+      [[ $auto_login_needs_root -eq 1 && -z "$pam_expected" && $keyring_configured -eq 0 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
+      [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
+      if [[ ${#auto_details[@]} -gt 0 ]]; then
+        local auto_joined=""
+        printf -v auto_joined '%s; ' "${auto_details[@]}"
+        printf -v diag_msg 'enabled for %s — %s' "$auto_user" "${auto_joined%; }"
+        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      else
+        printf -v diag_msg 'enabled for %s' "$auto_user"
+        diag_record_check "$json_mode" "Autologin" "ok" "$diag_msg"
+      fi
+    fi
+  elif [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 1 && $auto_login_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
+    printf -v diag_msg '%s: unknown (needs root)' "$AUTOLOGIN_DROPIN_DIR"
+    diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  else
+    [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
+    [[ $auto_login_needs_root -eq 1 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
+    [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
+    if [[ ${#auto_details[@]} -gt 0 ]]; then
+      local auto_joined=""
+      printf -v auto_joined '%s; ' "${auto_details[@]}"
+      printf -v diag_msg 'disabled — %s' "${auto_joined%; }"
+      diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Autologin" "ok" "disabled"
+    fi
+  fi
+
+  # The login hooks test the marker with -e. Under password login the shell it keeps is already
+  # authenticated, so a crashed screen locker or compositor exits to it; autologin opens one anyway.
+  if [[ -e "$HOME/.config/lightxdm/return-to-shell" && "$auto_state" == disabled && $auto_needs_root -eq 0 ]]; then
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    diag_record_check "$json_mode" "Return to shell" "warn" '~/.config/lightxdm/return-to-shell keeps TTY1 logged in after the desktop exits while TTY1 uses password login: a crashed screen locker or compositor exits to that authenticated shell — remove it unless you accept this: rm ~/.config/lightxdm/return-to-shell'
+    warnings=$((warnings + 1))
+  fi
+  return 0
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -1344,144 +1488,7 @@ run_doctor() {
     warnings=$((warnings + 1))
   fi
 
-  if command -v systemctl >/dev/null 2>&1; then
-    diag_tty1_getty "$json_mode" || issues=$((issues + 1))
-
-    if [[ -n "$dm_state_bad" ]]; then
-      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
-        printf -v diag_msg '%s enabled (%s)' "${enabled_dms[*]}" "$dm_state_bad"
-      else
-        diag_msg="$dm_state_bad"
-      fi
-      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
-      issues=$((issues + 1))
-    elif [[ -n "$dm_unit_what" ]]; then
-      # --fix stops until the unit file, mask or unrestorable link has been dealt with.
-      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
-      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
-      issues=$((issues + 1))
-    elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
-      local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
-      printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
-      # Like --fix, the manual command links external unit files back after disabling them.
-      # Only the install and --fix record the units for uninstall.
-      for dm_relink_unit in "${enabled_dms[@]}"; do
-        ! linked_unit_file "$dm_relink_unit.service" "" dm_relink_target || printf -v dm_relink '%s %q' "$dm_relink" "$dm_relink_target"
-      done
-      [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
-      # --fix records the unit so uninstall.sh can re-enable it; without a matching saved desktop, name --de.
-      if [[ -n "$de" ]]; then
-        printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
-      else
-        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
-      fi
-      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
-      issues=$((issues + 1))
-    elif [[ $dm_state_unreadable -eq 1 ]]; then
-      printf -v diag_msg '%s: unknown (needs root)' "$DM_STATE_FILE"
-      diag_record_check "$json_mode" "Display managers" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    else
-      diag_record_check "$json_mode" "Display managers" "ok" "none enabled"
-    fi
-  else
-    diag_record_check "$json_mode" "systemd checks" "warn" "systemctl not available"
-    warnings=$((warnings + 1))
-  fi
-
-  local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
-  local auto_needs_root=0 auto_login_needs_root=0 auto_other_notes=() auto_warn
-  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
-  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
-    [[ -n "$auto_line" ]] || continue
-    if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \(.*\)$ ]]; then
-      auto_state="enabled"
-      auto_user="${BASH_REMATCH[1]}"
-    elif [[ "$auto_line" == disabled ]]; then
-      auto_state="disabled"
-    elif [[ "$auto_line" == Warning:\ * ]]; then
-      auto_warnings+=("${auto_line#Warning: }")
-    elif [[ "$auto_line" == Note:\ * ]]; then
-      auto_notes+=("$auto_line")
-    fi
-  done <<<"$autologin_out"
-  local note_item
-  for note_item in "${auto_notes[@]}"; do
-    if autologin_note_needs_root "$note_item"; then
-      auto_needs_root=1
-    elif [[ "$note_item" == "Note: cannot read $LOGIN_FILE;"* ]]; then
-      auto_login_needs_root=1
-    else
-      auto_other_notes+=("${note_item#Note: }")
-    fi
-  done
-  local has_keyring_auto_warn=0
-  for auto_warn in "${auto_warnings[@]}"; do
-    if [[ "$auto_warn" == *"PAM keyring"* ]]; then
-      has_keyring_auto_warn=1
-      break
-    fi
-  done
-  local auto_details=("${auto_warnings[@]}")
-  if [[ "$auto_state" == enabled ]]; then
-    # An encrypted systemd-homed home is unlocked by the login password, which
-    # passwordless autologin never supplies; flag it even for drop-ins written
-    # before enable-autologin.sh learned to warn about it.
-    if [[ -n "$auto_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$auto_user" >/dev/null 2>&1; then
-      local homed_cmd="$install_cmd --login-mode password$fix_de_arg$home_wait"
-      auto_details+=("managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $homed_cmd")
-    fi
-    if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
-      if [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
-        printf -v diag_msg 'enabled for %s while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo %s --disable' "$auto_user" "$(script_cmd enable-autologin.sh)"
-        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-        warnings=$((warnings + 1))
-        auto_state="handled"
-      else
-        auto_details+=("PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
-      fi
-    fi
-    if [[ "$auto_state" == enabled ]]; then
-      [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
-      [[ $auto_login_needs_root -eq 1 && -z "$pam_expected" && $keyring_configured -eq 0 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
-      [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
-      if [[ ${#auto_details[@]} -gt 0 ]]; then
-        local auto_joined=""
-        printf -v auto_joined '%s; ' "${auto_details[@]}"
-        printf -v diag_msg 'enabled for %s — %s' "$auto_user" "${auto_joined%; }"
-        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-        warnings=$((warnings + 1))
-      else
-        printf -v diag_msg 'enabled for %s' "$auto_user"
-        diag_record_check "$json_mode" "Autologin" "ok" "$diag_msg"
-      fi
-    fi
-  elif [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 1 && $auto_login_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
-    printf -v diag_msg '%s: unknown (needs root)' "$AUTOLOGIN_DROPIN_DIR"
-    diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  else
-    [[ $auto_needs_root -eq 1 ]] && auto_details+=("$AUTOLOGIN_DROPIN_DIR: unknown (needs root)")
-    [[ $auto_login_needs_root -eq 1 ]] && auto_details+=("$LOGIN_FILE: unknown (needs root)")
-    [[ ${#auto_other_notes[@]} -gt 0 ]] && auto_details+=("${auto_other_notes[@]}")
-    if [[ ${#auto_details[@]} -gt 0 ]]; then
-      local auto_joined=""
-      printf -v auto_joined '%s; ' "${auto_details[@]}"
-      printf -v diag_msg 'disabled — %s' "${auto_joined%; }"
-      diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    else
-      diag_record_check "$json_mode" "Autologin" "ok" "disabled"
-    fi
-  fi
-
-  # The login hooks test the marker with -e. Under password login the shell it keeps is already
-  # authenticated, so a crashed screen locker or compositor exits to it; autologin opens one anyway.
-  if [[ -e "$HOME/.config/lightxdm/return-to-shell" && "$auto_state" == disabled && $auto_needs_root -eq 0 ]]; then
-    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-    diag_record_check "$json_mode" "Return to shell" "warn" '~/.config/lightxdm/return-to-shell keeps TTY1 logged in after the desktop exits while TTY1 uses password login: a crashed screen locker or compositor exits to that authenticated shell — remove it unless you accept this: rm ~/.config/lightxdm/return-to-shell'
-    warnings=$((warnings + 1))
-  fi
+  doctor_check_boot
 
   doctor_check_environment
 
