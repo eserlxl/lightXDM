@@ -921,6 +921,9 @@ EOF
 cat >"$doctor_bin/getent" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == passwd ]]; then
+  if [[ -n "${DOCTOR_GETENT_FAIL_USER:-}" && "${2:-}" == "$DOCTOR_GETENT_FAIL_USER" ]]; then
+    exit "${DOCTOR_GETENT_FAIL_RC:-2}"
+  fi
   printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
 fi
 EOF
@@ -2279,6 +2282,52 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ "$doc_out" != *"Autologin: ok (disabled)"* || "$doc_out" == *"Return to shell"* ]]; then
   doctor_ok=0
   doctor_report+=" return-to-shell-absent rc=$doc_rc out=[$doc_out];"
+fi
+
+# Autologin targeting a missing account (getent rc 2) fails the Autologin check and exits 1;
+# an unreachable directory service (getent rc 3) warns without failing.
+reset_doctor_gnome_fixture
+rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+chmod 755 "$doctor_home/.xinitrc"
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$doctor_etc/pam.d/login"
+cat >"$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --noclear --autologin missinguser %I $TERM
+EOF
+doc_rc=0
+doc_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC=2 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_rc=0
+doc_js_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC=2 run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_auto_miss.err")" || doc_js_rc=$?
+if [[ $doc_rc -ne 1 || $doc_js_rc -ne 1 || -s "$doctor_dir/doc_auto_miss.err" ||
+  "$doc_out" != *"Autologin: FAIL (enabled for missinguser — autologin account 'missinguser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable)"* ||
+  "$doc_out" != *"Doctor: FAIL (1 issue(s) found above)"* ]] ||
+  ! JSON_OUT="$doc_js_out" EXP_CMD="$CMD_AUTOLOGIN" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is False and d["status"] == "fail" and d["issues"] == 1 and d["warnings"] == 0, d
+checks = {c["name"]: c for c in d["checks"]}
+auto = checks["Autologin"]
+assert auto["status"] == "fail", auto
+assert auto["detail"] == (
+    f"enabled for missinguser — autologin account 'missinguser' does not exist; "
+    f"TTY1 cannot log in — disable with: sudo {os.environ['EXP_CMD']} --disable"
+), auto
+PY
+then
+  doctor_ok=0
+  doctor_report+=" autologin-missing-account rc=$doc_rc/$doc_js_rc err=$(cat "$doctor_dir/doc_auto_miss.err") out=[$doc_out] js=[$doc_js_out];"
+fi
+
+doc_rc=0
+doc_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC=3 run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 ||
+  "$doc_out" != *"Autologin: WARN (enabled for missinguser — could not verify autologin account 'missinguser' (getent exited 3).)"* ||
+  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-getent-rc3 rc=$doc_rc out=[$doc_out];"
 fi
 
 # Root-only unreadable PAM/autologin degrade softly to unknown (needs root)
@@ -6519,6 +6568,28 @@ if [[ $state_fault_ok -eq 1 ]]; then
   pass "--update, --recover and a bare --fix name a symlinked, non-directory or unsearchable state path and a non-regular or unreadable install-choices (as --status does once), and then a state directory they cannot write, before a non-regular install-choices in it (as --pam-only, --login-mode and --doctor do, and --status, also with a symlinked or desktop-less install-choices there and under the home); --doctor and --fix fail on an unsearchable state directory or a file in its place (--fix with the same message line under bash -x); an XDG_STATE_HOME at or below a system directory the user cannot fix (/, /root) is pointed elsewhere; a relative XDG_STATE_HOME uses the home default, and a symlinked install-choices, even to a directory, an ask for an install"
 else
   fail "hidden install-choices paths:$state_fault_report"
+fi
+
+# --login-mode password --dry-run plans to disable a lightXDM autologin drop-in whose account is missing
+# (getent exit 2) and suppresses the "autologin account" warning because --disable removes the drop-in.
+reset_doctor_gnome_fixture
+chmod 755 "$doctor_etc/lightxdm"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$doctor_etc/lightxdm/owner-uid"
+chmod 644 "$doctor_etc/lightxdm/owner-uid"
+cat >"$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --noclear --autologin missinguser %I $TERM
+EOF
+lm_miss_rc=0
+lm_miss_out="$(MACHINE_OWNER_FILE="$doctor_etc/lightxdm/owner-uid" DOCTOR_GETENT_FAIL_USER=missinguser \
+  DOCTOR_GETENT_FAIL_RC=2 run_doctor_cmd --login-mode password --dry-run 2>&1)" || lm_miss_rc=$?
+if [[ $lm_miss_rc -eq 0 && ! -e "$doctor_dir/sudo.log" &&
+  "$lm_miss_out" == *"TTY1 autologin: disable ($doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf)"* &&
+  "$lm_miss_out" != *"autologin account"* ]]; then
+  pass "install.sh --login-mode password --dry-run disables a missing-account autologin drop-in without warning about the account"
+else
+  fail "install.sh --login-mode password --dry-run missing autologin account (rc=$lm_miss_rc): $lm_miss_out"
 fi
 
 # ---------------------------------------------------------------------------

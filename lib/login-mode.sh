@@ -445,8 +445,9 @@ configure_password_login() {
       if [[ "$auto_line" =~ ^enabled\ for\ [^[:space:]]+\ \((.*)\)$ ]]; then
         auto_file="${BASH_REMATCH[1]}"
       elif [[ "$auto_line" == Warning:\ * ]]; then
-        # --disable removes these drop-ins, and a later ExecStart= only matters while autologin stays on.
+        # --disable removes these drop-ins, so an unusable autologin account or a later ExecStart= only matters while autologin stays on.
         [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
+          "$auto_line" == "Warning: autologin account "* ||
           "$auto_line" == *"overrides autologin with a later ExecStart="* ||
           "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf still enables autologin." ]] && continue
         if [[ "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/override.conf still enables autologin." ]] &&

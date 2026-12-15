@@ -288,7 +288,7 @@ doctor_check_boot() {
   fi
 
   local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
-  local auto_needs_root=0 auto_login_needs_root=0 auto_other_notes=() auto_warn
+  local auto_needs_root=0 auto_login_needs_root=0 auto_account_fail=0 auto_other_notes=() auto_warn
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
   while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
     [[ -n "$auto_line" ]] || continue
@@ -297,6 +297,9 @@ doctor_check_boot() {
       auto_user="${BASH_REMATCH[1]}"
     elif [[ "$auto_line" == disabled ]]; then
       auto_state="disabled"
+    elif [[ "$auto_line" == "Warning: autologin account "* ]]; then
+      auto_warnings+=("${auto_line#Warning: }")
+      auto_account_fail=1
     elif [[ "$auto_line" == Warning:\ * ]]; then
       auto_warnings+=("${auto_line#Warning: }")
     elif [[ "$auto_line" == Note:\ * ]]; then
@@ -347,8 +350,13 @@ doctor_check_boot() {
         local auto_joined=""
         printf -v auto_joined '%s; ' "${auto_details[@]}"
         printf -v diag_msg 'enabled for %s — %s' "$auto_user" "${auto_joined%; }"
-        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-        warnings=$((warnings + 1))
+        if [[ $auto_account_fail -eq 1 ]]; then
+          diag_record_check "$json_mode" "Autologin" "fail" "$diag_msg"
+          issues=$((issues + 1))
+        else
+          diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+        fi
       else
         printf -v diag_msg 'enabled for %s' "$auto_user"
         diag_record_check "$json_mode" "Autologin" "ok" "$diag_msg"

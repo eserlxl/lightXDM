@@ -247,7 +247,9 @@ preview_shared_uninstall() {
       autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
       while IFS= read -r status_line || [[ -n "$status_line" ]]; do
         if [[ "$status_line" == Warning:* ]]; then
-          if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ]]; then
+          # Uninstall removes the autologin drop-ins, so a later ExecStart= or an unusable account no longer matters.
+          if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ||
+            "$status_line" == "Warning: autologin account "* ]]; then
             continue
           fi
           skip_warn=0

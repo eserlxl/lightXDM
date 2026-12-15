@@ -165,6 +165,52 @@ verify_tty1_login() {
   return 1
 }
 
+# Check whether passwd account $1 can be used for TTY1 autologin.
+# Return 0 when valid (writing its numeric UID to $3 if given), 1 when the account cannot be used
+# (writing the problem phrase to $2), or 2 when getent failed for another reason (writing a Note
+# detail to $2).
+autologin_account_problem() {
+  local LC_ALL=C _aap_user="$1" _aap_out_var="$2" _aap_uid_var="${3:-}"
+  local _aap_entry="" _aap_rc=0 _aap_name="" _aap_uid="" _aap_shell=""
+  printf -v "$_aap_out_var" ''
+  [[ -z "$_aap_uid_var" ]] || printf -v "$_aap_uid_var" ''
+
+  _aap_entry="$(getent passwd "$_aap_user" 2>/dev/null)" || _aap_rc=$?
+  if [[ $_aap_rc -ne 0 ]]; then
+    if [[ $_aap_rc -eq 2 ]]; then
+      printf -v "$_aap_out_var" '%s' "does not exist"
+      return 1
+    fi
+    printf -v "$_aap_out_var" "could not verify autologin account '%s' (getent exited %d)." "$_aap_user" "$_aap_rc"
+    return 2
+  fi
+
+  _aap_entry="${_aap_entry%%$'\n'*}"
+  IFS=: read -r _aap_name _ _aap_uid _ _ _ _aap_shell _ <<<"$_aap_entry" || true
+
+  if [[ -z "$_aap_name" || "$_aap_name" != "$_aap_user" ]]; then
+    if [[ -n "$_aap_name" ]]; then
+      printf -v "$_aap_out_var" "does not match passwd entry '%s'" "$_aap_name"
+    else
+      printf -v "$_aap_out_var" '%s' "does not exist"
+    fi
+    return 1
+  fi
+
+  if [[ ! "$_aap_uid" =~ ^[0-9]+$ || "$_aap_uid" =~ ^0+$ ]]; then
+    printf -v "$_aap_out_var" '%s' "is root (UID 0)"
+    return 1
+  fi
+
+  if [[ "$_aap_shell" == *nologin || "$_aap_shell" == *false ]]; then
+    printf -v "$_aap_out_var" "has non-interactive shell '%s'" "$_aap_shell"
+    return 1
+  fi
+
+  [[ -z "$_aap_uid_var" ]] || printf -v "$_aap_uid_var" '%s' "$_aap_uid"
+  return 0
+}
+
 show_status() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
@@ -209,6 +255,24 @@ show_status() {
       echo "enabled for $target_user ($status_file)"
     else
       echo "disabled"
+    fi
+  fi
+  if [[ -n "$status_file" ]]; then
+    local account_problem="" account_rc=0
+    autologin_account_problem "$target_user" account_problem || account_rc=$?
+    if [[ $account_rc -eq 1 ]]; then
+      local account_warn=""
+      account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: sudo $(script_cmd enable-autologin.sh) --disable"
+      warnings+=("$account_warn")
+      if [[ $json_mode -eq 0 ]]; then
+        echo "$account_warn"
+      fi
+    elif [[ $account_rc -ne 0 ]]; then
+      local account_note="Note: $account_problem"
+      notes+=("$account_note")
+      if [[ $json_mode -eq 0 ]]; then
+        echo "$account_note" >&2
+      fi
     fi
   fi
   for file in "$OVERRIDE_DIR"/*.conf; do
@@ -540,30 +604,20 @@ change_autologin() {
   local target_user
   target_user="$1"
 
-  local passwd_entry
-  if ! passwd_entry="$(getent passwd "$target_user")"; then
-    echo "User '$target_user' does not exist."
-    exit 1
-  fi
-  passwd_entry="$(printf '%s\n' "$passwd_entry" | head -n 1)"
-
-  local pw_name pw_uid pw_shell
-  pw_name="$(printf '%s\n' "$passwd_entry" | cut -d: -f1)"
-  pw_uid="$(printf '%s\n' "$passwd_entry" | cut -d: -f3)"
-  pw_shell="$(printf '%s\n' "$passwd_entry" | cut -d: -f7)"
-
-  if [[ "$pw_name" != "$target_user" ]]; then
-    echo "User '$target_user' does not exist."
-    exit 1
-  fi
-
-  if [[ ! "$pw_uid" =~ ^[0-9]+$ || "$pw_uid" =~ ^0+$ ]]; then
-    echo "Refusing to enable autologin for root (UID 0)."
-    exit 1
-  fi
-
-  if [[ "$pw_shell" == *nologin || "$pw_shell" == *false ]]; then
-    echo "User '$target_user' has non-interactive shell '$pw_shell'."
+  local account_problem="" account_rc=0 pw_uid=""
+  autologin_account_problem "$target_user" account_problem pw_uid || account_rc=$?
+  if [[ $account_rc -ne 0 ]]; then
+    case "$account_problem" in
+      "is root (UID 0)")
+        echo "Refusing to enable autologin for root (UID 0)."
+        ;;
+      "has non-interactive shell "*)
+        echo "User '$target_user' $account_problem."
+        ;;
+      *)
+        echo "User '$target_user' does not exist."
+        ;;
+    esac
     exit 1
   fi
 

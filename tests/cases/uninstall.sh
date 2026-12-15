@@ -614,13 +614,31 @@ fi
 
 # Status runs directly, without unshare -r, so normal users exercise the read-only path.
 status_dir="$TMP_DIR/autologin_status"
-for status_case in disabled missing enabled enabled-equals enabled-short legacy both foreign foreign-equals foreign-short foreign-reset bare-flag later kwallet gnome commented reset keyring-disabled foreign-keyring reset-legacy; do
+status_getent_bin="$TMP_DIR/autologin_status_bin"
+mkdir -p "$status_getent_bin"
+cat >"$status_getent_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  case "${STUB_AUTOLOGIN_GETENT:-valid}" in
+    valid) printf '%s:x:1000:1000::/home/%s:/bin/bash\n' "$2" "$2"; exit 0 ;;
+    missing) exit 2 ;;
+    renamed) printf 'renamed_other:x:1000:1000::/home/renamed_other:/bin/bash\n'; exit 0 ;;
+    nologin) printf '%s:x:1000:1000::/home/%s:/usr/bin/nologin\n' "$2" "$2"; exit 0 ;;
+    uid0) printf '%s:x:0:0::/root:/bin/bash\n' "$2"; exit 0 ;;
+    rc3) exit 3 ;;
+  esac
+fi
+exit 2
+EOF
+chmod +x "$status_getent_bin/getent"
+for status_case in disabled missing enabled enabled-equals enabled-short legacy both foreign foreign-equals foreign-short foreign-reset bare-flag later kwallet gnome commented reset keyring-disabled foreign-keyring reset-legacy account-missing account-renamed account-nologin account-uid0 account-rc3; do
   rm -rf "$status_dir"
   mkdir -p "$status_dir/getty.d"
   printf '# PAM login\n' >"$status_dir/login"
   expected_status="disabled"
+  status_getent_mode="valid"
   case "$status_case" in
-    enabled|both|later|kwallet|gnome|commented|reset|reset-legacy)
+    enabled|both|later|kwallet|gnome|commented|reset|reset-legacy|account-missing|account-renamed|account-nologin|account-uid0|account-rc3)
       # shellcheck disable=SC2016  # $TERM is literal systemd syntax
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$status_dir/getty.d/lightxdm-autologin.conf"
       expected_status="enabled for testuser ($status_dir/getty.d/lightxdm-autologin.conf)"
@@ -696,11 +714,16 @@ for status_case in disabled missing enabled enabled-equals enabled-short legacy 
       printf '[Service]\nExecStart=/usr/bin/agetty tty1\n' >"$status_dir/getty.d/00-earlier.conf"
       printf '# ExecStart=/usr/bin/agetty --autologin ignored tty1\n' >"$status_dir/getty.d/zz-commented.conf"
       ;;
+    account-*)
+      status_getent_mode="${status_case#account-}"
+      ;;
   esac
   : >"$STUB_LOG"
   status_before="$(find "$status_dir" -printf '%P %y %m %s %T@ %C@ %l\n' -type f -exec sha256sum {} \; | LC_ALL=C sort)"
   set +e
-  output="$(env OVERRIDE_DIR="$status_dir/getty.d" LOGIN_FILE="$status_dir/login" bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
+  output="$(env PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT="$status_getent_mode" \
+    OVERRIDE_DIR="$status_dir/getty.d" LOGIN_FILE="$status_dir/login" \
+    bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
   status=$?
   set -e
   status_after="$(find "$status_dir" -printf '%P %y %m %s %T@ %C@ %l\n' -type f -exec sha256sum {} \; | LC_ALL=C sort)"
@@ -741,8 +764,38 @@ for status_case in disabled missing enabled enabled-equals enabled-short legacy 
         status_warnings_ok=1
       fi
       ;;
+    account-missing)
+      if [[ "$output" == *"Warning: autologin account 'testuser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+        "$output" != *"Note:"* ]]; then
+        status_warnings_ok=1
+      fi
+      ;;
+    account-renamed)
+      if [[ "$output" == *"Warning: autologin account 'testuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+        "$output" != *"Note:"* ]]; then
+        status_warnings_ok=1
+      fi
+      ;;
+    account-nologin)
+      if [[ "$output" == *"Warning: autologin account 'testuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+        "$output" != *"Note:"* ]]; then
+        status_warnings_ok=1
+      fi
+      ;;
+    account-uid0)
+      if [[ "$output" == *"Warning: autologin account 'testuser' is root (UID 0); TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+        "$output" != *"Note:"* ]]; then
+        status_warnings_ok=1
+      fi
+      ;;
+    account-rc3)
+      if [[ "$output" != *"Warning:"* &&
+        "$output" == *"Note: could not verify autologin account 'testuser' (getent exited 3)."* ]]; then
+        status_warnings_ok=1
+      fi
+      ;;
     *)
-      if [[ "$output" != *"Warning:"* ]]; then
+      if [[ "$output" != *"Warning:"* && "$output" != *"Note:"* ]]; then
         status_warnings_ok=1
       fi
       ;;
@@ -1115,10 +1168,10 @@ cat >"$auto_json_dir/getty.d/zz-later.conf" <<'EOF'
 ExecStart=/usr/bin/agetty tty1
 EOF
 set +e
-auto_en_out="$(env OVERRIDE_DIR="$auto_json_dir/getty.d" LOGIN_FILE="$auto_json_dir/login_keyring" \
+auto_en_out="$(env PATH="$status_getent_bin:$PATH" OVERRIDE_DIR="$auto_json_dir/getty.d" LOGIN_FILE="$auto_json_dir/login_keyring" \
   bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/err")"
 auto_en_rc=$?
-auto_bin_out="$(cd / && env LIGHTXDM_DIR="$REPO_ROOT" OVERRIDE_DIR="$auto_json_dir/getty.d" LOGIN_FILE="$auto_json_dir/login_plain" \
+auto_bin_out="$(cd / && env PATH="$status_getent_bin:$PATH" LIGHTXDM_DIR="$REPO_ROOT" OVERRIDE_DIR="$auto_json_dir/getty.d" LOGIN_FILE="$auto_json_dir/login_plain" \
   "$REPO_ROOT/bin/lightxdm-autologin" --status --json 2>"$auto_json_dir/bin.err")"
 auto_bin_rc=$?
 set -e
@@ -1136,6 +1189,7 @@ assert d["dropin_files"] == [f"{gd}/00-foreign.conf", f"{gd}/lightxdm-autologin.
 assert any("00-foreign.conf still enables autologin." in w for w in d["warnings"]), d
 assert any("zz-later.conf overrides autologin" in w for w in d["warnings"]), d
 assert any("PAM keyring unlock is configured" in w for w in d["warnings"]), d
+assert not any("autologin account" in w for w in d["warnings"]), d
 assert d["notes"] == [], d
 ' "$auto_en_out" "$auto_json_dir/getty.d"; then
   auto_json_report+=" [enabled-warnings: rc=$auto_en_rc err=$(cat "$auto_json_dir/err") out=$auto_en_out]"
@@ -1154,16 +1208,55 @@ cat >"$auto_json_dir/weird \"dir/lightxdm-autologin.conf" <<'EOF'
 [Service]
 ExecStart=-/usr/bin/agetty -a short_user tty1
 EOF
-auto_weird_out="$(env OVERRIDE_DIR="$auto_json_dir/weird \"dir" LOGIN_FILE="$auto_json_dir/login_plain" \
+auto_weird_out="$(env PATH="$status_getent_bin:$PATH" OVERRIDE_DIR="$auto_json_dir/weird \"dir" LOGIN_FILE="$auto_json_dir/login_plain" \
   bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/weird.err")"
 if [[ -s "$auto_json_dir/weird.err" ]] ||
   ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["state"] == "enabled" and d["user"] == "short_user" and d["override_dir"] == sys.argv[2], d
+assert d["warnings"] == [] and d["notes"] == [], d
 ' "$auto_weird_out" "$auto_json_dir/weird \"dir"; then
   auto_json_report+=" [weird-path: err=$(cat "$auto_json_dir/weird.err") out=$auto_weird_out]"
 fi
+
+# 2b) Account recheck in --status --json: missing (rc 2), renamed, nologin, uid 0 warn; rc 3 adds a Note only
+mkdir -p "$auto_json_dir/account.d"
+# shellcheck disable=SC2016  # $TERM is literal systemd syntax
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin checkuser --noclear %%I $TERM\n' >"$auto_json_dir/account.d/lightxdm-autologin.conf"
+for auto_acct_spec in \
+  "valid|none|" \
+  "missing|warn|Warning: autologin account 'checkuser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
+  "renamed|warn|Warning: autologin account 'checkuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
+  "nologin|warn|Warning: autologin account 'checkuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
+  "uid0|warn|Warning: autologin account 'checkuser' is root (UID 0); TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
+  "rc3|note|Note: could not verify autologin account 'checkuser' (getent exited 3)."; do
+  IFS='|' read -r auto_acct_mode auto_acct_kind auto_acct_msg <<<"$auto_acct_spec"
+  set +e
+  auto_acct_out="$(env PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT="$auto_acct_mode" \
+    OVERRIDE_DIR="$auto_json_dir/account.d" LOGIN_FILE="$auto_json_dir/login_plain" \
+    bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/acct.err")"
+  auto_acct_rc=$?
+  set -e
+  if [[ $auto_acct_rc -ne 0 || -s "$auto_json_dir/acct.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+kind, msg = sys.argv[2], sys.argv[3]
+assert d["mode"] == "autologin-status", d
+assert d["state"] == "enabled" and d["user"] == "checkuser", d
+if kind == "none":
+    assert d["warnings"] == [] and d["notes"] == [], d
+elif kind == "warn":
+    assert d["warnings"] == [msg] and d["notes"] == [], d
+elif kind == "note":
+    assert d["warnings"] == [] and d["notes"] == [msg], d
+else:
+    raise AssertionError(f"unexpected kind: {kind}")
+' "$auto_acct_out" "$auto_acct_kind" "$auto_acct_msg"; then
+    auto_json_report+=" [account-$auto_acct_mode: rc=$auto_acct_rc err=$(cat "$auto_json_dir/acct.err") out=$auto_acct_out]"
+  fi
+done
 
 # 3) Unreadable OVERRIDE_DIR, drop-in, and unsearchable LOGIN_FILE -> unknown-needs-root / null keyring, empty stderr
 if [[ $EUID -ne 0 ]]; then
@@ -1174,16 +1267,16 @@ if [[ $EUID -ne 0 ]]; then
   chmod 000 "$auto_json_dir/priv_dropin/lightxdm-autologin.conf" "$auto_json_dir/priv_pamd"
 
   set +e
-  unr_dropin_json="$(env OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
+  unr_dropin_json="$(env PATH="$status_getent_bin:$PATH" OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/unr1.err")"
   unr_dropin_rc=$?
   chmod 000 "$auto_json_dir/priv_dropin"
-  unr_dir_json="$(env OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
+  unr_dir_json="$(env PATH="$status_getent_bin:$PATH" OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/unr2.err")"
   unr_dir_rc=$?
   chmod 755 "$auto_json_dir/priv_dropin"
   chmod 644 "$auto_json_dir/priv_dropin/lightxdm-autologin.conf"
-  unr_login_json="$(env OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
+  unr_login_json="$(env PATH="$status_getent_bin:$PATH" OVERRIDE_DIR="$auto_json_dir/priv_dropin" LOGIN_FILE="$auto_json_dir/priv_pamd/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status --json 2>"$auto_json_dir/unr3.err")"
   unr_login_rc=$?
   set -e
