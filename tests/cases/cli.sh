@@ -9421,7 +9421,7 @@ else
 fi
 rm -rf "$TMP_DIR/session_journal_cli"
 
-# --- Table-driven exclusive-mode allowlist verdicts (all 20 modes x all 36 parse_install_args options) ---
+# --- Table-driven exclusive-mode allowlist verdicts (all 22 modes x all 36 parse_install_args options) ---
 exclusive_mode_verdicts_case() (
   local root="$TMP_DIR/exclusive_mode_verdicts"
   local fixture="$REPO_ROOT/tests/cases/cli-exclusive-mode-verdicts.tsv"
@@ -9585,6 +9585,56 @@ mapfile -t parsed_opts < <(
   ' "$REPO_ROOT/install.sh"
 )
 
+# 1b) Derive guarded modes from every only_options_seen call in install.sh (skipping its definition).
+declare -A parsed_opt_by_flag=()
+for parsed_opt in "${parsed_opts[@]}"; do
+  opt_flag="${parsed_opt%% *}"
+  if [[ -z "${parsed_opt_by_flag[$opt_flag]+x}" ]]; then
+    parsed_opt_by_flag["$opt_flag"]="$parsed_opt"
+  fi
+done
+mapfile -t guarded_mode_flags < <(
+  LC_ALL=C awk '
+    in_heredoc {
+      line = $0
+      if (heredoc_tab) sub(/^\t+/, "", line)
+      if (line == heredoc_end) in_heredoc = 0
+      next
+    }
+    /^[[:space:]]*#/ { next }
+    /(^|[^<])<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
+      s = $0
+      heredoc_tab = (s ~ /<<-/)
+      sub(/^.*<<-?/, "", s)
+      gsub(/[\047"[:space:]]/, "", s)
+      heredoc_end = s
+      in_heredoc = 1
+      next
+    }
+    /^[[:space:]]*(function[[:space:]]+)?only_options_seen[[:space:]]*\(\)/ { next }
+    {
+      if (match($0, /(^|[[:space:]!&|;(])only_options_seen[[:space:]]+--[A-Za-z0-9-]+([[:space:]|&;)]|$)/)) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/^.*only_options_seen[[:space:]]+/, "", s)
+        sub(/[[:space:]|&;)]$/, "", s)
+        if (!seen[s]++) print s
+      }
+    }
+  ' "$REPO_ROOT/install.sh"
+)
+declare -a guarded_modes=()
+for mode_flag in "${guarded_mode_flags[@]}"; do
+  if [[ -z "${parsed_opt_by_flag[$mode_flag]+x}" ]]; then
+    printf 'UNKNOWN_GUARDED_MODE: %s\n' "$mode_flag"
+    exit 1
+  fi
+  guarded_modes+=("${parsed_opt_by_flag[$mode_flag]}")
+done
+if (( ${#guarded_modes[@]} == 0 )); then
+  echo "EMPTY_GUARDED_MODES"
+  exit 1
+fi
+
 # 2) Direct unit checks on record_seen_opt / only_options_seen and repeated allowed flags.
 seen_opts=()
 if ! only_options_seen --status --json; then
@@ -9679,13 +9729,22 @@ if [[ "${LIGHTXDM_REGEN_VERDICTS:-0}" == "1" ]]; then
   fi
   declare -a regen_modes=()
   declare -A seen_regen_modes=()
+  declare -A seen_regen_mode_flags=()
   while IFS=$'\t' read -r mode_str _ || [[ -n "$mode_str" ]]; do
     [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
     if [[ -z "${seen_regen_modes[$mode_str]+x}" ]]; then
       seen_regen_modes["$mode_str"]=1
+      seen_regen_mode_flags["${mode_str%% *}"]=1
       regen_modes+=("$mode_str")
     fi
   done <"$EXCL_MAT_FIXTURE"
+  for guarded_mode in "${guarded_modes[@]}"; do
+    guarded_flag="${guarded_mode%% *}"
+    if [[ -z "${seen_regen_mode_flags[$guarded_flag]+x}" ]]; then
+      seen_regen_mode_flags["$guarded_flag"]=1
+      regen_modes+=("$guarded_mode")
+    fi
+  done
   if (( ${#regen_modes[@]} == 0 || ${#parsed_opts[@]} == 0 )); then
     printf 'EMPTY_REGEN_INPUT: modes=%d opts=%d\n' "${#regen_modes[@]}" "${#parsed_opts[@]}"
     exit 1
@@ -9711,11 +9770,13 @@ fi
 
 # 3) Walk every saved (mode x option) verdict row and compare rc, sudo, and first refusal line.
 declare -A seen_fixture_opts=()
+declare -A seen_fixture_modes=()
 checked=0
 mismatches=0
 while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
   [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
   seen_fixture_opts["$opt_str"]=1
+  seen_fixture_modes["${mode_str%% *}"]=1
   run_verdict_row "$mode_str" "$opt_str"
 
   row_ok=1
@@ -9744,6 +9805,14 @@ done <"$EXCL_MAT_FIXTURE"
 for parsed_opt in "${parsed_opts[@]}"; do
   if [[ -z "${seen_fixture_opts[$parsed_opt]+x}" ]]; then
     printf 'MISSING_FIXTURE_OPT: %s\n' "$parsed_opt"
+    mismatches=$((mismatches + 1))
+  fi
+done
+
+for guarded_mode in "${guarded_modes[@]}"; do
+  guarded_flag="${guarded_mode%% *}"
+  if [[ -z "${seen_fixture_modes[$guarded_flag]+x}" ]]; then
+    printf 'MISSING_FIXTURE_MODE: %s\n' "$guarded_mode"
     mismatches=$((mismatches + 1))
   fi
 done

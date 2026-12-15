@@ -24,13 +24,15 @@ matches the git history.
 ## Adding an install option
 
 When adding an option to `parse_install_args` in `install.sh`, add it to the `only_options_seen`
-allowlist of any exclusive or standalone mode that should accept it, then regenerate the verdict
+allowlist of any exclusive or standalone mode that should accept it (a new mode guarded by
+`only_options_seen` is picked up automatically by regeneration), then regenerate the verdict
 table in `tests/cases/cli-exclusive-mode-verdicts.tsv` with
 `LIGHTXDM_REGEN_VERDICTS=1 bash tests/run.sh` (or run `exclusive_mode_verdicts_case` in
 `tests/cases/cli.sh` alone with `LIGHTXDM_REGEN_VERDICTS=1`). Review the diff in
 `tests/cases/cli-exclusive-mode-verdicts.tsv` — new rows should be refusals unless a mode is meant
 to accept the option — and commit the updated table with the change; normal `bash tests/run.sh`
-runs fail with `MISSING_FIXTURE_OPT` until the table covers every option in `parse_install_args`.
+runs fail with `MISSING_FIXTURE_OPT` or `MISSING_FIXTURE_MODE` until the table covers every option
+in `parse_install_args` and every `only_options_seen`-guarded mode.
 
 ## Project Structure
 ```
