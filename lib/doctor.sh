@@ -78,14 +78,14 @@ doctor_check_environment() {
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_fix=""
     if [[ "$(autostart_delay_state)" == ignored ]]; then
       if [[ -L "$delay_file" ]]; then
-        printf -v delay_fix 'replace the link with a regular file: rm -- %q && echo 5 > ~/.config/lightxdm/autostart-delay' "$delay_file"
+        delay_fix="replace the link: $install_cmd --autostart-delay off$home_wait, then $install_cmd --autostart-delay 5"
       elif [[ ! -f "$delay_file" ]]; then
         delay_fix="move it aside: $(move_aside_cmd "$delay_file" .off)"
       elif [[ ! -r "$delay_file" ]]; then
         perm_fix u+r "$delay_file"
         delay_fix="$PERM_ADVICE"
       else
-        delay_fix='fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it'
+        delay_fix="fix with: $install_cmd --autostart-delay 5$home_wait (or --autostart-delay off)"
       fi
       printf -v diag_msg '%s is ignored: its first line must be a whole number of seconds from 1 to 30 — %s' "$delay_file" "$delay_fix"
       diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"

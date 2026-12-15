@@ -3034,7 +3034,7 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
       ;;
     delay-0 | delay-31)
       printf '%s\n' "${doc_hook_case#delay-}" >"$doc_hook_delay"
-      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}fix with: echo 5 > ~/.config/lightxdm/autostart-delay, or remove it"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}fix with: $CMD_INSTALL --autostart-delay 5 (or --autostart-delay off)"
       ;;
     delay-unreadable)
       [[ $EUID -ne 0 ]] || continue
@@ -3045,7 +3045,7 @@ for doc_hook_case in wrapper-0644 wrapper-symlink wrapper-dir delay-0 delay-31 d
     delay-symlink)
       printf '5\n' >"$doc_hook_target"
       ln -s "$doc_hook_target" "$doc_hook_delay"
-      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}replace the link with a regular file: rm -- $doc_hook_delay_q && echo 5 > ~/.config/lightxdm/autostart-delay"
+      doc_hook_name="Auto-start delay" doc_hook_detail="${doc_hook_delay_head}replace the link: $CMD_INSTALL --autostart-delay off, then $CMD_INSTALL --autostart-delay 5"
       ;;
     delay-dir)
       mkdir "$doc_hook_delay"
@@ -9277,3 +9277,313 @@ else
   fail "install.sh --status session-journal reproduce_args: $status_journal_repro_out"
 fi
 rm -rf "$TMP_DIR/status_session_journal_reproduce"
+
+# ---------------------------------------------------------------------------
+# --doctor Auto-start delay remedies name --autostart-delay for symlink and
+# invalid-line files, keep unreadable/non-regular remedies unchanged, append
+# the Home directory wait clause when Home fails, and applying the printed
+# commands clears the warning while keeping exit status 0.
+# ---------------------------------------------------------------------------
+doctor_autostart_delay_remedy_case() (
+  local root="$TMP_DIR/doctor_autostart_delay_remedy"
+  local home="$root/home" etc="$root/etc" bin="$root/bin" sysroot="$root/sysroot"
+  local sudo_log="$root/sudo.log" err_file="$root/json.err"
+  local delay_file="$home/.config/lightxdm/autostart-delay"
+  local delay_target="$root/delay_target"
+  local delay_file_q="" delay_head="" home_mode=""
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local doc_out="" doc_js="" doc_rc=0 js_rc=0 apply_rc=0 apply_out=""
+  local row_line="" want_detail="" printed_cmd="" printed_pair="" cmd1="" cmd2=""
+
+  rm -rf -- "$root"
+  mkdir -p "$home/.config/lightxdm" "$home/.local/state/lightxdm" \
+    "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
+    "$bin" "$sysroot/usr/lib/security"
+  chmod 755 "$etc/lightxdm"
+  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+  chmod 644 "$etc/lightxdm/owner-uid"
+  printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+  install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${DAR_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "${2:-testuser}" "${DAR_UID:-1000}" "${DAR_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${DAR_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  is-enabled:*) printf 'disabled\n'; exit 1 ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\n' ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
+  cat >"$bin/locale" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == "-a" ]] && printf 'C\nC.utf8\nPOSIX\n'
+EOF
+  cat >"$bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$bin/"{id,getent,sudo,systemctl,startx,i3,pinentry-gnome3,locale,homectl}
+
+  run_dar() {
+    env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      DAR_UID="$caller_uid" \
+      DAR_SUDO_LOG="$sudo_log" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/missing-pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/missing-gnome.conf" \
+      DM_STATE_FILE="$etc/lightxdm/missing-dm-state" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  run_printed_cmd() {
+    env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" \
+      USER="testuser" \
+      DAR_UID="$caller_uid" \
+      DAR_SUDO_LOG="$sudo_log" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash -c "$1"
+  }
+
+  assert_doctor_clean() {
+    local label="$1"
+    doc_rc=0 js_rc=0
+    doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+    doc_js="$(run_dar --doctor --json 2>"$err_file")" || js_rc=$?
+    if [[ $doc_rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || -s "$sudo_log" ||
+      "$doc_out" == *"Auto-start delay"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]] ||
+      ! JSON_OUT="$doc_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["healthy"] is True and d["status"] == "pass" and d["issues"] == 0 and d["warnings"] == 0, d
+assert not any(c["name"] == "Auto-start delay" for c in d["checks"]), d["checks"]
+PY
+    then
+      echo "$label doctor-clean failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+      return 1
+    fi
+  }
+
+  printf -v delay_file_q '%q' "$delay_file"
+  delay_head="$delay_file is ignored: its first line must be a whole number of seconds from 1 to 30 — "
+  : >"$sudo_log"
+
+  # 1. Invalid-line file: printed primary command sets delay to 5 and clears the Auto-start delay warning.
+  printf '0\n' >"$delay_file"
+  want_detail="${delay_head}fix with: $CMD_INSTALL --autostart-delay 5 (or --autostart-delay off)"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dar --doctor --json 2>"$err_file")" || js_rc=$?
+  row_line="$(grep '^Auto-start delay: WARN (' <<<"$doc_out" || true)"
+  printed_cmd="${row_line#"Auto-start delay: WARN (${delay_head}fix with: "}"
+  printed_cmd="${printed_cmd%" (or --autostart-delay off))"}"
+  if [[ $doc_rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || -s "$sudo_log" ||
+    "$row_line" != "Auto-start delay: WARN ($want_detail)" ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+    "$printed_cmd" != "$CMD_INSTALL --autostart-delay 5" ]] ||
+    ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "Auto-start delay"]
+assert d["healthy"] is True and d["status"] == "warn" and d["issues"] == 0 and d["warnings"] == 1, d
+assert rows == [{"name": "Auto-start delay", "status": "warn", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+  then
+    echo "invalid-line warn failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+  apply_rc=0
+  apply_out="$(run_printed_cmd "$printed_cmd" 2>&1)" || apply_rc=$?
+  if [[ $apply_rc -ne 0 || -s "$sudo_log" || -L "$delay_file" || ! -f "$delay_file" || "$(cat -- "$delay_file")" != "5" ]]; then
+    echo "invalid-line apply failed (rc=$apply_rc): out=[$apply_out]"
+    return 1
+  fi
+  assert_doctor_clean "invalid-line-set-5" || return 1
+
+  # 2. Invalid-line file: alternative --autostart-delay off removes it and clears the warning.
+  printf '31\n' >"$delay_file"
+  doc_rc=0
+  doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]]; then
+    echo "invalid-line-31 warn failed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+  apply_rc=0
+  apply_out="$(run_printed_cmd "$CMD_INSTALL --autostart-delay off" 2>&1)" || apply_rc=$?
+  if [[ $apply_rc -ne 0 || -s "$sudo_log" || -e "$delay_file" || -L "$delay_file" ]]; then
+    echo "invalid-line off apply failed (rc=$apply_rc): out=[$apply_out]"
+    return 1
+  fi
+  assert_doctor_clean "invalid-line-off" || return 1
+
+  # 3. Symlinked delay file: running both printed commands replaces the link and clears the warning.
+  printf '5\n' >"$delay_target"
+  ln -s "$delay_target" "$delay_file"
+  want_detail="${delay_head}replace the link: $CMD_INSTALL --autostart-delay off, then $CMD_INSTALL --autostart-delay 5"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dar --doctor --json 2>"$err_file")" || js_rc=$?
+  row_line="$(grep '^Auto-start delay: WARN (' <<<"$doc_out" || true)"
+  printed_pair="${row_line#"Auto-start delay: WARN (${delay_head}replace the link: "}"
+  printed_pair="${printed_pair%")"}"
+  cmd1="${printed_pair%%, then *}"
+  cmd2="${printed_pair#*, then }"
+  if [[ $doc_rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || -s "$sudo_log" ||
+    "$row_line" != "Auto-start delay: WARN ($want_detail)" ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
+    "$cmd1" != "$CMD_INSTALL --autostart-delay off" ||
+    "$cmd2" != "$CMD_INSTALL --autostart-delay 5" ]] ||
+    ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "Auto-start delay"]
+assert d["healthy"] is True and d["status"] == "warn" and d["issues"] == 0 and d["warnings"] == 1, d
+assert rows == [{"name": "Auto-start delay", "status": "warn", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+  then
+    echo "symlink warn failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+  apply_rc=0
+  apply_out="$(run_printed_cmd "$cmd1" 2>&1)" || apply_rc=$?
+  if [[ $apply_rc -ne 0 || -s "$sudo_log" || -L "$delay_file" || -e "$delay_file" || "$(cat -- "$delay_target")" != "5" ]]; then
+    echo "symlink step 1 failed (rc=$apply_rc): out=[$apply_out]"
+    return 1
+  fi
+  apply_rc=0
+  apply_out="$(run_printed_cmd "$cmd2" 2>&1)" || apply_rc=$?
+  if [[ $apply_rc -ne 0 || -s "$sudo_log" || -L "$delay_file" || ! -f "$delay_file" || "$(cat -- "$delay_file")" != "5" ]]; then
+    echo "symlink step 2 failed (rc=$apply_rc): out=[$apply_out]"
+    return 1
+  fi
+  assert_doctor_clean "symlink-replaced" || return 1
+
+  # 4. Unreadable and non-regular remedies stay unchanged (exit status 0).
+  if [[ $EUID -ne 0 ]]; then
+    printf '5\n' >"$delay_file"
+    chmod 000 "$delay_file"
+    want_detail="${delay_head}fix with: chmod u+r -- $delay_file_q"
+    doc_rc=0
+    doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+    chmod 644 "$delay_file"
+    if [[ $doc_rc -ne 0 || "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]]; then
+      echo "unreadable remedy failed (rc=$doc_rc): out=[$doc_out]"
+      return 1
+    fi
+  fi
+  rm -rf -- "$delay_file"
+  mkdir -p "$delay_file"
+  want_detail="${delay_head}move it aside: mv -T --backup=numbered -- $delay_file_q $delay_file_q.off"
+  doc_rc=0
+  doc_out="$(run_dar --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]]; then
+    echo "dir remedy failed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+  rm -rf -- "$delay_file"
+
+  # 5. Refused symlinked HOME appends the Home directory wait clause to both --autostart-delay remedies only.
+  home_mode="$(stat -c %a -- "$root")"
+  mv "$home" "$root/home_real"
+  ln -s "$root/home_real" "$home"
+  chmod g+w "$root"
+
+  printf '0\n' >"$delay_file"
+  want_detail="${delay_head}fix with: $CMD_INSTALL --autostart-delay 5 once the Home directory check passes (or --autostart-delay off)"
+  doc_rc=0 js_rc=0
+  doc_out="$(LIGHTXDM_TRUSTED_ROOT="$root" run_dar --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(LIGHTXDM_TRUSTED_ROOT="$root" run_dar --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" ||
+    "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]] ||
+    ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Home directory"]["status"] == "fail", checks
+assert checks["Auto-start delay"] == {"name": "Auto-start delay", "status": "warn", "detail": os.environ["WANT_DETAIL"]}, checks
+PY
+  then
+    chmod "$home_mode" "$root"
+    echo "unsafe-home invalid-line wait clause failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  rm -f -- "$delay_file"
+  ln -s "$delay_target" "$delay_file"
+  want_detail="${delay_head}replace the link: $CMD_INSTALL --autostart-delay off once the Home directory check passes, then $CMD_INSTALL --autostart-delay 5"
+  doc_rc=0 js_rc=0
+  doc_out="$(LIGHTXDM_TRUSTED_ROOT="$root" run_dar --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(LIGHTXDM_TRUSTED_ROOT="$root" run_dar --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" ||
+    "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]] ||
+    ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Home directory"]["status"] == "fail", checks
+assert checks["Auto-start delay"] == {"name": "Auto-start delay", "status": "warn", "detail": os.environ["WANT_DETAIL"]}, checks
+PY
+  then
+    chmod "$home_mode" "$root"
+    echo "unsafe-home symlink wait clause failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  rm -f -- "$delay_file"
+  mkdir -p "$delay_file"
+  want_detail="${delay_head}move it aside: mv -T --backup=numbered -- $delay_file_q $delay_file_q.off"
+  doc_rc=0
+  doc_out="$(LIGHTXDM_TRUSTED_ROOT="$root" run_dar --doctor 2>&1)" || doc_rc=$?
+  chmod "$home_mode" "$root"
+  rm -f "$home"
+  mv "$root/home_real" "$home"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *$'\n'"Auto-start delay: WARN ($want_detail)"$'\n'* ]]; then
+    echo "unsafe-home dir unexpectedly changed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+)
+if doc_delay_remedy_out="$(doctor_autostart_delay_remedy_case 2>&1)"; then
+  pass "install.sh --doctor Auto-start delay remedies name --autostart-delay, keep unreadable/non-regular unchanged, and clear the warning when applied"
+else
+  fail "install.sh --doctor Auto-start delay remedies: $doc_delay_remedy_out"
+fi
+rm -rf "$TMP_DIR/doctor_autostart_delay_remedy"
