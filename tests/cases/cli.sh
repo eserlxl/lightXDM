@@ -3942,6 +3942,7 @@ preflight_env=(
   NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET"
   SDDM_CONF_DIRS="$SDDM_CONF_DIRS"
   SDDM_CONF="$SDDM_CONF"
+  LIGHTDM_CONF_DIRS="$LIGHTDM_CONF_DIRS"
   LIGHTDM_CONF="$LIGHTDM_CONF"
   GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
   LXDM_CONF="$LXDM_CONF"
@@ -6522,8 +6523,26 @@ for pf_trace_dm in lightdm sddm gdm lxdm; do
   fi
   case "$pf_trace_dm" in
     lightdm)
+      pf_trace_lightdm_dirs=()
+      read -r -a pf_trace_lightdm_dirs <<<"$LIGHTDM_CONF_DIRS" || true
+      pf_trace_lightdm_dirs_ok=1
+      if [[ ${#pf_trace_lightdm_dirs[@]} -gt 0 ]]; then
+        for pf_trace_lightdm_dir in "${pf_trace_lightdm_dirs[@]}"; do
+          pf_trace_lightdm_dir="${pf_trace_lightdm_dir%/}"
+          [[ -n "$pf_trace_lightdm_dir" ]] || pf_trace_lightdm_dir="/"
+          grep -Fxq -- "+ [[ ! -L $pf_trace_lightdm_dir ]]" "$pf_dm_trace_file" || pf_trace_lightdm_dirs_ok=0
+        done
+      else
+        pf_trace_lightdm_dirs_ok=0
+      fi
+      if [[ $pf_trace_lightdm_dirs_ok -ne 1 ]] ||
+        grep -Fq -- "/usr/share/lightdm/lightdm.conf.d" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/xdg/lightdm/lightdm.conf.d" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/lightdm/lightdm.conf.d" "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [LIGHTDM_CONF_DIRS: expected $LIGHTDM_CONF_DIRS, not /usr/share/lightdm/lightdm.conf.d, /etc/xdg/lightdm/lightdm.conf.d or /etc/lightdm/lightdm.conf.d]"
+      fi
       if ! grep -Fxq -- "+ [[ ! -L $LIGHTDM_CONF ]]" "$pf_dm_trace_file" ||
-        grep -Fq -- "/etc/lightdm/lightdm.conf" "$pf_dm_trace_file"; then
+        grep -Eq -- '(^|[[:space:]=])'\''?/etc/lightdm/lightdm\.conf([[:space:]'\'']|$)' "$pf_dm_trace_file"; then
         pf_dm_trace_report+=" [LIGHTDM_CONF: expected $LIGHTDM_CONF, not /etc/lightdm/lightdm.conf]"
       fi
       ;;

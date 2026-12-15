@@ -402,49 +402,44 @@ detect_enabled_dms() {
 # Returns 0 for known display managers (even when no files exist), 1 for unknown display managers.
 _dm_config_files() {
   local LC_ALL=C
-  local _dm_cf_dm="${1:-}" _dm_cf_dir _dm_cf_file
+  local _dm_cf_dm="${1:-}" _dm_cf_dirs_raw="" _dm_cf_dir _dm_cf_entry _dm_cf_file
+  local -a _dm_cf_dirs=()
   local -n _dm_cf_out="$2"
   _dm_cf_out=()
   case "$_dm_cf_dm" in
     sddm)
-      local -a _dm_cf_dirs=()
-      read -r -a _dm_cf_dirs <<<"${SDDM_CONF_DIRS:-/usr/lib/sddm/sddm.conf.d /etc/sddm.conf.d}"
-      for _dm_cf_dir in "${_dm_cf_dirs[@]}"; do
-        _dm_cf_dir="${_dm_cf_dir%/}"
-        [[ -n "$_dm_cf_dir" ]] || _dm_cf_dir="/"
-        [[ ! -L "$_dm_cf_dir" && -d "$_dm_cf_dir" && -r "$_dm_cf_dir" && -x "$_dm_cf_dir" ]] || continue
-        for _dm_cf_file in "$_dm_cf_dir"/*.conf; do
-          [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]] || continue
-          _dm_cf_out+=("$_dm_cf_file")
-        done
-      done
+      _dm_cf_dirs_raw="${SDDM_CONF_DIRS:-/usr/lib/sddm/sddm.conf.d /etc/sddm.conf.d}"
       _dm_cf_file="${SDDM_CONF:-/etc/sddm.conf}"
-      if [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]]; then
-        _dm_cf_out+=("$_dm_cf_file")
-      fi
       ;;
     lightdm)
+      _dm_cf_dirs_raw="${LIGHTDM_CONF_DIRS:-/usr/share/lightdm/lightdm.conf.d /etc/xdg/lightdm/lightdm.conf.d /etc/lightdm/lightdm.conf.d}"
       _dm_cf_file="${LIGHTDM_CONF:-/etc/lightdm/lightdm.conf}"
-      if [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]]; then
-        _dm_cf_out+=("$_dm_cf_file")
-      fi
       ;;
     gdm)
       _dm_cf_file="${GDM_CUSTOM_CONF:-/etc/gdm/custom.conf}"
-      if [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]]; then
-        _dm_cf_out+=("$_dm_cf_file")
-      fi
       ;;
     lxdm)
       _dm_cf_file="${LXDM_CONF:-/etc/lxdm/lxdm.conf}"
-      if [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]]; then
-        _dm_cf_out+=("$_dm_cf_file")
-      fi
       ;;
     *)
       return 1
       ;;
   esac
+  if [[ -n "$_dm_cf_dirs_raw" ]]; then
+    read -r -a _dm_cf_dirs <<<"$_dm_cf_dirs_raw"
+    for _dm_cf_dir in "${_dm_cf_dirs[@]}"; do
+      _dm_cf_dir="${_dm_cf_dir%/}"
+      [[ -n "$_dm_cf_dir" ]] || _dm_cf_dir="/"
+      [[ ! -L "$_dm_cf_dir" && -d "$_dm_cf_dir" && -r "$_dm_cf_dir" && -x "$_dm_cf_dir" ]] || continue
+      for _dm_cf_entry in "$_dm_cf_dir"/*.conf; do
+        [[ ! -L "$_dm_cf_entry" && -f "$_dm_cf_entry" && -r "$_dm_cf_entry" ]] || continue
+        _dm_cf_out+=("$_dm_cf_entry")
+      done
+    done
+  fi
+  if [[ ! -L "$_dm_cf_file" && -f "$_dm_cf_file" && -r "$_dm_cf_file" ]]; then
+    _dm_cf_out+=("$_dm_cf_file")
+  fi
 }
 
 # Parse INI files after '--' (last value wins), assigning each matching '<var>=<section>:<key>'
@@ -502,7 +497,7 @@ _dm_read_ini_keys() {
 # Returns 0 when a valid user is configured, 1 otherwise (leaving $2 empty).
 dm_autologin_user() {
   local LC_ALL=C
-  local dm="${1:-}" out_var="${2:-}" user="" gdm_enable="" gdm_user=""
+  local dm="${1:-}" out_var="${2:-}" user="" seat0_user gdm_enable="" gdm_user=""
   [[ -z "$out_var" ]] || printf -v "$out_var" '%s' ""
 
   local -a files=()
@@ -514,11 +509,15 @@ dm_autologin_user() {
       _dm_read_ini_keys "user=Autologin:User" -- "${files[@]}"
       ;;
     lightdm)
-      _dm_read_ini_keys "user=Seat:*:autologin-user" "user=SeatDefaults:autologin-user" -- "${files[@]}"
+      _dm_read_ini_keys \
+        "seat0_user=Seat:seat0:autologin-user" \
+        "user=Seat:*:autologin-user" "user=SeatDefaults:autologin-user" \
+        -- "${files[@]}"
+      user="${seat0_user-$user}"
       ;;
     gdm)
       _dm_read_ini_keys "gdm_enable=daemon:AutomaticLoginEnable" "gdm_user=daemon:AutomaticLogin" -- "${files[@]}"
-      if [[ "${gdm_enable,,}" == true ]]; then
+      if [[ "${gdm_enable,,}" == true || "$gdm_enable" == 1 ]]; then
         user="$gdm_user"
       else
         user=""
@@ -550,7 +549,7 @@ dm_autologin_user() {
 dm_default_session() {
   local LC_ALL=C
   local _dm_dm="${1:-}" _dm_out_var="${2:-}" _dm_entry_var="${3:-}"
-  local _dm_raw="" _dm_auto="" _dm_user="" _dm_stem="" _dm_id="" _dm_entry=""
+  local _dm_raw="" _dm_auto="" _dm_user="" _dm_seat0_auto _dm_seat0_user _dm_stem="" _dm_id="" _dm_entry=""
   [[ -z "$_dm_out_var" ]] || printf -v "$_dm_out_var" '%s' ""
   [[ -z "$_dm_entry_var" ]] || printf -v "$_dm_entry_var" '%s' ""
 
@@ -566,9 +565,13 @@ dm_default_session() {
       _dm_config_files "$_dm_dm" _dm_files || return 1
       if [[ ${#_dm_files[@]} -gt 0 ]]; then
         _dm_read_ini_keys \
+          "_dm_seat0_auto=Seat:seat0:autologin-session" \
+          "_dm_seat0_user=Seat:seat0:user-session" \
           "_dm_auto=Seat:*:autologin-session" "_dm_auto=SeatDefaults:autologin-session" \
           "_dm_user=Seat:*:user-session" "_dm_user=SeatDefaults:user-session" \
           -- "${_dm_files[@]}"
+        _dm_auto="${_dm_seat0_auto-$_dm_auto}"
+        _dm_user="${_dm_seat0_user-$_dm_user}"
         _dm_raw="${_dm_auto:-$_dm_user}"
       fi
       ;;

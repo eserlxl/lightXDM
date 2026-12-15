@@ -352,6 +352,7 @@ export NVIDIA_DRM_MODESET="$TMP_DIR/nonexistent-nvidia-drm-modeset"
 # --preflight and --guided read enabled display-manager configs for autologin; keep every run off host /etc.
 export SDDM_CONF_DIRS="$TMP_DIR/nonexistent-sddm.conf.d"
 export SDDM_CONF="$TMP_DIR/nonexistent-sddm.conf"
+export LIGHTDM_CONF_DIRS="$TMP_DIR/nonexistent-lightdm.conf.d"
 export LIGHTDM_CONF="$TMP_DIR/nonexistent-lightdm.conf"
 export GDM_CUSTOM_CONF="$TMP_DIR/nonexistent-gdm-custom.conf"
 export LXDM_CONF="$TMP_DIR/nonexistent-lxdm.conf"

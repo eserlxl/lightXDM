@@ -306,10 +306,11 @@ fi
 pf_dm_autologin_case() (
   local root="$preflight_dir/dm_autologin_fixtures"
   local sddm_dir="$root/sddm.conf.d" sddm_dir2="$root/sddm2.conf.d" sddm_file="$root/sddm.conf"
+  local lightdm_dir="$root/lightdm.conf.d" lightdm_dir2="$root/lightdm2.conf.d"
   local lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
   local out="" js="" rc=0 jrc=0 err="" want_detail=""
   rm -rf "$root"
-  mkdir -p "$sddm_dir" "$sddm_dir2"
+  mkdir -p "$sddm_dir" "$sddm_dir2" "$lightdm_dir" "$lightdm_dir2"
   : >"$preflight_log"
 
   run_pf_dm() {
@@ -471,7 +472,53 @@ PY
   printf '[Seat:*]\n#autologin-user=testuser\n' >"$lightdm_file"
   assert_dm_none "lightdm-commented" lightdm.service LIGHTDM_CONF="$lightdm_file" || return 1
 
-  # 7. GDM ([daemon] AutomaticLoginEnable=true/True + AutomaticLogin=, either order; false/missing ignored).
+  # 6b. LightDM drop-ins, lightdm.conf override, [Seat:seat0] precedence, and symlink safety.
+  printf '[Seat:*]\nautologin-user=testuser\n' >"$lightdm_dir/50-autologin.conf"
+  assert_dm_match "lightdm-dropin-only" lightdm LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+
+  rm -f "$lightdm_dir"/*.conf "$lightdm_dir2"/*.conf
+  printf '[Seat:*]\nautologin-user=otheruser\n' >"$lightdm_dir/10-first.conf"
+  printf '[Seat:*]\nautologin-user=testuser\n' >"$lightdm_dir/20-second.conf"
+  assert_dm_match "lightdm-dropin-lexical" lightdm LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+
+  printf '[Seat:*]\nautologin-user=otheruser\n' >"$lightdm_dir2/05-override.conf"
+  assert_dm_none "lightdm-second-dir-wins" lightdm.service LIGHTDM_CONF_DIRS="$lightdm_dir $lightdm_dir2" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+
+  printf '[Seat:*]\nautologin-user=testuser\n' >"$lightdm_file"
+  assert_dm_match "lightdm-conf-overrides-dropin" lightdm LIGHTDM_CONF_DIRS="$lightdm_dir $lightdm_dir2" LIGHTDM_CONF="$lightdm_file" || return 1
+
+  rm -f "$lightdm_dir"/*.conf "$lightdm_dir2"/*.conf
+  printf '[Seat:*]\nautologin-user=testuser\n' >"$lightdm_dir/50-autologin.conf"
+  printf '[Seat:*]\nautologin-user=otheruser\n' >"$lightdm_file"
+  assert_dm_none "lightdm-conf-overrides-dropin-other" lightdm.service LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-user=otheruser\n[Seat:seat0]\nautologin-user=testuser\n' >"$lightdm_file"
+  assert_dm_match "lightdm-seat0-overrides-seat-star" lightdm LIGHTDM_CONF="$lightdm_file" || return 1
+
+  rm -f "$lightdm_dir"/*.conf
+  printf '[Seat:seat0]\nautologin-user=testuser\n' >"$lightdm_dir/50-seat0.conf"
+  printf '[Seat:*]\nautologin-user=otheruser\n' >"$lightdm_file"
+  assert_dm_match "lightdm-dropin-seat0-overrides-conf-seat-star" lightdm LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-user=testuser\n[Seat:seat0]\nautologin-user=otheruser\n' >"$lightdm_file"
+  assert_dm_none "lightdm-seat0-overrides-seat-star-other" lightdm.service LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-user=testuser\n[Seat:seat0]\nautologin-user=\n' >"$lightdm_file"
+  assert_dm_none "lightdm-seat0-empty-clears-seat-star" lightdm.service LIGHTDM_CONF="$lightdm_file" || return 1
+
+  local real_lightdm_dir="$root/real-lightdm-dir" sym_lightdm_dir="$root/sym_lightdm.conf.d"
+  mkdir -p "$real_lightdm_dir"
+  printf '[Seat:*]\nautologin-user=testuser\n' >"$real_lightdm_dir/50-autologin.conf"
+  ln -s "$real_lightdm_dir" "$sym_lightdm_dir"
+  assert_dm_none "lightdm-symlink-dir" lightdm.service LIGHTDM_CONF_DIRS="$sym_lightdm_dir" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+  assert_dm_none "lightdm-symlink-dir-slash" lightdm.service LIGHTDM_CONF_DIRS="$sym_lightdm_dir/" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+
+  rm -f "$lightdm_dir"/*.conf
+  ln -s "$real_lightdm_dir/50-autologin.conf" "$lightdm_dir/50-autologin.conf"
+  assert_dm_none "lightdm-symlink-dropin" lightdm.service LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$root/no-lightdm.conf" || return 1
+  rm -f "$lightdm_dir/50-autologin.conf"
+
+  # 7. GDM ([daemon] AutomaticLoginEnable=true/True/1 + AutomaticLogin=, either order; false/0/missing ignored).
   printf '[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=testuser\n' >"$gdm_file"
   assert_dm_match "gdm-enabled" gdm GDM_CUSTOM_CONF="$gdm_file" || return 1
   printf '[daemon]\nAutomaticLogin=testuser\nAutomaticLoginEnable=true\n' >"$gdm_file"
@@ -480,6 +527,10 @@ PY
   assert_dm_none "gdm-disabled" gdm.service GDM_CUSTOM_CONF="$gdm_file" || return 1
   printf '[daemon]\nAutomaticLogin=testuser\n' >"$gdm_file"
   assert_dm_none "gdm-missing-enable" gdm.service GDM_CUSTOM_CONF="$gdm_file" || return 1
+  printf '[daemon]\nAutomaticLoginEnable=1\nAutomaticLogin=testuser\n' >"$gdm_file"
+  assert_dm_match "gdm-enabled-numeric-1" gdm GDM_CUSTOM_CONF="$gdm_file" || return 1
+  printf '[daemon]\nAutomaticLoginEnable=0\nAutomaticLogin=testuser\n' >"$gdm_file"
+  assert_dm_none "gdm-disabled-numeric-0" gdm.service GDM_CUSTOM_CONF="$gdm_file" || return 1
 
   # 8. LXDM ([base] autologin=, ignoring comments).
   printf '[base]\n# autologin=otheruser\nautologin=testuser\n' >"$lxdm_file"
@@ -499,11 +550,12 @@ pf_dm_session_case() (
   local root="$preflight_dir/dm_session_fixtures"
   local home="$root/home" bin="$root/bin" sess="$root/sess"
   local sddm_dir="$root/sddm.conf.d" sddm_file="$root/sddm.conf"
-  local lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
+  local lightdm_dir="$root/lightdm.conf.d" lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
   local dm_state="$root/disabled-display-managers"
   local out="" js="" rc=0 jrc=0 err="" want_detail=""
   rm -rf "$root"
-  mkdir -p "$home" "$bin" "$sddm_dir" "$root/empty-sddm.d" "$root/empty_sess/usr/share/xsessions" \
+  mkdir -p "$home" "$bin" "$sddm_dir" "$root/empty-sddm.d" "$lightdm_dir" "$root/empty-lightdm.d" \
+    "$root/empty_sess/usr/share/xsessions" \
     "$root/empty_sess/usr/share/wayland-sessions" \
     "$sess/usr/share/wayland-sessions" "$sess/usr/share/xsessions" "$sess/usr/bin"
   : >"$preflight_log"
@@ -538,7 +590,7 @@ EOF
       DM_STATE_FILE="$dm_state"
       SESSION_ROOT="$root/empty_sess"
       SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/no-sddm.conf"
-      LIGHTDM_CONF="$root/no-lightdm.conf"
+      LIGHTDM_CONF_DIRS="$root/empty-lightdm.d" LIGHTDM_CONF="$root/no-lightdm.conf"
       GDM_CUSTOM_CONF="$root/no-gdm.conf"
       LXDM_CONF="$root/no-lxdm.conf"
     )
@@ -623,6 +675,34 @@ PY
   printf '[SeatDefaults]\nuser-session=LXDE.desktop\n' >"$lightdm_file"
   assert_dm_sess_builtin "lightdm-seatdefaults-lxde" lightdm lxde "plasma-desktop lxde-common" \
     LIGHTDM_CONF="$lightdm_file" || return 1
+
+  # 2b. LightDM drop-ins, lightdm.conf override, [Seat:seat0] precedence, and symlinked drop-in dir.
+  printf '[Seat:*]\nuser-session=i3.desktop\n' >"$lightdm_dir/50-session.conf"
+  assert_dm_sess_builtin "lightdm-dropin-user-session-i3" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF_DIRS="$lightdm_dir" || return 1
+
+  printf '[Seat:*]\nuser-session=plasmawayland.desktop\n' >"$lightdm_dir/50-session.conf"
+  printf '[Seat:*]\nuser-session=i3.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-conf-overrides-dropin-session" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF_DIRS="$lightdm_dir" LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nuser-session=plasmawayland.desktop\n[Seat:seat0]\nuser-session=i3.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-seat0-user-session-overrides-star" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-session=plasmawayland.desktop\n[Seat:seat0]\nautologin-session=i3.desktop\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-seat0-autologin-session-overrides-star" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  printf '[Seat:*]\nautologin-session=plasmawayland.desktop\nuser-session=i3.desktop\n[Seat:seat0]\nautologin-session=\n' >"$lightdm_file"
+  assert_dm_sess_builtin "lightdm-seat0-empty-autologin-falls-back-user" lightdm i3 "plasma-desktop i3-wm" \
+    LIGHTDM_CONF="$lightdm_file" || return 1
+
+  mkdir -p "$root/real-lightdm-sess.d"
+  printf '[Seat:*]\nuser-session=i3.desktop\n' >"$root/real-lightdm-sess.d/50-session.conf"
+  ln -s "$root/real-lightdm-sess.d" "$root/sym-lightdm-sess.d"
+  assert_dm_sess_none "lightdm-symlink-dir-session" lightdm.service "plasma-desktop i3-wm" plasma \
+    LIGHTDM_CONF_DIRS="$root/sym-lightdm-sess.d" || return 1
 
   # 3. Direct mapping table check across all built-in stems and non-portable rejections.
   local pair raw_stem want_id got_id="" got_entry=""
@@ -746,7 +826,8 @@ PY
     PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKGS="plasma-desktop i3-wm" PREFLIGHT_DM="" \
     "${preflight_env[@]}" DM_STATE_FILE="$dm_state" SESSION_ROOT="$root/empty_sess" \
     SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
-    LIGHTDM_CONF="$root/no-lightdm.conf" GDM_CUSTOM_CONF="$root/no-gdm.conf" LXDM_CONF="$root/no-lxdm.conf" \
+    LIGHTDM_CONF_DIRS="$root/empty-lightdm.d" LIGHTDM_CONF="$root/no-lightdm.conf" \
+    GDM_CUSTOM_CONF="$root/no-gdm.conf" LXDM_CONF="$root/no-lxdm.conf" \
     PS4='+ ' "$preflight_bash" -x "$REPO_ROOT/install.sh" --preflight >/dev/null 2>"$trace_file" || return 1
   if grep -Eq 'dm_autologin_user|dm_default_session' "$trace_file"; then
     echo "no-dm trace unexpectedly called dm_autologin_user or dm_default_session"
