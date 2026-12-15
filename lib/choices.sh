@@ -7,9 +7,56 @@
 install_choices_file() {
   user_state_file install-choices
 }
+# Where a live install or --update marks itself in progress until it finishes
+install_pending_file() {
+  user_state_file install-pending
+}
 install_choices_readable() {
   local file="$1"
   state_path_is_safe "$file" && [[ -f "$file" && ! -L "$file" && -r "$file" ]]
+}
+# shellcheck disable=SC2034
+read_install_pending() {
+  local file="${1:-$(install_pending_file)}" line
+  INSTALL_PENDING_DE=""
+  INSTALL_PENDING_UPDATE=""
+  INSTALL_PENDING_STARTED=""
+  install_choices_readable "$file" || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      de=*)
+        INSTALL_PENDING_DE="${line#de=}"
+        is_valid_de_id "$INSTALL_PENDING_DE" || INSTALL_PENDING_DE=""
+        ;;
+      update=0) INSTALL_PENDING_UPDATE=0 ;;
+      update=1) INSTALL_PENDING_UPDATE=1 ;;
+      update=*) INSTALL_PENDING_UPDATE="" ;;
+      started=*)
+        INSTALL_PENDING_STARTED="${line#started=}"
+        if [[ -z "$INSTALL_PENDING_STARTED" || "$INSTALL_PENDING_STARTED" == *[!0123456789]* ]]; then
+          INSTALL_PENDING_STARTED=""
+        fi
+        ;;
+    esac
+  done <"$file"
+}
+# Record an in-progress install or --update for desktop id ($1) and update flag ($2: 0 or 1).
+# Best-effort: logs WARNING and returns 0 on failure so save_install_choices stays the only hard stop.
+write_install_pending() {
+  local file dir content started update=0 tmp=""
+  [[ "${2:-0}" == 1 ]] && update=1
+  file="$(install_pending_file)"
+  dir="${file%/*}"
+  printf -v started '%(%s)T' -1
+  printf -v content 'de=%s\nupdate=%s\nstarted=%s\n' "$1" "$update" "$started"
+  if ! { state_path_is_safe "$file" && ensure_user_state_dir "$dir" && state_path_is_safe "$file" &&
+    tmp="$(mktemp "$dir/.install-pending.XXXXXX")" &&
+    printf '%s' "$content" >"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp" 2>/dev/null || true
+    log "WARNING: Could not record in-progress install state in $file."
+    return 0
+  fi
+  remember_state_home "$dir" || true
 }
 # shellcheck disable=SC2034
 read_install_choices() {

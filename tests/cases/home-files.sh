@@ -2783,6 +2783,14 @@ if [[ $uw_doc_ent_rc -ne 1 ||
   uw_wrap_report+=" doctor-missing-entry(doc=$uw_doc_ent_rc np=$uw_np_ent_rc rec=$uw_rec_ent_rc fix=$uw_fix_ent_rc reuse=$uw_reuse_ent_rc out=$uw_doc_ent);"
 fi
 
+# The refused --no-packages installs above leave the install-pending marker; --doctor reports it until a clean run.
+if ! grep -Fxq 'de=hyprland-uwsm' "$uw_wrap_state/lightxdm/install-pending" ||
+  [[ "$(run_uw_wrap_cmd --doctor 2>&1)" != *"Install state: FAIL"*"an install for de=hyprland-uwsm did not finish"* ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" install-pending-after-refusal;"
+fi
+rm -f "$uw_wrap_state/lightxdm/install-pending"
+
 # Direct uwsm start template: working direct command passes --doctor; missing direct command fails --doctor
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -D Direct -- /usr/bin/fake-direct-wm' >"$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm"
 cp "$uw_wrap_home/.config/lightxdm/.wayland-session-hyprland-uwsm" "$uw_wrap_home/.wayland-session"

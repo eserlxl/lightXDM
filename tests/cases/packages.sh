@@ -7376,3 +7376,110 @@ if output="$(pam_only_no_keyring_home_case 2>&1)"; then
 else
   fail "install.sh --pam-only --no-keyring with unset/missing HOME (output=$output)"
 fi
+
+# --update refuses while install-pending (update=0) names a different desktop than install-choices,
+# without invoking sudo or touching dotfiles; same desktop, update=1, and symlinks are not refused.
+update_install_pending_case() (
+  local root="$TMP_DIR/update_install_pending"
+  local home="$root/home" state="$root/state" bin="$root/bin" etc="$root/etc"
+  local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid"
+  local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
+  local rc out xinit_before
+  mkdir -p "$home" "$state/lightxdm" "$bin" "$etc/pam.d" "$etc/lightxdm" "$root/dm" "$root/getty.d"
+  cat >"$bin/sudo" <<EOF
+#!/usr/bin/env bash
+echo "sudo \$*" >>"$sudo_log"
+exec "\$@"
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/xfce4-session"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  chmod +x "$bin"/{sudo,startx,xfce4-session,i3}
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
+  printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+  chmod 755 "$home/.xinitrc"
+  xinit_before="$(sha256sum <"$home/.xinitrc")"
+
+  run_uip() {
+    : >"$sudo_log"
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR \
+        HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
+        MACHINE_OWNER_FILE="$owner_file" \
+        LOGIN_FILE="$etc/pam.d/login" \
+        PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+        GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+        DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+        DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+        AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+        bash "$REPO_ROOT/install.sh" "$@" 2>&1
+    )" || rc=$?
+  }
+
+  # 1. Pending de=i3 (update=0) vs saved de=xfce: --update and --update --dry-run refuse without sudo or dotfile edits.
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  local flag_set
+  for flag_set in "--update" "--update --dry-run"; do
+    local -a argv=()
+    read -r -a argv <<<"$flag_set"
+    if [[ $EUID -eq 0 && "$flag_set" == "--update" ]]; then
+      continue
+    fi
+    run_uip "${argv[@]}"
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != *"install.sh --de i3"* ||
+      "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+      echo "expected refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+  done
+
+  # 2. Pending update=1 (even with another de) and symlinked marker are not refused by --update.
+  printf 'de=i3\nupdate=1\nstarted=1700000001\n' >"$pending"
+  run_uip --update --dry-run
+  if [[ $rc -ne 0 || -s "$sudo_log" ]]; then
+    echo "update=1 pending marker was unexpectedly refused (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$root/outside_pending"
+  rm -f -- "$pending"
+  ln -s "$root/outside_pending" "$pending"
+  run_uip --update --dry-run
+  if [[ $rc -ne 0 || -s "$sudo_log" ]]; then
+    echo "symlinked pending marker was unexpectedly refused (rc=$rc, out=$out)"
+    return 1
+  fi
+  rm -f -- "$pending"
+
+  # 3. Pending same desktop (de=xfce, update=0) and unfinished update (de=xfce, update=1) are allowed and cleared on live --update.
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  local upd_flag
+  for upd_flag in 0 1; do
+    printf 'de=xfce\nupdate=%s\nstarted=1700000003\n' "$upd_flag" >"$pending"
+    run_uip --update --dry-run
+    if [[ $rc -ne 0 || -s "$sudo_log" ]]; then
+      echo "same-de update=$upd_flag dry-run failed (rc=$rc, out=$out)"
+      return 1
+    fi
+    if [[ $EUID -ne 0 ]]; then
+      run_uip --update
+      if [[ $rc -ne 0 || -e "$pending" ]]; then
+        echo "same-de update=$upd_flag live --update failed or left marker (rc=$rc, out=$out)"
+        return 1
+      fi
+    fi
+  done
+)
+if uip_out="$(update_install_pending_case 2>&1)"; then
+  pass "install.sh --update refuses a pending different desktop without sudo or dotfile changes, and allows/clears same-desktop or update=1 markers"
+else
+  fail "install.sh --update install-pending: $uip_out"
+fi
+rm -rf "$TMP_DIR/update_install_pending"

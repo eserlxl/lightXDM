@@ -3509,7 +3509,7 @@ fi
 
 # Case 71: a failed PAM rename stops main before display managers
 fail_pam_dir="$TMP_DIR/fail_pam_rename"
-mkdir -p "$fail_pam_dir"
+mkdir -p "$fail_pam_dir/home"
 printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fail_pam_dir/login"
 cat >"$fail_pam_dir/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -3528,7 +3528,8 @@ chmod +x "$fail_pam_dir/sudo"
 set +e
 # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
 output="$(
-  env -u SHELLOPTS -u SUDO_USER \
+  env -u SHELLOPTS -u SUDO_USER -u XDG_STATE_HOME \
+    HOME="$fail_pam_dir/home" \
     LOGIN_FILE="$fail_pam_dir/login" \
     PATH="$fail_pam_dir:$STUB_BIN:$PATH" \
     USER="testuser" \
@@ -3544,18 +3545,142 @@ output="$(
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
+fail_pam_pending="$fail_pam_dir/home/.local/state/lightxdm/install-pending"
 if [[ $status -ne 0 ]] &&
   grep -Fxq -- "install_packages i3" "$STUB_LOG" &&
   grep -Fxq -- "copy_dotfiles i3" "$STUB_LOG" &&
   grep -Fxq -- "failed PAM rename" "$STUB_LOG" &&
   cmp -s "$fail_pam_dir/login" "$fail_pam_dir/login.lightxdm.bak" &&
+  [[ -f "$fail_pam_pending" && ! -L "$fail_pam_pending" && "$(stat -c %a -- "$fail_pam_pending")" == "644" ]] &&
+  grep -Fxq -- "de=i3" "$fail_pam_pending" &&
+  grep -Fxq -- "update=0" "$fail_pam_pending" &&
+  grep -Eq '^started=[0-9]+$' "$fail_pam_pending" &&
   [[ "$log_content" != *"disable_display_managers"* &&
     "$output" == *"$recovery_hint"* && "$output" != *"lightXDM install complete!"* ]] &&
   grep -Fxq '=> Install stopped during configure_pam; already done: install_packages copy_dotfiles' <<<"$output"; then
-  pass "main keeps the login file and stops before display managers when the PAM rename fails"
+  pass "main keeps the login file, leaves install-pending with de=i3, and stops before display managers when the PAM rename fails"
 else
-  fail "main on PAM rename failure (status=$status, log=$log_content, output=$output)"
+  fail "main on PAM rename failure (status=$status, pending=$(cat "$fail_pam_pending" 2>/dev/null || echo missing), log=$log_content, output=$output)"
 fi
+
+# Pending marker lifecycle: successful install and --install-session leave none; --dry-run, --list-packages
+# and standalone modes never write it; write_install_pending is best-effort and read_install_pending rejects unsafe paths.
+install_pending_lifecycle_case() (
+  local root="$TMP_DIR/install_pending_lifecycle"
+  local bin="$root/bin" state="$root/xdg_state" home="$root/home" ro_home="$root/ro_home"
+  local sess_dir="$root/xsessions" login="$root/login" owner_file="$root/owner-uid"
+  local pending="$state/lightxdm/install-pending" rc out
+  mkdir -p "$bin" "$home" "$ro_home" "$sess_dir" "$root/dm"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/openbox-session"
+  chmod +x "$bin/startx" "$bin/i3" "$bin/openbox-session"
+  cat >"$sess_dir/openbox.desktop" <<'EOF'
+[Desktop Entry]
+Name=Openbox
+Exec=openbox-session
+DesktopNames=Openbox
+EOF
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
+  printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+
+  # 1. --dry-run, --list-packages and standalone modes never write install-pending.
+  local -a ro_cmds=(
+    "--dry-run --de i3"
+    "--list-packages --de i3"
+    "--status"
+    "--preflight"
+    "--doctor"
+    "--init-template --de i3"
+    "--autostart-delay 5"
+  )
+  local cmd_str
+  local -a cmd_argv=()
+  for cmd_str in "${ro_cmds[@]}"; do
+    read -r -a cmd_argv <<<"$cmd_str"
+    env -u SHELLOPTS -u SUDO_USER HOME="$ro_home" XDG_STATE_HOME="$root/ro_state" \
+      USER="testuser" PATH="$bin:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$owner_file" LOGIN_FILE="$login" \
+      DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+      bash "$REPO_ROOT/install.sh" "${cmd_argv[@]}" >/dev/null 2>&1 || true
+    if [[ -e "$root/ro_state/lightxdm/install-pending" || -e "$ro_home/.local/state/lightxdm/install-pending" ]]; then
+      echo "non-install command wrote install-pending: $cmd_str"
+      return 1
+    fi
+  done
+
+  # 2. Failed install under custom XDG_STATE_HOME leaves install-pending with de=i3; successful install clears it.
+  rc=0
+  # shellcheck disable=SC2016  # expand inside child shell so install.sh owns errexit
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER HOME="$home" XDG_STATE_HOME="$state" \
+      USER="testuser" PATH="$bin:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$owner_file" LOGIN_FILE="$login" \
+      bash -c '
+        source "$1/install.sh"
+        copy_dotfiles() { return 1; }
+        main --de i3 --no-packages
+      ' _ "$REPO_ROOT" 2>&1
+  )" || rc=$?
+  if [[ $rc -eq 0 || ! -f "$pending" ]] || ! grep -Fxq -- "de=i3" "$pending" || ! grep -Fxq -- "update=0" "$pending"; then
+    echo "failed XDG_STATE_HOME install did not leave marker (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER HOME="$home" XDG_STATE_HOME="$state" \
+      USER="testuser" PATH="$bin:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$owner_file" LOGIN_FILE="$login" \
+      bash "$REPO_ROOT/install.sh" --de i3 --no-packages 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || -e "$pending" || ! -f "$state/lightxdm/install-choices" ]]; then
+    echo "successful install left marker or failed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 3. Successful --install-session leaves no install-pending marker.
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER HOME="$home" XDG_STATE_HOME="$state" \
+      USER="testuser" PATH="$bin:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$owner_file" LOGIN_FILE="$login" \
+      bash "$REPO_ROOT/install.sh" --install-session "$sess_dir/openbox.desktop" 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || -e "$pending" || ! -f "$state/lightxdm/install-choices" ]] ||
+    ! grep -Fxq -- "de=openbox" "$state/lightxdm/install-choices"; then
+    echo "successful --install-session left marker or failed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 4. write_install_pending is best-effort on unsafe state dir (WARNING, return 0); read_install_pending rejects symlink/dir.
+  mkdir -p "$root/sym_target" "$root/bad_home/.local/state/lightxdm"
+  ln -s "$root/sym_target" "$root/sym_state"
+  rc=0
+  out="$(HOME="$home" XDG_STATE_HOME="$root/sym_state" write_install_pending i3 0 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"WARNING:"* || -e "$root/sym_target/lightxdm/install-pending" ]]; then
+    echo "write_install_pending not best-effort on symlink state dir (rc=$rc, out=$out)"
+    return 1
+  fi
+  printf 'de=i3\nupdate=0\nstarted=123\n' >"$root/outside_pending"
+  ln -s "$root/outside_pending" "$root/bad_home/.local/state/lightxdm/install-pending"
+  if HOME="$root/bad_home" XDG_STATE_HOME="" read_install_pending; then
+    echo "read_install_pending accepted a symlink"
+    return 1
+  fi
+  rm -f -- "$root/bad_home/.local/state/lightxdm/install-pending"
+  mkdir -p "$root/bad_home/.local/state/lightxdm/install-pending"
+  if HOME="$root/bad_home" XDG_STATE_HOME="" read_install_pending; then
+    echo "read_install_pending accepted a directory"
+    return 1
+  fi
+)
+if pending_life_out="$(install_pending_lifecycle_case 2>&1)"; then
+  pass "install-pending lifecycle: cleared on successful install/--install-session, skipped by read-only/standalone modes, best-effort write and safe read"
+else
+  fail "install-pending lifecycle: $pending_life_out"
+fi
+rm -rf "$TMP_DIR/install_pending_lifecycle"
 
 # Case 72: ~/.config/lightxdm/.xinitrc-<id> supports custom sessions, overrides bundled templates, survives reruns, and is recognized by uninstall.sh
 user_tmpl_dir="$TMP_DIR/user_templates"
@@ -3618,6 +3743,7 @@ status=$?
 set -e
 if [[ $status -eq 0 && ! -e "$REPO_ROOT/dotfiles/.xinitrc-dwm" ]] &&
   [[ -x "$ut_custom_home/.xinitrc" && ! -L "$ut_custom_home/.xinitrc" ]] &&
+  [[ ! -e "$ut_custom_home/.local/state/lightxdm/install-pending" ]] &&
   [[ "$(sha256sum < "$ut_custom_home/.xinitrc")" == "$ut_dwm_hash" ]] &&
   [[ -f "$ut_custom_home/.xinitrc.lightxdm.absent" && ! -e "$ut_custom_home/.xinitrc.lightxdm.bak" && ! -e "$ut_custom_home/.xinitrc.lightxdm-edited" ]] &&
   [[ "$(sha256sum < "$ut_custom_home/.config/lightxdm/.xinitrc-dwm")" == "$ut_dwm_hash" ]]; then

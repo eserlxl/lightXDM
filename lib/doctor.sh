@@ -516,8 +516,17 @@ run_doctor() {
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
   fi
+  local pending_file pending_present=0 pending_de="" pending_update=""
+  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+  pending_file="$(install_pending_file)"
+  if read_install_pending "$pending_file"; then
+    pending_present=1
+    pending_de="$INSTALL_PENDING_DE"
+    pending_update="$INSTALL_PENDING_UPDATE"
+  fi
   local installed_any=0
-  if [[ "$choices_kind" != "not-recorded" || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
+  if [[ "$choices_kind" != "not-recorded" || $pending_present -eq 1 || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
     -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
     installed_any=1
   fi
@@ -542,6 +551,17 @@ run_doctor() {
     printf -v diag_msg '%s has no desktop recorded' "$choices_file"
     diag_record_check "$json_mode" "Install choices" "warn" "$diag_msg"
     warnings=$((warnings + 1))
+  fi
+  if [[ $pending_present -eq 1 ]]; then
+    if [[ "$pending_update" == 1 ]]; then
+      printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
+    elif [[ -n "$pending_de" ]]; then
+      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s --de %s%s' "$pending_de" "$install_cmd" "$pending_de" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id>%s' "$pending_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
+    issues=$((issues + 1))
   fi
 
   local saved_de="$de"

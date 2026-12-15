@@ -817,12 +817,12 @@ cleanup_home_dotfiles() {
   return "$dotfile_status"
 }
 
-# Remove launch timestamps, install choices and dotfile hashes from the selected state directory.
+# Remove launch timestamps, install choices, dotfile hashes and pending install marker from the selected state directory.
 # cleanup_shell_hooks handles the hook record so unresolved paths survive for retry.
 cleanup_home_state_dir() {
   local dry_run="${1:-0}" hook_record_status="${2:-absent}" home state_dir="${3:-}" keep_dotfile_record="${4:-0}" saved_state_home state_file state_unknown_status rc=0
   local keep_state_dir=0
-  local -a state_files=(startx-attempts install-choices installed-dotfiles)
+  local -a state_files=(startx-attempts install-choices installed-dotfiles install-pending)
   home="$(normalize_home_path "${TARGET_HOME:-}")"
   target_home_is_safe "$home" || return $?
   [[ -n "$state_dir" ]] || resolve_uninstall_state_dir "$home"

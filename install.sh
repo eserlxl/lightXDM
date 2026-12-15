@@ -1189,6 +1189,8 @@ apply_install() {
     exit "$install_status"
   ' EXIT
 
+  write_install_pending "$de" "${UPDATE_RUN:-0}"
+
   if [[ $claim_owner -eq 1 ]]; then
     write_machine_owner "$install_uid" sudo || exit 1
     log "Machine login owner: UID $install_uid."
@@ -1338,6 +1340,9 @@ apply_install() {
     saved_keyring="$(builtin_de_keyring_backend "$de" 2>/dev/null || printf '%s\n' "${keyring:-gnome}")"
   fi
   save_install_choices "$de" "$no_packages" "$saved_keyring" "$saved_no_keyring" "${RECORDED_PACKAGES[@]}" || exit $?
+  local pending_file
+  pending_file="$(install_pending_file)"
+  ! state_path_is_safe "$pending_file" || rm -f -- "$pending_file" 2>/dev/null || true
   trap - EXIT
 }
 
@@ -1546,7 +1551,14 @@ install_main() {
       check_root || exit $?
     fi
     check_home_dir_safe || exit 1
-    saved_install_de >/dev/null || exit 1
+    local update_saved_de=""
+    update_saved_de="$(saved_install_de)" || exit 1
+    # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+    local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+    if read_install_pending && [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$update_saved_de" ]]; then
+      log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Re-run: $(script_cmd install.sh) --de $INSTALL_PENDING_DE"
+      exit 1
+    fi
     check_install_choices_path "$(install_choices_file)" || exit 1
     if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
       pam_path_needs_sudo "$LOGIN_FILE" 0 ||

@@ -241,7 +241,7 @@ for choices_command in '--de xfce' '--update' '--pam-only --de i3' '--login-mode
   else
     fail "$choices_command after a failed install-choices rename (status=$status, output=$output)"
   fi
-  rm -- "$choices_file"
+  rm -f -- "$choices_file" "$choices_state/lightxdm/install-pending"
 done
 
 if [[ $EUID -ne 0 ]]; then
@@ -4783,3 +4783,91 @@ elif output="$(uninstall_dm_rm_fail_case 2>&1)"; then
 else
   fail "uninstall.sh display-manager rollback rm failure (output=$output)"
 fi
+
+# uninstall.sh preview lists install-pending in state_files and live uninstall removes it.
+uninstall_install_pending_case() (
+  local root="$TMP_DIR/uninstall_install_pending"
+  local home="$root/home" state="$root/state" owner_file="$root/owner-uid"
+  local pending="$state/lightxdm/install-pending" preview_out preview_err="$root/preview.err" rc out
+  mkdir -p "$home" "$state/lightxdm"
+  printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  printf '%s\n' "$state" >"$home/.lightxdm-state-home"
+
+  # 1. --dry-run --json lists install-pending in state_files with status remove and leaves it on disk.
+  rc=0
+  preview_out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      HOME="$home" TARGET_HOME="$home" MACHINE_OWNER_FILE="$owner_file" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$preview_err"
+  )" || rc=$?
+  if [[ $rc -ne 0 || -s "$preview_err" || ! -f "$pending" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PREVIEW_JSON="$preview_out" PENDING_PATH="$pending" STATE_DIR="$state/lightxdm" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["PREVIEW_JSON"])
+sf = d["state_files"]
+assert sf["dir"] == os.environ["STATE_DIR"], sf
+assert sf["status"] == "remove" and sf["remove_dir_if_empty"] is True, sf
+files = {f["name"]: f for f in sf["files"]}
+assert files["install-pending"] == {
+    "name": "install-pending",
+    "path": os.environ["PENDING_PATH"],
+    "status": "remove",
+}, files
+assert f"Would remove {os.environ['PENDING_PATH']}." in d["actions"], d["actions"]
+PY
+    }; then
+    echo "dry-run --json failed (rc=$rc, err=$(cat "$preview_err"), out=$preview_out)"
+    return 1
+  fi
+
+  # 2. Live uninstall removes install-pending, the now-empty state dir, and the locator.
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      HOME="$home" TARGET_HOME="$home" MACHINE_OWNER_FILE="$owner_file" \
+      bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || -e "$pending" || -e "$state/lightxdm" || -e "$home/.lightxdm-state-home" ]]; then
+    echo "live uninstall did not remove install-pending (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 3. Symlinked install-pending is not removed and preview reports it absent.
+  mkdir -p "$home/.local/state/lightxdm"
+  printf 'keep\n' >"$root/outside_pending"
+  ln -s "$root/outside_pending" "$home/.local/state/lightxdm/install-pending"
+  rc=0
+  preview_out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      HOME="$home" TARGET_HOME="$home" MACHINE_OWNER_FILE="$owner_file" \
+      bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$preview_err"
+  )" || rc=$?
+  if [[ $rc -ne 0 || -s "$preview_err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PREVIEW_JSON="$preview_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["PREVIEW_JSON"])
+files = {f["name"]: f["status"] for f in d["state_files"]["files"]}
+assert files["install-pending"] == "absent", files
+PY
+    }; then
+    echo "symlinked install-pending preview failed (rc=$rc, out=$preview_out)"
+    return 1
+  fi
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      HOME="$home" TARGET_HOME="$home" MACHINE_OWNER_FILE="$owner_file" \
+      bash "$REPO_ROOT/uninstall.sh" 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || ! -L "$home/.local/state/lightxdm/install-pending" || "$(<"$root/outside_pending")" != keep ]]; then
+    echo "symlinked install-pending was unexpectedly touched (rc=$rc, out=$out)"
+    return 1
+  fi
+)
+if uip_un_out="$(uninstall_install_pending_case 2>&1)"; then
+  pass "uninstall.sh lists install-pending in --dry-run --json state_files, removes it on live uninstall, and skips symlinks"
+else
+  fail "uninstall.sh install-pending cleanup: $uip_un_out"
+fi
+rm -rf "$TMP_DIR/uninstall_install_pending"

@@ -9720,3 +9720,146 @@ else
   fail "install.sh --doctor Auto-start delay remedies: $doc_delay_remedy_out"
 fi
 rm -rf "$TMP_DIR/doctor_autostart_delay_remedy"
+
+# --doctor reports an unfinished install or --update recorded in install-pending.
+doctor_install_pending_case() (
+  local root="$TMP_DIR/doctor_install_pending"
+  local home="$root/home" state="$root/state" etc="$root/etc" bin="$root/bin"
+  local sudo_log="$root/sudo.log" err_file="$root/json.err"
+  local pending="$state/lightxdm/install-pending"
+  local doc_rc doc_out js_rc doc_js want_detail update_cmd
+  mkdir -p "$home" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$root/dm" "$bin"
+  cat >"$bin/sudo" <<EOF
+#!/usr/bin/env bash
+echo "sudo \$*" >>"$sudo_log"
+exit 99
+EOF
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -u) echo 1000 ;;
+  -un) echo testuser ;;
+  *) echo 1000 ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:x:1000:1000::%s:/bin/bash\n' "${2:-testuser}" "$HOME"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    [[ "${2:-}" == getty@tty1.service ]] && { echo enabled; exit 0; }
+    echo disabled
+    exit 1
+    ;;
+  list-unit-files) ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
+  chmod +x "$bin"/{sudo,id,getent,systemctl,startx,startxfce4}
+  cat >"$etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+
+  run_dip() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u XDG_RUNTIME_DIR \
+      HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:/usr/bin:/bin" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  update_cmd="$CMD_INSTALL --update"
+  if PATH="$bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
+    update_cmd="lightxdm-update"
+  fi
+
+  # 1. Pending install marker with no dotfiles and no install-choices reports Install state FAIL (not "not installed").
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" == *"lightXDM is not installed"* ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ||
+    "$doc_out" != *"Doctor: FAIL"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending no-dotfiles failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 1b. Blocking display-manager.service appends dm_wait to update=0 pending install remedy.
+  printf '[Unit]\nDescription=custom\n' >"$root/dm/display-manager.service"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 once the Display managers check passes"
+  doc_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  rm -f -- "$root/dm/display-manager.service"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL ($want_detail)"* ]]; then
+    echo "pending dm_wait failed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+
+  # 2. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
+  mkdir -p "$home/.config/autostart"
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  chmod 755 "$home/.xinitrc"
+  chmod 744 "$home/.gpg-agent-gnome"
+  printf 'de=xfce\nupdate=1\nstarted=1700000001\n' >"$pending"
+  want_detail="$update_cmd did not finish — re-run it"
+  doc_rc=0 js_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+  if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+    "$doc_out" != *"Install choices: ok (de=xfce, --no-packages)"* ||
+    "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+    }; then
+    echo "pending update=1 failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+    return 1
+  fi
+
+  # 3. Symlinked pending marker is ignored and clearing the marker restores Doctor: PASS.
+  printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$root/outside_pending"
+  rm -f -- "$pending"
+  ln -s "$root/outside_pending" "$pending"
+  doc_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"Install state:"* || "$doc_out" != *"Doctor: PASS"* ]]; then
+    echo "symlinked pending marker not ignored (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+)
+if doc_pending_out="$(doctor_install_pending_case 2>&1)"; then
+  pass "install.sh --doctor reports unfinished install and --update markers in prose and --json and ignores symlinks"
+else
+  fail "install.sh --doctor install-pending: $doc_pending_out"
+fi
+rm -rf "$TMP_DIR/doctor_install_pending"
