@@ -9624,13 +9624,9 @@ if [[ $rep_rc -ne 1 || "$rep_err" != *"No saved install choices"* ]]; then
   exit 1
 fi
 
-# 3) Walk every saved (mode x option) verdict row and compare rc, sudo, and first refusal line.
-declare -A seen_fixture_opts=()
-checked=0
-mismatches=0
-while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
-  [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
-  seen_fixture_opts["$opt_str"]=1
+run_verdict_row() {
+  local mode_str="$1" opt_str="$2" l=""
+  local -a m_argv=() o_argv=() home_entries=() state_entries=()
   read -r -a m_argv <<<"$mode_str"
   read -r -a o_argv <<<"$opt_str"
   : >"$EXCL_MAT_SUDO_LOG"
@@ -9664,6 +9660,63 @@ while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
   shopt -u dotglob nullglob
   (( ${#home_entries[@]} == 0 )) || rm -rf -- "${home_entries[@]}"
   (( ${#state_entries[@]} == 0 )) || rm -rf -- "${state_entries[@]}"
+}
+
+got_rc=0
+got_sudo=0
+got_msg=""
+
+if [[ "${LIGHTXDM_REGEN_VERDICTS:-0}" == "1" ]]; then
+  if [[ $EUID -eq 0 ]]; then
+    echo "Refusing LIGHTXDM_REGEN_VERDICTS=1 as root (verdicts must be generated as a non-root user)"
+    exit 1
+  fi
+  header_line=""
+  IFS= read -r header_line <"$EXCL_MAT_FIXTURE" || true
+  if [[ "$header_line" != \#* ]]; then
+    echo "missing header line in verdict fixture: $EXCL_MAT_FIXTURE"
+    exit 1
+  fi
+  declare -a regen_modes=()
+  declare -A seen_regen_modes=()
+  while IFS=$'\t' read -r mode_str _ || [[ -n "$mode_str" ]]; do
+    [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
+    if [[ -z "${seen_regen_modes[$mode_str]+x}" ]]; then
+      seen_regen_modes["$mode_str"]=1
+      regen_modes+=("$mode_str")
+    fi
+  done <"$EXCL_MAT_FIXTURE"
+  if (( ${#regen_modes[@]} == 0 || ${#parsed_opts[@]} == 0 )); then
+    printf 'EMPTY_REGEN_INPUT: modes=%d opts=%d\n' "${#regen_modes[@]}" "${#parsed_opts[@]}"
+    exit 1
+  fi
+  tmp_fixture="$FIXTURE_TMP/verdicts.tsv.tmp"
+  printf '%s\n' "$header_line" >"$tmp_fixture"
+  written=0
+  for mode_str in "${regen_modes[@]}"; do
+    for opt_str in "${parsed_opts[@]}"; do
+      run_verdict_row "$mode_str" "$opt_str"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$mode_str" "$opt_str" "$got_rc" "$got_sudo" "$got_msg" >>"$tmp_fixture"
+      written=$((written + 1))
+    done
+  done
+  if (( written < 700 )); then
+    printf 'TOO_FEW_ROWS: written=%d\n' "$written"
+    exit 1
+  fi
+  cat -- "$tmp_fixture" >"$EXCL_MAT_FIXTURE"
+  printf 'REGENERATED=%d\n' "$written"
+  exit 0
+fi
+
+# 3) Walk every saved (mode x option) verdict row and compare rc, sudo, and first refusal line.
+declare -A seen_fixture_opts=()
+checked=0
+mismatches=0
+while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
+  [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
+  seen_fixture_opts["$opt_str"]=1
+  run_verdict_row "$mode_str" "$opt_str"
 
   row_ok=1
   if [[ "$got_rc" != "$exp_rc" || "$got_sudo" != "$exp_sudo" || "$got_msg" != "$exp_msg" ]]; then
@@ -9759,18 +9812,28 @@ RUNNER
       KERNEL_CMDLINE_FILE="$root/empty-cmdline" \
       FIXTURE_TMP="$root" \
       REPO_ROOT="$REPO_ROOT" \
+      LIGHTXDM_REGEN_VERDICTS="${LIGHTXDM_REGEN_VERDICTS:-0}" \
       bash "$runner" 2>&1
   )"
   runner_rc=$?
   set -e
-  if [[ $runner_rc -ne 0 || "$runner_out" != "VERIFIED="* ]]; then
+  if [[ "${LIGHTXDM_REGEN_VERDICTS:-0}" == "1" ]]; then
+    if [[ $runner_rc -ne 0 || "$runner_out" != "REGENERATED="* ]]; then
+      printf '%s\n' "$runner_out"
+      return 1
+    fi
+  elif [[ $runner_rc -ne 0 || "$runner_out" != "VERIFIED="* ]]; then
     printf '%s\n' "$runner_out"
     return 1
   fi
   printf '%s\n' "$runner_out"
 )
 if excl_verdict_out="$(exclusive_mode_verdicts_case 2>&1)"; then
-  pass "install.sh exclusive-mode allowlists match all ${excl_verdict_out#VERIFIED=} pre-change mode x option verdicts and refuse unlisted options"
+  if [[ "${LIGHTXDM_REGEN_VERDICTS:-0}" == "1" ]]; then
+    pass "install.sh exclusive-mode allowlists regenerated ${excl_verdict_out#REGENERATED=} mode x option verdict rows"
+  else
+    pass "install.sh exclusive-mode allowlists match all ${excl_verdict_out#VERIFIED=} pre-change mode x option verdicts and refuse unlisted options"
+  fi
 else
   fail "install.sh exclusive-mode allowlists (output=$excl_verdict_out)"
 fi
