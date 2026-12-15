@@ -3659,14 +3659,40 @@ fi
 # and standalone modes never write it; write_install_pending is best-effort and read_install_pending rejects unsafe paths.
 install_pending_lifecycle_case() (
   local root="$TMP_DIR/install_pending_lifecycle"
-  local bin="$root/bin" state="$root/xdg_state" home="$root/home" ro_home="$root/ro_home"
+  local bin="$root/bin" ro_bin="$root/ro_bin" etc="$root/etc"
+  local state="$root/xdg_state" home="$root/home" ro_home="$root/ro_home"
   local sess_dir="$root/xsessions" login="$root/login" owner_file="$root/owner-uid"
-  local pending="$state/lightxdm/install-pending" rc out
-  mkdir -p "$bin" "$home" "$ro_home" "$sess_dir" "$root/dm"
+  local ro_owner_file="$etc/lightxdm/owner-uid" caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local pending="$state/lightxdm/install-pending" rc out stub
+  mkdir -p "$bin" "$ro_bin" "$home" "$ro_home" "$sess_dir" \
+    "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
+    "$root/sess/usr/lib/security" "$root/pam-vendor" "$root/systemd-unit-path" \
+    "$root/pacman_db/sync" "$root/kernel_modules/$(uname -r)" "$root/run/systemd"
+  : >"$root/pacman_db/sync/core.db"
+  : >"$root/empty-cmdline"
+  : >"$etc/locale.conf"
+  touch "$root/sess/usr/lib/security/pam_kwallet5.so" "$root/sess/usr/lib/security/pam_gnome_keyring.so"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/openbox-session"
-  chmod +x "$bin/startx" "$bin/i3" "$bin/openbox-session"
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && "${2:-}" == testuser ]]; then
+  printf 'testuser:x:1000:1000::%s:/bin/bash\n' "${HOME:-/nonexistent}"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$bin/startx" "$bin/i3" "$bin/openbox-session" "$bin/getent"
+  cat >"$ro_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo should not be called" >&2
+exit 99
+EOF
+  for stub in busctl loginctl gpgconf gpg-connect-agent pkcheck homectl; do
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$ro_bin/$stub"
+  done
+  chmod +x "$ro_bin"/*
   cat >"$sess_dir/openbox.desktop" <<'EOF'
 [Desktop Entry]
 Name=Openbox
@@ -3675,6 +3701,9 @@ DesktopNames=Openbox
 EOF
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
   printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+  printf '%s\n' "$caller_uid" >"$ro_owner_file"
+  chmod 755 "$etc/lightxdm"
+  chmod 644 "$ro_owner_file"
 
   # 1. --dry-run, --list-packages and standalone modes never write install-pending.
   local -a ro_cmds=(
@@ -3685,15 +3714,64 @@ EOF
     "--doctor"
     "--init-template --de i3"
     "--autostart-delay 5"
+    "--crash-window 60"
+    "--crash-window default --dry-run"
+    "--session-journal on"
+    "--setup-shell zsh --dry-run"
+    "--setup-gpg auto --dry-run"
+    "--pam-only --dry-run --de i3"
+    "--update --dry-run"
+  )
+  local -a ro_env=(
+    HOME="$ro_home"
+    XDG_STATE_HOME="$root/ro_state"
+    USER="testuser"
+    PATH="$ro_bin:$bin:$STUB_BIN:/usr/bin:/bin"
+    SESSION_ROOT="$root/sess"
+    PAM_VENDOR_DIR="$root/pam-vendor"
+    MACHINE_OWNER_FILE="$ro_owner_file"
+    LOGIN_FILE="$login"
+    GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf"
+    PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring"
+    PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base"
+    DM_STATE_FILE="$etc/lightxdm/disabled-display-managers"
+    DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service"
+    SYSTEMD_UNIT_DIRS="$root/systemd-unit-path"
+    AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d"
+    OVERRIDE_DIR="$etc/getty@tty1.service.d"
+    POLKIT_RULE="$root/49-nopasswd.rules"
+    PACMAN_DB_DIR="$root/pacman_db"
+    PACMAN_LOG_FILE="$root/nonexistent-pacman.log"
+    KBD_MODEL_MAP=/nonexistent
+    VCONSOLE_CONF=/nonexistent
+    X11_KEYBOARD_CONF=/nonexistent
+    KXKB_CONF=/nonexistent
+    GSETTINGS_BIN=/nonexistent
+    LIGHT_LOCKER_BIN=/nonexistent
+    XFCE_KEYBOARD_CONF=/nonexistent
+    LXQT_KEYBOARD_CONF=/nonexistent
+    SWAY_CONF=/nonexistent
+    HYPRLAND_CONF=/nonexistent
+    LOCALE_CONF="$etc/locale.conf"
+    NVIDIA_DRM_MODESET=/nonexistent
+    SDDM_CONF_DIRS=/nonexistent
+    SDDM_CONF=/nonexistent
+    LIGHTDM_CONF_DIRS=/nonexistent
+    LIGHTDM_CONF=/nonexistent
+    GDM_CUSTOM_CONF=/nonexistent
+    LXDM_CONF=/nonexistent
+    KERNEL_MODULES_DIR="$root/kernel_modules"
+    SYSTEMD_RUN_DIR="$root/run/systemd"
+    PINENTRY_GNOME_BIN=/nonexistent
+    PINENTRY_QT_BIN=/nonexistent
+    PKCHECK_BIN=/nonexistent
+    KERNEL_CMDLINE_FILE="$root/empty-cmdline"
   )
   local cmd_str
   local -a cmd_argv=()
   for cmd_str in "${ro_cmds[@]}"; do
     read -r -a cmd_argv <<<"$cmd_str"
-    env -u SHELLOPTS -u SUDO_USER HOME="$ro_home" XDG_STATE_HOME="$root/ro_state" \
-      USER="testuser" PATH="$bin:$STUB_BIN:$PATH" \
-      MACHINE_OWNER_FILE="$owner_file" LOGIN_FILE="$login" \
-      DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+    env -i "${ro_env[@]}" \
       bash "$REPO_ROOT/install.sh" "${cmd_argv[@]}" >/dev/null 2>&1 || true
     if [[ -e "$root/ro_state/lightxdm/install-pending" || -e "$ro_home/.local/state/lightxdm/install-pending" ]]; then
       echo "non-install command wrote install-pending: $cmd_str"
