@@ -1048,6 +1048,106 @@ PY
   fi
 done
 
+# 3c) A symlinked or directory session-journal marker keeps the enabled row and tty1.session_journal
+# true, while Reproduce and reproduce_args omit --session-journal on because install.sh refuses
+# symlinked or non-regular markers; the printed Reproduce arguments succeed in --dry-run.
+cat >"$status_cmd_dir/sj_login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+: >"$status_cmd_dir/sj_marker_target"
+mkdir -p "$status_cmd_dir/sj_sym_home/.config/lightxdm" "$status_cmd_dir/sj_sym_home/.local/state/lightxdm" \
+  "$status_cmd_dir/sj_dir_home/.config/lightxdm/session-journal" "$status_cmd_dir/sj_dir_home/.local/state/lightxdm"
+printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/sj_sym_home/.local/state/lightxdm/install-choices"
+ln -s "$status_cmd_dir/sj_marker_target" "$status_cmd_dir/sj_sym_home/.config/lightxdm/session-journal"
+printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/sj_dir_home/.local/state/lightxdm/install-choices"
+
+for status_sj_case in \
+  "symlink|$status_cmd_dir/sj_sym_home" \
+  "directory|$status_cmd_dir/sj_dir_home"; do
+  IFS='|' read -r status_sj_name status_sj_home <<<"$status_sj_case"
+  status_sj_out=""
+  status_sj_json=""
+  status_sj_dry_out=""
+  status_sj_repro_line=""
+  status_sj_repro_argv=()
+  : >"$status_sudo_log"
+  set +e
+  for status_sj_flags in "--status" "--status --json"; do
+    read -r -a status_sj_argv <<<"$status_sj_flags"
+    status_sj_one="$(
+      env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+        HOME="$status_sj_home" \
+        USER=statususer \
+        STATUS_LOGIN_SHELL=/usr/bin/bash \
+        PATH="$status_cmd_dir/shell_bin:$STUB_BIN:$PATH" \
+        STATUS_SUDO_LOG="$status_sudo_log" \
+        LOGIN_FILE="$status_cmd_dir/sj_login" \
+        GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+        PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+        DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+        AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+        bash "$REPO_ROOT/install.sh" "${status_sj_argv[@]}" 2>"$status_cmd_dir/sj_${status_sj_name}.err"
+    )"
+    status_sj_rc=$?
+    if [[ $status_sj_rc -ne 0 || -s "$status_cmd_dir/sj_${status_sj_name}.err" ]]; then
+      status_cmd_report+=" [session-journal-reproduce $status_sj_name '$status_sj_flags': rc=$status_sj_rc err=$(cat "$status_cmd_dir/sj_${status_sj_name}.err")]"
+    fi
+    if [[ "$status_sj_flags" == --status ]]; then
+      status_sj_out="$status_sj_one"
+    else
+      status_sj_json="$status_sj_one"
+    fi
+  done
+  set -e
+  if [[ -s "$status_sudo_log" ||
+    "$status_sj_out" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages"$'\n'* ||
+    "$status_sj_out" != *$'\n'"Session journal: enabled ($status_sj_home/.config/lightxdm/session-journal exists)"$'\n'* ]]; then
+    status_cmd_report+=" [session-journal-reproduce $status_sj_name text: sudo=$(cat "$status_sudo_log"), out=$status_sj_out]"
+  fi
+  if ! JSON_OUT="$status_sj_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages"], d["install_choices"]
+assert d["tty1"]["session_journal"] is True, d["tty1"]
+PY
+  then
+    status_cmd_report+=" [session-journal-reproduce $status_sj_name json: out=$status_sj_json]"
+  fi
+  status_sj_repro_line="$(grep '^Reproduce with: bash install\.sh ' <<<"$status_sj_out" || true)"
+  if [[ -n "$status_sj_repro_line" ]]; then
+    read -r -a status_sj_repro_argv <<<"${status_sj_repro_line#Reproduce with: bash install.sh }"
+    : >"$status_sudo_log"
+    set +e
+    status_sj_dry_out="$(
+      env -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+        HOME="$status_sj_home" \
+        USER=statususer \
+        STATUS_LOGIN_SHELL=/usr/bin/bash \
+        PATH="$status_cmd_dir/shell_bin:$STUB_BIN:$PATH" \
+        STATUS_SUDO_LOG="$status_sudo_log" \
+        LOGIN_FILE="$status_cmd_dir/sj_login" \
+        GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+        PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+        DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+        DISPLAY_MANAGER_LINK="$status_cmd_dir/missing-display-manager.service" \
+        SYSTEMD_UNIT_DIRS="$status_cmd_dir/missing-systemd-units" \
+        AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+        bash "$REPO_ROOT/install.sh" "${status_sj_repro_argv[@]}" --dry-run 2>&1
+    )"
+    status_sj_dry_rc=$?
+    set -e
+    if [[ $status_sj_dry_rc -ne 0 || -s "$status_sudo_log" || "$status_sj_dry_out" != *"Desktop: i3"* ]]; then
+      status_cmd_report+=" [session-journal-reproduce $status_sj_name dry-run: rc=$status_sj_dry_rc sudo=$(cat "$status_sudo_log") out=$status_sj_dry_out]"
+    fi
+  fi
+done
+
 # 4) Reject incompatible combinations and document --status in --help.
 for bad_status_args in "--status --de i3" "--status --update" "--update --status" "--status --dry-run"; do
   set +e

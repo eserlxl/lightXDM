@@ -966,7 +966,8 @@ show_install_status() {
   # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
   # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
   # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
-  # and --session-journal on when ~/.config/lightxdm/session-journal is enabled.
+  # and --session-journal on when ~/.config/lightxdm/session-journal is a regular, non-symlink
+  # file (install.sh refuses symlinked or non-regular markers).
   local reproduce_output="" reproduce_text="" reproduce_arg reproduce_line reproduce_no_keyring=0
   local reproduce_args=()
   if [[ "$choices_kind" == readable && -n "$de" ]] &&
@@ -1007,7 +1008,7 @@ show_install_status() {
     if [[ -n "$autostart_delay" && "$autostart_delay" != *[!0123456789]* ]]; then
       reproduce_args+=(--autostart-delay "$autostart_delay")
     fi
-    if [[ $session_journal -eq 1 ]]; then
+    if [[ $session_journal -eq 1 && -f "$HOME/.config/lightxdm/session-journal" && ! -L "$HOME/.config/lightxdm/session-journal" ]]; then
       reproduce_args+=(--session-journal on)
     fi
     printf -v reproduce_text ' %q' "${reproduce_args[@]}"
