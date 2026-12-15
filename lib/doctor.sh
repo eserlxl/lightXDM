@@ -141,6 +141,86 @@ doctor_check_environment() {
   fi
 }
 
+# Auto-start pause and status checks (config directories, no-autostart marker, kernel skip and
+# recent launch attempts), updating run_doctor's locals through dynamic scope.
+doctor_check_autostart() {
+  # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
+  # already: the pause advice and the recent-launch warning name it for them. The saved desktop or the active
+  # launcher's last exec line tells: a bundled launcher's command names its desktop when none is saved, and uwsm start
+  # counts with any target (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers,
+  # read -a joins a path's printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
+  local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
+  if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
+    while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
+      [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
+    done <"$wl"
+  fi
+  # shellcheck disable=SC2162
+  read -a pause_words <<<"$pause_exec" || :
+  pause_names=" ${pause_words[*]##*/} "
+  if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
+    ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
+    pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
+  fi
+
+  if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
+    issues=$((issues + 1))
+  elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
+    perm_fix u+rx "$HOME/.config"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    issues=$((issues + 1))
+  elif [[ -L "$HOME/.config/lightxdm" || ( -e "$HOME/.config/lightxdm" && ! -d "$HOME/.config/lightxdm" ) ]]; then
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is not a real directory; lightXDM skips symlinks there"
+    issues=$((issues + 1))
+  elif [[ -d "$HOME/.config/lightxdm" && ! -x "$HOME/.config/lightxdm" ]]; then
+    perm_fix u+rx "$HOME/.config/lightxdm"
+    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    issues=$((issues + 1))
+  elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    # The remedy --recover and --fix give when they refuse a marker they cannot delete (check_pause_marker_removable);
+    # the permission fix comes first, as --session-journal on needs it too.
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    local PAUSE_RESUME="" PAUSE_FIRST="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start' pause_first=""
+    pause_marker_remedy
+    if [[ -n "$PAUSE_FIRST" ]]; then
+      pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
+      pause_first="first $PAUSE_FIRST; "
+    fi
+    # A wrapper the login hooks run in front of the launcher can be what crashed, so the advice names it too.
+    if [[ "$(session_wrapper_state)" == usable ]]; then
+      pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
+    fi
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
+    elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
+      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+        pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
+      fi
+      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$install_cmd" "$home_wait" "$PAUSE_RESUME"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
+    else
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: $install_cmd --session-journal on$home_wait), then resume: $PAUSE_RESUME"
+    fi
+    issues=$((issues + 1))
+  else
+    local recent_count=0
+    recent_count="$(recent_launch_attempts_count)"
+    if kernel_autostart_skipped; then
+      diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
+      warnings=$((warnings + 1))
+    elif [[ $recent_count -gt 0 ]]; then
+      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s' "$recent_count" "$pause_user_log" "$install_cmd" "$home_wait"
+      diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    else
+      diag_record_check "$json_mode" "Auto-start status" "ok" "not paused"
+    fi
+  fi
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -681,81 +761,7 @@ run_doctor() {
     esac
   fi
 
-  # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
-  # already: the pause advice and the recent-launch warning name it for them. The saved desktop or the active
-  # launcher's last exec line tells: a bundled launcher's command names its desktop when none is saved, and uwsm start
-  # counts with any target (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers,
-  # read -a joins a path's printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
-  local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
-  if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
-    while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
-      [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
-    done <"$wl"
-  fi
-  # shellcheck disable=SC2162
-  read -a pause_words <<<"$pause_exec" || :
-  pause_names=" ${pause_words[*]##*/} "
-  if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
-    ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
-    pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
-  fi
-
-  if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
-    issues=$((issues + 1))
-  elif [[ -d "$HOME/.config" && ! -x "$HOME/.config" ]]; then
-    perm_fix u+rx "$HOME/.config"
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is unsearchable$PERM_OWNER — $PERM_ADVICE"
-    issues=$((issues + 1))
-  elif [[ -L "$HOME/.config/lightxdm" || ( -e "$HOME/.config/lightxdm" && ! -d "$HOME/.config/lightxdm" ) ]]; then
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is not a real directory; lightXDM skips symlinks there"
-    issues=$((issues + 1))
-  elif [[ -d "$HOME/.config/lightxdm" && ! -x "$HOME/.config/lightxdm" ]]; then
-    perm_fix u+rx "$HOME/.config/lightxdm"
-    diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config/lightxdm is unsearchable$PERM_OWNER — $PERM_ADVICE"
-    issues=$((issues + 1))
-  elif [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
-    # The remedy --recover and --fix give when they refuse a marker they cannot delete (check_pause_marker_removable);
-    # the permission fix comes first, as --session-journal on needs it too.
-    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-    local PAUSE_RESUME="" PAUSE_FIRST="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start' pause_first=""
-    pause_marker_remedy
-    if [[ -n "$PAUSE_FIRST" ]]; then
-      pause_head+=" and $HOME/.config/lightxdm is not writable$PERM_OWNER"
-      pause_first="first $PAUSE_FIRST; "
-    fi
-    # A wrapper the login hooks run in front of the launcher can be what crashed, so the advice names it too.
-    if [[ "$(session_wrapper_state)" == usable ]]; then
-      pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
-    fi
-    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
-    elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
-      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
-        pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
-      fi
-      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$install_cmd" "$home_wait" "$PAUSE_RESUME"
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
-    else
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: $install_cmd --session-journal on$home_wait), then resume: $PAUSE_RESUME"
-    fi
-    issues=$((issues + 1))
-  else
-    local recent_count=0
-    recent_count="$(recent_launch_attempts_count)"
-    if kernel_autostart_skipped; then
-      diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
-      warnings=$((warnings + 1))
-    elif [[ $recent_count -gt 0 ]]; then
-      printf -v diag_msg '%d launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s' "$recent_count" "$pause_user_log" "$install_cmd" "$home_wait"
-      diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
-    else
-      diag_record_check "$json_mode" "Auto-start status" "ok" "not paused"
-    fi
-  fi
+  doctor_check_autostart
 
   local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
   gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
