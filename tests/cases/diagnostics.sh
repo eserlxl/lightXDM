@@ -5,14 +5,6 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
-preflight_env+=(
-  SDDM_CONF_DIRS="$SDDM_CONF_DIRS"
-  SDDM_CONF="$SDDM_CONF"
-  LIGHTDM_CONF="$LIGHTDM_CONF"
-  GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
-  LXDM_CONF="$LXDM_CONF"
-)
-
 # --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
 # reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.
 pf_link_report=""

@@ -3934,11 +3934,17 @@ preflight_env=(
   DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service"
   AUTOLOGIN_DROPIN_DIR="$preflight_dm_dir/getty@tty1.service.d"
   LOGIN_FILE="$preflight_dir/login"
+  DM_STATE_FILE="$preflight_dir/missing-dm-state"
   PAM_KEYRING_STATE="$preflight_dir/missing-pam-keyring"
   PACMAN_DB_DIR="$preflight_pacman_db"
   KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR"
   LOCALE_CONF="$LOCALE_CONF"
   NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET"
+  SDDM_CONF_DIRS="$SDDM_CONF_DIRS"
+  SDDM_CONF="$SDDM_CONF"
+  LIGHTDM_CONF="$LIGHTDM_CONF"
+  GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
+  LXDM_CONF="$LXDM_CONF"
   KBD_MODEL_MAP="$KBD_MODEL_MAP"
   VCONSOLE_CONF=/nonexistent
   X11_KEYBOARD_CONF=/nonexistent
@@ -6493,6 +6499,76 @@ if [[ $preflight_ok -eq 1 ]]; then
   pass "install.sh --preflight validates host readiness, shell hints, and next steps cleanly without sudo or side effects"
 else
   fail "install.sh --preflight:$preflight_report"
+fi
+
+# preflight_env keeps env -i --preflight off the host's display-manager configs and DM record.
+pf_dm_trace_report=""
+pf_dm_trace_file="$preflight_dir/dm_isolation.trace"
+pf_dm_trace_state="$preflight_dir/missing-dm-state"
+for pf_trace_dm in lightdm sddm gdm lxdm; do
+  pf_trace_rc=0
+  env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM="${pf_trace_dm}.service" \
+    "${preflight_env[@]}" \
+    PS4='+ ' "$preflight_bash" -x "$REPO_ROOT/install.sh" --preflight >/dev/null 2>"$pf_dm_trace_file" || pf_trace_rc=$?
+  if [[ $pf_trace_rc -ne 0 ]]; then
+    pf_dm_trace_report+=" [$pf_trace_dm: rc=$pf_trace_rc]"
+  fi
+  if [[ "$pf_trace_dm" == lightdm ]]; then
+    if ! grep -Fxq -- "+ [[ ! -L $pf_dm_trace_state ]]" "$pf_dm_trace_file" ||
+      grep -Fq -- "/etc/lightxdm/disabled-display-managers" "$pf_dm_trace_file"; then
+      pf_dm_trace_report+=" [DM_STATE_FILE: expected $pf_dm_trace_state, not /etc/lightxdm/disabled-display-managers]"
+    fi
+  fi
+  case "$pf_trace_dm" in
+    lightdm)
+      if ! grep -Fxq -- "+ [[ ! -L $LIGHTDM_CONF ]]" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/lightdm/lightdm.conf" "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [LIGHTDM_CONF: expected $LIGHTDM_CONF, not /etc/lightdm/lightdm.conf]"
+      fi
+      ;;
+    sddm)
+      pf_trace_sddm_dirs=()
+      read -r -a pf_trace_sddm_dirs <<<"$SDDM_CONF_DIRS" || true
+      pf_trace_sddm_dirs_ok=1
+      if [[ ${#pf_trace_sddm_dirs[@]} -gt 0 ]]; then
+        for pf_trace_sddm_dir in "${pf_trace_sddm_dirs[@]}"; do
+          pf_trace_sddm_dir="${pf_trace_sddm_dir%/}"
+          [[ -n "$pf_trace_sddm_dir" ]] || pf_trace_sddm_dir="/"
+          grep -Fxq -- "+ [[ ! -L $pf_trace_sddm_dir ]]" "$pf_dm_trace_file" || pf_trace_sddm_dirs_ok=0
+        done
+      else
+        pf_trace_sddm_dirs_ok=0
+      fi
+      if [[ $pf_trace_sddm_dirs_ok -ne 1 ]] ||
+        grep -Fq -- "/usr/lib/sddm/sddm.conf.d" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/sddm.conf.d" "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [SDDM_CONF_DIRS: expected $SDDM_CONF_DIRS, not /usr/lib/sddm/sddm.conf.d or /etc/sddm.conf.d]"
+      fi
+      if ! grep -Fxq -- "+ [[ ! -L $SDDM_CONF ]]" "$pf_dm_trace_file" ||
+        grep -Eq -- '(^|[[:space:]=])'\''?/etc/sddm\.conf([[:space:]'\'']|$)' "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [SDDM_CONF: expected $SDDM_CONF, not /etc/sddm.conf]"
+      fi
+      ;;
+    gdm)
+      if ! grep -Fxq -- "+ [[ ! -L $GDM_CUSTOM_CONF ]]" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/gdm/custom.conf" "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [GDM_CUSTOM_CONF: expected $GDM_CUSTOM_CONF, not /etc/gdm/custom.conf]"
+      fi
+      ;;
+    lxdm)
+      if ! grep -Fxq -- "+ [[ ! -L $LXDM_CONF ]]" "$pf_dm_trace_file" ||
+        grep -Fq -- "/etc/lxdm/lxdm.conf" "$pf_dm_trace_file"; then
+        pf_dm_trace_report+=" [LXDM_CONF: expected $LXDM_CONF, not /etc/lxdm/lxdm.conf]"
+      fi
+      ;;
+  esac
+done
+rm -f -- "$pf_dm_trace_file"
+if [[ -z "$pf_dm_trace_report" ]]; then
+  pass "install.sh --preflight env -i trace stays on fixture display-manager configs and DM record"
+else
+  fail "install.sh --preflight DM config isolation:$pf_dm_trace_report"
 fi
 
 # --- install.sh --list-packages login-flag guard ---
