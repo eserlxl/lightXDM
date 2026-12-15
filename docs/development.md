@@ -1755,7 +1755,7 @@ shared path and fenced-block helpers stay in `install.sh`.
   `install_main` (`:1508`, `:1533`, `:1553`, `:1591`, `:1614`, `:1756`, `:1839`, `:1861`, `:1878`,
   `:1894`, `:2090`). Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`,
   `print_install_summary`, `apply_install`, the fenced-block helpers, the `~/.config/lightxdm/`
-  config helpers (`_check_lightxdm_config_file_path`..`apply_session_journal`, `:369-583`), nor the
+  config helpers (`lightxdm_config_file_path`..`apply_session_journal`, `:369-571`), nor the
   planned `record_seen_opt`/`only_options_seen` helpers compare `$EUID`. Keeping the four
   `install_main` phases in `install.sh` keeps all eleven comparisons in `install.sh` so
   `set_owner_cli_case` (`tests/cases/packages.sh:6686,6729`) needs no fixture change.
@@ -2070,19 +2070,21 @@ shared path and fenced-block helpers stay in `install.sh`.
 | `_check_home_relpath_safe` (`:240-303`) | Shared home-relative path guard kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
 | `_check_fenced_block_markers` (`:305-326`) | Shared fenced-block marker validator kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/status.sh`) |
 | `_write_managed_fenced_block` (`:329-358`) | Shared fenced-block writer kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `_check_lightxdm_config_file_path` (`:369-435`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path` and `check_session_journal_path` |
-| `check_autostart_delay_path` (`:438-449`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `install_main`) |
-| `check_session_journal_path` (`:452-463`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `install_main`) |
-| `apply_autostart_delay` (`:466-523`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `install_main`, `apply_install`) |
-| `apply_session_journal` (`:526-583`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `install_main`, `apply_install`) |
-| `main` (`:587-593`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
+| `lightxdm_config_file_path` (`:369-375`) | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_session_journal`) |
+| `_check_lightxdm_config_file_path` (`:378-441`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
+| `_write_lightxdm_config_file` (`:445-471`) | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_session_journal`) |
+| `check_autostart_delay_path` (`:474-485`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_session_journal_path` (`:488-499`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `apply_autostart_delay` (`:502-535`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `install_main`, `apply_install`) |
+| `apply_session_journal` (`:538-571`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `install_main`, `apply_install`) |
+| `main` (`:575-581`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
 | `record_seen_opt` / `only_options_seen` (planned) | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array; kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
-| `parse_install_args` (`:597-991`) | Option parser called only by `install_main`; sets its option locals (and planned `seen_opts`) through dynamic scope |
-| `resolve_install_desktop` (`:995-1048`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
-| `print_install_summary` (`:1052-1154`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
-| `apply_install` (`:1158-1322`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
-| `run_install_mode` (planned, from `:1403-1961`) | Exclusive-mode dispatcher and option-combination validator; holds 10 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
-| `install_main` (`:1324-2154`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2090`), pre-apply checks and the named phases |
+| `parse_install_args` (`:585-979`) | Option parser called only by `install_main`; sets its option locals (and planned `seen_opts`) through dynamic scope |
+| `resolve_install_desktop` (`:983-1036`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
+| `print_install_summary` (`:1040-1142`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
+| `apply_install` (`:1146-1310`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
+| `run_install_mode` (planned, from `:1391-1949`) | Exclusive-mode dispatcher and option-combination validator; holds 10 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
+| `install_main` (`:1312-2142`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2078`), pre-apply checks and the named phases |
 
 #### Follow-up items
 

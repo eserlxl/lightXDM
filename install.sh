@@ -365,16 +365,25 @@ GPG_CONF_END="# <<< lightXDM GPG setup <<<"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/gpg.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/login-mode.sh"
 
-# Validate target path safety under ~/.config/lightxdm for a user-managed config file.
-_check_lightxdm_config_file_path() {
-  local name="$1" label="$2" mode="$3" preview="${4:-0}" home="${HOME:-}" seg="" parent="" check_dir="" writable_parent="" target=""
-  if [[ -z "$home" ]]; then
-    log "HOME is unset; cannot locate $label file."
-    return 1
-  fi
+# Print the trimmed ~/.config/lightxdm/<name> path under HOME.
+lightxdm_config_file_path() {
+  local name="$1" home="${HOME:-}"
   while [[ "$home" == */ ]]; do
     home="${home%/}"
   done
+  printf '%s/.config/lightxdm/%s\n' "$home" "$name"
+}
+
+# Validate target path safety under ~/.config/lightxdm for a user-managed config file.
+_check_lightxdm_config_file_path() {
+  local name="$1" label="$2" mode="$3" preview="${4:-0}" target="" config_dir="" home="" check_dir="" writable_parent=""
+  if [[ -z "${HOME:-}" ]]; then
+    log "HOME is unset; cannot locate $label file."
+    return 1
+  fi
+  target="$(lightxdm_config_file_path "$name")"
+  config_dir="${target%/*}"
+  home="${config_dir%/.config/lightxdm}"
   [[ -n "$home" ]] || home="/"
   if [[ -L "$home" || ! -d "$home" ]]; then
     log "Refusing unsafe home directory for $label: $HOME"
@@ -385,9 +394,7 @@ _check_lightxdm_config_file_path() {
     return 1
   fi
   writable_parent="$home"
-  for seg in .config lightxdm; do
-    parent+="/$seg"
-    [[ "$home" == "/" ]] && check_dir="$parent" || check_dir="${home}${parent}"
+  for check_dir in "${config_dir%/*}" "$config_dir"; do
     if [[ -L "$check_dir" ]]; then
       log "Refusing symlinked directory for $label: $check_dir (make it a real directory, then re-run)."
       return 1
@@ -404,7 +411,6 @@ _check_lightxdm_config_file_path() {
       writable_parent="$check_dir"
     fi
   done
-  [[ "$home" == "/" ]] && target="/.config/lightxdm/$name" || target="${home}/.config/lightxdm/$name"
   if [[ "$mode" == "remove" ]]; then
     if [[ ! -e "$target" && ! -L "$target" ]]; then
       return 0
@@ -429,6 +435,36 @@ _check_lightxdm_config_file_path() {
   fi
   if [[ $preview -eq 0 && ! -w "$writable_parent" ]]; then
     log "Cannot write directory for $label: $writable_parent"
+    return 1
+  fi
+  return 0
+}
+
+# Atomically write ~/.config/lightxdm/<name> with mode 0644 after creating its directory and re-checking path safety.
+# Optional $4.. run the caller's check function (defaulting to _check_lightxdm_config_file_path in write mode).
+_write_lightxdm_config_file() {
+  local name="$1" content="$2" label="$3" check_fn="${4:-}" target="" dir="" tmp=""
+  target="$(lightxdm_config_file_path "$name")"
+  dir="${target%/*}"
+  if [[ ! -d "$dir" ]]; then
+    mkdir -p -- "$dir" || {
+      log "Failed creating directory for $label: $dir"
+      return 1
+    }
+  fi
+  if [[ -n "$check_fn" ]]; then
+    shift 4
+    "$check_fn" "$@" || return 1
+  else
+    _check_lightxdm_config_file_path "$name" "$label" "write" 0 || return 1
+  fi
+  tmp="$(mktemp -- "${dir}/.${name}.XXXXXX")" || {
+    log "Failed writing $label file $target."
+    return 1
+  }
+  if ! { printf '%s' "$content" >|"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
+    rm -f -- "$tmp" 2>/dev/null || true
+    log "Failed writing $label file $target."
     return 1
   fi
   return 0
@@ -464,18 +500,9 @@ check_session_journal_path() {
 
 # Atomically write (1-30) or remove (off) ~/.config/lightxdm/autostart-delay without sudo.
 apply_autostart_delay() {
-  local value="$1" preview="${2:-0}" home="${HOME:-}" delay_dir="" target="" tmp=""
+  local value="$1" preview="${2:-0}" target=""
   check_autostart_delay_path "$value" "$preview" || return 1
-  while [[ "$home" == */ ]]; do
-    home="${home%/}"
-  done
-  [[ -n "$home" ]] || home="/"
-  if [[ "$home" == "/" ]]; then
-    delay_dir="/.config/lightxdm"
-  else
-    delay_dir="${home}/.config/lightxdm"
-  fi
-  target="${delay_dir}/autostart-delay"
+  target="$(lightxdm_config_file_path "autostart-delay")"
 
   if [[ "$value" == "off" ]]; then
     if [[ ! -e "$target" && ! -L "$target" ]]; then
@@ -502,40 +529,16 @@ apply_autostart_delay() {
     printf 'Auto-start delay: would set %s s in %s\n' "$value" "$target"
     return 0
   fi
-  if [[ ! -d "$delay_dir" ]]; then
-    mkdir -p -- "$delay_dir" || {
-      log "Failed creating directory for auto-start delay: $delay_dir"
-      return 1
-    }
-  fi
-  check_autostart_delay_path "$value" 0 || return 1
-  tmp="$(mktemp -- "${delay_dir}/.autostart-delay.XXXXXX")" || {
-    log "Failed writing auto-start delay file $target."
-    return 1
-  }
-  if ! { printf '%s\n' "$value" >|"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
-    rm -f -- "$tmp" 2>/dev/null || true
-    log "Failed writing auto-start delay file $target."
-    return 1
-  fi
+  _write_lightxdm_config_file "autostart-delay" "${value}"$'\n' "auto-start delay" check_autostart_delay_path "$value" 0 || return 1
   log "Configured TTY1 auto-start delay: ${value} s ($target)."
   return 0
 }
 
 # Atomically create (on) or remove (off) ~/.config/lightxdm/session-journal without sudo.
 apply_session_journal() {
-  local value="$1" preview="${2:-0}" home="${HOME:-}" journal_dir="" target="" tmp=""
+  local value="$1" preview="${2:-0}" target=""
   check_session_journal_path "$value" "$preview" || return 1
-  while [[ "$home" == */ ]]; do
-    home="${home%/}"
-  done
-  [[ -n "$home" ]] || home="/"
-  if [[ "$home" == "/" ]]; then
-    journal_dir="/.config/lightxdm"
-  else
-    journal_dir="${home}/.config/lightxdm"
-  fi
-  target="${journal_dir}/session-journal"
+  target="$(lightxdm_config_file_path "session-journal")"
 
   if [[ "$value" == "off" ]]; then
     if [[ ! -e "$target" && ! -L "$target" ]]; then
@@ -562,22 +565,7 @@ apply_session_journal() {
     printf 'Session journal: would create %s\n' "$target"
     return 0
   fi
-  if [[ ! -d "$journal_dir" ]]; then
-    mkdir -p -- "$journal_dir" || {
-      log "Failed creating directory for session journal: $journal_dir"
-      return 1
-    }
-  fi
-  check_session_journal_path "$value" 0 || return 1
-  tmp="$(mktemp -- "${journal_dir}/.session-journal.XXXXXX")" || {
-    log "Failed writing session journal file $target."
-    return 1
-  }
-  if ! { : >|"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
-    rm -f -- "$tmp" 2>/dev/null || true
-    log "Failed writing session journal file $target."
-    return 1
-  fi
+  _write_lightxdm_config_file "session-journal" "" "session journal" check_session_journal_path "$value" 0 || return 1
   log "Enabled TTY1 session journal ($target)."
   return 0
 }
