@@ -8,6 +8,14 @@ validate_repair_target_de() {
   local caller_flag="$1" target_de="$2" template="" is_builtin=0
   if [[ -z "$target_de" ]]; then
     target_de="$(saved_install_de)" || return 1
+    # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+    local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+    if read_install_pending &&
+      [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$target_de" ]]; then
+      local pending_cmd=""
+      pending_cmd="$(install_de_command "$(script_cmd install.sh)" "$INSTALL_PENDING_DE")"
+      log "Note: an install for de=$INSTALL_PENDING_DE did not finish; $caller_flag restores the saved de=$target_de. To finish the switch instead: $pending_cmd"
+    fi
   fi
   if is_builtin_de_id "$target_de"; then
     is_builtin=1

@@ -10629,3 +10629,317 @@ else
   fail "install.sh --doctor install-pending: $doc_pending_out"
 fi
 rm -rf "$TMP_DIR/doctor_install_pending"
+
+# --recover and --fix note an unfinished install (install-pending with update=0) for another desktop
+# when no --de is given, without refusing, changing exit code, or altering the marker, and stay
+# byte-identical with no marker, an update=1 marker, a same-desktop marker, a symlink, or explicit --de.
+repair_install_pending_case() (
+  local root="$TMP_DIR/repair_install_pending"
+  local home="$root/home" state="$root/state" etc="$root/etc" bin="$root/bin"
+  local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid"
+  local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
+  local rc=0 out="" want_rec="" want_fix="" pending_before="" xinit_before=""
+  local base_rec_dry="" base_fix_dry="" base_fix_healthy_dry="" base_rec_de_dry="" base_fix_de_dry=""
+  local base_rec_live="" base_fix_de_live="" unchanged_case=""
+  mkdir -p "$home/.config/lightxdm" "$home/.config/autostart" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$root/dm" "$bin"
+  chmod 755 "$etc/lightxdm"
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/sudo" <<EOF
+#!/usr/bin/env bash
+echo "sudo \$*" >>"$sudo_log"
+exit 99
+EOF
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -u) echo 1000 ;;
+  -un) echo testuser ;;
+  *) echo 1000 ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:x:1000:1000::%s:/bin/bash\n' "${2:-testuser}" "$HOME"
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  is-enabled)
+    [[ "${2:-}" == getty@tty1.service ]] && { echo enabled; exit 0; }
+    echo disabled
+    exit 1
+    ;;
+  list-unit-files) ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sway"
+  chmod +x "$bin"/{sudo,id,getent,systemctl,startx,startxfce4,i3,sway}
+  cat >"$etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+  printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+  chmod 644 "$owner_file"
+
+  reset_rip_home() {
+    local broken="${1:-0}"
+    rm -rf "$home"
+    mkdir -p "$home/.config/lightxdm" "$home/.config/autostart"
+    printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+    cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+    cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+    chmod 755 "$home/.xinitrc"
+    chmod 744 "$home/.gpg-agent-gnome"
+    if [[ $broken -eq 1 ]]; then
+      printf '#!/usr/bin/env bash\nif broken; then\n' >"$home/.xinitrc"
+      : >"$home/.config/lightxdm/no-autostart"
+    fi
+  }
+
+  count_note_lines() {
+    local text="$1" line n=0
+    while IFS= read -r line; do
+      [[ "$line" == "=> Note: an install for de="* ]] && n=$((n + 1))
+    done <<<"$text"
+    printf '%s\n' "$n"
+  }
+
+  run_rip() {
+    rm -f -- "$sudo_log"
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+        -u XAUTHORITY -u XAUTHORITY_FILE \
+        HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:/usr/bin:/bin" \
+        MACHINE_OWNER_FILE="$owner_file" \
+        LOGIN_FILE="$etc/pam.d/login" \
+        PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+        GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+        DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+        DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+        AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+        bash "$REPO_ROOT/install.sh" "$@" 2>&1
+    )" || rc=$?
+  }
+
+  # 1. Baselines with saved de=xfce and no install-pending marker.
+  reset_rip_home 0
+  run_rip --fix --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != *"Nothing to fix for de=xfce"* || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "baseline healthy --fix --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+  base_fix_healthy_dry="$out"
+
+  reset_rip_home 1
+  run_rip --recover --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != *"Recovering lightXDM home session for de=xfce"* || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "baseline --recover --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+  base_rec_dry="$out"
+
+  run_rip --fix --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != *"Recovering lightXDM home session for de=xfce"* || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "baseline --fix --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+  base_fix_dry="$out"
+
+  run_rip --recover --dry-run --de xfce
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "baseline --recover --dry-run --de xfce failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+  base_rec_de_dry="$out"
+
+  run_rip --fix --dry-run --de xfce
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "baseline --fix --dry-run --de xfce failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+  base_fix_de_dry="$out"
+
+  # 2. Built-in pending de=i3 (update=0) vs saved de=xfce: --recover --dry-run and --fix --dry-run print
+  #    the note once (including when --fix delegates to run_recover) and otherwise match baseline.
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  pending_before="$(<"$pending")"
+  xinit_before="$(sha256sum <"$home/.xinitrc")"
+  want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+  want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+
+  run_rip --recover --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_rec"$'\n'"$base_rec_dry" ]]; then
+    echo "builtin pending --recover --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  run_rip --fix --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'"$base_fix_dry" ]]; then
+    echo "builtin pending --fix --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  # Explicit --de stays byte-identical (no note) for both saved and pending ids.
+  run_rip --recover --dry-run --de xfce
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$out" != "$base_rec_de_dry" ]]; then
+    echo "explicit --de xfce --recover --dry-run drifted (rc=$rc): out=[$out]"
+    return 1
+  fi
+  run_rip --fix --dry-run --de xfce
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$out" != "$base_fix_de_dry" ]]; then
+    echo "explicit --de xfce --fix --dry-run drifted (rc=$rc): out=[$out]"
+    return 1
+  fi
+  run_rip --recover --dry-run --de i3
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "explicit --de i3 --recover --dry-run printed note (rc=$rc): out=[$out]"
+    return 1
+  fi
+  run_rip --fix --dry-run --de i3
+  if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 ]]; then
+    echo "explicit --de i3 --fix --dry-run printed note (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  reset_rip_home 0
+  run_rip --fix --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'"$base_fix_healthy_dry" ]]; then
+    echo "builtin pending healthy --fix --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  # 3. Custom pending de=sway (update=0) vs saved de=xfce adds --no-packages via install_de_command.
+  reset_rip_home 1
+  printf 'de=sway\nupdate=0\nstarted=1700000001\n' >"$pending"
+  pending_before="$(<"$pending")"
+  want_rec="=> Note: an install for de=sway did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway"
+  want_fix="=> Note: an install for de=sway did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway"
+
+  run_rip --recover --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_rec"$'\n'"$base_rec_dry" ]]; then
+    echo "custom pending --recover --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  run_rip --fix --dry-run
+  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'"$base_fix_dry" ]]; then
+    echo "custom pending --fix --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
+  # 4. update=1, same-desktop, symlinked, and malformed markers stay byte-identical to baseline.
+  for unchanged_case in update1 same_de symlink corrupt; do
+    rm -f -- "$pending"
+    case "$unchanged_case" in
+      update1) printf 'de=i3\nupdate=1\nstarted=1700000002\n' >"$pending" ;;
+      same_de) printf 'de=xfce\nupdate=0\nstarted=1700000003\n' >"$pending" ;;
+      symlink)
+        printf 'de=i3\nupdate=0\nstarted=1700000004\n' >"$root/outside_pending"
+        ln -s "$root/outside_pending" "$pending"
+        ;;
+      corrupt) printf 'de=i3\nstarted=1700000005\n' >"$pending" ;;
+    esac
+    run_rip --recover --dry-run
+    if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != "$base_rec_dry" ]]; then
+      echo "unchanged-$unchanged_case --recover --dry-run drifted (rc=$rc): out=[$out] want=[$base_rec_dry]"
+      return 1
+    fi
+    run_rip --fix --dry-run
+    if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != "$base_fix_dry" ]]; then
+      echo "unchanged-$unchanged_case --fix --dry-run drifted (rc=$rc): out=[$out] want=[$base_fix_dry]"
+      return 1
+    fi
+  done
+
+  # 5. Live --recover and --fix (non-root) print the note once, restore saved dotfiles, keep exit code and marker.
+  if [[ $EUID -ne 0 ]]; then
+    rm -f -- "$pending"
+    reset_rip_home 1
+    run_rip --recover
+    if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 || -e "$home/.config/lightxdm/no-autostart" ]] ||
+      ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "baseline live --recover failed (rc=$rc): out=[$out]"
+      return 1
+    fi
+    base_rec_live="$out"
+
+    reset_rip_home 1
+    run_rip --fix
+    if [[ $rc -ne 0 || -e "$sudo_log" || "$(count_note_lines "$out")" -ne 0 ||
+      "$out" != *"Doctor: PASS"* || -e "$home/.config/lightxdm/no-autostart" ]] ||
+      ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "baseline live --fix failed (rc=$rc): out=[$out]"
+      return 1
+    fi
+
+    printf 'de=i3\nupdate=0\nstarted=1700000006\n' >"$pending"
+    pending_before="$(<"$pending")"
+    want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+    want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+
+    reset_rip_home 1
+    run_rip --recover
+    if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+      "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_rec"$'\n'"$base_rec_live" ||
+      -e "$home/.config/lightxdm/no-autostart" ]] ||
+      ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "pending live --recover failed (rc=$rc): out=[$out]"
+      return 1
+    fi
+
+    reset_rip_home 1
+    run_rip --fix --de xfce
+    if [[ $rc -ne 1 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+      "$(count_note_lines "$out")" -ne 0 ||
+      "$out" != *"Install state: FAIL (an install for de=i3 did not finish"* ||
+      -e "$home/.config/lightxdm/no-autostart" ]] ||
+      ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "pending live --fix --de xfce failed (rc=$rc): out=[$out]"
+      return 1
+    fi
+    base_fix_de_live="$out"
+
+    reset_rip_home 1
+    run_rip --fix
+    if [[ $rc -ne 1 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+      "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'"$base_fix_de_live" ||
+      -e "$home/.config/lightxdm/no-autostart" ]] ||
+      ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "pending live --fix failed (rc=$rc): out=[$out]"
+      return 1
+    fi
+
+    # Live --recover with update=1 stays byte-identical to baseline live --recover.
+    printf 'de=i3\nupdate=1\nstarted=1700000007\n' >"$pending"
+    reset_rip_home 1
+    run_rip --recover
+    if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != "$base_rec_live" ]]; then
+      echo "update=1 live --recover drifted (rc=$rc): out=[$out]"
+      return 1
+    fi
+  fi
+)
+if rep_pending_out="$(repair_install_pending_case 2>&1)"; then
+  pass "install.sh --recover and --fix note an unfinished install for another desktop once without changing behavior or marker, and stay byte-identical otherwise"
+else
+  fail "install.sh --recover/--fix install-pending: $rep_pending_out"
+fi
+rm -rf "$TMP_DIR/repair_install_pending"
