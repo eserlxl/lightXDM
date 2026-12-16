@@ -34,6 +34,71 @@ to accept the option — and commit the updated table with the change; normal `b
 runs fail with `MISSING_FIXTURE_OPT` or `MISSING_FIXTURE_MODE` until the table covers every option
 in `parse_install_args` and every `only_options_seen`-guarded mode.
 
+For an option that manages a file under `~/.config/lightxdm`, define a `check_*_path` / `apply_*`
+pair in `install.sh` over `_check_lightxdm_config_file_path` and `_write_lightxdm_config_file`
+(with `lightxdm_config_file_path`), following `check_autostart_delay_path` /
+`apply_autostart_delay`, `check_crash_window_path` / `apply_crash_window`, and
+`check_session_journal_path` / `apply_session_journal`. Call `check_*_path` in `install_main`
+before `plan_install_owner`, `dry_run` preview, and `sudo` on combined installs, and pass it as
+the re-check callback to `_write_lightxdm_config_file` inside `apply_*`.
+
+Hand-kept places to check when adding an install option:
+
+- **`--pam-only` refusal text** — `pam_only` block in `install_main` (`install.sh`): keep the
+  hand-listed disallowed options in its `log` refusal message aligned with its `only_options_seen`
+  allowlist. Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`),
+  `autostart_delay_cli_case` (`tests/cases/home-files.sh`), and
+  `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+- **`--list-packages` guards** — `list_only` block in `install_main` (`install.sh`):
+  `--list-packages` is not guarded by `only_options_seen`, so add an explicit refusal guard for
+  any option that cannot combine with `--list-packages --de <id>` (alongside the `autostart_delay`,
+  `crash_window`, and `session_journal` guards). Pinned by `autostart_delay_cli_case`
+  (`tests/cases/home-files.sh`), `session_journal_exclusive_refusal_case`
+  (`tests/cases/options-rollback.sh`), and `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`).
+- **`apply_install` steps and `install_step` names** — `apply_install` (`install.sh`): set
+  `install_step` (used by its `EXIT` trap on failure), call the live `apply_*` helper (as with
+  `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`), and append
+  `install_step` to `completed_steps`. Combined live installs through `apply_install` are pinned
+  by `autostart_delay_cli_case` (`tests/cases/home-files.sh`), `crash_window_cli_case`
+  (`tests/cases/cli.sh`), and `session_journal_cli_case` (`tests/cases/cli.sh`).
+- **Dry-run previews** — `dry_run` branch after `preview_install` in `install_main` (`install.sh`):
+  call the option's `apply_*` helper in preview mode (`1`, alongside `apply_shell_hook`,
+  `apply_gpg_setup`, `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`),
+  after validating its path via `check_*_path` ahead of `plan_install_owner`. Pinned by
+  `autostart_delay_cli_case` (`tests/cases/home-files.sh`), `crash_window_cli_case`
+  (`tests/cases/cli.sh`), and `session_journal_cli_case` (`tests/cases/cli.sh`).
+- **Standalone mode blocks** — `de_specified` standalone blocks in `install_main` (`install.sh`):
+  for an option that runs without `--de`, add a block guarded by `only_options_seen`, a non-root
+  `EUID` check when `dry_run` is `0`, and `check_home_dir_safe` before calling its `apply_*`
+  helper (as with `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`).
+  Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`), `autostart_delay_cli_case`
+  (`tests/cases/home-files.sh`), `crash_window_cli_case` (`tests/cases/cli.sh`),
+  `session_journal_cli_case` (`tests/cases/cli.sh`), and `session_journal_exclusive_refusal_case`
+  (`tests/cases/options-rollback.sh`).
+- **`--status` Reproduce builder** — `reproduce_args` / `reproduce_text` builder in
+  `show_install_status` (`lib/status.sh`): starting from `saved_install_args` (`lib/choices.sh`),
+  append the option when live state is valid or managed and omit it when absent, invalid, or
+  symlinked. Pinned by `status_autostart_delay_reproduce_case` (`tests/cases/diagnostics.sh`),
+  `status_session_journal_reproduce_case` (`tests/cases/diagnostics.sh`), and
+  `crash_window_cli_case` (`tests/cases/cli.sh`).
+- **`--doctor` ignored-file rows** — `doctor_check_environment` (`lib/doctor.sh`): if the login
+  hooks ignore an invalid, unreadable, symlinked, or non-regular `~/.config/lightxdm` file, add a
+  `diag_record_check` `"warn"` row with fix advice (using a state helper like
+  `autostart_delay_state` or `crash_window_state` in `lib/status.sh`). Pinned by
+  `doctor_autostart_delay_remedy_case` and `status_autostart_delay_reproduce_case`
+  (`tests/cases/diagnostics.sh`).
+- **Shell completion placeholder filter** — `re_enum` branch in `_lightxdm_complete`
+  (`completions/bash/lightxdm-install`), `_lightxdm` (`completions/zsh/_lightxdm`), and
+  `__lightxdm_complete` (`completions/fish/lightxdm-install.fish`): options and `<a|b>` values are
+  parsed from `--help` automatically, and `raw_val` already filters `"seconds"` for
+  `<seconds|...>`, so any new non-literal placeholder in `<placeholder|...>` must be filtered
+  identically in all three `re_enum` blocks. Pinned by `autostart_delay_cli_case`
+  (`tests/cases/home-files.sh`) and `crash_window_cli_case` (`tests/cases/cli.sh`).
+- **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
+  (`tests/cases/sessions.sh`): add standalone and `--dry-run` invocations of the new option so
+  `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
+  `write_install_pending` in `apply_install`).
+
 ## Project Structure
 ```
 lightXDM/
