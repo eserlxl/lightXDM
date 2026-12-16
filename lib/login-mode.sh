@@ -223,24 +223,24 @@ run_login_mode() {
   if [[ "$target_mode" == "autologin" ]]; then
     check_tty1_getty || return 1
     if command -v getent >/dev/null 2>&1; then
-      local passwd_entry="" pw_name="" pw_uid="" pw_shell=""
-      passwd_entry="$(getent passwd "$real_user" 2>/dev/null || true)"
-      passwd_entry="${passwd_entry%%$'\n'*}"
-      if [[ -z "$passwd_entry" ]]; then
-        log "User '$real_user' does not exist."
-        return 1
-      fi
-      IFS=: read -r pw_name _ pw_uid _ _ _ pw_shell <<<"$passwd_entry"
-      if [[ "$pw_name" != "$real_user" ]]; then
-        log "User '$real_user' does not exist."
-        return 1
-      fi
-      if [[ ! "$pw_uid" =~ ^[0-9]+$ || "$pw_uid" =~ ^0+$ ]]; then
-        log "Refusing to enable autologin for root (UID 0)."
-        return 1
-      fi
-      if [[ "$pw_shell" == *nologin || "$pw_shell" == *false ]]; then
-        log "User '$real_user' has non-interactive shell '$pw_shell'."
+      local account_problem="" account_rc=0
+      autologin_account_problem "$real_user" account_problem || account_rc=$?
+      if [[ $account_rc -ne 0 ]]; then
+        if [[ $account_rc -eq 2 ]]; then
+          log "Refusing to switch to autologin: $account_problem"
+          return 1
+        fi
+        case "$account_problem" in
+          "is root (UID 0)")
+            log "Refusing to enable autologin for root (UID 0)."
+            ;;
+          "has non-interactive shell "*)
+            log "User '$real_user' $account_problem."
+            ;;
+          *)
+            log "User '$real_user' does not exist."
+            ;;
+        esac
         return 1
       fi
     fi

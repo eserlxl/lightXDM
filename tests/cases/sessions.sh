@@ -8535,6 +8535,176 @@ else
   fail "enable-autologin.sh numeric-UID, getent-failure, and owner/actor guards (output=$output)"
 fi
 
+# install.sh --login-mode autologin distinguishes non-2 getent failures from missing accounts
+# and keeps existing messages for rc 2, name mismatch, root (UID 0), and non-interactive shells,
+# without calling sudo.
+login_mode_autologin_account_guards_case() (
+  local root="$TMP_DIR/login_mode_autologin_account_guards"
+  local bin="$root/bin" home_dir="$root/home" dropins="$root/getty.d"
+  local owner_dir="$root/owner" owner_file="$root/owner/owner-uid"
+  local login_file="$root/etc/pam.d/login" state_dir="$root/etc/lightxdm"
+  local sudo_log="$root/sudo.log" out_f="$root/stdout" err_f="$root/stderr"
+  local owner_uid="$((EUID == 0 ? 1000 : EUID))"
+  local out="" err="" sudo_lines="" rc=0 root_name="" shell_user="" shell_path=""
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$home_dir/.local/state" "$dropins" "$owner_dir" "$root/etc/pam.d" "$state_dir" || return 1
+  chmod 755 -- "$owner_dir" || return 1
+  printf '%s\n' "$owner_uid" >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$login_file" || return 1
+
+  cat >"$bin/getent" <<'EOF' || return 1
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  passwd:alice) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
+  passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
+  passwd:root) printf 'root:x:0:0::/root:/bin/bash\n' ;;
+  passwd:rootalias) printf 'rootalias:x:0:0::/root:/bin/bash\n' ;;
+  passwd:nologinuser) printf 'nologinuser:x:1001:1001::/home/nologinuser:/usr/bin/nologin\n' ;;
+  passwd:falseuser) printf 'falseuser:x:1001:1001::/home/falseuser:/bin/false\n' ;;
+  passwd:nssfail) exit 3 ;;
+  passwd:missinguser) exit 2 ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat >"$bin/id" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-un" ]]; then
+  printf '%s\n' "${LM_AG_USER:?}"
+  exit 0
+fi
+if [[ "${1:-}" == "-u" && "${2:-}" == "--" ]]; then
+  printf '%s\n' "${LM_AG_OWNER_UID:?}"
+  exit 0
+fi
+printf '%s\n' "${LM_AG_OWNER_UID:?}"
+EOF
+  cat >"$bin/sudo" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${LM_AG_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == "is-enabled" && "${2:-}" == "getty@tty1.service" ]]; then
+  printf 'enabled\n'
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$bin/getent" "$bin/id" "$bin/sudo" "$bin/systemctl" || return 1
+
+  run_lm_ag() {
+    local user="$1"
+    shift
+    local -a sudo_env=()
+    if [[ $EUID -eq 0 ]]; then
+      sudo_env=(SUDO_UID="$owner_uid" SUDO_USER="$user")
+    else
+      sudo_env=(-u SUDO_UID -u SUDO_USER)
+    fi
+    : >"$sudo_log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS "${sudo_env[@]}" \
+      HOME="$home_dir" \
+      USER="$user" \
+      XDG_STATE_HOME="$home_dir/.local/state" \
+      PATH="$bin:$STUB_BIN:$PATH" \
+      LM_AG_USER="$user" \
+      LM_AG_OWNER_UID="$owner_uid" \
+      LM_AG_SUDO_LOG="$sudo_log" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$state_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dropins" \
+      DM_STATE_FILE="$state_dir/disabled-display-managers" \
+      POLKIT_RULE="$root/etc/polkit-1/rules.d/49-nopasswd.rules" \
+      SYSTEMD_RUN_DIR="$root/no-systemd" \
+      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+    sudo_lines="$(<"$sudo_log")"
+  }
+
+  # 1. getent exit 3 reports that the account could not be verified, with no sudo call.
+  run_lm_ag nssfail --login-mode autologin --dry-run
+  if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"does not exist"* ]] ||
+    ! grep -Fxq -- "=> Refusing to switch to autologin: could not verify autologin account 'nssfail' (getent exited 3)." <<<"$err" ||
+    [[ -e "$dropins/lightxdm-autologin.conf" ]]; then
+    echo "getent exit 3 (--dry-run): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    run_lm_ag nssfail --login-mode autologin --non-interactive
+    if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"does not exist"* ]] ||
+      ! grep -Fxq -- "=> Refusing to switch to autologin: could not verify autologin account 'nssfail' (getent exited 3)." <<<"$err" ||
+      [[ -e "$dropins/lightxdm-autologin.conf" ]]; then
+      echo "getent exit 3 (live): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  fi
+
+  # 2. getent exit 2 keeps the missing-account wording.
+  run_lm_ag missinguser --login-mode autologin --dry-run
+  if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"could not verify"* ]] ||
+    ! grep -Fxq -- "=> User 'missinguser' does not exist." <<<"$err"; then
+    echo "getent exit 2: rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+
+  # 3. Name mismatch (numeric UID resolving to another passwd name) keeps the missing-account wording.
+  run_lm_ag 1001 --login-mode autologin --dry-run
+  if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"could not verify"* ]] ||
+    ! grep -Fxq -- "=> User '1001' does not exist." <<<"$err"; then
+    echo "name mismatch (1001): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+
+  # 4. UID 0 keeps the root refusal wording.
+  for root_name in root rootalias; do
+    run_lm_ag "$root_name" --login-mode autologin --dry-run
+    if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" ]] ||
+      ! grep -Fxq -- "=> Refusing to enable autologin for root (UID 0)." <<<"$err"; then
+      echo "root ($root_name): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  done
+
+  # 5. Non-interactive shells keep their existing wording.
+  while IFS=: read -r shell_user shell_path; do
+    run_lm_ag "$shell_user" --login-mode autologin --dry-run
+    if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" ]] ||
+      ! grep -Fxq -- "=> User '$shell_user' has non-interactive shell '$shell_path'." <<<"$err"; then
+      echo "shell ($shell_user): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  done <<'EOF'
+nologinuser:/usr/bin/nologin
+falseuser:/bin/false
+EOF
+
+  # 6. Positive control: a valid account previews switching to autologin with no sudo call.
+  run_lm_ag alice --login-mode autologin --dry-run
+  if [[ $rc -ne 0 || -n "$sudo_lines" ||
+    "$out" != *"Login mode: autologin (dry run"* ||
+    "$out" != *"TTY1 autologin: enable for alice ($dropins/lightxdm-autologin.conf)"* ||
+    -e "$dropins/lightxdm-autologin.conf" ]]; then
+    echo "positive control (alice): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+)
+if output="$(login_mode_autologin_account_guards_case 2>&1)"; then
+  pass "install.sh --login-mode autologin distinguishes getent lookup failures from missing accounts and keeps existing root, mismatch, and shell messages"
+else
+  fail "install.sh --login-mode autologin account guards (output=$output)"
+fi
+
 # Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help, prompt_de_selection, and lib/guided.sh,
 # and no nine-id case arm or hand-typed valid-ids list remains outside lib/sessions.sh's helpers.
 builtin_de_id_lists_case() (
