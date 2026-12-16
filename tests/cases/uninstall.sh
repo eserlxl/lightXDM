@@ -960,7 +960,7 @@ else
     rm -rf "$autologin_dir"
     : >"$STUB_LOG"
     set +e
-    output="$(OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$bad_user" 2>&1)"
+    output="$(PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT=missing OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$bad_user" 2>&1)"
     status=$?
     set -e
     log_content="$(cat "$STUB_LOG")"
@@ -979,7 +979,7 @@ else
   rm -rf "$autologin_dir"
   : >"$STUB_LOG"
   set +e
-  output="$(OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" root 2>&1)"
+  output="$(PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT=uid0 OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" root 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
@@ -989,25 +989,18 @@ else
     fail "enable-autologin.sh should reject 'root' (status=$status, output=$output, log=$log_content)"
   fi
 
-  nologin_user="nobody"
-  if ! getent passwd "$nologin_user" 2>/dev/null | grep -Ev '^[^:]*:[^:]*:0:' | grep -Eq ':(.*nologin|.*false)$'; then
-    nologin_user="$(getent passwd | grep -E ':(.*nologin|.*false)$' | grep -Ev '^[^:]*:[^:]*:0:|^-' | sed -n '1s/:.*//p' || true)"
-  fi
-  if [[ -z "$nologin_user" ]]; then
-    fail "enable-autologin.sh nologin test requires a non-empty nologin user"
+  nologin_user="nologinuser"
+  rm -rf "$autologin_dir"
+  : >"$STUB_LOG"
+  set +e
+  output="$(PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT=nologin OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$nologin_user" 2>&1)"
+  status=$?
+  set -e
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -ne 0 && "$output" == *"non-interactive shell"* && ! -e "$autologin_dir/lightxdm-autologin.conf" && -z "$log_content" ]]; then
+    pass "enable-autologin.sh rejects disallowed account '$nologin_user'"
   else
-    rm -rf "$autologin_dir"
-    : >"$STUB_LOG"
-    set +e
-    output="$(OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$nologin_user" 2>&1)"
-    status=$?
-    set -e
-    log_content="$(cat "$STUB_LOG")"
-    if [[ $status -ne 0 && "$output" == *"non-interactive shell"* && ! -e "$autologin_dir/lightxdm-autologin.conf" && -z "$log_content" ]]; then
-      pass "enable-autologin.sh rejects disallowed account '$nologin_user'"
-    else
-      fail "enable-autologin.sh should reject '$nologin_user' (status=$status, output=$output, log=$log_content)"
-    fi
+    fail "enable-autologin.sh should reject '$nologin_user' (status=$status, output=$output, log=$log_content)"
   fi
 fi
 
