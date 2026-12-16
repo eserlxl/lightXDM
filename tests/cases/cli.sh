@@ -9651,7 +9651,7 @@ EOF
     _lightxdm_complete lightxdm-install
     printf '%s\n' "${COMPREPLY[*]}"
   )"
-  if [[ "$comp_opt" != "--session-journal" || "$comp_vals" != "on off" ]]; then
+  if [[ "$comp_opt" != "--session-log --session-journal" || "$comp_vals" != "on off" ]]; then
     echo "bash completion mismatch: opt=[$comp_opt] vals=[$comp_vals]"
     return 1
   fi

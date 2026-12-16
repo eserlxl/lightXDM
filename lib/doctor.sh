@@ -175,25 +175,226 @@ doctor_check_environment() {
   fi
 }
 
-# Auto-start pause and status checks (config directories, no-autostart marker, kernel skip and
-# recent launch attempts), updating run_doctor's locals through dynamic scope.
-doctor_check_autostart() {
+# Resolve which log source the TTY1 desktop setup writes to:
+#   SESSION_LOG_KIND: tag | user | xorg | none
+#   SESSION_LOG_PATH: XDG_DATA_HOME-aware Xorg.0.log path when SESSION_LOG_KIND=xorg, else empty
+#   SESSION_LOG_USER_JOURNAL: 1 when Plasma, GNOME, or uwsm start logs to the systemd user journal, else 0
+session_log_source() {
+  local de="${1:-}" active_launcher="${2:-}" expected_mode="${3:-}"
+  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+  local journal_marker="$HOME/.config/lightxdm/session-journal"
+  local line="" exec_line="" words=() names=""
+
+  SESSION_LOG_KIND="none"
+  SESSION_LOG_PATH=""
+  SESSION_LOG_USER_JOURNAL=0
+
   # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
-  # already: the pause advice and the recent-launch warning name it for them. The saved desktop or the active
-  # launcher's last exec line tells: a bundled launcher's command names its desktop when none is saved, and uwsm start
-  # counts with any target (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers,
-  # read -a joins a path's printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
-  local pause_line="" pause_exec="" pause_words=() pause_names pause_user_log=""
-  if [[ "$active_launcher" == "$wl" && -r "$wl" ]]; then
-    while IFS= read -r pause_line || [[ -n "$pause_line" ]]; do
-      [[ "$pause_line" != "exec "* ]] || pause_exec="${pause_line#exec }"
+  # already. The saved desktop or the active launcher's last exec line tells: a bundled launcher's command names
+  # its desktop when none is saved, and uwsm start counts with any target (unwrap_uwsm_start_exec fails on default
+  # and select). As in the other exec-line parsers, read -a joins a path's printf %q escapes as the shell does
+  # (it fails on a trailing backslash, but keeps the words).
+  if [[ "$active_launcher" == "$wl" && -f "$wl" && -r "$wl" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" != "exec "* ]] || exec_line="${line#exec }"
     done <"$wl"
   fi
   # shellcheck disable=SC2162
-  read -a pause_words <<<"$pause_exec" || :
-  pause_names=" ${pause_words[*]##*/} "
-  if [[ "$de" == plasma || "$de" == gnome || "$pause_names" == *" gnome-session "* || "$pause_names" == *" startplasma-wayland "* ||
-    ( ( "${pause_words[0]:-}" == uwsm || "${pause_words[0]:-}" == */uwsm ) && "${pause_words[1]:-}" == start ) ]]; then
+  read -a words <<<"$exec_line" || :
+  names=" ${words[*]##*/} "
+  if [[ "$de" == plasma || "$de" == gnome || "$names" == *" gnome-session "* || "$names" == *" startplasma-wayland "* ||
+    ( ( "${words[0]:-}" == uwsm || "${words[0]:-}" == */uwsm ) && "${words[1]:-}" == start ) ]]; then
+    SESSION_LOG_USER_JOURNAL=1
+  fi
+
+  if home_target_parent_is_safe "$journal_marker" && [[ -e "$journal_marker" ]]; then
+    SESSION_LOG_KIND="tag"
+  elif [[ $SESSION_LOG_USER_JOURNAL -eq 1 ]]; then
+    SESSION_LOG_KIND="user"
+  elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && ( "$active_launcher" == "$xi" || "$active_launcher" == startx ) ) ]]; then
+    SESSION_LOG_KIND="xorg"
+    if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+      SESSION_LOG_PATH="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
+    else
+      SESSION_LOG_PATH="${HOME%/}/.local/share/xorg/Xorg.0.log"
+    fi
+  fi
+}
+
+# Print the log of the last TTY1 desktop start from the source this setup writes to,
+# anchored on ~/.config/lightxdm/no-autostart when present, else this boot's last 50 lines.
+# Read-only, needs no sudo, writes nothing, and exits 0 when a log was printed or 1 otherwise.
+run_session_log() {
+  local LC_ALL=C
+  check_home_dir_safe || return 1
+
+  local config_dir="${HOME%/}/.config"
+  local lightxdm_dir="$config_dir/lightxdm"
+  local marker="$lightxdm_dir/no-autostart"
+  local parent_rc=0
+  home_target_parent_is_safe "$marker" || parent_rc=$?
+  if [[ $parent_rc -eq 1 ]]; then
+    log "Refusing unsafe directory path: $PATH_ISSUE_AT is a symlink; lightXDM skips symlinks there."
+    return 1
+  elif [[ $parent_rc -eq 2 ]]; then
+    log "Refusing unsafe directory path: $PATH_ISSUE_AT is not a directory."
+    return 1
+  fi
+  if [[ -d "$config_dir" && ! -x "$config_dir" ]]; then
+    log "Refusing unsafe directory path: $config_dir is not searchable."
+    return 1
+  fi
+  if [[ -d "$lightxdm_dir" && ! -x "$lightxdm_dir" ]]; then
+    log "Refusing unsafe directory path: $lightxdm_dir is not searchable."
+    return 1
+  fi
+
+  local de="" template="" expected_mode="" active_launcher=""
+  de="$(saved_install_de 2>/dev/null)" || de=""
+  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
+    active_launcher="$HOME/.wayland-session"
+    expected_mode="wayland"
+  elif command -v startx >/dev/null 2>&1; then
+    active_launcher="startx"
+  fi
+  if [[ -z "$expected_mode" && -n "$de" ]] && template="$(xinitrc_template "$de" 2>/dev/null)"; then
+    if [[ "${template##*/}" == .wayland-session-* ]]; then
+      expected_mode="wayland"
+    else
+      expected_mode="x11"
+    fi
+  fi
+
+  local SESSION_LOG_KIND="" SESSION_LOG_PATH=""
+  # shellcheck disable=SC2034  # scoped for session_log_source
+  local SESSION_LOG_USER_JOURNAL=0
+  session_log_source "$de" "$active_launcher" "$expected_mode"
+
+  if [[ "$SESSION_LOG_KIND" == none ]]; then
+    log "No session log source applies for this setup; enable journal capture for next start: $(script_cmd install.sh) --session-journal on"
+    return 1
+  fi
+
+  local has_marker=0 marker_mtime="" crash_window=30 since=0 until=0
+  local since_iso="" until_iso="" marker_iso=""
+  if [[ ! -L "$marker" && -f "$marker" ]]; then
+    marker_mtime="$(stat -c %Y -- "$marker" 2>/dev/null)" || marker_mtime=""
+    if [[ "$marker_mtime" =~ ^[0-9]+$ ]]; then
+      has_marker=1
+      crash_window="$(crash_window_seconds)"
+      since=$((marker_mtime - crash_window - 5))
+      (( since >= 0 )) || since=0
+      until=$((marker_mtime + 5))
+      since_iso="$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '@%s' "$since")"
+      until_iso="$(date -u -d "@$until" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '@%s' "$until")"
+      marker_iso="$(date -u -d "@$marker_mtime" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '@%s' "$marker_mtime")"
+    fi
+  fi
+
+  case "$SESSION_LOG_KIND" in
+    tag)
+      if ! command -v journalctl >/dev/null 2>&1; then
+        log "journalctl is not available on PATH."
+        return 1
+      fi
+      if [[ $has_marker -eq 1 ]]; then
+        printf 'Session log: journalctl -t lightxdm (window %s..%s, anchored on %s, crash window %ss)\n' \
+          "$since_iso" "$until_iso" "$marker" "$crash_window"
+        journalctl --no-pager -o short-iso -t lightxdm --since "@$since" --until "@$until" || return 1
+      else
+        printf 'Session log: journalctl -t lightxdm (current boot, last 50 lines)\n'
+        journalctl --no-pager -o short-iso -t lightxdm -b -n 50 || return 1
+      fi
+      ;;
+    user)
+      if ! command -v journalctl >/dev/null 2>&1; then
+        log "journalctl is not available on PATH."
+        return 1
+      fi
+      if [[ $has_marker -eq 1 ]]; then
+        printf 'Session log: journalctl --user (window %s..%s, anchored on %s, crash window %ss)\n' \
+          "$since_iso" "$until_iso" "$marker" "$crash_window"
+        journalctl --user --no-pager --since "@$since" --until "@$until" || return 1
+      else
+        printf 'Session log: journalctl --user (current boot, last 50 lines)\n'
+        journalctl --user --no-pager -b -n 50 || return 1
+      fi
+      ;;
+    xorg)
+      if [[ "$SESSION_LOG_PATH" == *$'\n'* || "$SESSION_LOG_PATH/" == */../* ]]; then
+        log "Refusing unsafe Xorg log path: $SESSION_LOG_PATH"
+        return 1
+      fi
+      if [[ "$SESSION_LOG_PATH" == "${HOME%/}/"* ]]; then
+        local xorg_parent_rc=0
+        home_target_parent_is_safe "$SESSION_LOG_PATH" || xorg_parent_rc=$?
+        if [[ $xorg_parent_rc -eq 1 ]]; then
+          log "Refusing unsafe directory path: $PATH_ISSUE_AT is a symlink; lightXDM skips symlinks there."
+          return 1
+        elif [[ $xorg_parent_rc -eq 2 ]]; then
+          log "Refusing unsafe directory path: $PATH_ISSUE_AT is not a directory."
+          return 1
+        fi
+      elif [[ -n "${XDG_DATA_HOME:-}" && -L "${XDG_DATA_HOME%/}" ]]; then
+        log "Refusing unsafe directory path: ${XDG_DATA_HOME%/} is a symlink; lightXDM skips symlinks there."
+        return 1
+      elif [[ -L "${SESSION_LOG_PATH%/*}" ]]; then
+        log "Refusing unsafe directory path: ${SESSION_LOG_PATH%/*} is a symlink; lightXDM skips symlinks there."
+        return 1
+      fi
+      if [[ -L "$SESSION_LOG_PATH" ]]; then
+        log "Refusing unsafe Xorg log path: $SESSION_LOG_PATH is a symlink."
+        return 1
+      elif [[ ! -e "$SESSION_LOG_PATH" ]]; then
+        log "No Xorg log found at $SESSION_LOG_PATH."
+        return 1
+      elif [[ ! -f "$SESSION_LOG_PATH" ]]; then
+        log "Refusing unsafe Xorg log path: $SESSION_LOG_PATH is not a regular file."
+        return 1
+      elif [[ ! -r "$SESSION_LOG_PATH" ]]; then
+        log "Cannot read Xorg log: $SESSION_LOG_PATH."
+        return 1
+      fi
+      if ! command -v tail >/dev/null 2>&1; then
+        log "tail is not available on PATH."
+        return 1
+      fi
+      local xorg_old="${SESSION_LOG_PATH}.old" xorg_mtime=""
+      local -a xorg_files=("$SESSION_LOG_PATH")
+      if [[ $has_marker -eq 1 ]]; then
+        xorg_mtime="$(stat -c %Y -- "$SESSION_LOG_PATH" 2>/dev/null)" || xorg_mtime=""
+        if [[ "$xorg_mtime" =~ ^[0-9]+$ ]] && (( marker_mtime < xorg_mtime )); then
+          if [[ -L "$xorg_old" ]]; then
+            log "Refusing unsafe Xorg log path: $xorg_old is a symlink."
+            return 1
+          elif [[ -f "$xorg_old" && -r "$xorg_old" ]]; then
+            xorg_files=("$xorg_old" "$SESSION_LOG_PATH")
+          fi
+        fi
+      fi
+      if [[ $has_marker -eq 1 ]]; then
+        if [[ ${#xorg_files[@]} -gt 1 ]]; then
+          printf 'Session log: %s, %s (last 50 lines each; marker %s at %s predates %s)\n' \
+            "$xorg_old" "$SESSION_LOG_PATH" "$marker" "$marker_iso" "$SESSION_LOG_PATH"
+        else
+          printf 'Session log: %s (last 50 lines; anchored on %s at %s)\n' \
+            "$SESSION_LOG_PATH" "$marker" "$marker_iso"
+        fi
+      else
+        printf 'Session log: %s (last 50 lines)\n' "$SESSION_LOG_PATH"
+      fi
+      tail -n 50 -- "${xorg_files[@]}" || return 1
+      ;;
+  esac
+}
+
+# Auto-start pause and status checks (config directories, no-autostart marker, kernel skip and
+# recent launch attempts), updating run_doctor's locals through dynamic scope.
+doctor_check_autostart() {
+  # shellcheck disable=SC2034  # session_log_source also sets the kind and path, which only --session-log reads
+  local SESSION_LOG_KIND="" SESSION_LOG_PATH="" SESSION_LOG_USER_JOURNAL=0 pause_user_log=""
+  session_log_source "$de" "$active_launcher" "$expected_mode"
+  if [[ $SESSION_LOG_USER_JOURNAL -eq 1 ]]; then
     pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
   fi
 
@@ -225,6 +426,7 @@ doctor_check_autostart() {
     if [[ "$(session_wrapper_state)" == usable ]]; then
       pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
     fi
+    # The advice keeps its own order (journal capture, then X11's Xorg log); --session-log prefers the user journal.
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then

@@ -734,6 +734,10 @@ Options:
                     PAM, power-off if pkcheck is missing, gpg-agent display unless SSH_AUTH_SOCK uses gpg-agent with a
                     display, and activation display if systemctl is missing, the user manager is unreachable, or neither
                     WAYLAND_DISPLAY nor DISPLAY is set; 0=ok, 1=mismatch)
+  --session-log     print the log of the last TTY1 desktop start from the source this setup writes to
+                    (journalctl -t lightxdm, journalctl --user, or Xorg.0.log), anchored on
+                    ~/.config/lightxdm/no-autostart when present, else this boot's last 50 lines
+                    (use alone, without sudo; refuses root; 0=printed, 1=no source or unsafe path)
   --no-keyring      skip keyring packages and keyring PAM lines (use with autologin)
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
   --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM
@@ -988,6 +992,10 @@ EOF
         ;;
       --verify-session)
         verify_session=1
+        shift
+        ;;
+      --session-log)
+        session_log=1
         shift
         ;;
       --no-polkit-rule)
@@ -1465,6 +1473,7 @@ install_main() {
   local keyring=""
   local check_keyring=""
   local verify_session=0
+  local session_log=0
   local argument_count=$#
   local -a seen_opts=()
   local no_polkit_rule=0
@@ -1501,7 +1510,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1770,6 +1779,19 @@ install_main() {
       run_verify_session || verify_status=$?
     fi
     exit "$verify_status"
+  fi
+  if [[ $session_log -eq 1 ]]; then
+    if [[ $argument_count -ne 1 ]]; then
+      log "--session-log cannot be combined with any other option."
+      exit 1
+    fi
+    if [[ $EUID -eq 0 ]]; then
+      log "Do not run --session-log as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    local session_log_status=0
+    run_session_log || session_log_status=$?
+    exit "$session_log_status"
   fi
 
   if [[ $guided -eq 1 ]]; then

@@ -1952,6 +1952,288 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
 done
 rm -rf "$doc_pause_home"
 
+# --session-log prints a source+window header and runs the matching read-only log source
+# (journalctl -t lightxdm, journalctl --user, or Xorg.0.log/.old), anchored on no-autostart
+# with crash-window seconds when present, without sudo or writes, refusing unsafe paths,
+# extra options, and root.
+session_log_case() (
+  local root="$TMP_DIR/session_log_case"
+  local home="$root/home"
+  local state="$root/state"
+  local xdg_data="$root/xdg_data"
+  local bin="$root/bin"
+  local sudo_log="$root/sudo.log"
+  local jctl_log="$root/journalctl.log"
+  local tail_log="$root/tail.log"
+  local out="" err="" rc=0 head_line="" snap_before="" snap_after="" extra_case=""
+
+  rm -rf -- "$root"
+  mkdir -p "$home/.config/lightxdm" "$state/lightxdm" "$xdg_data/xorg" "$bin"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$SL_SUDO_LOG"
+exit 99
+EOF
+  cat >"$bin/journalctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SL_JOURNALCTL_LOG"
+printf 'STUB_JOURNAL: %s\n' "$*"
+EOF
+  cat >"$bin/tail" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SL_TAIL_LOG"
+command -p tail "$@"
+EOF
+  cat >"$bin/startx" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$bin/sudo" "$bin/journalctl" "$bin/tail" "$bin/startx"
+
+  sl_snapshot() {
+    (
+      cd "$root" || exit 1
+      find home state xdg_data -printf '%p %y %s %T@\n' 2>/dev/null | LC_ALL=C sort
+    )
+  }
+
+  run_sl() {
+    : >"$sudo_log"
+    : >"$jctl_log"
+    : >"$tail_log"
+    rc=0
+    out="$(
+      env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+        HOME="$home" \
+        USER="testuser" \
+        XDG_STATE_HOME="$state" \
+        XDG_DATA_HOME="$xdg_data" \
+        SL_SUDO_LOG="$sudo_log" \
+        SL_JOURNALCTL_LOG="$jctl_log" \
+        SL_TAIL_LOG="$tail_log" \
+        PATH="$bin:/usr/bin:/bin" \
+        bash "$REPO_ROOT/install.sh" "$@" 2>"$root/err"
+    )" || rc=$?
+    err="$(<"$root/err")"
+    head_line="${out%%$'\n'*}"
+  }
+
+  reset_sl_home() {
+    rm -rf -- "$home" "$state" "$xdg_data"
+    mkdir -p "$home/.config/lightxdm" "$state/lightxdm" "$xdg_data/xorg"
+  }
+
+  if [[ $EUID -ne 0 ]]; then
+  # (a) session-journal on + marker + 60s crash-window file -> -t lightxdm --since @S --until @U
+  # (marker 1700000100, window 60 => since = 1700000100 - 60 - 5 = 1700000035, until = 1700000105).
+  reset_sl_home
+  printf 'de=gnome\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$home/.wayland-session"
+  chmod 755 "$home/.wayland-session"
+  : >"$home/.config/lightxdm/session-journal"
+  printf '60\n' >"$home/.config/lightxdm/crash-window"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000100' "$home/.config/lightxdm/no-autostart"
+  snap_before="$(sl_snapshot)"
+  run_sl --session-log
+  snap_after="$(sl_snapshot)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" || "$snap_before" != "$snap_after" ||
+    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm --since @1700000035 --until @1700000105" ||
+    "$head_line" != "Session log: journalctl -t lightxdm ("*"2023-11-14T22:13:55Z..2023-11-14T22:15:05Z"*"crash window 60s)" ||
+    "$out" != *$'\n'"STUB_JOURNAL: --no-pager -o short-iso -t lightxdm --since @1700000035 --until @1700000105" ]]; then
+    echo "(a) tag+marker+60s failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err] out=[$out]"
+    return 1
+  fi
+
+  # (b1) Plasma without session-journal + marker (default 30s crash window) -> --user
+  reset_sl_home
+  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000200' "$home/.config/lightxdm/no-autostart"
+  snap_before="$(sl_snapshot)"
+  run_sl --session-log
+  snap_after="$(sl_snapshot)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" || "$snap_before" != "$snap_after" ||
+    "$(<"$jctl_log")" != "--user --no-pager --since @1700000165 --until @1700000205" ||
+    "$head_line" != "Session log: journalctl --user ("*"2023-11-14T22:16:05Z..2023-11-14T22:16:45Z"*"crash window 30s)" ||
+    "$out" != *$'\n'"STUB_JOURNAL: --user --no-pager --since @1700000165 --until @1700000205" ]]; then
+    echo "(b1) plasma failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
+    return 1
+  fi
+
+  # (b2) uwsm launcher without saved desktop or session-journal + marker -> --user
+  reset_sl_home
+  printf '#!/bin/bash\nexec uwsm start -- sway\n' >"$home/.wayland-session"
+  chmod 755 "$home/.wayland-session"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000300' "$home/.config/lightxdm/no-autostart"
+  run_sl --session-log
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" ||
+    "$(<"$jctl_log")" != "--user --no-pager --since @1700000265 --until @1700000305" ||
+    "$head_line" != "Session log: journalctl --user ("* ]]; then
+    echo "(b2) uwsm failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
+    return 1
+  fi
+
+  # (c1) X11 without session-journal tails the XDG_DATA_HOME Xorg.0.log
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  printf 'xorg-current-line\n' >"$xdg_data/xorg/Xorg.0.log"
+  touch -d '@1700000400' "$xdg_data/xorg/Xorg.0.log"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000405' "$home/.config/lightxdm/no-autostart"
+  snap_before="$(sl_snapshot)"
+  run_sl --session-log
+  snap_after="$(sl_snapshot)"
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$jctl_log" || -n "$err" || "$snap_before" != "$snap_after" ||
+    "$(<"$tail_log")" != "-n 50 -- $xdg_data/xorg/Xorg.0.log" ||
+    "$head_line" != "Session log: $xdg_data/xorg/Xorg.0.log (last 50 lines; anchored on $home/.config/lightxdm/no-autostart at 2023-11-14T22:20:05Z)" ||
+    "$out" != *$'\n'"xorg-current-line" ]]; then
+    echo "(c1) xorg failed: rc=$rc tail=[$(<"$tail_log")] head=[$head_line] err=[$err] out=[$out]"
+    return 1
+  fi
+
+  # (c2) When marker predates Xorg.0.log, also tail Xorg.0.log.old
+  printf 'xorg-old-line\n' >"$xdg_data/xorg/Xorg.0.log.old"
+  touch -d '@1700000500' "$xdg_data/xorg/Xorg.0.log"
+  run_sl --session-log
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$jctl_log" || -n "$err" ||
+    "$(<"$tail_log")" != "-n 50 -- $xdg_data/xorg/Xorg.0.log.old $xdg_data/xorg/Xorg.0.log" ||
+    "$head_line" != "Session log: $xdg_data/xorg/Xorg.0.log.old, $xdg_data/xorg/Xorg.0.log ("* ||
+    "$out" != *"xorg-old-line"* || "$out" != *"xorg-current-line"* ]]; then
+    echo "(c2) xorg+old failed: rc=$rc tail=[$(<"$tail_log")] head=[$head_line] err=[$err] out=[$out]"
+    return 1
+  fi
+
+  # (c3) X11 with missing Xorg.0.log exits 1 without invoking tail
+  rm -f -- "$xdg_data/xorg/Xorg.0.log" "$xdg_data/xorg/Xorg.0.log.old"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != *"No Xorg log found at $xdg_data/xorg/Xorg.0.log."* ]]; then
+    echo "(c3) missing xorg failed: rc=$rc tail=[$(<"$tail_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (d) No marker gives the current-boot form (-b -n 50 for journalctl; last 50 lines for Xorg.0.log)
+  reset_sl_home
+  printf 'de=gnome\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  : >"$home/.config/lightxdm/session-journal"
+  run_sl --session-log
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" ||
+    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm -b -n 50" ||
+    "$head_line" != "Session log: journalctl -t lightxdm (current boot, last 50 lines)" ]]; then
+    echo "(d1) no-marker tag failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
+    return 1
+  fi
+
+  rm -f -- "$home/.config/lightxdm/session-journal"
+  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  run_sl --session-log
+  if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" ||
+    "$(<"$jctl_log")" != "--user --no-pager -b -n 50" ||
+    "$head_line" != "Session log: journalctl --user (current boot, last 50 lines)" ]]; then
+    echo "(d2) no-marker user failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
+    return 1
+  fi
+
+  # No applicable source (plain Wayland compositor without session-journal) exits 1
+  reset_sl_home
+  printf '#!/bin/bash\nexec sway\n' >"$home/.wayland-session"
+  chmod 755 "$home/.wayland-session"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != *"No session log source applies"* || "$err" != *"--session-journal on"* ]]; then
+    echo "(d3) none source failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e) Symlinked ~/.config/lightxdm gives a refusal row without running journalctl, tail, or sudo
+  reset_sl_home
+  mkdir -p "$root/outside_cfg"
+  : >"$root/outside_cfg/session-journal"
+  : >"$root/outside_cfg/no-autostart"
+  rm -rf -- "$home/.config/lightxdm"
+  ln -s "$root/outside_cfg" "$home/.config/lightxdm"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != *"Refusing unsafe directory path: $home/.config/lightxdm is a symlink"* ]]; then
+    echo "(e) symlinked config dir failed: rc=$rc jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+  fi
+
+  # Extra options are refused before running any log command or sudo
+  reset_sl_home
+  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  for extra_case in "--session-log --json" "--session-log --doctor" "--session-log --session-log" "--de xfce --session-log"; do
+    local -a extra_argv=()
+    read -r -a extra_argv <<<"$extra_case"
+    run_sl "${extra_argv[@]}"
+    if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ]]; then
+      echo "extra option [$extra_case] not refused cleanly: rc=$rc out=[$out] err=[$err]"
+      return 1
+    fi
+  done
+
+  # (f) Root gives a refusal (via unshare -r when running non-root)
+  if [[ $EUID -eq 0 ]] || unshare -r true >/dev/null 2>&1; then
+    local -a root_prefix=()
+    [[ $EUID -eq 0 ]] || root_prefix=(unshare -r)
+    : >"$sudo_log"
+    : >"$jctl_log"
+    : >"$tail_log"
+    rc=0
+    out="$(
+      env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+        HOME="$home" \
+        USER="testuser" \
+        XDG_STATE_HOME="$state" \
+        XDG_DATA_HOME="$xdg_data" \
+        SL_SUDO_LOG="$sudo_log" \
+        SL_JOURNALCTL_LOG="$jctl_log" \
+        SL_TAIL_LOG="$tail_log" \
+        PATH="$bin:/usr/bin:/bin" \
+        "${root_prefix[@]}" bash "$REPO_ROOT/install.sh" --session-log 2>"$root/err"
+    )" || rc=$?
+    err="$(<"$root/err")"
+    if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+      "$err" != *"Do not run --session-log as root"* ]]; then
+      echo "(f) root refusal failed: rc=$rc out=[$out] err=[$err]"
+      return 1
+    fi
+  fi
+
+  # --help and bash completion expose --session-log dynamically
+  local help_out="" comp_out=""
+  help_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)" || { echo "--help failed"; return 1; }
+  if [[ "$help_out" != *$'\n'"  --session-log "* || "$help_out" != *"[--session-log]"* ]]; then
+    echo "--help missing --session-log"
+    return 1
+  fi
+  comp_out="$(
+    export HOME="$home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --session-l)
+    COMP_CWORD=1
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )" || { echo "bash completion failed"; return 1; }
+  if [[ "$comp_out" != "--session-log" ]]; then
+    echo "bash completion missed --session-log: got [$comp_out]"
+    return 1
+  fi
+)
+if session_log_out="$(session_log_case 2>&1)"; then
+  pass "install.sh --session-log prints anchored or current-boot logs from the matching source without sudo or writes and refuses unsafe paths, extra options, and root"
+else
+  fail "install.sh --session-log: $session_log_out"
+fi
+rm -rf "$TMP_DIR/session_log_case"
+
 # PAM login.pacnew package replacement + dropped keyring lines
 reset_doctor_gnome_fixture
 cat >"$doctor_etc/pam.d/login" <<'EOF'
