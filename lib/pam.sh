@@ -775,9 +775,9 @@ check_active_autologin_dropin() {
 gnome_session_type_block() {
   printf '%s\n' \
     "$GNOME_PAM_MARKER" \
-    'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' \
+    "$GNOME_PAM_TTY_GATE" \
     "session    [success=1 default=ignore] pam_succeed_if.so quiet user != $1" \
-    "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
+    "$GNOME_PAM_ENV_LINE"
 }
 
 # A fresh install uses its selected launcher. Maintenance uses the saved requirement for that

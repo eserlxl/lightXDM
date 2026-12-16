@@ -286,9 +286,10 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
     `lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`, `lib/uninstall-preview.sh`,
     `dotfiles/`, `enable-autologin.sh`). Case 56b checks from the text, on every host, that these seven provide
     exactly the modules `uninstall.sh` sources.
-  - Static checks kept on the entry scripts: `LIGHTXDM_KEYRING_LINES` and `GNOME_PAM_MARKER` stay in
-    both `install.sh` and `uninstall.sh` (`tests/cases/sessions.sh`), and
-    `LIGHTXDM_OLD_POLKIT_HASHES` stays in `uninstall.sh` (`tests/check_repo_integrity.py`).
+  - Static checks kept on the entry scripts: `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`,
+    `GNOME_PAM_TTY_GATE` and `GNOME_PAM_ENV_LINE` stay in both `install.sh` and `uninstall.sh`
+    (`tests/cases/sessions.sh`), and `LIGHTXDM_OLD_POLKIT_HASHES` stays in `uninstall.sh`
+    (`tests/check_repo_integrity.py`).
 
 ### `lib/common.sh` (shared helpers across all entry scripts)
 
@@ -768,8 +769,8 @@ above `show_install_status` and shrinks `show_install_status`).
   triples through `diag_record_check` / `diag_tty1_getty` / `diag_system_locale` /
   `diag_kernel_modules` / `diag_nvidia_drm_modeset`, and pass `"${_DIAG_CHECKS[@]}"` to
   `print_diag_checks_json`. Also reads `SCRIPT_DIR`, `DM_STATE_FILE`, `LOGIN_FILE`,
-  `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`, `AUTOLOGIN_DROPIN_DIR`,
-  `PAM_GNOME_KEYRING_*`,
+  `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`,
+  `GNOME_PAM_ENV_LINE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`,
   `PAM_KWALLET_*`, and env overrides `HOME`, `SESSION_ROOT`, `ZDOTDIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME` (plus `XDG_STATE_HOME`, `XAUTHORITY_FILE`, `XAUTHORITY`, `KERNEL_MODULES_DIR`,
   `LOCALE_CONF`, `KBD_MODEL_MAP`, `VCONSOLE_CONF`, `NVIDIA_DRM_MODESET`, `PACMAN_LOG_FILE` via
@@ -1696,8 +1697,9 @@ re-check them before each later move (every earlier extraction inserts a functio
   `readonly` constants (all kept in `install.sh`): `SCRIPT_DIR`, `LOGIN_FILE`,
   `GNOME_SESSION_TYPE_DEST`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`,
   `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`,
-  `LIGHTXDM_KEYRING_LINES`, and `GNOME_PAM_MARKER` (the last two kept in `install.sh` and
-  `uninstall.sh` for the static drift check in `tests/cases/sessions.sh`). Reads env overrides `SESSION_ROOT`, `PAM_VENDOR_DIR`, `BASH`, `PATH` (plus
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, and `GNOME_PAM_ENV_LINE`
+  (the last four kept in `install.sh` and `uninstall.sh` for the static drift check in
+  `tests/cases/sessions.sh`). Reads env overrides `SESSION_ROOT`, `PAM_VENDOR_DIR`, `BASH`, `PATH` (plus
   `HOME`/`XDG_STATE_HOME` via `read_install_choices` and `xinitrc_template`). Reads cross-module
   globals and caller-scoped locals `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`
   (written in `lib/choices.sh` or `install_main`), `PREVIEW_INSTALLS_PACKAGES` (scoped in
@@ -1743,9 +1745,9 @@ re-check them before each later move (every earlier extraction inserts a functio
   fixtures auto-include `lib/pam.sh`; `set_owner_cli_case`'s `$root/sim` in
   `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` and symlinks
   the other `lib/*.sh` (unaffected);
-  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER` and `PAM_{KWALLET,GNOME_KEYRING}_{AUTH,SESSION}`
-  stay `readonly` in `install.sh` (preserving `tests/cases/sessions.sh` Case 56's `sed` comparisons
-  against `uninstall.sh`); tests that source `install.sh` and call or override `read_pam_file`,
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE` and
+  `PAM_{KWALLET,GNOME_KEYRING}_{AUTH,SESSION}` stay `readonly` in `install.sh` (preserving
+  `tests/cases/sessions.sh` Case 56's `sed` comparisons against `uninstall.sh`); tests that source `install.sh` and call or override `read_pam_file`,
   `read_pam_backup_file`, `legacy_pam_backup_candidate`, `pam_restore_hint`, `configure_pam`,
   `gnome_session_type_block` and `configure_gnome_session_type` (`tests/run.sh`,
   `tests/docker-arch.sh`,
@@ -1778,7 +1780,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `plan_keyring_pam_edits` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads caller-local `module`, `auth_line`, `session_line`; writes caller-local `removals`, `additions`; calls `pam_lines_to_remove`, `pam_lines_to_add` |
 | `configure_pam` | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/home-files.sh`, `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/pam.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`, `SESSION_ROOT`, `PREVIEW_INSTALLS_PACKAGES`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `module`, `auth_line`, `session_line`, `backend`, `removals`, `additions` local; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `dropin_enables_autologin`, `is_legacy_autologin_override`, `pam_has_keyring_rule`, `script_cmd`, `log` (`lib/common.sh`) |
 | `check_active_autologin_dropin` | `configure_pam`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE`, `SCRIPT_DIR`, `BASH`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `script_cmd` (`lib/common.sh`) |
-| `gnome_session_type_block` | `configure_gnome_session_type`, `inspect_gnome_pam_status` (`lib/status.sh`), `tests/cases/packages.sh` | Reads `GNOME_PAM_MARKER`, `GNOME_SESSION_TYPE_DEST` |
+| `gnome_session_type_block` | `configure_gnome_session_type`, `inspect_gnome_pam_status` (`lib/status.sh`), `tests/cases/packages.sh` | Reads `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE` |
 | `needs_gnome_session_type` | `configure_gnome_session_type` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `save_install_choices` (`lib/choices.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_login_mode`, `check_password_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads caller-scoped `installing_template`, `INSTALL_SESSION_GNOME_TEMPLATE`, `UPDATE_RUN`, and in its subshell `SAVED_CHOICES_DE`, `SAVED_CHOICES_GNOME_SESSION_TYPE`; scopes `_UWSM_WRAPPED_*` local; calls `starts_gnome_session`, `read_install_choices` (`lib/choices.sh`), `is_builtin_de_id`, `xinitrc_template`, `template_session_exec`, `unwrap_uwsm_start_exec` (`lib/sessions.sh`) |
 | `starts_gnome_session` | `needs_gnome_session_type`, `prepare_install_session` (`lib/sessions.sh`) | None (carries `SC2162`) |
 | `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
@@ -2245,7 +2247,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   its `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood.
   Top-level constants and state (including `DESKTOP_USER=""` with its comment at `install.sh:44-45`,
   `SHELL_HOOK_{BEGIN,END}` at `:237-238`, `GPG_CONF_{BEGIN,END}` at `:362-363`,
-  `LIGHTXDM_KEYRING_LINES`, and `GNOME_PAM_MARKER`) stay in `install.sh`. All top-level sourcing
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, and `GNOME_PAM_ENV_LINE`)
+  stay in `install.sh`. All top-level sourcing
   still finishes before `main "$@"` runs.
 - **Per extraction (`lib/verify-session.sh`):** add `lib/verify-session.sh` to `lint.sh`
   `scripts=()`, the Project Structure `lib/` comment, the Packaging list and the Lint entries
@@ -2736,8 +2739,8 @@ re-check them before the move.
   `shared_login_state_present` stays in `uninstall.sh`, where it reads `GNOME_PAM_MARKER` and
   Polkit/autologin state for `main`'s owner probe.
 - **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
-  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_SESSION_TYPE_DEST`,
-  `PAM_LOGIN_BASE_STATE` and `PAM_KEYRING_STATE`. `plan_gnome_pam_removal` writes its caller's
+  `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`,
+  `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE` and `PAM_KEYRING_STATE`. `plan_gnome_pam_removal` writes its caller's
   `gnome_pam_sed`, `gnome_config_in_use` and `gnome_pam_issue`; `validate_missing_login_pam_backup`
   writes `pam_backup_issue`; `restore_login_pam_backup` (preview) writes `preview_uninstall`'s
   `pam_status` and `pam_keep_backup`. `enable-autologin.sh`'s `publish_autologin` calls
@@ -2763,7 +2766,7 @@ re-check them before the move.
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_matches_backup_stream` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | None (compares stdin with `$1`) |
-| `plan_gnome_pam_removal` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`; writes caller-local `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` |
+| `plan_gnome_pam_removal` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`; writes caller-local `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` |
 | `validate_missing_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; writes caller-local `pam_backup_issue`; calls `pam_auth_stack_problem` (`lib/common.sh`) |
 | `restore_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`; writes `preview_uninstall`'s `pam_status`, `pam_keep_backup` in preview; calls `dry_action` (`uninstall.sh`), `publish_login_pam_file` (`lib/common.sh`) |
 | `login_pam_backup` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/sessions.sh` | Reads `LOGIN_FILE` |
@@ -2830,7 +2833,8 @@ The `uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` 
 
 - **Rules carried from Waves 1–5:** each module holds functions only, moved unchanged. Its
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Settings
-  and constants (`LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `DM_STATE_FILE`,
+  and constants (`LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`,
+  `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`, `DM_STATE_FILE`,
   `DISPLAY_MANAGER_LINK`, the PAM state paths, `POLKIT_RULE`, `OVERRIDE_DIR`,
   `LIGHTXDM_OLD_POLKIT_HASHES`) and the `DRY_*` preview globals stay in `uninstall.sh`, as do the
   static checks on them (`tests/cases/sessions.sh`, `tests/check_repo_integrity.py`). All top-level

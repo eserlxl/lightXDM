@@ -23,9 +23,7 @@ pam_matches_backup_stream() {
 # will survive. On failure, gnome_pam_issue names the file that needs review.
 plan_gnome_pam_removal() {
   local backup="$1"
-  local tty_gate='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
   local user_gate_re='^session    \[success=1 default=ignore\] pam_succeed_if\.so quiet user != [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*$'
-  local env_line="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
   local files=() lines=() file i user_gate line delta copies
   local -A original_blocks=() extra_copies=()
   if [[ -f "$backup" && ! -L "$backup" ]]; then
@@ -49,12 +47,12 @@ plan_gnome_pam_removal() {
       [[ -z "$line" ]] || extra_copies["$line"]=$(( ${extra_copies[$line]:-0} + delta ))
     done
     for ((i = 0; i < ${#lines[@]}; i++)); do
-      if [[ "${lines[i]}" == "$env_line" ]]; then
+      if [[ "${lines[i]}" == "$GNOME_PAM_ENV_LINE" ]]; then
         gnome_config_in_use=1
       fi
       [[ "${lines[i]}" == "$GNOME_PAM_MARKER" ]] || continue
       user_gate="${lines[i+2]-}"
-      if [[ "${lines[i+1]-}" != "$tty_gate" || ! "$user_gate" =~ $user_gate_re || "${lines[i+3]-}" != "$env_line" ]]; then
+      if [[ "${lines[i+1]-}" != "$GNOME_PAM_TTY_GATE" || ! "$user_gate" =~ $user_gate_re || "${lines[i+3]-}" != "$GNOME_PAM_ENV_LINE" ]]; then
         if [[ "$file" == "$backup" ]]; then
           # A missing login is restored verbatim, including any edits and their config.
           gnome_config_in_use=1

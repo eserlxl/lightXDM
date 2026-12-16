@@ -1311,8 +1311,8 @@ run_doctor() {
     pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
     pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
     if grep -Fxq -- "$GNOME_PAM_MARKER" <<<"$login_content" ||
-      grep -Fxq -- 'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' <<<"$login_content" ||
-      grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST" <<<"$login_content"; then
+      grep -Fxq -- "$GNOME_PAM_TTY_GATE" <<<"$login_content" ||
+      grep -Fxq -- "$GNOME_PAM_ENV_LINE" <<<"$login_content"; then
       has_gnome_session_line=1
     fi
 
