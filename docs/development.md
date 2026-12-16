@@ -2261,14 +2261,14 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 Status: `lib/verify-session.sh` (see
 [`lib/verify-session.sh`](#libverify-sessionsh-extracted-session-and-keyring-verification) above),
-`resolve_install_desktop` (`install.sh:1083-1136`), `print_install_summary` (`install.sh:1140-1242`),
-`apply_install` (`install.sh:1246-1420`) and the option-allowlist pre-move (`record_seen_opt`
-`:634-642`, `only_options_seen` `:645-661`, `seen_opts` at `:1437`, guards `:1504`..`:1987`) are
+`resolve_install_desktop` (`install.sh:1085-1138`), `print_install_summary` (`install.sh:1142-1244`),
+`apply_install` (`install.sh:1248-1422`) and the option-allowlist pre-move (`record_seen_opt`
+`:636-644`, `only_options_seen` `:647-663`, `seen_opts` at `:1439`, guards `:1506`..`:1981`) are
 done; `run_install_mode` remains planned.
-Function ranges and line numbers below are from the current 2,251-line `install.sh` (where
-`record_seen_opt` spans `:634-642`, `only_options_seen` spans `:645-661`, `parse_install_args`
-spans `:665-1079`, `resolve_install_desktop` spans `:1083-1136`, `print_install_summary` spans
-`:1140-1242`, `apply_install` spans `:1246-1420`, and `install_main` spans `:1422-2244`); re-check
+Function ranges and line numbers below are from the current 2,253-line `install.sh` (where
+`record_seen_opt` spans `:636-644`, `only_options_seen` spans `:647-663`, `parse_install_args`
+spans `:667-1081`, `resolve_install_desktop` spans `:1085-1138`, `print_install_summary` spans
+`:1142-1244`, `apply_install` spans `:1248-1422`, and `install_main` spans `:1424-2246`); re-check
 line numbers before implementing the remaining item.
 
 Wave 6 extracts the session-verification seam that Wave 5 marked as a later candidate into
@@ -2279,8 +2279,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 - **Rules carried from Waves 1–5:** each `lib/` module holds functions only, moved unchanged, and
   its `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood.
-  Top-level constants and state (including `DESKTOP_USER=""` with its comment at `install.sh:44-45`,
-  `SHELL_HOOK_{BEGIN,END}` at `:237-238`, `GPG_CONF_{BEGIN,END}` at `:362-363`,
+  Top-level constants and state (including `DESKTOP_USER=""` with its comment at `install.sh:46-47`,
+  `SHELL_HOOK_{BEGIN,END}` at `:239-240`, `GPG_CONF_{BEGIN,END}` at `:364-365`,
   `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, and `GNOME_PAM_ENV_LINE`)
   stay in `install.sh`. All top-level sourcing
   still finishes before `main "$@"` runs.
@@ -2293,32 +2293,32 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `### lib/` heading for an untracked module and fails once the file is tracked if any of those
   lists miss it.
 - **Whole-file `$EUID` check:** every remaining `$EUID` comparison in `install.sh` lies inside
-  `install_main` (`:1587`, `:1608`, `:1624`, `:1681`, `:1704`, `:1838`, `:1921`, `:1943`, `:1960`,
-  `:1976`, `:1992`, `:2180`). Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`,
+  `install_main` (`:1589`, `:1610`, `:1626`, `:1675`, `:1698`, `:1832`, `:1915`, `:1937`, `:1954`,
+  `:1970`, `:1986`, `:2182`). Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`,
   `print_install_summary`, `apply_install`, the fenced-block helpers, the `~/.config/lightxdm/`
-  config helpers (`lightxdm_config_file_path`..`apply_session_journal`, `:369-621`), nor the
-  `record_seen_opt`/`only_options_seen` helpers (`:634-661`) compare `$EUID`. Keeping the four
+  config helpers (`lightxdm_config_file_path`..`apply_session_journal`, `:371-623`), nor the
+  `record_seen_opt`/`only_options_seen` helpers (`:636-663`) compare `$EUID`. Keeping the four
   `install_main` phases in `install.sh` keeps all twelve comparisons in `install.sh` so
   `set_owner_cli_case` (`tests/cases/packages.sh:6712,6755`) needs no fixture change.
 - **Order:** (1) `lib/verify-session.sh` first (extracted) — removes ~340 lines from `install.sh`
   with zero `$EUID` or dynamic-scope risk before touching `install_main`. (2)
-  `resolve_install_desktop` (extracted, `:1083-1136`) — smallest `install_main` phase (52-line body
+  `resolve_install_desktop` (extracted, `:1085-1138`) — smallest `install_main` phase (52-line body
   moved unchanged from pre-Move-2 `:1458-1509`, one caller-scoped variable `de`). (3)
-  `print_install_summary` (extracted, `:1140-1242`) — read-only tail phase (originally 76-line body
+  `print_install_summary` (extracted, `:1142-1244`) — read-only tail phase (originally 76-line body
   moved unchanged from pre-Move-3 `:1709-1725` and `:1745-1803`, now 101 lines after adding
   `autostart_delay` summary output), leaving the live-apply block contiguous for step 4. (4)
-  `apply_install` (extracted, `:1246-1420`) — contiguous live-apply and `EXIT`-trap block
+  `apply_install` (extracted, `:1248-1422`) — contiguous live-apply and `EXIT`-trap block
   (originally 153-line body moved from pre-Move-4 `:1655-1807`, now 173 lines after adding
   `write_install_pending`, `apply_autostart_delay`, `apply_crash_window` and `apply_session_journal`,
-  with the five shell-hook summary locals hoisted into `install_main` at `:1472`). (5)
-  **Option-allowlist pre-move** (done, `record_seen_opt` `:634-642`, `only_options_seen` `:645-661`)
-  — records each seen option once in `install_main`'s `seen_opts` array (`:1437`) inside
-  `parse_install_args` (`:665-1079`, `local opt="$1"` at `:667`, `record_seen_opt "$opt"` at
-  `:1077`) and replaced the 15 hand-kept exclusion lists (now 16 guards across `:1504`..`:1987`
-  with `--crash-window` at `:1971`) with `only_options_seen <allowed...>` in the same branch order
+  with the five shell-hook summary locals hoisted into `install_main` at `:1474`). (5)
+  **Option-allowlist pre-move** (done, `record_seen_opt` `:636-644`, `only_options_seen` `:647-663`)
+  — records each seen option once in `install_main`'s `seen_opts` array (`:1439`) inside
+  `parse_install_args` (`:667-1081`, `local opt="$1"` at `:669`, `record_seen_opt "$opt"` at
+  `:1079`) and replaced the 15 hand-kept exclusion lists (now 16 guards across `:1506`..`:1981`
+  with `--crash-window` at `:1965`) with `only_options_seen <allowed...>` in the same branch order
   with the same refusal messages (shrinking the mode block from 559 to 522 lines at the time of the
-  move). (6) `run_install_mode` last (planned, after step 5) — largest phase (562 lines across
-  `:1503-2064`, 11 `$EUID` checks, return-code protocol and recursive `--update`/`--guided`
+  move). (6) `run_install_mode` last (planned, after step 5) — largest phase (554 lines across
+  `:1505-2058`, 11 `$EUID` checks, return-code protocol and recursive `--update`/`--guided`
   hand-off).
 - **Expected lint suppressions:**
   - `lib/verify-session.sh`: **one new** standalone suppression — `# shellcheck disable=SC2034` on
@@ -2330,87 +2330,87 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   - Named phases and allowlist helpers in `install.sh`: **zero new** suppressions, because
     `shellcheck -x -a install.sh` sees `main`, `install_main`, the allowlist helpers and all five
     phase functions in one file. The five existing inline directives in `install_main` and
-    `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:1451`, stays in `install_main`),
-    `SC2034` on `local INSTALL_PENDING_*` (`:1630`, moves with `run_install_mode`), `SC2088` on
-    `manual_start="~/.wayland-session"` (`:2229`, stays in `install_main`), `SC2154` on the `EXIT`
-    trap (`:1250`, in `apply_install`), and `SC2088` on `shell_profile="~/.profile"` (`:1363`, in
+    `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:1453`, stays in `install_main`),
+    `SC2034` on `local INSTALL_PENDING_*` (`:1632`, moves with `run_install_mode`), `SC2088` on
+    `manual_start="~/.wayland-session"` (`:2231`, stays in `install_main`), `SC2154` on the `EXIT`
+    trap (`:1252`, in `apply_install`), and `SC2088` on `shell_profile="~/.profile"` (`:1365`, in
     `apply_install`).
 
 #### Named `install_main` phases (kept in `install.sh`)
 
 - **Why kept in `install.sh`:** (1) All twelve `$EUID` comparisons remaining in `install.sh`
-  (`:1587`, `:1608`, `:1624`, `:1681`, `:1704`, `:1838`, `:1921`, `:1943`, `:1960`, `:1976`,
-  `:1992`, `:2180`) sit inside `install_main` — eleven in `run_install_mode`'s range and the
-  twelfth (`:2180`) in the live elevation check. `set_owner_cli_case`
+  (`:1589`, `:1610`, `:1626`, `:1675`, `:1698`, `:1832`, `:1915`, `:1937`, `:1954`, `:1970`,
+  `:1986`, `:2182`) sit inside `install_main` — eleven in `run_install_mode`'s range and the
+  twelfth (`:2182`) in the live elevation check. `set_owner_cli_case`
   (`tests/cases/packages.sh:6712,6755`) patches `$EUID` by text only in `install.sh` and
   `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the phases in `install.sh` keeps
   every installer `$EUID` check in the patched files with no fixture change. (2) Under the same
-  dynamic-scope contract as `parse_install_args` (`install.sh:665-1079`, see
+  dynamic-scope contract as `parse_install_args` (`install.sh:667-1081`, see
   [Wave 5 (complete)](#wave-5-complete)), all four phases and the allowlist helpers read and write
-  `install_main`'s locals (`:1423-1472`, `:2106`, `:2224`) and `main`'s locals (`:626`:
+  `install_main`'s locals (`:1425-1474`, `:2100`, `:2226`) and `main`'s locals (`:628`:
   `install_uid`, `shared_login`, `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in
   `install.sh` lets `shellcheck -x -a install.sh` see declarations and uses in one file with zero
   new suppressions, instead of dozens of standalone `SC2154`/`SC2034` directives in a `lib/`
   module. Define the allowlist helpers right before `parse_install_args` (`record_seen_opt` at
-  `:634-642`, `only_options_seen` at `:645-661`) and the phases right after `parse_install_args`
-  and before `install_main` (`resolve_install_desktop` now stands at `:1083-1136`,
-  `print_install_summary` at `:1140-1242` and `apply_install` at `:1246-1420`).
-- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:1423-1471`,
-  including `local -a seen_opts=()` at `:1437`), `real_user` (`:2106`),
-  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2224`), plus the phase hand-off
+  `:636-644`, `only_options_seen` at `:647-663`) and the phases right after `parse_install_args`
+  and before `install_main` (`resolve_install_desktop` now stands at `:1085-1138`,
+  `print_install_summary` at `:1142-1244` and `apply_install` at `:1248-1422`).
+- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:1425-1473`,
+  including `local -a seen_opts=()` at `:1439`), `real_user` (`:2100`),
+  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2226`), plus the phase hand-off
   locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""`,
-  `SHELL_HOOK_STATUS_TEXT=""` (hoisted to `:1472` from pre-Move-4 `:1708-1710` so `apply_install`'s
+  `SHELL_HOOK_STATUS_TEXT=""` (hoisted to `:1474` from pre-Move-4 `:1708-1710` so `apply_install`'s
   writes survive to `print_install_summary`), and (planned for `run_install_mode`) `mode_rc=0`,
   `mode_dispatch=0`, `saved_args=()`. None of the phase or allowlist functions declares any of those
   shared variables `local`; each declares only its own scratch locals.
 - **Option allowlists pre-move (done, before `run_install_mode`):** sixteen mode guards in
-  `install_main` (`:1504`, `:1518`, `:1542`, `:1557`, `:1572`, `:1598`, `:1619`, `:1728`, `:1755`,
-  `:1803`, `:1827`, `:1916`, `:1938`, `:1955`, `:1971`, `:1987`; pre-Move-5 `:1392`..`:1877`, plus
-  `--crash-window` at `:1971`) previously repeated hand-kept exclusion lists of 10–32 variables, so
+  `install_main` (`:1506`, `:1520`, `:1544`, `:1559`, `:1574`, `:1600`, `:1621`, `:1722`, `:1749`,
+  `:1797`, `:1821`, `:1910`, `:1932`, `:1949`, `:1965`, `:1981`; pre-Move-5 `:1392`..`:1877`, plus
+  `--crash-window` at `:1965`) previously repeated hand-kept exclusion lists of 10–32 variables, so
   every new option (most recently `-n "$autostart_delay" || -n "$session_journal"`) had to be pasted
   into all 15 lists by hand. Those 16 guards are now per-mode allowlists:
-  - **Recording & helper contract:** `install_main` declares `local -a seen_opts=()` (`:1437`,
+  - **Recording & helper contract:** `install_main` declares `local -a seen_opts=()` (`:1439`,
     keeping it local so recursive `install_main "${saved_args[@]}"` in `--update` starts with an
-    empty array). `parse_install_args` (`:665-1079`) captures `local opt="$1"` (`:667`) before
-    `case "$1" in` and calls `record_seen_opt "$opt"` (`:1077`) once right after `esac` — early-exit
+    empty array). `parse_install_args` (`:667-1081`) captures `local opt="$1"` (`:669`) before
+    `case "$1" in` and calls `record_seen_opt "$opt"` (`:1079`) once right after `esac` — early-exit
     arms (`-h | --help`, `*`, missing or invalid option values, `--autologin`+`--password-login`)
     never reach it, every valid option arm is recorded automatically without per-arm boilerplate,
-    and `record_seen_opt` (`:634-642`) deduplicates entries so repeated allowed flags (such as
+    and `record_seen_opt` (`:636-644`) deduplicates entries so repeated allowed flags (such as
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
-    `tests/cases/packages.sh:2811`) keep passing. `record_seen_opt` (`:634-642`) and
-    `only_options_seen` (`:645-661`) live outside `parse_install_args` (right before it in
+    `tests/cases/packages.sh:2811`) keep passing. `record_seen_opt` (`:636-644`) and
+    `only_options_seen` (`:647-663`) live outside `parse_install_args` (right before it in
     `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so all three `awk`
     `parse_install_args()` scrapers in `tests/cases/cli.sh:6709-6774`, `:6912-6945`, and
     `:9971-10040` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
     `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts` matches one of
     its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
-    - `--status` (`:1504`): `! only_options_seen --status --json`
-    - `--list-sessions` (`:1518`): `! only_options_seen --list-sessions --json`
-    - `--preflight` (`:1542`): `! only_options_seen --preflight --json`
-    - `--doctor` (`:1557`): `! only_options_seen --doctor --json`
-    - `--recover` (`:1572`): `! only_options_seen --recover --dry-run --de --setup-shell`
-    - `--fix` (`:1598`): `! only_options_seen --fix --dry-run --non-interactive --de`
-    - `--update` (`:1619`): `! only_options_seen --update --dry-run --non-interactive`
-    - `--login-mode` (`:1728`): `! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring`
-    - `--dotfile-updates` (`:1755`): `! only_options_seen --dotfile-updates --dry-run`
-    - `--pam-only` (`:1803`): `! only_options_seen --pam-only --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule`
-    - `--init-template` (`:1827`): `! only_options_seen --init-template --de --wayland --uwsm --from-session`
-    - standalone `--setup-shell` (`:1916`, `de_specified == 0`): `! only_options_seen --setup-shell --dry-run`
-    - standalone `--setup-gpg` (`:1938`, `de_specified == 0`): `! only_options_seen --setup-gpg --gpg-ssh --dry-run`
-    - standalone `--autostart-delay` (`:1955`, `de_specified == 0`): `! only_options_seen --autostart-delay --dry-run`
-    - standalone `--crash-window` (`:1971`, `de_specified == 0`): `! only_options_seen --crash-window --dry-run`
-    - standalone `--session-journal` (`:1987`, `de_specified == 0`): `! only_options_seen --session-journal --dry-run`
-  - **Untouched guards:** the five `argument_count`-checked modes (`--set-owner` `:1477`,
-    `--shell-snippet` `:1532`, `--check-keyring` `:1677`, `--verify-session` `:1700`, `--guided`
-    `:1718`) keep their `argument_count` guards — they already reject any new option automatically
+    - `--status` (`:1506`): `! only_options_seen --status --json`
+    - `--list-sessions` (`:1520`): `! only_options_seen --list-sessions --json`
+    - `--preflight` (`:1544`): `! only_options_seen --preflight --json`
+    - `--doctor` (`:1559`): `! only_options_seen --doctor --json`
+    - `--recover` (`:1574`): `! only_options_seen --recover --dry-run --de --setup-shell`
+    - `--fix` (`:1600`): `! only_options_seen --fix --dry-run --non-interactive --de`
+    - `--update` (`:1621`): `! only_options_seen --update --dry-run --non-interactive`
+    - `--login-mode` (`:1722`): `! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring`
+    - `--dotfile-updates` (`:1749`): `! only_options_seen --dotfile-updates --dry-run`
+    - `--pam-only` (`:1797`): `! only_options_seen --pam-only --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule`
+    - `--init-template` (`:1821`): `! only_options_seen --init-template --de --wayland --uwsm --from-session`
+    - standalone `--setup-shell` (`:1910`, `de_specified == 0`): `! only_options_seen --setup-shell --dry-run`
+    - standalone `--setup-gpg` (`:1932`, `de_specified == 0`): `! only_options_seen --setup-gpg --gpg-ssh --dry-run`
+    - standalone `--autostart-delay` (`:1949`, `de_specified == 0`): `! only_options_seen --autostart-delay --dry-run`
+    - standalone `--crash-window` (`:1965`, `de_specified == 0`): `! only_options_seen --crash-window --dry-run`
+    - standalone `--session-journal` (`:1981`, `de_specified == 0`): `! only_options_seen --session-journal --dry-run`
+  - **Untouched guards:** the five `argument_count`-checked modes (`--set-owner` `:1479`,
+    `--shell-snippet` `:1534`, `--check-keyring` `:1671`, `--verify-session` `:1694`, `--guided`
+    `:1712`) keep their `argument_count` guards — they already reject any new option automatically
     and reject duplicate allowed flags (pinned by `tests/cases/packages.sh:6798,6801`,
     `tests/cases/sessions.sh:4872-4873,6196-6197` and `tests/cases/login.sh:97`). `--list-packages`
-    (`:2027-2064`) keeps its targeted guards (`:2028`, `:2033`, `:2038`, `:2043`) so its per-option
+    (`:2021-2058`) keeps its targeted guards (`:2022`, `:2027`, `:2032`, `:2037`) so its per-option
     refusal messages stay verbatim and `--list-packages --no-packages --de dwm`
     (`tests/cases/sessions.sh:4513,4524`) still reaches the built-in desktop check. Post-parse
-    prerequisite checks (`--json` `:1485`, `--gpg-ssh` `:1491`) and per-mode value checks
-    (`--setup-shell remove` in `--recover` `:1577`, `--login-mode autologin` `:1733`, etc.) stay
+    prerequisite checks (`--json` `:1487`, `--gpg-ssh` `:1493`) and per-mode value checks
+    (`--setup-shell remove` in `--recover` `:1579`, `--login-mode autologin` `:1727`, etc.) stay
     in place.
   - **Preserved-message contract (pinning refusal rows):** keeping the exact branch order and
     verbatim `log` strings preserves every test-pinned message and multi-mode precedence rule:
@@ -2473,136 +2473,136 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/options-rollback.sh:6330,6336-6338,6343,6345,6350` (`--shell-snippet`,
       `--check-keyring`, `--verify-session`, `--guided`, `--list-packages`, `--set-owner`,
       `--json`).
-- **`run_install_mode` (planned, `install.sh:1503-2064`, 562 lines after the allowlist
+- **`run_install_mode` (planned, `install.sh:1505-2058`, 554 lines after the allowlist
   pre-move):** holds the exclusive/standalone modes and option-combination checks, keeping exact
-  branch order (from `if [[ $status_only -eq 1 ]]` at `:1503` through the `if [[ $list_only -eq 1 ]]`
-  block ending at `:2064`). Post-parse `--set-owner` (`:1476-1483`), `--json` (`:1485-1489`),
-  `--gpg-ssh` (`:1491-1495`) and `follow_home_link || true` (`:1499-1501`) stay in `install_main`
+  branch order (from `if [[ $status_only -eq 1 ]]` at `:1505` through the `if [[ $list_only -eq 1 ]]`
+  block ending at `:2058`). Post-parse `--set-owner` (`:1478-1485`), `--json` (`:1487-1491`),
+  `--gpg-ssh` (`:1493-1497`) and `follow_home_link || true` (`:1501-1503`) stay in `install_main`
   right before it.
   - **Return-code protocol for "mode handled":** `install_main` calls
     `run_install_mode || mode_dispatch=$?` and dispatches on `mode_dispatch`:
     - `0` (**mode handled**): `install_main` returns `"$mode_rc"`. Each non-recursive exclusive or
-      standalone mode (`--status` `:1503-1515`, `--list-sessions` `:1517-1529`, `--shell-snippet`
-      `:1531-1539`, `--preflight` `:1541-1554`, `--doctor` `:1556-1569`, `--recover` `:1571-1595`,
-      `--fix` `:1597-1616`, `--login-mode` `:1727-1752`, `--dotfile-updates` `:1754-1764`,
-      standalone `--setup-shell` `:1915-1929`, standalone `--setup-gpg` `:1937-1952`, standalone
-      `--autostart-delay` `:1954-1968`, standalone `--crash-window` `:1970-1984`, standalone
-      `--session-journal` `:1986-2000`) records its exit code in `mode_rc` and returns `0`. Modes
-      that already `exit` directly (usage errors, `--check-keyring` `:1676-1698`, `--verify-session`
-      `:1699-1715`, `--init-template` `:1826-1857`, `--list-packages` `:2027-2064`) keep `exit`
+      standalone mode (`--status` `:1505-1517`, `--list-sessions` `:1519-1531`, `--shell-snippet`
+      `:1533-1541`, `--preflight` `:1543-1556`, `--doctor` `:1558-1571`, `--recover` `:1573-1597`,
+      `--fix` `:1599-1618`, `--login-mode` `:1721-1746`, `--dotfile-updates` `:1748-1758`,
+      standalone `--setup-shell` `:1909-1923`, standalone `--setup-gpg` `:1931-1946`, standalone
+      `--autostart-delay` `:1948-1962`, standalone `--crash-window` `:1964-1978`, standalone
+      `--session-journal` `:1980-1994`) records its exit code in `mode_rc` and returns `0`. Modes
+      that already `exit` directly (usage errors, `--check-keyring` `:1670-1692`, `--verify-session`
+      `:1693-1709`, `--init-template` `:1820-1851`, `--list-packages` `:2021-2058`) keep `exit`
       unchanged. Using `mode_rc` instead of overloading `$?` with a magic sentinel avoids collisions
       with arbitrary mode exit codes (such as `2` from `--check-keyring` or `23` in
       `STUB_FAIL_STATUS` tests).
     - `1` (**not handled; continue with install**): no exclusive or standalone mode ran;
-      option-combination checks (`:1766-1800`, `:1890-1913`, `:1931-1935`, `:2002-2025`) passed and
-      fall-through setup branches (`--pam-only` `:1802-1824` and `--install-session` `:1859-1888`)
+      option-combination checks (`:1760-1794`, `:1884-1907`, `:1925-1929`, `:1996-2019`) passed and
+      fall-through setup branches (`--pam-only` `:1796-1818` and `--install-session` `:1853-1882`)
       updated `install_main`'s locals (`de`, `de_specified`, `pam_only_saved`, `no_packages`,
       `install_session*`, `INSTALL_SESSION_GNOME_TEMPLATE`).
     - `2` (**recursive dispatch hand-off for `--update` and `--guided`**): running
       `run_install_mode || mode_dispatch=$?` suppresses `set -e` across the entire dynamic call
       stack inside `run_install_mode`, which would disable `set -e` and the `EXIT` trap during the
-      recursive `install_main "${saved_args[@]}"` (`:1673`) and `run_guided_wizard` →
-      `main "${guided_args[@]}"` (`lib/guided.sh:514`, tested by `guided_pkg_fail` in
-      `tests/cases/login.sh:339-362`). Instead, `--update` (`:1618-1675`) completes owner planning,
-      choice checks, upfront `sudo`, `start_update_run` and populates `install_main`'s `saved_args`
-      array, then returns `2`; `--guided` (`:1717-1725`) validates `argument_count`, then returns
-      `2`. In the `2)` branch of `case "$mode_dispatch"`, `install_main` calls
-      `run_guided_wizard "$dry_run"` or `install_main "${saved_args[@]}"` (followed by `return`)
-      outside `||` so `set -e` stays active.
+      recursive `install_main "${saved_args[@]}"` (`:1667`) and `run_guided_wizard` →
+      `main "${guided_args[@]}"` (`lib/guided.sh:514` preview, `:530` live, tested by
+      `guided_pkg_fail` in `tests/cases/login.sh:339-362`). Instead, `--update` (`:1620-1669`)
+      completes owner planning, choice checks, upfront `sudo`, `start_update_run` and populates
+      `install_main`'s `saved_args` array, then returns `2`; `--guided` (`:1711-1719`) validates
+      `argument_count`, then returns `2`. In the `2)` branch of `case "$mode_dispatch"`,
+      `install_main` calls `run_guided_wizard "$dry_run"` or `install_main "${saved_args[@]}"`
+      (followed by `return`) outside `||` so `set -e` stays active.
   - **Conversion rules inside `run_install_mode`:** because `set -e` is suppressed inside
     `run_install_mode`, every bare command before `return`/`exit` (`show_install_status`
-    `:1510,1512`, `list_desktop_sessions` `:1524,1526`, `print_shell_snippet` `:1537`,
-    `start_update_run` `:1659`, `init_xinitrc_template` `:1855`, `list_packages` `:2055,2057`) must
+    `:1512,1514`, `list_desktop_sessions` `:1526,1528`, `print_shell_snippet` `:1539`,
+    `start_update_run` `:1653`, `init_xinitrc_template` `:1849`, `list_packages` `:2049,2051`) must
     capture or propagate its non-zero status explicitly (`|| mode_rc=$?`,
     `|| { mode_rc=$?; return 0; }`, or `|| exit $?`). Likewise, the three `|| return 1` error exits
-    in `:1503-2064` (`plan_install_owner` at `:1623` in `--update`, `plan_install_owner` at `:1812`
-    in `--pam-only`, and `validate_setup_gpg` at `:1948` in standalone `--setup-gpg`) must become
+    in `:1505-2058` (`plan_install_owner` at `:1625` in `--update`, `plan_install_owner` at `:1806`
+    in `--pam-only`, and `validate_setup_gpg` at `:1942` in standalone `--setup-gpg`) must become
     `|| { mode_rc=1; return 0; }` — leaving `return 1` would be misread as "not handled" and fall
     through into live install.
-- **`resolve_install_desktop` (extracted, `install.sh:1083-1136`; called at `:2185`):** holds the
+- **`resolve_install_desktop` (extracted, `install.sh:1085-1138`; called at `:2187`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
   pre-Move-1 `:1795-1846`), reading and writing `install_main`'s `local de` through dynamic scope
   with only its own scratch locals (`detected_output`, `detected_des`, `candidate`,
   `supported_des`, `menu_rc`). Keeps `exit 0` on menu Quit (`menu_rc == 2`) and `exit 1` on
-  EOF/error; called as a bare command under `set -e` at `:2185`. Holds no `$EUID` comparison and
+  EOF/error; called as a bare command under `set -e` at `:2187`. Holds no `$EUID` comparison and
   adds zero ShellCheck suppressions.
-- **`apply_install` (extracted, `install.sh:1246-1420`; called at `:2242`):** owns the complete
+- **`apply_install` (extracted, `install.sh:1248-1422`; called at `:2244`):** owns the complete
   live-apply and `EXIT`-trap lifecycle, holding the originally 153-line body moved from pre-Move-4
-  `:1655-1807` (now 173 lines, `:1247-1419`, after adding `write_install_pending` at `:1260` and
-  pending cleanup at `:1416-1418`, `apply_autostart_delay` at `:1302-1306`, `apply_crash_window` at
-  `:1307-1311`, and `apply_session_journal` at `:1312-1316`) with only the five shell-hook summary
+  `:1655-1807` (now 173 lines, `:1249-1421`, after adding `write_install_pending` at `:1262` and
+  pending cleanup at `:1418-1420`, `apply_autostart_delay` at `:1304-1308`, `apply_crash_window` at
+  `:1309-1313`, and `apply_session_journal` at `:1314-1318`) with only the five shell-hook summary
   locals (`login_shell`, `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_STATE`,
-  `SHELL_HOOK_STATUS_TEXT`) hoisted into `install_main` at `:1472` (leaving `resolved_setup_shell`,
+  `SHELL_HOOK_STATUS_TEXT`) hoisted into `install_main` at `:1474` (leaving `resolved_setup_shell`,
   `shell_hook_configured`, `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY}`, `main_*`, `saved_*`,
   `SAVED_CHOICES_*` and `pending_file` as `apply_install` scratch locals). Sets the globals
   `install_step=""`, `completed_steps=()` and `RECORDED_PACKAGES=()` (kept global, not `local`,
   because the `EXIT` trap runs after function locals are gone), arms `trap '...' EXIT`
-  (`:1251-1258`, carrying `SC2154` at `:1250`), runs every live step (pending marker, owner write,
+  (`:1253-1260`, carrying `SC2154` at `:1252`), runs every live step (pending marker, owner write,
   `install_packages`, `check_session_commands`, `copy_dotfiles`,
   `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `apply_gpg_setup`,
   `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`,
-  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1363`, the
-  `shared_login == 1` PAM/GNOME/DM/autologin steps, `save_install_choices` at `:1399-1415` and
-  pending-file cleanup at `:1416-1418`), and disarms the trap with `trap - EXIT` (`:1419`). Called
-  as a bare command under `set -e` at `:2242` right before `print_install_summary` so every failing
+  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1365`, the
+  `shared_login == 1` PAM/GNOME/DM/autologin steps, `save_install_choices` at `:1401-1417` and
+  pending-file cleanup at `:1418-1420`), and disarms the trap with `trap - EXIT` (`:1421`). Called
+  as a bare command under `set -e` at `:2244` right before `print_install_summary` so every failing
   step aborts with its exact status into the `EXIT` trap (`tests/cases/uninstall.sh:277,329,352`,
   `tests/cases/login.sh:339-362`); holds no `$EUID` comparison and adds zero ShellCheck
-  suppressions. Pre-trap template checks (`:2224-2240`, declaring `template`, `is_wayland`,
-  `session_dotfile`, `manual_start` with `SC2088` at `:2229`) stay in `install_main` right before
+  suppressions. Pre-trap template checks (`:2226-2242`, declaring `template`, `is_wayland`,
+  `session_dotfile`, `manual_start` with `SC2088` at `:2231`) stay in `install_main` right before
   `apply_install`.
-- **`print_install_summary` (extracted, `install.sh:1140-1242`; called at `:2243`):** pure
+- **`print_install_summary` (extracted, `install.sh:1142-1244`; called at `:2245`):** pure
   output-only final phase of `install_main`, holding the originally 76-line body moved unchanged
-  from pre-Move-3 `:1709-1725` and `:1745-1803` (now 101 lines, `:1141-1241`, after adding the
-  `autostart_delay` summary block at `:1159-1169`, `:1173-1176` and `:1228-1234`), reading
+  from pre-Move-3 `:1709-1725` and `:1745-1803` (now 101 lines, `:1143-1243`, after adding the
+  `autostart_delay` summary block at `:1161-1171`, `:1175-1178` and `:1230-1236`), reading
   `install_main`'s and `main`'s locals (`de`, `real_user`, `no_keyring`, `install_login`,
   `display_manager_disabled`, `shared_login`, `autostart_delay`, `session_dotfile`, `is_wayland`,
   `shell_profile`, `shell_hint`, `login_shell`, `manual_start`, `SHELL_HOOK_STATUS_STATE`,
   `SHELL_HOOK_STATUS_TEXT`) through dynamic scope with only its own scratch locals
   (`unlock_summary`, `test_summary`, `test_summary_after_then`, `summary_delay`,
   `summary_delay_file`, `summary_delay_line`, `PAUSE_RESUME`, `PAUSE_FIRST`, `pause_run`,
-  `lock_note`). Reordering `:1141-1157` (`unlock_summary`, `test_summary`,
-  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1399-1419`) has no side
+  `lock_note`). Reordering `:1143-1159` (`unlock_summary`, `test_summary`,
+  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1401-1421`) has no side
   effects (those lines only read `display_manager_disabled`, `no_keyring`, `install_login` and
-  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1399-1419` modifies). Handles
+  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1401-1421` modifies). Handles
   the `shared_login == 0` short summary (`return 0` skipping the lock warnings), the five
   full-summary variants (`ambiguous`, paused `no-autostart` via `pause_marker_remedy`, Wayland,
-  X11, non-bash shell without hook), the auto-start delay note (`:1228-1234`), and the GNOME /
-  `light-locker` screen-lock warnings (`:1236-1241`). Called as a bare command under `set -e` right
-  after `apply_install` at `:2243`; holds no `$EUID` comparison and adds zero ShellCheck
+  X11, non-bash shell without hook), the auto-start delay note (`:1230-1236`), and the GNOME /
+  `light-locker` screen-lock warnings (`:1238-1243`). Called as a bare command under `set -e` right
+  after `apply_install` at `:2245`; holds no `$EUID` comparison and adds zero ShellCheck
   suppressions.
-- **What stays in `install_main` (~280 lines):** local declarations (`:1423-1472`, including
-  `seen_opts` at `:1437`, plus the planned `run_install_mode` hand-off locals),
-  `parse_install_args "$@"` (`:1474`), post-parse validation and `follow_home_link || true`
-  (`:1476-1501`), `run_install_mode` dispatch and recursive `--update`/`--guided` calls, custom
+- **What stays in `install_main` (~280 lines):** local declarations (`:1425-1474`, including
+  `seen_opts` at `:1439`, plus the planned `run_install_mode` hand-off locals),
+  `parse_install_args "$@"` (`:1476`), post-parse validation and `follow_home_link || true`
+  (`:1478-1503`), `run_install_mode` dispatch and recursive `--update`/`--guided` calls, custom
   `--de` validation / home checks / `plan_install_owner` / `dry_run` preview / pre-sudo checks /
-  `claim_install_owner` / `sudo` elevation (`:2058-2183`, holding the twelfth `$EUID` check at
-  `:2180`), `resolve_install_desktop` (`:2185`, extracted), template & login-path checks + live
+  `claim_install_owner` / `sudo` elevation (`:2060-2185`, holding the twelfth `$EUID` check at
+  `:2182`), `resolve_install_desktop` (`:2187`, extracted), template & login-path checks + live
   `--pam-only` + live `--install-session` template creation + template syntax/self checks
-  (`:2187-2240`), `apply_install` (`:2242`, extracted), and `print_install_summary` (`:2243`,
+  (`:2189-2242`), `apply_install` (`:2244`, extracted), and `print_install_summary` (`:2245`,
   extracted).
 
 #### Fenced-block helpers (planned: stay in `install.sh`)
 
 - **Current ranges & interleaving:** five internal `_`-prefixed helpers totaling 170 lines sit in
-  two runs interleaved with module source lines and constants in `install.sh:179-366`:
-  - **Run 1 (`install.sh:179-229`, 51 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
-    (leading comments at `:179` and `:194`). Callers: `gpg_autostart_file` (`lib/dotfiles.sh:366`),
+  two runs interleaved with module source lines and constants in `install.sh:181-368`:
+  - **Run 1 (`install.sh:181-231`, 51 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
+    (leading comments at `:181` and `:196`). Callers: `gpg_autostart_file` (`lib/dotfiles.sh:366`),
     `shell_hook_relpath` (`lib/shell-hooks.sh:10-11`) and `_gpg_conf_relpath` (`lib/gpg.sh:12`).
-  - **Interleaved (`install.sh:231-238`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
-    (`:231-235`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:237-238`).
-  - **Run 2 (`install.sh:240-358`, 119 lines):** `_check_home_relpath_safe`..`_write_managed_fenced_block`
-    (leading comment for `_write_managed_fenced_block` at `:328`). Callers:
+  - **Interleaved (`install.sh:233-240`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
+    (`:233-237`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:239-240`).
+  - **Run 2 (`install.sh:242-360`, 119 lines):** `_check_home_relpath_safe`..`_write_managed_fenced_block`
+    (leading comment for `_write_managed_fenced_block` at `:330`). Callers:
     `check_shell_hook_path_safe`, `check_shell_hook_markers` and `_write_managed_shell_hook_block`
     (`lib/shell-hooks.sh:303,308,467`), `validate_setup_gpg` and `apply_gpg_setup`
     (`lib/gpg.sh:144,150,226,255,313`), and `inspect_gpg_setup_status` (`lib/status.sh:571`).
-  - **Followed by (`install.sh:360-366`):** `. ".../lib/shell-hooks.sh"` (`:360`),
-    `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:362-363`), and `. ".../lib/{gpg,login-mode}.sh"`
-    (`:365-366`).
+  - **Followed by (`install.sh:362-368`):** `. ".../lib/shell-hooks.sh"` (`:362`),
+    `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:364-365`), and `. ".../lib/{gpg,login-mode}.sh"`
+    (`:367-368`).
 - **Decision: stay in `install.sh`.**
   - **Too small and split in purpose for a new module:** adding a 25th `lib/` module (with
     `lint.sh`, `docs/development.md` and `check_module_docs` bookkeeping) for 54 lines of marker
-    helpers (`_check_fenced_block_markers`..`_write_managed_fenced_block`, `:305-358`), 119 lines
+    helpers (`_check_fenced_block_markers`..`_write_managed_fenced_block`, `:307-360`), 119 lines
     of Run 2, or 170 lines mixing `lib/dotfiles.sh`'s path normalizer (`_normalize_abs_dir_path`)
     into a fenced-block module buys little cohesion while `SHELL_HOOK_{BEGIN,END}` and
     `GPG_CONF_{BEGIN,END}` must stay in `install.sh` regardless.
@@ -2616,7 +2616,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `uninstall.sh` and `enable-autologin.sh` (`lib/uninstall-home.sh:414,461` uses its own `awk`
     marker logic).
   - **Harmless interleaving & future trigger:** because all top-level sourcing finishes before
-    `main "$@"` runs, interleaving with `:231-238` and `:360-366` has no runtime cost, and none of
+    `main "$@"` runs, interleaving with `:233-240` and `:362-368` has no runtime cost, and none of
     the five helpers compares `$EUID` or needs a ShellCheck suppression. Revisit only if a third
     installer feature later manages fenced blocks; both runs already accept markers as arguments
     and would move cleanly with zero new standalone suppressions.
@@ -2625,37 +2625,37 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 | Function | Reason |
 | --- | --- |
-| `preview_pam_only` (`:60-70`) | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
-| `preview_install` (`:73-145`) | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |
-| `authenticate_sudo` (`:150-165`) | Entry-script privilege helper whose `sudo()` wrapper applies globally (see `lib/choices.sh` above) |
-| `print_json_string_array` (`:168-173`) | Installer override of the `lib/common.sh` printer; must stay defined after `lib/common.sh` is sourced |
-| `_normalize_abs_dir_path` (`:180-192`) | Shared path normalizer kept in `install.sh` (see Fenced-block helpers above; callers: `_resolve_env_shell_hook_relpath`, `gpg_autostart_file` in `lib/dotfiles.sh`) |
-| `_resolve_env_shell_hook_relpath` (`:195-229`) | Shared env-override path helper kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `_check_home_relpath_safe` (`:240-303`) | Shared home-relative path guard kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `_check_fenced_block_markers` (`:305-326`) | Shared fenced-block marker validator kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/status.sh`) |
-| `_write_managed_fenced_block` (`:329-358`) | Shared fenced-block writer kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `lightxdm_config_file_path` (`:369-375`) | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
-| `_check_lightxdm_config_file_path` (`:378-441`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_crash_window_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
-| `_write_lightxdm_config_file` (`:445-471`) | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
-| `check_autostart_delay_path` (`:474-485`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_crash_window_path` (`:488-499`) | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_session_journal_path` (`:502-513`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `apply_autostart_delay` (`:516-549`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `install_main`, `apply_install`) |
-| `apply_crash_window` (`:552-585`) | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `install_main`, `apply_install`) |
-| `apply_session_journal` (`:588-621`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `install_main`, `apply_install`) |
-| `main` (`:625-631`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
-| `record_seen_opt` (`:634-642`) / `only_options_seen` (`:645-661`) | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array (`:1437`); kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
-| `parse_install_args` (`:665-1079`) | Option parser called only by `install_main`; sets its option locals and records `seen_opts` through dynamic scope |
-| `resolve_install_desktop` (`:1083-1136`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
-| `print_install_summary` (`:1140-1242`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
-| `apply_install` (`:1246-1420`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
-| `run_install_mode` (planned, from `:1503-2064`) | Exclusive-mode dispatcher and option-combination validator; holds 11 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
-| `install_main` (`:1422-2244`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2180`), pre-apply checks and the named phases |
+| `preview_pam_only` (`:62-72`) | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
+| `preview_install` (`:75-147`) | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |
+| `authenticate_sudo` (`:152-167`) | Entry-script privilege helper whose `sudo()` wrapper applies globally (see `lib/choices.sh` above) |
+| `print_json_string_array` (`:170-175`) | Installer override of the `lib/common.sh` printer; must stay defined after `lib/common.sh` is sourced |
+| `_normalize_abs_dir_path` (`:182-194`) | Shared path normalizer kept in `install.sh` (see Fenced-block helpers above; callers: `_resolve_env_shell_hook_relpath`, `gpg_autostart_file` in `lib/dotfiles.sh`) |
+| `_resolve_env_shell_hook_relpath` (`:197-231`) | Shared env-override path helper kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `_check_home_relpath_safe` (`:242-305`) | Shared home-relative path guard kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `_check_fenced_block_markers` (`:307-328`) | Shared fenced-block marker validator kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/status.sh`) |
+| `_write_managed_fenced_block` (`:331-360`) | Shared fenced-block writer kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `lightxdm_config_file_path` (`:371-377`) | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
+| `_check_lightxdm_config_file_path` (`:380-443`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_crash_window_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
+| `_write_lightxdm_config_file` (`:447-473`) | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
+| `check_autostart_delay_path` (`:476-487`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_crash_window_path` (`:490-501`) | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_session_journal_path` (`:504-515`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `apply_autostart_delay` (`:518-551`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `install_main`, `apply_install`) |
+| `apply_crash_window` (`:554-587`) | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `install_main`, `apply_install`) |
+| `apply_session_journal` (`:590-623`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `install_main`, `apply_install`) |
+| `main` (`:627-633`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
+| `record_seen_opt` (`:636-644`) / `only_options_seen` (`:647-663`) | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array (`:1439`); kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
+| `parse_install_args` (`:667-1081`) | Option parser called only by `install_main`; sets its option locals and records `seen_opts` through dynamic scope |
+| `resolve_install_desktop` (`:1085-1138`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
+| `print_install_summary` (`:1142-1244`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
+| `apply_install` (`:1248-1422`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
+| `run_install_mode` (planned, from `:1505-2058`) | Exclusive-mode dispatcher and option-combination validator; holds 11 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
+| `install_main` (`:1424-2246`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2182`), pre-apply checks and the named phases |
 
 #### Follow-up items
 
 Ordered; one item per move. Line numbers in the remaining `[ ]` item below are from the
-current 2,273-line `install.sh` (completed `[x]` items keep their pre-move evidence lines);
+current 2,253-line `install.sh` (completed `[x]` items keep their pre-move evidence lines);
 re-check them before the move.
 
 ```text
@@ -2706,11 +2706,11 @@ re-check them before the move.
   - Verification: bash tests/run.sh && bash lint.sh
 - [ ] Extract run_install_mode inside install.sh
   - Mode: code
-  - Rationale: Isolates the exclusive-mode dispatcher and option-combination validation (562 lines after the allowlist pre-move) while keeping all 11 `$EUID` checks in install.sh (for `set_owner_cli_case`) and preserving `set -e` across recursive `--update` and `--guided` installs.
-  - Evidence: install.sh:1503-2064 holds all exclusive and standalone modes (`--status`..`--list-packages`, including standalone `--setup-shell` `:1915-1929`, `--setup-gpg` `:1937-1952`, `--autostart-delay` `:1954-1968`, `--crash-window` `:1970-1984` and `--session-journal` `:1986-2000`), 11 `$EUID` checks (`:1587`, `:1608`, `:1624`, `:1681`, `:1704`, `:1838`, `:1921`, `:1943`, `:1960`, `:1976`, `:1992`), 3 `|| return 1` error exits (`:1623`, `:1812`, `:1948`), and recursive `--update` (`:1673`) / `--guided` (`:1723`).
+  - Rationale: Isolates the exclusive-mode dispatcher and option-combination validation (554 lines after the allowlist pre-move) while keeping all 11 `$EUID` checks in install.sh (for `set_owner_cli_case`) and preserving `set -e` across recursive `--update` and `--guided` installs.
+  - Evidence: install.sh:1505-2058 holds all exclusive and standalone modes (`--status`..`--list-packages`, including standalone `--setup-shell` `:1909-1923`, `--setup-gpg` `:1931-1946`, `--autostart-delay` `:1948-1962`, `--crash-window` `:1964-1978` and `--session-journal` `:1980-1994`), 11 `$EUID` checks (`:1589`, `:1610`, `:1626`, `:1675`, `:1698`, `:1832`, `:1915`, `:1937`, `:1954`, `:1970`, `:1986`), 3 `|| return 1` error exits (`:1625`, `:1806`, `:1942`), and recursive `--update` (`:1667`) / `--guided` (`:1717`).
   - Surfaces: install.sh, docs/development.md
   - New Surfaces: (none)
-  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=()` in `install_main`; move install.sh:1503-2064 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc` — covering `--status`, `--list-sessions`, `--shell-snippet`, `--preflight`, `--doctor`, `--recover`, `--fix`, `--login-mode`, `--dotfile-updates`, and standalone `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`; `1` = not handled / continue to install; `2` = recursive `--update` or `--guided` hand-off run outside `||` in `install_main` so `set -e` stays active); convert the three `|| return 1` exits (`:1623`, `:1812`, `:1948`) to `|| { mode_rc=1; return 0; }` and add explicit status propagation on the bare mode calls (`show_install_status` `:1510,1512`, `list_desktop_sessions` `:1524,1526`, `print_shell_snippet` `:1537`, `start_update_run` `:1659`, `init_xinitrc_template` `:1855`, `list_packages` `:2055,2057`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
+  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=()` in `install_main`; move install.sh:1505-2058 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc` — covering `--status`, `--list-sessions`, `--shell-snippet`, `--preflight`, `--doctor`, `--recover`, `--fix`, `--login-mode`, `--dotfile-updates`, and standalone `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`; `1` = not handled / continue to install; `2` = recursive `--update` or `--guided` hand-off run outside `||` in `install_main` so `set -e` stays active); convert the three `|| return 1` exits (`:1625`, `:1806`, `:1942`) to `|| { mode_rc=1; return 0; }` and add explicit status propagation on the bare mode calls (`show_install_status` `:1512,1514`, `list_desktop_sessions` `:1526,1528`, `print_shell_snippet` `:1539`, `start_update_run` `:1653`, `init_xinitrc_template` `:1849`, `list_packages` `:2049,2051`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
   - Acceptance: Every exclusive and standalone mode (including `--autostart-delay`, `--crash-window` and `--session-journal`), invalid option-combination error, recursive `--update` and `--guided` (`guided_pkg_fail` EXIT trap), and `set_owner_cli_case` passes unchanged; zero new ShellCheck suppressions; `install.sh` passes `shellcheck -x -a`.
   - Verification: bash tests/run.sh && bash lint.sh
 ```
