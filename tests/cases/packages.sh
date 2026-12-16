@@ -5645,7 +5645,15 @@ for f in "${!saved_modes[@]}"; do
 done
 exit "$rc"
 EOF
-chmod +x "$pam_perm_case/bin/sudo"
+cat >"$pam_perm_case/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && -n "${2:-}" ]]; then
+  printf '%s:x:1000:1000::/home/%s:/bin/bash\n' "$2" "$2"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$pam_perm_case/bin/sudo" "$pam_perm_case/bin/getent"
 pam_perm_report=""
 
 # 1. cp -p preserves 0644 on PAM backups under root umask 077 (both configure_pam and configure_gnome_session_type).
@@ -5756,14 +5764,14 @@ if [[ $EUID -ne 0 ]]; then
   # shellcheck disable=SC2016
   printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin tester --noclear %%I $TERM\n' >"$pam_perm_case/getty.d/lightxdm-autologin.conf"
   set +e
-  al_unread_out="$(env OVERRIDE_DIR="$pam_perm_case/getty.d" LOGIN_FILE="$pam_perm_case/priv_login/login" \
+  al_unread_out="$(env PATH="$pam_perm_case/bin:$PATH" OVERRIDE_DIR="$pam_perm_case/getty.d" LOGIN_FILE="$pam_perm_case/priv_login/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
   al_unread_rc=$?
   set -e
   chmod 644 "$pam_perm_case/priv_login/login"
   if [[ $al_unread_rc -ne 0 || "$al_unread_out" != *"enabled for tester"* ||
     "$al_unread_out" != *"Note: cannot read $pam_perm_case/priv_login/login; run --status with sudo for an exact result."* ||
-    "$al_unread_out" == *'Permission denied'* ]]; then
+    "$al_unread_out" == *'Permission denied'* || "$al_unread_out" == *"autologin account"* ]]; then
     pam_perm_report+=" [enable-autologin --status unreadable login: rc=$al_unread_rc, out=$al_unread_out]"
   fi
 fi

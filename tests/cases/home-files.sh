@@ -4872,8 +4872,17 @@ fi
 
 if [[ $EUID -ne 0 ]]; then
   auto_priv_case="$TMP_DIR/auto_priv_login"
-  mkdir -p "$auto_priv_case/getty.d" "$auto_priv_case/priv_pamd" "$auto_priv_case/pub_pamd" \
+  mkdir -p "$auto_priv_case/bin" "$auto_priv_case/getty.d" "$auto_priv_case/priv_pamd" "$auto_priv_case/pub_pamd" \
     "$auto_priv_case/home/.local/state/lightxdm" "$auto_priv_case/lightxdm"
+  cat >"$auto_priv_case/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && -n "${2:-}" ]]; then
+  printf '%s:x:1000:1000::/home/%s:/bin/bash\n' "$2" "$2"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$auto_priv_case/bin/getent"
   cat >"$auto_priv_case/getty.d/override.conf" <<'EOF'
 [Service]
 ExecStart=
@@ -4884,16 +4893,16 @@ EOF
   chmod 000 "$auto_priv_case/priv_pamd"
 
   set +e
-  auto_direct_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/priv_pamd/login" \
+  auto_direct_out="$(env PATH="$auto_priv_case/bin:$PATH" OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/priv_pamd/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
   auto_direct_rc=$?
-  auto_sym_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/login" \
+  auto_sym_out="$(env PATH="$auto_priv_case/bin:$PATH" OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
   auto_sym_rc=$?
-  auto_miss_out="$(env OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/missing_login" \
+  auto_miss_out="$(env PATH="$auto_priv_case/bin:$PATH" OVERRIDE_DIR="$auto_priv_case/getty.d" LOGIN_FILE="$auto_priv_case/pub_pamd/missing_login" \
     bash "$REPO_ROOT/enable-autologin.sh" --status 2>&1)"
   auto_miss_rc=$?
-  auto_sym_json="$(env HOME="$auto_priv_case/home" USER=testuser PATH="$STUB_BIN:$PATH" \
+  auto_sym_json="$(env HOME="$auto_priv_case/home" USER=testuser PATH="$auto_priv_case/bin:$STUB_BIN:$PATH" \
     LOGIN_FILE="$auto_priv_case/pub_pamd/login" PAM_KEYRING_STATE="$auto_priv_case/lightxdm/pam-keyring" \
     GNOME_SESSION_TYPE_DEST="$auto_priv_case/lightxdm/gnome-session-type.conf" \
     DM_STATE_FILE="$auto_priv_case/lightxdm/disabled-display-managers" \
@@ -4905,9 +4914,13 @@ EOF
   if [[ $auto_direct_rc -eq 0 && "$auto_direct_out" == *"enabled for testuser"* &&
     "$auto_direct_out" == *"Note: cannot read $auto_priv_case/priv_pamd/login; run --status with sudo for an exact result."* &&
     "$auto_direct_out" != *"Permission denied"* &&
+    "$auto_direct_out" != *"autologin account"* &&
     $auto_sym_rc -eq 0 && "$auto_sym_out" == *"enabled for testuser"* &&
     "$auto_sym_out" == *"Note: cannot read $auto_priv_case/pub_pamd/login; run --status with sudo for an exact result."* &&
-    $auto_miss_rc -eq 0 && "$auto_miss_out" != *"Note: cannot read"* ]] &&
+    "$auto_sym_out" != *"autologin account"* &&
+    $auto_miss_rc -eq 0 && "$auto_miss_out" != *"Note: cannot read"* &&
+    "$auto_miss_out" != *"autologin account"* &&
+    "$auto_sym_json" != *"autologin account"* ]] &&
     PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 d = json.loads(sys.argv[1])
