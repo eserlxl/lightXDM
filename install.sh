@@ -729,11 +729,14 @@ Options:
                     (use alone or with --json, without sudo; no service activation or prompts; 0=unlocked, 1=locked, 2=unavailable;
                     auto picks the backend as --setup-gpg auto does and names it on stderr)
   --verify-session  verify the live desktop session (TTY1, session type vs template, keyring unlock, power-off via pkcheck,
-                    gpg-agent SSH display, and systemd user activation display) and exit (use alone or with --json,
-                    without sudo; uses loginctl if XDG_SESSION_ID is unset; skips keyring on --no-keyring or unconfigured
-                    PAM, power-off if pkcheck is missing, gpg-agent display unless SSH_AUTH_SOCK uses gpg-agent with a
-                    display, and activation display if systemctl is missing, the user manager is unreachable, or neither
-                    WAYLAND_DISPLAY nor DISPLAY is set; 0=ok, 1=mismatch)
+                    gpg-agent SSH display, and systemd user activation display) and exit (use alone, with --json, or with
+                    --sync-env [--dry-run], without sudo; uses loginctl if XDG_SESSION_ID is unset; skips keyring on
+                    --no-keyring or unconfigured PAM, power-off if pkcheck is missing, gpg-agent display unless SSH_AUTH_SOCK
+                    uses gpg-agent with a display, and activation display if systemctl is missing, the user manager is
+                    unreachable, or neither WAYLAND_DISPLAY nor DISPLAY is set; 0=ok, 1=mismatch)
+  --sync-env        with --verify-session (optional --dry-run; not with --json or over SSH), run the printed user-scoped
+                    gpg-agent and/or dbus-update-activation-environment fix for whichever of those two checks failed in the
+                    live session (skipping empty environment variables) and recheck them; changes this session only
   --session-log     print the log of the last TTY1 desktop start from the source this setup writes to
                     (journalctl -t lightxdm, journalctl --user, or Xorg.0.log), anchored on
                     ~/.config/lightxdm/no-autostart when present, else this boot's last 50 lines
@@ -994,6 +997,10 @@ EOF
         ;;
       --verify-session)
         verify_session=1
+        shift
+        ;;
+      --sync-env)
+        sync_env=1
         shift
         ;;
       --session-log)
@@ -1479,6 +1486,7 @@ install_main() {
   local keyring=""
   local check_keyring=""
   local verify_session=0
+  local sync_env=0
   local session_log=0
   local argument_count=$#
   local -a seen_opts=()
@@ -1517,7 +1525,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1787,7 +1795,15 @@ install_main() {
     exit "$check_status"
   fi
   if [[ $verify_session -eq 1 ]]; then
-    if [[ $argument_count -ne $((1 + json_output)) ]]; then
+    if [[ $sync_env -eq 1 && $json_output -eq 1 ]]; then
+      log "--sync-env cannot be combined with --json."
+      exit 1
+    fi
+    if [[ $dry_run -eq 1 && $sync_env -eq 0 ]]; then
+      log "--verify-session cannot be combined with any other option."
+      exit 1
+    fi
+    if [[ $argument_count -ne $((1 + json_output + sync_env + dry_run)) ]]; then
       log "--verify-session cannot be combined with any other option."
       exit 1
     fi
@@ -1798,10 +1814,19 @@ install_main() {
     local verify_status=0
     if [[ $json_output -eq 1 ]]; then
       run_verify_session --json || verify_status=$?
+    elif [[ $sync_env -eq 1 && $dry_run -eq 1 ]]; then
+      run_verify_session --sync-env --dry-run || verify_status=$?
+    elif [[ $sync_env -eq 1 ]]; then
+      run_verify_session --sync-env || verify_status=$?
     else
       run_verify_session || verify_status=$?
     fi
     exit "$verify_status"
+  fi
+  if [[ $sync_env -eq 1 ]]; then
+    log "--sync-env requires --verify-session."
+    echo "$usage" >&2
+    exit 1
   fi
   if [[ $session_log -eq 1 ]]; then
     if [[ $argument_count -ne 1 ]]; then

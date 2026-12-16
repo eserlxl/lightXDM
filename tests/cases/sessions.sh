@@ -3746,6 +3746,8 @@ EOF
     "--setup-gpg auto --dry-run"
     "--pam-only --dry-run --de i3"
     "--update --dry-run"
+    "--verify-session --sync-env"
+    "--verify-session --sync-env --dry-run"
   )
   local -a ro_env=(
     HOME="$ro_home"
@@ -6283,6 +6285,463 @@ else
     fail "--verify-session root refusal (status=$vs_status, output=$vs_output)"
   fi
 fi
+
+# 7) --verify-session --sync-env runs failing gpg-agent/activation fixes, skips empty vars, honors --dry-run, and refuses invalid/SSH/root calls.
+verify_session_sync_env_case() (
+  local root="$TMP_DIR/verify_session_sync_env"
+  local bin="$root/bin" nodbus_bin="$root/nodbus-bin"
+  local home="$root/home" gnupg="$root/gnupg" state="$root/state"
+  local stub_state="$root/stub-state"
+  local sudo_log="$root/sudo.log" loginctl_log="$root/loginctl.log" busctl_log="$root/busctl.log"
+  local pkcheck_log="$root/pkcheck.log" gpgconf_log="$root/gpgconf.log"
+  local gpg_all_log="$root/gpg-all.log" gpg_update_log="$root/gpg-update.log"
+  local systemctl_log="$root/systemctl.log" dbus_log="$root/dbus.log"
+  local gpg_state="$stub_state/gpg-env" act_state="$stub_state/act-env"
+  local gpg_sock="$stub_state/S.gpg-agent.ssh"
+  local tool="" out="" rc=0 before_tree="" after_tree=""
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$nodbus_bin" "$home" "$gnupg" "$state/lightxdm" "$stub_state"
+  printf 'de=plasma\nno_packages=0\n' >"$state/lightxdm/install-choices"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$SYNC_SUDO_LOG"
+exit 99
+EOF
+  cat >"$bin/loginctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_LOGINCTL_LOG"
+if [[ -n "${SYNC_LOGINCTL_OUTPUT:-}" ]]; then
+  printf '%s\n' "$SYNC_LOGINCTL_OUTPUT"
+else
+  printf 'TTY=tty1\nType=wayland\nClass=user\n'
+fi
+exit 0
+EOF
+  cat >"$bin/busctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_BUSCTL_LOG"
+printf 'b false\n'
+exit 0
+EOF
+  cat >"$bin/pkcheck" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_PKCHECK_LOG"
+exit 0
+EOF
+  cat >"$bin/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_GPGCONF_LOG"
+if [[ "${1:-}" == "--list-dirs" && "${2:-}" == "agent-ssh-socket" ]]; then
+  printf '%s\n' "$SYNC_GPG_SOCK"
+fi
+exit 0
+EOF
+  cat >"$bin/gpg-connect-agent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_GPG_ALL_LOG"
+if [[ "${1:-}" == "updatestartuptty" ]]; then
+  printf '%s\n' "$*" >>"$SYNC_GPG_UPDATE_LOG"
+  if [[ "${SYNC_GPG_NO_UPDATE:-0}" != "1" ]]; then
+    {
+      printf 'GPG_TTY=/dev/tty1\n'
+      [[ -z "${WAYLAND_DISPLAY:-}" ]] || printf 'WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY"
+      [[ -z "${DISPLAY:-}" ]] || printf 'DISPLAY=%s\n' "$DISPLAY"
+    } >"$SYNC_GPG_STATE"
+  fi
+  printf 'OK\n'
+  exit 0
+fi
+if [[ "$*" == *"GETINFO std_startup_env"* ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    printf 'D %s\000\n' "$line"
+  done <"$SYNC_GPG_STATE"
+  printf 'OK\n'
+  exit 0
+fi
+printf 'OK\n'
+exit 0
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_SYSTEMCTL_LOG"
+if [[ "${1:-}" == "--user" && "${2:-}" == "show-environment" ]]; then
+  cat -- "$SYNC_ACT_STATE"
+  exit 0
+fi
+exit 1
+EOF
+  cat >"$bin/dbus-update-activation-environment" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SYNC_DBUS_LOG"
+tmp_file="${SYNC_ACT_STATE}.tmp"
+cp -- "$SYNC_ACT_STATE" "$tmp_file"
+for arg in "$@"; do
+  [[ "$arg" == "--systemd" ]] && continue
+  if [[ "$arg" == *=* ]]; then
+    key="${arg%%=*}"
+    val="${arg#*=}"
+  else
+    key="$arg"
+    val="${!arg-}"
+  fi
+  awk -v k="$key" 'index($0, k "=") != 1' "$tmp_file" >"${tmp_file}.next"
+  printf '%s=%s\n' "$key" "$val" >>"${tmp_file}.next"
+  mv -f -- "${tmp_file}.next" "$tmp_file"
+done
+mv -f -- "$tmp_file" "$SYNC_ACT_STATE"
+exit 0
+EOF
+  chmod +x "$bin"/*
+
+  for tool in env bash awk cat cp dirname grep id mv readlink sed stat tr; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      ln -sf "$(command -v "$tool")" "$nodbus_bin/$tool"
+    fi
+  done
+  for tool in sudo loginctl busctl pkcheck gpgconf gpg-connect-agent systemctl; do
+    ln -sf "$bin/$tool" "$nodbus_bin/$tool"
+  done
+
+  reset_sync_logs() {
+    : >"$sudo_log"
+    : >"$loginctl_log"
+    : >"$busctl_log"
+    : >"$pkcheck_log"
+    : >"$gpgconf_log"
+    : >"$gpg_all_log"
+    : >"$gpg_update_log"
+    : >"$systemctl_log"
+    : >"$dbus_log"
+  }
+
+  tree_snapshot() {
+    (
+      cd "$root" || exit 1
+      find home gnupg state | LC_ALL=C sort
+    )
+  }
+
+  before_tree="$(tree_snapshot)"
+
+  # (f1) Invalid option combinations are refused before any stub runs.
+  local bad_combo="" bad_expect=""
+  local -a bad_argv=()
+  for bad_combo in \
+    "--verify-session --sync-env --json|--sync-env cannot be combined with --json." \
+    "--sync-env --json|--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session." \
+    "--sync-env|--sync-env requires --verify-session." \
+    "--sync-env --dry-run|--sync-env requires --verify-session."; do
+    read -r -a bad_argv <<<"${bad_combo%%|*}"
+    bad_expect="${bad_combo#*|}"
+    reset_sync_logs
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+        HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+        LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+        SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+        SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+        SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+        SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+        bash "$REPO_ROOT/install.sh" "${bad_argv[@]}" 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"$bad_expect"* || -s "$sudo_log" || -s "$loginctl_log" ||
+      -s "$busctl_log" || -s "$gpg_all_log" || -s "$systemctl_log" || -s "$dbus_log" ]]; then
+      echo "bad combo (${bad_argv[*]}): rc=$rc out=$out"
+      return 1
+    fi
+  done
+
+  # (f2) Root refusal (with and without --dry-run) via unshare -r when non-root.
+  if [[ $EUID -eq 0 || $can_unshare -eq 1 ]]; then
+    local -a root_runner=()
+    [[ $EUID -eq 0 ]] || root_runner=(unshare -r)
+    local root_combo=""
+    local -a root_argv=()
+    for root_combo in "--verify-session --sync-env" "--verify-session --sync-env --dry-run"; do
+      read -r -a root_argv <<<"$root_combo"
+      reset_sync_logs
+      rc=0
+      out="$(
+        env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+          HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+          LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+          SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+          SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+          SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+          SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+          "${root_runner[@]}" bash "$REPO_ROOT/install.sh" "${root_argv[@]}" 2>&1
+      )" || rc=$?
+      if [[ $rc -ne 1 || "$out" != *'Do not run --verify-session as root'* || -s "$sudo_log" ||
+        -s "$loginctl_log" || -s "$busctl_log" || -s "$gpg_all_log" || -s "$systemctl_log" || -s "$dbus_log" ]]; then
+        echo "root refusal (${root_argv[*]}): rc=$rc out=$out"
+        return 1
+      fi
+    done
+  fi
+
+  if [[ $EUID -eq 0 ]]; then
+    return 0
+  fi
+
+  # (f3) SSH refusal when SSH_CONNECTION or SSH_TTY is set (also with --dry-run).
+  local ssh_case=""
+  for ssh_case in conn tty tty-dry; do
+    reset_sync_logs
+    local -a ssh_env=() ssh_argv=(--verify-session --sync-env)
+    case "$ssh_case" in
+      conn) ssh_env=(SSH_CONNECTION="127.0.0.1 50000 127.0.0.1 22") ;;
+      tty) ssh_env=(SSH_TTY="/dev/pts/0") ;;
+      tty-dry) ssh_env=(SSH_TTY="/dev/pts/0"); ssh_argv+=(--dry-run) ;;
+    esac
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+        "${ssh_env[@]}" WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+        HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+        LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+        SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+        SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+        SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+        SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+        bash "$REPO_ROOT/install.sh" "${ssh_argv[@]}" 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *'Refusing --sync-env over SSH'* || -s "$sudo_log" ||
+      -s "$loginctl_log" || -s "$busctl_log" || -s "$gpg_all_log" || -s "$systemctl_log" || -s "$dbus_log" ]]; then
+      echo "ssh refusal ($ssh_case): rc=$rc out=$out"
+      return 1
+    fi
+  done
+
+  # (a) Stale Wayland gpg-agent startup env -> gpg stub logs updatestartuptty, recheck passes, exit 0.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$out" != *"synced: gpg_agent_display (gpg-connect-agent updatestartuptty /bye)"* ||
+    "$out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$out" == *"synced: activation_display"* ||
+    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ]]; then
+    echo "row (a) stale gpg Wayland failed: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (a2) If updatestartuptty does not fix the agent's startup env, recheck keeps fail + persistent-startup hint and exits 1.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_GPG_NO_UPDATE=1 \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" ||
+    "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ]]; then
+    echo "row (a2) unfixed gpg recheck failed: rc=$rc out=$out"
+    return 1
+  fi
+
+  # (b) Missing activation WAYLAND_DISPLAY -> dbus stub logs --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP, recheck passes, exit 0.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || "$(<"$dbus_log")" != "--systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP" ||
+    -s "$gpg_update_log" || -s "$sudo_log" ||
+    "$out" != *"synced: activation_display (dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP)"* ||
+    "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$out" == *"synced: gpg_agent_display"* ||
+    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ]]; then
+    echo "row (b) missing activation Wayland failed: rc=$rc dbus=$(<"$dbus_log") gpg_upd=$(<"$gpg_update_log") out=$out"
+    return 1
+  fi
+
+  # (b2) Empty variables in the current environment are skipped instead of pushed empty (Wayland and X11).
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP= SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || "$(<"$dbus_log")" != "--systemd WAYLAND_DISPLAY" ||
+    "$out" != *"synced: activation_display (dbus-update-activation-environment --systemd WAYLAND_DISPLAY)"* ]]; then
+    echo "row (b2) empty XDG_CURRENT_DESKTOP skip failed: rc=$rc dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  local x11_state="$root/x11-state"
+  mkdir -p "$x11_state/lightxdm"
+  printf 'de=xfce\nno_packages=0\n' >"$x11_state/lightxdm/install-choices"
+  printf 'GPG_TTY=/dev/tty1\nDISPLAY=:0\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      DISPLAY=:0 XAUTHORITY= SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$x11_state" PATH="$bin:$PATH" XDG_SESSION_ID=5 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || "$(<"$dbus_log")" != "--systemd DISPLAY" ]]; then
+    echo "row (b2) empty XAUTHORITY skip failed: rc=$rc dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      DISPLAY=:0 XAUTHORITY="$stub_state/Xauthority" SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$x11_state" PATH="$bin:$PATH" XDG_SESSION_ID=5 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || "$(<"$dbus_log")" != "--systemd DISPLAY XAUTHORITY" ]]; then
+    echo "row (b2) X11 DISPLAY+XAUTHORITY failed: rc=$rc dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (c) Both checks ok -> no updatestartuptty or dbus-update-activation-environment call, exit 0.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
+  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || -s "$gpg_update_log" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$out" == *"synced:"* || "$out" == *"would run:"* ||
+    "$out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ]]; then
+    echo "row (c) both ok failed: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (d) --dry-run -> prints would run lines for both failing checks, calls no sync stubs, keeps persistent-startup hints.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env --dry-run 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || -s "$gpg_update_log" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$out" != *"would run: gpg-connect-agent updatestartuptty /bye"* ||
+    "$out" != *"would run: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"* ||
+    "$out" == *"synced:"* ||
+    "$out" != *"for a compositor without XDG autostart"* ||
+    "$out" != *"run from the compositor's own startup"* ]]; then
+    echo "row (d) dry-run failed: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (e) dbus-update-activation-environment missing -> keeps Activation display fail with a note and persistent hint, exit 1.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$nodbus_bin" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || -s "$gpg_update_log" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$out" != *"Activation display: fail ("* ||
+    "$out" != *"dbus-update-activation-environment not found"* ||
+    "$out" != *"run from the compositor's own startup"* ||
+    "$out" == *"synced: activation_display"* ]]; then
+    echo "row (e) missing dbus binary failed: rc=$rc out=$out"
+    return 1
+  fi
+
+  after_tree="$(tree_snapshot)"
+  if [[ "$after_tree" != "$before_tree" ]]; then
+    echo "sync-env modified files under home/gnupg/state: before=[$before_tree] after=[$after_tree]"
+    return 1
+  fi
+)
+if vs_sync_out="$(verify_session_sync_env_case 2>&1)"; then
+  pass "--verify-session --sync-env runs failing gpg-agent and activation fixes, skips empty vars, honors --dry-run, and refuses SSH, --json, bare --sync-env, and root"
+else
+  fail "--verify-session --sync-env: $vs_sync_out"
+fi
+rm -rf "$TMP_DIR/verify_session_sync_env"
 
 for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwallet-x11 custom-kwallet-wayland; do
   dr_case="$dr_dir/$dr_de"

@@ -76,16 +76,180 @@ _verify_session_gpg_query() {
         gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye </dev/null 2>/dev/null | tr '\0' '\n'
       )
       ;;
+    updatestartuptty)
+      gpg-connect-agent updatestartuptty /bye </dev/null >/dev/null 2>&1
+      ;;
     *)
       return 1
       ;;
   esac
 }
 
+# Check whether gpg-agent's startup environment matches the live display (sets run_verify_session locals).
+_verify_session_check_gpg() {
+  gpg_status="ok"
+  gpg_detail=""
+  gpg_fix=""
+  if ! command -v gpgconf >/dev/null 2>&1; then
+    gpg_status="skip"
+    gpg_detail="gpgconf not found"
+  elif ! command -v gpg-connect-agent >/dev/null 2>&1; then
+    gpg_status="skip"
+    gpg_detail="gpg-connect-agent not found"
+  elif [[ -z "${SSH_AUTH_SOCK:-}" ]]; then
+    gpg_status="skip"
+    gpg_detail="SSH_AUTH_SOCK is not set to gpg-agent's SSH socket"
+  else
+    local gpg_ssh_sock="" gpg_var="" gpg_expected_val=""
+    gpg_ssh_sock="$(_verify_session_gpg_query ssh-socket)" || gpg_ssh_sock=""
+    gpg_ssh_sock="${gpg_ssh_sock%$'\r'}"
+    if [[ -z "$gpg_ssh_sock" || "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
+      gpg_status="skip"
+      gpg_detail="SSH_AUTH_SOCK is not gpg-agent's SSH socket"
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+      gpg_var="WAYLAND_DISPLAY"
+      gpg_expected_val="$WAYLAND_DISPLAY"
+    elif [[ -n "${DISPLAY:-}" ]]; then
+      gpg_var="DISPLAY"
+      gpg_expected_val="$DISPLAY"
+    else
+      gpg_status="skip"
+      gpg_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
+    fi
+
+    if [[ -n "$gpg_var" ]]; then
+      local gpg_out="" gpg_rc=0
+      gpg_out="$(_verify_session_gpg_query startup-env)" || gpg_rc=$?
+      if [[ $gpg_rc -ne 0 ]]; then
+        gpg_status="skip"
+        gpg_detail="gpg-agent is not running"
+      else
+        local gpg_line="" gpg_field="" gpg_in_data=0 gpg_matched=0 gpg_seen=0 gpg_seen_val=""
+        local gpg_expected="${gpg_var}=${gpg_expected_val}"
+        while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
+          gpg_line="${gpg_line%$'\r'}"
+          if [[ "$gpg_line" == "D "* ]]; then
+            gpg_in_data=1
+            gpg_field="${gpg_line#D }"
+          elif [[ $gpg_in_data -eq 1 && -n "$gpg_line" ]]; then
+            case "$gpg_line" in
+              OK | "OK "* | "ERR "* | "S "* | "INQUIRE "* | "#"* )
+                gpg_in_data=0
+                continue
+                ;;
+              *)
+                gpg_field="$gpg_line"
+                ;;
+            esac
+          else
+            gpg_in_data=0
+            continue
+          fi
+          if [[ "$gpg_field" == "$gpg_expected" ]]; then
+            gpg_matched=1
+            break
+          elif [[ "$gpg_field" == "${gpg_var}="* ]]; then
+            gpg_seen=1
+            gpg_seen_val="${gpg_field#"${gpg_var}="}"
+          fi
+        done <<<"$gpg_out"
+
+        if [[ $gpg_matched -eq 1 ]]; then
+          gpg_detail="startup env has $gpg_expected"
+        else
+          gpg_status="fail"
+          if [[ $gpg_seen -eq 1 ]]; then
+            gpg_detail="startup env has ${gpg_var}=${gpg_seen_val}, expected ${gpg_expected_val}"
+          else
+            gpg_detail="startup env is missing ${gpg_var} (expected ${gpg_expected_val})"
+          fi
+          gpg_fix="gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart, add it to its startup; see $(doc_path gpg-agent.md))"
+        fi
+      fi
+    fi
+  fi
+  return 0
+}
+
+# Check whether systemd's user environment matches the live display (sets run_verify_session locals).
+_verify_session_check_activation() {
+  activation_status="ok"
+  activation_detail=""
+  activation_fix=""
+  activation_var=""
+  local activation_expected_val=""
+  if ! command -v systemctl >/dev/null 2>&1; then
+    activation_status="skip"
+    activation_detail="systemctl not found"
+  elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    activation_var="WAYLAND_DISPLAY"
+    activation_expected_val="$WAYLAND_DISPLAY"
+  elif [[ -n "${DISPLAY:-}" ]]; then
+    activation_var="DISPLAY"
+    activation_expected_val="$DISPLAY"
+  else
+    activation_status="skip"
+    activation_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
+  fi
+
+  if [[ -n "$activation_var" ]]; then
+    local activation_out="" activation_rc=0
+    activation_out="$(systemctl --user show-environment </dev/null 2>/dev/null)" || activation_rc=$?
+    if [[ $activation_rc -ne 0 ]]; then
+      activation_status="skip"
+      activation_detail="systemd user manager is not reachable"
+    else
+      local activation_line="" activation_matched=0 activation_seen=0 activation_seen_val=""
+      local activation_expected="${activation_var}=${activation_expected_val}"
+      while IFS= read -r activation_line || [[ -n "$activation_line" ]]; do
+        activation_line="${activation_line%$'\r'}"
+        if [[ "$activation_line" == "$activation_expected" ]]; then
+          activation_matched=1
+          break
+        elif [[ "$activation_line" == "${activation_var}="* ]]; then
+          activation_seen=1
+          activation_seen_val="${activation_line#"${activation_var}="}"
+        fi
+      done <<<"$activation_out"
+
+      if [[ $activation_matched -eq 1 ]]; then
+        activation_detail="systemd user environment has $activation_expected"
+      else
+        activation_status="fail"
+        if [[ $activation_seen -eq 1 ]]; then
+          activation_detail="systemd user environment has ${activation_var}=${activation_seen_val}, expected ${activation_expected_val}"
+        else
+          activation_detail="systemd user environment is missing ${activation_var} (expected ${activation_expected_val})"
+        fi
+        if [[ "$activation_var" == "WAYLAND_DISPLAY" ]]; then
+          activation_fix="dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP (run from the compositor's own startup, e.g. exec in sway or Hyprland config)"
+        else
+          activation_fix="dbus-update-activation-environment --systemd DISPLAY XAUTHORITY (run from ~/.xinitrc or your window manager's startup)"
+        fi
+      fi
+    fi
+  fi
+  return 0
+}
+
 # Verify the live desktop session (TTY1, session type against saved template, keyring unlock, power-off, gpg-agent display, and activation display).
 run_verify_session() {
-  local LC_ALL=C json_mode=0
-  [[ "${1:-}" == "--json" ]] && json_mode=1
+  local LC_ALL=C json_mode=0 sync_mode=0 dry_run=0 arg=""
+  for arg in "$@"; do
+    case "$arg" in
+      --json) json_mode=1 ;;
+      --sync-env | sync) sync_mode=1 ;;
+      --dry-run) dry_run=1 ;;
+    esac
+  done
+  if [[ $sync_mode -eq 1 && $json_mode -eq 1 ]]; then
+    log "--sync-env cannot be combined with --json."
+    return 1
+  fi
+  if [[ $sync_mode -eq 1 && ( -n "${SSH_CONNECTION:-}" || -n "${SSH_TTY:-}" ) ]]; then
+    log "Refusing --sync-env over SSH (SSH_CONNECTION or SSH_TTY is set); run it from a terminal inside the desktop session."
+    return 1
+  fi
 
   local install_cmd
   install_cmd="$(script_cmd install.sh)"
@@ -165,7 +329,6 @@ run_verify_session() {
       type_status="fail"
       type_detail="could not read session '$session_id': $loginctl_err"
       type_fix="$tty_fix"
-      failures=$((failures + 2))
     else
       while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
@@ -193,7 +356,6 @@ run_verify_session() {
         tty_status="fail"
         tty_detail="got ${session_tty:-none}, expected tty1${class_note}"
         tty_fix="log in on TTY1 (Ctrl+Alt+F1) and check disabled display managers with: $install_cmd --doctor"
-        failures=$((failures + 1))
       fi
 
       local de_note=""
@@ -202,7 +364,6 @@ run_verify_session() {
         type_status="fail"
         type_detail="cannot resolve saved template${de_note}"
         type_fix="keep only one of ~/.config/lightxdm/.wayland-session-$de or .xinitrc-$de, then run: $install_cmd --doctor"
-        failures=$((failures + 1))
       elif [[ -z "$expected_type" ]]; then
         type_status="skip"
         type_detail="got ${session_type:-none}; no saved install choices or session launcher to infer expected type"
@@ -219,7 +380,6 @@ run_verify_session() {
         else
           type_fix="check ~/.xinitrc and ensure no executable ~/.wayland-session shadows startx with: $install_cmd --doctor (or restore with: $install_cmd --recover)"
         fi
-        failures=$((failures + 1))
       fi
     fi
     [[ $session_resolved -eq 0 ]] || tty_detail+="; session $session_id resolved by loginctl (XDG_SESSION_ID unset)"
@@ -262,7 +422,6 @@ run_verify_session() {
       keyring_status="fail"
       keyring_detail="$keyring_backend collection '$keyring_collection' is locked"
       keyring_fix="check PAM keyring setup with: $install_cmd --doctor (restore with: $install_cmd $(pam_restore_hint "$de" "$keyring_backend")), log in with your password on TTY1, and match the keyring password to your login password"
-      failures=$((failures + 1))
       ;;
     *)
       keyring_reason="${keyring_out#*unavailable: }"
@@ -271,7 +430,6 @@ run_verify_session() {
       keyring_status="fail"
       keyring_detail="$keyring_backend collection '$keyring_collection' is unavailable: ${keyring_reason:-unknown error}"
       keyring_fix="check the D-Bus user session and PAM keyring setup with: $install_cmd --doctor (restore with: $install_cmd $(pam_restore_hint "$de" "$keyring_backend"))"
-      failures=$((failures + 1))
       ;;
   esac
 
@@ -295,145 +453,80 @@ run_verify_session() {
       power_detail="org.freedesktop.login1.power-off needs authentication (pkcheck exited $pkcheck_rc)"
       [[ -z "$pkcheck_err" ]] || power_detail+=": $pkcheck_err"
       power_fix="log in on TTY1 so the session is active and local (check with: loginctl session-status), then see $(doc_path polkit-support.md)"
-      failures=$((failures + 1))
     fi
   fi
 
   local gpg_status="ok" gpg_detail="" gpg_fix=""
-  if ! command -v gpgconf >/dev/null 2>&1; then
-    gpg_status="skip"
-    gpg_detail="gpgconf not found"
-  elif ! command -v gpg-connect-agent >/dev/null 2>&1; then
-    gpg_status="skip"
-    gpg_detail="gpg-connect-agent not found"
-  elif [[ -z "${SSH_AUTH_SOCK:-}" ]]; then
-    gpg_status="skip"
-    gpg_detail="SSH_AUTH_SOCK is not set to gpg-agent's SSH socket"
-  else
-    local gpg_ssh_sock="" gpg_var="" gpg_expected_val=""
-    gpg_ssh_sock="$(_verify_session_gpg_query ssh-socket)" || gpg_ssh_sock=""
-    gpg_ssh_sock="${gpg_ssh_sock%$'\r'}"
-    if [[ -z "$gpg_ssh_sock" || "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
-      gpg_status="skip"
-      gpg_detail="SSH_AUTH_SOCK is not gpg-agent's SSH socket"
-    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-      gpg_var="WAYLAND_DISPLAY"
-      gpg_expected_val="$WAYLAND_DISPLAY"
-    elif [[ -n "${DISPLAY:-}" ]]; then
-      gpg_var="DISPLAY"
-      gpg_expected_val="$DISPLAY"
-    else
-      gpg_status="skip"
-      gpg_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
-    fi
+  local activation_status="ok" activation_detail="" activation_fix="" activation_var=""
+  _verify_session_check_gpg
+  _verify_session_check_activation
 
-    if [[ -n "$gpg_var" ]]; then
-      local gpg_out="" gpg_rc=0
-      gpg_out="$(_verify_session_gpg_query startup-env)" || gpg_rc=$?
-      if [[ $gpg_rc -ne 0 ]]; then
-        gpg_status="skip"
-        gpg_detail="gpg-agent is not running"
+  if [[ $sync_mode -eq 1 ]]; then
+    local synced_any=0 sync_gpg_rc=0 sync_act_rc=0 sync_act_note=""
+    local sync_gpg_cmd="gpg-connect-agent updatestartuptty /bye"
+    local -a sync_act_vars=()
+    local sync_act_cmd="" sync_var=""
+
+    if [[ "$gpg_status" == "fail" ]]; then
+      if [[ $dry_run -eq 1 ]]; then
+        printf 'would run: %s\n' "$sync_gpg_cmd"
       else
-        local gpg_line="" gpg_field="" gpg_in_data=0 gpg_matched=0 gpg_seen=0 gpg_seen_val=""
-        local gpg_expected="${gpg_var}=${gpg_expected_val}"
-        while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
-          gpg_line="${gpg_line%$'\r'}"
-          if [[ "$gpg_line" == "D "* ]]; then
-            gpg_in_data=1
-            gpg_field="${gpg_line#D }"
-          elif [[ $gpg_in_data -eq 1 && -n "$gpg_line" ]]; then
-            case "$gpg_line" in
-              OK | "OK "* | "ERR "* | "S "* | "INQUIRE "* | "#"* )
-                gpg_in_data=0
-                continue
-                ;;
-              *)
-                gpg_field="$gpg_line"
-                ;;
-            esac
-          else
-            gpg_in_data=0
-            continue
-          fi
-          if [[ "$gpg_field" == "$gpg_expected" ]]; then
-            gpg_matched=1
-            break
-          elif [[ "$gpg_field" == "${gpg_var}="* ]]; then
-            gpg_seen=1
-            gpg_seen_val="${gpg_field#"${gpg_var}="}"
-          fi
-        done <<<"$gpg_out"
-
-        if [[ $gpg_matched -eq 1 ]]; then
-          gpg_detail="startup env has $gpg_expected"
+        sync_gpg_rc=0
+        _verify_session_gpg_query updatestartuptty || sync_gpg_rc=$?
+        synced_any=1
+        if [[ $sync_gpg_rc -eq 0 ]]; then
+          printf 'synced: gpg_agent_display (%s)\n' "$sync_gpg_cmd"
         else
-          gpg_status="fail"
-          if [[ $gpg_seen -eq 1 ]]; then
-            gpg_detail="startup env has ${gpg_var}=${gpg_seen_val}, expected ${gpg_expected_val}"
-          else
-            gpg_detail="startup env is missing ${gpg_var} (expected ${gpg_expected_val})"
-          fi
-          gpg_fix="gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart, add it to its startup; see $(doc_path gpg-agent.md))"
-          failures=$((failures + 1))
+          printf 'sync failed: gpg_agent_display (%s; exited %d)\n' "$sync_gpg_cmd" "$sync_gpg_rc"
         fi
       fi
     fi
-  fi
 
-  local activation_status="ok" activation_detail="" activation_fix=""
-  local activation_var="" activation_expected_val=""
-  if ! command -v systemctl >/dev/null 2>&1; then
-    activation_status="skip"
-    activation_detail="systemctl not found"
-  elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    activation_var="WAYLAND_DISPLAY"
-    activation_expected_val="$WAYLAND_DISPLAY"
-  elif [[ -n "${DISPLAY:-}" ]]; then
-    activation_var="DISPLAY"
-    activation_expected_val="$DISPLAY"
-  else
-    activation_status="skip"
-    activation_detail="neither WAYLAND_DISPLAY nor DISPLAY is set"
-  fi
-
-  if [[ -n "$activation_var" ]]; then
-    local activation_out="" activation_rc=0
-    activation_out="$(systemctl --user show-environment </dev/null 2>/dev/null)" || activation_rc=$?
-    if [[ $activation_rc -ne 0 ]]; then
-      activation_status="skip"
-      activation_detail="systemd user manager is not reachable"
-    else
-      local activation_line="" activation_matched=0 activation_seen=0 activation_seen_val=""
-      local activation_expected="${activation_var}=${activation_expected_val}"
-      while IFS= read -r activation_line || [[ -n "$activation_line" ]]; do
-        activation_line="${activation_line%$'\r'}"
-        if [[ "$activation_line" == "$activation_expected" ]]; then
-          activation_matched=1
-          break
-        elif [[ "$activation_line" == "${activation_var}="* ]]; then
-          activation_seen=1
-          activation_seen_val="${activation_line#"${activation_var}="}"
-        fi
-      done <<<"$activation_out"
-
-      if [[ $activation_matched -eq 1 ]]; then
-        activation_detail="systemd user environment has $activation_expected"
-      else
-        activation_status="fail"
-        if [[ $activation_seen -eq 1 ]]; then
-          activation_detail="systemd user environment has ${activation_var}=${activation_seen_val}, expected ${activation_expected_val}"
+    if [[ "$activation_status" == "fail" ]]; then
+      if [[ "$activation_var" == "WAYLAND_DISPLAY" ]]; then
+        for sync_var in WAYLAND_DISPLAY XDG_CURRENT_DESKTOP; do
+          [[ -z "${!sync_var:-}" ]] || sync_act_vars+=("$sync_var")
+        done
+      elif [[ "$activation_var" == "DISPLAY" ]]; then
+        for sync_var in DISPLAY XAUTHORITY; do
+          [[ -z "${!sync_var:-}" ]] || sync_act_vars+=("$sync_var")
+        done
+      fi
+      if ! command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        sync_act_note="dbus-update-activation-environment not found (cannot sync activation environment)"
+      elif (( ${#sync_act_vars[@]} > 0 )); then
+        sync_act_cmd="dbus-update-activation-environment --systemd ${sync_act_vars[*]}"
+        if [[ $dry_run -eq 1 ]]; then
+          printf 'would run: %s\n' "$sync_act_cmd"
         else
-          activation_detail="systemd user environment is missing ${activation_var} (expected ${activation_expected_val})"
+          sync_act_rc=0
+          dbus-update-activation-environment --systemd "${sync_act_vars[@]}" </dev/null >/dev/null 2>&1 || sync_act_rc=$?
+          synced_any=1
+          if [[ $sync_act_rc -eq 0 ]]; then
+            printf 'synced: activation_display (%s)\n' "$sync_act_cmd"
+          else
+            printf 'sync failed: activation_display (%s; exited %d)\n' "$sync_act_cmd" "$sync_act_rc"
+          fi
         fi
-        if [[ "$activation_var" == "WAYLAND_DISPLAY" ]]; then
-          activation_fix="dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP (run from the compositor's own startup, e.g. exec in sway or Hyprland config)"
-        else
-          activation_fix="dbus-update-activation-environment --systemd DISPLAY XAUTHORITY (run from ~/.xinitrc or your window manager's startup)"
-        fi
-        failures=$((failures + 1))
       fi
     fi
+
+    if [[ $synced_any -eq 1 ]]; then
+      _verify_session_check_gpg
+      _verify_session_check_activation
+    fi
+    if [[ -n "$sync_act_note" && "$activation_status" == "fail" ]]; then
+      activation_detail="${activation_detail}; ${sync_act_note}"
+    fi
   fi
+
+  failures=0
+  local status_item=""
+  for status_item in "$tty_status" "$type_status" "$keyring_status" "$power_status" "$gpg_status" "$activation_status"; do
+    if [[ "$status_item" == "fail" ]]; then
+      failures=$((failures + 1))
+    fi
+  done
 
   if [[ $json_mode -eq 1 ]]; then
     local ok_bool="false" overall_status="fail"
