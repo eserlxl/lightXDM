@@ -8340,7 +8340,7 @@ else
   fail "install.sh --dry-run --list-packages guard (output=$output)"
 fi
 
-# enable-autologin.sh rejects numeric-UID usernames and asymmetric owner/actor mismatches without touching drop-ins or systemd.
+# enable-autologin.sh rejects numeric-UID usernames, getent lookup failures, and asymmetric owner/actor mismatches without touching drop-ins or systemd.
 autologin_identity_guards_case() (
   local root="$TMP_DIR/autologin_identity_guards"
   local bin="$root/bin" dropins="$root/getty.d" owner_dir="$root/etc/lightxdm"
@@ -8369,6 +8369,7 @@ case "${1:-}:${2:-}" in
   passwd:alice | passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
   passwd:bob | passwd:1002) printf 'bob:x:1002:1002::/home/bob:/bin/bash\n' ;;
   passwd:root | passwd:0) printf 'root:x:0:0::/root:/bin/bash\n' ;;
+  passwd:nssfail) exit 3 ;;
   *) exit 2 ;;
 esac
 EOF
@@ -8474,7 +8475,16 @@ EOF
     return 1
   fi
 
-  # 2. Asymmetric owner/actor mismatches: owner actor targeting non-owner, non-owner actor targeting owner,
+  # 2. A non-2 getent failure reports that the account could not be verified rather than missing.
+  run_ai 1001 alice nssfail
+  if [[ $rc -ne 1 || "$out" != "Refusing to enable autologin: could not verify autologin account 'nssfail' (getent exited 3)." || -n "$err" || -n "$log_lines" ]] ||
+    [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
+    [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
+    echo "getent exit 3 (nssfail): rc=$rc out=$out err=$err log=$log_lines"
+    return 1
+  fi
+
+  # 3. Asymmetric owner/actor mismatches: owner actor targeting non-owner, non-owner actor targeting owner,
   # and direct root targeting non-owner are all refused without touching drop-ins or systemctl.
   local want_owner_err="=> Machine login owner: UID 1001 (alice). Shared login changes require the owner."
 
@@ -8502,7 +8512,7 @@ EOF
     return 1
   fi
 
-  # 3. Positive controls: owner actor and direct root both succeed for the recorded owner account.
+  # 4. Positive controls: owner actor and direct root both succeed for the recorded owner account.
   run_ai 1001 alice alice
   if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice in $dropins/lightxdm-autologin.conf"* ||
     -n "$err" || "$log_lines" != $'is-enabled getty@tty1.service\ndaemon-reload' ]] ||
@@ -8520,9 +8530,9 @@ EOF
   fi
 )
 if output="$(autologin_identity_guards_case 2>&1)"; then
-  pass "enable-autologin.sh rejects numeric-UID usernames and asymmetric owner/actor mismatches while allowing the recorded owner"
+  pass "enable-autologin.sh rejects numeric-UID usernames, getent lookup failures, and asymmetric owner/actor mismatches while allowing the recorded owner"
 else
-  fail "enable-autologin.sh numeric-UID and owner/actor guards (output=$output)"
+  fail "enable-autologin.sh numeric-UID, getent-failure, and owner/actor guards (output=$output)"
 fi
 
 # Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help, prompt_de_selection, and lib/guided.sh,

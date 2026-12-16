@@ -607,6 +607,10 @@ change_autologin() {
   local account_problem="" account_rc=0 pw_uid=""
   autologin_account_problem "$target_user" account_problem pw_uid || account_rc=$?
   if [[ $account_rc -ne 0 ]]; then
+    if [[ $account_rc -eq 2 ]]; then
+      echo "Refusing to enable autologin: $account_problem"
+      exit 1
+    fi
     case "$account_problem" in
       "is root (UID 0)")
         echo "Refusing to enable autologin for root (UID 0)."
