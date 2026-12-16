@@ -2380,8 +2380,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `tests/cases/packages.sh:2811`) keep passing. `record_seen_opt` (`:636-644`) and
     `only_options_seen` (`:647-663`) live outside `parse_install_args` (right before it in
     `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so all three `awk`
-    `parse_install_args()` scrapers in `tests/cases/cli.sh:6709-6774`, `:6912-6945`, and
-    `:9971-10040` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
+    `parse_install_args()` scrapers in `tests/cases/cli.sh:6919-6984`, `:7122-7155`, and
+    `:10181-10250` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
     `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts` matches one of
     its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
@@ -2405,28 +2405,28 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `--shell-snippet` `:1534`, `--check-keyring` `:1671`, `--verify-session` `:1694`, `--guided`
     `:1712`) keep their `argument_count` guards — they already reject any new option automatically
     and reject duplicate allowed flags (pinned by `tests/cases/packages.sh:6798,6801`,
-    `tests/cases/sessions.sh:4872-4873,6196-6197` and `tests/cases/login.sh:97`). `--list-packages`
+    `tests/cases/sessions.sh:4897-4898,6221-6222` and `tests/cases/login.sh:97`). `--list-packages`
     (`:2021-2058`) keeps its targeted guards (`:2022`, `:2027`, `:2032`, `:2037`) so its per-option
     refusal messages stay verbatim and `--list-packages --no-packages --de dwm`
-    (`tests/cases/sessions.sh:4513,4524`) still reaches the built-in desktop check. Post-parse
+    (`tests/cases/sessions.sh:4538,4549`) still reaches the built-in desktop check. Post-parse
     prerequisite checks (`--json` `:1487`, `--gpg-ssh` `:1493`) and per-mode value checks
     (`--setup-shell remove` in `--recover` `:1579`, `--login-mode autologin` `:1727`, etc.) stay
     in place.
   - **Preserved-message contract (pinning refusal rows):** keeping the exact branch order and
     verbatim `log` strings preserves every test-pinned message and multi-mode precedence rule:
-    - `--status` (`--status cannot be combined with any other option.`): `tests/cases/cli.sh:1158`,
-      `:3664`, `:6787`, `:6823` (precedence over later modes at `:6822-6824`);
+    - `--status` (`--status cannot be combined with any other option.`): `tests/cases/cli.sh:1159`,
+      `:3874`, `:6997`, `:7033` (precedence over later modes at `:7032-7034`);
       `tests/cases/home-files.sh:2350`, `:5971`; `tests/cases/options-rollback.sh:6328,6351`;
-      `tests/cases/sessions.sh:6199`.
+      `tests/cases/sessions.sh:6224`.
     - `--list-sessions` (`--list-sessions cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:2625`, `:3664`, `:6788`, `:6826` (precedence at `:6825-6827`);
+      `tests/cases/cli.sh:2833`, `:3874`, `:6998`, `:7036` (precedence at `:7035-7037`);
       `tests/cases/home-files.sh:2351`, `:5972`; `tests/cases/options-rollback.sh:6329`.
     - `--preflight` (`--preflight cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:6789`, `:6832` (precedence at `:6831-6833`);
+      `tests/cases/cli.sh:6999`, `:7042` (precedence at `:7041-7043`);
       `tests/cases/home-files.sh:5973`; `tests/cases/options-rollback.sh:6331`.
     - `--doctor` (`--doctor cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:6790`; `tests/cases/home-files.sh:2352`, `:5974`;
-      `tests/cases/options-rollback.sh:6332`; `tests/cases/sessions.sh:6200`.
+      `tests/cases/cli.sh:7000`; `tests/cases/home-files.sh:2352`, `:5974`;
+      `tests/cases/options-rollback.sh:6332`; `tests/cases/sessions.sh:6225`.
     - `--recover` (`--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.`):
       `tests/cases/home-files.sh:5976`; `tests/cases/options-rollback.sh:6334`.
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
@@ -2443,7 +2443,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/packages.sh:4293`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
       `tests/cases/home-files.sh:5981`; `tests/cases/options-rollback.sh:6342`;
-      `tests/cases/sessions.sh:4597,6543,6964,7153`; `tests/cases/uninstall.sh:146`.
+      `tests/cases/sessions.sh:4622,6568,6989,7178`; `tests/cases/uninstall.sh:146`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
       `tests/cases/home-files.sh:5984`; `tests/cases/options-rollback.sh:6347`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:272,823` (precedence over `--autostart-delay`,
@@ -2460,15 +2460,15 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/cli-exclusive-mode-verdicts.tsv:13,383,816,828,831-832,836,838` (`:13,816` pin
       precedence over `--list-packages` without `--de`, `:383,828` pin precedence over
       `--session-journal`, within the `:816-852` `--crash-window` matrix block); standalone CLI
-      and root-refusal checks in `tests/cases/cli.sh:9457-9871` (`crash_window_cli_case`, root
-      refusal at `:9718,9726`).
+      and root-refusal checks in `tests/cases/cli.sh:9667-10081` (`crash_window_cli_case`, root
+      refusal at `:9928,9936`).
     - standalone `--session-journal` (`Standalone --session-journal takes only optional --dry-run ...`):
       `tests/cases/options-rollback.sh:6344,6346` (`:6344` pins precedence over `--list-packages`
       without `--de`, while `:6343` pins `--list-packages --de i3 --session-journal on`).
     - All-pairs and adjacent untouched-mode rows that also exercise branch precedence:
-      `tests/cases/cli.sh:6777-6872` (all `parse_install_args` pairs for `--status`,
-      `--list-sessions`, `--preflight`, `--doctor`, including `--gpg-ssh` at `:6820` and
-      `--shell-snippet` at `:6829`), `tests/cases/cli.sh:6617-6624` (`--list-packages` login flags),
+      `tests/cases/cli.sh:6987-7082` (all `parse_install_args` pairs for `--status`,
+      `--list-sessions`, `--preflight`, `--doctor`, including `--gpg-ssh` at `:7030` and
+      `--shell-snippet` at `:7039`), `tests/cases/cli.sh:6827-6834` (`--list-packages` login flags),
       `tests/cases/home-files.sh:5982` (`--list-packages` + `--autostart-delay`), and
       `tests/cases/options-rollback.sh:6330,6336-6338,6343,6345,6350` (`--shell-snippet`,
       `--check-keyring`, `--verify-session`, `--guided`, `--list-packages`, `--set-owner`,
