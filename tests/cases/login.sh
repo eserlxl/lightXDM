@@ -2705,7 +2705,7 @@ for bad_du in \
   "--dotfile-updates --dry-run" \
   "--dotfile-updates diff --de xfce" \
   "--dotfile-updates accept --json" \
-  "--dotfile-updates accept --update" \
+  "--dotfile-updates accept --non-interactive" \
   "--dotfile-updates accept --login-mode password" \
   "--status --dotfile-updates diff"; do
   read -r -a bad_du_argv <<<"$bad_du"
@@ -3034,6 +3034,241 @@ if [[ $du_slash_rc -ne 0 || -e "$du_case/home/$gpg_tty_entry.lightxdm-new" ]] ||
   ! grep -Fqx "$(sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" | awk '{print $1}')  $gpg_tty_entry" "$du_rec_file"; then
   du_ok=0
   du_report+=" [trailing-slash-home rc=$du_slash_rc rec=$(cat "$du_rec_file") out=$du_slash_out]"
+fi
+
+# Combined --update --dotfile-updates <action> (and lightxdm-update --dotfile-updates <action>):
+# (a) accept, (b) dismiss, (c) interactive, (d) dry-run, (e) interactive + --non-interactive refusal, (f) failed update skips review.
+du_upd_root="$du_case/update_combo"
+mkdir -p "$du_upd_root/etc/pam.d" "$du_upd_root/etc/lightxdm" "$du_upd_root/ok_bin" "$du_upd_root/fail_bin"
+printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$du_upd_root/etc/pam.d/login"
+printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$du_upd_root/etc/lightxdm/owner-uid"
+chmod 755 "$du_upd_root/etc/lightxdm"
+chmod 644 "$du_upd_root/etc/lightxdm/owner-uid"
+
+du_upd_sudo_log="$du_upd_root/sudo.log"
+cat >"$du_upd_root/ok_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${DU_UPD_SUDO_LOG:-/dev/null}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -n) shift ;;
+    *) break ;;
+  esac
+done
+[[ $# -gt 0 ]] || exit 0
+exec "$@"
+EOF
+cat >"$du_upd_root/fail_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${DU_UPD_SUDO_LOG:-/dev/null}"
+exit 1
+EOF
+chmod +x "$du_upd_root/ok_bin/sudo" "$du_upd_root/fail_bin/sudo"
+
+setup_du_upd_home() {
+  local h="$1"
+  rm -rf -- "$h"
+  mkdir -p "$h/.local/state/lightxdm" "$h/.config/autostart"
+  HOME="$h" XDG_STATE_HOME="$h/.local/state" copy_dotfiles i3 >/dev/null 2>&1
+  printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$h/.local/state/lightxdm/install-choices"
+  printf '# user custom xinitrc edit\n' >>"$h/.xinitrc"
+}
+
+run_du_upd_cmd() {
+  local h="$1" sudo_dir="$2"
+  shift 2
+  env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR \
+    PATH="$sudo_dir:$PATH" \
+    HOME="$h" \
+    USER="testuser" \
+    XDG_STATE_HOME="$h/.local/state" \
+    MACHINE_OWNER_FILE="$du_upd_root/etc/lightxdm/owner-uid" \
+    LOGIN_FILE="$du_upd_root/etc/pam.d/login" \
+    PAM_KEYRING_STATE="$du_upd_root/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$du_upd_root/etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$du_upd_root/etc/lightxdm/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$du_upd_root/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$du_upd_root/getty.d" \
+    OVERRIDE_DIR="$du_upd_root/getty.d" \
+    DISPLAY_MANAGER_LINK="$du_upd_root/display-manager.service" \
+    DU_UPD_SUDO_LOG="$du_upd_sudo_log" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+# (a) --dotfile-updates accept --update adopts the new template, keeps *.lightxdm-edited*, records hash, and leaves no .lightxdm-new
+du_upd_a="$du_upd_root/home_a"
+setup_du_upd_home "$du_upd_a"
+cp "$du_upd_a/.xinitrc" "$du_upd_a/xinitrc.edited.expected"
+: >"$du_upd_sudo_log"
+set +e
+du_upd_a_out="$(run_du_upd_cmd "$du_upd_a" "$du_upd_root/ok_bin" --dotfile-updates accept --update 2>&1)"
+du_upd_a_rc=$?
+set -e
+if [[ $du_upd_a_rc -ne 0 || -e "$du_upd_a/.xinitrc.lightxdm-new" ||
+  "$(stat -c %a "$du_upd_a/.xinitrc")" != "755" ]] ||
+  ! cmp -s "$du_upd_a/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3" ||
+  ! cmp -s "$du_upd_a/.xinitrc.lightxdm-edited" "$du_upd_a/xinitrc.edited.expected" ||
+  ! grep -Fqx "$(sha256sum <"$REPO_ROOT/dotfiles/.xinitrc-i3" | awk '{print $1}')  .xinitrc" "$du_upd_a/.local/state/lightxdm/installed-dotfiles"; then
+  du_ok=0
+  du_report+=" [update-accept rc=$du_upd_a_rc out=$du_upd_a_out]"
+fi
+
+# lightxdm-update --dotfile-updates diff runs the update and shows the unified diff without replacing ~/.xinitrc
+du_upd_diff="$du_upd_root/home_diff"
+setup_du_upd_home "$du_upd_diff"
+cp "$du_upd_diff/.xinitrc" "$du_upd_diff/xinitrc.before"
+set +e
+du_upd_diff_out="$(
+  env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR \
+    PATH="$du_upd_root/ok_bin:$PATH" \
+    HOME="$du_upd_diff" \
+    USER="testuser" \
+    XDG_STATE_HOME="$du_upd_diff/.local/state" \
+    LIGHTXDM_DIR="$REPO_ROOT" \
+    MACHINE_OWNER_FILE="$du_upd_root/etc/lightxdm/owner-uid" \
+    LOGIN_FILE="$du_upd_root/etc/pam.d/login" \
+    PAM_KEYRING_STATE="$du_upd_root/etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$du_upd_root/etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$du_upd_root/etc/lightxdm/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$du_upd_root/etc/lightxdm/gnome-session-type.conf" \
+    AUTOLOGIN_DROPIN_DIR="$du_upd_root/getty.d" \
+    OVERRIDE_DIR="$du_upd_root/getty.d" \
+    DISPLAY_MANAGER_LINK="$du_upd_root/display-manager.service" \
+    DU_UPD_SUDO_LOG="$du_upd_sudo_log" \
+    "$REPO_ROOT/bin/lightxdm-update" --dotfile-updates diff 2>&1
+)"
+du_upd_diff_rc=$?
+set -e
+if [[ $du_upd_diff_rc -ne 0 || "$du_upd_diff_out" != *"-# user custom xinitrc edit"* ||
+  ! -f "$du_upd_diff/.xinitrc.lightxdm-new" ]] ||
+  ! cmp -s "$du_upd_diff/.xinitrc" "$du_upd_diff/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-launcher-diff rc=$du_upd_diff_rc out=$du_upd_diff_out]"
+fi
+
+# (b) --update --dotfile-updates dismiss keeps the edited file and removes .lightxdm-new
+du_upd_b="$du_upd_root/home_b"
+setup_du_upd_home "$du_upd_b"
+cp "$du_upd_b/.xinitrc" "$du_upd_b/xinitrc.before"
+set +e
+du_upd_b_out="$(run_du_upd_cmd "$du_upd_b" "$du_upd_root/ok_bin" --update --dotfile-updates dismiss 2>&1)"
+du_upd_b_rc=$?
+set -e
+if [[ $du_upd_b_rc -ne 0 || -e "$du_upd_b/.xinitrc.lightxdm-new" || -e "$du_upd_b/.xinitrc.lightxdm-edited" ]] ||
+  ! cmp -s "$du_upd_b/.xinitrc" "$du_upd_b/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-dismiss rc=$du_upd_b_rc out=$du_upd_b_out]"
+fi
+
+# (c) --update --dotfile-updates interactive with piped answers keeps ~/.bash_profile and adopts ~/.xinitrc
+du_upd_c="$du_upd_root/home_c"
+setup_du_upd_home "$du_upd_c"
+printf '# custom bash_profile edit\n' >>"$du_upd_c/.bash_profile"
+cp "$du_upd_c/.bash_profile" "$du_upd_c/bp.before"
+cp "$du_upd_c/.xinitrc" "$du_upd_c/xinitrc.before"
+set +e
+du_upd_c_out="$(printf 'k\na\n' | run_du_upd_cmd "$du_upd_c" "$du_upd_root/ok_bin" --update --dotfile-updates interactive 2>&1)"
+du_upd_c_rc=$?
+set -e
+if [[ $du_upd_c_rc -ne 0 || -e "$du_upd_c/.bash_profile.lightxdm-new" || -e "$du_upd_c/.xinitrc.lightxdm-new" ]] ||
+  ! cmp -s "$du_upd_c/.bash_profile" "$du_upd_c/bp.before" ||
+  ! cmp -s "$du_upd_c/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3" ||
+  ! cmp -s "$du_upd_c/.xinitrc.lightxdm-edited" "$du_upd_c/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-interactive rc=$du_upd_c_rc out=$du_upd_c_out]"
+fi
+
+# (d) --update --dotfile-updates accept --dry-run writes nothing, uses no sudo, and notes edited files joining review
+du_upd_d="$du_upd_root/home_d"
+setup_du_upd_home "$du_upd_d"
+cp "$du_upd_d/.xinitrc" "$du_upd_d/xinitrc.before"
+: >"$du_upd_sudo_log"
+set +e
+du_upd_d_out="$(run_du_upd_cmd "$du_upd_d" "$du_upd_root/fail_bin" --update --dotfile-updates accept --dry-run 2>&1)"
+du_upd_d_rc=$?
+set -e
+if [[ $du_upd_d_rc -ne 0 || -s "$du_upd_sudo_log" ||
+  -e "$du_upd_d/.xinitrc.lightxdm-new" || -e "$du_upd_d/.xinitrc.lightxdm-edited" ||
+  "$du_upd_d_out" != *"stays: your own edits"* ||
+  "$du_upd_d_out" != *'files marked "stays: your own edits" above would join this review'* ||
+  "$du_upd_d_out" != *"No pending *.lightxdm-new dotfile updates found."* ]] ||
+  ! cmp -s "$du_upd_d/.xinitrc" "$du_upd_d/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-dry-run rc=$du_upd_d_rc sudo=$(cat "$du_upd_sudo_log") out=$du_upd_d_out]"
+fi
+# Dry-run also previews already-pending *.lightxdm-new files without changing anything
+cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$du_upd_d/.xinitrc.lightxdm-new"
+set +e
+du_upd_d2_out="$(run_du_upd_cmd "$du_upd_d" "$du_upd_root/fail_bin" --update --dotfile-updates accept --dry-run 2>&1)"
+du_upd_d2_rc=$?
+set -e
+if [[ $du_upd_d2_rc -ne 0 || -s "$du_upd_sudo_log" ||
+  ! -f "$du_upd_d/.xinitrc.lightxdm-new" || -e "$du_upd_d/.xinitrc.lightxdm-edited" ||
+  "$du_upd_d2_out" != *"Would adopt $du_upd_d/.xinitrc.lightxdm-new"* ]] ||
+  ! cmp -s "$du_upd_d/.xinitrc" "$du_upd_d/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-dry-run-existing rc=$du_upd_d2_rc out=$du_upd_d2_out]"
+fi
+
+# (e) --update --dotfile-updates interactive --non-interactive refuses before sudo or writing anything
+du_upd_e="$du_upd_root/home_e"
+setup_du_upd_home "$du_upd_e"
+cp "$du_upd_e/.xinitrc" "$du_upd_e/xinitrc.before"
+: >"$du_upd_sudo_log"
+set +e
+du_upd_e_out="$(printf 'a\n' | run_du_upd_cmd "$du_upd_e" "$du_upd_root/fail_bin" --update --dotfile-updates interactive --non-interactive 2>&1)"
+du_upd_e_rc=$?
+set -e
+if [[ $du_upd_e_rc -eq 0 || -s "$du_upd_sudo_log" ||
+  -e "$du_upd_e/.xinitrc.lightxdm-new" || -e "$du_upd_e/.xinitrc.lightxdm-edited" ||
+  "$du_upd_e_out" != *"--dotfile-updates interactive cannot be combined with --non-interactive"* ]] ||
+  ! cmp -s "$du_upd_e/.xinitrc" "$du_upd_e/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-interactive-noninteractive rc=$du_upd_e_rc sudo=$(cat "$du_upd_sudo_log") out=$du_upd_e_out]"
+fi
+
+# (f) a failed update (sudo stub refuses inside the recursive install_main) skips the dotfile review completely
+du_upd_f="$du_upd_root/home_f"
+setup_du_upd_home "$du_upd_f"
+cp "$du_upd_f/.xinitrc" "$du_upd_f/xinitrc.before"
+cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$du_upd_f/.xinitrc.lightxdm-new"
+: >"$du_upd_sudo_log"
+set +e
+du_upd_f_out="$(run_du_upd_cmd "$du_upd_f" "$du_upd_root/fail_bin" --update --dotfile-updates accept 2>&1)"
+du_upd_f_rc=$?
+set -e
+if [[ $du_upd_f_rc -eq 0 || ! -s "$du_upd_sudo_log" ||
+  ! -f "$du_upd_f/.xinitrc.lightxdm-new" || -e "$du_upd_f/.xinitrc.lightxdm-edited" ||
+  "$du_upd_f_out" == *"Adopted "* ]] ||
+  ! cmp -s "$du_upd_f/.xinitrc" "$du_upd_f/xinitrc.before"; then
+  du_ok=0
+  du_report+=" [update-failed-skips-review rc=$du_upd_f_rc sudo=$(cat "$du_upd_sudo_log") out=$du_upd_f_out]"
+fi
+
+if [[ $can_unshare -eq 1 ]]; then
+  du_upd_r="$du_upd_root/home_root"
+  setup_du_upd_home "$du_upd_r"
+  cp "$du_upd_r/.xinitrc" "$du_upd_r/xinitrc.before"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$du_upd_r/.xinitrc.lightxdm-new"
+  set +e
+  du_upd_r_out="$(
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR \
+      PATH="$du_upd_root/ok_bin:$PATH" \
+      HOME="$du_upd_r" \
+      USER="testuser" \
+      XDG_STATE_HOME="$du_upd_r/.local/state" \
+      MACHINE_OWNER_FILE="$du_upd_root/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$du_upd_root/etc/pam.d/login" \
+      unshare -r bash "$REPO_ROOT/install.sh" --update --dotfile-updates accept 2>&1
+  )"
+  du_upd_r_rc=$?
+  set -e
+  if [[ $du_upd_r_rc -eq 0 || "$du_upd_r_out" != *"Do not run --dotfile-updates accept as root or with sudo"* ||
+    ! -f "$du_upd_r/.xinitrc.lightxdm-new" || -e "$du_upd_r/.xinitrc.lightxdm-edited" ]] ||
+    ! cmp -s "$du_upd_r/.xinitrc" "$du_upd_r/xinitrc.before"; then
+    du_ok=0
+    du_report+=" [update-root-refused rc=$du_upd_r_rc out=$du_upd_r_out]"
+  fi
 fi
 
 if [[ $du_ok -eq 1 ]]; then

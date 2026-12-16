@@ -1716,7 +1716,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `gpg_helper_file` | `copy_dotfiles`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
 | `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
-| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `install_main` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `tests/cases/options-rollback.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `preserve_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
+| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `install_main` (`install.sh`, `--dotfile-updates <action> [--dry-run]` and `--update --dotfile-updates <action> [--dry-run]`), `tests/cases/options-rollback.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `preserve_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 
 ### `lib/pam.sh` (extracted: PAM keyring rules, backups and GNOME TTY1 session-type configuration)
 
@@ -2393,7 +2393,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     - `--doctor` (`:1559`): `! only_options_seen --doctor --json`
     - `--recover` (`:1574`): `! only_options_seen --recover --dry-run --de --setup-shell`
     - `--fix` (`:1600`): `! only_options_seen --fix --dry-run --non-interactive --de`
-    - `--update` (`:1621`): `! only_options_seen --update --dry-run --non-interactive`
+    - `--update` (`:1652`): `! only_options_seen --update --dry-run --non-interactive --dotfile-updates`
     - `--login-mode` (`:1722`): `! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring`
     - `--dotfile-updates` (`:1749`): `! only_options_seen --dotfile-updates --dry-run`
     - `--pam-only` (`:1797`): `! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule`
@@ -2433,7 +2433,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/home-files.sh:5976`; `tests/cases/options-rollback.sh:6334`.
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
       `tests/cases/home-files.sh:5977`; `tests/cases/options-rollback.sh:6335`.
-    - `--update` (`--update reuses the saved choices and takes only --dry-run and --non-interactive; ...`):
+    - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
       `tests/cases/home-files.sh:2353`, `:5975`; `tests/cases/options-rollback.sh:6333`;
       `tests/cases/packages.sh:2662,2804,2850` (repeated allowed flags at `:2811`).
     - `--login-mode` (`--login-mode takes only optional --dry-run, --non-interactive, and (with password) ...`):

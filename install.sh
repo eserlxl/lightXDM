@@ -742,7 +742,9 @@ Options:
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
                     enabled stay enabled, PAM lines you removed stay removed (ones a .pacnew merge removed
-                    come back); autologin stays as it is (combinable with --dry-run and --non-interactive)
+                    come back); autologin stays as it is (combinable with --dry-run, --non-interactive,
+                    and --dotfile-updates <diff|accept|dismiss|interactive>; interactive cannot combine
+                    with --non-interactive)
   --pam-only        only add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
                     managers change, and the saved choices only record the keyring it turns on when
@@ -810,7 +812,7 @@ Options:
                     and for password: --de <id>, --keyring <gnome|kwallet>, --no-keyring)
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
-                    left by --update without sudo (optional --dry-run)
+                    left by --update without sudo (optional --dry-run; also combinable with --update)
 
 uninstall.sh reverts these changes; installed packages stay.
 EOF
@@ -1499,7 +1501,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1647,8 +1649,17 @@ install_main() {
   fi
 
   if [[ $update -eq 1 ]]; then
-    if ! only_options_seen --update --dry-run --non-interactive; then
-      log "--update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run $(script_cmd install.sh) with its options."
+    if ! only_options_seen --update --dry-run --non-interactive --dotfile-updates; then
+      log "--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run $(script_cmd install.sh) with its options."
+      exit 1
+    fi
+    if [[ "$dotfile_updates" == "interactive" && $non_interactive -eq 1 ]]; then
+      log "--dotfile-updates interactive cannot be combined with --non-interactive."
+      exit 1
+    fi
+    # The review refuses root (run_dotfile_updates); refuse before the update runs, not after it changed the system.
+    if [[ -n "$dotfile_updates" && $EUID -eq 0 && $dry_run -eq 0 && "$dotfile_updates" != diff ]]; then
+      log "Do not run --dotfile-updates $dotfile_updates as root or with sudo; run it as the user who logs in."
       exit 1
     fi
     plan_install_owner 0 "$dry_run" || return 1
@@ -1693,8 +1704,32 @@ install_main() {
       saved_args+=(--non-interactive)
     fi
     log "Updating with the saved choices: ${saved_args[*]}"
-    install_main "${saved_args[@]}"
-    return
+    local update_dotfile_action="$dotfile_updates" update_status=0
+    dotfile_updates=""
+    if [[ -z "$update_dotfile_action" ]]; then
+      install_main "${saved_args[@]}"
+      return
+    fi
+    local update_had_errexit=0
+    if [[ $- == *e* ]]; then
+      update_had_errexit=1
+    fi
+    set +e
+    (
+      [[ $update_had_errexit -eq 0 ]] || set -e
+      install_main "${saved_args[@]}"
+    )
+    update_status=$?
+    [[ $update_had_errexit -eq 0 ]] || set -e
+    if [[ $update_status -ne 0 ]]; then
+      return "$update_status"
+    fi
+    if [[ $dry_run -eq 1 ]]; then
+      printf 'Dotfile updates (--dotfile-updates %s; dry run): files marked "stays: your own edits" above would join this review once written.\n' "$update_dotfile_action"
+    fi
+    local dotfile_updates_status=0
+    run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?
+    return "$dotfile_updates_status"
   fi
   if [[ -n "$check_keyring" ]]; then
     if [[ $argument_count -ne $((2 + json_output)) ]]; then

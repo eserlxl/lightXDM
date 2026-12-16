@@ -7741,7 +7741,7 @@ if [[ $comp_c_uninst_rc -ne 0 ||
   comp_c_report+=" [uninstall: rc=$comp_c_uninst_rc, out=$comp_c_uninst]"
 fi
 if [[ $comp_c_update_rc -ne 0 ||
-  "$comp_c_update" != $'OPTS:--dry-run --non-interactive --help\nREG:complete -F _lightxdm_complete lightxdm-update' ]]; then
+  "$comp_c_update" != $'OPTS:--dry-run --non-interactive --dotfile-updates --help\nREG:complete -F _lightxdm_complete lightxdm-update' ]]; then
   comp_c_report+=" [update: rc=$comp_c_update_rc, out=$comp_c_update]"
 fi
 if [[ $comp_c_auto_rc -ne 0 ||

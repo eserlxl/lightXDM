@@ -2645,11 +2645,13 @@ upd_help_out="$(cd / && HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$REPO_ROOT" 
 upd_help_rc=$?
 set -e
 if [[ $upd_help_rc -ne 0 ||
-  "$upd_help_out" != *"Usage: lightxdm-update [-h|--help] [--dry-run] [--non-interactive]"* ||
+  "$upd_help_out" != *"Usage: lightxdm-update [-h|--help] [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]"* ||
+  "$upd_help_out" != *"--dotfile-updates <diff|accept|dismiss|interactive>"* ||
   "$upd_help_out" == *"--init-template"* || "$upd_help_out" == *"Usage: bash"* ]]; then
   launcher_report+=" [lightxdm-update --help: status=$upd_help_rc, output=$upd_help_out]"
 fi
-for upd_help_case in "-h" "--dry-run --help" "--non-interactive --help" "--update --help"; do
+for upd_help_case in "-h" "--dry-run --help" "--non-interactive --help" "--update --help" \
+  "--dotfile-updates accept --help" "--dry-run --dotfile-updates diff --help"; do
   read -r -a upd_help_args <<<"$upd_help_case"
   set +e
   upd_variant_out="$(cd / && HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$REPO_ROOT" "$REPO_ROOT/bin/lightxdm-update" "${upd_help_args[@]}" 2>&1)"
@@ -2659,7 +2661,10 @@ for upd_help_case in "-h" "--dry-run --help" "--non-interactive --help" "--updat
     launcher_report+=" [lightxdm-update $upd_help_case: status=$upd_variant_rc, output=$upd_variant_out]"
   fi
 done
-for upd_bad_case in "--bogus --help|Unknown option: --bogus" "--de xfce|--update reuses the saved choices and takes only --dry-run and --non-interactive"; do
+for upd_bad_case in "--bogus --help|Unknown option: --bogus" \
+  "--dotfile-updates --help|Missing argument for --dotfile-updates" \
+  "--dotfile-updates bogus --help|Invalid action for --dotfile-updates: bogus" \
+  "--de xfce|--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>"; do
   IFS='|' read -r upd_bad_cmdline upd_bad_text <<<"$upd_bad_case"
   read -r -a upd_bad_args <<<"$upd_bad_cmdline"
   set +e
@@ -2670,6 +2675,26 @@ for upd_bad_case in "--bogus --help|Unknown option: --bogus" "--de xfce|--update
     launcher_report+=" [lightxdm-update $upd_bad_cmdline: status=$upd_bad_rc, output=$upd_bad_out]"
   fi
 done
+set +e
+upd_comp_out="$(
+  export HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-update disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-update"
+  COMP_WORDS=(lightxdm-update --)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-update
+  printf 'OPTS:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-update --dotfile-updates "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-update
+  printf 'VALS:%s\n' "${COMPREPLY[*]}"
+)"
+upd_comp_rc=$?
+set -e
+if [[ $upd_comp_rc -ne 0 ||
+  "$upd_comp_out" != $'OPTS:--dry-run --non-interactive --dotfile-updates --help\nVALS:diff accept dismiss interactive' ]]; then
+  launcher_report+=" [lightxdm-update bash completion: status=$upd_comp_rc, output=$upd_comp_out]"
+fi
 if [[ -z "$launcher_report" ]]; then
   pass "the bin/ launchers run install.sh, install.sh --update, uninstall.sh and enable-autologin.sh"
 else
@@ -2801,7 +2826,7 @@ set +e
 output="$(update_run "$update_home" --update --de xfce)"
 status=$?
 set -e
-if [[ $status -ne 1 || "$output" != *"--update reuses the saved choices and takes only --dry-run and --non-interactive"* ]]; then
+if [[ $status -ne 1 || "$output" != *"--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>"* ]]; then
   update_ok=0
   update_report+=" [extra option: status=$status, output=$output]"
 fi
@@ -2847,9 +2872,22 @@ output="$(env -u SHELLOPTS -u SUDO_USER HOME="$TMP_DIR/update_root_empty_home" L
   _ "$REPO_ROOT" --update --de xfce 2>&1)"
 status=$?
 set -e
-if [[ $status -ne 1 || -s "$STUB_LOG" || "$output" != *"--update reuses the saved choices and takes only --dry-run and --non-interactive"* ]]; then
+if [[ $status -ne 1 || -s "$STUB_LOG" || "$output" != *"--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>"* ]]; then
   update_ok=0
   update_report+=" [--update incompatible option before check_root: status=$status, log=$(cat "$STUB_LOG"), output=$output]"
+fi
+: >"$STUB_LOG"
+set +e
+# shellcheck disable=SC2016
+output="$(env -u SHELLOPTS -u SUDO_USER HOME="$TMP_DIR/update_root_empty_home" LOGIN_FILE="$update_login" \
+  PAM_KEYRING_STATE="$update_record" PAM_LOGIN_BASE_STATE="$update_base" STUB_LOG="$STUB_LOG" \
+  bash -c 'source "$1/install.sh"; shift; check_root() { echo check_root >>"$STUB_LOG"; return 91; }; main "$@"' \
+  _ "$REPO_ROOT" --update --dotfile-updates interactive --non-interactive 2>&1)"
+status=$?
+set -e
+if [[ $status -ne 1 || -s "$STUB_LOG" || "$output" != *"--dotfile-updates interactive cannot be combined with --non-interactive"* ]]; then
+  update_ok=0
+  update_report+=" [--update interactive+non-interactive before check_root: status=$status, log=$(cat "$STUB_LOG"), output=$output]"
 fi
 ln -sf "$(command -v dirname)" "$no_sudo_path/dirname"
 set +e
