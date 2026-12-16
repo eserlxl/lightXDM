@@ -475,6 +475,165 @@ keyring_predates_password_change() {
   return 0
 }
 
+# Helper Bash syntax and login-shell auto-start hook checks, updating run_doctor's locals
+# through dynamic scope.
+doctor_check_login_hooks() {
+  local syntax_file="" syntax_err="" syntax_issues=()
+  for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
+    if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then
+      if ! syntax_err="$(LC_ALL=C bash -O extglob -n -- "$syntax_file" 2>&1)"; then
+        syntax_issues+=("Invalid Bash syntax in $syntax_file: ${syntax_err//$'\n'/ }")
+      fi
+    fi
+  done
+  if [[ ${#syntax_issues[@]} -gt 0 ]]; then
+    local syntax_joined=""
+    printf -v syntax_joined '%s; ' "${syntax_issues[@]}"
+    printf -v diag_msg '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
+    diag_record_check "$json_mode" "Shell syntax" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  if [[ $installed_any -eq 1 ]]; then
+    local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
+    # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
+    # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
+    if [[ -n "$home_wait" ]]; then
+      doc_hook_kind="refused-home"
+    elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+      doc_hook_kind="ambiguous"
+    fi
+    case "$doc_hook_kind" in
+      refused-home)
+        diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
+        ;;
+      ambiguous)
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$SHELL_HOOK_STATUS_TEXT"
+        issues=$((issues + 1))
+        ;;
+      bash)
+        case "$SHELL_HOOK_STATUS_STATE" in
+          configured)
+            printf -v diag_msg '%s via ~/.bash_profile' "$login_shell"
+            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            ;;
+          missing | missing-trigger)
+            # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+            printf -v diag_msg '~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: %s' "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          not-regular)
+            # --recover refuses it until it is moved aside.
+            printf -v diag_msg '%s (%s) — move ~/.bash_profile aside, then run: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          unreadable)
+            # --recover refuses it too; once it is readable, the trigger and Shell syntax checks name
+            # --recover if it still needs restoring.
+            perm_fix u+r "$HOME/.bash_profile"
+            printf -v diag_msg '%s (%s)%s — %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$PERM_OWNER" "$PERM_ADVICE"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          *)
+            printf -v diag_msg '%s (%s) — inspect ~/.bash_profile or restore with: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+        esac
+        ;;
+      zsh | fish)
+        if [[ "$doc_hook_kind" == "zsh" ]]; then
+          doc_env_name="ZDOTDIR"
+          doc_env_val="${ZDOTDIR:-}"
+        else
+          doc_env_name="XDG_CONFIG_HOME"
+          doc_env_val="${XDG_CONFIG_HOME:-}"
+        fi
+        case "$SHELL_HOOK_STATUS_STATE" in
+          outside-home)
+            printf -v diag_msg '%s uses %s (%s) outside HOME — move %s inside HOME to manage or detect automatically' "$doc_hook_kind" "$doc_env_name" "$doc_env_val" "$doc_env_name"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          managed)
+            if managed_shell_hook_is_current "$doc_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
+              printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
+              diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            else
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s%s (or: %s --setup-shell %s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$fix_de_arg" "$dm_wait" "$install_cmd" "$doc_hook_kind"
+              else
+                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
+              diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
+              warnings=$((warnings + 1))
+            fi
+            ;;
+          custom)
+            printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
+            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
+            ;;
+          malformed)
+            printf -v diag_msg '%s TTY1 auto-start markers in %s are incomplete or malformed — remove broken markers in %s before running: %s --setup-shell %s' \
+              "$doc_hook_kind" "$doc_hook_display" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          symlink | not-regular | unreadable | unsearchable | refused-symlink-dir)
+            printf -v diag_msg '%s shell hook at %s cannot be trusted or read (%s) — inspect %s and configure with: %s --setup-shell %s' \
+              "$doc_hook_kind" "$doc_hook_display" "$SHELL_HOOK_STATUS_STATE" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          *)
+            if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
+              if [[ -n "$de" ]]; then
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s%s)' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$fix_de_arg" "$dm_wait"
+              else
+                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
+                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+              fi
+            else
+              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — add the block printed by: %s --shell-snippet %s' \
+                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
+            fi
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+        esac
+        ;;
+      unknown)
+        if [[ ! -L "$HOME/.bash_profile" ]] && shell_has_tty1_hook bash; then
+          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+          diag_record_check "$json_mode" "Login shell auto-start" "ok" "~/.bash_profile present"
+        elif [[ -L "$HOME/.bash_profile" ]]; then
+          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+          diag_record_check "$json_mode" "Login shell auto-start" "warn" "~/.bash_profile is a symlink; could not verify non-symlinked hook"
+          warnings=$((warnings + 1))
+        else
+          diag_record_check "$json_mode" "Login shell auto-start" "warn" "login shell unknown; could not verify TTY1 shell auto-start hook"
+          warnings=$((warnings + 1))
+        fi
+        ;;
+      unsupported)
+        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
+        diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        ;;
+    esac
+  fi
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -886,160 +1045,7 @@ run_doctor() {
     fi
   fi
 
-  local syntax_file="" syntax_err="" syntax_issues=()
-  for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
-    if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then
-      if ! syntax_err="$(LC_ALL=C bash -O extglob -n -- "$syntax_file" 2>&1)"; then
-        syntax_issues+=("Invalid Bash syntax in $syntax_file: ${syntax_err//$'\n'/ }")
-      fi
-    fi
-  done
-  if [[ ${#syntax_issues[@]} -gt 0 ]]; then
-    local syntax_joined=""
-    printf -v syntax_joined '%s; ' "${syntax_issues[@]}"
-    printf -v diag_msg '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
-    diag_record_check "$json_mode" "Shell syntax" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  fi
-
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
-  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status
-  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
-  if [[ $installed_any -eq 1 ]]; then
-    local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
-    # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
-    # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
-    if [[ -n "$home_wait" ]]; then
-      doc_hook_kind="refused-home"
-    elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
-      doc_hook_kind="ambiguous"
-    fi
-    case "$doc_hook_kind" in
-      refused-home)
-        diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
-        ;;
-      ambiguous)
-        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$SHELL_HOOK_STATUS_TEXT"
-        issues=$((issues + 1))
-        ;;
-      bash)
-        case "$SHELL_HOOK_STATUS_STATE" in
-          configured)
-            printf -v diag_msg '%s via ~/.bash_profile' "$login_shell"
-            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
-            ;;
-          missing | missing-trigger)
-            # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-            printf -v diag_msg '~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: %s' "$recover_cmd"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          not-regular)
-            # --recover refuses it until it is moved aside.
-            printf -v diag_msg '%s (%s) — move ~/.bash_profile aside, then run: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          unreadable)
-            # --recover refuses it too; once it is readable, the trigger and Shell syntax checks name
-            # --recover if it still needs restoring.
-            perm_fix u+r "$HOME/.bash_profile"
-            printf -v diag_msg '%s (%s)%s — %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$PERM_OWNER" "$PERM_ADVICE"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          *)
-            printf -v diag_msg '%s (%s) — inspect ~/.bash_profile or restore with: %s' "$SHELL_HOOK_STATUS_TEXT" "$SHELL_HOOK_STATUS_STATE" "$recover_cmd"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-        esac
-        ;;
-      zsh | fish)
-        if [[ "$doc_hook_kind" == "zsh" ]]; then
-          doc_env_name="ZDOTDIR"
-          doc_env_val="${ZDOTDIR:-}"
-        else
-          doc_env_name="XDG_CONFIG_HOME"
-          doc_env_val="${XDG_CONFIG_HOME:-}"
-        fi
-        case "$SHELL_HOOK_STATUS_STATE" in
-          outside-home)
-            printf -v diag_msg '%s uses %s (%s) outside HOME — move %s inside HOME to manage or detect automatically' "$doc_hook_kind" "$doc_env_name" "$doc_env_val" "$doc_env_name"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          managed)
-            if managed_shell_hook_is_current "$doc_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
-              printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
-              diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
-            else
-              if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s%s (or: %s --setup-shell %s)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$fix_de_arg" "$dm_wait" "$install_cmd" "$doc_hook_kind"
-              else
-                printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --setup-shell %s' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
-              fi
-              diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
-              warnings=$((warnings + 1))
-            fi
-            ;;
-          custom)
-            printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
-            diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
-            ;;
-          malformed)
-            printf -v diag_msg '%s TTY1 auto-start markers in %s are incomplete or malformed — remove broken markers in %s before running: %s --setup-shell %s' \
-              "$doc_hook_kind" "$doc_hook_display" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          symlink | not-regular | unreadable | unsearchable | refused-symlink-dir)
-            printf -v diag_msg '%s shell hook at %s cannot be trusted or read (%s) — inspect %s and configure with: %s --setup-shell %s' \
-              "$doc_hook_kind" "$doc_hook_display" "$SHELL_HOOK_STATUS_STATE" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-          *)
-            if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
-              if [[ -n "$de" ]]; then
-                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s%s)' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$fix_de_arg" "$dm_wait"
-              else
-                printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s' \
-                  "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
-              fi
-            else
-              printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — add the block printed by: %s --shell-snippet %s' \
-                "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
-            fi
-            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
-            issues=$((issues + 1))
-            ;;
-        esac
-        ;;
-      unknown)
-        if [[ ! -L "$HOME/.bash_profile" ]] && shell_has_tty1_hook bash; then
-          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-          diag_record_check "$json_mode" "Login shell auto-start" "ok" "~/.bash_profile present"
-        elif [[ -L "$HOME/.bash_profile" ]]; then
-          # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-          diag_record_check "$json_mode" "Login shell auto-start" "warn" "~/.bash_profile is a symlink; could not verify non-symlinked hook"
-          warnings=$((warnings + 1))
-        else
-          diag_record_check "$json_mode" "Login shell auto-start" "warn" "login shell unknown; could not verify TTY1 shell auto-start hook"
-          warnings=$((warnings + 1))
-        fi
-        ;;
-      unsupported)
-        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
-        diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
-        warnings=$((warnings + 1))
-        ;;
-    esac
-  fi
+  doctor_check_login_hooks
 
   doctor_check_autostart
 
