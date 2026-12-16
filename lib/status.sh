@@ -712,6 +712,67 @@ crash_window_state() {
   fi
 }
 
+# Build the Reproduce install command arguments and text, updating show_install_status's locals
+# through dynamic scope.
+status_reproduce_args() {
+  # The install command that makes the saved choices again: the arguments --update reruns with
+  # (read-only preview, no sudo), plus --autologin when this user's lightXDM autologin drop-in is
+  # active and keyring unlock is off (install.sh refuses --autologin without --no-keyring),
+  # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
+  # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
+  # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
+  # --crash-window <seconds> when ~/.config/lightxdm/crash-window holds a valid window,
+  # and --session-journal on when ~/.config/lightxdm/session-journal is a regular, non-symlink
+  # file (install.sh refuses symlinked or non-regular markers).
+  local reproduce_output="" reproduce_arg reproduce_line reproduce_no_keyring=0
+  if [[ "$choices_kind" == readable && -n "$de" ]] &&
+    reproduce_output="$(
+      (
+        local status_actor_uid=""
+        # shellcheck disable=SC2034  # read by saved_install_args in lib/choices.sh
+        UPDATE_RESTORE_PAM="$pacnew_replaced"
+        inspect_machine_owner
+        if status_actor_uid="$(login_actor_uid 2>/dev/null)" && machine_owner_matches "$status_actor_uid"; then
+          saved_install_args 1
+        else
+          shared_login=0 saved_install_args 1
+        fi
+      ) 2>/dev/null
+    )" && [[ -n "$reproduce_output" ]]; then
+    mapfile -t reproduce_args <<<"$reproduce_output"
+    for reproduce_arg in "${reproduce_args[@]}"; do
+      [[ "$reproduce_arg" == --no-keyring ]] && reproduce_no_keyring=1
+    done
+    if [[ $reproduce_no_keyring -eq 1 ]]; then
+      while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
+        if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then
+          reproduce_args+=(--autologin)
+          break
+        fi
+      done <<<"$autologin_out"
+    fi
+    if [[ "$SHELL_HOOK_STATUS_STATE" == "managed" && ( "$SHELL_HOOK_STATUS_KIND" == "zsh" || "$SHELL_HOOK_STATUS_KIND" == "fish" ) ]]; then
+      reproduce_args+=(--setup-shell "$SHELL_HOOK_STATUS_KIND")
+    fi
+    if [[ "$GPG_SETUP_STATUS_STATE" == "managed" && -n "$GPG_SETUP_STATUS_BACKEND" ]]; then
+      reproduce_args+=(--setup-gpg "$GPG_SETUP_STATUS_BACKEND")
+      if [[ "$GPG_SETUP_STATUS_SSH" == "true" ]]; then
+        reproduce_args+=(--gpg-ssh)
+      fi
+    fi
+    if [[ -n "$autostart_delay" && "$autostart_delay" != *[!0123456789]* ]]; then
+      reproduce_args+=(--autostart-delay "$autostart_delay")
+    fi
+    if [[ -n "$crash_window_setting" && "$crash_window_setting" != *[!0123456789]* ]]; then
+      reproduce_args+=(--crash-window "$crash_window_setting")
+    fi
+    if [[ $session_journal -eq 1 && -f "$HOME/.config/lightxdm/session-journal" && ! -L "$HOME/.config/lightxdm/session-journal" ]]; then
+      reproduce_args+=(--session-journal on)
+    fi
+    printf -v reproduce_text ' %q' "${reproduce_args[@]}"
+  fi
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1006,63 +1067,9 @@ show_install_status() {
   local autologin_out
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
 
-  # The install command that makes the saved choices again: the arguments --update reruns with
-  # (read-only preview, no sudo), plus --autologin when this user's lightXDM autologin drop-in is
-  # active and keyring unlock is off (install.sh refuses --autologin without --no-keyring),
-  # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
-  # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
-  # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
-  # --crash-window <seconds> when ~/.config/lightxdm/crash-window holds a valid window,
-  # and --session-journal on when ~/.config/lightxdm/session-journal is a regular, non-symlink
-  # file (install.sh refuses symlinked or non-regular markers).
-  local reproduce_output="" reproduce_text="" reproduce_arg reproduce_line reproduce_no_keyring=0
+  local reproduce_text=""
   local reproduce_args=()
-  if [[ "$choices_kind" == readable && -n "$de" ]] &&
-    reproduce_output="$(
-      (
-        local status_actor_uid=""
-        # shellcheck disable=SC2034  # read by saved_install_args in lib/choices.sh
-        UPDATE_RESTORE_PAM="$pacnew_replaced"
-        inspect_machine_owner
-        if status_actor_uid="$(login_actor_uid 2>/dev/null)" && machine_owner_matches "$status_actor_uid"; then
-          saved_install_args 1
-        else
-          shared_login=0 saved_install_args 1
-        fi
-      ) 2>/dev/null
-    )" && [[ -n "$reproduce_output" ]]; then
-    mapfile -t reproduce_args <<<"$reproduce_output"
-    for reproduce_arg in "${reproduce_args[@]}"; do
-      [[ "$reproduce_arg" == --no-keyring ]] && reproduce_no_keyring=1
-    done
-    if [[ $reproduce_no_keyring -eq 1 ]]; then
-      while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
-        if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then
-          reproduce_args+=(--autologin)
-          break
-        fi
-      done <<<"$autologin_out"
-    fi
-    if [[ "$SHELL_HOOK_STATUS_STATE" == "managed" && ( "$SHELL_HOOK_STATUS_KIND" == "zsh" || "$SHELL_HOOK_STATUS_KIND" == "fish" ) ]]; then
-      reproduce_args+=(--setup-shell "$SHELL_HOOK_STATUS_KIND")
-    fi
-    if [[ "$GPG_SETUP_STATUS_STATE" == "managed" && -n "$GPG_SETUP_STATUS_BACKEND" ]]; then
-      reproduce_args+=(--setup-gpg "$GPG_SETUP_STATUS_BACKEND")
-      if [[ "$GPG_SETUP_STATUS_SSH" == "true" ]]; then
-        reproduce_args+=(--gpg-ssh)
-      fi
-    fi
-    if [[ -n "$autostart_delay" && "$autostart_delay" != *[!0123456789]* ]]; then
-      reproduce_args+=(--autostart-delay "$autostart_delay")
-    fi
-    if [[ -n "$crash_window_setting" && "$crash_window_setting" != *[!0123456789]* ]]; then
-      reproduce_args+=(--crash-window "$crash_window_setting")
-    fi
-    if [[ $session_journal -eq 1 && -f "$HOME/.config/lightxdm/session-journal" && ! -L "$HOME/.config/lightxdm/session-journal" ]]; then
-      reproduce_args+=(--session-journal on)
-    fi
-    printf -v reproduce_text ' %q' "${reproduce_args[@]}"
-  fi
+  status_reproduce_args
 
   if [[ $json_mode -eq 1 ]]; then
     local no_pkg_json="null" autostart_json="false" journal_json="false" return_shell_json="false"
