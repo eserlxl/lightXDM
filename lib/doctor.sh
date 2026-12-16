@@ -460,7 +460,7 @@ keyring_predates_password_change() {
     return 1
   fi
 
-  _kp_change_day="$(LC_ALL=C date -d "$_kp_pw_change" +%Y-%m-%d 2>/dev/null)" || return 1
+  _kp_change_day="$(TZ=UTC0 LC_ALL=C date -d "$_kp_pw_change" +%Y-%m-%d 2>/dev/null)" || return 1
   [[ "$_kp_change_day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
   _kp_mtime="$(stat -c %Y -- "$_kp_file" 2>/dev/null)" || return 1
   [[ "$_kp_mtime" =~ ^[0-9]+$ ]] || return 1

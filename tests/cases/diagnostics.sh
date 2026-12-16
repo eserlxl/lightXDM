@@ -7609,6 +7609,21 @@ for kpw_tz in Pacific/Tongatapu Asia/Tokyo; do
     doctor_kpw_report+=" tz-east-earlier-utc-day($kpw_tz) rc=$doc_rc out=[$doc_out];"
   fi
 done
+# 2026-03-08 00:00 does not exist in America/Havana (DST springs forward at midnight): chage's day must be parsed in UTC
+if kpw_havana_z="$(TZ=America/Havana date -d '2026-03-08 01:00' +%z 2>/dev/null)" && [[ "$kpw_havana_z" == "-0400" ]]; then
+  touch -d '@1772884800' "$gnome_login_keyring" # 2026-03-07T12:00:00Z
+  doc_rc=0
+  doc_out="$( ( export TZ=America/Havana; DOCTOR_CHAGE_LAST_CHANGE='Mar 08, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
+    "$doc_out" != *"$gnome_login_keyring"* ||
+    "$doc_out" != *"2026-03-07"* || "$doc_out" != *"2026-03-08"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_kpw_ok=0
+    doctor_kpw_report+=" tz-dst-midnight(America/Havana) rc=$doc_rc out=[$doc_out];"
+  fi
+else
+  skip "install.sh --doctor keyring password DST-at-midnight check (America/Havana tzdata unavailable)"
+fi
 
 rm -rf "$doctor_dir/custom_pw_data" "$kpw_no_chage_bin" "$doctor_dir/target_login.keyring" "$doctor_dir/target_kdewallet.kwl"
 
