@@ -49,6 +49,40 @@ install_de_command() {
     printf '%s --no-packages --de %s\n' "$install_cmd" "$de"
   fi
 }
+# Print the install command that keeps the saved install choices using install command ($1),
+# adding --no-packages for a custom id when missing, or fall back to install_de_command ($1, $2).
+saved_install_command() {
+  local install_cmd="$1" saved_de="$2" args_output="" args_text="" arg="" has_no_packages=0 cmd_de=""
+  local -a args=()
+  if args_output="$(
+    (
+      shared_login=0 saved_install_args 1
+    ) 2>/dev/null
+  )" && [[ -n "$args_output" ]]; then
+    mapfile -t args <<<"$args_output"
+    for arg in "${args[@]}"; do
+      if [[ "$arg" == --no-packages ]]; then
+        has_no_packages=1
+        break
+      fi
+    done
+    cmd_de="$saved_de"
+    if [[ ${#args[@]} -ge 2 && "${args[0]}" == --de && -n "${args[1]}" ]]; then
+      cmd_de="${args[1]}"
+    fi
+    if [[ $has_no_packages -eq 0 ]] && ! is_builtin_de_id "$cmd_de"; then
+      if [[ ${#args[@]} -ge 2 && "${args[0]}" == --de ]]; then
+        args=("${args[@]:0:2}" --no-packages "${args[@]:2}")
+      else
+        args+=(--no-packages)
+      fi
+    fi
+    printf -v args_text ' %q' "${args[@]}"
+    printf '%s%s\n' "$install_cmd" "$args_text"
+  else
+    install_de_command "$install_cmd" "$saved_de"
+  fi
+}
 # Record an in-progress install or --update for desktop id ($1) and update flag ($2: 0 or 1).
 # Best-effort: logs WARNING and returns 0 on failure so save_install_choices stays the only hard stop.
 write_install_pending() {

@@ -112,7 +112,7 @@ run_preflight_checks() {
     [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$existing_de" ]]; then
     pending_other_de="$INSTALL_PENDING_DE"
     pending_cmd="$(install_de_command "$install_cmd" "$pending_other_de")"
-    saved_cmd="$(install_de_command "$install_cmd" "$existing_de")"
+    saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
   fi
   # The installer's verdict on the state path (install_main refuses the same paths). Under a failing home the
   # walk-up would climb out of it to a parent such as /home, which the Home directory check covers.

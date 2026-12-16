@@ -47,7 +47,7 @@ run_guided_wizard() {
     local install_cmd="" pending_cmd="" saved_cmd=""
     install_cmd="$(script_cmd install.sh)"
     pending_cmd="$(install_de_command "$install_cmd" "$pending_other_de")"
-    saved_cmd="$(install_de_command "$install_cmd" "$existing_de")"
+    saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
     log "Note: an install for de=$pending_other_de did not finish (saved: de=$existing_de); press 'q' to quit and finish: $pending_cmd, or keep de=$existing_de: $saved_cmd."
   elif [[ -n "$existing_de" ]]; then
     log "Note: existing lightXDM setup detected for $existing_de (press 'q' to quit if you meant --update)."

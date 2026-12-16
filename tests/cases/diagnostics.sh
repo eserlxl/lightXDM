@@ -995,13 +995,13 @@ PY
     return 1
   fi
 
-  # 2. Built-in pending de=i3 (update=0) vs saved de=xfce across all three next_step branches, hook_flag, and --guided.
+  # 2. Built-in pending de=i3 (update=0) vs saved de=xfce (no_packages=1) across all three next_step branches, hook_flag, and --guided.
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
   assert_pf_pend "builtin-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
   assert_pf_pend "builtin-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
-    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --dry-run)" || return 1
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --no-packages --dry-run)" || return 1
   assert_pf_pend "builtin-detected-zsh" "xfce4-session" /usr/bin/zsh "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run --setup-shell zsh   (or $CMD_INSTALL --dry-run --de xfce --setup-shell zsh)" || return 1
   assert_pf_pend "builtin-no-detected-bash" "" /bin/bash "" "$want_existing" \
@@ -1019,15 +1019,15 @@ PY
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
-    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce."* ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
     "$guided_out" == *"--update"* ]]; then
     echo "guided builtin-pending failed: rc=$grc sudo=$(cat "$preflight_log") out=$guided_out"
     return 1
   fi
 
-  # 3. Custom pending de=sway (update=0) vs built-in saved de=xfce adds --no-packages only for sway.
+  # 3. Custom pending de=sway (update=0) vs built-in saved de=xfce (no_packages=1): finish uses install_de_command for sway, keep preserves xfce's saved flags.
   printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=sway did not finish (saved: de=xfce) — finish: $CMD_INSTALL --no-packages --de sway --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  want_existing="an install for de=sway did not finish (saved: de=xfce) — finish: $CMD_INSTALL --no-packages --de sway --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
   assert_pf_pend "custom-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --no-packages --de sway --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
   assert_pf_pend "custom-no-detected" "" /bin/bash "" "$want_existing" \
@@ -1035,18 +1035,55 @@ PY
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" ||
-    "$guided_out" != *"Note: an install for de=sway did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce."* ||
+    "$guided_out" != *"Note: an install for de=sway did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
     "$guided_out" == *"--update"* ]]; then
     echo "guided custom-pending failed: rc=$grc out=$guided_out"
     return 1
   fi
 
-  # 4. Built-in pending de=i3 (update=0) vs custom saved de=sway adds --no-packages only for sway.
+  # 4. Built-in pending de=i3 (update=0) vs custom saved de=sway (no_packages=1) keeps saved_install_args order.
   printf 'de=sway\nno_packages=1\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --no-packages --de sway --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --de sway --no-packages --dry-run"
   assert_pf_pend "custom-saved-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
-    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --no-packages --de sway --dry-run)" || return 1
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de sway --no-packages --dry-run)" || return 1
+
+  # 4b. Saved --no-keyring, no-flags built-in, and custom keyring=kwallet (without no_packages=1) propagate to --preflight and --guided.
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring --dry-run"
+  assert_pf_pend "builtin-saved-no-keyring" "i3-wm" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --no-packages --no-keyring --dry-run)" || return 1
+  grc=0
+  guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  if [[ $grc -ne 0 || -s "$preflight_log" ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring."* ]]; then
+    echo "guided no-keyring failed: rc=$grc out=$guided_out"
+    return 1
+  fi
+
+  printf 'de=xfce\n' >"$choices"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  assert_pf_pend "builtin-saved-no-flags" "i3-wm" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --dry-run)" || return 1
+  grc=0
+  guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  if [[ $grc -ne 0 || -s "$preflight_log" ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce."* ]]; then
+    echo "guided no-flags failed: rc=$grc out=$guided_out"
+    return 1
+  fi
+
+  printf 'de=sway\nkeyring=kwallet\n' >"$choices"
+  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet --dry-run"
+  assert_pf_pend "custom-saved-kwallet" "i3-wm" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de sway --no-packages --keyring kwallet --dry-run)" || return 1
+  grc=0
+  guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  if [[ $grc -ne 0 || -s "$preflight_log" ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=sway); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet."* ]]; then
+    echo "guided custom-kwallet failed: rc=$grc out=$guided_out"
+    return 1
+  fi
   printf 'de=xfce\nno_packages=1\n' >"$choices"
 
   # 5. update=1 pending, same-desktop pending, and symlinked pending stay byte-identical to baseline.
@@ -10490,7 +10527,7 @@ PY
   chmod 755 "$home/.xinitrc"
   chmod 744 "$home/.gpg-agent-gnome"
   printf 'de=i3\nupdate=0\nstarted=1700000001\n' >"$pending"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -10511,7 +10548,7 @@ PY
 
   # 2b. Blocking display-manager.service places dm_wait after the keep-saved remedy.
   printf '[Unit]\nDescription=custom\n' >"$root/dm/display-manager.service"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce once the Display managers check passes"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages once the Display managers check passes"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -10549,9 +10586,9 @@ PY
     return 1
   fi
 
-  # 2d. Pending custom de=sway (update=0) against built-in saved de=xfce names --no-packages only for sway.
+  # 2d. Pending custom de=sway (update=0) against built-in saved de=xfce (no_packages=1): finish uses install_de_command for sway, keep preserves xfce's saved flags.
   printf 'de=sway\nupdate=0\nstarted=1700000002\n' >"$pending"
-  want_detail="an install for de=sway did not finish — re-run: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce"
+  want_detail="an install for de=sway did not finish — re-run: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -10569,14 +10606,13 @@ PY
     return 1
   fi
 
-  # 2e. Saved custom de=sway against built-in pending de=i3 (update=0) names --no-packages only for sway.
+  # 2e. Saved custom de=sway (no_packages=1) against built-in pending de=i3 (update=0) keeps saved_install_args order.
   printf 'de=sway\nno_packages=1\n' >"$state/lightxdm/install-choices"
   printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$pending"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --no-packages --de sway"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
-  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
     "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
     { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
@@ -10590,6 +10626,43 @@ PY
     echo "pending custom-saved-de failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
     return 1
   fi
+
+  # 2f. Saved --no-keyring, no-flags built-in, and custom keyring=kwallet (lacking no_packages=1) match saved_install_args in --doctor [--json].
+  local dip_case="" dip_choices=""
+  for dip_case in "no-keyring" "no-flags" "custom-kwallet"; do
+    case "$dip_case" in
+      no-keyring)
+        dip_choices=$'de=xfce\nno_packages=1\nno_keyring=1\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
+        ;;
+      no-flags)
+        dip_choices=$'de=xfce\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+        ;;
+      custom-kwallet)
+        dip_choices=$'de=sway\nkeyring=kwallet\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
+        ;;
+    esac
+    printf '%s' "$dip_choices" >"$state/lightxdm/install-choices"
+    doc_rc=0 js_rc=0
+    doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+    doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
+    if [[ $doc_rc -ne 1 || $js_rc -ne 1 || -s "$err_file" || -e "$sudo_log" ||
+      "$doc_out" != *"Install state: FAIL ($want_detail)"* ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["status"] == "fail" and d["healthy"] is False, d
+rows = [c for c in d["checks"] if c["name"] == "Install state"]
+assert rows == [{"name": "Install state", "status": "fail", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+      }; then
+      echo "pending $dip_case failed (rc=$doc_rc/$js_rc): out=[$doc_out] json=[$doc_js]"
+      return 1
+    fi
+  done
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
 
   # 3. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
   printf 'de=xfce\nupdate=1\nstarted=1700000003\n' >"$pending"

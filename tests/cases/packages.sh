@@ -7391,10 +7391,11 @@ fi
 update_install_pending_case() (
   local root="$TMP_DIR/update_install_pending"
   local home="$root/home" state="$root/state" bin="$root/bin" etc="$root/etc"
-  local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid"
+  local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid" dry_owner_file="$etc/lightxdm/self-owner-uid"
   local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
   local rc out xinit_before want_refusal
   mkdir -p "$home" "$state/lightxdm" "$bin" "$etc/pam.d" "$etc/lightxdm" "$root/dm" "$root/getty.d"
+  chmod 755 "$etc/lightxdm"
   cat >"$bin/sudo" <<EOF
 #!/usr/bin/env bash
 echo "sudo \$*" >>"$sudo_log"
@@ -7412,6 +7413,8 @@ EOF
   chmod +x "$bin"/{sudo,getent,startx,startxfce4,xfce4-session,i3,sway}
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
   printf '%s\n' "$((EUID + 2000))" >"$owner_file"
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$dry_owner_file"
+  chmod 644 "$dry_owner_file"
 
   printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
   cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
@@ -7437,8 +7440,71 @@ EOF
     )" || rc=$?
   }
 
-  # 1. Pending de=i3 (update=0) vs saved de=xfce: --update and --update --dry-run refuse naming both remedies without sudo or dotfile edits.
-  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+  check_keep_dry_run() {
+    local label="$1" refusal="$2" saved_de="$3" expect_no_pkg="$4" expect_no_kr="$5" expect_pam="${6:-}"
+    local prefix=", or keep de=${saved_de}: " keep_cmd="" keep_flags="" dry_out="" dry_rc=0
+    local -a keep_argv=() actor_env=(-u SUDO_USER -u SUDO_UID)
+    if [[ $EUID -eq 0 ]]; then
+      actor_env=(SUDO_USER=testuser SUDO_UID=1000)
+    fi
+    if [[ "$refusal" != *"$prefix"* ]]; then
+      echo "$label: missing keep prefix in refusal: $refusal"
+      return 1
+    fi
+    keep_cmd="${refusal#*"$prefix"}"
+    if [[ "$keep_cmd" != "$CMD_INSTALL "* ]]; then
+      echo "$label: unexpected keep command: $keep_cmd"
+      return 1
+    fi
+    keep_flags="${keep_cmd#"$CMD_INSTALL "}"
+    read -r -a keep_argv <<<"$keep_flags"
+    : >"$sudo_log"
+    dry_out="$(
+      env -u SHELLOPTS -u XDG_CONFIG_HOME -u ZDOTDIR -u XDG_RUNTIME_DIR "${actor_env[@]}" \
+        HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
+        MACHINE_OWNER_FILE="$dry_owner_file" \
+        LOGIN_FILE="$etc/pam.d/login" \
+        PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+        GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+        DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+        DISPLAY_MANAGER_LINK="$root/dm/display-manager.service" \
+        AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+        bash "$REPO_ROOT/install.sh" "${keep_argv[@]}" --dry-run 2>&1
+    )" || dry_rc=$?
+    if [[ $dry_rc -ne 0 || -s "$sudo_log" ||
+      "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+      echo "$label: keep --dry-run failed (rc=$dry_rc, sudo=$(cat "$sudo_log"), out=$dry_out)"
+      return 1
+    fi
+    if [[ $expect_no_pkg -eq 1 ]]; then
+      if [[ "$dry_out" != *"Packages: skipped (--no-packages)"* ]]; then
+        echo "$label: expected skipped packages preview (out=$dry_out)"
+        return 1
+      fi
+    elif [[ "$dry_out" == *"Packages: skipped (--no-packages)"* || "$dry_out" != *$'\n'"Packages:"$'\n'* ]]; then
+      echo "$label: expected package installation preview (out=$dry_out)"
+      return 1
+    fi
+    if [[ $expect_no_kr -eq 1 ]]; then
+      if [[ "$dry_out" != *"PAM keyring: skipped (--no-keyring)"* ]]; then
+        echo "$label: expected skipped keyring preview (out=$dry_out)"
+        return 1
+      fi
+    else
+      if [[ "$dry_out" == *"PAM keyring: skipped (--no-keyring)"* ]]; then
+        echo "$label: unexpected skipped keyring preview (out=$dry_out)"
+        return 1
+      fi
+      if [[ -n "$expect_pam" && "$dry_out" != *"$expect_pam"* ]]; then
+        echo "$label: expected $expect_pam in preview (out=$dry_out)"
+        return 1
+      fi
+    fi
+  }
+
+  # 1. Pending de=i3 (update=0) vs saved de=xfce (no_packages=1, no_keyring=1): --update and --update --dry-run refuse naming both remedies without sudo or dotfile edits, and keep keeps both saved flags.
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
   local flag_set
   for flag_set in "--update" "--update --dry-run"; do
@@ -7454,6 +7520,7 @@ EOF
       return 1
     fi
   done
+  check_keep_dry_run "xfce-no-pkg-no-kr" "$out" xfce 1 1 || return 1
 
   # 1b. With no install-choices, --update keeps the missing-choices error unchanged.
   mv -- "$choices" "$root/choices.saved"
@@ -7465,8 +7532,8 @@ EOF
     return 1
   fi
 
-  # 1c. Pending custom de=sway (update=0) vs saved de=xfce: names --no-packages only for sway.
-  want_refusal="=> An install for de=sway did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce"
+  # 1c. Pending custom de=sway (update=0) vs saved de=xfce (no_packages=1, no_keyring=1): finish keeps install_de_command for sway, keep preserves xfce's saved flags.
+  want_refusal="=> An install for de=sway did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
   printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
   for flag_set in "--update" "--update --dry-run"; do
     local -a argv=()
@@ -7482,10 +7549,12 @@ EOF
     fi
   done
 
-  # 1d. Saved custom de=sway vs built-in pending de=i3 (update=0): names --no-packages only for sway.
+  # 1d. Saved custom de=sway (no_packages=1, no_keyring=1) vs built-in pending de=i3 (update=0): keep preserves sway's saved flags in saved_install_args order.
+  mkdir -p "$home/.config/lightxdm"
+  printf '#!/usr/bin/env bash\nexec sway\n' >"$home/.config/lightxdm/.wayland-session-sway"
   printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --no-packages --de sway"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --no-keyring"
   for flag_set in "--update" "--update --dry-run"; do
     local -a argv=()
     read -r -a argv <<<"$flag_set"
@@ -7499,6 +7568,49 @@ EOF
       return 1
     fi
   done
+  check_keep_dry_run "sway-no-pkg-no-kr" "$out" sway 1 1 || return 1
+
+  # 1e. Saved built-in de=xfce with no flags keeps the exact unchanged string and previews packages + PAM keyring.
+  printf 'de=xfce\n' >"$choices"
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+  for flag_set in "--update" "--update --dry-run"; do
+    local -a argv=()
+    read -r -a argv <<<"$flag_set"
+    if [[ $EUID -eq 0 && "$flag_set" == "--update" ]]; then
+      continue
+    fi
+    run_uip "${argv[@]}"
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != "$want_refusal" ||
+      "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+      echo "expected no-flags refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+      return 1
+    fi
+  done
+  check_keep_dry_run "xfce-no-flags" "$out" xfce 0 0 pam_gnome_keyring.so || return 1
+
+  # 1f. Saved custom de=sway with keyring=kwallet (with or without explicit no_packages=1) adds --no-packages and keeps --keyring kwallet.
+  local sway_choices=""
+  for sway_choices in $'de=sway\nkeyring=kwallet\n' $'de=sway\nno_packages=1\nkeyring=kwallet\n'; do
+    printf '%s' "$sway_choices" >"$choices"
+    printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+    want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
+    for flag_set in "--update" "--update --dry-run"; do
+      local -a argv=()
+      read -r -a argv <<<"$flag_set"
+      if [[ $EUID -eq 0 && "$flag_set" == "--update" ]]; then
+        continue
+      fi
+      run_uip "${argv[@]}"
+      if [[ $rc -ne 1 || -s "$sudo_log" || "$out" != "$want_refusal" ||
+        "$(sha256sum <"$home/.xinitrc")" != "$xinit_before" || ! -f "$pending" ]]; then
+        echo "expected custom-kwallet refusal for '$flag_set' (rc=$rc, sudo=$(cat "$sudo_log"), out=$out)"
+        return 1
+      fi
+    done
+    check_keep_dry_run "sway-kwallet" "$out" sway 1 0 pam_kwallet5.so || return 1
+  done
+  rm -f -- "$home/.config/lightxdm/.wayland-session-sway"
   printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
 
   # 2. Pending update=1 (even with another de) and symlinked marker are not refused by --update.

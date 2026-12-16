@@ -1633,7 +1633,7 @@ install_main() {
       local install_cmd="" pending_cmd="" saved_cmd=""
       install_cmd="$(script_cmd install.sh)"
       pending_cmd="$(install_de_command "$install_cmd" "$INSTALL_PENDING_DE")"
-      saved_cmd="$(install_de_command "$install_cmd" "$update_saved_de")"
+      saved_cmd="$(saved_install_command "$install_cmd" "$update_saved_de")"
       log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $pending_cmd, or keep de=$update_saved_de: $saved_cmd"
       exit 1
     fi
