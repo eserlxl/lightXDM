@@ -464,7 +464,8 @@ keyring_predates_password_change() {
   [[ "$_kp_change_day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
   _kp_mtime="$(stat -c %Y -- "$_kp_file" 2>/dev/null)" || return 1
   [[ "$_kp_mtime" =~ ^[0-9]+$ ]] || return 1
-  _kp_file_day="$(LC_ALL=C date -d "@$_kp_mtime" +%Y-%m-%d 2>/dev/null)" || return 1
+  # chage prints UTC days, so format the keyring file mtime in UTC too.
+  _kp_file_day="$(LC_ALL=C date -u -d "@$_kp_mtime" +%Y-%m-%d 2>/dev/null)" || return 1
   [[ "$_kp_file_day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
   [[ "$_kp_file_day" < "$_kp_change_day" ]] || return 1
 

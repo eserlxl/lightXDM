@@ -7089,9 +7089,9 @@ reset_doctor_gnome_fixture
 mkdir -p "$doctor_home/.local/share/keyrings"
 gnome_login_keyring="$doctor_home/.local/share/keyrings/login.keyring"
 printf 'GnomeKeyring\n\r\0\n\0\0\0\0' >"$gnome_login_keyring"
-touch -d '2026-10-01 12:00:00' "$gnome_login_keyring"
+touch -d '@1790856000' "$gnome_login_keyring" # 2026-10-01T12:00:00Z
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
   "$doc_out" != *"$gnome_login_keyring"* ||
   "$doc_out" != *"2026-10-01"* || "$doc_out" != *"2026-11-29"* ||
@@ -7104,7 +7104,7 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
 fi
 
 doc_rc=0
-doc_js="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_kpw_gnome.err")" || doc_rc=$?
+doc_js="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_kpw_gnome.err" ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_kpw_gnome.err" ]] ||
   ! JSON_OUT="$doc_js" KEYRING_PATH="$gnome_login_keyring" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
@@ -7129,9 +7129,9 @@ fi
 # 2) GNOME backend: custom XDG_DATA_HOME is respected
 mkdir -p "$doctor_dir/custom_pw_data/keyrings"
 printf 'GnomeKeyring\n\r\0\n\0\0\0\0' >"$doctor_dir/custom_pw_data/keyrings/login.keyring"
-touch -d '2026-10-02 12:00:00' "$doctor_dir/custom_pw_data/keyrings/login.keyring"
+touch -d '@1790942400' "$doctor_dir/custom_pw_data/keyrings/login.keyring" # 2026-10-02T12:00:00Z
 doc_rc=0
-doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_pw_data"; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+doc_out="$( ( export TZ=UTC XDG_DATA_HOME="$doctor_dir/custom_pw_data"; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
   "$doc_out" != *"$doctor_dir/custom_pw_data/keyrings/login.keyring"* ||
   "$doc_out" != *"2026-10-02"* || "$doc_out" != *"2026-11-29"* ]]; then
@@ -7140,10 +7140,10 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
 fi
 
 # 3) GNOME backend: same-day (including midnight) and newer encrypted keyrings give no row
-for kpw_ts in '2026-11-29 00:00:00' '2026-11-29 12:00:00' '2026-12-05 12:00:00'; do
+for kpw_ts in '@1795910400' '@1795953600' '@1796472000'; do # 2026-11-29T00:00:00Z, 2026-11-29T12:00:00Z, 2026-12-05T12:00:00Z
   touch -d "$kpw_ts" "$gnome_login_keyring"
   doc_rc=0
-  doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
   if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* || "$doc_out" != *"Doctor: PASS" ]]; then
     doctor_kpw_ok=0
     doctor_kpw_report+=" gnome-not-older($kpw_ts) rc=$doc_rc out=[$doc_out];"
@@ -7151,16 +7151,16 @@ for kpw_ts in '2026-11-29 00:00:00' '2026-11-29 12:00:00' '2026-12-05 12:00:00';
 done
 
 # 4) GNOME backend: older encrypted keyring with failing, missing, never, must-change or unparsable chage gives no row
-touch -d '2026-10-01 12:00:00' "$gnome_login_keyring"
+touch -d '@1790856000' "$gnome_login_keyring"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_EXIT=1 DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_EXIT=1 DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" gnome-chage-fail rc=$doc_rc out=[$doc_out];"
 fi
 for kpw_bad_chage in "never" "password must be changed" "not-a-date" "" "---" "2026"; do
   doc_rc=0
-  doc_out="$(DOCTOR_CHAGE_LAST_CHANGE="$kpw_bad_chage" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE="$kpw_bad_chage" run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
   if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
     doctor_kpw_ok=0
     doctor_kpw_report+=" gnome-chage-bad($kpw_bad_chage) rc=$doc_rc out=[$doc_out];"
@@ -7180,7 +7180,7 @@ for kpw_tool in awk basename bash cat cmp cut date dirname env find grep head ls
   fi
 done
 doc_rc=0
-doc_out="$(DOCTOR_PATH="$kpw_no_chage_bin" DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_PATH="$kpw_no_chage_bin" DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* || "$doc_out" != *"Doctor: PASS" ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" gnome-chage-missing rc=$doc_rc out=[$doc_out];"
@@ -7188,20 +7188,20 @@ fi
 
 # 5) GNOME backend: older plaintext keyring, symlinked keyring and absent keyring give no row
 printf '[keyring]\ndisplay-name=Login\n' >"$gnome_login_keyring"
-touch -d '2026-10-01 12:00:00' "$gnome_login_keyring"
+touch -d '@1790856000' "$gnome_login_keyring"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" gnome-plaintext rc=$doc_rc out=[$doc_out];"
 fi
 
 printf 'GnomeKeyring\n\r\0\n\0\0\0\0' >"$doctor_dir/target_login.keyring"
-touch -d '2026-10-01 12:00:00' "$doctor_dir/target_login.keyring"
+touch -d '@1790856000' "$doctor_dir/target_login.keyring"
 rm -f "$gnome_login_keyring"
 ln -s "$doctor_dir/target_login.keyring" "$gnome_login_keyring"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" gnome-symlink rc=$doc_rc out=[$doc_out];"
@@ -7209,7 +7209,7 @@ fi
 
 rm -f "$gnome_login_keyring"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" gnome-absent rc=$doc_rc out=[$doc_out];"
@@ -7238,9 +7238,9 @@ EOF
 
 kwallet_file="$doctor_home/.local/share/kwalletd/kdewallet.kwl"
 printf 'KWALLET\n\r\0\r\n\0\0\3\2\0\0\0\0' >"$kwallet_file"
-touch -d '2026-10-01 12:00:00' "$kwallet_file"
+touch -d '@1790856000' "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
   "$doc_out" != *"$kwallet_file"* ||
   "$doc_out" != *"2026-10-01"* || "$doc_out" != *"2026-11-29"* ||
@@ -7251,7 +7251,7 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
 fi
 
 doc_rc=0
-doc_js="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_kpw_kwallet.err")" || doc_rc=$?
+doc_js="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_kpw_kwallet.err" ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_kpw_kwallet.err" ]] ||
   ! JSON_OUT="$doc_js" KEYRING_PATH="$kwallet_file" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
@@ -7275,9 +7275,9 @@ fi
 
 # Blowfish ECB (0x00) legacy header also warns
 printf 'KWALLET\n\r\0\r\n\0\0\0\0\0\0\0\0' >"$kwallet_file"
-touch -d '2026-10-01 12:00:00' "$kwallet_file"
+touch -d '@1790856000' "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
   "$doc_out" != *"kwalletmanager"* || "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_kpw_ok=0
@@ -7286,29 +7286,29 @@ fi
 
 # 7) KWallet backend: GPG-encrypted (cipher 0x02), plaintext, symlink, same-day, newer and failing chage give no row
 printf 'KWALLET\n\r\0\r\n\0\0\2\0\0\0\0\0' >"$kwallet_file"
-touch -d '2026-10-01 12:00:00' "$kwallet_file"
+touch -d '@1790856000' "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" kwallet-gpg rc=$doc_rc out=[$doc_out];"
 fi
 
 printf 'not a kwallet file\n' >"$kwallet_file"
-touch -d '2026-10-01 12:00:00' "$kwallet_file"
+touch -d '@1790856000' "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" kwallet-plaintext rc=$doc_rc out=[$doc_out];"
 fi
 
 printf 'KWALLET\n\r\0\r\n\0\0\3\2\0\0\0\0' >"$doctor_dir/target_kdewallet.kwl"
-touch -d '2026-10-01 12:00:00' "$doctor_dir/target_kdewallet.kwl"
+touch -d '@1790856000' "$doctor_dir/target_kdewallet.kwl"
 rm -f "$kwallet_file"
 ln -s "$doctor_dir/target_kdewallet.kwl" "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" kwallet-symlink rc=$doc_rc out=[$doc_out];"
@@ -7316,19 +7316,19 @@ fi
 
 rm -f "$kwallet_file"
 printf 'KWALLET\n\r\0\r\n\0\0\3\2\0\0\0\0' >"$kwallet_file"
-for kpw_ts in '2026-11-29 00:00:00' '2026-12-05 12:00:00'; do
+for kpw_ts in '@1795910400' '@1796472000'; do # 2026-11-29T00:00:00Z, 2026-12-05T12:00:00Z
   touch -d "$kpw_ts" "$kwallet_file"
   doc_rc=0
-  doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
   if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
     doctor_kpw_ok=0
     doctor_kpw_report+=" kwallet-not-older($kpw_ts) rc=$doc_rc out=[$doc_out];"
   fi
 done
 
-touch -d '2026-10-01 12:00:00' "$kwallet_file"
+touch -d '@1790856000' "$kwallet_file"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_EXIT=1 DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_EXIT=1 DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" kwallet-chage-fail rc=$doc_rc out=[$doc_out];"
@@ -7349,13 +7349,41 @@ session    include      system-local-login
 EOF
 mkdir -p "$doctor_home/.local/share/keyrings"
 printf 'GnomeKeyring\n\r\0\n\0\0\0\0' >"$gnome_login_keyring"
-touch -d '2026-10-01 12:00:00' "$gnome_login_keyring"
+touch -d '@1790856000' "$gnome_login_keyring"
 doc_rc=0
-doc_out="$(DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$( ( export TZ=UTC; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* ]]; then
   doctor_kpw_ok=0
   doctor_kpw_report+=" no-keyring-skips rc=$doc_rc out=[$doc_out];"
 fi
+
+# 9) Timezone boundaries: chage reports UTC days, so keyring mtime is compared in UTC
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.local/share/keyrings"
+printf 'GnomeKeyring\n\r\0\n\0\0\0\0' >"$gnome_login_keyring"
+# 2026-11-29T02:00:00Z is still 2026-11-28 locally west of UTC (UTC-10 16:00, America/New_York 21:00): no row
+touch -d '@1795917600' "$gnome_login_keyring"
+for kpw_tz in Pacific/Honolulu America/New_York; do
+  doc_rc=0
+  doc_out="$( ( export TZ="$kpw_tz"; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"Keyring password"* || "$doc_out" == *"WARN"* || "$doc_out" != *"Doctor: PASS" ]]; then
+    doctor_kpw_ok=0
+    doctor_kpw_report+=" tz-west-same-utc-day($kpw_tz) rc=$doc_rc out=[$doc_out];"
+  fi
+done
+# 2026-11-28T23:00:00Z is already 2026-11-29 locally east of UTC (UTC+13 12:00, Asia/Tokyo 08:00): warns naming 2026-11-28
+touch -d '@1795906800' "$gnome_login_keyring"
+for kpw_tz in Pacific/Tongatapu Asia/Tokyo; do
+  doc_rc=0
+  doc_out="$( ( export TZ="$kpw_tz"; DOCTOR_CHAGE_LAST_CHANGE='Nov 29, 2026' run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Keyring password: WARN"* ||
+    "$doc_out" != *"$gnome_login_keyring"* ||
+    "$doc_out" != *"2026-11-28"* || "$doc_out" != *"2026-11-29"* ||
+    "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+    doctor_kpw_ok=0
+    doctor_kpw_report+=" tz-east-earlier-utc-day($kpw_tz) rc=$doc_rc out=[$doc_out];"
+  fi
+done
 
 rm -rf "$doctor_dir/custom_pw_data" "$kpw_no_chage_bin" "$doctor_dir/target_login.keyring" "$doctor_dir/target_kdewallet.kwl"
 
