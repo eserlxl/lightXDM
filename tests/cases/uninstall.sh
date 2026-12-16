@@ -619,6 +619,10 @@ mkdir -p "$status_getent_bin"
 cat >"$status_getent_bin/getent" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == passwd ]]; then
+  if [[ "${2:-}" == 1000 && -n "${TARGET_HOME:-}" ]]; then
+    printf 'testuser:x:1000:1001::%s:/bin/bash\n' "$TARGET_HOME"
+    exit 0
+  fi
   case "${STUB_AUTOLOGIN_GETENT:-valid}" in
     valid) printf '%s:x:1000:1000::/home/%s:/bin/bash\n' "$2" "$2"; exit 0 ;;
     missing) exit 2 ;;
@@ -4964,3 +4968,115 @@ else
   fail "uninstall.sh install-pending cleanup: $uip_un_out"
 fi
 rm -rf "$TMP_DIR/uninstall_install_pending"
+
+# uninstall.sh --dry-run and --dry-run --json skip autologin account warnings and
+# unverifiable-account notes because uninstall removes the lightXDM drop-in anyway.
+uninstall_dry_run_autologin_account_case() (
+  local mode="$1"
+  local root="$TMP_DIR/uninstall_dry_run_autologin_account_$mode"
+  local owner_dir="$root/owner" owner_file="$root/owner/owner-uid"
+  local home="$root/home" getty_dir="$root/getty.d"
+  local dropin="$getty_dir/lightxdm-autologin.conf"
+  local txt_out="" json_out="" err_f="$root/json.err" rc=0
+  local -a target_env=(-u TARGET_HOME)
+  [[ $EUID -ne 0 ]] || target_env=(TARGET_HOME="$home")
+
+  rm -rf -- "$root"
+  mkdir -p "$owner_dir" "$home" "$getty_dir" || return 1
+  trap 'chmod -R u+rwx -- "$root" 2>/dev/null || true' EXIT
+  chmod 755 -- "$owner_dir" || return 1
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf '%s\n' '#%PAM-1.0' >"$root/login" || return 1
+  # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$dropin" || return 1
+
+  run_un_acct_dry() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      "${target_env[@]}" \
+      HOME="$home" \
+      PATH="$status_getent_bin:$PATH" \
+      STUB_AUTOLOGIN_GETENT="$mode" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$root/login" \
+      GNOME_SESSION_TYPE_DEST="$root/missing-gnome" \
+      PAM_KEYRING_STATE="$root/missing-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/missing-base" \
+      DM_STATE_FILE="$root/missing-dm" \
+      DISPLAY_MANAGER_LINK="$root/missing-dm-link" \
+      OVERRIDE_DIR="$getty_dir" \
+      POLKIT_RULE="$root/missing-polkit" \
+      bash "$REPO_ROOT/uninstall.sh" "$@"
+  }
+
+  rc=0
+  txt_out="$(run_un_acct_dry --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$txt_out" != *"Would disable TTY1 autologin (remove $dropin)."* ||
+    "$txt_out" == *"autologin account"* ]]; then
+    echo "dry-run ($mode) failed: rc=$rc out=$txt_out"
+    return 1
+  fi
+
+  rc=0
+  json_out="$(run_un_acct_dry --dry-run --json 2>"$err_f")" || rc=$?
+  if [[ $rc -ne 0 || -s "$err_f" || "$json_out" != *"Would disable TTY1 autologin"* ||
+    "$json_out" == *"autologin account"* ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+dropin = sys.argv[2]
+assert d["mode"] == "uninstall-dry-run", d
+assert d["needs_root"] is False, d
+assert d["autologin"]["status"] == "disable", d["autologin"]
+assert d["autologin"]["remove_files"] == [dropin], d["autologin"]
+assert any("Would disable TTY1 autologin" in a for a in d["actions"]), d["actions"]
+assert d["warnings"] == [], d["warnings"]
+assert not any("autologin account" in w for w in d["warnings"]), d["warnings"]
+assert not any("autologin account" in n for n in d["notes"]), d["notes"]
+assert not any(n.startswith("Note:") for n in d["notes"]), d["notes"]
+' "$json_out" "$dropin"; then
+    echo "dry-run --json ($mode) failed: rc=$rc err=$(cat "$err_f") out=$json_out"
+    return 1
+  fi
+
+  # Other autologin probe notes (such as an unreadable foreign drop-in) still pass through to dry_note.
+  if [[ "$mode" == rc3 && $EUID -ne 0 ]]; then
+    local unread_dropin="$getty_dir/00-unreadable.conf"
+    printf '[Service]\n' >"$unread_dropin" || return 1
+    chmod 000 -- "$unread_dropin" || return 1
+
+    rc=0
+    txt_out="$(run_un_acct_dry --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$txt_out" != *"Would disable TTY1 autologin (remove $dropin)."* ||
+      "$txt_out" != *"Note: cannot read $unread_dropin;"* ||
+      "$txt_out" == *"autologin account"* ]]; then
+      echo "dry-run ($mode + unreadable) failed: rc=$rc out=$txt_out"
+      return 1
+    fi
+
+    rc=0
+    json_out="$(run_un_acct_dry --dry-run --json 2>"$err_f")" || rc=$?
+    if [[ $rc -ne 0 || -s "$err_f" || "$json_out" == *"autologin account"* ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+unread = sys.argv[2]
+assert d["needs_root"] is True, d
+assert any("Would disable TTY1 autologin" in a for a in d["actions"]), d["actions"]
+assert not any("autologin account" in w for w in d["warnings"]), d["warnings"]
+assert not any("autologin account" in n for n in d["notes"]), d["notes"]
+assert any(f"Note: cannot read {unread};" in n for n in d["notes"]), d["notes"]
+' "$json_out" "$unread_dropin"; then
+      echo "dry-run --json ($mode + unreadable) failed: rc=$rc err=$(cat "$err_f") out=$json_out"
+      return 1
+    fi
+  fi
+)
+for un_acct_mode in missing rc3; do
+  if un_acct_out="$(uninstall_dry_run_autologin_account_case "$un_acct_mode" 2>&1)"; then
+    pass "uninstall.sh --dry-run and --dry-run --json disable TTY1 autologin without account messages ($un_acct_mode)"
+  else
+    fail "uninstall.sh --dry-run autologin account ($un_acct_mode): $un_acct_out"
+  fi
+  rm -rf "$TMP_DIR/uninstall_dry_run_autologin_account_$un_acct_mode"
+done

@@ -246,8 +246,8 @@ preview_shared_uninstall() {
       local autologin_probe status_line remove_file skip_warn
       autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
       while IFS= read -r status_line || [[ -n "$status_line" ]]; do
+        # Uninstall removes the autologin drop-ins, so a later ExecStart= or an unusable or unverifiable account no longer matters.
         if [[ "$status_line" == Warning:* ]]; then
-          # Uninstall removes the autologin drop-ins, so a later ExecStart= or an unusable account no longer matters.
           if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ||
             "$status_line" == "Warning: autologin account "* ]]; then
             continue
@@ -262,6 +262,9 @@ preview_shared_uninstall() {
           [[ $skip_warn -eq 1 ]] && continue
           dry_warn_out "$status_line"
         elif [[ "$status_line" == Note:* ]]; then
+          if [[ "$status_line" == "Note: could not verify autologin account "* ]]; then
+            continue
+          fi
           dry_note "$status_line"
           if [[ "$status_line" == "Note: cannot read "* || "$status_line" == *"with sudo"* ]]; then
             DRY_NEEDS_ROOT=true
