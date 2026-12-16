@@ -141,6 +141,13 @@ for gnome_marker_const in GNOME_PAM_MARKER GNOME_PAM_TTY_GATE GNOME_PAM_ENV_LINE
     gnome_marker_errors+=("${gnome_marker_const}:entry-script-mismatch")
   fi
 done
+# fixtures.sh exports GNOME_SESSION_TYPE_DEST (declare -rx), so pin its default declaration outside the loop.
+gnome_dest_install="$(sed -n '/^readonly GNOME_SESSION_TYPE_DEST=/p' "$REPO_ROOT/install.sh")"
+gnome_dest_uninstall="$(sed -n '/^readonly GNOME_SESSION_TYPE_DEST=/p' "$REPO_ROOT/uninstall.sh")"
+if [[ -z "$gnome_dest_install" || "$gnome_dest_install" == *$'\n'* ||
+  "$gnome_dest_install" != "$gnome_dest_uninstall" ]]; then
+  gnome_marker_errors+=("GNOME_SESSION_TYPE_DEST:entry-script-mismatch")
+fi
 if [[ -z "${GNOME_PAM_ENV_LINE-}" || "${GNOME_PAM_ENV_LINE-}" != *"conffile=${GNOME_SESSION_TYPE_DEST-}" ]]; then
   gnome_marker_errors+=("env-line-dest-mismatch")
 fi
