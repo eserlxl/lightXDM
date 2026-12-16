@@ -343,7 +343,7 @@ if [[ $status_active_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_active_out" != *"PAM keyring record: gnome"* ||
   "$status_active_out" != *"PAM keyring ($status_cmd_dir/active_login): configured (gnome)"* ||
   "$status_active_out" != *"PAM GNOME session type: configured ($status_cmd_dir/state/gnome-session-type.conf)"* ||
-  "$status_active_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"* ||
+  "$status_active_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"--pam-only --take-pacnew --dry-run"* ||
   "$status_active_out" != *"getty@tty1.service: masked"* ||
   "$status_active_out" != *"Disabled display managers: lightdm.service (re-enabled)"* ||
   "$status_active_out" != *"TTY1 autologin: enabled for statususer"* ]]; then
@@ -413,7 +413,7 @@ for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_upd
   status_update_rc=$?
   set -e
   if [[ $status_update_rc -ne 0 ||
-    "$status_update_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"(run $status_update_expect"* ]]; then
+    "$status_update_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"(run $status_update_expect"*"--pam-only --take-pacnew --dry-run)"* ]]; then
     status_cmd_report+=" [pacnew $status_update_name: rc=$status_update_rc, out=$status_update_out]"
   fi
   if [[ "$status_update_name" == *without-update && "$status_update_out" == *"run lightxdm-update"* ]]; then
@@ -10086,7 +10086,7 @@ else
 fi
 rm -rf "$TMP_DIR/crash_window_cli"
 
-# --- Table-driven exclusive-mode allowlist verdicts (all 22 modes x all 36 parse_install_args options) ---
+# --- Table-driven exclusive-mode allowlist verdicts (all 22 modes x all 37 parse_install_args options) ---
 exclusive_mode_verdicts_case() (
   local root="$TMP_DIR/exclusive_mode_verdicts"
   local fixture="$REPO_ROOT/tests/cases/cli-exclusive-mode-verdicts.tsv"

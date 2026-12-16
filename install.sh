@@ -60,9 +60,28 @@ DESKTOP_USER=""
 
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
-  local de="$1" no_keyring="$2" keyring="$3" real_user="$4"
+  local de="$1" no_keyring="$2" keyring="$3" real_user="$4" take_pacnew="${5:-0}"
   printf '%s\n' "$OWNER_NOTE"
   printf 'Desktop: %s (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)\n' "$de"
+  # shellcheck disable=SC2034  # PAM_PREVIEW_LOGIN_SRC and UPDATE_LOGIN_SUM are read by lib/pam.sh previews
+  local PAM_PREVIEW_LOGIN_SRC="" UPDATE_LOGIN_SUM=""
+  if [[ $take_pacnew -eq 1 ]]; then
+    local takeover_out="" takeover_rc=0
+    takeover_out="$(login_pacnew_takeover_check 1)" || takeover_rc=$?
+    if [[ $takeover_rc -eq 0 ]]; then
+      printf 'Would replace %s with %s.pacnew\n' "$LOGIN_FILE" "$LOGIN_FILE"
+      PAM_PREVIEW_LOGIN_SRC="${LOGIN_FILE}.pacnew"
+      UPDATE_LOGIN_SUM="$(set -o pipefail; read_pam_backup_file "${LOGIN_FILE}.pacnew" 1 2>/dev/null | sha256sum)" || UPDATE_LOGIN_SUM=""
+      UPDATE_LOGIN_SUM="${UPDATE_LOGIN_SUM%% *}"
+    elif [[ $takeover_rc -eq 1 ]]; then
+      log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+      [[ -z "$takeover_out" ]] || printf '%s\n' "$takeover_out" >&2
+      return 1
+    else
+      log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+      return 1
+    fi
+  fi
   if [[ $no_keyring -eq 1 ]]; then
     printf 'PAM keyring: skipped (--no-keyring)\n'
   else
@@ -729,6 +748,11 @@ Options:
                     managers change, and the saved choices only record the keyring it turns on when
                     targeting the saved desktop (with --no-keyring, only GNOME's block).
                     An explicit built-in --de with --no-keyring works without a home directory
+  --take-pacnew     with --pam-only, replace /etc/pam.d/login with /etc/pam.d/login.pacnew and remove
+                    the .pacnew before putting lightXDM's lines back, only when the login file differs
+                    from its original backup (or recorded base) solely by lightXDM's lines; refuses with
+                    a diff or reason otherwise (preview with --pam-only --take-pacnew --dry-run).
+                    Verifies .pacnew against the owning package's mtree sha256 and keeps the previous login file at /etc/pam.d/login.lightxdm-pre-pacnew
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
                     stale-non-gnome in --json when a current-user GNOME block remains on a non-GNOME desktop), disabled
                     display managers and TTY1 autologin status without sudo or changes (use alone, or with --json)
@@ -1024,6 +1048,10 @@ EOF
         ;;
       --pam-only)
         pam_only=1
+        shift
+        ;;
+      --take-pacnew)
+        take_pacnew=1
         shift
         ;;
       --init-template)
@@ -1467,10 +1495,11 @@ install_main() {
   local install_session_template_exists=0
   local INSTALL_SESSION_GNOME_TEMPLATE=""
   local pam_only=0
+  local take_pacnew=0
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--no-keyring] [--autologin|--password-login] [--update] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1793,8 +1822,14 @@ install_main() {
     exit 1
   fi
 
+  if [[ $take_pacnew -eq 1 && $pam_only -eq 0 ]]; then
+    log "--take-pacnew requires --pam-only."
+    echo "$usage" >&2
+    exit 1
+  fi
+
   if [[ $pam_only -eq 1 ]]; then
-    if ! only_options_seen --pam-only --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
+    if ! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
       log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session."
       echo "$usage" >&2
       exit 1
@@ -2108,7 +2143,7 @@ install_main() {
       if [[ $no_keyring -eq 0 && -z "$pam_only_keyring" ]]; then
         pam_only_keyring="$(_resolve_password_keyring_backend "$de" "" 1)"
       fi
-      preview_pam_only "$de" "$no_keyring" "$pam_only_keyring" "$real_user"
+      preview_pam_only "$de" "$no_keyring" "$pam_only_keyring" "$real_user" "$take_pacnew"
       return $?
     elif [[ -n "$install_session" ]]; then
       local mode_label="x11" template_action="create" preview_rc=0 preview_tmpl_dir=""
@@ -2198,10 +2233,114 @@ install_main() {
     elif [[ $no_keyring -eq 0 ]]; then
       keyring="$(_resolve_password_keyring_backend "$de" "$keyring" 0)" || exit 1
     fi
-    check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
+    if [[ $pam_only -eq 0 || $take_pacnew -eq 0 ]]; then
+      check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
+    fi
   fi
 
   if [[ $pam_only -eq 1 ]]; then
+    local UPDATE_LOGIN_SUM=""
+    if [[ $take_pacnew -eq 1 ]]; then
+      local takeover_out="" takeover_rc=0 pacnew_src="${LOGIN_FILE}.pacnew" pacnew_tmp="" pacnew_sum=""
+      local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target="" rollback_staged=""
+      takeover_out="$(login_pacnew_takeover_check 0)" || takeover_rc=$?
+      if [[ $takeover_rc -eq 1 ]]; then
+        log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+        [[ -z "$takeover_out" ]] || printf '%s\n' "$takeover_out" >&2
+        return 1
+      elif [[ $takeover_rc -ne 0 ]]; then
+        log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+        return 1
+      fi
+      backup_login_pam_file --check || return 1
+      check_login_pam_edit_dirs || return 1
+      check_install_pam_state_target "$PAM_LOGIN_BASE_STATE" || return 1
+      check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
+      if [[ -L "$rollback_copy" ]] || { pam_path_needs_sudo "$rollback_copy" 2 && sudo test -L "$rollback_copy"; }; then
+        log "ERROR: $rollback_copy is a symlink; refusing to write rollback copy before changing $LOGIN_FILE."
+        return 1
+      fi
+      if [[ -e "$rollback_copy" && ! -f "$rollback_copy" ]] ||
+        { pam_path_needs_sudo "$rollback_copy" 2 && sudo test -e "$rollback_copy" && ! sudo test -f "$rollback_copy"; }; then
+        log "ERROR: $rollback_copy is not a regular file; refusing to write rollback copy before changing $LOGIN_FILE."
+        return 1
+      fi
+      if [[ -r "$pacnew_src" ]]; then
+        pacnew_sum="$(sha256sum <"$pacnew_src")" || return 1
+      else
+        pacnew_tmp="$(mktemp)" || return 1
+        if ! read_pam_backup_file "$pacnew_src" 0 >"$pacnew_tmp"; then
+          rm -f -- "$pacnew_tmp"
+          return 1
+        fi
+        pacnew_sum="$(sha256sum <"$pacnew_tmp")" || { rm -f -- "$pacnew_tmp"; return 1; }
+        pacnew_src="$pacnew_tmp"
+      fi
+      if [[ $no_keyring -eq 1 ]] && needs_gnome_session_type "$de" &&
+        ! grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_src"; then
+        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        log "ERROR: No session line in ${LOGIN_FILE}.pacnew; lightXDM will not change $LOGIN_FILE."
+        return 1
+      fi
+      pacnew_sum="${pacnew_sum%% *}"
+      # Publish only the bytes the packaged checksum vouches for: the file is read again here, after the check.
+      local PACKAGED_LOGIN_SHA256="" PACKAGED_LOGIN_MTREE="" PACKAGED_LOGIN_REASON=""
+      if ! packaged_login_pam_sha256 || [[ "$pacnew_sum" != "$PACKAGED_LOGIN_SHA256" ]]; then
+        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        log "Refusing --take-pacnew: ${LOGIN_FILE}.pacnew changed after the check and no longer matches the packaged checksum${PACKAGED_LOGIN_MTREE:+ in $PACKAGED_LOGIN_MTREE}."
+        return 1
+      fi
+      rollback_dir_target="$rollback_copy"
+      [[ "$rollback_dir_target" == */* ]] || rollback_dir_target="./$rollback_dir_target"
+      if ! rollback_staged="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
+        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
+        return 1
+      fi
+      if ! sudo cp -p -- "$LOGIN_FILE" "$rollback_staged" || ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
+        sudo rm -f -- "$rollback_staged" 2>/dev/null || true
+        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
+        return 1
+      fi
+      if ! publish_login_pam_file edit "$pacnew_src" sudo; then
+        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        pam_write_failed
+        return 1
+      fi
+      [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+      local post_write_ok=1 post_write_problem="" post_write_reason=""
+      if ! post_write_problem="$(set -o pipefail; read_pam_file "$LOGIN_FILE" 0 | pam_auth_stack_problem)"; then
+        post_write_ok=0
+        post_write_reason="could not re-read $LOGIN_FILE"
+      elif [[ -n "$post_write_problem" ]]; then
+        post_write_ok=0
+        post_write_reason="$LOGIN_FILE is $post_write_problem"
+      fi
+      if [[ $post_write_ok -eq 0 ]]; then
+        local restore_src="$rollback_copy" restore_tmp="" restore_ok=1
+        if [[ ! -r "$restore_src" ]]; then
+          restore_tmp="$(mktemp)" || restore_ok=0
+          if [[ $restore_ok -eq 1 ]] && ! read_pam_backup_file "$rollback_copy" 0 >"$restore_tmp"; then
+            restore_ok=0
+          fi
+          restore_src="$restore_tmp"
+        fi
+        if [[ $restore_ok -eq 1 ]] && ! publish_login_pam_file edit "$restore_src" sudo; then
+          restore_ok=0
+        fi
+        [[ -z "$restore_tmp" ]] || rm -f -- "$restore_tmp"
+        if [[ $restore_ok -eq 1 ]]; then
+          log "ERROR: Post-write check failed ($post_write_reason); restored $LOGIN_FILE from $rollback_copy and kept ${LOGIN_FILE}.pacnew."
+        else
+          log "ERROR: Post-write check failed ($post_write_reason) and restoring $LOGIN_FILE from $rollback_copy failed; ${LOGIN_FILE}.pacnew was kept."
+        fi
+        return 1
+      fi
+      sudo rm -f -- "${LOGIN_FILE}.pacnew" || return 1
+      log "Replaced $LOGIN_FILE with ${LOGIN_FILE}.pacnew and removed ${LOGIN_FILE}.pacnew (previous file kept at $rollback_copy)."
+      UPDATE_LOGIN_SUM="$pacnew_sum"
+    fi
     if [[ $no_keyring -eq 1 ]]; then
       log "Skipping keyring PAM configuration (--no-keyring)."
     else
@@ -2209,6 +2348,9 @@ install_main() {
       update_install_choices_keyring "$keyring" 0 "$de" || return 1
     fi
     configure_gnome_session_type "$de" "$real_user"
+    if [[ $take_pacnew -eq 1 ]]; then
+      record_login_base || return 1
+    fi
     log "Done (--pam-only): only $LOGIN_FILE and GNOME's session-type file were set up; packages, dotfiles and display managers are unchanged, and the saved choices change only to record the keyring now in use."
     return 0
   fi

@@ -1337,7 +1337,7 @@ show_install_status() {
     elif [[ $pacnew_replaced -eq 1 ]]; then
       printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
     else
-      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
+      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)"
     fi
   fi
   if [[ "$getty_state" == masked ]]; then

@@ -1985,7 +1985,7 @@ for doc_log_case in "silent-upgrade|c+1:upgraded" "logged-merge|b+50:pacnew b+50
   doc_out="$(PACMAN_LOG_FILE="$doctor_dir/pacman.log" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   if [[ "$doc_log_case" == silent-upgrade\|* ]]; then
     if [[ $doc_rc -ne 1 || "$doc_out" == *"appears replaced by package upgrade"* ||
-      "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ]]; then
+      "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: "*"install.sh --pam-only --take-pacnew --dry-run)"* ]]; then
       doctor_ok=0
       doctor_report+=" pacnew-replaced-${doc_log_case%%|*} rc=$doc_rc out=[$doc_out];"
     fi
@@ -2065,7 +2065,7 @@ sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/p
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 ||
-  "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines)"* ||
+  "$doc_out" != *"PAM .pacnew: WARN ($doctor_etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: "*"install.sh --pam-only --take-pacnew --dry-run)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" pacnew-waiting-keyring-xfce rc=$doc_rc out=[$doc_out];"

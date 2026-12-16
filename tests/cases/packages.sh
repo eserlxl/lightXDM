@@ -2695,15 +2695,15 @@ for note_case in "none|||" "pacnew-only|pacnew||" "record-only||record|" "gnome-
   set -e
   case "$note_name" in
     both-keyring)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login again."* &&
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login again."*"--pam-only --take-pacnew --dry-run"* &&
         "$note_out" != *"GNOME"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-gnome)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"GNOME starts on Wayland on TTY1 again."* &&
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"GNOME starts on Wayland on TTY1 again."*"--pam-only --take-pacnew --dry-run"* &&
         "$note_out" != *"keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-all)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."* ]] ||
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."*"--pam-only --take-pacnew --dry-run"* ]] ||
         note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     *)

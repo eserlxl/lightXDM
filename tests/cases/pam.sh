@@ -388,3 +388,527 @@ if [[ $pam_pwless_nk_dry_rc -eq 0 && $pam_pwless_nk_live_rc -eq 0 &&
 else
   fail "configure_pam --no-keyring password-less warning (rcs=$pam_pwless_nk_dry_rc/$pam_pwless_nk_live_rc/$pam_pwless_nk_pam_dry_rc/$pam_pwless_nk_pam_live_rc)"
 fi
+
+# Case 8e: --pam-only --take-pacnew safely takes over /etc/pam.d/login.pacnew only when no user edits exist
+pam_tp_dir="$(mktemp -d "$TMP_DIR/pam_take_pacnew.XXXXXX")"
+pam_tp_home="$pam_tp_dir/home"
+pam_tp_state="$pam_tp_dir/state"
+pam_tp_etc="$pam_tp_dir/etc"
+pam_tp_pacman_db="$pam_tp_dir/pacman_db"
+pam_tp_bin="$pam_tp_dir/bin"
+pam_tp_sudo_log="$pam_tp_dir/sudo.log"
+mkdir -p "$pam_tp_bin"
+cat >"$pam_tp_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PAM_TP_SUDO_LOG:-/dev/null}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+[[ $# -gt 0 ]] || exit 0
+if [[ "${PAM_TP_SUDO_CORRUPT:-0}" == 1 && -n "${LOGIN_FILE:-}" && -n "${PAM_TP_SUDO_LOG:-}" ]]; then
+  corrupt_mark="${PAM_TP_SUDO_LOG}.corrupted"
+  if [[ ! -e "$corrupt_mark" ]]; then
+    case "${1:-}" in
+      mv | cp | install | tee)
+        if [[ "${!#}" == "$LOGIN_FILE" ]]; then
+          "$@"
+          rc=$?
+          if [[ $rc -eq 0 ]]; then
+            : >"$LOGIN_FILE"
+            : >"$corrupt_mark"
+          fi
+          exit "$rc"
+        fi
+        ;;
+    esac
+  fi
+fi
+exec "$@"
+EOF
+cat >"$pam_tp_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:1000::%s:/bin/bash\n' "${2:-testuser}" "$EUID" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$pam_tp_bin/sudo" "$pam_tp_bin/getent"
+
+write_tp_pacnew() {
+  local dest="$1" tag="${2:-updated util-linux}"
+  cat >"$dest" <<EOF
+#%PAM-1.0
+# $tag
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+EOF
+}
+
+write_tp_mtree() {
+  local target_file="${1:-$pam_tp_etc/pam.d/login.pacnew}"
+  local owner="${2:-util-linux}"
+  local version="${3:-2.41.3-1}"
+  local entry_path="${4:-./${pam_tp_etc#/}/pam.d/login}"
+  local digest=""
+  digest="$(sha256sum <"$target_file" | awk '{print $1}')"
+  mkdir -p "$pam_tp_pacman_db/local/${owner}-${version}"
+  {
+    printf '#mtree\n'
+    printf '/set type=file uid=0 gid=0 mode=644\n'
+    printf '%s time=1789991670.0 size=%s sha256digest=%s\n' \
+      "$entry_path" "$(stat -c %s -- "$target_file")" "$digest"
+  } | gzip -c >"$pam_tp_pacman_db/local/${owner}-${version}/mtree"
+}
+
+reset_pam_tp_fixture() {
+  rm -rf "$pam_tp_home" "$pam_tp_state" "$pam_tp_etc" "$pam_tp_pacman_db" "$pam_tp_sudo_log" "$pam_tp_sudo_log.corrupted"
+  mkdir -p "$pam_tp_home" "$pam_tp_state" "$pam_tp_etc/pam.d" "$pam_tp_etc/lightxdm" \
+    "$pam_tp_etc/getty@tty1.service.d" "$pam_tp_etc/systemd/system"
+  chmod 755 "$pam_tp_etc/lightxdm"
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$pam_tp_etc/lightxdm/owner-uid"
+  chmod 644 "$pam_tp_etc/lightxdm/owner-uid"
+  write_stock_login "$pam_tp_etc/pam.d/login.lightxdm.bak"
+  cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login"
+  printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_etc/pam.d/login"
+  write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "updated util-linux v2"
+  write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.3-1"
+}
+
+run_pam_tp_install() {
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+    HOME="$pam_tp_home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$pam_tp_state" \
+    MACHINE_OWNER_FILE="$pam_tp_etc/lightxdm/owner-uid" \
+    LOGIN_FILE="$pam_tp_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$pam_tp_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$pam_tp_etc/lightxdm/disabled-display-managers" \
+    DISPLAY_MANAGER_LINK="$pam_tp_etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$pam_tp_etc/getty@tty1.service.d" \
+    PACMAN_DB_DIR="$pam_tp_pacman_db" \
+    STUB_PACMAN_OWNER="${STUB_PACMAN_OWNER-util-linux}" \
+    STUB_PACMAN_VERSION="${STUB_PACMAN_VERSION-2.41.3-1}" \
+    PAM_TP_SUDO_LOG="$pam_tp_sudo_log" \
+    PATH="$pam_tp_bin:$STUB_BIN:$PATH" \
+    bash "$REPO_ROOT/install.sh" "$@"
+}
+
+# (a) & (i) Clean takeover: login becomes .pacnew + lightXDM lines, mode preserved, .pacnew gone,
+# rollback copy equals pre-run login file with the same mode, pam-login-base holds new checksum,
+# login_file_replaced_by_package returns false against new base, and a second takeover succeeds
+# against pam-login-base (plus backup lacking a trailing newline).
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/v2"
+cp -- "$pam_tp_dir/v2" "$pam_tp_dir/v2_expected"
+printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_dir/v2_expected"
+pam_tp_v2_sum="$(sha256sum <"$pam_tp_dir/v2" | awk '{print $1}')"
+chmod 640 "$pam_tp_etc/pam.d/login"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/a_pre_login"
+pam_tp_a_rc=0
+pam_tp_a_out="$(STUB_PACMAN_STOCK="$pam_tp_dir/v2" run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_a_rc=$?
+pam_tp_a_mode="$(stat -c %a -- "$pam_tp_etc/pam.d/login")"
+pam_tp_a_rollback_mode="$(stat -c %a -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" 2>/dev/null || true)"
+pam_tp_a_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+pam_tp_a_ok=0
+if [[ $pam_tp_a_rc -eq 0 && "$pam_tp_a_mode" == 640 && "$pam_tp_a_base" == "$pam_tp_v2_sum" &&
+  ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+  -f "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -L "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" &&
+  "$pam_tp_a_rollback_mode" == 640 &&
+  "$pam_tp_a_out" == *"previous file kept at $pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"* ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/v2_expected" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/a_pre_login"; then
+  pam_tp_a_ok=1
+fi
+pam_tp_a_replaced_rc=0
+(
+  # Simulate later hand-removal of lightXDM's lines back to the taken-over v2 packaged file:
+  # login_file_replaced_by_package must return false (1) against the recorded pam-login-base.
+  cp -- "$pam_tp_dir/v2" "$pam_tp_dir/v2_check"
+  cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_dir/v2_check.lightxdm.bak"
+  env LOGIN_FILE="$pam_tp_dir/v2_check" \
+    PAM_LOGIN_BASE_STATE="$pam_tp_etc/lightxdm/pam-login-base" \
+    STUB_PACMAN_OWNER=util-linux \
+    STUB_PACMAN_STOCK="$pam_tp_dir/v2" \
+    PATH="$pam_tp_bin:$STUB_BIN:$PATH" \
+    bash -c 'source "$1/install.sh" && login_file_replaced_by_package 0' _ "$REPO_ROOT"
+) || pam_tp_a_replaced_rc=$?
+# Second takeover against pam-login-base (v2 -> v3)
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/a2_pre_login"
+write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "updated util-linux v3"
+write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.4-1"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/v3"
+cp -- "$pam_tp_dir/v3" "$pam_tp_dir/v3_expected"
+printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_dir/v3_expected"
+pam_tp_v3_sum="$(sha256sum <"$pam_tp_dir/v3" | awk '{print $1}')"
+pam_tp_a2_rc=0
+pam_tp_a2_out="$(STUB_PACMAN_VERSION="2.41.4-1" run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_a2_rc=$?
+pam_tp_a2_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+pam_tp_a2_ok=0
+if [[ $pam_tp_a2_rc -eq 0 && "$pam_tp_a2_base" == "$pam_tp_v3_sum" &&
+  ! -e "$pam_tp_etc/pam.d/login.pacnew" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/v3_expected" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/a2_pre_login"; then
+  pam_tp_a2_ok=1
+fi
+# Trailing-newline-tolerant backup match (backup without final newline)
+reset_pam_tp_fixture
+head -c -1 -- "$pam_tp_etc/pam.d/login.lightxdm.bak" >"$pam_tp_dir/bak_nonl"
+mv -- "$pam_tp_dir/bak_nonl" "$pam_tp_etc/pam.d/login.lightxdm.bak"
+pam_tp_anl_rc=0
+pam_tp_anl_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_anl_rc=$?
+if [[ $pam_tp_a_ok -eq 1 && $pam_tp_a_replaced_rc -ne 0 && $pam_tp_a2_ok -eq 1 &&
+  $pam_tp_anl_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/v2_expected"; then
+  pass "--pam-only --take-pacnew replaces login with .pacnew, keeps rollback copy, re-adds lines, removes .pacnew, and records pam-login-base"
+else
+  fail "--pam-only --take-pacnew clean takeover (ok=$pam_tp_a_ok/$pam_tp_a2_ok rc=$pam_tp_a_rc/$pam_tp_a2_rc/$pam_tp_anl_rc mode=$pam_tp_a_mode rollback_mode=$pam_tp_a_rollback_mode base=$pam_tp_a_base vs $pam_tp_v2_sum base2=$pam_tp_a2_base vs $pam_tp_v3_sum replaced_rc=$pam_tp_a_replaced_rc out=$pam_tp_a_out / $pam_tp_a2_out / $pam_tp_anl_out)"
+fi
+
+# (b) User edit outside lightXDM's lines: refuses, prints unified diff + pacdiff + lightxdm-update, files byte-identical
+reset_pam_tp_fixture
+printf '# user custom pam rule\n' >>"$pam_tp_etc/pam.d/login"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"
+pam_tp_b_dry_rc=0
+pam_tp_b_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_b_dry_rc=$?
+pam_tp_b_dry_sudo_empty=1
+[[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_b_dry_sudo_empty=0
+pam_tp_b_rc=0
+pam_tp_b_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_b_rc=$?
+if [[ $pam_tp_b_dry_rc -ne 0 && $pam_tp_b_dry_sudo_empty -eq 1 && $pam_tp_b_rc -ne 0 &&
+  "$pam_tp_b_dry_out" == *"--- "* && "$pam_tp_b_dry_out" == *"+++ "* && "$pam_tp_b_dry_out" == *"+# user custom pam rule"* &&
+  "$pam_tp_b_out" == *"--- "* && "$pam_tp_b_out" == *"+++ "* && "$pam_tp_b_out" == *"+# user custom pam rule"* &&
+  "$pam_tp_b_out" == *"pacdiff"* && "$pam_tp_b_out" == *"lightxdm-update"* &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"; then
+  pass "--pam-only --take-pacnew refuses user edits outside lightXDM lines with diff and leaves files byte-identical"
+else
+  fail "--pam-only --take-pacnew user edit refusal (dry_rc=$pam_tp_b_dry_rc live_rc=$pam_tp_b_rc dry_sudo_empty=$pam_tp_b_dry_sudo_empty dry=$pam_tp_b_dry_out live=$pam_tp_b_out)"
+fi
+
+# (c) Missing, symlinked, or unreadable backup: refuses with "cannot tell" and leaves files unchanged
+reset_pam_tp_fixture
+rm -f -- "$pam_tp_etc/pam.d/login.lightxdm.bak"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/c_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/c_pacnew_orig"
+pam_tp_c_dry_rc=0
+pam_tp_c_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_c_dry_rc=$?
+pam_tp_c_dry_sudo_empty=1
+[[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_c_dry_sudo_empty=0
+pam_tp_c_rc=0
+pam_tp_c_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_c_rc=$?
+# Symlink backup refusal
+ln -s "$pam_tp_dir/c_login_orig" "$pam_tp_etc/pam.d/login.lightxdm.bak"
+pam_tp_csym_rc=0
+pam_tp_csym_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_csym_rc=$?
+rm -f -- "$pam_tp_etc/pam.d/login.lightxdm.bak"
+pam_tp_cunr_ok=1
+if [[ $EUID -ne 0 ]]; then
+  write_stock_login "$pam_tp_etc/pam.d/login.lightxdm.bak"
+  chmod 000 "$pam_tp_etc/pam.d/login.lightxdm.bak"
+  : >"$pam_tp_sudo_log"
+  pam_tp_cunr_dry_rc=0
+  pam_tp_cunr_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_cunr_dry_rc=$?
+  pam_tp_cunr_live_rc=0
+  pam_tp_cunr_live_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_cunr_live_rc=$?
+  chmod 644 "$pam_tp_etc/pam.d/login.lightxdm.bak"
+  if [[ $pam_tp_cunr_dry_rc -ne 0 && "$pam_tp_cunr_dry_out" == *"cannot tell"* && "$pam_tp_cunr_dry_out" == *"needs root"* &&
+    $pam_tp_cunr_live_rc -ne 0 && "$pam_tp_cunr_live_out" == *"cannot tell"* ]]; then
+    :
+  else
+    pam_tp_cunr_ok=0
+  fi
+fi
+if [[ $pam_tp_c_dry_rc -ne 0 && $pam_tp_c_dry_sudo_empty -eq 1 && $pam_tp_c_rc -ne 0 &&
+  "$pam_tp_c_dry_out" == *"cannot tell"* && "$pam_tp_c_out" == *"cannot tell"* &&
+  "$pam_tp_c_out" == *"pacdiff"* && "$pam_tp_c_out" == *"lightxdm-update"* &&
+  $pam_tp_csym_rc -ne 0 && "$pam_tp_csym_out" == *"cannot tell"* && $pam_tp_cunr_ok -eq 1 &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/c_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/c_pacnew_orig"; then
+  pass "--pam-only --take-pacnew refuses missing, symlinked, or unreadable backup with cannot tell"
+else
+  fail "--pam-only --take-pacnew missing/unreadable backup (dry_rc=$pam_tp_c_dry_rc live_rc=$pam_tp_c_rc sym_rc=$pam_tp_csym_rc unr_ok=$pam_tp_cunr_ok dry=$pam_tp_c_dry_out live=$pam_tp_c_out sym=$pam_tp_csym_out)"
+fi
+
+# (d) --dry-run on a clean takeover: previews replacement and lines to add, no writes, no sudo;
+# also --take-pacnew without --pam-only is refused without sudo.
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/d_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/d_pacnew_orig"
+pam_tp_d_rc=0
+pam_tp_d_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_d_rc=$?
+pam_tp_d_nopam_rc=0
+pam_tp_d_nopam_out="$(run_pam_tp_install --take-pacnew --de i3 2>&1)" || pam_tp_d_nopam_rc=$?
+if [[ $pam_tp_d_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
+  "$pam_tp_d_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
+  "$pam_tp_d_out" == *"$PAM_GNOME_KEYRING_AUTH"* && "$pam_tp_d_out" == *"$PAM_GNOME_KEYRING_SESSION"* &&
+  $pam_tp_d_nopam_rc -ne 0 && "$pam_tp_d_nopam_out" == *"--take-pacnew requires --pam-only"* &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/d_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/d_pacnew_orig"; then
+  pass "--pam-only --take-pacnew --dry-run writes nothing and invokes no sudo (and --take-pacnew requires --pam-only)"
+else
+  fail "--pam-only --take-pacnew --dry-run (rc=$pam_tp_d_rc nopam_rc=$pam_tp_d_nopam_rc sudo=$(cat "$pam_tp_sudo_log" 2>/dev/null) out=$pam_tp_d_out nopam=$pam_tp_d_nopam_out)"
+fi
+
+# (e) Invalid .pacnew: symlink, empty file, missing active auth rule, non-regular file (directory), or missing
+pam_tp_e_ok=1
+pam_tp_e_report=""
+for pam_tp_e_case in symlink empty noauth dir missing; do
+  reset_pam_tp_fixture
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/e_login_orig"
+  rm -rf -- "$pam_tp_etc/pam.d/login.pacnew"
+  case "$pam_tp_e_case" in
+    symlink)
+      write_tp_pacnew "$pam_tp_dir/e_target" "symlink target"
+      ln -s "$pam_tp_dir/e_target" "$pam_tp_etc/pam.d/login.pacnew"
+      pam_tp_e_want="symlink"
+      ;;
+    empty)
+      : >"$pam_tp_etc/pam.d/login.pacnew"
+      pam_tp_e_want="empty"
+      ;;
+    noauth)
+      printf '#%%PAM-1.0\n# no auth rule here\n%s\nsession include system-local-login\n' "$PAM_GNOME_KEYRING_AUTH" >"$pam_tp_etc/pam.d/login.pacnew"
+      pam_tp_e_want="missing an active authentication rule"
+      ;;
+    dir)
+      mkdir "$pam_tp_etc/pam.d/login.pacnew"
+      pam_tp_e_want="not a regular file"
+      ;;
+    missing)
+      pam_tp_e_want="does not exist"
+      ;;
+  esac
+  pam_tp_e_rc=0
+  pam_tp_e_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_e_rc=$?
+  if [[ $pam_tp_e_rc -eq 0 || "$pam_tp_e_out" != *"$pam_tp_e_want"* ||
+    "$pam_tp_e_out" != *"pacdiff"* || "$pam_tp_e_out" != *"lightxdm-update"* ||
+    -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" || -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/e_login_orig"; then
+    pam_tp_e_ok=0
+    pam_tp_e_report+=" [$pam_tp_e_case: rc=$pam_tp_e_rc out=$pam_tp_e_out]"
+  fi
+done
+if [[ $pam_tp_e_ok -eq 1 ]]; then
+  pass "--pam-only --take-pacnew refuses symlink, empty, auth-less, non-regular, and missing .pacnew without writes"
+else
+  fail "--pam-only --take-pacnew invalid .pacnew:$pam_tp_e_report"
+fi
+
+# (f) Complete 4-line GNOME block plus kwallet lines are both stripped (and an edited GNOME block is refused)
+reset_pam_tp_fixture
+cat >"$pam_tp_etc/pam.d/login" <<EOF
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+$GNOME_PAM_MARKER
+$GNOME_PAM_TTY_GATE
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$pam_tp_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+password   include      system-local-login
+$PAM_KWALLET_AUTH
+$PAM_KWALLET_SESSION
+EOF
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/f_v2"
+pam_tp_f_v2_sum="$(sha256sum <"$pam_tp_dir/f_v2" | awk '{print $1}')"
+pam_tp_f_rc=0
+pam_tp_f_out="$(run_pam_tp_install --pam-only --take-pacnew --de gnome 2>&1)" || pam_tp_f_rc=$?
+pam_tp_f_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+pam_tp_f_clean_ok=0
+if [[ $pam_tp_f_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+  "$pam_tp_f_base" == "$pam_tp_f_v2_sum" && -f "$pam_tp_etc/lightxdm/gnome-session-type.conf" ]] &&
+  grep -Fq -- '# updated util-linux v2' "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "$GNOME_PAM_MARKER" "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "$GNOME_PAM_TTY_GATE" "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser" "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$pam_tp_etc/lightxdm/gnome-session-type.conf" "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$pam_tp_etc/pam.d/login" &&
+  grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$pam_tp_etc/pam.d/login" &&
+  ! grep -q 'pam_kwallet5\.so' "$pam_tp_etc/pam.d/login"; then
+  pam_tp_f_clean_ok=1
+fi
+# Edited GNOME block (missing env line) must NOT be stripped and must refuse with diff
+reset_pam_tp_fixture
+cat >"$pam_tp_etc/pam.d/login" <<EOF
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+$GNOME_PAM_MARKER
+$GNOME_PAM_TTY_GATE
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    include      system-local-login
+password   include      system-local-login
+$PAM_KWALLET_AUTH
+$PAM_KWALLET_SESSION
+EOF
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f_edited_orig"
+pam_tp_f_edit_rc=0
+pam_tp_f_edit_out="$(run_pam_tp_install --pam-only --take-pacnew --de gnome 2>&1)" || pam_tp_f_edit_rc=$?
+if [[ $pam_tp_f_clean_ok -eq 1 && $pam_tp_f_edit_rc -ne 0 &&
+  "$pam_tp_f_edit_out" == *"+$GNOME_PAM_MARKER"* &&
+  "$pam_tp_f_edit_out" == *"pacdiff"* && "$pam_tp_f_edit_out" == *"lightxdm-update"* ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f_edited_orig" &&
+  [[ -f "$pam_tp_etc/pam.d/login.pacnew" ]]; then
+  pass "--pam-only --take-pacnew strips complete 4-line GNOME block plus kwallet lines and refuses an edited GNOME block"
+else
+  fail "--pam-only --take-pacnew GNOME+kwallet strip (clean_ok=$pam_tp_f_clean_ok rc=$pam_tp_f_rc edit_rc=$pam_tp_f_edit_rc base=$pam_tp_f_base vs $pam_tp_f_v2_sum out=$pam_tp_f_out edit_out=$pam_tp_f_edit_out)"
+fi
+
+# (g) .pacnew sha256 differs from packaged mtree digest: refuses live and in --dry-run, files byte-identical, no rollback copy
+reset_pam_tp_fixture
+write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "tampered util-linux v2"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/g_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/g_pacnew_orig"
+pam_tp_g_mtree="$pam_tp_pacman_db/local/util-linux-2.41.3-1/mtree"
+pam_tp_g_dry_rc=0
+pam_tp_g_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_g_dry_rc=$?
+pam_tp_g_dry_sudo_empty=1
+[[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_g_dry_sudo_empty=0
+pam_tp_g_rc=0
+pam_tp_g_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_g_rc=$?
+if [[ $pam_tp_g_dry_rc -ne 0 && $pam_tp_g_dry_sudo_empty -eq 1 && $pam_tp_g_rc -ne 0 &&
+  "$pam_tp_g_dry_out" == *"cannot tell:"*"does not match the packaged checksum in $pam_tp_g_mtree"* &&
+  "$pam_tp_g_out" == *"cannot tell:"*"does not match the packaged checksum in $pam_tp_g_mtree"* &&
+  "$pam_tp_g_out" == *"pacdiff"* && "$pam_tp_g_out" == *"lightxdm-update"* &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/g_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/g_pacnew_orig"; then
+  pass "--pam-only --take-pacnew refuses .pacnew whose sha256 differs from mtree digest (live and --dry-run)"
+else
+  fail "--pam-only --take-pacnew mtree digest mismatch (dry_rc=$pam_tp_g_dry_rc live_rc=$pam_tp_g_rc dry_sudo_empty=$pam_tp_g_dry_sudo_empty dry=$pam_tp_g_dry_out live=$pam_tp_g_out)"
+fi
+
+# (h) Missing mtree, missing line, missing digest, missing owner, or missing version refuses live and in --dry-run
+pam_tp_h_ok=1
+pam_tp_h_report=""
+for pam_tp_h_case in missing_mtree no_line no_digest no_owner no_version; do
+  reset_pam_tp_fixture
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/h_login_orig"
+  cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/h_pacnew_orig"
+  pam_tp_h_owner="util-linux"
+  pam_tp_h_ver="2.41.3-1"
+  case "$pam_tp_h_case" in
+    missing_mtree)
+      rm -f -- "$pam_tp_pacman_db/local/util-linux-2.41.3-1/mtree"
+      ;;
+    no_line)
+      write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.3-1" "./etc/other-file"
+      ;;
+    no_digest)
+      printf '#mtree\n./%s time=1789991670.0 size=10\n' "${pam_tp_etc#/}/pam.d/login" |
+        gzip -c >"$pam_tp_pacman_db/local/util-linux-2.41.3-1/mtree"
+      ;;
+    no_owner)
+      pam_tp_h_owner=""
+      ;;
+    no_version)
+      pam_tp_h_ver=""
+      ;;
+  esac
+  pam_tp_h_dry_rc=0
+  pam_tp_h_dry_out="$(STUB_PACMAN_OWNER="$pam_tp_h_owner" STUB_PACMAN_VERSION="$pam_tp_h_ver" run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_h_dry_rc=$?
+  pam_tp_h_dry_sudo_empty=1
+  [[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_h_dry_sudo_empty=0
+  pam_tp_h_rc=0
+  pam_tp_h_out="$(STUB_PACMAN_OWNER="$pam_tp_h_owner" STUB_PACMAN_VERSION="$pam_tp_h_ver" run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_h_rc=$?
+  if [[ $pam_tp_h_dry_rc -eq 0 || $pam_tp_h_dry_sudo_empty -ne 1 || $pam_tp_h_rc -eq 0 ||
+    "$pam_tp_h_dry_out" != *"cannot tell: no packaged checksum for $pam_tp_etc/pam.d/login"* ||
+    "$pam_tp_h_out" != *"cannot tell: no packaged checksum for $pam_tp_etc/pam.d/login"* ||
+    -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" || -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/h_login_orig" ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/h_pacnew_orig"; then
+    pam_tp_h_ok=0
+    pam_tp_h_report+=" [$pam_tp_h_case: dry_rc=$pam_tp_h_dry_rc live_rc=$pam_tp_h_rc dry=$pam_tp_h_dry_out live=$pam_tp_h_out]"
+  fi
+done
+if [[ $pam_tp_h_ok -eq 1 ]]; then
+  pass "--pam-only --take-pacnew refuses missing mtree, entry, digest, owner, or version without writes"
+else
+  fail "--pam-only --take-pacnew missing mtree/metadata:$pam_tp_h_report"
+fi
+
+# (j) Post-write failure restores previous login file, keeps .pacnew, and exits 1 (plus symlink/dir rollback refusal)
+reset_pam_tp_fixture
+chmod 640 "$pam_tp_etc/pam.d/login"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_pacnew_orig"
+pam_tp_j_rc=0
+pam_tp_j_out="$(PAM_TP_SUDO_CORRUPT=1 run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j_rc=$?
+pam_tp_j_mode="$(stat -c %a -- "$pam_tp_etc/pam.d/login")"
+pam_tp_j_restore_ok=0
+if [[ $pam_tp_j_rc -eq 1 && -e "$pam_tp_sudo_log.corrupted" && "$pam_tp_j_mode" == 640 &&
+  "$pam_tp_j_out" == *"ERROR:"* &&
+  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login"* &&
+  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"* &&
+  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login.pacnew"* &&
+  ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_pacnew_orig"; then
+  pam_tp_j_restore_ok=1
+fi
+# Symlink or directory at rollback copy path refuses before any change
+pam_tp_j_rb_ok=1
+for pam_tp_j_rb_case in symlink dir; do
+  reset_pam_tp_fixture
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig"
+  cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"
+  if [[ "$pam_tp_j_rb_case" == symlink ]]; then
+    ln -s "$pam_tp_dir/j_rb_login_orig" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+  else
+    mkdir "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+  fi
+  pam_tp_j_rb_rc=0
+  pam_tp_j_rb_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j_rb_rc=$?
+  if [[ $pam_tp_j_rb_rc -eq 0 || "$pam_tp_j_rb_out" != *"ERROR:"* ||
+    -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig" ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"; then
+    pam_tp_j_rb_ok=0
+  fi
+done
+if [[ $pam_tp_j_restore_ok -eq 1 && $pam_tp_j_rb_ok -eq 1 ]]; then
+  pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write failure (and refuses unsafe rollback paths)"
+else
+  fail "--pam-only --take-pacnew post-write rollback (restore_ok=$pam_tp_j_restore_ok rb_ok=$pam_tp_j_rb_ok rc=$pam_tp_j_rc mode=$pam_tp_j_mode out=$pam_tp_j_out)"
+fi
+
+# (k) --pam-only --take-pacnew --no-keyring --de i3 (non-GNOME, no lines to add) still records pam-login-base
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/k_pre_login"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/k_v2"
+pam_tp_k_v2_sum="$(sha256sum <"$pam_tp_dir/k_v2" | awk '{print $1}')"
+pam_tp_k_rc=0
+pam_tp_k_out="$(run_pam_tp_install --pam-only --take-pacnew --no-keyring --de i3 2>&1)" || pam_tp_k_rc=$?
+pam_tp_k_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+if [[ $pam_tp_k_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+  "$pam_tp_k_base" == "$pam_tp_k_v2_sum" &&
+  "$pam_tp_k_out" == *"previous file kept at $pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"* ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/k_v2" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/k_pre_login"; then
+  pass "--pam-only --take-pacnew --no-keyring --de i3 records pam-login-base even with no lines to add"
+else
+  fail "--pam-only --take-pacnew --no-keyring --de i3 (rc=$pam_tp_k_rc base=$pam_tp_k_base vs $pam_tp_k_v2_sum out=$pam_tp_k_out)"
+fi
+rm -rf -- "$pam_tp_dir"

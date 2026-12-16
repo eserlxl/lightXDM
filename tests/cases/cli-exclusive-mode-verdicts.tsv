@@ -29,6 +29,7 @@
 --list-packages	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --list-packages	--status	1	0	=> --status cannot be combined with any other option.
 --list-packages	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--list-packages	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --list-packages	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --list-packages	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --list-packages	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -66,6 +67,7 @@
 --set-owner testuser	--dotfile-updates diff	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--status	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--pam-only	1	0	=> --set-owner takes only the account name and optional --dry-run.
+--set-owner testuser	--take-pacnew	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--init-template	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--wayland	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--uwsm	1	0	=> --set-owner takes only the account name and optional --dry-run.
@@ -103,6 +105,7 @@
 --list-sessions	--dotfile-updates diff	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--status	1	0	=> --status cannot be combined with any other option.
 --list-sessions	--pam-only	1	0	=> --list-sessions cannot be combined with any other option (except --json).
+--list-sessions	--take-pacnew	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--init-template	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--wayland	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--uwsm	1	0	=> --list-sessions cannot be combined with any other option (except --json).
@@ -140,6 +143,7 @@
 --preflight	--dotfile-updates diff	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--status	1	0	=> --status cannot be combined with any other option.
 --preflight	--pam-only	1	0	=> --preflight cannot be combined with any other option (except --json).
+--preflight	--take-pacnew	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--init-template	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--wayland	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--uwsm	1	0	=> --preflight cannot be combined with any other option (except --json).
@@ -177,6 +181,7 @@
 --guided	--dotfile-updates diff	1	0	=> --guided takes only optional --dry-run.
 --guided	--status	1	0	=> --status cannot be combined with any other option.
 --guided	--pam-only	1	0	=> --guided takes only optional --dry-run.
+--guided	--take-pacnew	1	0	=> --guided takes only optional --dry-run.
 --guided	--init-template	1	0	=> --guided takes only optional --dry-run.
 --guided	--wayland	1	0	=> --guided takes only optional --dry-run.
 --guided	--uwsm	1	0	=> --guided takes only optional --dry-run.
@@ -214,6 +219,7 @@
 --doctor	--dotfile-updates diff	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--status	1	0	=> --status cannot be combined with any other option.
 --doctor	--pam-only	1	0	=> --doctor cannot be combined with any other option (except --json).
+--doctor	--take-pacnew	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--init-template	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--wayland	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--uwsm	1	0	=> --doctor cannot be combined with any other option (except --json).
@@ -251,6 +257,7 @@
 --shell-snippet zsh	--dotfile-updates diff	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--status	1	0	=> --status cannot be combined with any other option.
 --shell-snippet zsh	--pam-only	1	0	=> --shell-snippet cannot be combined with any other option.
+--shell-snippet zsh	--take-pacnew	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--init-template	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--wayland	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--uwsm	1	0	=> --shell-snippet cannot be combined with any other option.
@@ -288,6 +295,7 @@
 --setup-shell zsh	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --setup-shell zsh	--status	1	0	=> --status cannot be combined with any other option.
 --setup-shell zsh	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--setup-shell zsh	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --setup-shell zsh	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --setup-shell zsh	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --setup-shell zsh	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -325,6 +333,7 @@
 --setup-gpg gnome	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --setup-gpg gnome	--status	1	0	=> --status cannot be combined with any other option.
 --setup-gpg gnome	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--setup-gpg gnome	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --setup-gpg gnome	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --setup-gpg gnome	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --setup-gpg gnome	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -362,6 +371,7 @@
 --autostart-delay off	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --autostart-delay off	--status	1	0	=> --status cannot be combined with any other option.
 --autostart-delay off	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--autostart-delay off	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --autostart-delay off	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --autostart-delay off	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --autostart-delay off	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -399,6 +409,7 @@
 --session-journal on	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --session-journal on	--status	1	0	=> --status cannot be combined with any other option.
 --session-journal on	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--session-journal on	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --session-journal on	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --session-journal on	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --session-journal on	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -436,6 +447,7 @@
 --check-keyring gnome	--dotfile-updates diff	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--status	1	0	=> --status cannot be combined with any other option.
 --check-keyring gnome	--pam-only	1	0	=> --check-keyring cannot be combined with any other option.
+--check-keyring gnome	--take-pacnew	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--init-template	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--wayland	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--uwsm	1	0	=> --check-keyring cannot be combined with any other option.
@@ -473,6 +485,7 @@
 --verify-session	--dotfile-updates diff	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--status	1	0	=> --status cannot be combined with any other option.
 --verify-session	--pam-only	1	0	=> --verify-session cannot be combined with any other option.
+--verify-session	--take-pacnew	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--init-template	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--wayland	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--uwsm	1	0	=> --verify-session cannot be combined with any other option.
@@ -510,6 +523,7 @@
 --update	--dotfile-updates diff	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--status	1	0	=> --status cannot be combined with any other option.
 --update	--pam-only	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
+--update	--take-pacnew	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--init-template	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--wayland	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
 --update	--uwsm	1	0	=> --update reuses the saved choices and takes only --dry-run and --non-interactive; to change a choice, run <CMD_INSTALL> with its options.
@@ -547,6 +561,7 @@
 --recover	--dotfile-updates diff	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--status	1	0	=> --status cannot be combined with any other option.
 --recover	--pam-only	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
+--recover	--take-pacnew	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--init-template	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--wayland	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--uwsm	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
@@ -584,6 +599,7 @@
 --fix	--dotfile-updates diff	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--status	1	0	=> --status cannot be combined with any other option.
 --fix	--pam-only	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
+--fix	--take-pacnew	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--init-template	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--wayland	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--uwsm	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
@@ -621,6 +637,7 @@
 --status	--dotfile-updates diff	1	0	=> --status cannot be combined with any other option.
 --status	--status	0	0	
 --status	--pam-only	1	0	=> --status cannot be combined with any other option.
+--status	--take-pacnew	1	0	=> --status cannot be combined with any other option.
 --status	--init-template	1	0	=> --status cannot be combined with any other option.
 --status	--wayland	1	0	=> --status cannot be combined with any other option.
 --status	--uwsm	1	0	=> --status cannot be combined with any other option.
@@ -658,6 +675,7 @@
 --pam-only	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --pam-only	--status	1	0	=> --status cannot be combined with any other option.
 --pam-only	--pam-only	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
+--pam-only	--take-pacnew	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--init-template	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
 --pam-only	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --pam-only	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.
@@ -695,6 +713,7 @@
 --init-template	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --init-template	--status	1	0	=> --status cannot be combined with any other option.
 --init-template	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--init-template	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --init-template	--init-template	1	0	=> --init-template requires --de <id>
 --init-template	--wayland	1	0	=> --init-template requires --de <id>
 --init-template	--uwsm	1	0	=> --init-template requires --de <id>
@@ -732,6 +751,7 @@
 --install-session placeholder	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --install-session placeholder	--status	1	0	=> --status cannot be combined with any other option.
 --install-session placeholder	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--install-session placeholder	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --install-session placeholder	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --install-session placeholder	--wayland	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--uwsm	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
@@ -769,6 +789,7 @@
 --login-mode password	--dotfile-updates diff	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--status	1	0	=> --status cannot be combined with any other option.
 --login-mode password	--pam-only	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
+--login-mode password	--take-pacnew	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--init-template	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--wayland	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--uwsm	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
@@ -806,6 +827,7 @@
 --dotfile-updates diff	--dotfile-updates diff	0	0	
 --dotfile-updates diff	--status	1	0	=> --status cannot be combined with any other option.
 --dotfile-updates diff	--pam-only	1	0	=> --dotfile-updates takes only optional --dry-run.
+--dotfile-updates diff	--take-pacnew	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--init-template	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--wayland	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--uwsm	1	0	=> --dotfile-updates takes only optional --dry-run.
@@ -843,6 +865,7 @@
 --crash-window default	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run.
 --crash-window default	--status	1	0	=> --status cannot be combined with any other option.
 --crash-window default	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
+--crash-window default	--take-pacnew	1	0	=> --take-pacnew requires --pam-only.
 --crash-window default	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --crash-window default	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>.
 --crash-window default	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>.

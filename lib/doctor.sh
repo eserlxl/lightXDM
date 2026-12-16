@@ -1331,7 +1331,7 @@ run_doctor() {
         diag_record_check "$json_mode" "PAM .pacnew" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
-        printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines' "$LOGIN_FILE"
+        printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run' "$LOGIN_FILE" "$install_cmd"
         diag_record_check "$json_mode" "PAM .pacnew" "warn" "$diag_msg"
         warnings=$((warnings + 1))
       fi

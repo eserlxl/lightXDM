@@ -118,6 +118,12 @@ echo "pacman $*" >>"${STUB_LOG:-/dev/null}"
 if [[ "${1:-}" == -Qqo && -n "${STUB_PACMAN_OWNER:-}" ]]; then
   echo "$STUB_PACMAN_OWNER"
   exit 0
+elif [[ "${1:-}" == -Q && -n "${STUB_PACMAN_VERSION:-}" ]]; then
+  shift
+  [[ "${1:-}" != -- ]] || shift
+  [[ -n "${1:-}" ]] || exit 1
+  printf '%s %s\n' "$1" "$STUB_PACMAN_VERSION"
+  exit 0
 elif [[ "${1:-}" == -Qii && -n "${STUB_PACMAN_BACKUP:-}" ]]; then
   echo "Backup Files    : $STUB_PACMAN_BACKUP"
   exit 0
@@ -325,7 +331,7 @@ if [[ $EUID -eq 0 && "$0" == */uninstall.sh && $# -eq 0 && "${MACHINE_OWNER_FILE
   printf '1000\n' >"$MACHINE_OWNER_FILE"
 fi
 EOF
-# --preflight reads the pacman database; keep every run off the host's /var/lib/pacman.
+# --preflight and --take-pacnew read the pacman database; keep every run off the host's /var/lib/pacman.
 mkdir -p "$TMP_DIR/pacman_db/sync" && : >"$TMP_DIR/pacman_db/sync/core.db"
 export PACMAN_DB_DIR="$TMP_DIR/pacman_db"
 # --update, --status and --doctor look for a login .pacnew in pacman's log; with none to read they keep the

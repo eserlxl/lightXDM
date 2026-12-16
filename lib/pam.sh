@@ -120,6 +120,9 @@ require_login_pam_file() {
 # Print PAM file $1; use sudo only during a real run ($2 == 0) when $1 is not user-readable.
 read_pam_file() {
   local file="$1" preview="${2:-0}"
+  if [[ $preview -eq 1 && -n "${PAM_PREVIEW_LOGIN_SRC:-}" && "$file" == "$LOGIN_FILE" ]]; then
+    file="$PAM_PREVIEW_LOGIN_SRC"
+  fi
   if [[ -f "$file" && -r "$file" ]]; then
     cat -- "$file"
   elif [[ $preview -eq 0 ]] && pam_path_needs_sudo "$file" 0 && sudo test -f "$file"; then
@@ -851,9 +854,12 @@ configure_gnome_session_type() (
   local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != ${user_re}$"
   local env_line="${block[3]}"
   local tmp="" login_copy="" login_src="$LOGIN_FILE" login_readable=0 has_block=0
+  if [[ $preview -eq 1 && -n "${PAM_PREVIEW_LOGIN_SRC:-}" ]]; then
+    login_src="$PAM_PREVIEW_LOGIN_SRC"
+  fi
   trap '[[ -z "$tmp$login_copy" ]] || rm -f -- ${tmp:+"$tmp"} ${login_copy:+"$login_copy"}' EXIT
-  if [[ -f "$LOGIN_FILE" ]]; then
-    if [[ -r "$LOGIN_FILE" ]]; then
+  if [[ -f "$login_src" ]]; then
+    if [[ -r "$login_src" ]]; then
       login_readable=1
     elif [[ $preview -eq 0 ]]; then
       login_copy="$(mktemp)" || return 1
@@ -1077,3 +1083,316 @@ keyring_unlock_removed() {
     ! pam_has_keyring_rule <"$LOGIN_FILE" &&
     ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
 }
+
+# Look up the packaged sha256 digest for $LOGIN_FILE from pacman's local mtree database.
+# Sets PACKAGED_LOGIN_SHA256 and PACKAGED_LOGIN_MTREE on success (return 0), or
+# PACKAGED_LOGIN_REASON on failure (return 1). Reads world-readable files without sudo.
+packaged_login_pam_sha256() {
+  local LC_ALL=C
+  PACKAGED_LOGIN_SHA256=""
+  PACKAGED_LOGIN_MTREE=""
+  PACKAGED_LOGIN_REASON=""
+
+  local owner="" q_line="" q_pkg="" version="" extra="" db="" mtree="" target="" digest=""
+  if ! owner="$(pacman -Qqo -- "$LOGIN_FILE" 2>/dev/null)" ||
+    [[ -z "$owner" || "$owner" == *$'\n'* || "$owner" == */* || "$owner" == *[[:space:]]* || "$owner" == "." || "$owner" == ".." ]]; then
+    PACKAGED_LOGIN_REASON="cannot tell: no packaged checksum for $LOGIN_FILE (could not find owning package)"
+    return 1
+  fi
+  if ! q_line="$(pacman -Q -- "$owner" 2>/dev/null)" || [[ -z "$q_line" || "$q_line" == *$'\n'* ]]; then
+    PACKAGED_LOGIN_REASON="cannot tell: no packaged checksum for $LOGIN_FILE (could not determine installed version of $owner)"
+    return 1
+  fi
+  read -r q_pkg version extra <<<"$q_line"
+  if [[ "$q_pkg" != "$owner" || -z "$version" || -n "$extra" ||
+    "$version" == */* || "$version" == *[[:space:]]* || "$version" == "." || "$version" == ".." ]]; then
+    PACKAGED_LOGIN_REASON="cannot tell: no packaged checksum for $LOGIN_FILE (could not determine installed version of $owner)"
+    return 1
+  fi
+  db="${PACMAN_DB_DIR:-/var/lib/pacman}"
+  mtree="${db%/}/local/${owner}-${version}/mtree"
+  PACKAGED_LOGIN_MTREE="$mtree"
+  if [[ ! -f "$mtree" || -L "$mtree" || ! -r "$mtree" ]]; then
+    PACKAGED_LOGIN_REASON="cannot tell: no packaged checksum for $LOGIN_FILE (missing or unreadable $mtree)"
+    return 1
+  fi
+  target="./${LOGIN_FILE#/}"
+  if ! digest="$(
+    set -o pipefail
+    gzip -dc -- "$mtree" 2>/dev/null | LC_ALL=C awk -v target="$target" '
+      $1 == target && digest == "" {
+        for (i = 2; i <= NF; i++) {
+          if (index($i, "sha256digest=") == 1) {
+            val = substr($i, 14)
+            if (val ~ /^[0-9a-fA-F]{64}$/) {
+              digest = tolower(val)
+              break
+            }
+          }
+        }
+      }
+      END {
+        if (digest != "") print digest
+      }
+    '
+  )" || [[ -z "$digest" ]]; then
+    PACKAGED_LOGIN_REASON="cannot tell: no packaged checksum for $LOGIN_FILE (no sha256digest entry in $mtree)"
+    return 1
+  fi
+  PACKAGED_LOGIN_SHA256="$digest"
+  return 0
+}
+
+# Check whether $LOGIN_FILE differs from its backup (or recorded PAM_LOGIN_BASE_STATE) only by
+# lightXDM's exact keyring lines and complete 4-line GNOME blocks, and whether ${LOGIN_FILE}.pacnew
+# is a regular non-symlink file with a valid auth stack matching the owning package's mtree sha256.
+# Uses sudo only when preview ($1) is 0.
+# Returns: 0 = safe to take over (no user edits); 1 = user edits (prints diff -u against backup);
+# 2 = cannot tell or invalid/missing/mismatched .pacnew (prints reason).
+login_pacnew_takeover_check() (
+  local LC_ALL=C
+  local preview="${1:-0}"
+  local PAM_PREVIEW_LOGIN_SRC=""
+  local pacnew="${LOGIN_FILE}.pacnew"
+  local backup="${LOGIN_FILE}.lightxdm.bak"
+
+  if [[ -L "$pacnew" ]]; then
+    printf '%s is a symlink; refusing to take it over\n' "$pacnew"
+    return 2
+  fi
+  if [[ -e "$pacnew" && ! -f "$pacnew" ]]; then
+    printf '%s is not a regular file; refusing to take it over\n' "$pacnew"
+    return 2
+  fi
+  if [[ ! -e "$pacnew" ]]; then
+    if pam_path_needs_sudo "$pacnew" 2; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'cannot tell: cannot read %s (needs root)\n' "$pacnew"
+        return 2
+      fi
+      if sudo test -L "$pacnew"; then
+        printf '%s is a symlink; refusing to take it over\n' "$pacnew"
+        return 2
+      elif sudo test -e "$pacnew" && ! sudo test -f "$pacnew"; then
+        printf '%s is not a regular file; refusing to take it over\n' "$pacnew"
+        return 2
+      elif ! sudo test -f "$pacnew"; then
+        printf '%s does not exist\n' "$pacnew"
+        return 2
+      fi
+    else
+      printf '%s does not exist\n' "$pacnew"
+      return 2
+    fi
+  elif [[ ! -r "$pacnew" && $preview -eq 1 ]]; then
+    printf 'cannot tell: cannot read %s (needs root)\n' "$pacnew"
+    return 2
+  fi
+
+  local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
+  inspect_login_pam_path "$preview"
+  case "$LOGIN_PATH_STATE" in
+    ok) ;;
+    needs-root)
+      printf 'cannot tell: cannot read %s (needs root)\n' "$LOGIN_FILE"
+      return 2
+      ;;
+    missing)
+      printf 'cannot tell: %s is missing\n' "$LOGIN_FILE"
+      return 2
+      ;;
+    invalid)
+      printf 'cannot tell: %s\n' "$LOGIN_PATH_REASON"
+      return 2
+      ;;
+  esac
+
+  if [[ -L "$backup" ]]; then
+    printf 'cannot tell: %s is a symlink\n' "$backup"
+    return 2
+  fi
+  if [[ -e "$backup" && ! -f "$backup" ]]; then
+    printf 'cannot tell: %s is not a regular file\n' "$backup"
+    return 2
+  fi
+  if [[ ! -e "$backup" ]]; then
+    if pam_path_needs_sudo "$backup" 2; then
+      if [[ $preview -eq 1 ]]; then
+        printf 'cannot tell: cannot read %s (needs root)\n' "$backup"
+        return 2
+      fi
+      if sudo test -L "$backup"; then
+        printf 'cannot tell: %s is a symlink\n' "$backup"
+        return 2
+      elif sudo test -e "$backup" && ! sudo test -f "$backup"; then
+        printf 'cannot tell: %s is not a regular file\n' "$backup"
+        return 2
+      elif ! sudo test -f "$backup"; then
+        printf 'cannot tell: no backup at %s\n' "$backup"
+        return 2
+      fi
+    else
+      printf 'cannot tell: no backup at %s\n' "$backup"
+      return 2
+    fi
+  elif [[ ! -r "$backup" && $preview -eq 1 ]]; then
+    printf 'cannot tell: cannot read %s (needs root)\n' "$backup"
+    return 2
+  fi
+
+  local tmp_dir=""
+  tmp_dir="$(mktemp -d)" || {
+    printf 'cannot tell: could not create temporary directory\n'
+    return 2
+  }
+  trap 'rm -rf -- "$tmp_dir"' EXIT
+
+  local pacnew_tmp="$tmp_dir/pacnew"
+  local login_tmp="$tmp_dir/login"
+  local backup_tmp="$tmp_dir/backup"
+  local stripped_tmp="$tmp_dir/stripped"
+
+  if ! read_pam_backup_file "$pacnew" "$preview" 2>/dev/null >"$pacnew_tmp"; then
+    printf 'cannot tell: could not read %s\n' "$pacnew"
+    return 2
+  fi
+  local pacnew_problem=""
+  if ! pacnew_problem="$(pam_auth_stack_problem <"$pacnew_tmp")"; then
+    printf 'cannot tell: could not validate %s\n' "$pacnew"
+    return 2
+  fi
+  if [[ -n "$pacnew_problem" ]]; then
+    printf '%s is %s; refusing to take it over\n' "$pacnew" "$pacnew_problem"
+    return 2
+  fi
+
+  local pacnew_sum="" PACKAGED_LOGIN_SHA256="" PACKAGED_LOGIN_MTREE="" PACKAGED_LOGIN_REASON=""
+  if ! pacnew_sum="$(sha256sum <"$pacnew_tmp")"; then
+    printf 'cannot tell: failed to hash %s\n' "$pacnew"
+    return 2
+  fi
+  pacnew_sum="${pacnew_sum%% *}"
+  if ! packaged_login_pam_sha256; then
+    printf '%s\n' "$PACKAGED_LOGIN_REASON"
+    return 2
+  fi
+  if [[ "$pacnew_sum" != "$PACKAGED_LOGIN_SHA256" ]]; then
+    printf 'cannot tell: %s does not match the packaged checksum in %s\n' "$pacnew" "$PACKAGED_LOGIN_MTREE"
+    return 2
+  fi
+
+  if ! read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null >"$login_tmp"; then
+    printf 'cannot tell: could not read %s\n' "$LOGIN_FILE"
+    return 2
+  fi
+  if ! read_pam_backup_file "$backup" "$preview" 2>/dev/null >"$backup_tmp"; then
+    printf 'cannot tell: could not read %s\n' "$backup"
+    return 2
+  fi
+
+  local -a lines=() nls=()
+  local line=""
+  while :; do
+    if IFS= read -r line; then
+      lines+=("$line")
+      nls+=($'\n')
+    elif [[ -n "$line" ]]; then
+      lines+=("$line")
+      nls+=("")
+    else
+      break
+    fi
+  done <"$login_tmp"
+
+  local user_re='[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*'
+  local user_gate_re="^session    \\[success=1 default=ignore\\] pam_succeed_if\\.so quiet user != ${user_re}$"
+  local i=0 n=${#lines[@]} kr_line="" is_kr=0 last_kept_line="" last_kept_nl=""
+  for ((i = 0; i < n; i++)); do
+    if (( i + 3 < n )) &&
+      [[ "${lines[i]}" == "$GNOME_PAM_MARKER" &&
+        "${lines[i+1]}" == "$GNOME_PAM_TTY_GATE" &&
+        "${lines[i+2]}" =~ $user_gate_re &&
+        "${lines[i+3]}" == "$GNOME_PAM_ENV_LINE" ]]; then
+      i=$((i + 3))
+      continue
+    fi
+    is_kr=0
+    for kr_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+      if [[ "${lines[i]}" == "$kr_line" ]]; then
+        is_kr=1
+        break
+      fi
+    done
+    if [[ $is_kr -eq 1 ]]; then
+      continue
+    fi
+    last_kept_line="${lines[i]}"
+    last_kept_nl="${nls[i]}"
+    printf '%s%s' "${lines[i]}" "${nls[i]}"
+  done >"$stripped_tmp"
+
+  local stripped_sum="" backup_sum="" backup_nl_sum="" last="" base="" base_dir="" stripped_no_nl_sum=""
+  stripped_sum="$(sha256sum <"$stripped_tmp")" || {
+    printf 'cannot tell: failed to hash stripped %s\n' "$LOGIN_FILE"
+    return 2
+  }
+  stripped_sum="${stripped_sum%% *}"
+  backup_sum="$(sha256sum <"$backup_tmp")" || {
+    printf 'cannot tell: failed to hash %s\n' "$backup"
+    return 2
+  }
+  backup_sum="${backup_sum%% *}"
+  if [[ "$stripped_sum" == "$backup_sum" ]]; then
+    return 0
+  fi
+  last="$(tail -c 1 -- "$backup_tmp")" || {
+    printf 'cannot tell: failed to inspect %s\n' "$backup"
+    return 2
+  }
+  if [[ -n "$last" ]]; then
+    backup_nl_sum="$(set -o pipefail; { cat -- "$backup_tmp" && printf '\n'; } | sha256sum)" || {
+      printf 'cannot tell: failed to hash %s\n' "$backup"
+      return 2
+    }
+    if [[ "$stripped_sum" == "${backup_nl_sum%% *}" ]]; then
+      return 0
+    fi
+  fi
+
+  if [[ $preview -eq 1 ]] && pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1; then
+    printf 'cannot tell: cannot read %s (needs root)\n' "$PAM_LOGIN_BASE_STATE"
+    return 2
+  fi
+  base_dir="$(dirname -- "$PAM_LOGIN_BASE_STATE")"
+  if [[ ! -L "$base_dir" && ! -L "$PAM_LOGIN_BASE_STATE" ]]; then
+    if [[ -f "$PAM_LOGIN_BASE_STATE" ]] ||
+      { [[ $preview -eq 0 ]] && pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1 &&
+        ! sudo test -L "$base_dir" && ! sudo test -L "$PAM_LOGIN_BASE_STATE" && sudo test -f "$PAM_LOGIN_BASE_STATE"; }; then
+      if ! base="$(read_pam_state_file "$PAM_LOGIN_BASE_STATE" "$preview" 2>/dev/null)"; then
+        printf 'cannot tell: could not read %s\n' "$PAM_LOGIN_BASE_STATE"
+        return 2
+      fi
+    fi
+  fi
+  if [[ -n "$base" ]]; then
+    if [[ "$stripped_sum" == "$base" ]]; then
+      return 0
+    fi
+    if [[ "$last_kept_nl" == $'\n' && -n "$last_kept_line" ]]; then
+      stripped_no_nl_sum="$(set -o pipefail; head -c -1 -- "$stripped_tmp" | sha256sum)" || {
+        printf 'cannot tell: failed to hash stripped %s\n' "$LOGIN_FILE"
+        return 2
+      }
+      if [[ "${stripped_no_nl_sum%% *}" == "$base" ]]; then
+        return 0
+      fi
+    fi
+  fi
+
+  if command -v diff >/dev/null 2>&1; then
+    diff -u --label "$backup" --label "$LOGIN_FILE (without lightXDM lines)" -- "$backup_tmp" "$stripped_tmp" || true
+  else
+    printf '%s (without lightXDM lines) differs from %s (diff unavailable)\n' "$LOGIN_FILE" "$backup"
+  fi
+  return 1
+)
