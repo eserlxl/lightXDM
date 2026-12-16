@@ -1248,8 +1248,8 @@ re-check them before each later move (every earlier extraction inserts a functio
   re-verify. In preview (`$2 == 1`), `apply_gpg_setup` prints planned `GPG configuration ...` lines
   without writing or reloading `gpg-agent`; live runs (`$2 == 0`) create `$GNUPGHOME` with mode
   `0700` when absent, atomically write `gpg-agent.conf` with mode `0600` (preserving reference mode
-  on partial block removal), and reload `gpg-agent` via `gpgconf --kill gpg-agent` under the
-  session's original `HOME`/`GNUPGHOME`.
+  on `--gpg-replace-pinentry` rewrites and partial block removal), and reload `gpg-agent` via
+  `gpgconf --kill gpg-agent` under the session's original `HOME`/`GNUPGHOME`.
 - **Package & lint:** `/usr/share/lightxdm/lib/gpg.sh`; listed in `lint.sh` `scripts=()`.
   Standalone ShellCheck handles two cross-module sites:
   - `resolve_setup_gpg` scopes `SAVED_CHOICES_*` local for `read_install_choices` (`lib/choices.sh`),
@@ -1266,8 +1266,10 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `_check_gpg_pinentry_bin` | `validate_setup_gpg`, `apply_gpg_setup` | None |
 | `resolve_setup_gpg` | `validate_setup_gpg`, `run_verify_session` (`lib/verify-session.sh`), `install_main` (`--check-keyring auto`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; scopes `SAVED_CHOICES_*` local for `read_install_choices` (`SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_NO_KEYRING` unread in module, SC2034 standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`), `detect_de` (`lib/desktops.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `_reload_gpg_agent` | `apply_gpg_setup` | Reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_GNUPGHOME` (restores session env locally for `gpgconf --kill gpg-agent`) |
-| `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install), `run_guided_wizard` (`lib/guided.sh`, the optional GPG step) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (`["kind"]`, `["note"]`, `["backend"]` quoted for standalone SC2154); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
-| `apply_gpg_setup` | `install_main` (standalone `--setup-gpg` and combined dry-run preview), `apply_install` (`install.sh`, combined live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`) |
+| `_gpg_comment_out_pinentry` | `apply_gpg_setup` | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END`; comments outside-block `pinentry-program` lines under `# lightXDM replaced: ` into a temp file and prints the count |
+| `_gpg_restore_replaced_pinentry` | `apply_gpg_setup` | None (inspects a block-stripped temp file for `# lightXDM replaced: ` lines and restores them when no other uncommented `pinentry-program` line remains) |
+| `validate_setup_gpg` | `install_main` (standalone `--setup-gpg` and combined install), `run_guided_wizard` (`lib/guided.sh`, the optional GPG step) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`; writes caller associative array via `local -n edit="$1"` (`["kind"]`, `["note"]`, `["backend"]` quoted for standalone SC2154; optional `$7` enables `kind=replace` on unmanaged files); calls `_check_home_relpath_safe`, `_check_fenced_block_markers` (`install.sh`) |
+| `apply_gpg_setup` | `install_main` (standalone `--setup-gpg` and combined dry-run preview), `apply_install` (`install.sh`, combined live install) | Reads `GPG_CONF_BEGIN`, `GPG_CONF_END` and caller associative array via `local -n gpg_plan="$1"`; calls `_check_home_relpath_safe`, `_write_managed_fenced_block` (`install.sh`), `_gpg_comment_out_pinentry`, `_gpg_restore_replaced_pinentry` |
 
 ### `lib/sessions.sh` (extracted: freedesktop session discovery, custom templates and launcher checks)
 

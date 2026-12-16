@@ -19,21 +19,22 @@ Run `bash install.sh --doctor` to check for a missing autostart entry or GPG hel
 
 Uninstall reads the recorded autostart paths and also checks the old `~/.config/autostart` location. Current installs save a custom `XDG_STATE_HOME` in `~/.lightxdm-state-home` so uninstall discovers the record automatically even after `sudo` clears the environment. For older installations without that file, pass the original absolute `XDG_STATE_HOME` through `sudo`, for example `sudo XDG_STATE_HOME="$XDG_STATE_HOME" bash uninstall.sh`.
 
-These scripts do not enable a `pinentry-program` or desktop keyring integration by default; run `bash install.sh --setup-gpg auto` (with optional `--gpg-ssh` and `--dry-run`) to configure them automatically, or edit `~/.gnupg/gpg-agent.conf` manually.
+These scripts do not enable a `pinentry-program` or desktop keyring integration by default; run `bash install.sh --setup-gpg auto` (with optional `--gpg-ssh`, `--gpg-replace-pinentry` and `--dry-run`) to configure them automatically, or edit `~/.gnupg/gpg-agent.conf` manually.
 
 ## Automated Setup (`--setup-gpg`)
 
 To configure keyring-backed GPG passphrase caching and optional SSH agent support in `${GNUPGHOME:-~/.gnupg}/gpg-agent.conf` without `sudo`:
 
 ```sh
-bash install.sh --setup-gpg auto --dry-run   # preview pinentry backend from your desktop/install choices
-bash install.sh --setup-gpg auto             # write fenced pinentry-program block and reload gpg-agent
-bash install.sh --setup-gpg auto --gpg-ssh   # also add enable-ssh-support inside the managed block
-bash install.sh --setup-gpg remove           # remove lightXDM's fenced block (or empty file) and reload gpg-agent
+bash install.sh --setup-gpg auto --dry-run                 # preview pinentry backend from your desktop/install choices
+bash install.sh --setup-gpg auto                           # write fenced pinentry-program block and reload gpg-agent
+bash install.sh --setup-gpg auto --gpg-ssh                 # also add enable-ssh-support inside the managed block
+bash install.sh --setup-gpg auto --gpg-replace-pinentry    # comment out unmanaged pinentry-program lines and add the block
+bash install.sh --setup-gpg remove                         # remove lightXDM's fenced block (restoring replaced lines when safe) and reload gpg-agent
 ```
 
 - Pass `gnome` (`/usr/bin/pinentry-gnome3`), `kwallet` (`/usr/bin/pinentry-qt`), or `auto` (resolves from active `--keyring`/`--de`, saved `install-choices`, readable `/etc/lightxdm/pam-keyring`, readable `/etc/pam.d/login` `pam_kwallet5.so` / `pam_gnome_keyring.so` lines, or detected Plasma vs other desktops), or combine `--setup-gpg` with an install command (`--de <id>` or `--install-session <path>`).
-- When `gpg-agent.conf` already has a `pinentry-program` line outside the lightXDM block, `gnome`, `kwallet` and `auto` leave the file as it is: they add no block, do not update a lightXDM block already there, and do not reload `gpg-agent`, and `--gpg-ssh` adds nothing (add `enable-ssh-support` yourself). A value-less `pinentry-program` line or an `enable-ssh-support` line with trailing text (such as a `# comment`) outside the block, both of which `gpg-agent` refuses, makes them stop with an error instead (`--dry-run` too), leaving the file untouched until you fix or remove that line. Next to an outside `pinentry-program` line, such a line inside the lightXDM block is only named (exit 0, file untouched, no reload): fix or remove it yourself. Otherwise they write or update the fenced block.
+- When `gpg-agent.conf` already has a `pinentry-program` line outside the lightXDM block, `gnome`, `kwallet` and `auto` leave the file as it is: they add no block, do not update a lightXDM block already there, and do not reload `gpg-agent`, and `--gpg-ssh` adds nothing (add `enable-ssh-support` yourself). Pass `--gpg-replace-pinentry` (with `gnome`, `kwallet`, or `auto`, optionally with `--gpg-ssh` and `--dry-run`) to comment out each outside `pinentry-program` line under `# lightXDM replaced: `, write or update the managed block while keeping the file mode, and reload `gpg-agent`; `--setup-gpg remove` later uncomments those exact `# lightXDM replaced: ` lines only when no other uncommented `pinentry-program` line remains outside the block (otherwise it leaves them commented and logs a note). A value-less `pinentry-program` line or an `enable-ssh-support` line with trailing text (such as a `# comment`) outside the block, both of which `gpg-agent` refuses, still stops with an error (`--dry-run` and `--gpg-replace-pinentry` included), leaving the file untouched until you fix or remove that line. Next to an outside `pinentry-program` line without `--gpg-replace-pinentry`, such a line inside the lightXDM block is only named (exit 0, file untouched, no reload): fix or remove it yourself. Otherwise they write or update the fenced block.
 - Updates write atomically inside `# >>> lightXDM GPG setup >>>` .. `# <<< lightXDM GPG setup <<<` (`0700` directory creation, `0600` config permissions), validate regular executable `pinentry` and in-`$HOME` `$GNUPGHOME` paths before modifying files, surface state and broken markers/pinentry paths in `install.sh --status [--json]` and `--doctor [--json]`, and reload via `gpgconf --kill gpg-agent` (`remove` removes `gpg-agent.conf` when no other settings remain). `uninstall.sh` does not touch `gpg-agent.conf`, lightXDM's block included: drop the block first with `bash install.sh --setup-gpg remove` as your user, without sudo (`lightxdm-install --setup-gpg remove` with the package, before `pacman -R lightxdm`).
 
 ### For KDE Plasma

@@ -1443,13 +1443,13 @@ run_doctor() {
         issues=$((issues + 1))
       else
         local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
-        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block. While the
-        # block's own line is the one gpg-agent runs, that outside line applies only once the block is gone, which
-        # helps only when it names an executable file.
+        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block unless
+        # --gpg-replace-pinentry is given. While the block's own line is the one gpg-agent runs, that outside
+        # line applies only once the block is gone, which helps only when it names an executable file.
         if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
           gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
         elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
-          gpg_fix="fix or remove the pinentry-program line outside the lightXDM block"
+          gpg_fix="rerun: $install_cmd --setup-gpg auto --gpg-replace-pinentry$home_wait (or fix or remove the pinentry-program line outside the lightXDM block)"
         fi
         printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
           "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"

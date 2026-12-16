@@ -122,10 +122,73 @@ _reload_gpg_agent() {
   fi
 }
 
+_gpg_comment_out_pinentry() {
+  local src="$1" out="$2" line="" inside=0 read_rc=0 replaced=0
+  : >"$out" || return 1
+  while :; do
+    read_rc=0
+    IFS= read -r line || read_rc=$?
+    if [[ $read_rc -ne 0 && -z "$line" ]]; then
+      break
+    fi
+    if [[ "$line" == "$GPG_CONF_BEGIN" ]]; then
+      inside=1
+    elif [[ "$line" == "$GPG_CONF_END" ]]; then
+      inside=0
+    elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
+      line="# lightXDM replaced: ${line}"
+      replaced=$((replaced + 1))
+    fi
+    if [[ $read_rc -eq 0 ]]; then
+      printf '%s\n' "$line" || return 1
+    else
+      printf '%s' "$line" || return 1
+    fi
+  done <"$src" >"$out" || return 1
+  printf '%d\n' "$replaced"
+}
+
+_gpg_restore_replaced_pinentry() {
+  local src="$1" out="$2" line="" read_rc=0 replaced=0 has_other=0
+  local prefix="# lightXDM replaced: "
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "${prefix}"* ]]; then
+      replaced=$((replaced + 1))
+    elif [[ "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
+      has_other=1
+    fi
+  done <"$src" || return 1
+  if [[ $replaced -eq 0 ]]; then
+    printf 'none 0\n'
+    return 0
+  fi
+  if [[ $has_other -eq 1 ]]; then
+    printf 'skipped %d\n' "$replaced"
+    return 0
+  fi
+  : >"$out" || return 1
+  while :; do
+    read_rc=0
+    IFS= read -r line || read_rc=$?
+    if [[ $read_rc -ne 0 && -z "$line" ]]; then
+      break
+    fi
+    if [[ "$line" == "${prefix}"* ]]; then
+      line="${line#"$prefix"}"
+    fi
+    if [[ $read_rc -eq 0 ]]; then
+      printf '%s\n' "$line" || return 1
+    else
+      printf '%s' "$line" || return 1
+    fi
+  done <"$src" >"$out" || return 1
+  printf 'restored %d\n' "$replaced"
+}
+
 # Store the edit in the caller's associative array before a combined install can write or use sudo.
 validate_setup_gpg() {
   local -n edit="$1"
-  local spec="$2" preview="$3" gpg_ssh="$4" context_de="${5:-}" context_keyring="${6:-}"
+  local spec="$2" preview="$3" gpg_ssh="$4" context_de="${5:-}" context_keyring="${6:-}" replace="${7:-0}"
   local pinentry_bin="" rel="" home="${HOME%/}" target="" marker_rc=0 line="" inside=0
   # Index findings by whether the line is outside (0) or inside (1) the managed block.
   local -a refused_line=("" "") ssh_support=(0 0)
@@ -138,6 +201,10 @@ validate_setup_gpg() {
   esac
   if [[ "$spec" == "remove" && $gpg_ssh -eq 1 ]]; then
     log "--gpg-ssh cannot be combined with --setup-gpg remove."
+    return 1
+  fi
+  if [[ "$spec" == "remove" && $replace -eq 1 ]]; then
+    log "--gpg-replace-pinentry cannot be combined with --setup-gpg remove."
     return 1
   fi
   rel="$(_gpg_conf_relpath)" || return 1
@@ -180,13 +247,17 @@ validate_setup_gpg() {
   fi
   edit["backend"]="$(resolve_setup_gpg "$spec" "$context_de" "$context_keyring")" || return 1
   if [[ "${edit[kind]}" == unmanaged ]]; then
-    if [[ -n "${refused_line[1]}" ]]; then
-      edit["note"]="; $target has ${refused_line[1]} in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
+    if [[ $replace -eq 1 ]]; then
+      edit["kind"]=replace
+    else
+      if [[ -n "${refused_line[1]}" ]]; then
+        edit["note"]="; $target has ${refused_line[1]} in lightXDM's block — fix or remove that line (gpg-agent does not start with it)"
+      fi
+      if [[ $gpg_ssh -eq 1 && ${ssh_support[0]} -eq 0 && ${ssh_support[1]} -eq 0 ]]; then
+        edit["note"]+="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
+      fi
+      return 0
     fi
-    if [[ $gpg_ssh -eq 1 && ${ssh_support[0]} -eq 0 && ${ssh_support[1]} -eq 0 ]]; then
-      edit["note"]+="; --gpg-ssh not applied: add enable-ssh-support to $target yourself"
-    fi
-    return 0
   fi
 
   pinentry_bin="$(_gpg_pinentry_bin "${edit[backend]}")" || return 1
@@ -250,7 +321,7 @@ apply_gpg_setup() {
       fi
       return 0
     fi
-    local rm_tmp="" dest_tmp=""
+    local rm_tmp="" restored_tmp="" dest_tmp="" write_src="" restore_info="" restore_action="" restore_count=0
     rm_tmp="$(mktemp)" || return 1
     if ! _write_managed_fenced_block "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "" "$rm_tmp"; then
       rm -f -- "$rm_tmp"
@@ -267,23 +338,50 @@ apply_gpg_setup() {
       log "Removed lightXDM GPG configuration ($target removed cleanly)."
       return 0
     fi
-    if [[ $preview -eq 1 ]]; then
-      rm -f -- "$rm_tmp"
-      printf 'GPG configuration: would remove managed lightXDM block from %s\n' "$target"
-      return 0
-    fi
-    dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+    restored_tmp="$(mktemp)" || {
       rm -f -- "$rm_tmp"
       return 1
     }
-    if ! { cat "$rm_tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
-      rm -f -- "$rm_tmp" "$dest_tmp"
+    if ! restore_info="$(_gpg_restore_replaced_pinentry "$rm_tmp" "$restored_tmp")"; then
+      rm -f -- "$rm_tmp" "$restored_tmp"
+      return 1
+    fi
+    restore_action="${restore_info%% *}"
+    restore_count="${restore_info#* }"
+    write_src="$rm_tmp"
+    if [[ "$restore_action" == restored ]]; then
+      write_src="$restored_tmp"
+    fi
+    if [[ $preview -eq 1 ]]; then
+      rm -f -- "$rm_tmp" "$restored_tmp"
+      if [[ "$restore_action" == restored ]]; then
+        printf 'GPG configuration: would remove managed lightXDM block from %s and restore %s replaced pinentry-program line(s)\n' "$target" "$restore_count"
+      elif [[ "$restore_action" == skipped ]]; then
+        printf 'GPG configuration: would remove managed lightXDM block from %s (leaving %s '\''# lightXDM replaced:'\'' line(s) commented because another pinentry-program line is present)\n' "$target" "$restore_count"
+      else
+        printf 'GPG configuration: would remove managed lightXDM block from %s\n' "$target"
+      fi
+      return 0
+    fi
+    dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+      rm -f -- "$rm_tmp" "$restored_tmp"
+      return 1
+    }
+    if ! { cat "$write_src" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+      rm -f -- "$rm_tmp" "$restored_tmp" "$dest_tmp"
       log "Failed removing lightXDM GPG block from $target."
       return 1
     fi
-    rm -f -- "$rm_tmp"
+    rm -f -- "$rm_tmp" "$restored_tmp"
     _reload_gpg_agent
-    log "Removed lightXDM GPG setup block from $target."
+    if [[ "$restore_action" == restored ]]; then
+      log "Removed lightXDM GPG setup block from $target and restored $restore_count replaced pinentry-program line(s)."
+    elif [[ "$restore_action" == skipped ]]; then
+      log "Note: leaving $restore_count '# lightXDM replaced:' line(s) commented in $target because another pinentry-program line is present."
+      log "Removed lightXDM GPG setup block from $target."
+    else
+      log "Removed lightXDM GPG setup block from $target."
+    fi
     return 0
   fi
 
@@ -302,6 +400,58 @@ apply_gpg_setup() {
   } >"$block_file"; then
     rm -f -- "$block_file"
     return 1
+  fi
+
+  if [[ "${gpg_plan[kind]}" == replace ]]; then
+    local commented_tmp="" replaced_count=""
+    commented_tmp="$(mktemp)" || {
+      rm -f -- "$block_file"
+      return 1
+    }
+    tmp="$(mktemp)" || {
+      rm -f -- "$block_file" "$commented_tmp"
+      return 1
+    }
+    if ! replaced_count="$(_gpg_comment_out_pinentry "$target" "$commented_tmp")"; then
+      rm -f -- "$block_file" "$commented_tmp" "$tmp"
+      log "Failed updating GPG configuration in $target."
+      return 1
+    fi
+    if [[ $marker_rc -ne 2 ]]; then
+      if ! {
+        { [[ ! -s "$commented_tmp" || "$(tail -c 1 "$commented_tmp" | wc -l)" -ne 0 ]] || printf '\n' >>"$commented_tmp"; } &&
+          printf '%s\n%s\n' "$GPG_CONF_BEGIN" "$GPG_CONF_END" >>"$commented_tmp"
+      }; then
+        rm -f -- "$block_file" "$commented_tmp" "$tmp"
+        log "Failed updating GPG configuration in $target."
+        return 1
+      fi
+    fi
+    if ! _write_managed_fenced_block "$commented_tmp" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "$block_file" "$tmp"; then
+      rm -f -- "$block_file" "$commented_tmp" "$tmp"
+      log "Failed updating GPG configuration in $target."
+      return 1
+    fi
+    rm -f -- "$block_file" "$commented_tmp"
+    if [[ $preview -eq 1 ]]; then
+      rm -f -- "$tmp"
+      printf 'GPG configuration (%s): would comment out %s pinentry-program line(s) and add the managed block in %s (%s%s)\n' \
+        "$resolved" "$replaced_count" "$target" "$pinentry_bin" "$ssh_note"
+      return 0
+    fi
+    dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
+      rm -f -- "$tmp"
+      return 1
+    }
+    if ! { cat "$tmp" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
+      rm -f -- "$tmp" "$dest_tmp"
+      log "Failed writing GPG configuration to $target."
+      return 1
+    fi
+    rm -f -- "$tmp"
+    _reload_gpg_agent
+    log "Commented out $replaced_count unmanaged pinentry-program line(s) and configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
+    return 0
   fi
 
   if [[ -f "$target" ]]; then

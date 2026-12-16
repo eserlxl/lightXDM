@@ -7023,11 +7023,14 @@ for excl_mode in --status --list-sessions --preflight --doctor; do
     excl_checked=$((excl_checked + 1))
 
     # Earlier-dispatched exclusive modes in install_main report their own refusal first;
-    # --gpg-ssh also hits an upfront --setup-gpg prerequisite check before all four modes.
+    # --gpg-ssh and --gpg-replace-pinentry also hit upfront --setup-gpg prerequisite checks before all four modes.
     excl_alt_msg=""
     case "$excl_mode:$excl_opt" in
       *:--gpg-ssh)
         excl_alt_msg="--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
+        ;;
+      *:--gpg-replace-pinentry)
+        excl_alt_msg="--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
         ;;
       --list-sessions:--status | --preflight:--status | --doctor:--status)
         excl_alt_msg="--status cannot be combined with any other option."

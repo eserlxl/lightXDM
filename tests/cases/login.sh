@@ -3593,6 +3593,257 @@ if [[ $sg_unm_ossh_rc -ne 0 || "$sg_unm_ossh_out" != *"Existing unmanaged pinent
   sg_report+=" [unmanaged-outside-ssh rc=$sg_unm_ossh_rc out=$sg_unm_ossh_out]"
 fi
 
+# --setup-gpg <gnome|kwallet|auto> --gpg-replace-pinentry and restore on --setup-gpg remove
+setup_gpg_replace_pinentry_case() (
+  local root="$TMP_DIR/setup_gpg_replace_pinentry"
+  local gnupghome="$root/home/.custom-gnupg"
+  local conf="$gnupghome/gpg-agent.conf"
+  local out="" rc=0 orig_sha="" cur_sha="" reloads=0 uid=""
+  rm -rf -- "$root"
+  mkdir -p "$root/home/.local/state/lightxdm" "$root/etc/lightxdm" "$root/etc/pam.d" "$root/bin"
+  mkdir -m 0700 "$gnupghome"
+
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$root/bin/pinentry-gnome3"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$root/bin/pinentry-qt"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$*\" >>\"$root/gpgconf.log\"" 'exit 0' >"$root/bin/gpgconf"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$*\" >>\"$root/gpg-connect-agent.log\"" 'exit 0' >"$root/bin/gpg-connect-agent"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$root/bin/pacman"
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${RP_SUDO_LOG:-/dev/null}"
+[[ -z "${RP_SUDO_APPEND:-}" ]] || printf '# edited during install\n' >>"$RP_SUDO_APPEND"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    -p) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $# -eq 0 ]]; then
+  exit 0
+fi
+"$@"
+EOF
+  chmod +x "$root/bin/pinentry-gnome3" "$root/bin/pinentry-qt" "$root/bin/gpgconf" \
+    "$root/bin/gpg-connect-agent" "$root/bin/pacman" "$root/bin/sudo"
+  printf '%s\n%s\n%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$root/etc/pam.d/login"
+  : >"$root/gpgconf.log"
+  : >"$root/gpg-connect-agent.log"
+  : >"$root/sudo.log"
+  uid="$(id -u)"
+
+  run_rp_cmd() {
+    env -u SUDO_USER \
+      GNUPGHOME="$gnupghome" \
+      PATH="$root/bin:$PATH" \
+      HOME="$root/home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$root/home/.local/state" \
+      LOGIN_FILE="$root/etc/pam.d/login" \
+      PAM_KEYRING_STATE="$root/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$root/etc/lightxdm/disabled-display-managers" \
+      GNOME_SESSION_TYPE_DEST="$root/etc/lightxdm/gnome-session-type.conf" \
+      DISPLAY_MANAGER_LINK="$root/etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$root/etc/systemd/system/getty@tty1.service.d" \
+      SYSTEMD_RUN_DIR="$root/run/systemd" \
+      RP_SUDO_LOG="$root/sudo.log" \
+      PINENTRY_GNOME_BIN="$root/bin/pinentry-gnome3" \
+      PINENTRY_QT_BIN="$root/bin/pinentry-qt" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  printf 'default-cache-ttl 600\npinentry-program /usr/bin/pinentry-curses\n' >"$conf"
+  chmod 640 "$conf"
+  cp -- "$conf" "$root/orig.conf"
+  orig_sha="$(sha256sum <"$conf")"
+
+  # (b) --dry-run previews commenting out 1 line and leaves the file untouched with no reload or sudo
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would comment out 1 pinentry-program line(s) and add the managed block"* ||
+    "$(sha256sum <"$conf")" != "$orig_sha" || "$(stat -c %a "$conf")" != "640" ||
+    -s "$root/gpgconf.log" || -s "$root/sudo.log" ]]; then
+    echo "row(b) dry-run failed: rc=$rc out=$out mode=$(stat -c %a "$conf") gpgconf=$(cat "$root/gpgconf.log")"
+    return 1
+  fi
+
+  # (g) without --gpg-replace-pinentry, unmanaged file stays untouched with the original message
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Existing unmanaged pinentry-program already configured"* ||
+    "$out" != *"leaving untouched"* || "$(sha256sum <"$conf")" != "$orig_sha" ||
+    -s "$root/gpgconf.log" || -s "$root/sudo.log" ]]; then
+    echo "row(g) without-flag failed: rc=$rc out=$out gpgconf=$(cat "$root/gpgconf.log")"
+    return 1
+  fi
+
+  # (a) live replace comments out the unmanaged line under '# lightXDM replaced: ', adds block, keeps mode/owner, reloads agent
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$(stat -c %a "$conf")" != "640" || "$(stat -c %u "$conf")" != "$uid" ||
+    "$(cat "$root/gpgconf.log")" != "--kill gpg-agent" || -s "$root/sudo.log" ||
+    "$(ls -A "$gnupghome")" != "gpg-agent.conf" ]] ||
+    ! grep -Fxq "default-cache-ttl 600" "$conf" ||
+    ! grep -Fxq "# lightXDM replaced: pinentry-program /usr/bin/pinentry-curses" "$conf" ||
+    ! grep -Fxq "# >>> lightXDM GPG setup >>>" "$conf" ||
+    ! grep -Fxq "pinentry-program $root/bin/pinentry-gnome3" "$conf" ||
+    ! grep -Fxq "# <<< lightXDM GPG setup <<<" "$conf"; then
+    echo "row(a) live replace failed: rc=$rc out=$out mode=$(stat -c %a "$conf") gpgconf=$(cat "$root/gpgconf.log") conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # (c) --setup-gpg remove restores the original line byte-for-byte, removes the block, keeps mode, and reloads agent
+  cur_sha="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"restore 1 replaced pinentry-program line(s)"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne 1 ]]; then
+    echo "row(c) remove dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne 2 || "$(tail -n 1 "$root/gpgconf.log")" != "--kill gpg-agent" ||
+    -s "$root/sudo.log" ]] ||
+    ! cmp -s "$conf" "$root/orig.conf"; then
+    echo "row(c) remove restore failed: rc=$rc out=$out mode=$(stat -c %a "$conf") conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # Multiple unmanaged lines (including leading whitespace) are all commented out and restored byte-for-byte
+  printf 'pinentry-program /usr/bin/pinentry-tty\n  pinentry-program /usr/bin/pinentry-curses\n' >"$conf"
+  chmod 640 "$conf"
+  cp -- "$conf" "$root/multi.conf"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would comment out 2 pinentry-program line(s) and add the managed block"* ]] ||
+    ! cmp -s "$conf" "$root/multi.conf"; then
+    echo "multi-line dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) ]] ||
+    ! grep -Fxq "# lightXDM replaced: pinentry-program /usr/bin/pinentry-tty" "$conf" ||
+    ! grep -Fxq "# lightXDM replaced:   pinentry-program /usr/bin/pinentry-curses" "$conf"; then
+    echo "multi-line replace failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$(stat -c %a "$conf")" != "640" ]] || ! cmp -s "$conf" "$root/multi.conf"; then
+    echo "multi-line remove restore failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+  cp -- "$root/orig.conf" "$conf"
+  chmod 640 "$conf"
+
+  # (d) remove while a new uncommented pinentry-program line exists keeps '# lightXDM replaced:' commented and logs a note
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    echo "row(d) setup failed: rc=$rc out=$out"
+    return 1
+  fi
+  printf 'pinentry-program /usr/bin/pinentry-tty\n' >>"$conf"
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"commented because another pinentry-program line is present"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]]; then
+    echo "row(d) remove-with-other dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Note: leaving 1 '# lightXDM replaced:' line(s) commented"* ||
+    "$(stat -c %a "$conf")" != "640" || "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) ||
+    -s "$root/sudo.log" ]] ||
+    ! grep -Fxq "# lightXDM replaced: pinentry-program /usr/bin/pinentry-curses" "$conf" ||
+    ! grep -Fxq "pinentry-program /usr/bin/pinentry-tty" "$conf" ||
+    grep -Fq "# >>> lightXDM GPG setup >>>" "$conf"; then
+    echo "row(d) remove-with-other failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # Existing managed block + outside unmanaged line + --gpg-ssh updates the block in place and comments out the outside line
+  printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' >"$conf"
+  chmod 640 "$conf"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg kwallet --gpg-replace-pinentry --gpg-ssh 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) ||
+    "$(grep -Fxc "# >>> lightXDM GPG setup >>>" "$conf")" -ne 1 ]] ||
+    ! grep -Fxq "# lightXDM replaced: pinentry-program /nonexistent/pinentry-curses" "$conf" ||
+    ! grep -Fxq "pinentry-program $root/bin/pinentry-qt" "$conf" ||
+    ! grep -Fxq "enable-ssh-support" "$conf"; then
+    echo "replace-with-existing-block failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # (e) --gpg-replace-pinentry alone or with remove is refused before touching files or reloading
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  for bad_args in "--gpg-replace-pinentry" "--setup-gpg remove --gpg-replace-pinentry"; do
+    read -r -a bad_argv <<<"$bad_args"
+    rc=0
+    out="$(run_rp_cmd "${bad_argv[@]}" 2>&1)" || rc=$?
+    if [[ $rc -eq 0 || "$out" != *"--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."* ||
+      "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ||
+      -s "$root/sudo.log" ]]; then
+      echo "row(e) refusal($bad_args) failed: rc=$rc out=$out"
+      return 1
+    fi
+  done
+
+  # Symlinked gpg-agent.conf is still refused even with --gpg-replace-pinentry
+  rm -f -- "$conf"
+  printf 'pinentry-program /usr/bin/pinentry-curses\n' >"$root/symlink-target"
+  ln -s "$root/symlink-target" "$conf"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  rm -f -- "$conf"
+  if [[ $rc -eq 0 || "$out" != *"Refusing symlinked GPG agent config"* ||
+    "$(cat "$root/symlink-target")" != "pinentry-program /usr/bin/pinentry-curses" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]]; then
+    echo "symlink refusal failed: rc=$rc out=$out"
+    return 1
+  fi
+
+  # (f) file modified between validation and write hits the checksum guard and refuses without overwriting or reloading
+  printf 'pinentry-program /usr/bin/pinentry-curses\n' >"$conf"
+  chmod 640 "$conf"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(RP_SUDO_APPEND="$conf" run_rp_cmd --de plasma --no-packages --setup-gpg auto --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -eq 0 || "$out" != *"GPG configuration changed since validation"* ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]] ||
+    ! grep -Fxq "pinentry-program /usr/bin/pinentry-curses" "$conf" ||
+    ! grep -Fxq "# edited during install" "$conf" ||
+    grep -Fq "# lightXDM replaced:" "$conf" ||
+    grep -Fq "# >>> lightXDM GPG setup >>>" "$conf"; then
+    echo "row(f) checksum-guard failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+  return 0
+)
+if sg_rp_out="$(setup_gpg_replace_pinentry_case 2>&1)"; then
+  pass "install.sh --setup-gpg --gpg-replace-pinentry comments out unmanaged pinentry-program lines, preserves mode, guards checksum/symlinks, and restores on remove"
+else
+  fail "install.sh --setup-gpg --gpg-replace-pinentry: $sg_rp_out"
+fi
+rm -rf -- "$TMP_DIR/setup_gpg_replace_pinentry"
+
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n' >"$sg_conf"
 set +e
 sg_mal_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
@@ -4032,8 +4283,8 @@ fi
 
 # A pinentry-program line after the managed block is the one gpg-agent runs, so --status and --doctor report and
 # check it and the Reproduce line keeps the block's backend; while any pinentry-program line lies outside the block,
-# --setup-gpg leaves the file untouched, so --doctor advises fixing that line instead of a rerun, or dropping the
-# block when the block's own line runs
+# --setup-gpg leaves the file untouched unless --gpg-replace-pinentry is passed, so --doctor advises
+# --setup-gpg auto --gpg-replace-pinentry (or fixing that line), or dropping the block when the block's own line runs
 mkdir -p "$sg_case/home/.gnupg"
 printf '# >>> lightXDM GPG setup >>>\npinentry-program %s/bin/pinentry-qt\nenable-ssh-support\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' "$sg_case" >"$sg_conf"
 set +e
@@ -4066,7 +4317,7 @@ assert g["pinentry_program"] == "/nonexistent/pinentry-curses", g
 assert g["pinentry_executable"] is False, g
 d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
 assert d["status"] == "fail" and "(/nonexistent/pinentry-curses)" in d["detail"], d
-assert "install pinentry" in d["detail"] and "--setup-gpg auto" not in d["detail"], d
+assert "install pinentry" in d["detail"] and "--setup-gpg auto --gpg-replace-pinentry" in d["detail"], d
 assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
 p = json.loads(os.environ["SP"])["gpg_setup"]
 assert p["state"] == "managed" and p["pinentry_program"] == "/nonexistent/pinentry", p
@@ -4223,7 +4474,8 @@ PY
 done
 
 # An outside pinentry-program line before the block that names no executable file would not run once the block is
-# gone either (gpg-agent runs the last one), so --doctor advises fixing that line instead of dropping the block
+# gone either (gpg-agent runs the last one), so --doctor advises --setup-gpg auto --gpg-replace-pinentry (or fixing
+# that line) instead of dropping the block
 for sg_preun_line in "pinentry-program $sg_case/bin/pinentry-gnome3 # GNOME" "pinentry-program /nonexistent/pinentry-gnome3" \
   "pinentry-program $sg_case/bin/pinentry-gnome3"$'\n'"pinentry-program /nonexistent/pinentry-gnome3"; do
   printf '%s\n# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' "$sg_preun_line" >"$sg_conf"
@@ -4236,7 +4488,7 @@ import json, os
 d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
 assert d["status"] == "fail" and "(/nonexistent/pinentry)" in d["detail"], d
 assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
-assert "--setup-gpg" not in d["detail"], d
+assert "--setup-gpg auto --gpg-replace-pinentry" in d["detail"], d
 PY
   then
     sg_ok=0

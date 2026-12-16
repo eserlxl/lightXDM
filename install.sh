@@ -715,7 +715,7 @@ Options:
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
-                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh, --autostart-delay, --crash-window, --session-journal)
+                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal)
                     the stock GNOME Wayland entry defaults to the built-in gnome launcher
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
@@ -775,10 +775,13 @@ Options:
                     (standalone with optional --dry-run; zsh/fish/auto may also combine with install or --recover)
   --setup-gpg <gnome|kwallet|auto|remove> configure (or remove) a fenced keyring-backed pinentry-program block in
                     ~/.gnupg/gpg-agent.conf ($GNUPGHOME/gpg-agent.conf when inside $HOME) and reload gpg-agent
-                    (standalone with optional --gpg-ssh and --dry-run, or combined with install); gnome, kwallet and
-                    auto leave gpg-agent.conf as it is, with no reload, when a pinentry-program line outside the block exists
-                    (--gpg-ssh then adds nothing)
+                    (standalone with optional --gpg-ssh, --gpg-replace-pinentry and --dry-run, or combined with install);
+                    gnome, kwallet and auto leave gpg-agent.conf as it is, with no reload, when a pinentry-program line
+                    outside the block exists (--gpg-ssh then adds nothing) unless --gpg-replace-pinentry is given;
+                    remove restores lines commented under '# lightXDM replaced: ' when no other pinentry-program line remains
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
+  --gpg-replace-pinentry with --setup-gpg <gnome|kwallet|auto>, comment out existing unmanaged pinentry-program lines under
+                    '# lightXDM replaced: ' and write the managed block (restored by --setup-gpg remove when safe)
   --autostart-delay <seconds|off> set (1-30) or remove (off) ~/.config/lightxdm/autostart-delay for the TTY1
                     "press any key for a shell" escape window without sudo (standalone with optional --dry-run,
                     or combined with install / --install-session)
@@ -902,6 +905,10 @@ EOF
         ;;
       --gpg-ssh)
         gpg_ssh=1
+        shift
+        ;;
+      --gpg-replace-pinentry)
+        gpg_replace_pinentry=1
         shift
         ;;
       --autostart-delay)
@@ -1500,6 +1507,7 @@ install_main() {
   local setup_shell=""
   local setup_gpg=""
   local gpg_ssh=0
+  local gpg_replace_pinentry=0
   local autostart_delay=""
   local crash_window=""
   local session_journal=""
@@ -1525,7 +1533,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1547,6 +1555,12 @@ install_main() {
 
   if [[ $gpg_ssh -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
     log "--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
+    echo "$usage" >&2
+    exit 1
+  fi
+
+  if [[ $gpg_replace_pinentry -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
+    log "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
     echo "$usage" >&2
     exit 1
   fi
@@ -2069,8 +2083,8 @@ install_main() {
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
-    if ! only_options_seen --setup-gpg --gpg-ssh --dry-run; then
-      log "Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session)."
+    if ! only_options_seen --setup-gpg --gpg-ssh --gpg-replace-pinentry --dry-run; then
+      log "Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session)."
       echo "$usage" >&2
       exit 1
     fi
@@ -2079,7 +2093,7 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" || return 1
+    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" "$gpg_replace_pinentry" || return 1
     local setup_gpg_status=0
     apply_gpg_setup gpg_edit "$dry_run" || setup_gpg_status=$?
     return "$setup_gpg_status"
@@ -2174,7 +2188,7 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || -n "$install_login" ]]; then
+    if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || $gpg_replace_pinentry -eq 1 || -n "$install_login" ]]; then
       log "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
       echo "$usage" >&2
       exit 1
@@ -2225,7 +2239,7 @@ install_main() {
     check_install_choices_path "$(install_choices_file)" "$de" || exit 1
   fi
   if [[ -n "$setup_gpg" ]]; then
-    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" || return 1
+    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" "$gpg_replace_pinentry" || return 1
   fi
   if [[ -n "$autostart_delay" ]]; then
     check_autostart_delay_path "$autostart_delay" "$dry_run" || return 1
