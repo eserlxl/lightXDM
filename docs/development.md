@@ -280,8 +280,11 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   `XDG_CONFIG_HOME`, `GNUPGHOME`, `PINENTRY_GNOME_BIN`, `PINENTRY_QT_BIN` (plus `KERNEL_CMDLINE_FILE`
   via `kernel_autostart_skipped` in `lib/dotfiles.sh`).
 - **Preview outputs & privileges:** Read-only and never runs `sudo`. `show_install_status` prints
-  prose or a `--json` object via `json_str`/`json_str_or_null` (`lib/common.sh`), probes autologin
-  by running `enable-autologin.sh --status` with `OVERRIDE_DIR` and `LOGIN_FILE`, and computes
+  prose or a `--json` object via `json_str`/`json_str_or_null` (`lib/common.sh`), reports any
+  readable `install-pending` marker (via `read_install_pending` in `lib/choices.sh`) as an
+  `Unfinished install:` line in prose and `install_choices.pending` (`null` or
+  `{"de", "update", "started"}`) in JSON, probes autologin by running
+  `enable-autologin.sh --status` with `OVERRIDE_DIR` and `LOGIN_FILE`, and computes
   `reproduce_args` by calling `saved_install_args 1` in a subshell with
   `UPDATE_RESTORE_PAM="$pacnew_replaced"` (and `shared_login=0` when `inspect_machine_owner` /
   `machine_owner_matches` does not match `login_actor_uid`).
@@ -303,7 +306,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `session_wrapper_state` | `show_install_status`, `doctor_check_environment` and `doctor_check_autostart` (`lib/doctor.sh`) | Reads `HOME` |
 | `autostart_delay_state` | `show_install_status` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
 | `crash_window_state` | `show_install_status` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
-| `show_install_status` | `install_main` (`--status [--json]`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `LOGIN_PATH_*`, `GNOME_PAM_*`, `DOTFILE_STATUS_*` local; sets subshell `UPDATE_RESTORE_PAM` (and `shared_login=0` for non-owners); calls `recorded_dm_units` and `first_invalid_dm_record_unit` (`lib/display-managers.sh`) |
+| `show_install_status` | `install_main` (`--status [--json]`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*`, `DOTFILE_STATUS_*` local; sets subshell `UPDATE_RESTORE_PAM` (and `shared_login=0` for non-owners); calls `install_pending_file` and `read_install_pending` (`lib/choices.sh`), `recorded_dm_units` and `first_invalid_dm_record_unit` (`lib/display-managers.sh`) |
 
 #### `show_install_status` split (planned)
 
@@ -1765,9 +1768,9 @@ re-check them before each later move (every earlier extraction inserts a functio
   - `# shellcheck disable=SC2034` on `read_install_pending` and `read_install_choices` (placed
     above each function definition, not inside its `case` branches where ShellCheck rejects
     directives with `SC1124`) because `INSTALL_PENDING_*` and `SAVED_CHOICES_GNOME_SESSION_TYPE`
-    are assigned here and read only outside `lib/choices.sh` (`install.sh`, `lib/doctor.sh`,
-    `lib/preflight.sh`, `lib/guided.sh`, and `needs_gnome_session_type` in `lib/pam.sh`); the other
-    five `SAVED_CHOICES_*` outputs are read inside `lib/choices.sh`.
+    are assigned here and read only outside `lib/choices.sh` (`install.sh`, `lib/status.sh`,
+    `lib/doctor.sh`, `lib/preflight.sh`, `lib/guided.sh`, and `needs_gnome_session_type` in
+    `lib/pam.sh`); the other five `SAVED_CHOICES_*` outputs are read inside `lib/choices.sh`.
   - `# shellcheck disable=SC2034` on `local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""` in
     `saved_install_args` (scoped for `inspect_login_pam_path` in `lib/pam.sh`; only
     `LOGIN_PATH_STATE` is read here).
@@ -1784,9 +1787,9 @@ re-check them before each later move (every earlier extraction inserts a functio
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `preview_install` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
-| `install_pending_file` | `read_install_pending`, `write_install_pending` (`lib/choices.sh`), `apply_install` (`install.sh`), `run_doctor` (`lib/doctor.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
+| `install_pending_file` | `read_install_pending`, `write_install_pending` (`lib/choices.sh`), `apply_install` (`install.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
 | `install_choices_readable` | `read_install_pending`, `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
-| `read_install_pending` | `install_main` (`install.sh`, `--update`), `run_doctor` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `INSTALL_PENDING_DE`, `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`SC2034` standalone on `read_install_pending`); calls `install_pending_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`) |
+| `read_install_pending` | `install_main` (`install.sh`, `--update`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `INSTALL_PENDING_DE`, `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`SC2034` standalone on `read_install_pending`); calls `install_pending_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`) |
 | `install_de_command` | `install_main` (`install.sh`, `--update`), `run_doctor` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | None (prints `<cmd> --de <id>` for a built-in desktop or `<cmd> --no-packages --de <id>` otherwise; calls `is_builtin_de_id` in `lib/sessions.sh`) |
 | `write_install_pending` | `apply_install` (`install.sh`) | Best-effort (logs `WARNING` and returns `0` on failure); calls `install_pending_file`, `state_path_is_safe` (`lib/paths.sh`), `ensure_user_state_dir` and `remember_state_home` (`lib/dotfiles.sh`), `log` (`lib/common.sh`) |
 | `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `apply_install` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/packages.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |

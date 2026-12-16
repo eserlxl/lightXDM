@@ -239,6 +239,7 @@ if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" != *"Disabled display managers: none recorded"* ||
   "$status_fresh_out" != *"TTY1 autologin: disabled"* ||
   "$status_fresh_out" == *"PAM pacnew:"* ||
+  "$status_fresh_out" == *"Unfinished install:"* ||
   "$status_fresh_out" == *"Reproduce with:"* ]]; then
   status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), out=$status_fresh_out]"
 fi
@@ -1169,6 +1170,213 @@ if [[ -z "$status_cmd_report" ]]; then
 else
   fail "install.sh --status:$status_cmd_report"
 fi
+
+# install.sh --status and --status --json report an unfinished install from install-pending without sudo or side effects
+status_install_pending_case() (
+  local root="$TMP_DIR/status_install_pending"
+  local home="$root/home" state="$root/state" etc="$root/etc" bin="$root/bin"
+  local sudo_log="$root/sudo.log" err_file="$root/json.err"
+  local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
+  local rc=0 js_rc=0 base_txt="" txt="" js="" want_row=""
+  rm -rf -- "$root"
+  mkdir -p "$home" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$bin"
+  cat >"$bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf 'sudo %s\n' "\$*" >>"$sudo_log"
+exit 99
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service)
+    echo enabled
+    exit 0
+    ;;
+  *)
+    echo disabled
+    exit 1
+    ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && "${2:-}" == statususer ]]; then
+  printf 'statususer:x:1000:1000::%s:/bin/bash\n' "$HOME"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$bin/sudo" "$bin/systemctl" "$bin/getent"
+  cat >"$etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+  printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+
+  run_sip() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      TZ=UTC HOME="$home" XDG_STATE_HOME="$state" USER=statususer PATH="$bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  # 1. Without a marker: no Unfinished install row, Reproduce unchanged, JSON has pending: null as last key.
+  : >"$sudo_log"
+  rc=0 js_rc=0
+  base_txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
+    "$base_txt" == *"Unfinished install:"* ||
+    "$base_txt" != *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages"$'\n'* ]] ||
+    ! JSON_OUT="$js" EXPECTED_CHOICES="$choices" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+ic = d["install_choices"]
+assert list(ic.keys()) == ["file", "state", "de", "no_packages", "reproduce_args", "pending"], list(ic.keys())
+assert ic == {
+    "file": os.environ["EXPECTED_CHOICES"],
+    "state": "readable",
+    "de": "xfce",
+    "no_packages": True,
+    "reproduce_args": ["--de", "xfce", "--no-packages"],
+    "pending": None,
+}, ic
+PY
+  then
+    echo "no-marker baseline failed (rc=$rc/$js_rc): txt=[$base_txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 2. Built-in pending marker (interrupted switch to i3): row + JSON object report de, update=false, started, and marker stays on disk.
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_row="Unfinished install: de=i3, started 2023-11-14 22:13 ($pending; see --doctor)"
+  : >"$sudo_log"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" || ! -f "$pending" ||
+    "$txt" != *$'\n'"$want_row"$'\n'* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+p = d["install_choices"]["pending"]
+assert p == {"de": "i3", "update": False, "started": 1700000000}, p
+assert type(p["update"]) is bool and type(p["started"]) is int, p
+PY
+  then
+    echo "builtin pending failed (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 3. update=1 pending marker: row includes --update and JSON has update=true.
+  printf 'de=xfce\nupdate=1\nstarted=1700000000\n' >"$pending"
+  want_row="Unfinished install: de=xfce, --update, started 2023-11-14 22:13 ($pending; see --doctor)"
+  : >"$sudo_log"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" || ! -f "$pending" ||
+    "$txt" != *$'\n'"$want_row"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+p = d["install_choices"]["pending"]
+assert p == {"de": "xfce", "update": True, "started": 1700000000}, p
+assert type(p["update"]) is bool and type(p["started"]) is int, p
+PY
+  then
+    echo "update=1 pending failed (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 4. Corrupt marker: readable file with invalid fields reports de=unknown without --update/started and all-null JSON fields.
+  printf 'de=BAD DE!\nupdate=maybe\nstarted=not-a-timestamp\n' >"$pending"
+  want_row="Unfinished install: de=unknown ($pending; see --doctor)"
+  : >"$sudo_log"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" || ! -f "$pending" ||
+    "$txt" != *$'\n'"$want_row"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["pending"] == {"de": None, "update": None, "started": None}, d["install_choices"]
+PY
+  then
+    echo "corrupt pending failed (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 4b. Leading-zero and out-of-range started timestamps emit valid JSON integers/null without stderr or octal shift.
+  printf 'de=sway\nupdate=0\nstarted=001700000000\n' >"$pending"
+  want_row="Unfinished install: de=sway, started 2023-11-14 22:13 ($pending; see --doctor)"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || "$txt" != *$'\n'"$want_row"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["pending"] == {"de": "sway", "update": False, "started": 1700000000}, d["install_choices"]
+PY
+  then
+    echo "leading-zero started failed (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  printf 'de=i3\nupdate=0\nstarted=999999999999999999999999999999\n' >"$pending"
+  want_row="Unfinished install: de=i3 ($pending; see --doctor)"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$err_file" || "$txt" != *$'\n'"$want_row"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["pending"] == {"de": "i3", "update": False, "started": None}, d["install_choices"]
+PY
+  then
+    echo "overflow started failed (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+
+  # 5. Symlinked pending marker is ignored: prose stays byte-identical to baseline and JSON pending stays null.
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$root/outside_pending"
+  rm -f -- "$pending"
+  ln -s "$root/outside_pending" "$pending"
+  : >"$sudo_log"
+  rc=0 js_rc=0
+  txt="$(run_sip --status 2>&1)" || rc=$?
+  js="$(run_sip --status --json 2>"$err_file")" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" || "$txt" != "$base_txt" ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["install_choices"]["pending"] is None, d["install_choices"]
+PY
+  then
+    echo "symlink pending not ignored (rc=$rc/$js_rc): txt=[$txt] json=[$js] err=[$(cat "$err_file")]"
+    return 1
+  fi
+)
+if status_pending_out="$(status_install_pending_case 2>&1)"; then
+  pass "install.sh --status and --status --json report unfinished install-pending markers (built-in, update=1, corrupt) and ignore symlinks without sudo"
+else
+  fail "install.sh --status install-pending: $status_pending_out"
+fi
+rm -rf "$TMP_DIR/status_install_pending"
 
 # uninstall.sh --dry-run and --keyring-only --dry-run preview rollback without root or edits
 dry_un_dir="$TMP_DIR/uninstall_dry_run"
@@ -3024,6 +3232,7 @@ assert d["install_choices"]["state"] == "not-recorded"
 assert d["install_choices"]["de"] is None
 assert d["install_choices"]["no_packages"] is None
 assert d["install_choices"]["reproduce_args"] is None
+assert d["install_choices"]["pending"] is None
 assert d["session_template"] == {"de": None, "source": None, "path": None, "dotfile": None}
 assert d["tty1"]["autostart_paused"] is False
 assert d["tty1"]["session_journal"] is False
@@ -3111,6 +3320,7 @@ assert d["install_choices"] == {
     "de": "gnome",
     "no_packages": True,
     "reproduce_args": ["--de", "gnome", "--no-packages", "--session-journal", "on"],
+    "pending": None,
 }
 assert d["session_template"] == {
     "de": "gnome",

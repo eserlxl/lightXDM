@@ -775,6 +775,24 @@ show_install_status() {
     choices_state="not recorded; $PATH_ISSUE_AT cannot be written"
   fi
 
+  local pending_file pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""
+  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+  pending_file="$(install_pending_file)"
+  if read_install_pending "$pending_file"; then
+    pending_present=1
+    pending_de="$INSTALL_PENDING_DE"
+    pending_update="$INSTALL_PENDING_UPDATE"
+    if [[ -n "$INSTALL_PENDING_STARTED" ]]; then
+      pending_started="${INSTALL_PENDING_STARTED#"${INSTALL_PENDING_STARTED%%[!0]*}"}"
+      [[ -n "$pending_started" ]] || pending_started="0"
+      if ! printf -v pending_started_text '%(%F %R)T' "$pending_started" 2>/dev/null; then
+        pending_started=""
+        pending_started_text=""
+      fi
+    fi
+  fi
+
   local template="" template_source="" template_text="" session_dotfile="" session_source=""
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
@@ -1105,9 +1123,22 @@ show_install_status() {
         [[ $reproduce_idx -gt 0 ]] && printf ', '
         json_str "${reproduce_args[$reproduce_idx]}"
       done
-      printf ']\n'
+      printf '],\n'
     else
-      printf '    "reproduce_args": null\n'
+      printf '    "reproduce_args": null,\n'
+    fi
+    if [[ $pending_present -eq 1 ]]; then
+      local pending_update_json="null" pending_started_json="null"
+      if [[ "$pending_update" == 1 ]]; then
+        pending_update_json="true"
+      elif [[ "$pending_update" == 0 ]]; then
+        pending_update_json="false"
+      fi
+      [[ -z "$pending_started" ]] || pending_started_json="$pending_started"
+      printf '    "pending": {"de": %s, "update": %s, "started": %s}\n' \
+        "$(json_str_or_null "$pending_de")" "$pending_update_json" "$pending_started_json"
+    else
+      printf '    "pending": null\n'
     fi
     printf '  },\n'
 
@@ -1216,6 +1247,16 @@ show_install_status() {
   fi
 
   printf 'Install choices: %s (%s)\n' "$choices_state" "$choices_file"
+  if [[ $pending_present -eq 1 ]]; then
+    local pending_text="de=${pending_de:-unknown}"
+    if [[ "$pending_update" == 1 ]]; then
+      pending_text+=", --update"
+    fi
+    if [[ -n "$pending_started_text" ]]; then
+      pending_text+=", started $pending_started_text"
+    fi
+    printf 'Unfinished install: %s (%s; see --doctor)\n' "$pending_text" "$pending_file"
+  fi
   [[ -z "$reproduce_text" ]] || printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
   [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
   printf 'TTY1 launcher: %s\n' "$launcher"

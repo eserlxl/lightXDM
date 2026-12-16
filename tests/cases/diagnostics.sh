@@ -8729,6 +8729,7 @@ assert d["install_choices"] == {
     "de": "sway",
     "no_packages": True,
     "reproduce_args": ["--de", "sway", "--no-packages", "--keyring", "gnome"],
+    "pending": None,
 }, d["install_choices"]
 PY
   then
@@ -8752,6 +8753,7 @@ assert d["install_choices"] == {
     "de": "gnome",
     "no_packages": True,
     "reproduce_args": ["--de", "gnome", "--no-packages"],
+    "pending": None,
 }, d["install_choices"]
 PY
   then
