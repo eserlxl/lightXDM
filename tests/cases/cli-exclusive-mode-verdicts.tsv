@@ -20,6 +20,7 @@
 --list-packages	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --list-packages	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --list-packages	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--list-packages	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --list-packages	--no-polkit-rule	1	0	=> --list-packages requires --de <id> (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)
 --list-packages	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --list-packages	--password-login	1	0	=> --list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login.
@@ -59,6 +60,7 @@
 --set-owner testuser	--check-keyring gnome	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--verify-session	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--session-log	1	0	=> --set-owner takes only the account name and optional --dry-run.
+--set-owner testuser	--resume-autostart	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--no-polkit-rule	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--autologin	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --set-owner testuser	--password-login	1	0	=> --set-owner takes only the account name and optional --dry-run.
@@ -98,6 +100,7 @@
 --list-sessions	--check-keyring gnome	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--verify-session	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--session-log	1	0	=> --list-sessions cannot be combined with any other option (except --json).
+--list-sessions	--resume-autostart	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--no-polkit-rule	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--autologin	1	0	=> --list-sessions cannot be combined with any other option (except --json).
 --list-sessions	--password-login	1	0	=> --list-sessions cannot be combined with any other option (except --json).
@@ -137,6 +140,7 @@
 --preflight	--check-keyring gnome	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--verify-session	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--session-log	1	0	=> --preflight cannot be combined with any other option (except --json).
+--preflight	--resume-autostart	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--no-polkit-rule	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--autologin	1	0	=> --preflight cannot be combined with any other option (except --json).
 --preflight	--password-login	1	0	=> --preflight cannot be combined with any other option (except --json).
@@ -176,6 +180,7 @@
 --guided	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --guided	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --guided	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--guided	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --guided	--no-polkit-rule	1	0	=> --guided takes only optional --dry-run.
 --guided	--autologin	1	0	=> --guided takes only optional --dry-run.
 --guided	--password-login	1	0	=> --guided takes only optional --dry-run.
@@ -215,6 +220,7 @@
 --doctor	--check-keyring gnome	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--verify-session	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--session-log	1	0	=> --doctor cannot be combined with any other option (except --json).
+--doctor	--resume-autostart	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--no-polkit-rule	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--autologin	1	0	=> --doctor cannot be combined with any other option (except --json).
 --doctor	--password-login	1	0	=> --doctor cannot be combined with any other option (except --json).
@@ -254,6 +260,7 @@
 --shell-snippet zsh	--check-keyring gnome	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--verify-session	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--session-log	1	0	=> --shell-snippet cannot be combined with any other option.
+--shell-snippet zsh	--resume-autostart	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--no-polkit-rule	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--autologin	1	0	=> --shell-snippet cannot be combined with any other option.
 --shell-snippet zsh	--password-login	1	0	=> --shell-snippet cannot be combined with any other option.
@@ -293,6 +300,7 @@
 --setup-shell zsh	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --setup-shell zsh	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --setup-shell zsh	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--setup-shell zsh	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --setup-shell zsh	--no-polkit-rule	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
 --setup-shell zsh	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --setup-shell zsh	--password-login	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>).
@@ -332,6 +340,7 @@
 --setup-gpg gnome	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --setup-gpg gnome	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --setup-gpg gnome	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--setup-gpg gnome	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --setup-gpg gnome	--no-polkit-rule	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
 --setup-gpg gnome	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --setup-gpg gnome	--password-login	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh and --dry-run (or combine with --de <id> / --install-session).
@@ -371,6 +380,7 @@
 --autostart-delay off	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --autostart-delay off	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --autostart-delay off	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--autostart-delay off	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --autostart-delay off	--no-polkit-rule	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
 --autostart-delay off	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --autostart-delay off	--password-login	1	0	=> Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session).
@@ -410,6 +420,7 @@
 --session-journal on	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --session-journal on	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --session-journal on	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--session-journal on	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --session-journal on	--no-polkit-rule	1	0	=> Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session).
 --session-journal on	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --session-journal on	--password-login	1	0	=> Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session).
@@ -449,6 +460,7 @@
 --check-keyring gnome	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--verify-session	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--session-log	1	0	=> --check-keyring cannot be combined with any other option.
+--check-keyring gnome	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --check-keyring gnome	--no-polkit-rule	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--autologin	1	0	=> --check-keyring cannot be combined with any other option.
 --check-keyring gnome	--password-login	1	0	=> --check-keyring cannot be combined with any other option.
@@ -488,6 +500,7 @@
 --verify-session	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --verify-session	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--session-log	1	0	=> --verify-session cannot be combined with any other option.
+--verify-session	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --verify-session	--no-polkit-rule	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--autologin	1	0	=> --verify-session cannot be combined with any other option.
 --verify-session	--password-login	1	0	=> --verify-session cannot be combined with any other option.
@@ -527,6 +540,7 @@
 --update	--check-keyring gnome	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
 --update	--verify-session	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
 --update	--session-log	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
+--update	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --update	--no-polkit-rule	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
 --update	--autologin	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
 --update	--password-login	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options.
@@ -566,6 +580,7 @@
 --recover	--check-keyring gnome	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--verify-session	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--session-log	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
+--recover	--resume-autostart	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--no-polkit-rule	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--autologin	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
 --recover	--password-login	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
@@ -605,6 +620,7 @@
 --fix	--check-keyring gnome	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--verify-session	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--session-log	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
+--fix	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --fix	--no-polkit-rule	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--autologin	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
 --fix	--password-login	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>.
@@ -644,6 +660,7 @@
 --status	--check-keyring gnome	1	0	=> --status cannot be combined with any other option.
 --status	--verify-session	1	0	=> --status cannot be combined with any other option.
 --status	--session-log	1	0	=> --status cannot be combined with any other option.
+--status	--resume-autostart	1	0	=> --status cannot be combined with any other option.
 --status	--no-polkit-rule	1	0	=> --status cannot be combined with any other option.
 --status	--autologin	1	0	=> --status cannot be combined with any other option.
 --status	--password-login	1	0	=> --status cannot be combined with any other option.
@@ -683,6 +700,7 @@
 --pam-only	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --pam-only	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --pam-only	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--pam-only	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --pam-only	--no-polkit-rule	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --pam-only	--password-login	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --autostart-delay, --crash-window, --session-journal or --install-session.
@@ -722,6 +740,7 @@
 --init-template	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --init-template	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --init-template	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--init-template	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --init-template	--no-polkit-rule	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
 --init-template	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --init-template	--password-login	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing.
@@ -761,6 +780,7 @@
 --install-session placeholder	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --install-session placeholder	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --install-session placeholder	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--install-session placeholder	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --install-session placeholder	--no-polkit-rule	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --install-session placeholder	--password-login	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
@@ -800,6 +820,7 @@
 --login-mode password	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --login-mode password	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --login-mode password	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--login-mode password	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --login-mode password	--no-polkit-rule	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--autologin	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
 --login-mode password	--password-login	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring.
@@ -839,6 +860,7 @@
 --dotfile-updates diff	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --dotfile-updates diff	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --dotfile-updates diff	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--dotfile-updates diff	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --dotfile-updates diff	--no-polkit-rule	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--autologin	1	0	=> --dotfile-updates takes only optional --dry-run.
 --dotfile-updates diff	--password-login	1	0	=> --dotfile-updates takes only optional --dry-run.
@@ -878,6 +900,7 @@
 --crash-window default	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option.
 --crash-window default	--verify-session	1	0	=> --verify-session cannot be combined with any other option.
 --crash-window default	--session-log	1	0	=> --session-log cannot be combined with any other option.
+--crash-window default	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run.
 --crash-window default	--no-polkit-rule	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
 --crash-window default	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring.
 --crash-window default	--password-login	1	0	=> Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session).
@@ -896,3 +919,43 @@
 --crash-window default	--from-session placeholder	1	0	=> --from-session requires --init-template --de <custom-id>.
 --crash-window default	--install-session placeholder	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --crash-window default	--de i3	1	1	=> Machine login owner: UID <UID> (testuser).
+--resume-autostart	--list-packages	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run.
+--resume-autostart	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json).
+--resume-autostart	--preflight	1	0	=> --preflight cannot be combined with any other option (except --json).
+--resume-autostart	--guided	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--doctor	1	0	=> --doctor cannot be combined with any other option (except --json).
+--resume-autostart	--shell-snippet zsh	1	0	=> --shell-snippet cannot be combined with any other option.
+--resume-autostart	--setup-shell zsh	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--setup-gpg gnome	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>.
+--resume-autostart	--autostart-delay off	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--crash-window default	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--session-journal on	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
+--resume-autostart	--non-interactive	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--no-packages	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--no-keyring	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--keyring gnome	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--check-keyring gnome	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--verify-session	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--session-log	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--resume-autostart	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
+--resume-autostart	--no-polkit-rule	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--autologin	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--password-login	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--update	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.
+--resume-autostart	--fix	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--login-mode password	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--dotfile-updates diff	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--status	1	0	=> --status cannot be combined with any other option.
+--resume-autostart	--pam-only	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--take-pacnew	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--init-template	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--wayland	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--uwsm	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--json	1	0	=> --json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session.
+--resume-autostart	--from-session placeholder	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--install-session placeholder	1	0	=> --resume-autostart takes only optional --dry-run.
+--resume-autostart	--de i3	1	0	=> --resume-autostart takes only optional --dry-run.

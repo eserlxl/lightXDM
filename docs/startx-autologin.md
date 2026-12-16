@@ -457,6 +457,8 @@ Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a sh
 
 To restore desktop auto-start at the next TTY1 login:
 ```sh
+bash install.sh --resume-autostart    # checks the active launcher first, then clears the marker and attempt counters (optional --dry-run)
+# Or remove the marker directly without checking the launcher:
 rm ~/.config/lightxdm/no-autostart
 ```
 
@@ -487,7 +489,7 @@ The hooks use the file only when it is a regular executable file you own and not
 
 ### Automated Diagnostics and Repair
 
-Instead of editing files by hand, run these workflows as your regular user (previewing changes with `--dry-run` on `--recover` or `--fix`):
+Instead of editing files by hand, run these workflows as your regular user (previewing changes with `--dry-run` on `--recover`, `--resume-autostart`, or `--fix`):
 
 - **Diagnose without changing anything (`--doctor` / `--doctor --json`)**:
   ```sh
@@ -508,6 +510,13 @@ Instead of editing files by hand, run these workflows as your regular user (prev
   bash install.sh --recover
   ```
   Runs without `sudo` using your saved `install-choices` (or `--de <id>`), optional `--dry-run`, and optional `--setup-shell <zsh|fish|auto>`. It validates template syntax and commands first (suggesting `mv ... *.broken` to fall back to the bundled template for broken built-in user templates), backs up your edited dotfiles as `*.lightxdm-edited*`, restores fresh home dotfiles (`~/.bash_profile`, `~/.xinitrc` or `~/.wayland-session`, GPG helper, autostart desktop entry), removes any X11-shadowing `~/.wayland-session` and stale `*.lightxdm-new` files, clears `~/.config/lightxdm/no-autostart`, `startx-attempts`, and any safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter, and optionally updates managed `zsh`/`fish` hooks. Packages, `/etc/pam.d/login`, and systemd units stay untouched.
+
+- **Check the active launcher and resume auto-start (`--resume-autostart`)**:
+  ```sh
+  bash install.sh --resume-autostart --dry-run
+  bash install.sh --resume-autostart
+  ```
+  Runs without `sudo` (optional `--dry-run`) after you have fixed a hand-edited launcher yourself and do not want `--recover` to move it aside. It validates the saved desktop's active launcher (`~/.wayland-session` or `~/.xinitrc` — permissions, Wayland shadowing, Bash syntax, and session commands) first; if the launcher fails, it exits `1`, keeps `~/.config/lightxdm/no-autostart`, and points to `--recover`. When the launcher passes, it removes `~/.config/lightxdm/no-autostart` (refusing directory or symlinked markers and symlinked `~/.config`/`~/.config/lightxdm`) and clears both `startx-attempts` and safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` without rewriting `~/.bash_profile`, `~/.xinitrc`/`~/.wayland-session`, or the GPG helpers. It prints a note if a usable `~/.config/lightxdm/session-wrapper` or `lightxdm.autostart=0` on the kernel command line is active, and prints `not paused` with exit `0` when no pause marker is present.
 
 - **Repair home and system state (`--fix`)**:
   ```sh

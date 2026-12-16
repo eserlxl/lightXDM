@@ -1927,13 +1927,13 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     esac
     if [[ $doc_pause_case == dir ]]; then
       mkdir "$doc_pause_marker"
-      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
-        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q (or: %s --resume-autostart, which checks the launcher first))' \
+        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved" "$CMD_INSTALL"
     elif [[ $doc_pause_case == read-only ]]; then
       : >"$doc_pause_marker"
       chmod 555 "${doc_pause_marker%/*}"
-      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart)' \
-        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart (or: %s --resume-autostart, which checks the launcher first))' \
+        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log" "$CMD_INSTALL"
     else
       printf -v doc_pause_now '%(%s)T' -1
       printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
@@ -5304,6 +5304,272 @@ if [[ $recover_ok -eq 1 ]]; then
 else
   fail "install.sh --recover:$recover_report"
 fi
+
+# ---------------------------------------------------------------------------
+# install.sh --resume-autostart checks the active launcher and clears pause state
+# without rewriting home dotfiles
+# ---------------------------------------------------------------------------
+resume_autostart_case() (
+  local ra_dir="$TMP_DIR/resume_autostart_case"
+  local doctor_home="$ra_dir/home"
+  local doctor_state="$ra_dir/state"
+  local doctor_etc="$ra_dir/etc"
+  local ra_runtime="$ra_dir/runtime"
+  local ra_marker="$doctor_home/.config/lightxdm/no-autostart"
+  local ra_empty_cmdline="$ra_dir/empty-cmdline"
+  local ra_skip_cmdline="$ra_dir/skip-cmdline"
+  local rc=0 out="" before_bp="" before_xi="" before_gpg="" before_desk=""
+  local ra_dir_want="" dry_flag="" help_out="" comp_out=""
+  local -a edited_files=()
+
+  rm -rf -- "$ra_dir"
+  mkdir -p "$ra_dir"
+  : >"$ra_empty_cmdline"
+  printf 'rw lightxdm.autostart=0 quiet\n' >"$ra_skip_cmdline"
+
+  reset_ra_xfce() {
+    reset_doctor_gnome_fixture
+    rm -rf -- "$ra_runtime"
+    mkdir -m 700 "$ra_runtime"
+    rm -f -- "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+    cat >"$doctor_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+    printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+    cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+    printf '\n# user custom tweak\n' >>"$doctor_home/.xinitrc"
+    chmod 755 "$doctor_home/.xinitrc"
+    : >"$ra_marker"
+    touch -d '@1700000000' "$ra_marker"
+    printf '100\n101\n102\n' >"$doctor_state/lightxdm/startx-attempts"
+    printf '100\n101\n102\n' >"$ra_runtime/lightxdm-startx-attempts"
+  }
+
+  if [[ $EUID -ne 0 ]]; then
+    # (a) Valid edited ~/.xinitrc plus marker -> exit 0, marker and counters gone,
+    # launcher and home dotfiles byte-identical, no *.lightxdm-edited* file.
+    reset_ra_xfce
+    before_bp="$(sha256sum <"$doctor_home/.bash_profile")"
+    before_xi="$(sha256sum <"$doctor_home/.xinitrc")"
+    before_gpg="$(sha256sum <"$doctor_home/.gpg-agent-gnome")"
+    before_desk="$(sha256sum <"$doctor_home/$gpg_tty_entry")"
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
+    shopt -s dotglob nullglob
+    edited_files=("$doctor_home"/*.lightxdm-edited*)
+    shopt -u dotglob nullglob
+    if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || -e "$ra_marker" || -L "$ra_marker" ||
+      -e "$doctor_state/lightxdm/startx-attempts" || -e "$ra_runtime/lightxdm-startx-attempts" ||
+      "$(sha256sum <"$doctor_home/.bash_profile")" != "$before_bp" ||
+      "$(sha256sum <"$doctor_home/.xinitrc")" != "$before_xi" ||
+      "$(sha256sum <"$doctor_home/.gpg-agent-gnome")" != "$before_gpg" ||
+      "$(sha256sum <"$doctor_home/$gpg_tty_entry")" != "$before_desk" ||
+      ${#edited_files[@]} -ne 0 ]]; then
+      echo "(a) valid edited ~/.xinitrc failed: rc=$rc edited=(${edited_files[*]}) out=[$out]"
+      return 1
+    fi
+
+    # (b) Launcher with a missing command -> exit 1 naming --recover, marker and counters kept.
+    reset_ra_xfce
+    printf '#!/usr/bin/env bash\nexec missing-lightxdm-wm\n' >"$doctor_home/.xinitrc"
+    chmod 755 "$doctor_home/.xinitrc"
+    before_xi="$(sha256sum <"$doctor_home/.xinitrc")"
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
+      ! -f "$doctor_state/lightxdm/startx-attempts" || ! -f "$ra_runtime/lightxdm-startx-attempts" ||
+      "$(sha256sum <"$doctor_home/.xinitrc")" != "$before_xi" ||
+      "$out" != *"launcher fails its check — restore it: $CMD_INSTALL --recover"* ]]; then
+      echo "(b) missing command launcher failed: rc=$rc out=[$out]"
+      return 1
+    fi
+
+    # (b2) An X11 setup with a valid ~/.xinitrc but an executable ~/.wayland-session: the bash_profile gate starts
+    # the Wayland launcher first, so the X11 launcher check must fail and keep the pause.
+    reset_ra_xfce
+    printf '#!/usr/bin/env bash\nexec true\n' >"$doctor_home/.wayland-session"
+    chmod 755 "$doctor_home/.wayland-session"
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
+    rm -f -- "$doctor_home/.wayland-session"
+    if [[ $rc -ne 1 || ! -f "$ra_marker" || ! -f "$doctor_state/lightxdm/startx-attempts" ||
+      "$out" != *"launcher fails its check — restore it: $CMD_INSTALL --recover"* ]]; then
+      echo "(b2) executable ~/.wayland-session on an X11 setup failed: rc=$rc out=[$out]"
+      return 1
+    fi
+
+    # Usable session-wrapper and kernel lightxdm.autostart=0 notes are printed on resume.
+    reset_ra_xfce
+    printf '#!/bin/sh\nexec "$@"\n' >"$doctor_home/.config/lightxdm/session-wrapper"
+    chmod 755 "$doctor_home/.config/lightxdm/session-wrapper"
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_skip_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -e "$ra_marker" ||
+      "$out" != *'suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off})'* ||
+      "$out" != *"lightxdm.autostart=0 is on this boot's kernel command line"* ]]; then
+      echo "wrapper/kernel notes failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # (c) --dry-run prints "Remove auto-start pause marker" and changes nothing.
+  reset_ra_xfce
+  before_xi="$(sha256sum <"$doctor_home/.xinitrc")"
+  rc=0
+  out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
+    ! -f "$doctor_state/lightxdm/startx-attempts" || ! -f "$ra_runtime/lightxdm-startx-attempts" ||
+    "$(sha256sum <"$doctor_home/.xinitrc")" != "$before_xi" ||
+    "$out" != *"Remove auto-start pause marker: $ra_marker"* ||
+    "$out" != *"Clear crash-loop attempt counter: $doctor_state/lightxdm/startx-attempts"* ||
+    "$out" != *"Clear crash-loop attempt counter: $ra_runtime/lightxdm-startx-attempts"* ]]; then
+    echo "(c) dry-run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # (d) Marker that is a directory -> check_pause_marker_removable refusal.
+  reset_ra_xfce
+  rm -f -- "$ra_marker"
+  mkdir "$ra_marker"
+  printf -v ra_dir_want 'ERROR: %s is a directory; move it aside, then re-run: mv -- %q %q' \
+    "$ra_marker" "$ra_marker" "$ra_marker.lightxdm-moved"
+  for dry_flag in --dry-run ""; do
+    [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -d "$ra_marker" || ! -f "$doctor_state/lightxdm/startx-attempts" ||
+      "$out" != *"$ra_dir_want"* ]]; then
+      echo "(d) directory marker (${dry_flag:-live}) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # Symlinked marker and symlinked ~/.config/lightxdm are never removed.
+  reset_ra_xfce
+  rm -f -- "$ra_marker"
+  : >"$ra_dir/sym-target"
+  ln -s "$ra_dir/sym-target" "$ra_marker"
+  for dry_flag in --dry-run ""; do
+    [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -L "$ra_marker" || ! -f "$ra_dir/sym-target" || ! -f "$doctor_state/lightxdm/startx-attempts" ]]; then
+      echo "symlinked marker (${dry_flag:-live}) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  reset_ra_xfce
+  rm -rf -- "$doctor_home/.config/lightxdm" "$ra_dir/real-lightxdm"
+  mkdir -p "$ra_dir/real-lightxdm"
+  : >"$ra_dir/real-lightxdm/no-autostart"
+  ln -s "$ra_dir/real-lightxdm" "$doctor_home/.config/lightxdm"
+  for dry_flag in --dry-run ""; do
+    [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || ! -f "$ra_dir/real-lightxdm/no-autostart" ||
+      "$out" != *"Refusing to modify $ra_marker inside a symlinked config directory."* ]]; then
+      echo "symlinked config dir (${dry_flag:-live}) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # (e) Root without --dry-run refused (via unshare -r when running non-root).
+  if [[ $EUID -eq 0 ]] || unshare -r true >/dev/null 2>&1; then
+    local -a root_prefix=()
+    [[ $EUID -eq 0 ]] || root_prefix=(unshare -r)
+    reset_ra_xfce
+    rc=0
+    out="$(
+      env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+        HOME="$doctor_home" \
+        USER="testuser" \
+        XDG_STATE_HOME="$doctor_state" \
+        XDG_RUNTIME_DIR="$ra_runtime" \
+        SESSION_ROOT="$doctor_root" \
+        KERNEL_CMDLINE_FILE="$ra_empty_cmdline" \
+        DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+        PATH="$doctor_bin:/usr/bin:/bin" \
+        "${root_prefix[@]}" bash "$REPO_ROOT/install.sh" --resume-autostart 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
+      "$out" != *"Do not run --resume-autostart as root"* ]]; then
+      echo "(e) root refusal failed: rc=$rc out=[$out]"
+      return 1
+    fi
+    rc=0
+    out="$(
+      env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+        HOME="$doctor_home" \
+        USER="testuser" \
+        XDG_STATE_HOME="$doctor_state" \
+        XDG_RUNTIME_DIR="$ra_runtime" \
+        SESSION_ROOT="$doctor_root" \
+        KERNEL_CMDLINE_FILE="$ra_empty_cmdline" \
+        DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" \
+        PATH="$doctor_bin:/usr/bin:/bin" \
+        "${root_prefix[@]}" bash "$REPO_ROOT/install.sh" --resume-autostart --dry-run 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
+      "$out" != *"Remove auto-start pause marker: $ra_marker"* ]]; then
+      echo "(e) root --dry-run failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  fi
+
+  # (f) Not paused -> exit 0 with "not paused".
+  reset_ra_xfce
+  rm -f -- "$ra_marker"
+  for dry_flag in --dry-run ""; do
+    [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
+    rc=0
+    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || "$out" != *"not paused"* ]]; then
+      echo "(f) not paused (${dry_flag:-live}) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+  done
+
+  # (g) A --doctor pause row containing --resume-autostart while keeping PAUSE_RESUME.
+  reset_ra_xfce
+  rc=0
+  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Auto-start pause: FAIL"* ||
+    "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart, which checks the launcher first)"* ]]; then
+    echo "(g) --doctor pause row failed: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  # --help and bash completion expose --resume-autostart dynamically.
+  help_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)" || { echo "--help failed"; return 1; }
+  if [[ "$help_out" != *$'\n'"  --resume-autostart "* || "$help_out" != *"[--resume-autostart [--dry-run]]"* ]]; then
+    echo "--help missing --resume-autostart"
+    return 1
+  fi
+  comp_out="$(
+    export HOME="$doctor_home" LIGHTXDM_DIR="$REPO_ROOT" PATH="$REPO_ROOT/bin:$PATH"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --re)
+    COMP_CWORD=1
+    _lightxdm_complete lightxdm-install
+    printf '%s\n' "${COMPREPLY[*]}"
+  )" || { echo "bash completion failed"; return 1; }
+  if [[ "$comp_out" != "--recover --resume-autostart" ]]; then
+    echo "bash completion missed --resume-autostart: got [$comp_out]"
+    return 1
+  fi
+)
+if ra_out="$(resume_autostart_case 2>&1)"; then
+  pass "install.sh --resume-autostart validates the active launcher, clears pause marker and counters without rewriting dotfiles, refuses unsafe/root/broken cases, and appears in --doctor pause advice"
+else
+  fail "install.sh --resume-autostart: $ra_out"
+fi
+rm -rf "$TMP_DIR/resume_autostart_case"
 
 # ---------------------------------------------------------------------------
 # install.sh --doctor directs broken/missing session dotfiles to --recover

@@ -804,6 +804,8 @@ Options:
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
                     ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
+  --resume-autostart check the active TTY1 launcher and, if it passes, clear ~/.config/lightxdm/no-autostart
+                    and crash-loop attempt counters without sudo or rewriting home dotfiles (optional --dry-run)
   --fix             automatically diagnose and repair broken/paused home dotfiles, missing non-bash shell hooks,
                     missing/partial PAM keyring or GNOME rules (and remove a stale-non-gnome current-user GNOME block left
                     on a non-GNOME desktop), masked/disabled getty@tty1.service, and re-enabled display
@@ -996,6 +998,10 @@ EOF
         ;;
       --session-log)
         session_log=1
+        shift
+        ;;
+      --resume-autostart)
+        resume_autostart=1
         shift
         ;;
       --no-polkit-rule)
@@ -1495,6 +1501,7 @@ install_main() {
   local guided=0
   local doctor_only=0
   local recover=0
+  local resume_autostart=0
   local fix_mode=0
   local init_template=0
   local wayland=0
@@ -1510,7 +1517,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
 
   parse_install_args "$@"
@@ -1634,6 +1641,22 @@ install_main() {
     local recover_status=0
     run_recover "$de" "$dry_run" "$setup_shell" || recover_status=$?
     return "$recover_status"
+  fi
+
+  if [[ $resume_autostart -eq 1 ]]; then
+    if ! only_options_seen --resume-autostart --dry-run; then
+      log "--resume-autostart takes only optional --dry-run."
+      echo "$usage" >&2
+      exit 1
+    fi
+    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+      log "Do not run --resume-autostart as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    check_home_dir_safe || exit 1
+    local resume_autostart_status=0
+    run_resume_autostart "$dry_run" || resume_autostart_status=$?
+    return "$resume_autostart_status"
   fi
 
   if [[ $fix_mode -eq 1 ]]; then

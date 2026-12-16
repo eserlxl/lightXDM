@@ -196,6 +196,82 @@ run_recover() {
   fi
 }
 
+# Succeed when the TTY1 launcher for $1 (wayland|x11) is missing, unreadable, not runnable or fails its syntax or
+# command checks; under x11 an executable ~/.wayland-session also counts, because it would start instead.
+active_launcher_fails() {
+  local mode="$1" wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+  if [[ "$mode" == wayland ]]; then
+    [[ ( -L "$wl" && ( ! -e "$wl" || ! -f "$wl" ) ) || ! -f "$wl" || ! -x "$wl" || ! -r "$wl" ]] ||
+      ! check_template_syntax "$wl" >/dev/null 2>&1 ||
+      ! check_session_commands "$wl" >/dev/null 2>&1
+  else
+    [[ -f "$wl" && -x "$wl" ]] ||
+      [[ ( -L "$xi" && ( ! -e "$xi" || ! -f "$xi" ) ) || ! -f "$xi" || ! -r "$xi" ]] ||
+      ! check_template_syntax "$xi" >/dev/null 2>&1 ||
+      ! check_session_commands "$xi" >/dev/null 2>&1
+  fi
+}
+
+# Check the active TTY1 launcher, then clear the crash-loop pause marker and attempt counters without rewriting dotfiles.
+run_resume_autostart() {
+  local LC_ALL=C preview="${1:-0}"
+  # shellcheck disable=SC2034  # scoped for validate_repair_target_de
+  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE=""
+  validate_repair_target_de "--resume-autostart" "" || return 1
+
+  local template="$REPAIR_TEMPLATE" expected_mode="x11"
+  if [[ "${template##*/}" == .wayland-session-* ]]; then
+    expected_mode="wayland"
+  fi
+
+  if active_launcher_fails "$expected_mode"; then
+    log "Active launcher fails its check — restore it: $(script_cmd install.sh) --recover"
+    return 1
+  fi
+
+  local pause_marker="$HOME/.config/lightxdm/no-autostart"
+  if [[ ( -d "$HOME/.config" && ! -L "$HOME/.config" && ! -x "$HOME/.config" ) ||
+    ( -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && ! -x "$HOME/.config/lightxdm" ) ]]; then
+    check_dotfile_dir_writable "$pause_marker" || return 1
+  fi
+  if [[ ! -e "$pause_marker" ]]; then
+    if [[ $preview -eq 1 ]]; then
+      printf 'TTY1 auto-start is not paused (%s not present)\n' "$pause_marker"
+    else
+      log "TTY1 auto-start is not paused ($pause_marker not present)."
+    fi
+    return 0
+  fi
+
+  check_pause_marker_removable || return 1
+
+  if [[ -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ]]; then
+    log "WARNING: Refusing to modify $pause_marker inside a symlinked config directory."
+    return 1
+  elif [[ -L "$pause_marker" ]]; then
+    log "ERROR: Refusing to remove symlinked auto-start pause marker $pause_marker; remove it by hand."
+    return 1
+  elif [[ $preview -eq 1 ]]; then
+    printf 'Remove auto-start pause marker: %s\n' "$pause_marker"
+  else
+    rm -f -- "$pause_marker" || return 1
+    log "Removed auto-start pause marker $pause_marker"
+  fi
+
+  clear_launch_attempt_counters "$preview"
+
+  if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
+    -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" &&
+    "$(session_wrapper_state)" == usable ]]; then
+    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+    log 'Note: suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off})'
+  fi
+  if kernel_autostart_skipped; then
+    log "Note: lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
+  fi
+  return 0
+}
+
 # Read-only ($1=1) or sudo-enabled ($1=0) PAM inspection for --fix, setting FIX_* caller state.
 inspect_fix_pam_state() {
   local probe_preview="${1:-1}" target_de="$2" real_user="$3"
@@ -347,21 +423,7 @@ run_fix() {
   local need_home_recover=0 need_shell_hook=""
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
 
-  if [[ "$expected_mode" == wayland ]]; then
-    if [[ ( -L "$wl" && ( ! -e "$wl" || ! -f "$wl" ) ) || ! -f "$wl" || ! -x "$wl" || ! -r "$wl" ]] ||
-      ! check_template_syntax "$wl" >/dev/null 2>&1 ||
-      ! check_session_commands "$wl" >/dev/null 2>&1; then
-      need_home_recover=1
-    fi
-  else
-    if [[ -f "$wl" && -x "$wl" ]]; then
-      need_home_recover=1
-    elif [[ ( -L "$xi" && ( ! -e "$xi" || ! -f "$xi" ) ) || ! -f "$xi" || ! -r "$xi" ]] ||
-      ! check_template_syntax "$xi" >/dev/null 2>&1 ||
-      ! check_session_commands "$xi" >/dev/null 2>&1; then
-      need_home_recover=1
-    fi
-  fi
+  active_launcher_fails "$expected_mode" && need_home_recover=1
 
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
