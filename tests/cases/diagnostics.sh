@@ -1224,6 +1224,39 @@ PY
     fi
   fi
 
+  # 8b. Symlinked install-choices with an unfinished first-install marker (update=0) keeps the symlink-ignored Existing setup row.
+  printf 'de=xfce\n' >"$root/outside_choices"
+  ln -s "$root/outside_choices" "$choices"
+  pending_before=$'de=i3\nupdate=0\nstarted=1700000016\n'
+  printf '%s' "$pending_before" >"$pending"
+  want_existing="symlink ignored at $choices — inspect with: $CMD_INSTALL --status"
+  rc=0 jrc=0
+  out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+  js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+  err="$(cat "$root/json.err" 2>/dev/null || true)"
+  rm -f -- "$choices" "$root/outside_choices"
+  if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+    ! -f "$pending" || -L "$pending" ||
+    $'\n'"$out"$'\n' != *$'\n'"Existing setup: $want_existing"$'\n'* ||
+    "$out" == *"did not finish"* || "$js" == *"did not finish"* ||
+    "$out" != *"Next step: $noc_next"* ||
+    "$out" != *"Preflight: PASS"* ]] ||
+    ! printf '%s' "$pending_before" | cmp -s -- "$pending" - ||
+    ! JSON_OUT="$js" WANT_EX="$want_existing" WANT_NX="$noc_next" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+raw = os.environ["JSON_OUT"]
+assert "did not finish" not in raw, raw
+d = json.loads(raw)
+assert d["ready"] is True and d["status"] == "pass" and d["blockers"] == 0 and d["warnings"] == 0, d
+assert d["next_step"] == os.environ["WANT_NX"], (d["next_step"], os.environ["WANT_NX"])
+rows = [c for c in d["checks"] if c["name"] == "Existing setup"]
+assert rows == [{"name": "Existing setup", "status": "info", "detail": os.environ["WANT_EX"]}], rows
+PY
+  then
+    echo "first-symlinked-choices failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+    return 1
+  fi
+
   # 9. Without install-choices, update=1, invalid de, and symlinked pending stay byte-identical to the no-choices baseline.
   for unchanged_case in update1 bad_de symlink; do
     rm -f -- "$pending"
