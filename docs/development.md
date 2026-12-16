@@ -2158,10 +2158,10 @@ Status: `lib/verify-session.sh` (see
 `apply_install` (`install.sh:1246-1420`) and the option-allowlist pre-move (`record_seen_opt`
 `:634-642`, `only_options_seen` `:645-661`, `seen_opts` at `:1437`, guards `:1504`..`:1987`) are
 done; `run_install_mode` remains planned.
-Function ranges and line numbers below are from the current 2,273-line `install.sh` (where
+Function ranges and line numbers below are from the current 2,251-line `install.sh` (where
 `record_seen_opt` spans `:634-642`, `only_options_seen` spans `:645-661`, `parse_install_args`
 spans `:665-1079`, `resolve_install_desktop` spans `:1083-1136`, `print_install_summary` spans
-`:1140-1242`, `apply_install` spans `:1246-1420`, and `install_main` spans `:1422-2266`); re-check
+`:1140-1242`, `apply_install` spans `:1246-1420`, and `install_main` spans `:1422-2244`); re-check
 line numbers before implementing the remaining item.
 
 Wave 6 extracts the session-verification seam that Wave 5 marked as a later candidate into
@@ -2186,7 +2186,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   lists miss it.
 - **Whole-file `$EUID` check:** every remaining `$EUID` comparison in `install.sh` lies inside
   `install_main` (`:1587`, `:1608`, `:1624`, `:1681`, `:1704`, `:1838`, `:1921`, `:1943`, `:1960`,
-  `:1976`, `:1992`, `:2202`). Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`,
+  `:1976`, `:1992`, `:2180`). Neither `lib/verify-session.sh`'s range, `resolve_install_desktop`,
   `print_install_summary`, `apply_install`, the fenced-block helpers, the `~/.config/lightxdm/`
   config helpers (`lightxdm_config_file_path`..`apply_session_journal`, `:369-621`), nor the
   `record_seen_opt`/`only_options_seen` helpers (`:634-661`) compare `$EUID`. Keeping the four
@@ -2224,7 +2224,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     phase functions in one file. The five existing inline directives in `install_main` and
     `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:1451`, stays in `install_main`),
     `SC2034` on `local INSTALL_PENDING_*` (`:1630`, moves with `run_install_mode`), `SC2088` on
-    `manual_start="~/.wayland-session"` (`:2251`, stays in `install_main`), `SC2154` on the `EXIT`
+    `manual_start="~/.wayland-session"` (`:2229`, stays in `install_main`), `SC2154` on the `EXIT`
     trap (`:1250`, in `apply_install`), and `SC2088` on `shell_profile="~/.profile"` (`:1363`, in
     `apply_install`).
 
@@ -2232,14 +2232,14 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 - **Why kept in `install.sh`:** (1) All twelve `$EUID` comparisons remaining in `install.sh`
   (`:1587`, `:1608`, `:1624`, `:1681`, `:1704`, `:1838`, `:1921`, `:1943`, `:1960`, `:1976`,
-  `:1992`, `:2202`) sit inside `install_main` — eleven in `run_install_mode`'s range and the
-  twelfth (`:2202`) in the live elevation check. `set_owner_cli_case`
+  `:1992`, `:2180`) sit inside `install_main` — eleven in `run_install_mode`'s range and the
+  twelfth (`:2180`) in the live elevation check. `set_owner_cli_case`
   (`tests/cases/packages.sh:6712,6755`) patches `$EUID` by text only in `install.sh` and
   `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the phases in `install.sh` keeps
   every installer `$EUID` check in the patched files with no fixture change. (2) Under the same
   dynamic-scope contract as `parse_install_args` (`install.sh:665-1079`, see
   [Wave 5 (complete)](#wave-5-complete)), all four phases and the allowlist helpers read and write
-  `install_main`'s locals (`:1423-1472`, `:2106`, `:2246`) and `main`'s locals (`:626`:
+  `install_main`'s locals (`:1423-1472`, `:2106`, `:2224`) and `main`'s locals (`:626`:
   `install_uid`, `shared_login`, `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in
   `install.sh` lets `shellcheck -x -a install.sh` see declarations and uses in one file with zero
   new suppressions, instead of dozens of standalone `SC2154`/`SC2034` directives in a `lib/`
@@ -2249,7 +2249,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `print_install_summary` at `:1140-1242` and `apply_install` at `:1246-1420`).
 - **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:1423-1471`,
   including `local -a seen_opts=()` at `:1437`), `real_user` (`:2106`),
-  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2246`), plus the phase hand-off
+  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2224`), plus the phase hand-off
   locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""`,
   `SHELL_HOOK_STATUS_TEXT=""` (hoisted to `:1472` from pre-Move-4 `:1708-1710` so `apply_install`'s
   writes survive to `print_install_summary`), and (planned for `run_install_mode`) `mode_rc=0`,
@@ -2411,15 +2411,15 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     in `--pam-only`, and `validate_setup_gpg` at `:1948` in standalone `--setup-gpg`) must become
     `|| { mode_rc=1; return 0; }` — leaving `return 1` would be misread as "not handled" and fall
     through into live install.
-- **`resolve_install_desktop` (extracted, `install.sh:1083-1136`; called at `:2207`):** holds the
+- **`resolve_install_desktop` (extracted, `install.sh:1083-1136`; called at `:2185`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
   pre-Move-1 `:1795-1846`), reading and writing `install_main`'s `local de` through dynamic scope
   with only its own scratch locals (`detected_output`, `detected_des`, `candidate`,
   `supported_des`, `menu_rc`). Keeps `exit 0` on menu Quit (`menu_rc == 2`) and `exit 1` on
-  EOF/error; called as a bare command under `set -e` at `:2207`. Holds no `$EUID` comparison and
+  EOF/error; called as a bare command under `set -e` at `:2185`. Holds no `$EUID` comparison and
   adds zero ShellCheck suppressions.
-- **`apply_install` (extracted, `install.sh:1246-1420`; called at `:2264`):** owns the complete
+- **`apply_install` (extracted, `install.sh:1246-1420`; called at `:2242`):** owns the complete
   live-apply and `EXIT`-trap lifecycle, holding the originally 153-line body moved from pre-Move-4
   `:1655-1807` (now 173 lines, `:1247-1419`, after adding `write_install_pending` at `:1260` and
   pending cleanup at `:1416-1418`, `apply_autostart_delay` at `:1302-1306`, `apply_crash_window` at
@@ -2437,13 +2437,13 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1363`, the
   `shared_login == 1` PAM/GNOME/DM/autologin steps, `save_install_choices` at `:1399-1415` and
   pending-file cleanup at `:1416-1418`), and disarms the trap with `trap - EXIT` (`:1419`). Called
-  as a bare command under `set -e` at `:2264` right before `print_install_summary` so every failing
+  as a bare command under `set -e` at `:2242` right before `print_install_summary` so every failing
   step aborts with its exact status into the `EXIT` trap (`tests/cases/uninstall.sh:277,329,352`,
   `tests/cases/login.sh:339-362`); holds no `$EUID` comparison and adds zero ShellCheck
-  suppressions. Pre-trap template checks (`:2246-2262`, declaring `template`, `is_wayland`,
-  `session_dotfile`, `manual_start` with `SC2088` at `:2251`) stay in `install_main` right before
+  suppressions. Pre-trap template checks (`:2224-2240`, declaring `template`, `is_wayland`,
+  `session_dotfile`, `manual_start` with `SC2088` at `:2229`) stay in `install_main` right before
   `apply_install`.
-- **`print_install_summary` (extracted, `install.sh:1140-1242`; called at `:2265`):** pure
+- **`print_install_summary` (extracted, `install.sh:1140-1242`; called at `:2243`):** pure
   output-only final phase of `install_main`, holding the originally 76-line body moved unchanged
   from pre-Move-3 `:1709-1725` and `:1745-1803` (now 101 lines, `:1141-1241`, after adding the
   `autostart_delay` summary block at `:1159-1169`, `:1173-1176` and `:1228-1234`), reading
@@ -2461,17 +2461,17 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   full-summary variants (`ambiguous`, paused `no-autostart` via `pause_marker_remedy`, Wayland,
   X11, non-bash shell without hook), the auto-start delay note (`:1228-1234`), and the GNOME /
   `light-locker` screen-lock warnings (`:1236-1241`). Called as a bare command under `set -e` right
-  after `apply_install` at `:2265`; holds no `$EUID` comparison and adds zero ShellCheck
+  after `apply_install` at `:2243`; holds no `$EUID` comparison and adds zero ShellCheck
   suppressions.
-- **What stays in `install_main` (~295 lines):** local declarations (`:1423-1472`, including
+- **What stays in `install_main` (~280 lines):** local declarations (`:1423-1472`, including
   `seen_opts` at `:1437`, plus the planned `run_install_mode` hand-off locals),
   `parse_install_args "$@"` (`:1474`), post-parse validation and `follow_home_link || true`
   (`:1476-1501`), `run_install_mode` dispatch and recursive `--update`/`--guided` calls, custom
   `--de` validation / home checks / `plan_install_owner` / `dry_run` preview / pre-sudo checks /
-  `claim_install_owner` / `sudo` elevation (`:2066-2205`, holding the twelfth `$EUID` check at
-  `:2202`), `resolve_install_desktop` (`:2207`, extracted), template & login-path checks + live
+  `claim_install_owner` / `sudo` elevation (`:2058-2183`, holding the twelfth `$EUID` check at
+  `:2180`), `resolve_install_desktop` (`:2185`, extracted), template & login-path checks + live
   `--pam-only` + live `--install-session` template creation + template syntax/self checks
-  (`:2209-2262`), `apply_install` (`:2264`, extracted), and `print_install_summary` (`:2265`,
+  (`:2187-2240`), `apply_install` (`:2242`, extracted), and `print_install_summary` (`:2243`,
   extracted).
 
 #### Fenced-block helpers (planned: stay in `install.sh`)
@@ -2542,7 +2542,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 | `print_install_summary` (`:1140-1242`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
 | `apply_install` (`:1246-1420`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
 | `run_install_mode` (planned, from `:1503-2064`) | Exclusive-mode dispatcher and option-combination validator; holds 11 `$EUID` checks and reads/writes `install_main`'s locals through dynamic scope |
-| `install_main` (`:1422-2266`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2202`), pre-apply checks and the named phases |
+| `install_main` (`:1422-2244`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, preview, elevation (`$EUID` at `:2180`), pre-apply checks and the named phases |
 
 #### Follow-up items
 

@@ -2107,6 +2107,7 @@ install_main() {
         pam_only_keyring="$(_resolve_password_keyring_backend "$de" "" 1)"
       fi
       preview_pam_only "$de" "$no_keyring" "$pam_only_keyring" "$real_user"
+      return $?
     elif [[ -n "$install_session" ]]; then
       local mode_label="x11" template_action="create" preview_rc=0 preview_tmpl_dir=""
       local SESSION_PREVIEW_TEMPLATE="" SESSION_PREVIEW_DEST=""
@@ -2134,40 +2135,25 @@ install_main() {
         rm -rf -- "$preview_tmpl_dir"
       fi
       [[ $preview_rc -eq 0 ]] || return "$preview_rc"
-      if [[ -n "$setup_shell" ]]; then
-        apply_shell_hook "$setup_shell" 1 || return $?
-      fi
-      if [[ -n "$setup_gpg" ]]; then
-        apply_gpg_setup gpg_edit 1 || return $?
-      fi
-      if [[ -n "$autostart_delay" ]]; then
-        apply_autostart_delay "$autostart_delay" 1 || return $?
-      fi
-      if [[ -n "$crash_window" ]]; then
-        apply_crash_window "$crash_window" 1 || return $?
-      fi
-      if [[ -n "$session_journal" ]]; then
-        apply_session_journal "$session_journal" 1 || return $?
-      fi
     else
       preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
-      if [[ -n "$setup_shell" ]]; then
-        apply_shell_hook "$setup_shell" 1 || return $?
-      fi
-      if [[ -n "$setup_gpg" ]]; then
-        apply_gpg_setup gpg_edit 1 || return $?
-      fi
-      if [[ -n "$autostart_delay" ]]; then
-        apply_autostart_delay "$autostart_delay" 1 || return $?
-      fi
-      if [[ -n "$crash_window" ]]; then
-        apply_crash_window "$crash_window" 1 || return $?
-      fi
-      if [[ -n "$session_journal" ]]; then
-        apply_session_journal "$session_journal" 1 || return $?
-      fi
     fi
-    return $?
+    if [[ -n "$setup_shell" ]]; then
+      apply_shell_hook "$setup_shell" 1 || return $?
+    fi
+    if [[ -n "$setup_gpg" ]]; then
+      apply_gpg_setup gpg_edit 1 || return $?
+    fi
+    if [[ -n "$autostart_delay" ]]; then
+      apply_autostart_delay "$autostart_delay" 1 || return $?
+    fi
+    if [[ -n "$crash_window" ]]; then
+      apply_crash_window "$crash_window" 1 || return $?
+    fi
+    if [[ -n "$session_journal" ]]; then
+      apply_session_journal "$session_journal" 1 || return $?
+    fi
+    return 0
   fi
 
   if [[ -n "$setup_shell" ]]; then
