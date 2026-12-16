@@ -892,6 +892,194 @@ else
   fail "install.sh --preflight display-manager session: $pf_dm_sess_out"
 fi
 
+# --preflight (prose and --json) and --guided name the unfinished install and saved desktop
+# instead of --update when install-pending (update=0) names another desktop, and stay
+# byte-identical with no marker, an update=1 marker, a same-desktop marker, or a symlink.
+pf_install_pending_case() (
+  local root="$preflight_dir/install_pending_fixtures"
+  local home="$root/home" state="$root/state" bin="$root/bin" sess="$root/sess" sddm_dir="$root/sddm.conf.d"
+  local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
+  local hypr_entry="$sess/usr/share/wayland-sessions/hyprland.desktop"
+  local out="" js="" guided_out="" base_out="" base_js="" base_guided=""
+  local rc=0 jrc=0 grc=0 err="" want_existing="" want_next="" pending_before=""
+  rm -rf "$root"
+  mkdir -p "$home" "$state/lightxdm" "$bin" "$sddm_dir" "$root/empty-sddm.d" "$root/empty-lightdm.d" \
+    "$root/empty_sess/usr/share/xsessions" "$root/empty_sess/usr/share/wayland-sessions" \
+    "$sess/usr/share/wayland-sessions" "$sess/usr/share/xsessions" "$sess/usr/bin"
+  : >"$preflight_log"
+
+  cat >"$bin/pacman" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKGS:-}" ]; then
+  case " ${PREFLIGHT_PKGS} " in
+    *" ${3:-} "*) exit 0 ;;
+  esac
+fi
+exit 1
+EOF
+  printf '#!/bin/sh\nexit 0\n' >"$bin/startx"
+  chmod +x "$bin/pacman" "$bin/startx"
+
+  printf '#!/bin/sh\nexit 0\n' >"$sess/usr/bin/fake-hyprland"
+  chmod +x "$sess/usr/bin/fake-hyprland"
+  printf '%s\n' '[Desktop Entry]' 'Name=Hyprland' 'Exec=/usr/bin/fake-hyprland' >"$hypr_entry"
+  printf '[Autologin]\nSession=hyprland.desktop\n' >"$sddm_dir/autologin.conf"
+
+  run_pf_pend() {
+    local mode="$1" pkgs="$2" shell_path="$3" dm="$4"
+    shift 4
+    local -a base_env=(
+      HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:$preflight_bin"
+      PREFLIGHT_SHELL="$shell_path" PREFLIGHT_PKGS="$pkgs" PREFLIGHT_DM="$dm"
+      "${preflight_env[@]}"
+      SESSION_ROOT="$root/empty_sess"
+      SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/no-sddm.conf"
+      LIGHTDM_CONF_DIRS="$root/empty-lightdm.d" LIGHTDM_CONF="$root/no-lightdm.conf"
+      GDM_CUSTOM_CONF="$root/no-gdm.conf"
+      LXDM_CONF="$root/no-lxdm.conf"
+    )
+    if [[ "$mode" == json ]]; then
+      env -i "${base_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$root/json.err"
+    elif [[ "$mode" == guided ]]; then
+      printf 'q\n' | env -i "${base_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --guided --dry-run 2>&1
+    else
+      env -i "${base_env[@]}" "$@" \
+        "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1
+    fi
+  }
+
+  assert_pf_pend() {
+    local label="$1" pkgs="$2" shell_path="$3" dm="$4" want_ex="$5" want_nx="$6"
+    shift 6
+    pending_before="$(<"$pending")"
+    rc=0 jrc=0
+    out="$(run_pf_pend prose "$pkgs" "$shell_path" "$dm" "$@")" || rc=$?
+    js="$(run_pf_pend json "$pkgs" "$shell_path" "$dm" "$@")" || jrc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+      "$out" != *"Existing setup: $want_ex"* ||
+      "$out" != *"Next step: $want_nx"* ||
+      "$out" == *"--update --dry-run"* ||
+      "$out" != *"Preflight: PASS"* ]] ||
+      ! JSON_OUT="$js" WANT_EX="$want_ex" WANT_NX="$want_nx" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+raw = os.environ["JSON_OUT"]
+assert "--update --dry-run" not in raw, raw
+d = json.loads(raw)
+assert d["ready"] is True, d
+assert d["next_step"] == os.environ["WANT_NX"], (d["next_step"], os.environ["WANT_NX"])
+chk = {c["name"]: c for c in d["checks"]}["Existing setup"]
+assert chk == {"name": "Existing setup", "status": "info", "detail": os.environ["WANT_EX"]}, chk
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
+      return 1
+    fi
+  }
+
+  # 1. Baseline with saved de=xfce and no install-pending marker.
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+  rc=0 jrc=0 grc=0
+  base_out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+  base_js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+  base_guided="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  err="$(cat "$root/json.err" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
+    "$base_out" != *"Existing setup: recorded for xfce — run: $CMD_INSTALL --update --dry-run (or $CMD_INSTALL --status / --doctor)"* ||
+    "$base_out" != *"Next step: $CMD_INSTALL --update --dry-run   (or $CMD_INSTALL --dry-run --de xfce)"* ||
+    "$base_guided" != *"Note: existing lightXDM setup detected for xfce (press 'q' to quit if you meant --update)."* ]]; then
+    echo "baseline failed: rc=$rc/$jrc/$grc err=$err out=$base_out guided=$base_guided"
+    return 1
+  fi
+
+  # 2. Built-in pending de=i3 (update=0) vs saved de=xfce across all three next_step branches, hook_flag, and --guided.
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  assert_pf_pend "builtin-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
+  assert_pf_pend "builtin-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --dry-run)" || return 1
+  assert_pf_pend "builtin-detected-zsh" "xfce4-session" /usr/bin/zsh "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run --setup-shell zsh   (or $CMD_INSTALL --dry-run --de xfce --setup-shell zsh)" || return 1
+  assert_pf_pend "builtin-no-detected-bash" "" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --list-sessions)" || return 1
+  assert_pf_pend "builtin-no-detected-zsh" "" /usr/bin/zsh "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run --setup-shell zsh   (or $CMD_INSTALL --list-sessions)" || return 1
+  assert_pf_pend "builtin-dm-custom-bash" "xfce4-session" /bin/bash "sddm.service" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --install-session $hypr_entry --wayland --dry-run)" \
+    SESSION_ROOT="$sess" SDDM_CONF_DIRS="$sddm_dir" || return 1
+  assert_pf_pend "builtin-dm-custom-zsh" "xfce4-session" /usr/bin/zsh "sddm.service" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run --setup-shell zsh   (or $CMD_INSTALL --install-session $hypr_entry --wayland --dry-run --setup-shell zsh)" \
+    SESSION_ROOT="$sess" SDDM_CONF_DIRS="$sddm_dir" || return 1
+
+  pending_before="$(<"$pending")"
+  grc=0
+  guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce."* ||
+    "$guided_out" == *"--update"* ]]; then
+    echo "guided builtin-pending failed: rc=$grc sudo=$(cat "$preflight_log") out=$guided_out"
+    return 1
+  fi
+
+  # 3. Custom pending de=sway (update=0) vs built-in saved de=xfce adds --no-packages only for sway.
+  printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_existing="an install for de=sway did not finish (saved: de=xfce) — finish: $CMD_INSTALL --no-packages --de sway --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  assert_pf_pend "custom-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --no-packages --de sway --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
+  assert_pf_pend "custom-no-detected" "" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --no-packages --de sway --dry-run   (or $CMD_INSTALL --list-sessions)" || return 1
+  grc=0
+  guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" ||
+    "$guided_out" != *"Note: an install for de=sway did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce."* ||
+    "$guided_out" == *"--update"* ]]; then
+    echo "guided custom-pending failed: rc=$grc out=$guided_out"
+    return 1
+  fi
+
+  # 4. Built-in pending de=i3 (update=0) vs custom saved de=sway adds --no-packages only for sway.
+  printf 'de=sway\nno_packages=1\n' >"$choices"
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --no-packages --de sway --dry-run"
+  assert_pf_pend "custom-saved-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --no-packages --de sway --dry-run)" || return 1
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+
+  # 5. update=1 pending, same-desktop pending, and symlinked pending stay byte-identical to baseline.
+  local unchanged_case=""
+  for unchanged_case in update1 same_de symlink; do
+    rm -f -- "$pending"
+    case "$unchanged_case" in
+      update1) printf 'de=i3\nupdate=1\nstarted=1700000001\n' >"$pending" ;;
+      same_de) printf 'de=xfce\nupdate=0\nstarted=1700000002\n' >"$pending" ;;
+      symlink)
+        printf 'de=i3\nupdate=0\nstarted=1700000003\n' >"$root/outside_pending"
+        ln -s "$root/outside_pending" "$pending"
+        ;;
+    esac
+    rc=0 jrc=0 grc=0
+    out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+    js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+    guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" != "$base_out" || "$js" != "$base_js" || "$guided_out" != "$base_guided" ]]; then
+      echo "unchanged-$unchanged_case drifted: rc=$rc/$jrc/$grc err=$err out=[$out] want=[$base_out] js=[$js] want_js=[$base_js] guided=[$guided_out] want_guided=[$base_guided]"
+      return 1
+    fi
+  done
+)
+if pf_pend_out="$(pf_install_pending_case 2>&1)"; then
+  pass "install.sh --preflight (prose and --json) and --guided name unfinished install and saved desktop instead of --update when install-pending differs, and stay byte-identical for update=1, same-desktop, or symlinked markers"
+else
+  fail "install.sh --preflight/--guided install-pending: $pf_pend_out"
+fi
+rm -rf "$preflight_dir/install_pending_fixtures"
+
 doctor_dir="$TMP_DIR/doctor_test"
 doctor_home="$doctor_dir/home"
 doctor_state="$doctor_dir/state"

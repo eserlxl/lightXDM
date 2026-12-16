@@ -40,6 +40,15 @@ read_install_pending() {
     esac
   done <"$file"
 }
+# Print the install command for desktop id ($2) using install command ($1), adding --no-packages for custom ids.
+install_de_command() {
+  local install_cmd="$1" de="$2"
+  if is_builtin_de_id "$de"; then
+    printf '%s --de %s\n' "$install_cmd" "$de"
+  else
+    printf '%s --no-packages --de %s\n' "$install_cmd" "$de"
+  fi
+}
 # Record an in-progress install or --update for desktop id ($1) and update flag ($2: 0 or 1).
 # Best-effort: logs WARNING and returns 0 on failure so save_install_choices stays the only hard stop.
 write_install_pending() {

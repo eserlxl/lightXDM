@@ -105,6 +105,15 @@ run_preflight_checks() {
     existing_de="$SAVED_CHOICES_DE"
     [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || existing_no_keyring=1
   fi
+  local pending_other_de="" pending_cmd="" saved_cmd=""
+  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+  if [[ -n "$existing_de" ]] && read_install_pending &&
+    [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$existing_de" ]]; then
+    pending_other_de="$INSTALL_PENDING_DE"
+    pending_cmd="$(install_de_command "$install_cmd" "$pending_other_de")"
+    saved_cmd="$(install_de_command "$install_cmd" "$existing_de")"
+  fi
   # The installer's verdict on the state path (install_main refuses the same paths). Under a failing home the
   # walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
   local choices_reason="" choices_path_ok=1
@@ -265,7 +274,10 @@ run_preflight_checks() {
   esac
 
   if [[ $choices_readable -eq 1 ]]; then
-    if [[ -n "$existing_de" ]]; then
+    if [[ -n "$pending_other_de" ]]; then
+      printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run, or keep de=%s: %s --dry-run%s' \
+        "$pending_other_de" "$existing_de" "$pending_cmd" "$existing_de" "$saved_cmd" "$home_wait"
+    elif [[ -n "$existing_de" ]]; then
       printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
         "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
     else
@@ -307,8 +319,11 @@ run_preflight_checks() {
     done
   fi
 
-  local detected_raw="" first_de="" next_step="" hook_flag=""
+  local detected_raw="" first_de="" next_step="" hook_flag="" existing_next="$install_cmd --update --dry-run"
   [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
+  if [[ -n "$pending_other_de" ]]; then
+    existing_next="$pending_cmd --dry-run$hook_flag"
+  fi
   if [[ $have_pacman -eq 1 ]]; then
     detected_raw="$(detect_de 2>/dev/null || true)"
     if [[ -n "$detected_raw" && "$detected_raw" != "unknown" ]]; then
@@ -331,15 +346,19 @@ run_preflight_checks() {
             dm_wayland_flag=" --wayland"
           fi
           if [[ -n "$existing_de" ]]; then
-            printf -v next_step '%s --update --dry-run   (or %s --install-session %q%s --dry-run%s)' \
-              "$install_cmd" "$install_cmd" "$first_custom_entry" "$dm_wayland_flag" "$hook_flag"
+            printf -v next_step '%s   (or %s --install-session %q%s --dry-run%s)' \
+              "$existing_next" "$install_cmd" "$first_custom_entry" "$dm_wayland_flag" "$hook_flag"
           else
             printf -v next_step '%s --install-session %q%s --dry-run%s   (or %s --list-sessions, or %s)' \
               "$install_cmd" "$first_custom_entry" "$dm_wayland_flag" "$hook_flag" "$install_cmd" "$install_cmd"
           fi
         elif [[ -n "$existing_de" ]]; then
-          printf -v next_step '%s --update --dry-run   (or %s --dry-run --de %s%s)' \
-            "$install_cmd" "$install_cmd" "$first_de" "$hook_flag"
+          if [[ -n "$pending_other_de" && "$first_de" == "$pending_other_de" ]]; then
+            printf -v next_step '%s   (or %s --dry-run%s)' "$existing_next" "$saved_cmd" "$hook_flag"
+          else
+            printf -v next_step '%s   (or %s --dry-run --de %s%s)' \
+              "$existing_next" "$install_cmd" "$first_de" "$hook_flag"
+          fi
         else
           printf -v next_step '%s --dry-run --de %s%s   (or %s)' "$install_cmd" "$first_de" "$hook_flag" "$install_cmd"
         fi
@@ -348,7 +367,7 @@ run_preflight_checks() {
       diag_record_check "$json_mode" "Detected desktop(s)" "info" "none installed" "none installed"
       if [[ $blockers -eq 0 ]]; then
         if [[ -n "$existing_de" ]]; then
-          printf -v next_step '%s --update --dry-run   (or %s --list-sessions)' "$install_cmd" "$install_cmd"
+          printf -v next_step '%s   (or %s --list-sessions)' "$existing_next" "$install_cmd"
         elif [[ -n "$first_custom_entry" ]]; then
           local custom_wayland_flag=""
           [[ "$first_custom_type" == wayland ]] && custom_wayland_flag=" --wayland"

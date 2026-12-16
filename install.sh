@@ -1632,16 +1632,8 @@ install_main() {
     if read_install_pending && [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$update_saved_de" ]]; then
       local install_cmd="" pending_cmd="" saved_cmd=""
       install_cmd="$(script_cmd install.sh)"
-      if is_builtin_de_id "$INSTALL_PENDING_DE"; then
-        pending_cmd="$install_cmd --de $INSTALL_PENDING_DE"
-      else
-        pending_cmd="$install_cmd --no-packages --de $INSTALL_PENDING_DE"
-      fi
-      if is_builtin_de_id "$update_saved_de"; then
-        saved_cmd="$install_cmd --de $update_saved_de"
-      else
-        saved_cmd="$install_cmd --no-packages --de $update_saved_de"
-      fi
+      pending_cmd="$(install_de_command "$install_cmd" "$INSTALL_PENDING_DE")"
+      saved_cmd="$(install_de_command "$install_cmd" "$update_saved_de")"
       log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $pending_cmd, or keep de=$update_saved_de: $saved_cmd"
       exit 1
     fi

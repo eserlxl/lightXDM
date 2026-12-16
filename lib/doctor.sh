@@ -649,17 +649,9 @@ run_doctor() {
       printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
     elif [[ -n "$pending_de" ]]; then
       local pending_cmd="" pending_keep="" saved_cmd=""
-      if is_builtin_de_id "$pending_de"; then
-        pending_cmd="$install_cmd --de $pending_de"
-      else
-        pending_cmd="$install_cmd --no-packages --de $pending_de"
-      fi
+      pending_cmd="$(install_de_command "$install_cmd" "$pending_de")"
       if [[ "$choices_kind" == "readable" && -n "$de" && "$de" != "$pending_de" ]]; then
-        if is_builtin_de_id "$de"; then
-          saved_cmd="$install_cmd --de $de"
-        else
-          saved_cmd="$install_cmd --no-packages --de $de"
-        fi
+        saved_cmd="$(install_de_command "$install_cmd" "$de")"
         printf -v pending_keep ', or keep de=%s: %s' "$de" "$saved_cmd"
       fi
       printf -v diag_msg 'an install for de=%s did not finish — re-run: %s%s%s' "$pending_de" "$pending_cmd" "$pending_keep" "${dm_wait:-$home_wait}"
