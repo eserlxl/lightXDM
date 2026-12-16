@@ -892,9 +892,9 @@ else
   fail "install.sh --preflight display-manager session: $pf_dm_sess_out"
 fi
 
-# --preflight (prose and --json) and --guided name the unfinished install and saved desktop
-# instead of --update when install-pending (update=0) names another desktop, and stay
-# byte-identical with no marker, an update=1 marker, a same-desktop marker, or a symlink.
+# --preflight (prose and --json) and --guided name the unfinished install (with saved choices,
+# replacing --update when install-pending differs, or without saved choices for an unfinished
+# first install) and stay byte-identical with no marker, update=1, same-desktop, invalid, or symlink.
 pf_install_pending_case() (
   local root="$preflight_dir/install_pending_fixtures"
   local home="$root/home" state="$root/state" bin="$root/bin" sess="$root/sess" sddm_dir="$root/sddm.conf.d"
@@ -1109,9 +1109,146 @@ PY
       return 1
     fi
   done
+
+  # 6. Baseline with no install-choices and no install-pending marker.
+  rm -f -- "$choices" "$pending"
+  local noc_out="" noc_js="" noc_guided="" noc_next="$CMD_INSTALL --dry-run --de xfce   (or $CMD_INSTALL)"
+  rc=0 jrc=0 grc=0
+  noc_out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+  noc_js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+  noc_guided="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+  err="$(cat "$root/json.err" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
+    "$noc_out" == *"Existing setup:"* ||
+    "$noc_out" != *"Next step: $noc_next"* ||
+    "$noc_out" != *"Preflight: PASS"* ||
+    "$noc_guided" == *"did not finish"* ]] ||
+    ! JSON_OUT="$noc_js" WANT_NX="$noc_next" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is True and d["status"] == "pass" and d["blockers"] == 0 and d["warnings"] == 0, d
+assert d["next_step"] == os.environ["WANT_NX"], (d["next_step"], os.environ["WANT_NX"])
+assert all(c["name"] != "Existing setup" for c in d["checks"]), d["checks"]
+PY
+  then
+    echo "no-choices baseline failed: rc=$rc/$jrc/$grc err=$err out=$noc_out json=$noc_js guided=$noc_guided"
+    return 1
+  fi
+
+  assert_pf_first_pend() {
+    local label="$1" want_ex="$2" want_note="$3"
+    pending_before="$(<"$pending")"
+    rc=0 jrc=0 grc=0
+    out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+    js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+    guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+      "$out" != *"Existing setup: $want_ex"* ||
+      "$out" == *"choices file present"* ||
+      "$out" != *"Next step: $noc_next"* ||
+      "$out" != *"Preflight: PASS"* ||
+      "$guided_out" != *"--- lightXDM Guided Onboarding ---"*"Note: $want_note"*"Step 1 — Select a desktop or custom session:"* ]] ||
+      ! JSON_OUT="$js" WANT_EX="$want_ex" WANT_NX="$noc_next" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is True and d["status"] == "pass" and d["blockers"] == 0 and d["warnings"] == 0, d
+assert d["next_step"] == os.environ["WANT_NX"], (d["next_step"], os.environ["WANT_NX"])
+rows = [c for c in d["checks"] if c["name"] == "Existing setup"]
+assert rows == [{"name": "Existing setup", "status": "info", "detail": os.environ["WANT_EX"]}], rows
+PY
+    then
+      echo "$label failed: rc=$rc/$jrc/$grc err=$err sudo=$(cat "$preflight_log") out=$out json=$js guided=$guided_out"
+      return 1
+    fi
+  }
+
+  # 7. Unfinished first install (update=0) with no install-choices (built-in and custom ids) and with no-de install-choices.
+  printf 'de=i3\nupdate=0\nstarted=1700000010\n' >"$pending"
+  assert_pf_first_pend "first-builtin" \
+    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run" \
+    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3." || return 1
+
+  printf 'de=sway\nupdate=0\nstarted=1700000011\n' >"$pending"
+  assert_pf_first_pend "first-custom" \
+    "an install for de=sway did not finish — finish: $CMD_INSTALL --no-packages --de sway --dry-run" \
+    "an install for de=sway did not finish; press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway." || return 1
+
+  printf 'no_packages=1\n' >"$choices"
+  printf 'de=i3\nupdate=0\nstarted=1700000012\n' >"$pending"
+  assert_pf_first_pend "first-no-de-choices" \
+    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run" \
+    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3." || return 1
+  rm -f -- "$choices"
+
+  # 8. Unsafe HOME appends home_wait; unwritable state dir (choices_path_ok=0) suppresses the Existing setup row.
+  want_existing="an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run once the Home directory check passes"
+  rc=0 jrc=0
+  out="$(run_pf_pend prose "xfce4-session" /bin/bash "" HOME="$root/missing_home")" || rc=$?
+  js="$(run_pf_pend json "xfce4-session" /bin/bash "" HOME="$root/missing_home")" || jrc=$?
+  err="$(cat "$root/json.err" 2>/dev/null || true)"
+  if [[ $rc -ne 1 || $jrc -ne 1 || -n "$err" || -s "$preflight_log" ||
+    "$out" != *"Existing setup: $want_existing"* ]] ||
+    ! JSON_OUT="$js" WANT_EX="$want_existing" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False and d["blockers"] == 1 and d["warnings"] == 0, d
+rows = [c for c in d["checks"] if c["name"] == "Existing setup"]
+assert rows == [{"name": "Existing setup", "status": "info", "detail": os.environ["WANT_EX"]}], rows
+PY
+  then
+    echo "first-unsafe-home failed: rc=$rc/$jrc err=$err out=$out json=$js"
+    return 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    chmod 0500 "$state/lightxdm"
+    rc=0 jrc=0
+    out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+    js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+    chmod 0755 "$state/lightxdm"
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 1 || $jrc -ne 1 || -n "$err" || -s "$preflight_log" ||
+      "$out" != *"State directory: FAIL"* || "$out" == *"Existing setup:"* ]] ||
+      ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is False and d["blockers"] == 1 and d["warnings"] == 0, d
+assert any(c["name"] == "State directory" and c["status"] == "fail" for c in d["checks"]), d["checks"]
+assert all(c["name"] != "Existing setup" for c in d["checks"]), d["checks"]
+PY
+    then
+      echo "first-unwritable-state failed: rc=$rc/$jrc err=$err out=$out json=$js"
+      return 1
+    fi
+  fi
+
+  # 9. Without install-choices, update=1, invalid de, and symlinked pending stay byte-identical to the no-choices baseline.
+  for unchanged_case in update1 bad_de symlink; do
+    rm -f -- "$pending"
+    case "$unchanged_case" in
+      update1) printf 'de=i3\nupdate=1\nstarted=1700000013\n' >"$pending" ;;
+      bad_de) printf 'de=x/../y\nupdate=0\nstarted=1700000014\n' >"$pending" ;;
+      symlink)
+        printf 'de=i3\nupdate=0\nstarted=1700000015\n' >"$root/outside_pending"
+        ln -s "$root/outside_pending" "$pending"
+        ;;
+    esac
+    rc=0 jrc=0 grc=0
+    out="$(run_pf_pend prose "xfce4-session" /bin/bash "")" || rc=$?
+    js="$(run_pf_pend json "xfce4-session" /bin/bash "")" || jrc=$?
+    guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
+    err="$(cat "$root/json.err" 2>/dev/null || true)"
+    if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
+      "$out" != "$noc_out" || "$js" != "$noc_js" || "$guided_out" != "$noc_guided" ]]; then
+      echo "first-unchanged-$unchanged_case drifted: rc=$rc/$jrc/$grc err=$err out=[$out] want=[$noc_out] js=[$js] want_js=[$noc_js] guided=[$guided_out] want_guided=[$noc_guided]"
+      return 1
+    fi
+  done
 )
 if pf_pend_out="$(pf_install_pending_case 2>&1)"; then
-  pass "install.sh --preflight (prose and --json) and --guided name unfinished install and saved desktop instead of --update when install-pending differs, and stay byte-identical for update=1, same-desktop, or symlinked markers"
+  pass "install.sh --preflight (prose and --json) and --guided name unfinished installs with or without saved choices, and stay byte-identical for update=1, same-desktop, invalid, or symlinked markers"
 else
   fail "install.sh --preflight/--guided install-pending: $pf_pend_out"
 fi

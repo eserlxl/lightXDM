@@ -105,14 +105,18 @@ run_preflight_checks() {
     existing_de="$SAVED_CHOICES_DE"
     [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || existing_no_keyring=1
   fi
-  local pending_other_de="" pending_cmd="" saved_cmd=""
+  local pending_other_de="" pending_first_de="" pending_cmd="" saved_cmd=""
   # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
   local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
-  if [[ -n "$existing_de" ]] && read_install_pending &&
+  if read_install_pending &&
     [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$existing_de" ]]; then
-    pending_other_de="$INSTALL_PENDING_DE"
-    pending_cmd="$(install_de_command "$install_cmd" "$pending_other_de")"
-    saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
+    pending_cmd="$(install_de_command "$install_cmd" "$INSTALL_PENDING_DE")"
+    if [[ -n "$existing_de" ]]; then
+      pending_other_de="$INSTALL_PENDING_DE"
+      saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
+    else
+      pending_first_de="$INSTALL_PENDING_DE"
+    fi
   fi
   # The installer's verdict on the state path (install_main refuses the same paths). Under a failing home the
   # walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
@@ -273,16 +277,21 @@ run_preflight_checks() {
       ;;
   esac
 
-  if [[ $choices_readable -eq 1 ]]; then
-    if [[ -n "$pending_other_de" ]]; then
-      printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run, or keep de=%s: %s --dry-run%s' \
-        "$pending_other_de" "$existing_de" "$pending_cmd" "$existing_de" "$saved_cmd" "$home_wait"
-    elif [[ -n "$existing_de" ]]; then
-      printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
-        "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
-    else
-      printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
-    fi
+  if [[ -n "$pending_other_de" ]]; then
+    printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run, or keep de=%s: %s --dry-run%s' \
+      "$pending_other_de" "$existing_de" "$pending_cmd" "$existing_de" "$saved_cmd" "$home_wait"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ -n "$existing_de" ]]; then
+    printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
+      "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ $choices_path_ok -eq 1 && -n "$pending_first_de" &&
+    ( $choices_readable -eq 1 || ( $choices_parent_rc -ne 1 && ! -L "$choices_file" && ! -e "$choices_file" ) ) ]]; then
+    printf -v diag_msg 'an install for de=%s did not finish — finish: %s --dry-run%s' \
+      "$pending_first_de" "$pending_cmd" "$home_wait"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ $choices_readable -eq 1 ]]; then
+    printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ $choices_path_ok -eq 0 ]]; then
     : # The State directory check above names the path at fault.

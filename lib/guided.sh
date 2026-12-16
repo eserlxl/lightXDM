@@ -16,7 +16,7 @@ run_guided_wizard() {
     return 1
   fi
 
-  local existing_de="" pending_other_de=""
+  local existing_de="" pending_de=""
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   if read_install_choices; then
@@ -24,9 +24,9 @@ run_guided_wizard() {
   fi
   # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
   local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
-  if [[ -n "$existing_de" ]] && read_install_pending &&
+  if read_install_pending &&
     [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$existing_de" ]]; then
-    pending_other_de="$INSTALL_PENDING_DE"
+    pending_de="$INSTALL_PENDING_DE"
   fi
 
   local -a builtin_ids=(plasma gnome budgie xfce lxqt lxde mate cinnamon i3)
@@ -43,12 +43,16 @@ run_guided_wizard() {
   )
 
   printf '\n--- lightXDM Guided Onboarding ---\n'
-  if [[ -n "$pending_other_de" ]]; then
+  if [[ -n "$pending_de" ]]; then
     local install_cmd="" pending_cmd="" saved_cmd=""
     install_cmd="$(script_cmd install.sh)"
-    pending_cmd="$(install_de_command "$install_cmd" "$pending_other_de")"
-    saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
-    log "Note: an install for de=$pending_other_de did not finish (saved: de=$existing_de); press 'q' to quit and finish: $pending_cmd, or keep de=$existing_de: $saved_cmd."
+    pending_cmd="$(install_de_command "$install_cmd" "$pending_de")"
+    if [[ -n "$existing_de" ]]; then
+      saved_cmd="$(saved_install_command "$install_cmd" "$existing_de")"
+      log "Note: an install for de=$pending_de did not finish (saved: de=$existing_de); press 'q' to quit and finish: $pending_cmd, or keep de=$existing_de: $saved_cmd."
+    else
+      log "Note: an install for de=$pending_de did not finish; press 'q' to quit and finish: $pending_cmd."
+    fi
   elif [[ -n "$existing_de" ]]; then
     log "Note: existing lightXDM setup detected for $existing_de (press 'q' to quit if you meant --update)."
   fi
