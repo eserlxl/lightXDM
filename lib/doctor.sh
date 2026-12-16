@@ -427,19 +427,22 @@ doctor_check_autostart() {
       pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
     fi
     # The advice keeps its own order (journal capture, then X11's Xorg log); --session-log prefers the user journal.
-    local pause_resume_alt="(or: $install_cmd --resume-autostart$home_wait, which checks the launcher first)"
+    local pause_resume_alt=""
+    if [[ -f "$HOME/.config/lightxdm/no-autostart" && ! -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+      pause_resume_alt=" (or: $install_cmd --resume-autostart$home_wait, which checks the launcher first)"
+    fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME $pause_resume_alt"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm, then resume: $PAUSE_RESUME$pause_resume_alt"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
       if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
         pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
       fi
-      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s %s' "$pause_head" "$pause_first" "$pause_xorg_log" "$install_cmd" "$home_wait" "$PAUSE_RESUME" "$pause_resume_alt"
+      printf -v diag_msg '%s — %scheck %s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s%s' "$pause_head" "$pause_first" "$pause_xorg_log" "$install_cmd" "$home_wait" "$PAUSE_RESUME" "$pause_resume_alt"
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
     else
-      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: $install_cmd --session-journal on$home_wait), then resume: $PAUSE_RESUME $pause_resume_alt"
+      diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}session journal capture is off (enable for next start: $install_cmd --session-journal on$home_wait), then resume: $PAUSE_RESUME$pause_resume_alt"
     fi
     issues=$((issues + 1))
   else

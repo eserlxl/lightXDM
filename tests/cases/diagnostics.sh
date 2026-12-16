@@ -1853,13 +1853,16 @@ PY
 done
 
 # A link to an existing no-autostart (a stow-managed marker, say) still pauses auto-start, as the gates follow it:
-# --doctor fails "Auto-start pause" and --fix --dry-run plans the marker's removal
+# --doctor fails "Auto-start pause" (without offering --resume-autostart, which refuses symlinks) and --fix --dry-run
+# plans the marker's removal
 reset_doctor_gnome_fixture
 : >"$doctor_dir/real-no-autostart"
 ln -s "$doctor_dir/real-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
+  "$doc_out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
+  "$doc_out" == *"--resume-autostart"* ]]; then
   doctor_ok=0
   doctor_report+=" pause-marker-target-link rc=$doc_rc out=[$doc_out];"
 fi
@@ -1927,8 +1930,8 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     esac
     if [[ $doc_pause_case == dir ]]; then
       mkdir "$doc_pause_marker"
-      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q (or: %s --resume-autostart, which checks the launcher first))' \
-        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved" "$CMD_INSTALL"
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start — %s, then resume: mv -- %q %q)' \
+        "$doc_pause_log" "$doc_pause_marker" "$doc_pause_marker.lightxdm-moved"
     elif [[ $doc_pause_case == read-only ]]; then
       : >"$doc_pause_marker"
       chmod 555 "${doc_pause_marker%/*}"
@@ -5318,7 +5321,7 @@ resume_autostart_case() (
   local ra_marker="$doctor_home/.config/lightxdm/no-autostart"
   local ra_empty_cmdline="$ra_dir/empty-cmdline"
   local ra_skip_cmdline="$ra_dir/skip-cmdline"
-  local rc=0 out="" before_bp="" before_xi="" before_gpg="" before_desk=""
+  local rc=0 out="" js_out="" before_bp="" before_xi="" before_gpg="" before_desk=""
   local ra_dir_want="" dry_flag="" help_out="" comp_out=""
   local -a edited_files=()
 
@@ -5533,7 +5536,8 @@ EOF
     fi
   done
 
-  # (g) A --doctor pause row containing --resume-autostart while keeping PAUSE_RESUME.
+  # (g) A --doctor pause row containing --resume-autostart while keeping PAUSE_RESUME,
+  # and omitting --resume-autostart when the pause marker is a symlink to an existing regular file.
   reset_ra_xfce
   rc=0
   out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
@@ -5541,6 +5545,60 @@ EOF
     "$out" != *"Auto-start pause: FAIL"* ||
     "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart, which checks the launcher first)"* ]]; then
     echo "(g) --doctor pause row failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  js_out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor --json 2>"$ra_dir/doc_reg.err")" || rc=$?
+  if [[ $rc -ne 1 || -s "$ra_dir/doc_reg.err" || -e "$doctor_dir/sudo.log" ]] ||
+    ! JSON_OUT="$js_out" WANT="then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart, which checks the launcher first)" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Auto-start pause"]["status"] == "fail", checks
+assert checks["Auto-start pause"]["detail"].endswith(os.environ["WANT"]), checks["Auto-start pause"]
+PY
+  then
+    echo "(g) --doctor --json regular marker failed: rc=$rc err=$(cat "$ra_dir/doc_reg.err") out=[$js_out]"
+    return 1
+  fi
+
+  # Symlinked pause marker (pointing to an existing regular file) keeps PAUSE_RESUME without --resume-autostart.
+  rm -f -- "$ra_marker"
+  : >"$ra_dir/sym-target"
+  ln -s "$ra_dir/sym-target" "$ra_marker"
+  rc=0
+  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Auto-start pause: FAIL"* ||
+    "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
+    "$out" == *"--resume-autostart"* ]]; then
+    echo "(g) --doctor symlinked marker (x11) failed: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  js_out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor --json 2>"$ra_dir/doc_sym.err")" || rc=$?
+  if [[ $rc -ne 1 || -s "$ra_dir/doc_sym.err" || -e "$doctor_dir/sudo.log" ]] ||
+    ! JSON_OUT="$js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["Auto-start pause"]["status"] == "fail", checks
+detail = checks["Auto-start pause"]["detail"]
+assert detail.endswith("then resume: rm ~/.config/lightxdm/no-autostart"), detail
+assert "--resume-autostart" not in detail, detail
+PY
+  then
+    echo "(g) --doctor --json symlinked marker failed: rc=$rc err=$(cat "$ra_dir/doc_sym.err") out=[$js_out]"
+    return 1
+  fi
+  : >"$doctor_home/.config/lightxdm/session-journal"
+  rc=0
+  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
+    "$out" != *"Auto-start pause: FAIL"* ||
+    "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
+    "$out" == *"--resume-autostart"* ]]; then
+    echo "(g) --doctor symlinked marker (journal) failed: rc=$rc out=[$out]"
     return 1
   fi
 
