@@ -77,7 +77,7 @@ _verify_session_gpg_query() {
       )
       ;;
     updatestartuptty)
-      gpg-connect-agent updatestartuptty /bye </dev/null >/dev/null 2>&1
+      gpg-connect-agent --no-autostart updatestartuptty /bye </dev/null >/dev/null 2>&1
       ;;
     *)
       return 1
@@ -463,7 +463,7 @@ run_verify_session() {
 
   if [[ $sync_mode -eq 1 ]]; then
     local synced_any=0 sync_gpg_rc=0 sync_act_rc=0 sync_act_note=""
-    local sync_gpg_cmd="gpg-connect-agent updatestartuptty /bye"
+    local sync_gpg_cmd="gpg-connect-agent --no-autostart updatestartuptty /bye"
     local -a sync_act_vars=()
     local sync_act_cmd="" sync_var=""
 

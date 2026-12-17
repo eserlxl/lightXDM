@@ -6341,10 +6341,24 @@ EOF
   cat >"$bin/gpg-connect-agent" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$SYNC_GPG_ALL_LOG"
-if [[ "${1:-}" == "updatestartuptty" ]]; then
+has_no_autostart=0
+is_update=0
+is_startup_env=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-autostart) has_no_autostart=1 ;;
+    updatestartuptty) is_update=1 ;;
+    *"GETINFO std_startup_env"*) is_startup_env=1 ;;
+  esac
+done
+if [[ $is_update -eq 1 ]]; then
   printf '%s\n' "$*" >>"$SYNC_GPG_UPDATE_LOG"
   if [[ "${SYNC_GPG_FAIL:-0}" == "1" ]]; then
     exit 3
+  fi
+  if [[ "${SYNC_GPG_NO_AGENT:-0}" == "1" && $has_no_autostart -eq 1 ]]; then
+    printf '%s\n' "gpg-connect-agent: no running gpg-agent - starting isn't allowed" >&2
+    exit 1
   fi
   if [[ "${SYNC_GPG_NO_UPDATE:-0}" != "1" ]]; then
     {
@@ -6356,7 +6370,7 @@ if [[ "${1:-}" == "updatestartuptty" ]]; then
   printf 'OK\n'
   exit 0
 fi
-if [[ "$*" == *"GETINFO std_startup_env"* ]]; then
+if [[ $is_startup_env -eq 1 ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -n "$line" ]] || continue
     printf 'D %s\000\n' "$line"
@@ -6522,7 +6536,7 @@ EOF
     fi
   done
 
-  # (a) Stale Wayland gpg-agent startup env -> gpg stub logs updatestartuptty, recheck passes, exit 0.
+  # (a) Stale Wayland gpg-agent startup env -> gpg stub logs --no-autostart updatestartuptty, recheck passes, exit 0.
   printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
   printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
   reset_sync_logs
@@ -6538,12 +6552,13 @@ EOF
       SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
       bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
   )" || rc=$?
-  if [[ $rc -ne 0 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
-    "$out" != *"synced: gpg_agent_display (gpg-connect-agent updatestartuptty /bye)"* ||
+  if [[ $rc -ne 0 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$(<"$gpg_all_log")" != $'--no-autostart GETINFO std_startup_env /bye\n--no-autostart updatestartuptty /bye\n--no-autostart GETINFO std_startup_env /bye' ||
+    "$out" != *"synced: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye)"* ||
     "$out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
     "$out" == *"synced: activation_display"* ||
     "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ]]; then
-    echo "row (a) stale gpg Wayland failed: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    echo "row (a) stale gpg Wayland failed: rc=$rc gpg_upd=$(<"$gpg_update_log") gpg_all=$(<"$gpg_all_log") dbus=$(<"$dbus_log") out=$out"
     return 1
   fi
 
@@ -6563,9 +6578,10 @@ EOF
       SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
       bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
   )" || rc=$?
-  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" ||
+  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" ||
+    "$out" != *"synced: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye)"* ||
     "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ]]; then
-    echo "row (a2) unfixed gpg recheck failed: rc=$rc out=$out"
+    echo "row (a2) unfixed gpg recheck failed: rc=$rc gpg_upd=$(<"$gpg_update_log") out=$out"
     return 1
   fi
 
@@ -6585,8 +6601,8 @@ EOF
       SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
       bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
   )" || rc=$?
-  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
-    $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent updatestartuptty /bye; exited 3)"$'\n'* ||
+  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+    $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye; exited 3)"$'\n'* ||
     "$out" == *"synced:"* ||
     "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
     "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
@@ -6594,6 +6610,36 @@ EOF
     "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
     "$(tree_snapshot)" != "$before_tree" ]]; then
     echo "row (a3) failed gpg updatestartuptty: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (a4) Without a running agent at sync time, --no-autostart makes the stub fail instead of starting a fresh agent, and recheck still fails.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_GPG_NO_AGENT=1 \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+    "$(<"$gpg_all_log")" != $'--no-autostart GETINFO std_startup_env /bye\n--no-autostart updatestartuptty /bye\n--no-autostart GETINFO std_startup_env /bye' ||
+    "$(<"$gpg_state")" != $'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0' ||
+    $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye; exited 1)"$'\n'* ||
+    "$out" == *"synced:"* ||
+    "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
+    "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$(wc -l <"$systemctl_log")" -ne 2 ||
+    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
+    "$(tree_snapshot)" != "$before_tree" ]]; then
+    echo "row (a4) no running gpg-agent on sync: rc=$rc gpg_upd=$(<"$gpg_update_log") gpg_all=$(<"$gpg_all_log") state=$(<"$gpg_state") out=$out"
     return 1
   fi
 
@@ -6759,10 +6805,10 @@ EOF
       bash "$REPO_ROOT/install.sh" --verify-session --sync-env --dry-run 2>&1
   )" || rc=$?
   if [[ $rc -ne 1 || -s "$gpg_update_log" || -s "$dbus_log" || -s "$sudo_log" ||
-    "$out" != *"would run: gpg-connect-agent updatestartuptty /bye"* ||
+    "$out" != *"would run: gpg-connect-agent --no-autostart updatestartuptty /bye"* ||
     "$out" != *"would run: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"* ||
     "$out" == *"synced:"* ||
-    "$out" != *"for a compositor without XDG autostart"* ||
+    "$out" != *"— fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
     "$out" != *"run from the compositor's own startup"* ]]; then
     echo "row (d) dry-run failed: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
     return 1
