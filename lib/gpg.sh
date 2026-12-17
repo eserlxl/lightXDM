@@ -149,11 +149,14 @@ _gpg_comment_out_pinentry() {
 }
 
 _gpg_restore_replaced_pinentry() {
-  local src="$1" out="$2" line="" read_rc=0 replaced=0 has_other=0
+  local src="$1" out="$2" line="" rest="" read_rc=0 replaced=0 has_other=0
   local prefix="# lightXDM replaced: "
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "${prefix}"* ]]; then
-      replaced=$((replaced + 1))
+      rest="${line#"$prefix"}"
+      if [[ "$rest" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
+        replaced=$((replaced + 1))
+      fi
     elif [[ "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
       has_other=1
     fi
@@ -174,7 +177,10 @@ _gpg_restore_replaced_pinentry() {
       break
     fi
     if [[ "$line" == "${prefix}"* ]]; then
-      line="${line#"$prefix"}"
+      rest="${line#"$prefix"}"
+      if [[ "$rest" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
+        line="$rest"
+      fi
     fi
     if [[ $read_rc -eq 0 ]]; then
       printf '%s\n' "$line" || return 1

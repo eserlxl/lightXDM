@@ -3774,6 +3774,61 @@ EOF
     return 1
   fi
 
+  # Hand-written '# lightXDM replaced: ' lines that do not wrap pinentry-program stay commented and uncounted on remove
+  printf 'pinentry-program /usr/bin/pinentry-curses\n# lightXDM replaced: use-standard-socket\n' >"$conf"
+  chmod 640 "$conf"
+  cp -- "$conf" "$root/non-pinentry.conf"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]] ||
+    ! grep -Fxq "# lightXDM replaced: pinentry-program /usr/bin/pinentry-curses" "$conf" ||
+    ! grep -Fxq "# lightXDM replaced: use-standard-socket" "$conf"; then
+    echo "non-pinentry-prefix setup failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"restore 1 replaced pinentry-program line(s)"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]]; then
+    echo "non-pinentry-prefix remove dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"restored 1 replaced pinentry-program line(s)"* ||
+    "$(stat -c %a "$conf")" != "640" || "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) ||
+    -s "$root/sudo.log" ]] || ! cmp -s "$conf" "$root/non-pinentry.conf"; then
+    echo "non-pinentry-prefix remove failed: rc=$rc out=$out mode=$(stat -c %a "$conf") conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # A conf with only a non-pinentry '# lightXDM replaced: ' line restores nothing (none 0) and leaves it commented byte-for-byte
+  printf '# lightXDM replaced: use-standard-socket\n# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n' \
+    "$root/bin/pinentry-gnome3" >"$conf"
+  printf '# lightXDM replaced: use-standard-socket\n' >"$root/only-non-pinentry.conf"
+  chmod 640 "$conf"
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would remove managed lightXDM block from $conf"* ||
+    "$out" == *"restore"* || "$out" == *"commented because"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]]; then
+    echo "only-non-pinentry-prefix remove dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Removed lightXDM GPG setup block from $conf."* ||
+    "$out" == *"restored"* || "$out" == *"Note: leaving"* ||
+    "$(stat -c %a "$conf")" != "640" || "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) ||
+    -s "$root/sudo.log" ]] || ! cmp -s "$conf" "$root/only-non-pinentry.conf"; then
+    echo "only-non-pinentry-prefix remove failed: rc=$rc out=$out mode=$(stat -c %a "$conf") conf=$(cat "$conf")"
+    return 1
+  fi
+
   # Existing managed block + outside unmanaged line + --gpg-ssh updates the block in place and comments out the outside line
   printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' >"$conf"
   chmod 640 "$conf"
