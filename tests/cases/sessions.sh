@@ -6343,6 +6343,9 @@ EOF
 printf '%s\n' "$*" >>"$SYNC_GPG_ALL_LOG"
 if [[ "${1:-}" == "updatestartuptty" ]]; then
   printf '%s\n' "$*" >>"$SYNC_GPG_UPDATE_LOG"
+  if [[ "${SYNC_GPG_FAIL:-0}" == "1" ]]; then
+    exit 3
+  fi
   if [[ "${SYNC_GPG_NO_UPDATE:-0}" != "1" ]]; then
     {
       printf 'GPG_TTY=/dev/tty1\n'
@@ -6376,6 +6379,9 @@ EOF
   cat >"$bin/dbus-update-activation-environment" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$SYNC_DBUS_LOG"
+if [[ "${SYNC_DBUS_FAIL:-0}" == "1" ]]; then
+  exit 4
+fi
 tmp_file="${SYNC_ACT_STATE}.tmp"
 cp -- "$SYNC_ACT_STATE" "$tmp_file"
 for arg in "$@"; do
@@ -6563,6 +6569,34 @@ EOF
     return 1
   fi
 
+  # (a3) If updatestartuptty exits non-zero, print sync failed, recheck still fails with persistent-startup hint, and exit 1.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_GPG_FAIL=1 \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+    $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent updatestartuptty /bye; exited 3)"$'\n'* ||
+    "$out" == *"synced:"* ||
+    "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
+    "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$(wc -l <"$gpg_all_log")" -ne 3 || "$(wc -l <"$systemctl_log")" -ne 2 ||
+    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
+    "$(tree_snapshot)" != "$before_tree" ]]; then
+    echo "row (a3) failed gpg updatestartuptty: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
   # (b) Missing activation WAYLAND_DISPLAY -> dbus stub logs --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP, recheck passes, exit 0.
   printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
   printf 'HOME=%s\n' "$home" >"$act_state"
@@ -6652,6 +6686,35 @@ EOF
   )" || rc=$?
   if [[ $rc -ne 0 || "$(<"$dbus_log")" != "--systemd DISPLAY XAUTHORITY" ]]; then
     echo "row (b2) X11 DISPLAY+XAUTHORITY failed: rc=$rc dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
+  # (b3) If dbus-update-activation-environment exits non-zero, print sync failed, recheck still fails with persistent-startup hint, and exit 1.
+  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
+  printf 'HOME=%s\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_DBUS_FAIL=1 \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 1 || "$(<"$dbus_log")" != "--systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP" ||
+    -s "$gpg_update_log" || -s "$sudo_log" || "$(<"$act_state")" != "HOME=$home" ||
+    $'\n'"$out"$'\n' != *$'\n'"sync failed: activation_display (dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP; exited 4)"$'\n'* ||
+    "$out" == *"synced:"* ||
+    "$out" != *"Activation display: fail (systemd user environment is missing WAYLAND_DISPLAY (expected wayland-1)) — fix: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP (run from the compositor's own startup"* ||
+    "$out" != *"GPG agent display: ok (startup env has WAYLAND_DISPLAY=wayland-1)"* ||
+    "$(wc -l <"$gpg_all_log")" -ne 2 || "$(wc -l <"$systemctl_log")" -ne 2 ||
+    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
+    "$(tree_snapshot)" != "$before_tree" ]]; then
+    echo "row (b3) failed activation sync: rc=$rc dbus=$(<"$dbus_log") gpg_upd=$(<"$gpg_update_log") out=$out"
     return 1
   fi
 
