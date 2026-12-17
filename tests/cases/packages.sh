@@ -6772,6 +6772,7 @@ case "${1:-}:${2:-}" in
   passwd:toor) printf 'toor:x:0:0:root:/root:/bin/bash\n' ;;
   passwd:alice | passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
   passwd:bob | passwd:1002) printf 'bob:x:1002:1002::/home/bob:/bin/bash\n' ;;
+  passwd:nssfail) exit 3 ;;
   *) exit 2 ;;
 esac
 EOF
@@ -6847,7 +6848,7 @@ EOF
     return 1
   fi
 
-  # 2. Unknown, root (UID 0), and numeric-UID accounts (both --dry-run and live).
+  # 2. Unknown, root (UID 0), numeric-UID accounts, and non-2 getent failures (both --dry-run and live).
   owner="$root/accounts/etc/lightxdm/owner-uid"
   for bad_acct in nonexistent root toor 1001; do
     run_set_owner user "$owner" --set-owner "$bad_acct" --dry-run
@@ -6861,6 +6862,20 @@ EOF
       return 1
     fi
   done
+  run_set_owner user "$owner" --set-owner nssfail --dry-run
+  if [[ $rc -ne 1 || -n "$out" ||
+    "$err" != *"Could not verify account 'nssfail' for --set-owner (getent exited 3)."* ||
+    "$err" == *"Choose an existing non-root account"* || -e "$root/accounts" || -s "$sudo_log" ]]; then
+    echo "dry-run getent failure 'nssfail': rc=$rc out=$out err=$err"
+    return 1
+  fi
+  run_set_owner root "$owner" --set-owner nssfail
+  if [[ $rc -ne 1 || -n "$out" ||
+    "$err" != *"Could not verify account 'nssfail' for --set-owner (getent exited 3)."* ||
+    "$err" == *"Choose an existing non-root account"* || -e "$root/accounts" || -s "$sudo_log" ]]; then
+    echo "live getent failure 'nssfail': rc=$rc out=$out err=$err"
+    return 1
+  fi
 
   # 3. --dry-run previews: absent, existing readable, unreadable, corrupt, and unsafe owner-uid.
   owner="$root/preview_absent/etc/lightxdm/owner-uid"

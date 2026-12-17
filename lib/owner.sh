@@ -194,9 +194,17 @@ write_machine_owner() (
 )
 
 set_machine_owner() {
-  local user="$1" preview="$2" entry name uid dir="${MACHINE_OWNER_FILE%/*}"
-  if ! entry="$(getent passwd "$user")" ||
-    ! IFS=: read -r name _ uid _ <<<"$entry" || [[ "$name" != "$user" || ! "$uid" =~ ^[1-9][0-9]*$ ]]; then
+  local user="$1" preview="$2" entry="" name="" uid="" dir="${MACHINE_OWNER_FILE%/*}" getent_rc=0
+  entry="$(getent passwd "$user" 2>/dev/null)" || getent_rc=$?
+  if [[ $getent_rc -ne 0 ]]; then
+    if [[ $getent_rc -eq 2 ]]; then
+      log "Choose an existing non-root account for --set-owner."
+    else
+      log "Could not verify account '$user' for --set-owner (getent exited $getent_rc)."
+    fi
+    return 1
+  fi
+  if ! IFS=: read -r name _ uid _ <<<"$entry" || [[ "$name" != "$user" || ! "$uid" =~ ^[1-9][0-9]*$ ]]; then
     log "Choose an existing non-root account for --set-owner."
     return 1
   fi
