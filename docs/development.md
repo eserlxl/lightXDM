@@ -2383,12 +2383,13 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `print_install_summary` at `:1200-1302` and `apply_install` at `:1306-1480`).
 - **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:1483-1536`,
   including `local -a seen_opts=()` at `:1499`), `real_user` (`:2254`),
-  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2487`), plus the phase hand-off
+  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2482`), plus the phase hand-off
   locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""`,
   `SHELL_HOOK_STATUS_TEXT=""` (hoisted to `:1537` from pre-Move-4 `:1708-1710` so `apply_install`'s
   writes survive to `print_install_summary`), and (planned for `run_install_mode`) `mode_rc=0`,
-  `mode_dispatch=0`, `saved_args=()`. None of the phase or allowlist functions declares any of those
-  shared variables `local`; each declares only its own scratch locals.
+  `mode_dispatch=0`, `saved_args=()`, `update_dotfile_action=""`. None of the phase or allowlist
+  functions declares any of those shared variables `local`; each declares only its own scratch
+  locals.
 - **Option allowlists pre-move (done, before `run_install_mode`):** seventeen mode guards in
   `install_main` (`:1575`, `:1589`, `:1613`, `:1628`, `:1643`, `:1669`, `:1685`, `:1706`, `:1870`,
   `:1897`, `:1951`, `:1975`, `:2064`, `:2086`, `:2103`, `:2119`, `:2135`; pre-Move-5
@@ -2535,15 +2536,44 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `pam_only_saved`, `no_packages`, `install_session*`, `INSTALL_SESSION_GNOME_TEMPLATE`).
     - `2` (**recursive dispatch hand-off for `--update` and `--guided`**): running
       `run_install_mode || mode_dispatch=$?` suppresses `set -e` across the entire dynamic call
-      stack inside `run_install_mode`, which would disable `set -e` and the `EXIT` trap during the
-      recursive `install_main "${saved_args[@]}"` (`:1764,1774`) and `run_guided_wizard` →
-      `main "${guided_args[@]}"` (`lib/guided.sh:514` preview, `:530` live, tested by
-      `guided_pkg_fail` in `tests/cases/login.sh:339-362`). Instead, `--update` (`:1705-1787`)
-      completes owner planning, choice checks, upfront `sudo`, `start_update_run` and populates
-      `install_main`'s `saved_args` array, then returns `2`; `--guided` (`:1859-1867`) validates
-      `argument_count`, then returns `2`. In the `2)` branch of `case "$mode_dispatch"`,
-      `install_main` calls `run_guided_wizard "$dry_run"` or `install_main "${saved_args[@]}"`
-      (followed by `return`) outside `||` so `set -e` stays active.
+      stack inside `run_install_mode` — and bash ignores `set -e` inside any compound command
+      (including a subshell `( ... )`) executed in a context where `errexit` is already ignored,
+      even if that subshell calls `set -e` explicitly (and even though `$-` still contains `e`).
+      Keeping the recursive install inside `run_install_mode` would therefore silently drop
+      `set -e` on both the bare `install_main "${saved_args[@]}"` (`:1764`) and the
+      `--update --dotfile-updates` errexit-restoring subshell (`:1772-1775`), as well as
+      `run_guided_wizard` → `main "${guided_args[@]}"` (`lib/guided.sh:514` preview, `:530` live,
+      tested by `guided_pkg_fail` in `tests/cases/login.sh:339-362`). `errexit` must stay active so
+      a failing live step in `apply_install` aborts immediately into `apply_install`'s `EXIT` trap
+      instead of continuing past the failure, disarming the trap, reporting success, and (with
+      `--dotfile-updates`) proceeding to `run_dotfile_updates` on a broken update. Instead, the
+      `--update` arm (`:1705-1787`) runs `:1705-1760` (option/root validation, owner planning,
+      pending/choices checks, upfront `sudo`, `start_update_run`, populating `install_main`'s
+      `saved_args` array without declaring `saved_args` `local` at `:1751`, and
+      `log "Updating with the saved choices: ${saved_args[*]}"` at `:1760`), then saves
+      `update_dotfile_action="$dotfile_updates"` into `install_main`'s hand-off local (the
+      `update_dotfile_action` part of `:1761`, without `local`), clears `dotfile_updates=""`
+      (`:1762`), and ends with `return 2` with `saved_args` and `update_dotfile_action` set;
+      `--guided` (`:1859-1867`) validates `argument_count` (`:1860-1864`) and ends with `return 2`.
+      In the `2)` branch of `case "$mode_dispatch"` in `install_main` (outside `||`, where `set -e`
+      is active):
+      - `--guided` (`guided -eq 1`) runs `run_guided_wizard "$dry_run"` (`:1865`) followed by
+        `return` (`:1866`).
+      - `--update` runs both remaining paths from `:1761-1786` outside `||`:
+        - **Bare `install_main` path (`:1763-1766`):** when `[[ -z "$update_dotfile_action" ]]`
+          (`:1763`), calls `install_main "${saved_args[@]}"` (`:1764`) followed by `return`
+          (`:1765`).
+        - **Subshell + `run_dotfile_updates` path (`:1761`, `:1767-1786`):** declares
+          `local update_status=0` (from `:1761`) and `local update_had_errexit=0` (`:1767`),
+          records whether `set -e` is active via `if [[ $- == *e* ]]` (`:1768-1770`), disables
+          `errexit` in the outer shell with `set +e` (`:1771`), runs the errexit-restoring subshell
+          `( [[ $update_had_errexit -eq 0 ]] || set -e; install_main "${saved_args[@]}" )`
+          (`:1772-1775`), captures `update_status=$?` (`:1776`), restores `set -e` (`:1777`),
+          returns `"$update_status"` if non-zero (`:1778-1780`) so `run_dotfile_updates` is skipped
+          after a failed update, prints the dry-run dotfile-updates notice when `dry_run -eq 1`
+          (`:1781-1783`), declares `local dotfile_updates_status=0` (`:1784`), runs
+          `run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?`
+          (`:1785`), and returns `"$dotfile_updates_status"` (`:1786`).
   - **Conversion rules inside `run_install_mode`:** because `set -e` is suppressed inside
     `run_install_mode`, every bare command before `return`/`exit` (`show_install_status`
     `:1581,1583`, `list_desktop_sessions` `:1595,1597`, `print_shell_snippet` `:1608`,
@@ -2553,7 +2583,12 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     in `:1574-2212` (`plan_install_owner` at `:1719` in `--update`, `plan_install_owner` at `:1960`
     in `--pam-only`, and `validate_setup_gpg` at `:2096` in standalone `--setup-gpg`) must become
     `|| { mode_rc=1; return 0; }` — leaving `return 1` would be misread as "not handled" and fall
-    through into live install.
+    through into live install. Finally, of the three bare `return` statements in `:1574-2212`,
+    `:1609` (`--shell-snippet`, after `print_shell_snippet "$shell_snippet"` at `:1608`) must
+    become `print_shell_snippet "$shell_snippet" || mode_rc=$?; return 0` (leaving bare `return`
+    would return a non-zero `$?` as `mode_dispatch`), while `:1765` (`--update` bare `install_main`
+    path) and `:1866` (`--guided`) move into `install_main`'s `2)` branch as `run_install_mode`'s
+    `--update` and `--guided` arms switch to `return 2`.
 - **`resolve_install_desktop` (extracted, `install.sh:1143-1196`; called at `:2341`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
@@ -2745,7 +2780,7 @@ re-check them before the move.
   - Evidence: install.sh:1574-2212 holds all exclusive and standalone modes (`--status`..`--list-packages`, including `--resume-autostart` `:1668-1682`, `--session-log` `:1845-1857`, and standalone `--setup-shell` `:2063-2077`, `--setup-gpg` `:2085-2100`, `--autostart-delay` `:2102-2116`, `--crash-window` `:2118-2132` and `--session-journal` `:2134-2148`), 14 `$EUID` checks (`:1658`, `:1674`, `:1695`, `:1715`, `:1720`, `:1793`, `:1824`, `:1850`, `:1986`, `:2069`, `:2091`, `:2108`, `:2124`, `:2140`), 3 `|| return 1` error exits (`:1719`, `:1960`, `:2096`), and recursive `--update` (`:1764,1774`) / `--guided` (`:1865`).
   - Surfaces: install.sh, docs/development.md
   - New Surfaces: (none)
-  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=()` in `install_main`; move install.sh:1574-2212 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc` — covering `--status`, `--list-sessions`, `--shell-snippet`, `--preflight`, `--doctor`, `--recover`, `--resume-autostart`, `--fix`, `--login-mode`, `--dotfile-updates`, and standalone `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`; `1` = not handled / continue to install; `2` = recursive `--update` or `--guided` hand-off run outside `||` in `install_main` so `set -e` stays active); convert the three `|| return 1` exits (`:1719`, `:1960`, `:2096`) to `|| { mode_rc=1; return 0; }` and add explicit status propagation on the bare mode calls (`show_install_status` `:1581,1583`, `list_desktop_sessions` `:1595,1597`, `print_shell_snippet` `:1608`, `start_update_run` `:1747`, `init_xinitrc_template` `:2003`, `list_packages` `:2203,2205`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
+  - Development: Declare `local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""` in `install_main`; move install.sh:1574-2212 into `run_install_mode` using the 0/1/2 return-code protocol (`0` = handled with status in `mode_rc` — covering `--status`, `--list-sessions`, `--shell-snippet`, `--preflight`, `--doctor`, `--recover`, `--resume-autostart`, `--fix`, `--login-mode`, `--dotfile-updates`, and standalone `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`; `1` = not handled / continue to install; `2` = recursive `--update` — ending in `run_install_mode` after `log "Updating with the saved choices: ..."` (`:1760`) by setting `update_dotfile_action="$dotfile_updates"` (`:1761`) and clearing `dotfile_updates=""` (`:1762`), then running both the bare `install_main` path (`:1763-1766`) and the errexit-restoring subshell + `run_dotfile_updates` path (`:1761` `update_status=0`, `:1767-1786`) outside `||` in `install_main` — or `--guided` (`:1865-1866`) hand-off so `set -e` stays active); convert the three `|| return 1` exits (`:1719`, `:1960`, `:2096`) to `|| { mode_rc=1; return 0; }`, convert the bare `return` in `--shell-snippet` (`:1609`) to `return 0` (moving `:1765` and `:1866` into `install_main`'s `2)` branch), and add explicit status propagation on the bare mode calls (`show_install_status` `:1581,1583`, `list_desktop_sessions` `:1595,1597`, `print_shell_snippet` `:1608`, `start_update_run` `:1747`, `init_xinitrc_template` `:2003`, `list_packages` `:2203,2205`); add a regression check in `tests/cases/cli.sh` or `tests/cases/login.sh` if needed for any converted error path; mark Wave 6 complete in docs/development.md.
   - Acceptance: Every exclusive and standalone mode (including `--autostart-delay`, `--crash-window` and `--session-journal`), invalid option-combination error, recursive `--update` and `--guided` (`guided_pkg_fail` EXIT trap), and `set_owner_cli_case` passes unchanged; zero new ShellCheck suppressions; `install.sh` passes `shellcheck -x -a`.
   - Verification: bash tests/run.sh && bash lint.sh
 ```
