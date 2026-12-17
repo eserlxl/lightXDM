@@ -430,6 +430,10 @@ if [[ "${PAM_TP_SUDO_CORRUPT:-0}" == 1 && -n "${LOGIN_FILE:-}" && -n "${PAM_TP_S
     esac
   fi
 fi
+if [[ "${PAM_TP_SUDO_FAIL_RESTORE:-0}" == 1 && -n "${LOGIN_FILE:-}" && -n "${PAM_TP_SUDO_LOG:-}" &&
+  -e "${PAM_TP_SUDO_LOG}.corrupted" && "${1:-}" == mv && "${!#}" == "$LOGIN_FILE" ]]; then
+  exit 1
+fi
 if [[ -n "${PAM_TP_SUDO_REWRITE_PACNEW_SRC:-}" && -n "${PAM_TP_SUDO_REWRITE_PACNEW_MARK:-}" &&
   -n "${LOGIN_FILE:-}" && ! -e "$PAM_TP_SUDO_REWRITE_PACNEW_MARK" &&
   "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacnew."* ]]; then
@@ -869,21 +873,25 @@ fi
 
 # (j) Post-write failure restores previous login file, keeps .pacnew, and exits 1 (plus symlink/dir rollback refusal)
 reset_pam_tp_fixture
-chmod 640 "$pam_tp_etc/pam.d/login"
-cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_login_orig"
-cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_pacnew_orig"
+pam_tp_j_login="$pam_tp_etc/pam.d/login"
+pam_tp_j_rollback="$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+pam_tp_j_pacnew="$pam_tp_etc/pam.d/login.pacnew"
+pam_tp_j_base="$pam_tp_etc/lightxdm/pam-login-base"
+pam_tp_j_login_orig="$pam_tp_dir/j_login_orig"
+pam_tp_j_pacnew_orig="$pam_tp_dir/j_pacnew_orig"
+chmod 640 "$pam_tp_j_login"
+cp -- "$pam_tp_j_login" "$pam_tp_j_login_orig"
+cp -- "$pam_tp_j_pacnew" "$pam_tp_j_pacnew_orig"
 pam_tp_j_rc=0
 pam_tp_j_out="$(PAM_TP_SUDO_CORRUPT=1 run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j_rc=$?
-pam_tp_j_mode="$(stat -c %a -- "$pam_tp_etc/pam.d/login")"
+pam_tp_j_mode="$(stat -c %a -- "$pam_tp_j_login")"
+pam_tp_j_want="ERROR: Post-write check failed ($pam_tp_j_login is empty); restored $pam_tp_j_login from $pam_tp_j_rollback and kept $pam_tp_j_pacnew."
 pam_tp_j_restore_ok=0
 if [[ $pam_tp_j_rc -eq 1 && -e "$pam_tp_sudo_log.corrupted" && "$pam_tp_j_mode" == 640 &&
-  "$pam_tp_j_out" == *"ERROR:"* &&
-  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login"* &&
-  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"* &&
-  "$pam_tp_j_out" == *"$pam_tp_etc/pam.d/login.pacnew"* &&
-  ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
-  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_login_orig" &&
-  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_pacnew_orig"; then
+  "$pam_tp_j_out" == *"$pam_tp_j_want"* &&
+  ! -e "$pam_tp_j_base" ]] &&
+  cmp -s -- "$pam_tp_j_login" "$pam_tp_j_login_orig" &&
+  cmp -s -- "$pam_tp_j_pacnew" "$pam_tp_j_pacnew_orig"; then
   pam_tp_j_restore_ok=1
 fi
 # Symlink or directory at rollback copy path refuses before any change
@@ -910,6 +918,32 @@ if [[ $pam_tp_j_restore_ok -eq 1 && $pam_tp_j_rb_ok -eq 1 ]]; then
   pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write failure (and refuses unsafe rollback paths)"
 else
   fail "--pam-only --take-pacnew post-write rollback (restore_ok=$pam_tp_j_restore_ok rb_ok=$pam_tp_j_rb_ok rc=$pam_tp_j_rc mode=$pam_tp_j_mode out=$pam_tp_j_out)"
+fi
+
+# (j2) Post-write failure when rollback restore also fails logs the failure, keeps .pacnew and rollback copy, and exits 1
+reset_pam_tp_fixture
+pam_tp_j2_login="$pam_tp_etc/pam.d/login"
+pam_tp_j2_rollback="$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+pam_tp_j2_pacnew="$pam_tp_etc/pam.d/login.pacnew"
+pam_tp_j2_base="$pam_tp_etc/lightxdm/pam-login-base"
+pam_tp_j2_login_orig="$pam_tp_dir/j2_login_orig"
+pam_tp_j2_pacnew_orig="$pam_tp_dir/j2_pacnew_orig"
+pam_tp_j2_corrupt_mark="$pam_tp_sudo_log.corrupted"
+chmod 640 "$pam_tp_j2_login"
+cp -- "$pam_tp_j2_login" "$pam_tp_j2_login_orig"
+cp -- "$pam_tp_j2_pacnew" "$pam_tp_j2_pacnew_orig"
+pam_tp_j2_rc=0
+pam_tp_j2_out="$(PAM_TP_SUDO_CORRUPT=1 PAM_TP_SUDO_FAIL_RESTORE=1 run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j2_rc=$?
+pam_tp_j2_want="ERROR: Post-write check failed ($pam_tp_j2_login is empty) and restoring $pam_tp_j2_login from $pam_tp_j2_rollback failed; $pam_tp_j2_pacnew was kept."
+if [[ $pam_tp_j2_rc -eq 1 && -e "$pam_tp_j2_corrupt_mark" && -f "$pam_tp_j2_login" && ! -s "$pam_tp_j2_login" &&
+  "$pam_tp_j2_out" == *"$pam_tp_j2_want"* &&
+  -f "$pam_tp_j2_rollback" && ! -L "$pam_tp_j2_rollback" &&
+  ! -e "$pam_tp_j2_base" ]] &&
+  cmp -s -- "$pam_tp_j2_pacnew" "$pam_tp_j2_pacnew_orig" &&
+  cmp -s -- "$pam_tp_j2_rollback" "$pam_tp_j2_login_orig"; then
+  pass "--pam-only --take-pacnew reports failed rollback and keeps .pacnew and rollback copy on restore failure"
+else
+  fail "--pam-only --take-pacnew post-write rollback failure (rc=$pam_tp_j2_rc out=$pam_tp_j2_out)"
 fi
 
 # (k) --pam-only --take-pacnew --no-keyring --de i3 (non-GNOME, no lines to add) still records pam-login-base
