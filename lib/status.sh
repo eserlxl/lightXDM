@@ -585,7 +585,7 @@ inspect_gpg_setup_status() {
     elif [[ "$line" =~ ^[[:space:]]*enable-ssh-support[[:space:]#] ]]; then
       GPG_SETUP_STATUS_SSH_BAD=1
     fi
-    # An outside pinentry-program is never replaced by --setup-gpg.
+    # An outside pinentry-program is not replaced by --setup-gpg unless --gpg-replace-pinentry is given (it comments the line out).
     if [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
       GPG_SETUP_STATUS_PIN_OUTSIDE=1
     fi
