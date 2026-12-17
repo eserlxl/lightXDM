@@ -955,6 +955,119 @@ status_print_json() {
   printf '}\n'
 }
 
+# Print the --status prose report, reading show_install_status's locals through dynamic scope.
+status_print_prose() {
+  printf 'Install choices: %s (%s)\n' "$choices_state" "$choices_file"
+  if [[ $pending_present -eq 1 ]]; then
+    local pending_text="de=${pending_de:-unknown}"
+    if [[ "$pending_update" == 1 ]]; then
+      pending_text+=", --update"
+    fi
+    if [[ -n "$pending_started_text" ]]; then
+      pending_text+=", started $pending_started_text"
+    fi
+    printf 'Unfinished install: %s (%s; see --doctor)\n' "$pending_text" "$pending_file"
+  fi
+  [[ -z "$reproduce_text" ]] || printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
+  [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
+  printf 'TTY1 launcher: %s\n' "$launcher"
+  if [[ $autostart_paused -eq 1 ]]; then
+    printf 'TTY1 auto-start: paused (%s exists)\n' "$HOME/.config/lightxdm/no-autostart"
+  elif [[ $kernel_skip -eq 1 ]]; then
+    printf 'TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)\n'
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'TTY1 auto-start: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  else
+    printf 'TTY1 auto-start: not paused\n'
+  fi
+  if [[ $session_journal -eq 1 ]]; then
+    printf 'Session journal: enabled (%s exists)\n' "$HOME/.config/lightxdm/session-journal"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'Session journal: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  else
+    printf 'Session journal: disabled\n'
+  fi
+  if [[ $return_to_shell -eq 1 ]]; then
+    printf 'Return to shell: enabled (%s exists; TTY1 keeps a shell after the desktop exits)\n' "$HOME/.config/lightxdm/return-to-shell"
+  elif [[ -n "$config_skipped_at" ]]; then
+    printf 'Return to shell: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  fi
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Session wrapper: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$session_wrapper" == usable ]]; then
+    printf 'Session wrapper: %s\n' "$HOME/.config/lightxdm/session-wrapper"
+  elif [[ "$session_wrapper" == ignored ]]; then
+    printf 'Session wrapper: ignored (%s is not a regular executable file you own)\n' "$HOME/.config/lightxdm/session-wrapper"
+  else
+    printf 'Session wrapper: none\n'
+  fi
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Auto-start delay: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$autostart_delay" == ignored ]]; then
+    printf 'Auto-start delay: ignored (%s is not a regular file whose first line is 1 to 30 seconds)\n' "$autostart_delay_file"
+  elif [[ -n "$autostart_delay" ]]; then
+    printf 'Auto-start delay: %s s (%s)\n' "$autostart_delay" "$autostart_delay_file"
+  fi
+  if [[ -n "$config_skipped_at" ]]; then
+    printf 'Crash window: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
+  elif [[ "$crash_window_setting" == ignored ]]; then
+    printf 'Crash window: ignored (%s is not a regular file whose first line is 30 to 300 seconds; using 30s)\n' "$crash_window_file"
+  elif [[ -n "$crash_window_setting" ]]; then
+    printf 'Crash window: %s s (%s)\n' "$crash_window_setting" "$crash_window_file"
+  fi
+  if ((recent_count > 0)); then
+    printf 'Recent TTY1 launch attempts (%ss): %s\n' "$crash_window" "$recent_count"
+  fi
+  printf 'Login shell: %s\n' "$SHELL_HOOK_STATUS_TEXT"
+  printf 'GPG agent setup: %s\n' "$GPG_SETUP_STATUS_TEXT"
+  printf 'Dotfiles:\n'
+  local idx
+  for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
+    dotfile_status_line "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
+  done
+  printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
+  printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
+  printf 'PAM GNOME session type: %s\n' "$gnome_status"
+  if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
+    # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
+    local pacnew_update_cmd
+    if command -v lightxdm-update >/dev/null 2>&1; then
+      pacnew_update_cmd="lightxdm-update"
+    else
+      pacnew_update_cmd="$(script_cmd install.sh) --update"
+    fi
+    if [[ $pacnew_waiting -eq 1 && $pacnew_replaced -eq 1 ]]; then
+      printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_update_cmd"
+    elif [[ $pacnew_replaced -eq 1 ]]; then
+      printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
+    else
+      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)"
+    fi
+  fi
+  if [[ "$getty_state" == masked ]]; then
+    printf 'getty@tty1.service: masked (unmask with: sudo systemctl unmask getty@tty1.service)\n'
+  else
+    printf 'getty@tty1.service: %s\n' "$getty_state"
+  fi
+  case "$dm_mode" in
+    symlink-ignored) printf 'Disabled display managers: symlink ignored (%s)\n' "$DM_STATE_FILE" ;;
+    recorded) printf 'Disabled display managers: %s%s\n' "${dm_list[*]}" "${dm_invalid_note:+; $dm_invalid_note}" ;;
+    unknown-needs-root) printf 'Disabled display managers: unknown (needs root)\n' ;;
+    none)
+      if [[ -n "$dm_invalid_note" ]]; then
+        printf 'Disabled display managers: invalid record (line %q: uninstall.sh refuses the file; edit or remove that line with sudo)\n' "$dm_invalid_unit"
+      else
+        printf 'Disabled display managers: none recorded\n'
+      fi
+      ;;
+  esac
+  if [[ -n "$autologin_out" ]]; then
+    printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"
+  else
+    printf 'TTY1 autologin: unknown\n'
+  fi
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1258,113 +1371,5 @@ show_install_status() {
     return 0
   fi
 
-  printf 'Install choices: %s (%s)\n' "$choices_state" "$choices_file"
-  if [[ $pending_present -eq 1 ]]; then
-    local pending_text="de=${pending_de:-unknown}"
-    if [[ "$pending_update" == 1 ]]; then
-      pending_text+=", --update"
-    fi
-    if [[ -n "$pending_started_text" ]]; then
-      pending_text+=", started $pending_started_text"
-    fi
-    printf 'Unfinished install: %s (%s; see --doctor)\n' "$pending_text" "$pending_file"
-  fi
-  [[ -z "$reproduce_text" ]] || printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
-  [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
-  printf 'TTY1 launcher: %s\n' "$launcher"
-  if [[ $autostart_paused -eq 1 ]]; then
-    printf 'TTY1 auto-start: paused (%s exists)\n' "$HOME/.config/lightxdm/no-autostart"
-  elif [[ $kernel_skip -eq 1 ]]; then
-    printf 'TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)\n'
-  elif [[ -n "$config_skipped_at" ]]; then
-    printf 'TTY1 auto-start: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  else
-    printf 'TTY1 auto-start: not paused\n'
-  fi
-  if [[ $session_journal -eq 1 ]]; then
-    printf 'Session journal: enabled (%s exists)\n' "$HOME/.config/lightxdm/session-journal"
-  elif [[ -n "$config_skipped_at" ]]; then
-    printf 'Session journal: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  else
-    printf 'Session journal: disabled\n'
-  fi
-  if [[ $return_to_shell -eq 1 ]]; then
-    printf 'Return to shell: enabled (%s exists; TTY1 keeps a shell after the desktop exits)\n' "$HOME/.config/lightxdm/return-to-shell"
-  elif [[ -n "$config_skipped_at" ]]; then
-    printf 'Return to shell: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  fi
-  if [[ -n "$config_skipped_at" ]]; then
-    printf 'Session wrapper: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  elif [[ "$session_wrapper" == usable ]]; then
-    printf 'Session wrapper: %s\n' "$HOME/.config/lightxdm/session-wrapper"
-  elif [[ "$session_wrapper" == ignored ]]; then
-    printf 'Session wrapper: ignored (%s is not a regular executable file you own)\n' "$HOME/.config/lightxdm/session-wrapper"
-  else
-    printf 'Session wrapper: none\n'
-  fi
-  if [[ -n "$config_skipped_at" ]]; then
-    printf 'Auto-start delay: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  elif [[ "$autostart_delay" == ignored ]]; then
-    printf 'Auto-start delay: ignored (%s is not a regular file whose first line is 1 to 30 seconds)\n' "$autostart_delay_file"
-  elif [[ -n "$autostart_delay" ]]; then
-    printf 'Auto-start delay: %s s (%s)\n' "$autostart_delay" "$autostart_delay_file"
-  fi
-  if [[ -n "$config_skipped_at" ]]; then
-    printf 'Crash window: unknown (%s is not a real directory; lightXDM skips symlinks there)\n' "$config_skipped_at"
-  elif [[ "$crash_window_setting" == ignored ]]; then
-    printf 'Crash window: ignored (%s is not a regular file whose first line is 30 to 300 seconds; using 30s)\n' "$crash_window_file"
-  elif [[ -n "$crash_window_setting" ]]; then
-    printf 'Crash window: %s s (%s)\n' "$crash_window_setting" "$crash_window_file"
-  fi
-  if ((recent_count > 0)); then
-    printf 'Recent TTY1 launch attempts (%ss): %s\n' "$crash_window" "$recent_count"
-  fi
-  printf 'Login shell: %s\n' "$SHELL_HOOK_STATUS_TEXT"
-  printf 'GPG agent setup: %s\n' "$GPG_SETUP_STATUS_TEXT"
-  printf 'Dotfiles:\n'
-  local idx
-  for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
-    dotfile_status_line "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
-  done
-  printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
-  printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
-  printf 'PAM GNOME session type: %s\n' "$gnome_status"
-  if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
-    # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
-    local pacnew_update_cmd
-    if command -v lightxdm-update >/dev/null 2>&1; then
-      pacnew_update_cmd="lightxdm-update"
-    else
-      pacnew_update_cmd="$(script_cmd install.sh) --update"
-    fi
-    if [[ $pacnew_waiting -eq 1 && $pacnew_replaced -eq 1 ]]; then
-      printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_update_cmd"
-    elif [[ $pacnew_replaced -eq 1 ]]; then
-      printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
-    else
-      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)"
-    fi
-  fi
-  if [[ "$getty_state" == masked ]]; then
-    printf 'getty@tty1.service: masked (unmask with: sudo systemctl unmask getty@tty1.service)\n'
-  else
-    printf 'getty@tty1.service: %s\n' "$getty_state"
-  fi
-  case "$dm_mode" in
-    symlink-ignored) printf 'Disabled display managers: symlink ignored (%s)\n' "$DM_STATE_FILE" ;;
-    recorded) printf 'Disabled display managers: %s%s\n' "${dm_list[*]}" "${dm_invalid_note:+; $dm_invalid_note}" ;;
-    unknown-needs-root) printf 'Disabled display managers: unknown (needs root)\n' ;;
-    none)
-      if [[ -n "$dm_invalid_note" ]]; then
-        printf 'Disabled display managers: invalid record (line %q: uninstall.sh refuses the file; edit or remove that line with sudo)\n' "$dm_invalid_unit"
-      else
-        printf 'Disabled display managers: none recorded\n'
-      fi
-      ;;
-  esac
-  if [[ -n "$autologin_out" ]]; then
-    printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"
-  else
-    printf 'TTY1 autologin: unknown\n'
-  fi
+  status_print_prose
 }
