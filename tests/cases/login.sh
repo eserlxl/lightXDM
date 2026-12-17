@@ -3829,6 +3829,79 @@ EOF
     return 1
   fi
 
+  # Block-less file with a '# lightXDM replaced:' pinentry line: --dry-run previews "would restore" untouched,
+  # and live --setup-gpg remove restores it byte-for-byte, keeps its mode, and reloads gpg-agent
+  printf 'default-cache-ttl 600\n# lightXDM replaced: pinentry-program /usr/bin/pinentry-curses\n' >"$conf"
+  chmod 640 "$conf"
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"no managed lightXDM block in $conf; would restore 1 replaced pinentry-program line(s)"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" || -s "$root/sudo.log" ]]; then
+    echo "blockless-restore dry-run failed: rc=$rc out=$out mode=$(stat -c %a "$conf")"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"No managed lightXDM GPG block found in $conf; restored 1 replaced pinentry-program line(s)."* ||
+    "$(stat -c %a "$conf")" != "640" || "$(stat -c %u "$conf")" != "$uid" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne $((reloads + 1)) || "$(tail -n 1 "$root/gpgconf.log")" != "--kill gpg-agent" ||
+    "$(ls -A "$gnupghome")" != "gpg-agent.conf" || -s "$root/sudo.log" ]] ||
+    ! cmp -s "$conf" "$root/orig.conf"; then
+    echo "blockless-restore live failed: rc=$rc out=$out mode=$(stat -c %a "$conf") conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # Block-less file with a '# lightXDM replaced:' pinentry line and another uncommented pinentry-program line
+  # stays untouched with no reload and logs the note (both --dry-run and live)
+  printf 'default-cache-ttl 600\n# lightXDM replaced: pinentry-program /usr/bin/pinentry-curses\npinentry-program /usr/bin/pinentry-tty\n' >"$conf"
+  chmod 640 "$conf"
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"no managed lightXDM block in $conf"* ||
+    "$out" != *"leaving 1 '# lightXDM replaced:' line(s) commented because another pinentry-program line is present"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" || -s "$root/sudo.log" ]]; then
+    echo "blockless-skipped dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Note: leaving 1 '# lightXDM replaced:' line(s) commented in $conf because another pinentry-program line is present."* ||
+    "$out" != *"No managed lightXDM GPG block found in $conf; leaving untouched."* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" || -s "$root/sudo.log" ]]; then
+    echo "blockless-skipped live failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # Block-less file with only a non-pinentry '# lightXDM replaced:' line stays untouched with today's message and no reload
+  printf '# lightXDM replaced: use-standard-socket\n' >"$conf"
+  chmod 640 "$conf"
+  cur_sha="$(sha256sum <"$conf")"
+  reloads="$(wc -l <"$root/gpgconf.log")"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"no managed lightXDM block in $conf (leaving untouched)"* ||
+    "$out" == *"would restore"* || "$out" == *"commented because"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" ]]; then
+    echo "blockless-non-pinentry dry-run failed: rc=$rc out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"No managed lightXDM GPG block found in $conf; leaving untouched."* ||
+    "$out" == *"restored"* || "$out" == *"Note: leaving"* ||
+    "$(sha256sum <"$conf")" != "$cur_sha" || "$(stat -c %a "$conf")" != "640" ||
+    "$(wc -l <"$root/gpgconf.log")" -ne "$reloads" || -s "$root/sudo.log" ]]; then
+    echo "blockless-non-pinentry live failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+
   # Existing managed block + outside unmanaged line + --gpg-ssh updates the block in place and comments out the outside line
   printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\npinentry-program /nonexistent/pinentry-curses\n' >"$conf"
   chmod 640 "$conf"

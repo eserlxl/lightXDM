@@ -319,48 +319,64 @@ apply_gpg_setup() {
       fi
       return 0
     fi
-    if [[ $marker_rc -eq 0 ]]; then
-      if [[ $preview -eq 1 ]]; then
-        printf 'GPG configuration: no managed lightXDM block in %s (leaving untouched)\n' "$target"
-      else
-        log "No managed lightXDM GPG block found in $target; leaving untouched."
+    local rm_tmp="" restored_tmp="" dest_tmp="" restore_src="$target" write_src="" restore_info="" restore_action="" restore_count=0
+    if [[ $marker_rc -ne 0 ]]; then
+      rm_tmp="$(mktemp)" || return 1
+      if ! _write_managed_fenced_block "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "" "$rm_tmp"; then
+        rm -f -- "$rm_tmp"
+        return 1
       fi
-      return 0
-    fi
-    local rm_tmp="" restored_tmp="" dest_tmp="" write_src="" restore_info="" restore_action="" restore_count=0
-    rm_tmp="$(mktemp)" || return 1
-    if ! _write_managed_fenced_block "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "" "$rm_tmp"; then
-      rm -f -- "$rm_tmp"
-      return 1
-    fi
-    if ! grep -Eq '[^[:space:]]' "$rm_tmp"; then
-      rm -f -- "$rm_tmp"
-      if [[ $preview -eq 1 ]]; then
-        printf 'GPG configuration: would remove %s (only managed lightXDM block present)\n' "$target"
+      if ! grep -Eq '[^[:space:]]' "$rm_tmp"; then
+        rm -f -- "$rm_tmp"
+        if [[ $preview -eq 1 ]]; then
+          printf 'GPG configuration: would remove %s (only managed lightXDM block present)\n' "$target"
+          return 0
+        fi
+        rm -f -- "$target" || return 1
+        _reload_gpg_agent
+        log "Removed lightXDM GPG configuration ($target removed cleanly)."
         return 0
       fi
-      rm -f -- "$target" || return 1
-      _reload_gpg_agent
-      log "Removed lightXDM GPG configuration ($target removed cleanly)."
-      return 0
+      restore_src="$rm_tmp"
     fi
     restored_tmp="$(mktemp)" || {
-      rm -f -- "$rm_tmp"
+      [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
       return 1
     }
-    if ! restore_info="$(_gpg_restore_replaced_pinentry "$rm_tmp" "$restored_tmp")"; then
-      rm -f -- "$rm_tmp" "$restored_tmp"
+    if ! restore_info="$(_gpg_restore_replaced_pinentry "$restore_src" "$restored_tmp")"; then
+      rm -f -- "$restored_tmp"
+      [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
       return 1
     fi
     restore_action="${restore_info%% *}"
     restore_count="${restore_info#* }"
-    write_src="$rm_tmp"
+    if [[ $marker_rc -eq 0 && "$restore_action" != restored ]]; then
+      rm -f -- "$restored_tmp"
+      if [[ $preview -eq 1 ]]; then
+        if [[ "$restore_action" == skipped ]]; then
+          printf 'GPG configuration: no managed lightXDM block in %s (leaving %s '\''# lightXDM replaced:'\'' line(s) commented because another pinentry-program line is present)\n' "$target" "$restore_count"
+        else
+          printf 'GPG configuration: no managed lightXDM block in %s (leaving untouched)\n' "$target"
+        fi
+      else
+        if [[ "$restore_action" == skipped ]]; then
+          log "Note: leaving $restore_count '# lightXDM replaced:' line(s) commented in $target because another pinentry-program line is present."
+        fi
+        log "No managed lightXDM GPG block found in $target; leaving untouched."
+      fi
+      return 0
+    fi
     if [[ "$restore_action" == restored ]]; then
       write_src="$restored_tmp"
+    else
+      write_src="$rm_tmp"
     fi
     if [[ $preview -eq 1 ]]; then
-      rm -f -- "$rm_tmp" "$restored_tmp"
-      if [[ "$restore_action" == restored ]]; then
+      rm -f -- "$restored_tmp"
+      [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
+      if [[ $marker_rc -eq 0 ]]; then
+        printf 'GPG configuration: no managed lightXDM block in %s; would restore %s replaced pinentry-program line(s)\n' "$target" "$restore_count"
+      elif [[ "$restore_action" == restored ]]; then
         printf 'GPG configuration: would remove managed lightXDM block from %s and restore %s replaced pinentry-program line(s)\n' "$target" "$restore_count"
       elif [[ "$restore_action" == skipped ]]; then
         printf 'GPG configuration: would remove managed lightXDM block from %s (leaving %s '\''# lightXDM replaced:'\'' line(s) commented because another pinentry-program line is present)\n' "$target" "$restore_count"
@@ -370,17 +386,26 @@ apply_gpg_setup() {
       return 0
     fi
     dest_tmp="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || {
-      rm -f -- "$rm_tmp" "$restored_tmp"
+      rm -f -- "$restored_tmp"
+      [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
       return 1
     }
     if ! { cat "$write_src" >"$dest_tmp" && chmod --reference="$target" -- "$dest_tmp" && mv -Tf -- "$dest_tmp" "$target"; }; then
-      rm -f -- "$rm_tmp" "$restored_tmp" "$dest_tmp"
-      log "Failed removing lightXDM GPG block from $target."
+      rm -f -- "$restored_tmp" "$dest_tmp"
+      [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
+      if [[ $marker_rc -eq 0 ]]; then
+        log "Failed restoring replaced pinentry-program line(s) in $target."
+      else
+        log "Failed removing lightXDM GPG block from $target."
+      fi
       return 1
     fi
-    rm -f -- "$rm_tmp" "$restored_tmp"
+    rm -f -- "$restored_tmp"
+    [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
     _reload_gpg_agent
-    if [[ "$restore_action" == restored ]]; then
+    if [[ $marker_rc -eq 0 ]]; then
+      log "No managed lightXDM GPG block found in $target; restored $restore_count replaced pinentry-program line(s)."
+    elif [[ "$restore_action" == restored ]]; then
       log "Removed lightXDM GPG setup block from $target and restored $restore_count replaced pinentry-program line(s)."
     elif [[ "$restore_action" == skipped ]]; then
       log "Note: leaving $restore_count '# lightXDM replaced:' line(s) commented in $target because another pinentry-program line is present."
