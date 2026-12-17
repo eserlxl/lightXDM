@@ -2360,7 +2360,7 @@ install_main() {
   if [[ $pam_only -eq 1 ]]; then
     local UPDATE_LOGIN_SUM=""
     if [[ $take_pacnew -eq 1 ]]; then
-      local takeover_out="" takeover_rc=0 pacnew_src="${LOGIN_FILE}.pacnew" pacnew_tmp="" pacnew_sum=""
+      local takeover_out="" takeover_rc=0 pacnew_tmp="" pacnew_sum=""
       local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target="" rollback_staged=""
       takeover_out="$(login_pacnew_takeover_check 0)" || takeover_rc=$?
       if [[ $takeover_rc -eq 1 ]]; then
@@ -2384,50 +2384,45 @@ install_main() {
         log "ERROR: $rollback_copy is not a regular file; refusing to write rollback copy before changing $LOGIN_FILE."
         return 1
       fi
-      if [[ -r "$pacnew_src" ]]; then
-        pacnew_sum="$(sha256sum <"$pacnew_src")" || return 1
-      else
-        pacnew_tmp="$(mktemp)" || return 1
-        if ! read_pam_backup_file "$pacnew_src" 0 >"$pacnew_tmp"; then
-          rm -f -- "$pacnew_tmp"
-          return 1
-        fi
-        pacnew_sum="$(sha256sum <"$pacnew_tmp")" || { rm -f -- "$pacnew_tmp"; return 1; }
-        pacnew_src="$pacnew_tmp"
+      pacnew_tmp="$(mktemp)" || return 1
+      if ! read_pam_backup_file "${LOGIN_FILE}.pacnew" 0 >"$pacnew_tmp"; then
+        rm -f -- "$pacnew_tmp"
+        return 1
       fi
+      pacnew_sum="$(sha256sum <"$pacnew_tmp")" || { rm -f -- "$pacnew_tmp"; return 1; }
       if [[ $no_keyring -eq 1 ]] && needs_gnome_session_type "$de" &&
-        ! grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_src"; then
-        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        ! grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_tmp"; then
+        rm -f -- "$pacnew_tmp"
         log "ERROR: No session line in ${LOGIN_FILE}.pacnew; lightXDM will not change $LOGIN_FILE."
         return 1
       fi
       pacnew_sum="${pacnew_sum%% *}"
-      # Publish only the bytes the packaged checksum vouches for: the file is read again here, after the check.
+      # Publish only the bytes the packaged checksum vouches for: hash, check and publish this private copy.
       local PACKAGED_LOGIN_SHA256="" PACKAGED_LOGIN_MTREE="" PACKAGED_LOGIN_REASON=""
       if ! packaged_login_pam_sha256 || [[ "$pacnew_sum" != "$PACKAGED_LOGIN_SHA256" ]]; then
-        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        rm -f -- "$pacnew_tmp"
         log "Refusing --take-pacnew: ${LOGIN_FILE}.pacnew changed after the check and no longer matches the packaged checksum${PACKAGED_LOGIN_MTREE:+ in $PACKAGED_LOGIN_MTREE}."
         return 1
       fi
       rollback_dir_target="$rollback_copy"
       [[ "$rollback_dir_target" == */* ]] || rollback_dir_target="./$rollback_dir_target"
       if ! rollback_staged="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
-        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        rm -f -- "$pacnew_tmp"
         log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
         return 1
       fi
       if ! sudo cp -p -- "$LOGIN_FILE" "$rollback_staged" || ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
         sudo rm -f -- "$rollback_staged" 2>/dev/null || true
-        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+        rm -f -- "$pacnew_tmp"
         log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
         return 1
       fi
-      if ! publish_login_pam_file edit "$pacnew_src" sudo; then
-        [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+      if ! publish_login_pam_file edit "$pacnew_tmp" sudo; then
+        rm -f -- "$pacnew_tmp"
         pam_write_failed
         return 1
       fi
-      [[ -z "$pacnew_tmp" ]] || rm -f -- "$pacnew_tmp"
+      rm -f -- "$pacnew_tmp"
       local post_write_ok=1 post_write_problem="" post_write_reason=""
       if ! post_write_problem="$(set -o pipefail; read_pam_file "$LOGIN_FILE" 0 | pam_auth_stack_problem)"; then
         post_write_ok=0

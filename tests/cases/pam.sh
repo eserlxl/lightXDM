@@ -430,6 +430,12 @@ if [[ "${PAM_TP_SUDO_CORRUPT:-0}" == 1 && -n "${LOGIN_FILE:-}" && -n "${PAM_TP_S
     esac
   fi
 fi
+if [[ -n "${PAM_TP_SUDO_REWRITE_PACNEW_SRC:-}" && -n "${PAM_TP_SUDO_REWRITE_PACNEW_MARK:-}" &&
+  -n "${LOGIN_FILE:-}" && ! -e "$PAM_TP_SUDO_REWRITE_PACNEW_MARK" &&
+  "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacnew."* ]]; then
+  cp -- "$PAM_TP_SUDO_REWRITE_PACNEW_SRC" "${LOGIN_FILE}.pacnew"
+  : >"$PAM_TP_SUDO_REWRITE_PACNEW_MARK"
+fi
 exec "$@"
 EOF
 cat >"$pam_tp_bin/getent" <<'EOF'
@@ -440,7 +446,19 @@ if [[ "${1:-}" == passwd ]]; then
 fi
 exit 2
 EOF
-chmod +x "$pam_tp_bin/sudo" "$pam_tp_bin/getent"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'STUB_PACMAN=%q\n' "$STUB_BIN/pacman"
+  cat <<'EOF'
+if [[ "${1:-}" == -Qqo && -n "${PAM_TP_PACMAN_REWRITE_SRC:-}" && -n "${PAM_TP_PACMAN_REWRITE_MARK:-}" &&
+  -n "${LOGIN_FILE:-}" && ! -e "$PAM_TP_PACMAN_REWRITE_MARK" ]]; then
+  cp -- "$PAM_TP_PACMAN_REWRITE_SRC" "${LOGIN_FILE}.pacnew"
+  : >"$PAM_TP_PACMAN_REWRITE_MARK"
+fi
+exec "$STUB_PACMAN" "$@"
+EOF
+} >"$pam_tp_bin/pacman"
+chmod +x "$pam_tp_bin/sudo" "$pam_tp_bin/getent" "$pam_tp_bin/pacman"
 
 write_tp_pacnew() {
   local dest="$1" tag="${2:-updated util-linux}"
@@ -910,5 +928,96 @@ if [[ $pam_tp_k_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
   pass "--pam-only --take-pacnew --no-keyring --de i3 records pam-login-base even with no lines to add"
 else
   fail "--pam-only --take-pacnew --no-keyring --de i3 (rc=$pam_tp_k_rc base=$pam_tp_k_base vs $pam_tp_k_v2_sum out=$pam_tp_k_out)"
+fi
+
+# (l) .pacnew rewritten on first pacman -Qqo (after login_pacnew_takeover_check hashes its copy):
+# second checksum check refuses with "changed after the check" and writes nothing
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/l_login_orig"
+write_tp_pacnew "$pam_tp_dir/l_pacnew_rewritten" "rewritten after check"
+pam_tp_l_mark="$pam_tp_dir/l_rewritten.mark"
+pam_tp_l_tmp="$pam_tp_dir/l_tmp"
+mkdir -p "$pam_tp_l_tmp"
+pam_tp_l_mtree="$pam_tp_pacman_db/local/util-linux-2.41.3-1/mtree"
+pam_tp_l_rc=0
+pam_tp_l_out="$(
+  TMPDIR="$pam_tp_l_tmp" \
+    PAM_TP_PACMAN_REWRITE_SRC="$pam_tp_dir/l_pacnew_rewritten" \
+    PAM_TP_PACMAN_REWRITE_MARK="$pam_tp_l_mark" \
+    run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1
+)" || pam_tp_l_rc=$?
+pam_tp_l_marked=0
+[[ ! -e "$pam_tp_l_mark" ]] || pam_tp_l_marked=1
+if [[ $pam_tp_l_rc -eq 1 && $pam_tp_l_marked -eq 1 &&
+  "$pam_tp_l_out" == *"Refusing --take-pacnew: $pam_tp_etc/pam.d/login.pacnew changed after the check and no longer matches the packaged checksum in $pam_tp_l_mtree."* &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" &&
+  -z "$(ls -A -- "$pam_tp_l_tmp")" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/l_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/l_pacnew_rewritten"; then
+  pass "--pam-only --take-pacnew refuses .pacnew rewritten after takeover check without writes"
+else
+  fail "--pam-only --take-pacnew changed after check (rc=$pam_tp_l_rc mark=$pam_tp_l_marked tmp=$(ls -A -- "$pam_tp_l_tmp") out=$pam_tp_l_out)"
+fi
+
+# (m) .pacnew rewritten after the second hash (on rollback sudo mktemp):
+# publishes the checked private copy, not the rewritten .pacnew
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/m_pre_login"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/m_checked"
+pam_tp_m_sum="$(sha256sum <"$pam_tp_dir/m_checked" | awk '{print $1}')"
+write_tp_pacnew "$pam_tp_dir/m_pacnew_rewritten" "rewritten after second hash"
+pam_tp_m_mark="$pam_tp_dir/m_rewritten.mark"
+pam_tp_m_tmp="$pam_tp_dir/m_tmp"
+mkdir -p "$pam_tp_m_tmp"
+pam_tp_m_rc=0
+pam_tp_m_out="$(
+  TMPDIR="$pam_tp_m_tmp" \
+    PAM_TP_SUDO_REWRITE_PACNEW_SRC="$pam_tp_dir/m_pacnew_rewritten" \
+    PAM_TP_SUDO_REWRITE_PACNEW_MARK="$pam_tp_m_mark" \
+    run_pam_tp_install --pam-only --take-pacnew --no-keyring --de i3 2>&1
+)" || pam_tp_m_rc=$?
+pam_tp_m_marked=0
+[[ ! -e "$pam_tp_m_mark" ]] || pam_tp_m_marked=1
+pam_tp_m_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+if [[ $pam_tp_m_rc -eq 0 && $pam_tp_m_marked -eq 1 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+  "$pam_tp_m_base" == "$pam_tp_m_sum" && -z "$(ls -A -- "$pam_tp_m_tmp")" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/m_checked" &&
+  ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/m_pacnew_rewritten" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/m_pre_login"; then
+  pass "--pam-only --take-pacnew publishes its checked private copy even if .pacnew is rewritten after the second hash"
+else
+  fail "--pam-only --take-pacnew post-hash rewrite (rc=$pam_tp_m_rc mark=$pam_tp_m_marked base=$pam_tp_m_base vs $pam_tp_m_sum tmp=$(ls -A -- "$pam_tp_m_tmp") out=$pam_tp_m_out)"
+fi
+
+# (n) --de gnome --no-keyring with mtree-matching .pacnew lacking a session line: refuses without writes
+reset_pam_tp_fixture
+cat >"$pam_tp_etc/pam.d/login.pacnew" <<'EOF'
+#%PAM-1.0
+# updated util-linux without session line
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+password   include      system-local-login
+EOF
+write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.3-1"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/n_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/n_pacnew_orig"
+pam_tp_n_tmp="$pam_tp_dir/n_tmp"
+mkdir -p "$pam_tp_n_tmp"
+pam_tp_n_rc=0
+pam_tp_n_out="$(
+  TMPDIR="$pam_tp_n_tmp" \
+    run_pam_tp_install --pam-only --take-pacnew --de gnome --no-keyring 2>&1
+)" || pam_tp_n_rc=$?
+if [[ $pam_tp_n_rc -eq 1 &&
+  "$pam_tp_n_out" == *"ERROR: No session line in $pam_tp_etc/pam.d/login.pacnew; lightXDM will not change $pam_tp_etc/pam.d/login."* &&
+  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" &&
+  ! -e "$pam_tp_etc/lightxdm/gnome-session-type.conf" && -z "$(ls -A -- "$pam_tp_n_tmp")" ]] &&
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/n_login_orig" &&
+  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/n_pacnew_orig"; then
+  pass "--pam-only --take-pacnew --de gnome --no-keyring refuses mtree-matching .pacnew without a session line"
+else
+  fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
 fi
 rm -rf -- "$pam_tp_dir"
