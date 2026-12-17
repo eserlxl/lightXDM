@@ -773,6 +773,188 @@ status_reproduce_args() {
   fi
 }
 
+# Print the --status --json report, reading show_install_status's locals through dynamic scope.
+status_print_json() {
+  local no_pkg_json="null" autostart_json="false" journal_json="false" return_shell_json="false"
+  local pacnew_json="false" pacnew_replaced_json="false"
+  [[ "$no_packages" == 1 ]] && no_pkg_json="true"
+  [[ "$no_packages" == 0 ]] && no_pkg_json="false"
+  [[ $autostart_paused -eq 1 ]] && autostart_json="true"
+  local kernel_skip_json="false"
+  [[ $kernel_skip -eq 0 ]] || kernel_skip_json="true"
+  [[ $session_journal -eq 1 ]] && journal_json="true"
+  [[ $return_to_shell -eq 1 ]] && return_shell_json="true"
+  local wrapper_json='"none"'
+  [[ "$session_wrapper" != ignored ]] || wrapper_json='"ignored"'
+  [[ "$session_wrapper" != usable ]] || wrapper_json="$(json_str "$HOME/.config/lightxdm/session-wrapper")"
+  local delay_json="null"
+  [[ "$autostart_delay" == ignored || -z "$autostart_delay" ]] || delay_json="$autostart_delay"
+  # A skipped symlinked parent leaves the markers unknown, as the text says; a non-directory one holds none.
+  [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null" return_shell_json="null" wrapper_json="null"
+  [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
+  [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
+
+  local auto_state="unknown" auto_user="" auto_file="" auto_line
+  local auto_warnings=() auto_notes=()
+  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+    [[ -n "$auto_line" ]] || continue
+    if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ ]]; then
+      auto_state="enabled"
+      auto_user="${BASH_REMATCH[1]}"
+      auto_file="${BASH_REMATCH[2]}"
+    elif [[ "$auto_line" == disabled ]]; then
+      auto_state="disabled"
+    elif [[ "$auto_line" == Warning:\ * ]]; then
+      auto_warnings+=("$auto_line")
+    elif [[ "$auto_line" == Note:\ * ]]; then
+      auto_notes+=("$auto_line")
+    fi
+  done <<<"$autologin_out"
+  if [[ "$auto_state" == disabled ]]; then
+    local note_item
+    for note_item in "${auto_notes[@]}"; do
+      if autologin_note_needs_root "$note_item"; then
+        auto_state="unknown-needs-root"
+        break
+      fi
+    done
+  fi
+
+  printf '{\n'
+  printf '  "install_choices": {\n'
+  printf '    "file": %s,\n' "$(json_str "$choices_file")"
+  printf '    "state": %s,\n' "$(json_str "$choices_kind")"
+  printf '    "de": %s,\n' "$(json_str_or_null "$de")"
+  printf '    "no_packages": %s,\n' "$no_pkg_json"
+  if [[ ${#reproduce_args[@]} -gt 0 ]]; then
+    printf '    "reproduce_args": ['
+    local reproduce_idx
+    for ((reproduce_idx = 0; reproduce_idx < ${#reproduce_args[@]}; reproduce_idx++)); do
+      [[ $reproduce_idx -gt 0 ]] && printf ', '
+      json_str "${reproduce_args[$reproduce_idx]}"
+    done
+    printf '],\n'
+  else
+    printf '    "reproduce_args": null,\n'
+  fi
+  if [[ $pending_present -eq 1 ]]; then
+    local pending_update_json="null" pending_started_json="null"
+    if [[ "$pending_update" == 1 ]]; then
+      pending_update_json="true"
+    elif [[ "$pending_update" == 0 ]]; then
+      pending_update_json="false"
+    fi
+    [[ -z "$pending_started" ]] || pending_started_json="$pending_started"
+    printf '    "pending": {"de": %s, "update": %s, "started": %s}\n' \
+      "$(json_str_or_null "$pending_de")" "$pending_update_json" "$pending_started_json"
+  else
+    printf '    "pending": null\n'
+  fi
+  printf '  },\n'
+
+  printf '  "session_template": {\n'
+  printf '    "de": %s,\n' "$(json_str_or_null "$de")"
+  printf '    "source": %s,\n' "$(json_str_or_null "$template_source")"
+  printf '    "path": %s,\n' "$(json_str_or_null "$template")"
+  printf '    "dotfile": %s\n' "$(json_str_or_null "$session_dotfile")"
+  printf '  },\n'
+
+  printf '  "tty1": {\n'
+  printf '    "launcher_type": %s,\n' "$(json_str "$launcher_type")"
+  printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
+  printf '    "autostart_paused": %s,\n' "$autostart_json"
+  printf '    "autostart_skipped_this_boot": %s,\n' "$kernel_skip_json"
+  printf '    "session_journal": %s,\n' "$journal_json"
+  printf '    "return_to_shell": %s,\n' "$return_shell_json"
+  printf '    "session_wrapper": %s,\n' "$wrapper_json"
+  printf '    "autostart_delay_seconds": %s,\n' "$delay_json"
+  printf '    "recent_launch_attempts_30s": %d,\n' "$recent_count_30s"
+  printf '    "launch_attempt_window_seconds": %d,\n' "$crash_window"
+  printf '    "recent_launch_attempts": %d\n' "$recent_count"
+  printf '  },\n'
+
+  printf '  "shell_hook": {\n'
+  printf '    "login_shell": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_LOGIN_SHELL")"
+  printf '    "kind": %s,\n' "$(json_str "$SHELL_HOOK_STATUS_KIND")"
+  printf '    "path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_PATH")"
+  printf '    "display_path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_DISPLAY")"
+  printf '    "state": %s\n' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
+  printf '  },\n'
+
+  printf '  "dotfiles": [\n'
+  local idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET="" DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+  for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
+    inspect_dotfile_status "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
+    [[ $idx -gt 0 ]] && printf ',\n'
+    printf '    {\n'
+    printf '      "path": %s,\n' "$(json_str "${dotfile_targets[$idx]}")"
+    printf '      "state": %s,\n' "$(json_str "$DOTFILE_STATUS_STATE")"
+    printf '      "symlink_target": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_SYMLINK_TARGET")"
+    printf '      "pending_update": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_PENDING_UPDATE")"
+    printf '      "backup": %s\n' "$(json_str_or_null "$DOTFILE_STATUS_BACKUP")"
+    printf '    }'
+  done
+  printf '\n  ],\n'
+
+  printf '  "pam": {\n'
+  printf '    "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
+  printf '    "keyring_record_file": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
+  printf '    "keyring_record": %s,\n' "$(json_str "$pam_record_kind")"
+  if [[ "$pam_record_kind" == invalid ]]; then
+    printf '    "keyring_record_raw": %s,\n' "$(json_str "$pam_record_raw")"
+  else
+    printf '    "keyring_record_raw": null,\n'
+  fi
+  printf '    "keyring_status": %s,\n' "$(json_str "$keyring_status_id")"
+  printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
+  printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
+  printf '    "pacnew_waiting": %s,\n' "$pacnew_json"
+  printf '    "pacnew_package_replaced": %s\n' "$pacnew_replaced_json"
+  printf '  },\n'
+
+  printf '  "getty_tty1_state": %s,\n' "$(json_str "$getty_state")"
+
+  printf '  "disabled_display_managers": {\n'
+  printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
+  printf '    "state": %s,\n' "$(json_str "$dm_mode")"
+  printf '    "units": ['
+  for ((idx = 0; idx < ${#dm_units[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ', '
+    printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
+  done
+  printf '],\n'
+  printf '    "invalid_unit": %s\n' "$dm_invalid_json"
+  printf '  },\n'
+
+  printf '  "autologin": {\n'
+  printf '    "state": %s,\n' "$(json_str "$auto_state")"
+  printf '    "user": %s,\n' "$(json_str_or_null "$auto_user")"
+  printf '    "file": %s,\n' "$(json_str_or_null "$auto_file")"
+  printf '    "warnings": ['
+  for ((idx = 0; idx < ${#auto_warnings[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ', '
+    json_str "${auto_warnings[$idx]}"
+  done
+  printf '],\n'
+  printf '    "notes": ['
+  for ((idx = 0; idx < ${#auto_notes[@]}; idx++)); do
+    [[ $idx -gt 0 ]] && printf ', '
+    json_str "${auto_notes[$idx]}"
+  done
+  printf ']\n'
+  printf '  },\n'
+
+  printf '  "gpg_setup": {\n'
+  printf '    "path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PATH")"
+  printf '    "display_path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_DISPLAY")"
+  printf '    "state": %s,\n' "$(json_str "$GPG_SETUP_STATUS_STATE")"
+  printf '    "pinentry_program": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PINENTRY")"
+  printf '    "pinentry_executable": %s,\n' "$GPG_SETUP_STATUS_PINENTRY_OK"
+  printf '    "ssh_support": %s\n' "$GPG_SETUP_STATUS_SSH"
+  printf '  }\n'
+  printf '}\n'
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1072,184 +1254,7 @@ show_install_status() {
   status_reproduce_args
 
   if [[ $json_mode -eq 1 ]]; then
-    local no_pkg_json="null" autostart_json="false" journal_json="false" return_shell_json="false"
-    local pacnew_json="false" pacnew_replaced_json="false"
-    [[ "$no_packages" == 1 ]] && no_pkg_json="true"
-    [[ "$no_packages" == 0 ]] && no_pkg_json="false"
-    [[ $autostart_paused -eq 1 ]] && autostart_json="true"
-    local kernel_skip_json="false"
-    [[ $kernel_skip -eq 0 ]] || kernel_skip_json="true"
-    [[ $session_journal -eq 1 ]] && journal_json="true"
-    [[ $return_to_shell -eq 1 ]] && return_shell_json="true"
-    local wrapper_json='"none"'
-    [[ "$session_wrapper" != ignored ]] || wrapper_json='"ignored"'
-    [[ "$session_wrapper" != usable ]] || wrapper_json="$(json_str "$HOME/.config/lightxdm/session-wrapper")"
-    local delay_json="null"
-    [[ "$autostart_delay" == ignored || -z "$autostart_delay" ]] || delay_json="$autostart_delay"
-    # A skipped symlinked parent leaves the markers unknown, as the text says; a non-directory one holds none.
-    [[ -n "$config_skipped_at" ]] && autostart_json="null" journal_json="null" return_shell_json="null" wrapper_json="null"
-    [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
-    [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
-
-    local auto_state="unknown" auto_user="" auto_file="" auto_line
-    local auto_warnings=() auto_notes=()
-    while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
-      [[ -n "$auto_line" ]] || continue
-      if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ ]]; then
-        auto_state="enabled"
-        auto_user="${BASH_REMATCH[1]}"
-        auto_file="${BASH_REMATCH[2]}"
-      elif [[ "$auto_line" == disabled ]]; then
-        auto_state="disabled"
-      elif [[ "$auto_line" == Warning:\ * ]]; then
-        auto_warnings+=("$auto_line")
-      elif [[ "$auto_line" == Note:\ * ]]; then
-        auto_notes+=("$auto_line")
-      fi
-    done <<<"$autologin_out"
-    if [[ "$auto_state" == disabled ]]; then
-      local note_item
-      for note_item in "${auto_notes[@]}"; do
-        if autologin_note_needs_root "$note_item"; then
-          auto_state="unknown-needs-root"
-          break
-        fi
-      done
-    fi
-
-    printf '{\n'
-    printf '  "install_choices": {\n'
-    printf '    "file": %s,\n' "$(json_str "$choices_file")"
-    printf '    "state": %s,\n' "$(json_str "$choices_kind")"
-    printf '    "de": %s,\n' "$(json_str_or_null "$de")"
-    printf '    "no_packages": %s,\n' "$no_pkg_json"
-    if [[ ${#reproduce_args[@]} -gt 0 ]]; then
-      printf '    "reproduce_args": ['
-      local reproduce_idx
-      for ((reproduce_idx = 0; reproduce_idx < ${#reproduce_args[@]}; reproduce_idx++)); do
-        [[ $reproduce_idx -gt 0 ]] && printf ', '
-        json_str "${reproduce_args[$reproduce_idx]}"
-      done
-      printf '],\n'
-    else
-      printf '    "reproduce_args": null,\n'
-    fi
-    if [[ $pending_present -eq 1 ]]; then
-      local pending_update_json="null" pending_started_json="null"
-      if [[ "$pending_update" == 1 ]]; then
-        pending_update_json="true"
-      elif [[ "$pending_update" == 0 ]]; then
-        pending_update_json="false"
-      fi
-      [[ -z "$pending_started" ]] || pending_started_json="$pending_started"
-      printf '    "pending": {"de": %s, "update": %s, "started": %s}\n' \
-        "$(json_str_or_null "$pending_de")" "$pending_update_json" "$pending_started_json"
-    else
-      printf '    "pending": null\n'
-    fi
-    printf '  },\n'
-
-    printf '  "session_template": {\n'
-    printf '    "de": %s,\n' "$(json_str_or_null "$de")"
-    printf '    "source": %s,\n' "$(json_str_or_null "$template_source")"
-    printf '    "path": %s,\n' "$(json_str_or_null "$template")"
-    printf '    "dotfile": %s\n' "$(json_str_or_null "$session_dotfile")"
-    printf '  },\n'
-
-    printf '  "tty1": {\n'
-    printf '    "launcher_type": %s,\n' "$(json_str "$launcher_type")"
-    printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
-    printf '    "autostart_paused": %s,\n' "$autostart_json"
-    printf '    "autostart_skipped_this_boot": %s,\n' "$kernel_skip_json"
-    printf '    "session_journal": %s,\n' "$journal_json"
-    printf '    "return_to_shell": %s,\n' "$return_shell_json"
-    printf '    "session_wrapper": %s,\n' "$wrapper_json"
-    printf '    "autostart_delay_seconds": %s,\n' "$delay_json"
-    printf '    "recent_launch_attempts_30s": %d,\n' "$recent_count_30s"
-    printf '    "launch_attempt_window_seconds": %d,\n' "$crash_window"
-    printf '    "recent_launch_attempts": %d\n' "$recent_count"
-    printf '  },\n'
-
-    printf '  "shell_hook": {\n'
-    printf '    "login_shell": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_LOGIN_SHELL")"
-    printf '    "kind": %s,\n' "$(json_str "$SHELL_HOOK_STATUS_KIND")"
-    printf '    "path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_PATH")"
-    printf '    "display_path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_DISPLAY")"
-    printf '    "state": %s\n' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
-    printf '  },\n'
-
-    printf '  "dotfiles": [\n'
-    local idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET="" DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
-    for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
-      inspect_dotfile_status "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
-      [[ $idx -gt 0 ]] && printf ',\n'
-      printf '    {\n'
-      printf '      "path": %s,\n' "$(json_str "${dotfile_targets[$idx]}")"
-      printf '      "state": %s,\n' "$(json_str "$DOTFILE_STATUS_STATE")"
-      printf '      "symlink_target": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_SYMLINK_TARGET")"
-      printf '      "pending_update": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_PENDING_UPDATE")"
-      printf '      "backup": %s\n' "$(json_str_or_null "$DOTFILE_STATUS_BACKUP")"
-      printf '    }'
-    done
-    printf '\n  ],\n'
-
-    printf '  "pam": {\n'
-    printf '    "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
-    printf '    "keyring_record_file": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
-    printf '    "keyring_record": %s,\n' "$(json_str "$pam_record_kind")"
-    if [[ "$pam_record_kind" == invalid ]]; then
-      printf '    "keyring_record_raw": %s,\n' "$(json_str "$pam_record_raw")"
-    else
-      printf '    "keyring_record_raw": null,\n'
-    fi
-    printf '    "keyring_status": %s,\n' "$(json_str "$keyring_status_id")"
-    printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
-    printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
-    printf '    "pacnew_waiting": %s,\n' "$pacnew_json"
-    printf '    "pacnew_package_replaced": %s\n' "$pacnew_replaced_json"
-    printf '  },\n'
-
-    printf '  "getty_tty1_state": %s,\n' "$(json_str "$getty_state")"
-
-    printf '  "disabled_display_managers": {\n'
-    printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
-    printf '    "state": %s,\n' "$(json_str "$dm_mode")"
-    printf '    "units": ['
-    for ((idx = 0; idx < ${#dm_units[@]}; idx++)); do
-      [[ $idx -gt 0 ]] && printf ', '
-      printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
-    done
-    printf '],\n'
-    printf '    "invalid_unit": %s\n' "$dm_invalid_json"
-    printf '  },\n'
-
-    printf '  "autologin": {\n'
-    printf '    "state": %s,\n' "$(json_str "$auto_state")"
-    printf '    "user": %s,\n' "$(json_str_or_null "$auto_user")"
-    printf '    "file": %s,\n' "$(json_str_or_null "$auto_file")"
-    printf '    "warnings": ['
-    for ((idx = 0; idx < ${#auto_warnings[@]}; idx++)); do
-      [[ $idx -gt 0 ]] && printf ', '
-      json_str "${auto_warnings[$idx]}"
-    done
-    printf '],\n'
-    printf '    "notes": ['
-    for ((idx = 0; idx < ${#auto_notes[@]}; idx++)); do
-      [[ $idx -gt 0 ]] && printf ', '
-      json_str "${auto_notes[$idx]}"
-    done
-    printf ']\n'
-    printf '  },\n'
-
-    printf '  "gpg_setup": {\n'
-    printf '    "path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PATH")"
-    printf '    "display_path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_DISPLAY")"
-    printf '    "state": %s,\n' "$(json_str "$GPG_SETUP_STATUS_STATE")"
-    printf '    "pinentry_program": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PINENTRY")"
-    printf '    "pinentry_executable": %s,\n' "$GPG_SETUP_STATUS_PINENTRY_OK"
-    printf '    "ssh_support": %s\n' "$GPG_SETUP_STATUS_SSH"
-    printf '  }\n'
-    printf '}\n'
+    status_print_json
     return 0
   fi
 
