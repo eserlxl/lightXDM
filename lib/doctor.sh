@@ -1068,6 +1068,125 @@ doctor_check_dotfiles() {
   esac
 }
 
+# Install choices and unfinished-install state checks (install-choices and install-pending),
+# updating run_doctor's locals through dynamic scope.
+doctor_check_choices() {
+  local choices_file no_packages="" choices_kind="not-recorded" choices_parent_rc=0
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  choices_file="$(install_choices_file)"
+  state_path_is_safe "$choices_file" || choices_parent_rc=$?
+  if read_install_choices "$choices_file"; then
+    choices_kind="readable"
+    de="$SAVED_CHOICES_DE"
+    no_packages="$SAVED_CHOICES_NO_PACKAGES"
+    saved_keyring="$SAVED_CHOICES_KEYRING"
+    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || choices_no_keyring=1
+  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
+    choices_kind="symlink-ignored"
+    # A re-run replaces a symlinked install-choices file in a state directory lightXDM can write (one it cannot write,
+    # where every reader stops as well, is named first with its remedy), but save_install_choices refuses a symlinked
+    # or non-directory parent, so those need fixing by hand first. A state path made a real directory again can bring
+    # back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does not stop on
+    # display-manager.service; only the install's mv -T replaces a symlinked install-choices, which --update never
+    # reads through.
+    if [[ $choices_parent_rc -eq 1 ]]; then
+      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run %s%s' \
+        "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$choices_file")" "$update_cmd" "$home_wait"
+    elif check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is a symlink and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+        "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $choices_parent_rc -eq 2 ]]; then
+    choices_kind="not-dir"
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
+    choices_kind="not-regular"
+    # The re-run's mv -T cannot replace a directory here, and removing it needs the state directory writable first.
+    if check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then remove %s (not a regular file) and re-run %s --de <id>%s' \
+        "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$choices_file" ]]; then
+    choices_kind="unreadable"
+    perm_fix u+r "$choices_file"
+    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$choices_file" "$PERM_OWNER" "$choices_file" "${PERM_FIX:+ ($PERM_FIX)}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && check_dotfile_dir_writable "$choices_file" search 2>/dev/null &&
+    ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # A missing install-choices in a state directory lightXDM can search but not write, where --update and the other
+    # readers stop: the install that saves the choices needs the directory writable first. Under a home that is no
+    # directory the walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
+    printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+  local pending_file pending_present=0 pending_de="" pending_update=""
+  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+  pending_file="$(install_pending_file)"
+  if read_install_pending "$pending_file"; then
+    pending_present=1
+    pending_de="$INSTALL_PENDING_DE"
+    pending_update="$INSTALL_PENDING_UPDATE"
+  fi
+  if [[ "$choices_kind" != "not-recorded" || $pending_present -eq 1 || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
+    -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
+    installed_any=1
+  fi
+  if [[ $installed_any -eq 0 ]]; then
+    printf -v diag_msg 'lightXDM is not installed for %s — run: %s --preflight' "$HOME" "$install_cmd"
+    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ "$choices_kind" == "readable" && -n "$de" ]]; then
+    if [[ "$no_packages" == 1 ]]; then
+      printf -v diag_msg 'de=%s, --no-packages' "$de"
+    else
+      printf -v diag_msg 'de=%s' "$de"
+    fi
+    diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
+  elif [[ "$choices_kind" == "readable" ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+    # Every reader stops on a state directory lightXDM cannot write, where an install could not record a desktop either.
+    printf -v diag_msg '%s has no desktop recorded and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
+      "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ "$choices_kind" == "readable" ]]; then
+    printf -v diag_msg '%s has no desktop recorded' "$choices_file"
+    diag_record_check "$json_mode" "Install choices" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+  if [[ $pending_present -eq 1 ]]; then
+    if [[ "$pending_update" == 1 ]]; then
+      printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
+    elif [[ -n "$pending_de" ]]; then
+      local pending_cmd="" pending_keep="" saved_cmd=""
+      pending_cmd="$(install_de_command "$install_cmd" "$pending_de")"
+      if [[ "$choices_kind" == "readable" && -n "$de" && "$de" != "$pending_de" ]]; then
+        saved_cmd="$(saved_install_command "$install_cmd" "$de")"
+        printf -v pending_keep ', or keep de=%s: %s' "$de" "$saved_cmd"
+      fi
+      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s%s%s' "$pending_de" "$pending_cmd" "$pending_keep" "${dm_wait:-$home_wait}"
+    else
+      printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id>%s' "$pending_file" "$install_cmd" "${dm_wait:-$home_wait}"
+    fi
+    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -1139,121 +1258,8 @@ run_doctor() {
     [[ $dm_record_blocks -eq 1 || -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
   fi
 
-  local choices_file de="" no_packages="" saved_keyring="" choices_no_keyring=0 choices_kind="not-recorded" choices_parent_rc=0
-  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
-  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
-  choices_file="$(install_choices_file)"
-  state_path_is_safe "$choices_file" || choices_parent_rc=$?
-  if read_install_choices "$choices_file"; then
-    choices_kind="readable"
-    de="$SAVED_CHOICES_DE"
-    no_packages="$SAVED_CHOICES_NO_PACKAGES"
-    saved_keyring="$SAVED_CHOICES_KEYRING"
-    [[ "$SAVED_CHOICES_NO_KEYRING" != 1 ]] || choices_no_keyring=1
-  elif [[ $choices_parent_rc -eq 1 || -L "$choices_file" ]]; then
-    choices_kind="symlink-ignored"
-    # A re-run replaces a symlinked install-choices file in a state directory lightXDM can write (one it cannot write,
-    # where every reader stops as well, is named first with its remedy), but save_install_choices refuses a symlinked
-    # or non-directory parent, so those need fixing by hand first. A state path made a real directory again can bring
-    # back the choices kept behind the link, so that remedy names --update, the narrow re-run, which does not stop on
-    # display-manager.service; only the install's mv -T replaces a symlinked install-choices, which --update never
-    # reads through.
-    if [[ $choices_parent_rc -eq 1 ]]; then
-      printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run %s%s' \
-        "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$choices_file")" "$update_cmd" "$home_wait"
-    elif check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
-      printf -v diag_msg '%s is a symlink; re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
-    else
-      printf -v diag_msg '%s is a symlink and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
-        "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
-    fi
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ $choices_parent_rc -eq 2 ]]; then
-    choices_kind="not-dir"
-    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run %s --de <id>%s' "$PATH_ISSUE_AT" "$install_cmd" "${dm_wait:-$home_wait}"
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -e "$choices_file" && ! -f "$choices_file" ]]; then
-    choices_kind="not-regular"
-    # The re-run's mv -T cannot replace a directory here, and removing it needs the state directory writable first.
-    if check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
-      printf -v diag_msg '%s is not a regular file; remove it, then re-run %s --de <id>%s' "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
-    else
-      printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then remove %s (not a regular file) and re-run %s --de <id>%s' \
-        "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$choices_file" "$install_cmd" "${dm_wait:-$home_wait}"
-    fi
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -e "$choices_file" ]]; then
-    choices_kind="unreadable"
-    perm_fix u+r "$choices_file"
-    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$choices_file" "$PERM_OWNER" "$choices_file" "${PERM_FIX:+ ($PERM_FIX)}"
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && check_dotfile_dir_writable "$choices_file" search 2>/dev/null &&
-    ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
-    # A missing install-choices in a state directory lightXDM can search but not write, where --update and the other
-    # readers stop: the install that saves the choices needs the directory writable first. Under a home that is no
-    # directory the walk-up would climb out of it to a parent such as /home, which the Home directory check covers.
-    printf -v diag_msg '%s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
-      "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  fi
-  local pending_file pending_present=0 pending_de="" pending_update=""
-  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
-  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
-  pending_file="$(install_pending_file)"
-  if read_install_pending "$pending_file"; then
-    pending_present=1
-    pending_de="$INSTALL_PENDING_DE"
-    pending_update="$INSTALL_PENDING_UPDATE"
-  fi
-  local installed_any=0
-  if [[ "$choices_kind" != "not-recorded" || $pending_present -eq 1 || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
-    -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
-    installed_any=1
-  fi
-  if [[ $installed_any -eq 0 ]]; then
-    printf -v diag_msg 'lightXDM is not installed for %s — run: %s --preflight' "$HOME" "$install_cmd"
-    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ "$choices_kind" == "readable" && -n "$de" ]]; then
-    if [[ "$no_packages" == 1 ]]; then
-      printf -v diag_msg 'de=%s, --no-packages' "$de"
-    else
-      printf -v diag_msg 'de=%s' "$de"
-    fi
-    diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
-  elif [[ "$choices_kind" == "readable" ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
-    # Every reader stops on a state directory lightXDM cannot write, where an install could not record a desktop either.
-    printf -v diag_msg '%s has no desktop recorded and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \
-      "$choices_file" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
-    diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ "$choices_kind" == "readable" ]]; then
-    printf -v diag_msg '%s has no desktop recorded' "$choices_file"
-    diag_record_check "$json_mode" "Install choices" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-  if [[ $pending_present -eq 1 ]]; then
-    if [[ "$pending_update" == 1 ]]; then
-      printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
-    elif [[ -n "$pending_de" ]]; then
-      local pending_cmd="" pending_keep="" saved_cmd=""
-      pending_cmd="$(install_de_command "$install_cmd" "$pending_de")"
-      if [[ "$choices_kind" == "readable" && -n "$de" && "$de" != "$pending_de" ]]; then
-        saved_cmd="$(saved_install_command "$install_cmd" "$de")"
-        printf -v pending_keep ', or keep de=%s: %s' "$de" "$saved_cmd"
-      fi
-      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s%s%s' "$pending_de" "$pending_cmd" "$pending_keep" "${dm_wait:-$home_wait}"
-    else
-      printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id>%s' "$pending_file" "$install_cmd" "${dm_wait:-$home_wait}"
-    fi
-    diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  fi
+  local de="" saved_keyring="" choices_no_keyring=0 installed_any=0
+  doctor_check_choices
 
   local saved_de="$de"
   # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
