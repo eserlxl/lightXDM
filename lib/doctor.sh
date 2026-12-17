@@ -840,6 +840,231 @@ doctor_check_login_hooks() {
   fi
 }
 
+# Dotfile and GPG setup checks (pending updates, outdated dotfiles, helper dotfiles, dotfile record
+# and GPG agent setup), updating run_doctor's locals through dynamic scope.
+doctor_check_dotfiles() {
+  local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
+  gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
+  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
+  for candidate_dot in "${candidates[@]}"; do
+    home_target_parent_is_safe "$candidate_dot" || continue
+    if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
+      pending_files+=("${candidate_dot}.lightxdm-new")
+    fi
+  done
+  if [[ ${#pending_files[@]} -gt 0 ]]; then
+    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd" "$home_wait"
+    diag_record_check "$json_mode" "Pending dotfile updates" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local outdated_files=() doc_gpg_helper
+  doc_gpg_helper="$(gpg_helper_file "$de")"
+  local doc_dot_targets=("$HOME/.bash_profile")
+  local doc_dot_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
+  if [[ -n "$active_launcher" && -n "$template" && -f "$template" && "$template" != "$HOME/.config/lightxdm/"* ]]; then
+    doc_dot_targets+=("$active_launcher")
+    doc_dot_sources+=("$template")
+  fi
+  doc_dot_targets+=("$doc_gpg_helper" ${gpg_entry:+"$gpg_entry"})
+  doc_dot_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
+  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
+  local doc_dot_idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
+  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
+  local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
+  for ((doc_dot_idx = 0; doc_dot_idx < ${#doc_dot_targets[@]}; doc_dot_idx++)); do
+    inspect_dotfile_status "${doc_dot_targets[$doc_dot_idx]}" "${doc_dot_sources[$doc_dot_idx]}"
+    case "$DOTFILE_STATUS_STATE" in
+      matches-recorded | matches-past-template)
+        outdated_files+=("${doc_dot_targets[$doc_dot_idx]}")
+        ;;
+    esac
+  done
+  if [[ ${#outdated_files[@]} -gt 0 ]]; then
+    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$refresh_cmd"
+    diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
+  local helper_restore_cmd="$recover_cmd"
+  if [[ $installed_any -eq 1 ]]; then
+    # --recover installs the autostart entry only into a real directory there, and --fix refuses to run until then.
+    if [[ -n "$entry_error" ]]; then
+      diag_record_check "$json_mode" "GPG autostart directory" "fail" "$entry_error"
+      issues=$((issues + 1))
+    elif ! home_target_parent_is_safe "$gpg_entry"; then
+      helper_bad_dir=1
+      helper_warns+=("$PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there")
+      helper_steps+=("make $PATH_ISSUE_AT a real directory (--fix refuses it until then)")
+    elif [[ -z "$home_wait" ]] && ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
+      helper_bad_dir=1
+      helper_dir="$PATH_ISSUE_AT"
+    fi
+  fi
+  if [[ -n "$helper_dir" ]]; then
+    helper_issues+=("$helper_dir is unsearchable$PERM_OWNER")
+    helper_steps+=("fix permissions on $helper_dir${PERM_FIX:+ ($PERM_FIX)}")
+    [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
+  fi
+  for helper_dot in "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" ${gpg_entry:+"$gpg_entry"}; do
+    if [[ "$helper_dot" == "$gpg_entry" ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
+      continue
+    fi
+    if [[ -L "$helper_dot" ]]; then
+      if [[ ! -e "$helper_dot" ]]; then
+        helper_issues+=("$helper_dot is a broken symlink")
+      elif [[ ! -f "$helper_dot" ]]; then
+        helper_issues+=("$helper_dot is a symlink to a non-regular file")
+      else
+        helper_warns+=("$helper_dot is a symlink; lightXDM skips symlinks")
+      fi
+    elif [[ -e "$helper_dot" && ! -f "$helper_dot" ]]; then
+      helper_issues+=("$helper_dot is not a regular file")
+      helper_move+=("$helper_dot")
+    elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
+      perm_fix u+r "$helper_dot"
+      helper_issues+=("$helper_dot is unreadable$PERM_OWNER")
+      helper_steps+=("fix permissions on $helper_dot${PERM_FIX:+ ($PERM_FIX)}")
+      [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
+    elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
+      ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
+      helper_issues+=("$helper_dot is missing")
+      helper_restore_cmd="$install_cmd --fix$fix_de_arg$dm_wait"
+    fi
+  done
+  if [[ ${#helper_issues[@]} -gt 0 ]]; then
+    local helper_joined="" helper_advice=""
+    printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
+    # --recover refuses a helper that is not a regular file until it is moved aside, and an unreadable
+    # helper or a directory it cannot search until its permissions are fixed; when only permissions are
+    # wrong (no symlink either), the files are intact once they are fixed and need no --recover, so the
+    # fix commands, joined with && to paste as one line, are the advice (when each path has one).
+    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps=("move ${helper_move[*]} aside" "${helper_steps[@]}")
+    if [[ ${#helper_fixes[@]} -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
+      printf -v helper_advice '%s && ' "${helper_fixes[@]}"
+      helper_advice="fix with: ${helper_advice% && }"
+    elif [[ ${#helper_steps[@]} -eq 0 ]]; then
+      helper_advice="inspect or restore with: $helper_restore_cmd"
+    else
+      printf -v helper_advice '%s and ' "${helper_steps[@]}"
+      helper_advice="${helper_advice% and }, then run: $helper_restore_cmd"
+    fi
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
+    diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ ${#helper_warns[@]} -gt 0 ]]; then
+    local helper_joined="" helper_advice="inspect or restore with: $recover_cmd"
+    printf -v helper_joined '%s; ' "${helper_warns[@]}"
+    # With no issue, the one step there can be is making a directory real.
+    [[ ${#helper_steps[@]} -eq 0 ]] || helper_advice="${helper_steps[0]}, then run: $recover_cmd"
+    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
+    diag_record_check "$json_mode" "Helper dotfiles" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
+
+  local record_file="" record_dir="" record_parent_rc=0
+  record_file="$(dotfile_record_file)"
+  record_dir="${record_file%/*}"
+  state_path_is_safe "$record_file" || record_parent_rc=$?
+  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME, the lightxdm directory
+  # or, when XDG_STATE_HOME lies outside HOME, any directory above it from /.
+  if [[ $record_parent_rc -eq 1 ]]; then
+    printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run' \
+      "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$record_file")"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -L "$record_file" ]]; then
+    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
+    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix%s%s' \
+      "$record_file" "$record_file" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then
+    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run' "${PATH_ISSUE_AT:-$record_dir}"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then
+    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search, in the
+    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and its PERM_* name it and the remedy (for
+    # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere). A file the
+    # walk-up finds instead (above $XDG_STATE_HOME) keeps the writers' sentence: the Install choices check prints no
+    # row there, so this is the doctor's only remedy for it.
+    if [[ -d "$PATH_ISSUE_AT" ]]; then
+      diag_msg="$PATH_ISSUE_AT is unsearchable$PERM_OWNER — $PERM_ADVICE"
+    else
+      diag_msg="$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+    fi
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -e "$record_file" && ! -f "$record_file" ]]; then
+    printf -v diag_msg '%s is not a regular file' "$record_file"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  elif [[ -f "$record_file" && ! -r "$record_file" ]]; then
+    perm_fix u+r "$record_file"
+    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$record_file" "$PERM_OWNER" "$record_file" "${PERM_FIX:+ ($PERM_FIX)}"
+    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
+    issues=$((issues + 1))
+  fi
+
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  inspect_gpg_setup_status
+  case "$GPG_SETUP_STATUS_STATE" in
+    managed)
+      if [[ "$GPG_SETUP_STATUS_SSH_BAD" == 1 ]]; then
+        # gpg-agent refuses the whole file while an enable-ssh-support line with trailing text is in it, wherever it lies.
+        printf -v diag_msg '%s has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
+        diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
+      elif [[ "$GPG_SETUP_STATUS_PIN_BARE" == 1 ]]; then
+        # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
+        printf -v diag_msg '%s has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)' \
+          "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
+        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block unless
+        # --gpg-replace-pinentry is given. While the block's own line is the one gpg-agent runs, that outside
+        # line applies only once the block is gone, which helps only when it names an executable file.
+        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
+          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
+        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
+          gpg_fix="rerun: $install_cmd --setup-gpg auto --gpg-replace-pinentry$home_wait (or fix or remove the pinentry-program line outside the lightXDM block)"
+        fi
+        printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
+          "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      fi
+      ;;
+    malformed)
+      printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto%s' \
+        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$home_wait"
+      diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+    not-regular | unreadable | unsearchable)
+      diag_record_check "$json_mode" "GPG agent setup" "fail" "$GPG_SETUP_STATUS_TEXT"
+      issues=$((issues + 1))
+      ;;
+    symlink | refused-symlink-dir | outside-home)
+      diag_record_check "$json_mode" "GPG agent setup" "warn" "$GPG_SETUP_STATUS_TEXT"
+      warnings=$((warnings + 1))
+      ;;
+  esac
+}
+
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
 run_doctor() {
   local json_mode=0
@@ -1255,226 +1480,7 @@ run_doctor() {
 
   doctor_check_autostart
 
-  local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
-  gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
-  dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
-  for candidate_dot in "${candidates[@]}"; do
-    home_target_parent_is_safe "$candidate_dot" || continue
-    if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
-      pending_files+=("${candidate_dot}.lightxdm-new")
-    fi
-  done
-  if [[ ${#pending_files[@]} -gt 0 ]]; then
-    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd" "$home_wait"
-    diag_record_check "$json_mode" "Pending dotfile updates" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local outdated_files=() doc_gpg_helper
-  doc_gpg_helper="$(gpg_helper_file "$de")"
-  local doc_dot_targets=("$HOME/.bash_profile")
-  local doc_dot_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
-  if [[ -n "$active_launcher" && -n "$template" && -f "$template" && "$template" != "$HOME/.config/lightxdm/"* ]]; then
-    doc_dot_targets+=("$active_launcher")
-    doc_dot_sources+=("$template")
-  fi
-  doc_dot_targets+=("$doc_gpg_helper" ${gpg_entry:+"$gpg_entry"})
-  doc_dot_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome" "$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
-  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
-  local doc_dot_idx DOTFILE_STATUS_STATE="" DOTFILE_STATUS_SYMLINK_TARGET=""
-  # shellcheck disable=SC2034  # scoped for inspect_dotfile_status in lib/status.sh
-  local DOTFILE_STATUS_PENDING_UPDATE="" DOTFILE_STATUS_BACKUP=""
-  for ((doc_dot_idx = 0; doc_dot_idx < ${#doc_dot_targets[@]}; doc_dot_idx++)); do
-    inspect_dotfile_status "${doc_dot_targets[$doc_dot_idx]}" "${doc_dot_sources[$doc_dot_idx]}"
-    case "$DOTFILE_STATUS_STATE" in
-      matches-recorded | matches-past-template)
-        outdated_files+=("${doc_dot_targets[$doc_dot_idx]}")
-        ;;
-    esac
-  done
-  if [[ ${#outdated_files[@]} -gt 0 ]]; then
-    printf -v diag_msg '%s — refresh with: %s' "${outdated_files[*]}" "$refresh_cmd"
-    diag_record_check "$json_mode" "Outdated dotfiles" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local helper_dot helper_issues=() helper_warns=() helper_bad_dir=0 helper_move=() helper_steps=() helper_fixes=() helper_dir=""
-  local helper_restore_cmd="$recover_cmd"
-  if [[ $installed_any -eq 1 ]]; then
-    # --recover installs the autostart entry only into a real directory there, and --fix refuses to run until then.
-    if [[ -n "$entry_error" ]]; then
-      diag_record_check "$json_mode" "GPG autostart directory" "fail" "$entry_error"
-      issues=$((issues + 1))
-    elif ! home_target_parent_is_safe "$gpg_entry"; then
-      helper_bad_dir=1
-      helper_warns+=("$PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there")
-      helper_steps+=("make $PATH_ISSUE_AT a real directory (--fix refuses it until then)")
-    elif [[ -z "$home_wait" ]] && ! check_dotfile_dir_writable "$gpg_entry" search 2>/dev/null; then
-      helper_bad_dir=1
-      helper_dir="$PATH_ISSUE_AT"
-    fi
-  fi
-  if [[ -n "$helper_dir" ]]; then
-    helper_issues+=("$helper_dir is unsearchable$PERM_OWNER")
-    helper_steps+=("fix permissions on $helper_dir${PERM_FIX:+ ($PERM_FIX)}")
-    [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
-  fi
-  for helper_dot in "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet" ${gpg_entry:+"$gpg_entry"}; do
-    if [[ "$helper_dot" == "$gpg_entry" ]] && { [[ $helper_bad_dir -eq 1 ]] || ! home_target_parent_is_safe "$helper_dot"; }; then
-      continue
-    fi
-    if [[ -L "$helper_dot" ]]; then
-      if [[ ! -e "$helper_dot" ]]; then
-        helper_issues+=("$helper_dot is a broken symlink")
-      elif [[ ! -f "$helper_dot" ]]; then
-        helper_issues+=("$helper_dot is a symlink to a non-regular file")
-      else
-        helper_warns+=("$helper_dot is a symlink; lightXDM skips symlinks")
-      fi
-    elif [[ -e "$helper_dot" && ! -f "$helper_dot" ]]; then
-      helper_issues+=("$helper_dot is not a regular file")
-      helper_move+=("$helper_dot")
-    elif [[ -f "$helper_dot" && ! -r "$helper_dot" ]]; then
-      perm_fix u+r "$helper_dot"
-      helper_issues+=("$helper_dot is unreadable$PERM_OWNER")
-      helper_steps+=("fix permissions on $helper_dot${PERM_FIX:+ ($PERM_FIX)}")
-      [[ -z "$PERM_FIX" ]] || helper_fixes+=("$PERM_FIX")
-    elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
-      ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
-      helper_issues+=("$helper_dot is missing")
-      helper_restore_cmd="$install_cmd --fix$fix_de_arg$dm_wait"
-    fi
-  done
-  if [[ ${#helper_issues[@]} -gt 0 ]]; then
-    local helper_joined="" helper_advice=""
-    printf -v helper_joined '%s; ' "${helper_issues[@]}" "${helper_warns[@]}"
-    # --recover refuses a helper that is not a regular file until it is moved aside, and an unreadable
-    # helper or a directory it cannot search until its permissions are fixed; when only permissions are
-    # wrong (no symlink either), the files are intact once they are fixed and need no --recover, so the
-    # fix commands, joined with && to paste as one line, are the advice (when each path has one).
-    [[ ${#helper_move[@]} -eq 0 ]] || helper_steps=("move ${helper_move[*]} aside" "${helper_steps[@]}")
-    if [[ ${#helper_fixes[@]} -eq ${#helper_issues[@]} && ${#helper_warns[@]} -eq 0 ]]; then
-      printf -v helper_advice '%s && ' "${helper_fixes[@]}"
-      helper_advice="fix with: ${helper_advice% && }"
-    elif [[ ${#helper_steps[@]} -eq 0 ]]; then
-      helper_advice="inspect or restore with: $helper_restore_cmd"
-    else
-      printf -v helper_advice '%s and ' "${helper_steps[@]}"
-      helper_advice="${helper_advice% and }, then run: $helper_restore_cmd"
-    fi
-    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
-    diag_record_check "$json_mode" "Helper dotfiles" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ ${#helper_warns[@]} -gt 0 ]]; then
-    local helper_joined="" helper_advice="inspect or restore with: $recover_cmd"
-    printf -v helper_joined '%s; ' "${helper_warns[@]}"
-    # With no issue, the one step there can be is making a directory real.
-    [[ ${#helper_steps[@]} -eq 0 ]] || helper_advice="${helper_steps[0]}, then run: $recover_cmd"
-    printf -v diag_msg '%s — %s' "${helper_joined%; }" "$helper_advice"
-    diag_record_check "$json_mode" "Helper dotfiles" "warn" "$diag_msg"
-    warnings=$((warnings + 1))
-  fi
-
-  local record_file="" record_dir="" record_parent_rc=0
-  record_file="$(dotfile_record_file)"
-  record_dir="${record_file%/*}"
-  state_path_is_safe "$record_file" || record_parent_rc=$?
-  # Name the path at fault: PATH_ISSUE_AT can be ~/.local, ~/.local/state, $XDG_STATE_HOME, the lightxdm directory
-  # or, when XDG_STATE_HOME lies outside HOME, any directory above it from /.
-  if [[ $record_parent_rc -eq 1 ]]; then
-    printf -v diag_msg '%s is a symlink; lightXDM keeps its state only in real directories — %s, then re-run' \
-      "$PATH_ISSUE_AT" "$(symlinked_state_remedy "$record_file")"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -L "$record_file" ]]; then
-    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
-    printf -v diag_msg '%s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix%s%s' \
-      "$record_file" "$record_file" "$install_cmd" "$fix_de_arg" "${dm_wait:-$home_wait}"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ $record_parent_rc -eq 2 || ( -e "$record_dir" && ! -d "$record_dir" ) ]]; then
-    printf -v diag_msg '%s is not a directory; make it a real directory, then re-run' "${PATH_ISSUE_AT:-$record_dir}"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif ! check_dotfile_dir_writable "$record_file" search 2>/dev/null; then
-    # The record's directory, or one above it ($XDG_STATE_HOME, ~/.local/state), that lightXDM cannot search, in the
-    # doctor's own form: the walk-up ran in this shell, so PATH_ISSUE_AT and its PERM_* name it and the remedy (for
-    # $XDG_STATE_HOME or a directory above it the user cannot fix, pointing XDG_STATE_HOME elsewhere). A file the
-    # walk-up finds instead (above $XDG_STATE_HOME) keeps the writers' sentence: the Install choices check prints no
-    # row there, so this is the doctor's only remedy for it.
-    if [[ -d "$PATH_ISSUE_AT" ]]; then
-      diag_msg="$PATH_ISSUE_AT is unsearchable$PERM_OWNER — $PERM_ADVICE"
-    else
-      diag_msg="$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
-    fi
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -e "$record_file" && ! -f "$record_file" ]]; then
-    printf -v diag_msg '%s is not a regular file' "$record_file"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  elif [[ -f "$record_file" && ! -r "$record_file" ]]; then
-    perm_fix u+r "$record_file"
-    printf -v diag_msg '%s is unreadable%s; fix permissions on %s%s' "$record_file" "$PERM_OWNER" "$record_file" "${PERM_FIX:+ ($PERM_FIX)}"
-    diag_record_check "$json_mode" "Dotfile record" "fail" "$diag_msg"
-    issues=$((issues + 1))
-  fi
-
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
-  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
-  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
-  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
-  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
-  inspect_gpg_setup_status
-  case "$GPG_SETUP_STATUS_STATE" in
-    managed)
-      if [[ "$GPG_SETUP_STATUS_SSH_BAD" == 1 ]]; then
-        # gpg-agent refuses the whole file while an enable-ssh-support line with trailing text is in it, wherever it lies.
-        printf -v diag_msg '%s has an enable-ssh-support line with trailing text — fix or remove that line (gpg-agent does not start with it)' \
-          "$GPG_SETUP_STATUS_PATH"
-        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
-        issues=$((issues + 1))
-      elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" == "true" ]]; then
-        diag_record_check "$json_mode" "GPG agent setup" "ok" "$GPG_SETUP_STATUS_TEXT"
-      elif [[ "$GPG_SETUP_STATUS_PIN_BARE" == 1 ]]; then
-        # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
-        printf -v diag_msg '%s has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)' \
-          "$GPG_SETUP_STATUS_PATH"
-        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
-        issues=$((issues + 1))
-      else
-        local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
-        # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block unless
-        # --gpg-replace-pinentry is given. While the block's own line is the one gpg-agent runs, that outside
-        # line applies only once the block is gone, which helps only when it names an executable file.
-        if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
-          gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
-        elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
-          gpg_fix="rerun: $install_cmd --setup-gpg auto --gpg-replace-pinentry$home_wait (or fix or remove the pinentry-program line outside the lightXDM block)"
-        fi
-        printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
-          "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
-        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
-        issues=$((issues + 1))
-      fi
-      ;;
-    malformed)
-      printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto%s' \
-        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$home_wait"
-      diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
-      issues=$((issues + 1))
-      ;;
-    not-regular | unreadable | unsearchable)
-      diag_record_check "$json_mode" "GPG agent setup" "fail" "$GPG_SETUP_STATUS_TEXT"
-      issues=$((issues + 1))
-      ;;
-    symlink | refused-symlink-dir | outside-home)
-      diag_record_check "$json_mode" "GPG agent setup" "warn" "$GPG_SETUP_STATUS_TEXT"
-      warnings=$((warnings + 1))
-      ;;
-  esac
+  doctor_check_dotfiles
 
   local pam_record="" pam_expected="" pam_mismatch=0 keyring_configured=0 builtin_backend=""
   builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
