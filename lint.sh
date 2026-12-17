@@ -49,6 +49,7 @@ scripts=(
   tests/cases/uninstall.sh
   tests/cases/options-rollback.sh
   tests/cases/sessions.sh
+  tests/cases/verify-session.sh
   tests/cases/packages.sh
   tests/cases/cli.sh
   tests/cases/diagnostics.sh
@@ -73,8 +74,8 @@ scripts=(
   dotfiles/.xinitrc-xfce
 )
 
-# Check the 47,000+ lines of behavior tests one file at a time; the largest test files (tests/cases/cli.sh, tests/cases/sessions.sh and tests/cases/diagnostics.sh) are 8,000-8,700 lines each.
-# Files run one after another; the largest full analysis (tests/cases/sessions.sh) peaks near 7.9 GB, so do not
+# Check the 63,000+ lines of behavior tests one file at a time; the largest test files (tests/cases/diagnostics.sh and tests/cases/cli.sh) are 10,500-12,000 lines each.
+# Files run one after another; the largest full analysis (tests/cases/cli.sh) peaks near 9.4 GB, so do not
 # run several lint.sh at once.
 for script in "${scripts[@]}"; do
   if [ -f "$SCRIPT_DIR/$script" ]; then

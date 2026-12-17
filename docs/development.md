@@ -2283,7 +2283,8 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   `set_owner_cli_case`'s `$root/sim` (`tests/cases/packages.sh`) symlinks every `lib/*.sh` other
   than `lib/owner.sh`, so it picks up `lib/verify-session.sh` automatically and is unaffected
   (neither function compares `$EUID`, and `--set-owner` never calls them). CLI tests in
-  `tests/cases/sessions.sh`, `tests/cases/cli.sh` and `tests/qemu/vmtest.py` work unchanged, and
+  `tests/cases/verify-session.sh`, `tests/cases/sessions.sh`, `tests/cases/cli.sh` and
+  `tests/qemu/vmtest.py` work unchanged, and
   `tests/cases/sessions.sh`'s `doc_path` grep covers `lib/*.sh` automatically (`run_verify_session`
   uses `doc_path polkit-support.md` and `doc_path gpg-agent.md`).
 
@@ -2293,7 +2294,7 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 | `_verify_session_gpg_query` | `_verify_session_check_gpg`, `run_verify_session` | Reads `HOME`, `HOME_LINK_SESSION_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_GNUPGHOME` (restores session env locally for `gpgconf --list-dirs agent-ssh-socket`, `gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye`, and `gpg-connect-agent --no-autostart updatestartuptty /bye`) |
 | `_verify_session_check_gpg` | `run_verify_session` | Reads `SSH_AUTH_SOCK`, `WAYLAND_DISPLAY`, `DISPLAY`; writes `run_verify_session` locals `gpg_status`, `gpg_detail`, `gpg_fix`; calls `_verify_session_gpg_query`, `doc_path` (`lib/common.sh`), `gpgconf`, `gpg-connect-agent` |
 | `_verify_session_check_activation` | `run_verify_session` | Reads `WAYLAND_DISPLAY`, `DISPLAY`; writes `run_verify_session` locals `activation_status`, `activation_detail`, `activation_fix`, `activation_var`; calls `systemctl` |
-| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/sessions.sh`, `tests/cases/cli.sh` and `tests/cases/diagnostics.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`, `XAUTHORITY`, `SSH_AUTH_SOCK`, `SSH_CONNECTION`, `SSH_TTY`, `PKCHECK_BIN`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME` (the last three via `_verify_session_gpg_query`); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `_verify_session_gpg_query` (`updatestartuptty` with `--no-autostart` under `--sync-env`), `_verify_session_check_gpg`, `_verify_session_check_activation`, `log`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin`, `dbus-update-activation-environment` |
+| `run_verify_session` | `install_main` (`install.sh`, `--verify-session`), CLI tests in `tests/cases/verify-session.sh`, `tests/cases/cli.sh` and `tests/cases/diagnostics.sh` | Reads `LOGIN_FILE`, `HOME`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`, `XAUTHORITY`, `SSH_AUTH_SOCK`, `SSH_CONNECTION`, `SSH_TTY`, `PKCHECK_BIN`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME` (the last three via `_verify_session_gpg_query`); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone); calls `check_keyring_unlocked`, `_verify_session_gpg_query` (`updatestartuptty` with `--no-autostart` under `--sync-env`), `_verify_session_check_gpg`, `_verify_session_check_activation`, `log`, `script_cmd`, `doc_path`, `json_str`, `json_str_or_null` (`lib/common.sh`), `read_install_choices` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `needs_gnome_session_type`, `gnome_pam_restore_cmd`, `keyring_unlock_removed`, `pam_restore_hint` (`lib/pam.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `loginctl`, `$pkcheck_bin`, `dbus-update-activation-environment` |
 
 ### Wave 6 (planned)
 
@@ -2447,7 +2448,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `--shell-snippet` `:1603`, `--check-keyring` `:1789`, `--verify-session` `:1820`,
     `--session-log` `:1846`, `--guided` `:1860`) keep their `argument_count` guards — they already
     reject any new option automatically and reject duplicate allowed flags (pinned by
-    `tests/cases/packages.sh:6798,6801`, `tests/cases/sessions.sh:4897-4898,6221-6222` and
+    `tests/cases/packages.sh:6798,6801`, `tests/cases/sessions.sh:4899-4900`,
+    `tests/cases/verify-session.sh:1271-1272` and
     `tests/cases/login.sh:97`). `--list-packages` (`:2175-2212`) keeps its targeted guards
     (`:2176`, `:2181`, `:2186`, `:2191`) so its per-option refusal messages stay verbatim and
     `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh:4538,4549`) still reaches the
@@ -2460,7 +2462,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     - `--status` (`--status cannot be combined with any other option.`): `tests/cases/cli.sh:1159`,
       `:3874`, `:6997`, `:7036` (precedence over later modes at `:7035-7037`);
       `tests/cases/home-files.sh:2350`, `:5971`; `tests/cases/options-rollback.sh:6328,6351`;
-      `tests/cases/sessions.sh:6224`.
+      `tests/cases/verify-session.sh:1274`.
     - `--list-sessions` (`--list-sessions cannot be combined with any other option (except --json).`):
       `tests/cases/cli.sh:2833`, `:3874`, `:6998`, `:7039` (precedence at `:7038-7040`);
       `tests/cases/home-files.sh:2351`, `:5972`; `tests/cases/options-rollback.sh:6329`.
@@ -2469,7 +2471,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/home-files.sh:5973`; `tests/cases/options-rollback.sh:6331`.
     - `--doctor` (`--doctor cannot be combined with any other option (except --json).`):
       `tests/cases/cli.sh:7000`; `tests/cases/home-files.sh:2352`, `:5974`;
-      `tests/cases/options-rollback.sh:6332`; `tests/cases/sessions.sh:6225`.
+      `tests/cases/options-rollback.sh:6332`; `tests/cases/verify-session.sh:1275`.
     - `--recover` (`--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.`):
       `tests/cases/home-files.sh:5976`; `tests/cases/options-rollback.sh:6334`.
     - `--resume-autostart` (`--resume-autostart takes only optional --dry-run.`):
@@ -2490,7 +2492,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/packages.sh:4293`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
       `tests/cases/home-files.sh:5981`; `tests/cases/options-rollback.sh:6342`;
-      `tests/cases/sessions.sh:4622,6568,6989,7178`; `tests/cases/uninstall.sh:146`.
+      `tests/cases/sessions.sh:4622,5241,5662,5851`; `tests/cases/uninstall.sh:146`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
       `tests/cases/home-files.sh:5984`; `tests/cases/options-rollback.sh:6347`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:308,933` (precedence over `--autostart-delay`,
