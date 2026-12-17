@@ -1668,7 +1668,7 @@ reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
+  "$doc_out" != *"$CMD_INSTALL --session-journal on) (or read it: $CMD_INSTALL --session-log)"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* || "$doc_out" != *"journalctl --user -b"* ||
   "$doc_out" == *"journalctl -b -t lightxdm"* || "$doc_out" == *"Xorg.0.log"* ]]; then
@@ -1680,7 +1680,7 @@ fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm (or read it: $CMD_INSTALL --session-log)"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
   "$doc_out" == *"--session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
@@ -1724,7 +1724,7 @@ chmod 755 "$doctor_home/.xinitrc"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"~/.local/share/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"~/.local/share/xorg/Xorg.0.log (or read it: $CMD_INSTALL --session-log)"* ||
   "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
@@ -1746,7 +1746,7 @@ rm -f "$doc_wrapper"
 doc_rc=0
 doc_out="$( ( export XDG_DATA_HOME="$doctor_dir/custom_x11_data"; run_doctor_cmd --doctor 2>&1 ) )" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"$doctor_dir/custom_x11_data/xorg/Xorg.0.log"* ||
+  "$doc_out" != *"$doctor_dir/custom_x11_data/xorg/Xorg.0.log (or read it: $CMD_INSTALL --session-log)"* ||
   "$doc_out" != *"$CMD_INSTALL --session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
@@ -1759,7 +1759,7 @@ fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"journalctl -b -t lightxdm"* ||
+  "$doc_out" != *"journalctl -b -t lightxdm (or read it: $CMD_INSTALL --session-log)"* ||
   "$doc_out" != *"rm ~/.config/lightxdm/no-autostart"* ||
   "$doc_out" == *"--session-journal on"* ||
   "$doc_out" == *"touch ~/.config/lightxdm/session-journal"* ||
@@ -1883,10 +1883,12 @@ fi
 # or with none saved the active launcher's last exec line (the bundled Plasma one names startplasma-wayland second, and
 # uwsm start default is a uwsm start that unwrap_uwsm_start_exec refuses, also through an absolute path in
 # uwsm-path-nodesk or a printf %q escaped one in uwsm-escaped-nodesk, which joins as the shell joins it); sway and
-# uwsm app (uwsm-app-nodesk) keep the plain Wayland advice. Only the active launcher counts: x11-journal (an X11
+# uwsm app (uwsm-app-nodesk) keep the plain Wayland advice (without --session-log, since no log source applies).
+# Every branch that has a log source (journal capture, X11, or user journal) also offers --session-log right after
+# its log hint. Only the active launcher counts: x11-journal (an X11
 # desktop with capture on) keeps the plain capture advice with GNOME's ~/.wayland-session made non-executable, as the
 # doctor's shadow remedy leaves it. The recent case has no marker but two launches in the last 30 s: the doctor's
-# recent-launch warning names the user journal for the same sessions.
+# recent-launch warning names the user journal for the same sessions and appends --session-log whenever a source applies.
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
 for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk \
@@ -1894,17 +1896,20 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
   for doc_pause_case in dir read-only recent; do
     [[ $doc_pause_case != read-only || $EUID -ne 0 ]] || continue
     doctor_home="$doc_pause_home" reset_doctor_gnome_fixture
-    doc_pause_log="session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
+    doc_pause_log_alt=""
+    [[ $doc_pause_branch == sway-nodesk || $doc_pause_branch == uwsm-app-nodesk ]] ||
+      doc_pause_log_alt=" (or read it: $CMD_INSTALL --session-log)"
+    doc_pause_log="session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)$doc_pause_log_alt"
     if [[ $doc_pause_branch == x11* ]]; then
       printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
-      doc_pause_log="check ~/.local/share/xorg/Xorg.0.log (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
+      doc_pause_log="check ~/.local/share/xorg/Xorg.0.log$doc_pause_log_alt (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
     elif [[ $doc_pause_branch == plasma ]]; then
       printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
       mv "$doc_pause_home/.gpg-agent-gnome" "$doc_pause_home/.gpg-agent-kwallet"
     fi
     if [[ $doc_pause_branch == *journal ]]; then
       : >"${doc_pause_marker%/*}/session-journal"
-      doc_pause_log='check logs: journalctl -b -t lightxdm'
+      doc_pause_log="check logs: journalctl -b -t lightxdm$doc_pause_log_alt"
     fi
     doc_pause_hint=""
     [[ $doc_pause_branch == x11* || $doc_pause_branch == sway-nodesk || $doc_pause_branch == uwsm-app-nodesk ]] ||
@@ -1940,8 +1945,8 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     else
       printf -v doc_pause_now '%(%s)T' -1
       printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
-      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on)' \
-        "$doc_pause_hint" "$CMD_INSTALL"
+      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s)' \
+        "$doc_pause_hint" "$CMD_INSTALL" "$doc_pause_log_alt"
     fi
     doc_rc=0
     doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -11942,3 +11947,389 @@ else
   fail "install.sh --recover/--fix install-pending: $rep_pending_out"
 fi
 rm -rf "$TMP_DIR/repair_install_pending"
+
+# ---------------------------------------------------------------------------
+# --doctor Auto-start pause and recent-attempts advice name --session-log
+# whenever session_log_source finds a log source (journal capture, X11, or
+# GNOME/Plasma/uwsm user journal), propagate install_cmd and home_wait, keep
+# kind=none Wayland rows byte-identical, and preserve --json details and exit
+# codes.
+# ---------------------------------------------------------------------------
+doctor_pause_session_log_hint_case() (
+  local root="$TMP_DIR/doctor_pause_session_log_hint"
+  local home="$root/home" etc="$root/etc" bin="$root/bin" sysroot="$root/sysroot"
+  local sudo_log="$root/sudo.log" jctl_log="$root/journalctl.log" err_file="$root/json.err"
+  local empty_cmdline="$root/empty_cmdline"
+  local caller_uid="$((EUID == 0 ? 1000 : EUID))"
+  local home_mode="" now_ts=""
+  local doc_out="" doc_js="" doc_rc=0 js_rc=0 sl_out="" sl_rc=0
+  # shellcheck disable=SC2088 # literal home-relative display path in expected doctor output
+  local want_detail="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start'
+  local resume_tail="" resume_tail_wait="" wait_clause=" once the Home directory check passes"
+  local log_alt=" (or read it: $CMD_INSTALL --session-log)"
+  local log_alt_wait=" (or read it: $CMD_INSTALL --session-log$wait_clause)"
+  local user_hint='check journalctl --user -b (-b -1 after a reboot); '
+  local custom_xdg="$root/custom_xdg_data"
+  local psl_xdg_data="" psl_trusted_root=""
+
+  resume_tail=", then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart, which checks the launcher first)"
+  resume_tail_wait=", then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart$wait_clause, which checks the launcher first)"
+
+  rm -rf -- "$root"
+  mkdir -p "$bin" "$sysroot/usr/bin" "$sysroot/usr/lib" "$sysroot/usr/lib/security"
+  : >"$empty_cmdline"
+  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/gnome-session"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/startplasma-wayland"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/sway"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/uwsm"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/lib/plasma-dbus-run-session-if-needed"
+  chmod +x "$sysroot/usr/bin/"{gnome-session,startplasma-wayland,sway,uwsm} "$sysroot/usr/lib/plasma-dbus-run-session-if-needed"
+
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '%s\n' "${PSL_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "${2:-testuser}" "${PSL_UID:-1000}" "${PSL_UID:-1000}" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${PSL_SUDO_LOG:?}"
+exit 1
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service) printf 'enabled\n' ;;
+  is-enabled:*) printf 'disabled\n'; exit 1 ;;
+  list-unit-files:) printf 'getty@tty1.service enabled\n' ;;
+esac
+EOF
+  cat >"$bin/journalctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PSL_JCTL_LOG:?}"
+printf 'STUB_JOURNAL: %s\n' "$*"
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sway"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/uwsm"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
+  cat >"$bin/locale" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == "-a" ]] && printf 'C\nC.utf8\nPOSIX\n'
+EOF
+  cat >"$bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$bin/"{id,getent,sudo,systemctl,journalctl,startx,startxfce4,sway,uwsm,pinentry-gnome3,locale,homectl}
+
+  setup_psl_fixture() {
+    local kind="$1"
+    rm -rf -- "$home" "$etc"
+    mkdir -p "$home/.config/lightxdm" "$home/.local/state/lightxdm" \
+      "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d"
+    chmod 755 "$etc/lightxdm"
+    printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+    chmod 644 "$etc/lightxdm/owner-uid"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$home/.bash_profile"
+    cat >"$etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+    case "$kind" in
+      gnome)
+        printf 'de=gnome\nno_packages=1\n' >"$home/.local/state/lightxdm/install-choices"
+        cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$home/.wayland-session"
+        chmod 755 "$home/.wayland-session"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+        cp "$REPO_ROOT/pam/gnome-session-type.conf" "$etc/lightxdm/gnome-session-type.conf"
+        cat >"$etc/pam.d/login" <<EOF
+#%PAM-1.0
+auth       include      system-local-login
+auth       optional   pam_gnome_keyring.so
+# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
+session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+session    optional   pam_gnome_keyring.so auto_start
+EOF
+        sha256sum <"$etc/pam.d/login" | awk '{print $1}' >"$etc/lightxdm/pam-login-base"
+        cat >"$etc/pam.d/login.lightxdm.bak" <<'EOF'
+#%PAM-1.0
+auth       include      system-local-login
+session    include      system-local-login
+EOF
+        ;;
+      plasma)
+        printf 'de=plasma\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$home/.wayland-session"
+        chmod 755 "$home/.wayland-session"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-kwallet"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        ;;
+      uwsm)
+        printf 'de=uwsm-sway\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        printf '#!/bin/bash\nexec uwsm start default\n' >"$home/.config/lightxdm/.wayland-session-uwsm-sway"
+        cp "$home/.config/lightxdm/.wayland-session-uwsm-sway" "$home/.wayland-session"
+        chmod 755 "$home/.wayland-session"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        ;;
+      xfce)
+        printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+        chmod 755 "$home/.xinitrc"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        ;;
+      sway)
+        printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        printf '#!/bin/bash\nexec sway\n' >"$home/.config/lightxdm/.wayland-session-sway"
+        cp "$home/.config/lightxdm/.wayland-session-sway" "$home/.wayland-session"
+        chmod 755 "$home/.wayland-session"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        ;;
+      uwsm-app)
+        printf 'de=uwsm-app\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        printf '#!/bin/bash\nexec uwsm app -- sway\n' >"$home/.config/lightxdm/.wayland-session-uwsm-app"
+        cp "$home/.config/lightxdm/.wayland-session-uwsm-app" "$home/.wayland-session"
+        chmod 755 "$home/.wayland-session"
+        install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-gnome"
+        install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+        ;;
+    esac
+  }
+
+  run_psl() {
+    local -a extra_env=(-u XDG_DATA_HOME -u LIGHTXDM_TRUSTED_ROOT)
+    [[ -z "$psl_xdg_data" ]] || extra_env+=(XDG_DATA_HOME="$psl_xdg_data")
+    [[ -z "$psl_trusted_root" ]] || extra_env+=(LIGHTXDM_TRUSTED_ROOT="$psl_trusted_root")
+    env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
+      -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      "${extra_env[@]}" \
+      HOME="$home" \
+      USER="testuser" \
+      PSL_UID="$caller_uid" \
+      PSL_SUDO_LOG="$sudo_log" \
+      PSL_JCTL_LOG="$jctl_log" \
+      KERNEL_CMDLINE_FILE="$empty_cmdline" \
+      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      SESSION_ROOT="$sysroot" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DM_STATE_FILE="$etc/lightxdm/missing-dm-state" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      PATH="$bin:/usr/bin:/bin" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  assert_psl_row() {
+    local label="$1" row_name="$2" want_status="$3" want_rc="$4" want_detail="$5"
+    local text_tag="FAIL"
+    [[ "$want_status" != warn ]] || text_tag="WARN"
+    : >"$sudo_log"
+    doc_rc=0 js_rc=0
+    doc_out="$(run_psl --doctor 2>&1)" || doc_rc=$?
+    doc_js="$(run_psl --doctor --json 2>"$err_file")" || js_rc=$?
+    if [[ $doc_rc -ne $want_rc || $js_rc -ne $want_rc || -s "$err_file" || -s "$sudo_log" ||
+      "$doc_out" != *$'\n'"$row_name: $text_tag ($want_detail)"$'\n'* ]] ||
+      ! JSON_OUT="$doc_js" ROW_NAME="$row_name" WANT_STATUS="$want_status" WANT_RC="$want_rc" WANT_DETAIL="$want_detail" \
+        PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+row_name = os.environ["ROW_NAME"]
+want_status = os.environ["WANT_STATUS"]
+want_rc = int(os.environ["WANT_RC"])
+want_detail = os.environ["WANT_DETAIL"]
+rows = [c for c in d["checks"] if c["name"] == row_name]
+assert rows == [{"name": row_name, "status": want_status, "detail": want_detail}], rows
+if want_rc == 0:
+    assert d["healthy"] is True and d["issues"] == 0 and d["warnings"] == 1, d
+else:
+    assert d["healthy"] is False and d["issues"] >= 1, d
+PY
+    then
+      echo "$label failed (rc=$doc_rc/$js_rc, want=$want_rc): out=[$doc_out] json=[$doc_js] err=[$(cat "$err_file" 2>/dev/null || true)]"
+      return 1
+    fi
+  }
+
+  # 1. Paused rows: user-journal (GNOME, Plasma, uwsm), journal capture, X11 (default and custom XDG_DATA_HOME),
+  #    and Wayland kind=none (sway and uwsm app, byte-identical without --session-log).
+  for kind in gnome plasma uwsm; do
+    setup_psl_fixture "$kind"
+    : >"$home/.config/lightxdm/no-autostart"
+    want_detail="$pause_head — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)${log_alt}${resume_tail}"
+    assert_psl_row "paused-$kind" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+  done
+
+  setup_psl_fixture gnome
+  : >"$home/.config/lightxdm/no-autostart"
+  : >"$home/.config/lightxdm/session-journal"
+  want_detail="$pause_head — ${user_hint}check logs: journalctl -b -t lightxdm${log_alt}${resume_tail}"
+  assert_psl_row "paused-gnome-journal" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+
+  for kind in xfce sway; do
+    setup_psl_fixture "$kind"
+    : >"$home/.config/lightxdm/no-autostart"
+    : >"$home/.config/lightxdm/session-journal"
+    want_detail="$pause_head — check logs: journalctl -b -t lightxdm${log_alt}${resume_tail}"
+    assert_psl_row "paused-$kind-journal" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+  done
+
+  setup_psl_fixture xfce
+  : >"$home/.config/lightxdm/no-autostart"
+  want_detail="$pause_head — check ~/.local/share/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)${resume_tail}"
+  assert_psl_row "paused-x11" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+
+  psl_xdg_data="$custom_xdg"
+  want_detail="$pause_head — check $custom_xdg/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)${resume_tail}"
+  assert_psl_row "paused-x11-custom-xdg" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+  psl_xdg_data=""
+
+  for kind in sway uwsm-app; do
+    setup_psl_fixture "$kind"
+    : >"$home/.config/lightxdm/no-autostart"
+    want_detail="$pause_head — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)${resume_tail}"
+    assert_psl_row "paused-$kind-none" "Auto-start pause" "fail" 1 "$want_detail" || return 1
+  done
+
+  # 2. Recent-attempts warn rows (exit 0, 1 warning): user-journal, X11, journal capture, and kind=none.
+  printf -v now_ts '%(%s)T' -1
+  for kind in gnome plasma uwsm; do
+    setup_psl_fixture "$kind"
+    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    want_detail="2 launch attempt(s) in last 30s — ${user_hint}check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
+    assert_psl_row "recent-$kind" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  done
+
+  setup_psl_fixture xfce
+  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
+  assert_psl_row "recent-x11" "Auto-start status" "warn" 0 "$want_detail" || return 1
+
+  setup_psl_fixture sway
+  : >"$home/.config/lightxdm/session-journal"
+  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
+  assert_psl_row "recent-sway-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
+
+  setup_psl_fixture sway
+  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on"
+  assert_psl_row "recent-sway-none" "Auto-start status" "warn" 0 "$want_detail" || return 1
+
+  # 3. Refused symlinked HOME appends home_wait to --session-log across all paused and recent branches,
+  #    while kind=none sway still omits --session-log.
+  check_home_wait_branch() {
+    local label="$1" kind="$2" mode="$3" row_name="$4" want_status="$5" want_detail="$6"
+    setup_psl_fixture "$kind"
+    case "$mode" in
+      paused) : >"$home/.config/lightxdm/no-autostart" ;;
+      paused-journal)
+        : >"$home/.config/lightxdm/no-autostart"
+        : >"$home/.config/lightxdm/session-journal"
+        ;;
+      recent) printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts" ;;
+    esac
+    home_mode="$(stat -c %a -- "$root")"
+    rm -rf -- "$root/home_real"
+    mv "$home" "$root/home_real"
+    ln -s "$root/home_real" "$home"
+    chmod g+w "$root"
+    psl_trusted_root="$root"
+    local check_rc=0
+    assert_psl_row "$label" "$row_name" "$want_status" 1 "$want_detail" || check_rc=$?
+    psl_trusted_root=""
+    chmod "$home_mode" "$root"
+    rm -f "$home"
+    mv "$root/home_real" "$home"
+    return "$check_rc"
+  }
+
+  check_home_wait_branch "home-wait-journal" sway paused-journal "Auto-start pause" "fail" \
+    "$pause_head — check logs: journalctl -b -t lightxdm${log_alt_wait}${resume_tail_wait}" || return 1
+  check_home_wait_branch "home-wait-x11" xfce paused "Auto-start pause" "fail" \
+    "$pause_head — check ~/.local/share/xorg/Xorg.0.log${log_alt_wait} (or enable journal capture for next start: $CMD_INSTALL --session-journal on$wait_clause)${resume_tail_wait}" || return 1
+  check_home_wait_branch "home-wait-gnome" gnome paused "Auto-start pause" "fail" \
+    "$pause_head — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)${log_alt_wait}${resume_tail_wait}" || return 1
+  check_home_wait_branch "home-wait-recent-gnome" gnome recent "Auto-start status" "warn" \
+    "2 launch attempt(s) in last 30s — ${user_hint}check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on$wait_clause${log_alt_wait}" || return 1
+  check_home_wait_branch "home-wait-paused-sway-none" sway paused "Auto-start pause" "fail" \
+    "$pause_head — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)${resume_tail_wait}" || return 1
+  check_home_wait_branch "home-wait-recent-sway-none" sway recent "Auto-start status" "warn" \
+    "2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on$wait_clause" || return 1
+
+  # 4. Command name follows script_cmd (e.g. lightxdm-install) in both paused and recent rows.
+  setup_psl_fixture xfce
+  : >"$home/.config/lightxdm/no-autostart"
+  want_detail="$pause_head — check ~/.local/share/xorg/Xorg.0.log (or read it: lightxdm-install --session-log) (or enable journal capture for next start: lightxdm-install --session-journal on), then resume: rm ~/.config/lightxdm/no-autostart (or: lightxdm-install --resume-autostart, which checks the launcher first)"
+  doc_rc=0
+  doc_out="$(
+    env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY -u XDG_DATA_HOME \
+      -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$home" USER="testuser" PSL_UID="$caller_uid" PSL_SUDO_LOG="$sudo_log" \
+      KERNEL_CMDLINE_FILE="$empty_cmdline" PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+      SESSION_ROOT="$sysroot" MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$etc/pam.d/login" PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DM_STATE_FILE="$etc/lightxdm/missing-dm-state" DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" PATH="$bin:/usr/bin:/bin" \
+      bash -c 'source "$1/install.sh"; script_cmd() { printf "%s" "lightxdm-install"; }; run_doctor' _ "$REPO_ROOT" 2>&1
+  )" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *$'\n'"Auto-start pause: FAIL ($want_detail)"$'\n'* ]]; then
+    echo "custom-cmd-name paused failed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+
+  # 5. Stubbed --session-log succeeds where advertised and fails where omitted (non-root).
+  if [[ $EUID -ne 0 ]]; then
+    setup_psl_fixture gnome
+    : >"$home/.config/lightxdm/no-autostart"
+    : >"$jctl_log"
+    sl_rc=0
+    sl_out="$(run_psl --session-log 2>&1)" || sl_rc=$?
+    if [[ $sl_rc -ne 0 || "$sl_out" != *"Session log: journalctl --user ("* || "$(<"$jctl_log")" != "--user --no-pager --since @"* ]]; then
+      echo "advertised --session-log failed (rc=$sl_rc): out=[$sl_out] jctl=[$(<"$jctl_log")]"
+      return 1
+    fi
+
+    setup_psl_fixture sway
+    : >"$home/.config/lightxdm/no-autostart"
+    : >"$jctl_log"
+    sl_rc=0
+    sl_out="$(run_psl --session-log 2>&1)" || sl_rc=$?
+    if [[ $sl_rc -ne 1 || "$sl_out" != *"No session log source applies"* || -s "$jctl_log" ]]; then
+      echo "kind=none --session-log failed (rc=$sl_rc): out=[$sl_out] jctl=[$(<"$jctl_log")]"
+      return 1
+    fi
+  fi
+)
+if psl_out="$(doctor_pause_session_log_hint_case 2>&1)"; then
+  pass "--doctor pause and recent-attempts advice name --session-log with install_cmd and home_wait when a source applies, keeping kind=none byte-identical"
+else
+  fail "--doctor pause/recent --session-log advice: $psl_out"
+fi
+rm -rf "$TMP_DIR/doctor_pause_session_log_hint"
