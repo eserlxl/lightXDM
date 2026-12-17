@@ -1108,7 +1108,7 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
     wrapper | wrapper-journal | wrapper-return-to-shell*) expected_log="wrapper|startx"$'\n'"$expected_log" ;;
     wrapper-unsafe-*) profile_expected_err="TTY1 session wrapper ignored: $profile_wrapper must be a regular executable file you own." ;;
     no-autostart)
-      profile_expected_err="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover"
+      profile_expected_err="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
       ;;
     missing-startx)
       profile_expected_err="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run install.sh --doctor"
@@ -1168,7 +1168,7 @@ run_tty1_profile() {
 profile_expected_bashrc="bashrc|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_expected_startx="startx|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_attempts="$profile_home/.local/state/lightxdm/startx-attempts"
-profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor"
+profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
 
 rm -rf "$profile_home/.config/lightxdm" "$profile_home/.local/state"
 mkdir -p "${profile_attempts%/*}"
@@ -1206,7 +1206,7 @@ fi
 # and fall back to 30s with an ignored warning when crash-window is invalid or symlinked.
 profile_window_file="$profile_home/.config/lightxdm/crash-window"
 profile_window_warn="TTY1 crash window ignored: $profile_window_file must be a regular file whose first line is 30 to 300 seconds; using 30s."
-profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor"
+profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
 rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
 mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
 printf -v profile_now '%(%s)T' -1
@@ -2020,7 +2020,7 @@ run_tty1_hint_probe() {
   profile_err="$(cat "$profile_home/profile.err")"
 }
 
-# (a) Marker present: stderr hint names --doctor and --recover, no launcher runs, no attempt is recorded, and
+# (a) Marker present: stderr hint names --doctor, --recover, --session-log and --resume-autostart, no launcher runs, no attempt is recorded, and
 # non-TTY1 / DISPLAY / WAYLAND_DISPLAY / non-interactive logins stay quiet.
 mkdir -p "$profile_home/.config/lightxdm"
 cat >"$profile_home/.wayland-session" <<'EOF'
@@ -2038,7 +2038,7 @@ for paused_cmd in install.sh lightxdm-install; do
     chmod 755 "$profile_bin/lightxdm-install"
   fi
   run_tty1_hint_probe /dev/tty1 "" "" 1 "$profile_bin"
-  paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $paused_cmd --doctor; restore and resume: $paused_cmd --recover"
+  paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $paused_cmd --doctor; restore and resume: $paused_cmd --recover; read the crash log: $paused_cmd --session-log; resume without restoring dotfiles: $paused_cmd --resume-autostart"
   if [[ $status -ne 0 || "$actual_log" != "bashrc|$profile_home/.local/bin:$profile_bin" ||
     "$output" != "after|" || -e "$profile_attempts" || "$profile_err" != "$paused_want" ||
     "$(wc -l <"$profile_home/profile.err")" -ne 1 ]]; then
@@ -2046,7 +2046,7 @@ for paused_cmd in install.sh lightxdm-install; do
     paused_hint_detail+=" [$paused_cmd status=$status log=$actual_log out=$output err=$profile_err attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent)]"
   fi
 done
-# The 3-attempt pause line names lightxdm-install --doctor too when lightxdm-install is on PATH.
+# The 3-attempt pause line names lightxdm-install --doctor, --session-log and --resume-autostart too when lightxdm-install is on PATH.
 rm -f "$profile_home/.config/lightxdm/no-autostart"
 mkdir -p "${profile_attempts%/*}"
 printf -v profile_now '%(%s)T' -1
@@ -2054,7 +2054,7 @@ printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 
 run_tty1_profile
 if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || -s "$profile_home/profile.err" ||
   ! -f "$profile_home/.config/lightxdm/no-autostart" ||
-  "$output" != "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: lightxdm-install --doctor"$'\n'"after|" ]]; then
+  "$output" != "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: lightxdm-install --doctor; read the crash log: lightxdm-install --session-log; resume without restoring dotfiles: lightxdm-install --resume-autostart"$'\n'"after|" ]]; then
   paused_hint_ok=0
   paused_hint_detail+=" [crash-pause-pkg status=$status log=$actual_log out=$output err=$(cat "$profile_home/profile.err")]"
 fi
@@ -2071,7 +2071,7 @@ for paused_quiet in "tty2|/dev/tty2|||1" "display|/dev/tty1|:0||1" "wayland|/dev
 done
 rm -f "$profile_home/.config/lightxdm/no-autostart" "$profile_home/.wayland-session"
 if [[ $paused_hint_ok -eq 1 ]]; then
-  pass ".bash_profile prints a one-line stderr hint naming --doctor and --recover when paused on TTY1 and stays quiet elsewhere"
+  pass ".bash_profile prints a one-line stderr hint naming --doctor, --recover, --session-log and --resume-autostart when paused on TTY1 and stays quiet elsewhere"
 else
   fail ".bash_profile paused-marker stderr hint:$paused_hint_detail"
 fi

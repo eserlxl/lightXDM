@@ -191,7 +191,7 @@ elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) =
   if command -v lightxdm-install >/dev/null 2>&1; then
     _lightxdm_cmd="lightxdm-install"
   fi
-  printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover" >&2
+  printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart" >&2
   unset _lightxdm_cmd
 fi
 EOF
@@ -239,7 +239,7 @@ else if status is-login; and status is-interactive; and test -z "$DISPLAY"; and 
   if command -q lightxdm-install
     set _lightxdm_cmd lightxdm-install
   end
-  printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover" >&2
+  printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart" >&2
 end
 EOF
       ;;
