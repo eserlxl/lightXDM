@@ -1965,13 +1965,15 @@ session_log_case() (
   local state="$root/state"
   local xdg_data="$root/xdg_data"
   local bin="$root/bin"
+  local nojctl_bin="$root/nojctl_bin"
   local sudo_log="$root/sudo.log"
   local jctl_log="$root/journalctl.log"
   local tail_log="$root/tail.log"
-  local out="" err="" rc=0 head_line="" snap_before="" snap_after="" extra_case=""
+  local SL_XDG_DATA_HOME="" SL_PATH=""
+  local out="" err="" rc=0 head_line="" snap_before="" snap_after="" extra_case="" tool=""
 
   rm -rf -- "$root"
-  mkdir -p "$home/.config/lightxdm" "$state/lightxdm" "$xdg_data/xorg" "$bin"
+  mkdir -p "$home/.config/lightxdm" "$state/lightxdm" "$xdg_data/xorg" "$bin" "$nojctl_bin"
 
   cat >"$bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -1994,6 +1996,15 @@ exit 0
 EOF
   chmod +x "$bin/sudo" "$bin/journalctl" "$bin/tail" "$bin/startx"
 
+  for tool in env bash awk cat date dirname grep id readlink sed stat tr; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      ln -sf "$(command -v "$tool")" "$nojctl_bin/$tool"
+    fi
+  done
+  for tool in sudo tail startx; do
+    ln -sf "$bin/$tool" "$nojctl_bin/$tool"
+  done
+
   sl_snapshot() {
     (
       cd "$root" || exit 1
@@ -2011,11 +2022,11 @@ EOF
         HOME="$home" \
         USER="testuser" \
         XDG_STATE_HOME="$state" \
-        XDG_DATA_HOME="$xdg_data" \
+        XDG_DATA_HOME="${SL_XDG_DATA_HOME:-$xdg_data}" \
         SL_SUDO_LOG="$sudo_log" \
         SL_JOURNALCTL_LOG="$jctl_log" \
         SL_TAIL_LOG="$tail_log" \
-        PATH="$bin:/usr/bin:/bin" \
+        PATH="${SL_PATH:-$bin:/usr/bin:/bin}" \
         bash "$REPO_ROOT/install.sh" "$@" 2>"$root/err"
     )" || rc=$?
     err="$(<"$root/err")"
@@ -2164,6 +2175,117 @@ EOF
   if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
     "$err" != *"Refusing unsafe directory path: $home/.config/lightxdm is a symlink"* ]]; then
     echo "(e) symlinked config dir failed: rc=$rc jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e1) Symlinked Xorg.0.log pointing to a regular file is refused without running tail, journalctl, or sudo
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  printf 'outside-xorg-line\n' >"$root/outside_xorg.log"
+  ln -s "$root/outside_xorg.log" "$xdg_data/xorg/Xorg.0.log"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Refusing unsafe Xorg log path: $xdg_data/xorg/Xorg.0.log is a symlink." ]]; then
+    echo "(e1) symlinked Xorg.0.log failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e2) Non-regular (directory) Xorg.0.log is refused without running tail, journalctl, or sudo
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  mkdir -p "$xdg_data/xorg/Xorg.0.log"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Refusing unsafe Xorg log path: $xdg_data/xorg/Xorg.0.log is not a regular file." ]]; then
+    echo "(e2) directory Xorg.0.log failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e3) Unreadable (mode 000) Xorg.0.log is refused (skipped under root by the enclosing EUID check)
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  printf 'unreadable-xorg-line\n' >"$xdg_data/xorg/Xorg.0.log"
+  chmod 000 "$xdg_data/xorg/Xorg.0.log"
+  run_sl --session-log
+  chmod 644 "$xdg_data/xorg/Xorg.0.log"
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Cannot read Xorg log: $xdg_data/xorg/Xorg.0.log." ]]; then
+    echo "(e3) unreadable Xorg.0.log failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e4) Symlinked outside XDG_DATA_HOME and symlinked outside Xorg log directory are refused
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  printf 'xorg-current-line\n' >"$xdg_data/xorg/Xorg.0.log"
+  rm -f -- "$root/xdg_data_link"
+  ln -s "$xdg_data" "$root/xdg_data_link"
+  SL_XDG_DATA_HOME="$root/xdg_data_link" run_sl --session-log
+  rm -f -- "$root/xdg_data_link"
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Refusing unsafe directory path: $root/xdg_data_link is a symlink; lightXDM skips symlinks there." ]]; then
+    echo "(e4a) symlinked XDG_DATA_HOME failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  rm -rf -- "$root/outside_xorg_dir" "$xdg_data/xorg"
+  mkdir -p "$root/outside_xorg_dir"
+  printf 'xorg-current-line\n' >"$root/outside_xorg_dir/Xorg.0.log"
+  ln -s "$root/outside_xorg_dir" "$xdg_data/xorg"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Refusing unsafe directory path: $xdg_data/xorg is a symlink; lightXDM skips symlinks there." ]]; then
+    echo "(e4b) symlinked outside xorg dir failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e5) Symlinked Xorg.0.log.old when the marker predates Xorg.0.log is refused without running tail
+  reset_sl_home
+  printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  chmod 755 "$home/.xinitrc"
+  printf 'xorg-current-line\n' >"$xdg_data/xorg/Xorg.0.log"
+  touch -d '@1700000500' "$xdg_data/xorg/Xorg.0.log"
+  printf 'outside-old-line\n' >"$root/outside_xorg_old.log"
+  ln -s "$root/outside_xorg_old.log" "$xdg_data/xorg/Xorg.0.log.old"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000405' "$home/.config/lightxdm/no-autostart"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> Refusing unsafe Xorg log path: $xdg_data/xorg/Xorg.0.log.old is a symlink." ]]; then
+    echo "(e5) symlinked Xorg.0.log.old failed: rc=$rc tail=[$(<"$tail_log")] jctl=[$(<"$jctl_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  # (e6) Missing journalctl on PATH refuses both tag and user kinds without running stubs
+  reset_sl_home
+  printf 'de=gnome\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  : >"$home/.config/lightxdm/session-journal"
+  SL_PATH="$nojctl_bin" run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> journalctl is not available on PATH." ]]; then
+    echo "(e6a) missing journalctl (tag) failed: rc=$rc jctl=[$(<"$jctl_log")] tail=[$(<"$tail_log")] out=[$out] err=[$err]"
+    return 1
+  fi
+
+  reset_sl_home
+  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  SL_PATH="$nojctl_bin" run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != "=> journalctl is not available on PATH." ]]; then
+    echo "(e6b) missing journalctl (user) failed: rc=$rc jctl=[$(<"$jctl_log")] tail=[$(<"$tail_log")] out=[$out] err=[$err]"
     return 1
   fi
   fi
@@ -5322,13 +5444,17 @@ resume_autostart_case() (
   local ra_empty_cmdline="$ra_dir/empty-cmdline"
   local ra_skip_cmdline="$ra_dir/skip-cmdline"
   local rc=0 out="" js_out="" before_bp="" before_xi="" before_gpg="" before_desk=""
-  local ra_dir_want="" dry_flag="" help_out="" comp_out=""
+  local ra_dir_want="" dry_flag="" help_out="" comp_out="" snap_before="" snap_after=""
   local -a edited_files=()
 
   rm -rf -- "$ra_dir"
   mkdir -p "$ra_dir"
   : >"$ra_empty_cmdline"
   printf 'rw lightxdm.autostart=0 quiet\n' >"$ra_skip_cmdline"
+
+  ra_snapshot() {
+    find "$doctor_home" "$doctor_state" "$ra_runtime" -printf '%p %y %s %m %T@\n' | LC_ALL=C sort
+  }
 
   reset_ra_xfce() {
     reset_doctor_gnome_fixture
@@ -5420,11 +5546,14 @@ EOF
   # (c) --dry-run prints "Remove auto-start pause marker" and changes nothing.
   reset_ra_xfce
   before_xi="$(sha256sum <"$doctor_home/.xinitrc")"
+  snap_before="$(ra_snapshot)"
   rc=0
   out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart --dry-run 2>&1)" || rc=$?
+  snap_after="$(ra_snapshot)"
   if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
     ! -f "$doctor_state/lightxdm/startx-attempts" || ! -f "$ra_runtime/lightxdm-startx-attempts" ||
     "$(sha256sum <"$doctor_home/.xinitrc")" != "$before_xi" ||
+    "$snap_before" != "$snap_after" ||
     "$out" != *"Remove auto-start pause marker: $ra_marker"* ||
     "$out" != *"Clear crash-loop attempt counter: $doctor_state/lightxdm/startx-attempts"* ||
     "$out" != *"Clear crash-loop attempt counter: $ra_runtime/lightxdm-startx-attempts"* ]]; then
@@ -5503,6 +5632,7 @@ EOF
       echo "(e) root refusal failed: rc=$rc out=[$out]"
       return 1
     fi
+    snap_before="$(ra_snapshot)"
     rc=0
     out="$(
       env -u SUDO_USER -u SUDO_UID -u DISPLAY -u WAYLAND_DISPLAY \
@@ -5516,7 +5646,9 @@ EOF
         PATH="$doctor_bin:/usr/bin:/bin" \
         "${root_prefix[@]}" bash "$REPO_ROOT/install.sh" --resume-autostart --dry-run 2>&1
     )" || rc=$?
+    snap_after="$(ra_snapshot)"
     if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || ! -f "$ra_marker" ||
+      "$snap_before" != "$snap_after" ||
       "$out" != *"Remove auto-start pause marker: $ra_marker"* ]]; then
       echo "(e) root --dry-run failed: rc=$rc out=[$out]"
       return 1
@@ -5528,9 +5660,12 @@ EOF
   rm -f -- "$ra_marker"
   for dry_flag in --dry-run ""; do
     [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
+    [[ "$dry_flag" != --dry-run ]] || snap_before="$(ra_snapshot)"
     rc=0
     out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
-    if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || "$out" != *"not paused"* ]]; then
+    [[ "$dry_flag" != --dry-run ]] || snap_after="$(ra_snapshot)"
+    if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || "$out" != *"not paused"* ||
+      ( "$dry_flag" == --dry-run && "$snap_before" != "$snap_after" ) ]]; then
       echo "(f) not paused (${dry_flag:-live}) failed: rc=$rc out=[$out]"
       return 1
     fi
