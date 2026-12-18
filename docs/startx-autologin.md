@@ -426,7 +426,7 @@ This will create the override for you. If `getty@tty1.service` is masked or disa
 ```sh
 sudo bash enable-autologin.sh --disable
 ```
-To inspect the saved configuration without sudo, run:
+With `--require-password` (`sudo bash enable-autologin.sh --disable --require-password`), it reloads systemd and checks the loaded `getty@tty1.service` login command, failing when the reload fails, autologin still applies, or TTY1 password login cannot be verified; `install.sh --login-mode password` (and `--password-login`) runs it. To inspect the saved configuration without sudo, run:
 ```sh
 bash enable-autologin.sh --status
 bash enable-autologin.sh --status --json
