@@ -4059,13 +4059,17 @@ fi
 rm -rf -- "$TMP_DIR/setup_gpg_replace_pinentry"
 
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /usr/bin/pinentry-qt\n' >"$sg_conf"
+sg_mal_sudo_log="$sg_case/sudo-malformed.log"
+: >"$sg_mal_sudo_log"
 set +e
-sg_mal_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
+sg_mal_out="$(SG_SUDO_LOG="$sg_mal_sudo_log" run_sg_cmd --setup-gpg gnome </dev/null 2>&1)"
 sg_mal_rc=$?
 set -e
-if [[ $sg_mal_rc -eq 0 || "$sg_mal_out" != *"incomplete lightXDM GPG markers"* ]]; then
+sg_mal_want="incomplete lightXDM GPG markers"
+sg_mal_hits="$(grep -Fc -- "$sg_mal_want" <<<"$sg_mal_out" || true)"
+if [[ $sg_mal_rc -eq 0 || "$sg_mal_out" != *"$sg_mal_want"* || $sg_mal_hits -ne 1 || -s "$sg_mal_sudo_log" ]]; then
   sg_ok=0
-  sg_report+=" [malformed rc=$sg_mal_rc out=$sg_mal_out]"
+  sg_report+=" [malformed rc=$sg_mal_rc hits=$sg_mal_hits sudo=$(cat "$sg_mal_sudo_log") out=$sg_mal_out]"
 fi
 rm -f "$sg_conf"
 
@@ -4088,17 +4092,24 @@ for sg_ref_name in ssh-only ssh-block bare-only; do
   esac
   sg_ref_sha="$(sha256sum <"$sg_conf")"
   sg_ref_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+  sg_ref_sudo_log="$sg_case/sudo-refused-${sg_ref_name}.log"
+  sg_ref_dry_sudo_log="$sg_case/sudo-refused-${sg_ref_name}-dry.log"
+  : >"$sg_ref_sudo_log"
+  : >"$sg_ref_dry_sudo_log"
   set +e
-  sg_ref_out="$(run_sg_cmd "${sg_ref_args[@]}" 2>&1)"
+  sg_ref_out="$(SG_SUDO_LOG="$sg_ref_sudo_log" run_sg_cmd "${sg_ref_args[@]}" </dev/null 2>&1)"
   sg_ref_rc=$?
-  sg_ref_dry_out="$(run_sg_cmd "${sg_ref_args[@]}" --dry-run 2>&1)"
+  sg_ref_dry_out="$(SG_SUDO_LOG="$sg_ref_dry_sudo_log" run_sg_cmd "${sg_ref_args[@]}" --dry-run </dev/null 2>&1)"
   sg_ref_dry_rc=$?
   set -e
   sg_ref_want="$sg_conf has $sg_ref_what — fix or remove that line (gpg-agent does not start with it)."
-  if [[ $sg_ref_rc -ne 1 || "$sg_ref_out" != *"$sg_ref_want"* || $sg_ref_dry_rc -ne 1 || "$sg_ref_dry_out" != *"$sg_ref_want"* ||
+  sg_ref_hits="$(grep -Fc -- "$sg_ref_want" <<<"$sg_ref_out" || true)"
+  sg_ref_dry_hits="$(grep -Fc -- "$sg_ref_want" <<<"$sg_ref_dry_out" || true)"
+  if [[ $sg_ref_rc -ne 1 || "$sg_ref_out" != *"$sg_ref_want"* || $sg_ref_hits -ne 1 || -s "$sg_ref_sudo_log" ||
+    $sg_ref_dry_rc -ne 1 || "$sg_ref_dry_out" != *"$sg_ref_want"* || $sg_ref_dry_hits -ne 1 || -s "$sg_ref_dry_sudo_log" ||
     "$(sha256sum <"$sg_conf")" != "$sg_ref_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ref_reloads" ]]; then
     sg_ok=0
-    sg_report+=" [refused-line($sg_ref_name) rc=$sg_ref_rc out=$sg_ref_out dry_rc=$sg_ref_dry_rc dry=$sg_ref_dry_out]"
+    sg_report+=" [refused-line($sg_ref_name) rc=$sg_ref_rc hits=$sg_ref_hits sudo=$(cat "$sg_ref_sudo_log") out=$sg_ref_out dry_rc=$sg_ref_dry_rc dry_hits=$sg_ref_dry_hits dry_sudo=$(cat "$sg_ref_dry_sudo_log") dry=$sg_ref_dry_out]"
   fi
 done
 
