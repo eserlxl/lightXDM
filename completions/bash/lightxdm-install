@@ -239,9 +239,10 @@ _lightxdm_complete() {
     is_user_pos=1
   fi
   if (( is_user_opt || is_user_pos )); then
-    # Mirror autologin_account_problem (lib/common.sh) and set_machine_owner (lib/owner.sh):
-    # keep only accounts with a numeric non-zero UID, and for the <username> positional also
-    # drop *nologin and *false shells.
+    # Mirror autologin_account_problem (lib/common.sh), change_autologin's name check
+    # (enable-autologin.sh), and set_machine_owner (lib/owner.sh): keep only accounts with a
+    # numeric non-zero UID, and for the <username> positional also drop *nologin/*false shells
+    # and names outside the spelled-out portable charset (--set-owner keeps any name getent resolves).
     local getent_path="" getent_out="" uname="" uid="" ushell=""
     local -A user_seen=()
     getent_path="$(type -P getent)" || getent_path=""
@@ -251,16 +252,23 @@ _lightxdm_complete() {
         [[ -z "${user_seen["$uname"]+x}" ]] || continue
         user_seen["$uname"]=1
         [[ "$uid" =~ ^[0-9]+$ && ! "$uid" =~ ^0+$ ]] || continue
-        if (( is_user_pos )) && [[ "$ushell" == *nologin || "$ushell" == *false ]]; then
+        if (( is_user_pos )) &&
+          [[ "$ushell" == *nologin || "$ushell" == *false ||
+            "$uname" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
           continue
         fi
         COMPREPLY+=("$uname")
       done <<<"$getent_out"
     else
       while IFS= read -r val; do
-        if [[ -n "$val" && "$val" != "root" ]]; then
-          COMPREPLY+=("$val")
+        if [[ -z "$val" || "$val" == "root" ]]; then
+          continue
         fi
+        if (( is_user_pos )) &&
+          [[ "$val" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
+          continue
+        fi
+        COMPREPLY+=("$val")
       done < <(compgen -u -- "$cur" || true)
     fi
     return 0

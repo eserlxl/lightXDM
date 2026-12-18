@@ -7768,8 +7768,10 @@ else
 fi
 
 # (d) User completion for lightxdm-autologin <username> and lightxdm-install --set-owner <user>:
-# filter accounts via getent passwd (UID 0 always excluded; *nologin/*false excluded for <username>),
-# fall back to compgen -u minus root on getent failure, and ignore relative ./getent on PATH.
+# filter accounts via getent passwd (first entry per name wins; non-numeric and zero/zero-padded
+# UIDs always excluded; *nologin/*false shells and names outside change_autologin's charset excluded
+# for <username> while --set-owner keeps any getent-resolved name), fall back to compgen -u minus
+# root (and invalid <username> names) on getent failure, and ignore relative ./getent on PATH.
 comp_user_dir="$comp_dir/user_comp"
 comp_user_home="$comp_user_dir/home"
 comp_user_getent_log="$comp_user_dir/getent.log"
@@ -7786,6 +7788,13 @@ aroot:x:0:0::/root:/bin/bash
 alice:x:1000:1000::/home/alice:/bin/bash
 asvc:x:990:990::/:/usr/bin/nologin
 afalse:x:1001:1001::/home/afalse:/bin/false
+a.b-c_d:x:1007:1007::/home/a:/bin/bash
+aIdris:x:1008:1008::/home/ai:/bin/bash
+abad@realm:x:1003:1003::/home/ab:/bin/bash
+aroot:x:1005:1005::/home/ar:/bin/bash
+alice:x:1006:1006::/home/al:/bin/bash
+anum:x:abc:1009::/home/an:/bin/bash
+azero:x:000:1010::/home/az:/bin/bash
 PASSWD
 EOF
 chmod +x "$comp_user_dir/bin/getent"
@@ -7851,10 +7860,10 @@ comp_d_decoy="$(
 comp_d_decoy_rc=$?
 set -e
 
-if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != "alice" ]]; then
+if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != $'a.b-c_d\naIdris\nalice' ]]; then
   comp_d_report+=" [lightxdm-autologin a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
 fi
-if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != $'afalse\nalice\nasvc' ]]; then
+if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != $'a.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc' ]]; then
   comp_d_report+=" [lightxdm-install --set-owner a: rc=$comp_d_owner_rc, out=$comp_d_owner]"
 fi
 if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd' ]]; then
