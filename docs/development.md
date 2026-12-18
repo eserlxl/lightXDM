@@ -107,6 +107,19 @@ Hand-kept places to check when adding an install option:
   (`tests/cases/sessions.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
   `write_install_pending` in `apply_install`).
+- **User docs** — `docs/cli-reference.md` and `docs/installation.md`: add an option bullet in
+  `docs/cli-reference.md` ("CLI Reference") and a matching bullet under "What the installer does"
+  in `docs/installation.md`, and keep every hand-copied option list aligned with its counterpart:
+  the `--install-session` optional-flags line in `install.sh` `--help` ("Options" section) against
+  the `--install-session` bullets in `docs/cli-reference.md` ("CLI Reference") and
+  `docs/installation.md` ("What the installer does"); the `--dry-run` list under "What the
+  installer does" in `docs/installation.md`; the `--pam-only` list under "What the installer does"
+  in `docs/installation.md` against the `pam_only` refusal text in `run_install_mode`
+  (`install.sh`); and the "Root and user rules" section of `docs/cli-reference.md`. Only the
+  presence of an option's bullet in `docs/cli-reference.md` is pinned (by the
+  `docs/cli-reference.md` option-coverage block in `tests/cases/cli.sh`); no test pins
+  `docs/installation.md`, the hand-copied `--install-session` (including `install.sh --help`),
+  `--dry-run`, or `--pam-only` doc lists, or "Root and user rules".
 
 ## Project Structure
 ```
@@ -1122,6 +1135,11 @@ re-check them before each later move (every earlier extraction inserts a functio
   - `run_recover` never runs `sudo` (`run_install_mode` refuses `EUID -eq 0` on live runs). In preview
     (`$2 == 1`), it prints the dry-run header, `copy_dotfiles ... 1`, pending `.lightxdm-new`
     removals, pause-marker removal, attempt-counter clearing and `apply_shell_hook ... 1`.
+  - `run_resume_autostart` never runs `sudo` (`run_install_mode` refuses `EUID -eq 0` on live runs,
+    `install.sh:1583-1586`). In preview (`$1 == 1`), it prints `TTY1 auto-start is not paused (...)`
+    (`lib/repair.sh:239`) when no pause marker exists, or `Remove auto-start pause marker:`
+    (`lib/repair.sh:255`) and the `Clear crash-loop attempt counter:` lines (`lib/repair.sh:91`,
+    `:98`) from `clear_launch_attempt_counters 1` (`lib/repair.sh:261`); it changes no dotfile.
   - `run_fix` preview (`$2 == 1`) never prompts for `sudo`: it prints `Nothing to fix ...` or
     `Fix plan for de=... (dry run; no files changed):` covering Xauthority, `run_recover ... 1` /
     `copy_gpg_dotfiles 1` / `apply_shell_hook ... 1`, `PAM probe:` or `configure_pam ... 1` /
@@ -1143,7 +1161,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `clear_launch_attempt_counters` | `run_recover`, `run_resume_autostart`, `run_fix` | Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
 | `run_recover` | `run_install_mode` (`install.sh`, `--recover`), `run_fix`, `tests/cases/diagnostics.sh` | Reads `HOME`, `PATH_ISSUE_AT`; scopes `UPDATE_RUN=0` (for `copy_dotfile`), `REPAIR_*`, `SHELL_HOOK_STATUS_*` local |
 | `active_launcher_fails` | `run_resume_autostart`, `run_fix` | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
-| `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`), `tests/cases/diagnostics.sh` | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local; never runs `sudo` |
+| `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`) | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local; never runs `sudo` |
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
 | `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local |
 
