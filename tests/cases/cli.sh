@@ -10575,3 +10575,110 @@ else
   fail "install.sh exclusive-mode allowlists (output=$excl_verdict_out)"
 fi
 rm -rf "$TMP_DIR/exclusive_mode_verdicts"
+
+# --- Write-error exit status for mode_cmd-dispatched modes (--status, --list-sessions, --init-template) ---
+mode_cmd_write_error_case() (
+  local root="$TMP_DIR/mode_cmd_write_errors"
+  local home="$root/home"
+  local init_home="$root/init_home"
+  local init_ok_home="$root/init_ok_home"
+  local bin="$root/bin"
+  local sess="$root/sess"
+  local tool="" tool_path="" mode_flags="" rc=0 ok_rc=0 init_ok_err="" tmpl="" ok_tmpl="" tmpl_exists=0
+  local -a args=()
+
+  rm -rf -- "$root"
+  mkdir -p "$home" "$init_home" "$init_ok_home" "$bin" \
+    "$sess/usr/share/xsessions" "$sess/usr/share/wayland-sessions"
+  printf '[Desktop Entry]\nName=Dummy\nExec=bash\n' >"$sess/usr/share/xsessions/dummy.desktop"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$root/login"
+
+  for tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk stat id getent sed head tail sort find wc basename; do
+    if tool_path="$(PATH="/usr/bin:/bin" command -v "$tool" 2>/dev/null)"; then
+      ln -sf -- "$tool_path" "$bin/$tool"
+    fi
+  done
+  rm -f -- "$bin/uwsm"
+
+  # 1) --status --json, --list-sessions and --list-sessions --json exit non-zero when stdout fails (/dev/full).
+  for mode_flags in "--status --json" "--list-sessions" "--list-sessions --json"; do
+    read -r -a args <<<"$mode_flags"
+    ok_rc=0
+    env -i \
+      HOME="$home" \
+      USER="testuser" \
+      PATH="$bin" \
+      SESSION_ROOT="$sess" \
+      LOGIN_FILE="$root/login" \
+      GNOME_SESSION_TYPE_DEST="$root/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$root/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/missing-pam-login-base" \
+      DM_STATE_FILE="$root/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$root/missing-getty.d" \
+      bash "$REPO_ROOT/install.sh" "${args[@]}" </dev/null >"$root/ok.out" 2>/dev/null || ok_rc=$?
+    if [[ $ok_rc -ne 0 || ! -s "$root/ok.out" ]]; then
+      printf 'control failed for %s: rc=%d\n' "$mode_flags" "$ok_rc"
+      return 1
+    fi
+    rc=0
+    env -i \
+      HOME="$home" \
+      USER="testuser" \
+      PATH="$bin" \
+      SESSION_ROOT="$sess" \
+      LOGIN_FILE="$root/login" \
+      GNOME_SESSION_TYPE_DEST="$root/missing-gnome.conf" \
+      PAM_KEYRING_STATE="$root/missing-pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/missing-pam-login-base" \
+      DM_STATE_FILE="$root/missing-dm-state" \
+      AUTOLOGIN_DROPIN_DIR="$root/missing-getty.d" \
+      bash "$REPO_ROOT/install.sh" "${args[@]}" </dev/null >/dev/full 2>/dev/null || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      printf '%s exited 0 with stdout on /dev/full\n' "$mode_flags"
+      return 1
+    fi
+  done
+
+  # 2) --init-template --de <custom id> --wayland --uwsm logs a missing-uwsm warning before writing
+  # the template; with stderr on /dev/full it must exit non-zero and leave no template file.
+  if [[ $EUID -ne 0 ]]; then
+    ok_tmpl="$init_ok_home/.config/lightxdm/.wayland-session-customwl"
+    ok_rc=0
+    env -i \
+      HOME="$init_ok_home" \
+      USER="testuser" \
+      PATH="$bin" \
+      bash "$REPO_ROOT/install.sh" --init-template --de customwl --wayland --uwsm </dev/null >/dev/null 2>"$root/init_ok.err" || ok_rc=$?
+    init_ok_err="$(cat -- "$root/init_ok.err" 2>/dev/null || true)"
+    tmpl_exists=0
+    [[ ! -f "$ok_tmpl" ]] || tmpl_exists=1
+    if [[ $ok_rc -ne 0 || $tmpl_exists -ne 1 || "$init_ok_err" != *"Warning: uwsm is not on PATH"* ]]; then
+      printf 'init-template control failed: rc=%d exists=%d err=[%s]\n' "$ok_rc" "$tmpl_exists" "$init_ok_err"
+      return 1
+    fi
+
+    tmpl="$init_home/.config/lightxdm/.wayland-session-customwl"
+    rc=0
+    env -i \
+      HOME="$init_home" \
+      USER="testuser" \
+      PATH="$bin" \
+      bash "$REPO_ROOT/install.sh" --init-template --de customwl --wayland --uwsm </dev/null >/dev/null 2>/dev/full || rc=$?
+    tmpl_exists=0
+    if [[ -e "$tmpl" || -L "$tmpl" ]]; then
+      tmpl_exists=1
+    fi
+    if [[ $rc -eq 0 || $tmpl_exists -ne 0 ]]; then
+      printf 'init-template /dev/full failed: rc=%d exists=%d\n' "$rc" "$tmpl_exists"
+      return 1
+    fi
+  fi
+)
+if [[ ! -w /dev/full ]]; then
+  skip "install.sh mode_cmd write-error exit status (/dev/full unavailable)"
+elif mode_cmd_err_out="$(mode_cmd_write_error_case 2>&1)"; then
+  pass "install.sh --status --json, --list-sessions [--json], and --init-template exit non-zero on write errors without partial template writes"
+else
+  fail "install.sh mode_cmd write-error exit status (output=$mode_cmd_err_out)"
+fi
+rm -rf "$TMP_DIR/mode_cmd_write_errors"

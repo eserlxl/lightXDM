@@ -1481,7 +1481,7 @@ apply_install() {
 
 # Dispatch exclusive/standalone modes and validate option combinations, reading and writing
 # install_main's and main's locals through dynamic scope. Returns 0 when handled (status in
-# mode_rc), 1 to continue install, or 2 for recursive --update/--guided hand-off.
+# mode_rc), 1 to continue install, or 2 for errexit-sensitive hand-off (mode_cmd, --guided, --update).
 run_install_mode() {
   if [[ $status_only -eq 1 ]]; then
     if ! only_options_seen --status --json; then
@@ -1490,11 +1490,11 @@ run_install_mode() {
       exit 1
     fi
     if [[ $json_output -eq 1 ]]; then
-      show_install_status --json || mode_rc=$?
+      mode_cmd=(show_install_status --json)
     else
-      show_install_status || mode_rc=$?
+      mode_cmd=(show_install_status)
     fi
-    return 0
+    return 2
   fi
 
   if [[ $list_sessions -eq 1 ]]; then
@@ -1504,11 +1504,11 @@ run_install_mode() {
       exit 1
     fi
     if [[ $json_output -eq 1 ]]; then
-      list_desktop_sessions --json || mode_rc=$?
+      mode_cmd=(list_desktop_sessions --json)
     else
-      list_desktop_sessions || mode_rc=$?
+      mode_cmd=(list_desktop_sessions)
     fi
-    return 0
+    return 2
   fi
 
   if [[ -n "$shell_snippet" ]]; then
@@ -1881,8 +1881,8 @@ run_install_mode() {
       echo "$usage" >&2
       exit 1
     fi
-    init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm" || exit $?
-    exit 0
+    mode_cmd=(init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm")
+    return 2
   fi
 
   if [[ -n "$install_session" ]]; then
@@ -2147,6 +2147,7 @@ install_main() {
   local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
+  local -a mode_cmd=()
 
   parse_install_args "$@"
 
@@ -2189,6 +2190,10 @@ install_main() {
       return "$mode_rc"
       ;;
     2)
+      if [[ ${#mode_cmd[@]} -gt 0 ]]; then
+        "${mode_cmd[@]}"
+        return
+      fi
       if [[ $guided -eq 1 ]]; then
         run_guided_wizard "$dry_run"
         return
