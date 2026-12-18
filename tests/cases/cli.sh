@@ -7767,6 +7767,116 @@ else
   fail "bash completion sibling loaders:$comp_c_report"
 fi
 
+# (d) User completion for lightxdm-autologin <username> and lightxdm-install --set-owner <user>:
+# filter accounts via getent passwd (UID 0 always excluded; *nologin/*false excluded for <username>),
+# fall back to compgen -u minus root on getent failure, and ignore relative ./getent on PATH.
+comp_user_dir="$comp_dir/user_comp"
+comp_user_home="$comp_user_dir/home"
+comp_user_getent_log="$comp_user_dir/getent.log"
+comp_user_decoy_dir="$comp_user_dir/decoy_getent"
+rm -rf "$comp_user_dir"
+mkdir -p "$comp_user_dir/bin" "$comp_user_dir/fail_bin" "$comp_user_decoy_dir" "$comp_user_home"
+: >"$comp_user_getent_log"
+
+cat >"$comp_user_dir/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$COMP_GETENT_LOG"
+cat <<'PASSWD'
+aroot:x:0:0::/root:/bin/bash
+alice:x:1000:1000::/home/alice:/bin/bash
+asvc:x:990:990::/:/usr/bin/nologin
+afalse:x:1001:1001::/home/afalse:/bin/false
+PASSWD
+EOF
+chmod +x "$comp_user_dir/bin/getent"
+
+cat >"$comp_user_dir/fail_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$comp_user_dir/fail_bin/getent"
+
+printf '#!/bin/sh\n: >"%s/decoy-ran"\nprintf "adecoy:x:1000:1000::/home/adecoy:/bin/bash\\n"\n' \
+  "$comp_user_decoy_dir" >"$comp_user_decoy_dir/getent"
+chmod 755 "$comp_user_decoy_dir/getent"
+
+comp_d_report=""
+set +e
+comp_d_auto="$(
+  export HOME="$comp_user_home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_GETENT_LOG="$comp_user_getent_log" \
+    PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-autologin disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-autologin"
+  COMP_WORDS=(lightxdm-autologin a)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-autologin
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
+)"
+comp_d_auto_rc=$?
+comp_d_owner="$(
+  export HOME="$comp_user_home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_GETENT_LOG="$comp_user_getent_log" \
+    PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --set-owner a)
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
+)"
+comp_d_owner_rc=$?
+comp_d_fail="$(
+  export HOME="$comp_user_home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_user_dir/fail_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-autologin disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-autologin"
+  COMP_WORDS=(lightxdm-autologin r)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-autologin
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+)"
+comp_d_fail_rc=$?
+comp_d_decoy="$(
+  cd "$comp_user_decoy_dir" || exit 1
+  export HOME="$comp_user_home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH=".:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-autologin disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-autologin"
+  COMP_WORDS=(lightxdm-autologin r)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-autologin
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}"
+)"
+comp_d_decoy_rc=$?
+set -e
+
+if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != "alice" ]]; then
+  comp_d_report+=" [lightxdm-autologin a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
+fi
+if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != $'afalse\nalice\nasvc' ]]; then
+  comp_d_report+=" [lightxdm-install --set-owner a: rc=$comp_d_owner_rc, out=$comp_d_owner]"
+fi
+if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd' ]]; then
+  comp_d_report+=" [getent calls: $(tr '\n' ';' <"$comp_user_getent_log")]"
+fi
+if [[ $comp_d_fail_rc -ne 0 ]] || grep -Fxq -- "root" <<<"$comp_d_fail"; then
+  comp_d_report+=" [failing getent fallback: rc=$comp_d_fail_rc, out=$comp_d_fail]"
+fi
+if [[ $comp_d_decoy_rc -ne 0 || -e "$comp_user_decoy_dir/decoy-ran" ]] ||
+  grep -Fxq -- "root" <<<"$comp_d_decoy"; then
+  comp_d_report+=" [relative ./getent decoy: rc=$comp_d_decoy_rc, decoy ran: $([[ -e "$comp_user_decoy_dir/decoy-ran" ]] && echo yes || echo no), out=$comp_d_decoy]"
+fi
+if [[ -s "$comp_sudo_log" || -n "$(ls -A "$comp_user_home")" ]]; then
+  comp_d_report+=" [side effect: sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_user_home")]"
+fi
+
+if [[ -z "$comp_d_report" ]]; then
+  pass "bash completion filters accounts for lightxdm-autologin <username> and --set-owner <user>, falls back without root, and ignores relative getent"
+else
+  fail "bash completion account filtering:$comp_d_report"
+fi
+
 # Zsh and fish completion files: static packaging/safety contract (runs on every host).
 comp_zf_static_report=""
 for comp_zf_file in \

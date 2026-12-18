@@ -232,13 +232,37 @@ _lightxdm_complete() {
     return 0
   fi
 
-  if [[ -n "$prev" && -n "${opt_user["$prev"]+x}" ]] ||
-    [[ $has_username_pos -eq 1 && $cword -eq 1 && -n "$cur" && "$cur" != -* ]]; then
-    while IFS= read -r val; do
-      if [[ -n "$val" ]]; then
-        COMPREPLY+=("$val")
-      fi
-    done < <(compgen -u -- "$cur" || true)
+  local is_user_opt=0 is_user_pos=0
+  if [[ -n "$prev" && -n "${opt_user["$prev"]+x}" ]]; then
+    is_user_opt=1
+  elif [[ $has_username_pos -eq 1 && $cword -eq 1 && -n "$cur" && "$cur" != -* ]]; then
+    is_user_pos=1
+  fi
+  if (( is_user_opt || is_user_pos )); then
+    # Mirror autologin_account_problem (lib/common.sh) and set_machine_owner (lib/owner.sh):
+    # keep only accounts with a numeric non-zero UID, and for the <username> positional also
+    # drop *nologin and *false shells.
+    local getent_path="" getent_out="" uname="" uid="" ushell=""
+    local -A user_seen=()
+    getent_path="$(type -P getent)" || getent_path=""
+    if [[ "$getent_path" == /* ]] && getent_out="$("$getent_path" passwd 2>/dev/null)" && [[ -n "$getent_out" ]]; then
+      while IFS=: read -r uname _ uid _ _ _ ushell _; do
+        [[ -n "$uname" && "$uname" == "$cur"* ]] || continue
+        [[ -z "${user_seen["$uname"]+x}" ]] || continue
+        user_seen["$uname"]=1
+        [[ "$uid" =~ ^[0-9]+$ && ! "$uid" =~ ^0+$ ]] || continue
+        if (( is_user_pos )) && [[ "$ushell" == *nologin || "$ushell" == *false ]]; then
+          continue
+        fi
+        COMPREPLY+=("$uname")
+      done <<<"$getent_out"
+    else
+      while IFS= read -r val; do
+        if [[ -n "$val" && "$val" != "root" ]]; then
+          COMPREPLY+=("$val")
+        fi
+      done < <(compgen -u -- "$cur" || true)
+    fi
     return 0
   fi
 
