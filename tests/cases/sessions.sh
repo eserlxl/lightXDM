@@ -484,7 +484,7 @@ ln -sf "$xinit_bin/dbus-update-activation-environment" "$xinit_no_xtools_bin/dbu
 ln -sf "$xinit_bin/polkit-gnome-authentication-agent-1" "$xinit_no_xtools_bin/polkit-gnome-authentication-agent-1"
 
 # A stub environment.d generator (reached through ENVIRONMENT_D_GENERATOR, so the host's never runs) prints
-# shell-quoted assignments like systemd's, including session variables lightXDM must keep.
+# shell-quoted assignments like systemd's, including session and display variables lightXDM must keep.
 xinit_envd_home="$xinit_test_dir/envd_home"
 xinit_envgen="$xinit_test_dir/envgen"
 xinit_envgen_noexec="$xinit_test_dir/envgen_noexec"
@@ -493,7 +493,8 @@ cat >"$xinit_envgen" <<'EOF'
 #!/usr/bin/env bash
 echo "environment.d" >>"$XINITRC_LOG"
 printf '%s\n' 'LIGHTXDM_ENVD_PROBE="envd two words"' 'LIGHTXDM_ENVD_ORDER=envd' \
-  'DESKTOP_SESSION=wrong' 'XDG_CURRENT_DESKTOP=wrong' 'XDG_SESSION_TYPE=wrong'
+  'DESKTOP_SESSION=wrong' 'XDG_CURRENT_DESKTOP=wrong' 'XDG_SESSION_TYPE=wrong' \
+  'DISPLAY=:99' 'XAUTHORITY=/nonexistent/envd-Xauthority' 'WAYLAND_DISPLAY=wayland-envd'
 EOF
 cp -- "$xinit_envgen" "$xinit_envgen_noexec"
 chmod +x "$xinit_envgen"
@@ -523,7 +524,14 @@ run_xinit_envd() {
     export POLKIT_GNOME_AGENT="$xinit_test_dir/missing_polkit_agent"
     export ENVIRONMENT_D_GENERATOR="$1"
     export XINITRC_LOG="$xinit_log"
-    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER
+    export DISPLAY=:7
+    export XAUTHORITY="$xinit_test_dir/startx-Xauthority"
+    unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK LIGHTXDM_ENVD_PROBE LIGHTXDM_ENVD_ORDER WAYLAND_DISPLAY
+    if [[ "${3:-}" == empty ]]; then
+      export DISPLAY="" XAUTHORITY="" WAYLAND_DISPLAY=""
+    elif [[ "${3:-}" == unset ]]; then
+      unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+    fi
     exec bash "$2"
   )
   xinit_envd_status=$?
@@ -587,8 +595,9 @@ printf 'session:%s|pid=%s|DESKTOP_SESSION=%s|XDG_CURRENT_DESKTOP=%s|XDG_SESSION_
   "\${GDK_BACKEND-<unset>}" \
   "\${SSH_AUTH_SOCK-<unset>}" >>"\$XINITRC_LOG"
 if [[ -n "\${LIGHTXDM_ENVD_PROBE+set}" || -n "\${LIGHTXDM_ENVD_ORDER+set}" ]]; then
-  printf 'envd-session:LIGHTXDM_ENVD_PROBE=%s|LIGHTXDM_ENVD_ORDER=%s\n' \
-    "\${LIGHTXDM_ENVD_PROBE-<unset>}" "\${LIGHTXDM_ENVD_ORDER-<unset>}" >>"\$XINITRC_LOG"
+  printf 'envd-session:LIGHTXDM_ENVD_PROBE=%s|LIGHTXDM_ENVD_ORDER=%s|DISPLAY=%s|XAUTHORITY=%s|WAYLAND_DISPLAY=%s\n' \
+    "\${LIGHTXDM_ENVD_PROBE-<unset>}" "\${LIGHTXDM_ENVD_ORDER-<unset>}" \
+    "\${DISPLAY-<unset>}" "\${XAUTHORITY-<unset>}" "\${WAYLAND_DISPLAY-<unset>}" >>"\$XINITRC_LOG"
 fi
 EOF
   chmod +x "$xinit_bin/$session_cmd"
@@ -779,7 +788,7 @@ for spec in "${xinit_specs[@]}"; do
     fail ".xinitrc-$de (status=$status, err=$full_err, log=$actual_log, expected=$expected_log, user_only=$user_only_status:$user_only_err:$actual_user_only_log, no_xtools=$no_xtools_status:$no_xtools_err:$actual_no_xtools_log, empty_status=$empty_status, empty_err=$empty_err, empty_log=$actual_empty_log, defaults_ok=$defaults_ok)"
   fi
 
-  # environment.d variables reach the session; lightXDM's exports and ~/.xprofile run after the generator.
+  # environment.d variables reach the session; startx's display/cookie, lightXDM's exports and ~/.xprofile win.
   envd_dbus_line=""
   if [[ "$exp_dbus" -eq 1 ]]; then
     envd_dbus_line="dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE|DESKTOP_SESSION=$exp_ds|XDG_CURRENT_DESKTOP=$exp_desktop|XDG_SESSION_TYPE=x11|SSH_AUTH_SOCK=<unset>"$'\n'
@@ -787,9 +796,9 @@ for spec in "${xinit_specs[@]}"; do
   run_xinit_envd "$xinit_envgen" "$tmpl"
   expected_envd_log="environment.d"$'\n'"xprofile:LIGHTXDM_ENVD_ORDER=envd"$'\n'"$envd_dbus_line"
   expected_envd_log+="session:$exp_cmd|pid=$xinit_envd_pid|DESKTOP_SESSION=$exp_ds|XDG_CURRENT_DESKTOP=$exp_desktop|XDG_SESSION_TYPE=x11|GDK_BACKEND=$exp_gdk|SSH_AUTH_SOCK=<unset>"$'\n'
-  expected_envd_log+="envd-session:LIGHTXDM_ENVD_PROBE=envd two words|LIGHTXDM_ENVD_ORDER=xprofile"
+  expected_envd_log+="envd-session:LIGHTXDM_ENVD_PROBE=envd two words|LIGHTXDM_ENVD_ORDER=xprofile|DISPLAY=:7|XAUTHORITY=$xinit_test_dir/startx-Xauthority|WAYLAND_DISPLAY=<unset>"
   if [[ $xinit_envd_status -eq 0 && -z "$xinit_envd_err" && "$xinit_envd_log" == "$expected_envd_log" ]]; then
-    pass ".xinitrc-$de loads environment.d before xprofile and keeps lightXDM's session exports"
+    pass ".xinitrc-$de loads environment.d before xprofile and keeps startx display and lightXDM's session exports"
   else
     fail ".xinitrc-$de environment.d (status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log, expected=$expected_envd_log)"
   fi
@@ -818,6 +827,29 @@ for spec in "${xinit_specs[@]}"; do
     fail ".xinitrc-$de environment.d skip:$envd_skip_report"
   fi
 done
+
+# Empty and unset display variables stay distinct across environment.d loading.
+envd_state_ok=1
+envd_state_report=""
+for envd_mode in empty unset; do
+  run_xinit_envd "$xinit_envgen" "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$envd_mode"
+  envd_val=""
+  if [[ "$envd_mode" == unset ]]; then
+    envd_val="<unset>"
+  fi
+  expected_envd_log="environment.d"$'\n'"xprofile:LIGHTXDM_ENVD_ORDER=envd"$'\n'
+  expected_envd_log+="session:startxfce4|pid=$xinit_envd_pid|DESKTOP_SESSION=xfce|XDG_CURRENT_DESKTOP=XFCE|XDG_SESSION_TYPE=x11|GDK_BACKEND=<unset>|SSH_AUTH_SOCK=<unset>"$'\n'
+  expected_envd_log+="envd-session:LIGHTXDM_ENVD_PROBE=envd two words|LIGHTXDM_ENVD_ORDER=xprofile|DISPLAY=$envd_val|XAUTHORITY=$envd_val|WAYLAND_DISPLAY=$envd_val"
+  if [[ $xinit_envd_status -ne 0 || -n "$xinit_envd_err" || "$xinit_envd_log" != "$expected_envd_log" ]]; then
+    envd_state_ok=0
+    envd_state_report+=" [$envd_mode: status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log, expected=$expected_envd_log]"
+  fi
+done
+if [[ $envd_state_ok -eq 1 ]]; then
+  pass ".xinitrc environment.d keeps empty and unset DISPLAY/XAUTHORITY/WAYLAND_DISPLAY distinct"
+else
+  fail ".xinitrc environment.d empty/unset state:$envd_state_report"
+fi
 
 # Case 57b: dotfiles/.wayland-session-plasma sets Plasma Wayland env, sources ~/.gpg-agent-kwallet when present, and execs plasma-dbus-run-session-if-needed startplasma-wayland
 wl_tmpl="$REPO_ROOT/dotfiles/.wayland-session-plasma"
