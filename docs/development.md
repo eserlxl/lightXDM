@@ -94,6 +94,15 @@ Hand-kept places to check when adding an install option:
   `<seconds|...>`, so any new non-literal placeholder in `<placeholder|...>` must be filtered
   identically in all three `re_enum` blocks. Pinned by `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`) and `crash_window_cli_case` (`tests/cases/cli.sh`).
+- **Bash completion account filter** — `is_user_opt` / `is_user_pos` branch in `_lightxdm_complete`
+  (`completions/bash/lightxdm-install`): mirrors `autologin_account_problem` (`lib/common.sh`),
+  `change_autologin`'s username check (`enable-autologin.sh`), and `set_machine_owner`
+  (`lib/owner.sh`) — keeping only numeric non-zero UIDs for `--set-owner <user>` and
+  `lightxdm-autologin <username>`, and for `<username>` also dropping `*nologin`/`*false` shells and
+  names outside the spelled-out portable charset (with a `compgen -u` fallback minus `root`). Zsh
+  (`_lightxdm` in `completions/zsh/_lightxdm`) and fish (`__lightxdm_complete` in
+  `completions/fish/lightxdm-install.fish`) do not filter accounts. Pinned by the
+  `"(d) User completion"` block in `tests/cases/cli.sh`.
 - **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
   (`tests/cases/sessions.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
@@ -1110,7 +1119,7 @@ re-check them before each later move (every earlier extraction inserts a functio
   `copy_dotfiles` / `copy_dotfile` (and `run_fix` sets `local display_manager_disabled=0` for
   `disable_display_managers`, SC2034 standalone).
 - **Preview outputs & privilege transition:**
-  - `run_recover` never runs `sudo` (`install_main` refuses `EUID -eq 0` on live runs). In preview
+  - `run_recover` never runs `sudo` (`run_install_mode` refuses `EUID -eq 0` on live runs). In preview
     (`$2 == 1`), it prints the dry-run header, `copy_dotfiles ... 1`, pending `.lightxdm-new`
     removals, pause-marker removal, attempt-counter clearing and `apply_shell_hook ... 1`.
   - `run_fix` preview (`$2 == 1`) never prompts for `sudo`: it prints `Nothing to fix ...` or
@@ -1118,7 +1127,7 @@ re-check them before each later move (every earlier extraction inserts a functio
     `copy_gpg_dotfiles 1` / `apply_shell_hook ... 1`, `PAM probe:` or `configure_pam ... 1` /
     `configure_gnome_session_type ... 1 1`, `Systemd:`, `disable_display_managers 1` /
     `record_and_disable_unit ... 1` and `Display-manager state:`.
-  - Live `run_fix` (`$2 == 0`) refuses root in `install_main`, checks ownership via
+  - Live `run_fix` (`$2 == 0`) refuses root in `run_install_mode`, checks ownership via
     `plan_install_owner 0 0` (non-owners skip shared PAM/systemd/DM checks and writes), calls
     `check_root` and `authenticate_sudo "$non_interactive" "$real_user"` only when `need_sudo=1`
     (shared PAM/DM/getty work or probes, or `xauth_chown=1`), re-probes unreadable PAM/DM state
@@ -1224,7 +1233,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 - **Entry-script settings & constants:** `SCRIPT_DIR`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; env
   overrides `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `XDG_STATE_HOME` via `user_state_file` in
   `lib/dotfiles.sh`).
-- **Preview outputs & privileges:** Never runs `sudo` (`install_main` refuses `EUID -eq 0` on live
+- **Preview outputs & privileges:** Never runs `sudo` (`run_install_mode` refuses `EUID -eq 0` on live
   standalone `--setup-shell`). `print_shell_snippet` is read-only and extracts
   `_lightxdm_record_attempt` from `$SCRIPT_DIR/dotfiles/.bash_profile`. `apply_shell_hook` and
   `refresh_managed_shell_hooks_on_update` print planned hook/record actions when `$preview == 1`
@@ -2315,12 +2324,12 @@ Status: all six moves are complete — `lib/verify-session.sh` (see
 `resolve_install_desktop` (`install.sh:1143-1196`), `print_install_summary` (`install.sh:1200-1302`),
 `apply_install` (`install.sh:1306-1480`), the option-allowlist pre-move (`record_seen_opt`
 `:655-663`, `only_options_seen` `:666-682`, `seen_opts` at `:2110`, guards `:1487`..`:2012`), and
-`run_install_mode` (`install.sh:1485-2091`, dispatched in `install_main` at `:2186-2221`).
-Function ranges and line numbers below are from the 2,518-line `install.sh` (where
+`run_install_mode` (`install.sh:1485-2091`, dispatched in `install_main` at `:2187-2226`).
+Function ranges and line numbers below are from the 2,523-line `install.sh` (where
 `record_seen_opt` spans `:655-663`, `only_options_seen` spans `:666-682`, `parse_install_args`
 spans `:686-1139`, `resolve_install_desktop` spans `:1143-1196`, `print_install_summary` spans
 `:1200-1302`, `apply_install` spans `:1306-1480`, `run_install_mode` spans `:1485-2091`, and
-`install_main` spans `:2093-2511`).
+`install_main` spans `:2093-2516`).
 
 Wave 6 extracts the session-verification seam that Wave 5 marked as a later candidate into
 `lib/verify-session.sh` (extracted above), splits the originally 1,061-line `install_main` into
@@ -2345,7 +2354,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   lists miss it.
 - **Whole-file `$EUID` check:** every remaining `$EUID` comparison in `install.sh` lies inside
   `run_install_mode` (`:1568`, `:1583`, `:1603`, `:1622`, `:1627`, `:1677`, `:1708`, `:1734`,
-  `:1867`, `:1950`, `:1971`, `:1987`, `:2002`, `:2017`) and `install_main` (`:2345`). Neither
+  `:1867`, `:1950`, `:1971`, `:1987`, `:2002`, `:2017`) and `install_main` (`:2350`). Neither
   `lib/verify-session.sh`'s range, `resolve_install_desktop`, `print_install_summary`,
   `apply_install`, the fenced-block helpers, the `~/.config/lightxdm/` config helpers
   (`lightxdm_config_file_path`..`apply_session_journal`, `:390-642`), nor the
@@ -2373,7 +2382,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   (shrinking the mode block from 559 to 522 lines at the time of the move). (6) `run_install_mode`
   last (extracted, `:1485-2091`, 607 lines moved from pre-Move-6 `:1574-2212` [639 lines], 14
   `$EUID` checks, 0/1/2 return-code protocol and recursive `--update`/`--guided` hand-off in
-  `install_main` at `:2186-2221`).
+  `install_main` at `:2187-2226`).
 - **Expected lint suppressions:**
   - `lib/verify-session.sh`: **one new** standalone suppression — `# shellcheck disable=SC2034` on
     `local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""`
@@ -2386,7 +2395,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     phase functions in one file. The five existing inline directives in `install_main`,
     `run_install_mode` and `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:2125`,
     stays in `install_main`), `SC2034` on `local INSTALL_PENDING_*` (`:1633`, moved with
-    `run_install_mode`), `SC2088` on `manual_start="~/.wayland-session"` (`:2496`, stays in
+    `run_install_mode`), `SC2088` on `manual_start="~/.wayland-session"` (`:2501`, stays in
     `install_main`), `SC2154` on the `EXIT` trap (`:1310`, in `apply_install`), and `SC2088` on
     `shell_profile="~/.profile"` (`:1423`, in `apply_install`).
 
@@ -2394,14 +2403,14 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 - **Why kept in `install.sh`:** (1) All fifteen `$EUID` comparisons remaining in `install.sh`
   (`:1568`, `:1583`, `:1603`, `:1622`, `:1627`, `:1677`, `:1708`, `:1734`, `:1867`, `:1950`,
-  `:1971`, `:1987`, `:2002`, `:2017`, `:2345`) sit inside `run_install_mode` (fourteen) and
-  `install_main` (the fifteenth at `:2345` in the live elevation check).
+  `:1971`, `:1987`, `:2002`, `:2017`, `:2350`) sit inside `run_install_mode` (fourteen) and
+  `install_main` (the fifteenth at `:2350` in the live elevation check).
   `set_owner_cli_case` (`tests/cases/packages.sh:6750,6794`) patches `$EUID` by text only in
   `install.sh` and `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the phases in
   `install.sh` keeps every installer `$EUID` check in the patched files with no fixture change. (2)
   Under the same dynamic-scope contract as `parse_install_args` (`install.sh:686-1139`, see
   [Wave 5 (complete)](#wave-5-complete)), all four phases and the allowlist helpers read and write
-  `install_main`'s locals (`:2094-2149`, `:2263`, `:2491`) and `main`'s locals (`:647`:
+  `install_main`'s locals (`:2094-2150`, `:2268`, `:2496`) and `main`'s locals (`:647`:
   `install_uid`, `shared_login`, `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in
   `install.sh` lets `shellcheck -x -a install.sh` see declarations and uses in one file with zero
   new suppressions, instead of dozens of standalone `SC2154`/`SC2034` directives in a `lib/`
@@ -2410,12 +2419,12 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   and before `install_main` (`resolve_install_desktop` at `:1143-1196`, `print_install_summary` at
   `:1200-1302`, `apply_install` at `:1306-1480`, and `run_install_mode` at `:1485-2091`).
 - **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:2094-2147`,
-  including `local -a seen_opts=()` at `:2110`), `real_user` (`:2263`),
-  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2491`), plus the phase hand-off
+  including `local -a seen_opts=()` at `:2110`), `real_user` (`:2268`),
+  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2496`), plus the phase hand-off
   locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""`,
   `SHELL_HOOK_STATUS_TEXT=""` (at `:2148`, hoisted from pre-Move-4 `:1708-1710` so `apply_install`'s
-  writes survive to `print_install_summary`), and `mode_rc=0`, `mode_dispatch=0`, `saved_args=()`,
-  `update_dotfile_action=""` (at `:2149`, for `run_install_mode`). None of the phase or allowlist
+  writes survive to `print_install_summary`), `mode_rc=0`, `mode_dispatch=0`, `saved_args=()`,
+  `update_dotfile_action=""` (at `:2149`), and `mode_cmd=()` (at `:2150`, for `run_install_mode`). None of the phase or allowlist
   functions declares any of those shared variables `local`; each declares only its own scratch
   locals.
 - **Option allowlists pre-move (done, before `run_install_mode`):** seventeen mode guards now in
@@ -2433,11 +2442,11 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     never reach it, every valid option arm is recorded automatically without per-arm boilerplate,
     and `record_seen_opt` (`:655-663`) deduplicates entries so repeated allowed flags (such as
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
-    `tests/cases/packages.sh:2811`) keep passing. `record_seen_opt` (`:655-663`) and
+    `tests/cases/packages.sh:2836`) keep passing. `record_seen_opt` (`:655-663`) and
     `only_options_seen` (`:666-682`) live outside `parse_install_args` (right before it in
     `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so all three `awk`
     `parse_install_args()` scrapers in `tests/cases/cli.sh:6919-6984`, `:7125-7158`, and
-    `:10184-10253` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
+    `:10303-10372` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
     `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts` matches one of
     its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
@@ -2462,11 +2471,11 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `install_main`, `--shell-snippet` `:1515`, `--check-keyring` `:1673`, `--verify-session`
     `:1704`, `--session-log` `:1730`, `--guided` `:1744`) keep their `argument_count` guards — they
     already reject any new option automatically and reject duplicate allowed flags (pinned by
-    `tests/cases/packages.sh:6798,6801`, `tests/cases/sessions.sh:4899-4900`,
+    `tests/cases/packages.sh:6837,6840`, `tests/cases/sessions.sh:4899-4900`,
     `tests/cases/verify-session.sh:1271-1272` and
     `tests/cases/login.sh:97`). `--list-packages` (`:2051-2088`) keeps its targeted guards
     (`:2052`, `:2057`, `:2062`, `:2067`) so its per-option refusal messages stay verbatim and
-    `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh:4538,4549`) still reaches the
+    `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh:4540,4551`) still reaches the
     built-in desktop check. Post-parse and mode prerequisite checks (`--json` `:2163`, `--gpg-ssh`
     `:2169`, `--gpg-replace-pinentry` `:2175` in `install_main`; `--sync-env` `:1724`,
     `--take-pacnew` `:1825` in `run_install_mode`) and per-mode value checks (`--setup-shell remove`
@@ -2491,22 +2500,22 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     - `--resume-autostart` (`--resume-autostart takes only optional --dry-run.`):
       `tests/cases/cli-exclusive-mode-verdicts.tsv:25,319,361,403,445,949,968-1009` (`:996` pins
       `--recover` precedence; `:995,997` pin precedence over `--update` and `--fix`); root-refusal
-      checks in `tests/cases/diagnostics.sh:5499-5502`.
+      checks in `tests/cases/diagnostics.sh:5617-5661` (live refusal at `:5636`).
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
       `tests/cases/home-files.sh:5977`; `tests/cases/options-rollback.sh:6335`.
     - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
       `tests/cases/home-files.sh:2353`, `:5975`; `tests/cases/options-rollback.sh:6333`;
-      `tests/cases/packages.sh:2662,2804,2850` (repeated allowed flags at `:2811`).
+      `tests/cases/packages.sh:2667,2829,2875` (repeated allowed flags at `:2836`).
     - `--login-mode` (`--login-mode takes only optional --dry-run, --non-interactive, and (with password) ...`):
       `tests/cases/home-files.sh:5978`; `tests/cases/options-rollback.sh:6339`.
     - `--dotfile-updates` (`--dotfile-updates takes only optional --dry-run.`):
       `tests/cases/home-files.sh:5979`; `tests/cases/options-rollback.sh:6340`.
     - `--pam-only` (`--pam-only changes only $LOGIN_FILE and cannot be combined with ...`):
       `tests/cases/home-files.sh:2349`, `:5980`; `tests/cases/options-rollback.sh:6341`;
-      `tests/cases/packages.sh:4293`.
+      `tests/cases/packages.sh:4331`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
       `tests/cases/home-files.sh:5981`; `tests/cases/options-rollback.sh:6342`;
-      `tests/cases/sessions.sh:4622,5241,5662,5851`; `tests/cases/uninstall.sh:146`.
+      `tests/cases/sessions.sh:4624,5241,5662,5851`; `tests/cases/uninstall.sh:146`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
       `tests/cases/home-files.sh:5984`; `tests/cases/options-rollback.sh:6347`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:308,933` (precedence over `--autostart-delay`,
@@ -2523,8 +2532,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/cli-exclusive-mode-verdicts.tsv:14,434,926,939,942-943,950,952` (`:14,926` pin
       precedence over `--list-packages` without `--de`, `:434,939` pin precedence over
       `--session-journal`, within the `:926-967` `--crash-window` matrix block); standalone CLI
-      and root-refusal checks in `tests/cases/cli.sh:9670-10085` (`crash_window_cli_case`, root
-      refusal at `:9931,9939`).
+      and root-refusal checks in `tests/cases/cli.sh:9789-10203` (`crash_window_cli_case`, root
+      refusal at `:10050,10058`).
     - standalone `--session-journal` (`Standalone --session-journal takes only optional --dry-run ...`):
       `tests/cases/options-rollback.sh:6344,6346` (`:6344` pins precedence over `--list-packages`
       without `--de`, while `:6343` pins `--list-packages --de i3 --session-journal on`).
