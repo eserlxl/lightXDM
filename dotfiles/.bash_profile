@@ -46,14 +46,18 @@ _lightxdm_record_attempt() (
 
     # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
     local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
-    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
-        if [[ -f $window_file && ! -L $window_file ]]; then
-            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
-        fi
-        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
-            window=$((10#$window_raw))
+    if [[ -e $window_file || -L $window_file ]]; then
+        if [[ ! -L $HOME/.config && ! -L ${window_file%/*} ]]; then
+            if [[ -f $window_file && ! -L $window_file ]]; then
+                { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+            fi
+            if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+                window=$((10#$window_raw))
+            else
+                printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            fi
         else
-            printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            printf "%s\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
 

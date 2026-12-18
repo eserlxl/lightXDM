@@ -89,14 +89,18 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
 
     # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
     local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
-    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
-        if [[ -f $window_file && ! -L $window_file ]]; then
-            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
-        fi
-        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
-            window=$((10#$window_raw))
+    if [[ -e $window_file || -L $window_file ]]; then
+        if [[ ! -L $HOME/.config && ! -L ${window_file%/*} ]]; then
+            if [[ -f $window_file && ! -L $window_file ]]; then
+                { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+            fi
+            if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+                window=$((10#$window_raw))
+            else
+                printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            fi
         else
-            printf "%s\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            printf "%s\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
 
@@ -266,14 +270,18 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
 
     # Optional crash-loop window in seconds (30-300); defaults to 30 s when absent or ignored.
     local window=30 window_file="$HOME/.config/lightxdm/crash-window" window_raw=""
-    if [[ ! -L $HOME/.config && ! -L ${window_file%/*} && ( -e $window_file || -L $window_file ) ]]; then
-        if [[ -f $window_file && ! -L $window_file ]]; then
-            { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
-        fi
-        if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
-            window=$((10#$window_raw))
+    if [[ -e $window_file || -L $window_file ]]; then
+        if [[ ! -L $HOME/.config && ! -L ${window_file%/*} ]]; then
+            if [[ -f $window_file && ! -L $window_file ]]; then
+                { IFS= read -r window_raw <"$window_file"; } 2>/dev/null || :
+            fi
+            if [[ -n $window_raw && ${#window_raw} -le 3 && $window_raw != *[!0123456789]* ]] && (( 10#$window_raw >= 30 && 10#$window_raw <= 300 )); then
+                window=$((10#$window_raw))
+            else
+                printf "%s\\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            fi
         else
-            printf "%s\\n" "TTY1 crash window ignored: $window_file must be a regular file whose first line is 30 to 300 seconds; using 30s." >&2
+            printf "%s\\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
 
@@ -437,7 +445,7 @@ This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accept
 
 Before starting the desktop, the Bash, zsh, and fish TTY1 hooks record the attempt by atomically renaming a temporary file to `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, falling back to `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` if you own the runtime directory and its mode is `700`. If neither location can record the attempt, the hook prints a diagnostic and leaves you at the interactive TTY1 shell.
 
-When a TTY1 login finds three attempts across both counters within the past 30 seconds (or the configured crash window in `~/.config/lightxdm/crash-window`, from 30 to 300 seconds), it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. Run `bash install.sh --crash-window <seconds|default>` (`lightxdm-install` with the package; `30-300` writes `~/.config/lightxdm/crash-window` and `default` removes it, without `sudo`, standalone with optional `--dry-run` or combined with install / `--install-session`; see [cli-reference.md](cli-reference.md)) to raise the window when a desktop crashes more than 10 seconds after starting (so three starts no longer fit in 30 seconds). The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 30 to 300; anything else prints `TTY1 crash window ignored: ...` on stderr and falls back to 30 seconds. `install.sh --status` shows `Crash window: <n> s (<file>)` (or `ignored` / `unknown`, omitted when absent) and `Recent TTY1 launch attempts (<window>s): <n>` (`--status --json` adds `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts` while keeping `tty1.recent_launch_attempts_30s` at 30 seconds), and `--doctor` uses the configured window in its `Auto-start status` warning and adds a `Crash window` warning with a remedy when `~/.config/lightxdm/crash-window` is ignored. `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`, `--resume-autostart` and `--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
+When a TTY1 login finds three attempts across both counters within the past 30 seconds (or the configured crash window in `~/.config/lightxdm/crash-window`, from 30 to 300 seconds), it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. Run `bash install.sh --crash-window <seconds|default>` (`lightxdm-install` with the package; `30-300` writes `~/.config/lightxdm/crash-window` and `default` removes it, without `sudo`, standalone with optional `--dry-run` or combined with install / `--install-session`; see [cli-reference.md](cli-reference.md)) to raise the window when a desktop crashes more than 10 seconds after starting (so three starts no longer fit in 30 seconds). The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 30 to 300 under real `~/.config` and `~/.config/lightxdm` directories; anything else (including a file under a symlinked `~/.config` or `~/.config/lightxdm`) prints `TTY1 crash window ignored: ...` on stderr and falls back to 30 seconds. `install.sh --status` shows `Crash window: <n> s (<file>)` (or `ignored` / `unknown`, omitted when absent) and `Recent TTY1 launch attempts (<window>s): <n>` (`--status --json` adds `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts` while keeping `tty1.recent_launch_attempts_30s` at 30 seconds), and `--doctor` uses the configured window in its `Auto-start status` warning and adds a `Crash window` warning with a remedy when `~/.config/lightxdm/crash-window` is ignored. `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`, `--resume-autostart` and `--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
 
 You can also create the marker manually as your user from another TTY or SSH:
 ```sh

@@ -1294,6 +1294,66 @@ else
   fail ".bash_profile invalid crash-window:$profile_window_bad_detail"
 fi
 
+# A crash-window file under a symlinked ~/.config or ~/.config/lightxdm is skipped with a warning (30s fallback);
+# a symlinked parent without crash-window produces no warning.
+profile_window_sym_parent_warn="TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s."
+profile_window_sym_dir="$TMP_DIR/bash_profile/window-symlink-parent"
+rm -rf "$profile_window_sym_dir" "$profile_attempts" "$profile_home/.config/lightxdm"
+mkdir -p "$profile_window_sym_dir/lightxdm"
+printf '60\n' >"$profile_window_sym_dir/lightxdm/crash-window"
+ln -s "$profile_window_sym_dir/lightxdm" "$profile_home/.config/lightxdm"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+run_tty1_profile
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" &&
+  "$(cat "$profile_home/profile.err")" == "$profile_window_sym_parent_warn" &&
+  ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+  pass ".bash_profile warns and uses 30s when crash-window sits under a symlinked ~/.config/lightxdm"
+else
+  fail ".bash_profile crash-window under symlinked ~/.config/lightxdm (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+rm -rf "$profile_home/.config" "$profile_attempts"
+ln -s "$profile_window_sym_dir" "$profile_home/.config"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+run_tty1_profile
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" &&
+  "$(cat "$profile_home/profile.err")" == "$profile_window_sym_parent_warn" &&
+  ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+  pass ".bash_profile warns and uses 30s when crash-window sits under a symlinked ~/.config"
+else
+  fail ".bash_profile crash-window under symlinked ~/.config (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+rm -f "$profile_window_sym_dir/lightxdm/crash-window"
+profile_window_sym_absent_ok=1
+profile_window_sym_absent_detail=""
+for profile_window_sym_case in config lightxdm; do
+  rm -rf "$profile_home/.config" "$profile_attempts"
+  if [[ "$profile_window_sym_case" == config ]]; then
+    ln -s "$profile_window_sym_dir" "$profile_home/.config"
+  else
+    mkdir -p "$profile_home/.config"
+    ln -s "$profile_window_sym_dir/lightxdm" "$profile_home/.config/lightxdm"
+  fi
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 45))" "$((profile_now - 30))" "$((profile_now - 15))" >"$profile_attempts"
+  run_tty1_profile
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" || -n "$output" ||
+    -s "$profile_home/profile.err" || -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    profile_window_sym_absent_ok=0
+    profile_window_sym_absent_detail+=" [$profile_window_sym_case status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")]"
+  fi
+done
+rm -rf "$profile_home/.config" "$profile_window_sym_dir" "$profile_attempts"
+mkdir -p "$profile_home/.config/lightxdm"
+if [[ $profile_window_sym_absent_ok -eq 1 ]]; then
+  pass ".bash_profile stays quiet when a symlinked ~/.config or ~/.config/lightxdm has no crash-window"
+else
+  fail ".bash_profile symlinked parent without crash-window:$profile_window_sym_absent_detail"
+fi
+
 # A session wrapper that fails at once still trips the pause: each login records its attempt before the wrapper runs.
 rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
 cat >"$profile_wrapper" <<'EOF'
