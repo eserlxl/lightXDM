@@ -2603,10 +2603,10 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 #### `install_main` option parsing (extracted)
 
-- **Layout:** `install_main` opens with 55 `local` lines (`install.sh:2094-2149`, declaring 63
+- **Layout:** `install_main` opens with 56 `local` lines (`install.sh:2094-2150`, declaring 64
   variables): the 37 option variables `parse_install_args` sets directly, `seen_opts` (populated
   through `record_seen_opt`), `usage`, `argument_count=$#`, mode/install state, the five
-  hoisted shell-hook summary locals, and the `run_install_mode` hand-off locals (`:2149`). It then calls `parse_install_args "$@"` (`install.sh:686-1139`),
+  hoisted shell-hook summary locals, and the `run_install_mode` hand-off locals (`:2149-2150`, including `mode_cmd`). It then calls `parse_install_args "$@"` (`install.sh:686-1139`),
   which holds the `while [[ $# -gt 0 ]]; case "$1"` loop of 452 lines (including the `--help`
   heredoc) and calls `record_seen_opt "$opt"` after `esac`. Post-parse validation follows
   (`--set-owner` argument count, `--json` and `--gpg-ssh` pairings). After the parse,
