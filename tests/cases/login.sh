@@ -1552,13 +1552,15 @@ EOF
   IFS= read -r -t 10 -u "${COPROC[0]}" ready && [[ "$ready" == ready ]] || return 1
 
   expect_busy() {
-    if out="$("${fixture[@]}" TEST_DM=gdm.service "$@" 2>&1)" || [[ "$out" != *"Machine login configuration is busy"* ]]; then
+    # The refusal must be the whole output: a writer that logs it and then carries on
+    # (such as --update falling through into the live install) must fail here.
+    if out="$("${fixture[@]}" TEST_DM=gdm.service "$@" 2>&1)" || [[ "$out" != "=> Machine login configuration is busy. Retry the command." ]]; then
       echo "Expected busy from $*: $out"
       return 1
     fi
   }
   expect_busy "${install[@]}" --de gnome --no-packages --no-keyring || return 1
-  expect_busy "${install[@]}" --update || return 1
+  expect_busy "${install[@]}" --update </dev/null || return 1
   expect_busy "${install[@]}" --fix --de gnome || return 1
   expect_busy "${install[@]}" --pam-only --de gnome || return 1
   expect_busy "${install[@]}" --login-mode autologin || return 1

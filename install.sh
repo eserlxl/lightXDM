@@ -1479,98 +1479,10 @@ apply_install() {
   trap - EXIT
 }
 
-install_main() {
-  local DESKTOP_USER="$DESKTOP_USER" set_owner=""
-  local installing_template=""
-  local display_manager_disabled=0
-  local de=""
-  local de_specified=0
-  local list_only=0
-  local dry_run=0
-  local non_interactive=0
-  local no_packages=0
-  local no_keyring=0
-  local keyring=""
-  local check_keyring=""
-  local verify_session=0
-  local sync_env=0
-  local session_log=0
-  local argument_count=$#
-  local -a seen_opts=()
-  local no_polkit_rule=0
-  local install_login=""
-  local update=0
-  local status_only=0
-  local json_output=0
-  local list_sessions=0
-  local shell_snippet=""
-  local setup_shell=""
-  local setup_gpg=""
-  local gpg_ssh=0
-  local gpg_replace_pinentry=0
-  local autostart_delay=""
-  local crash_window=""
-  local session_journal=""
-  # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
-  local -A gpg_edit
-  local preflight_only=0
-  local guided=0
-  local doctor_only=0
-  local recover=0
-  local resume_autostart=0
-  local fix_mode=0
-  local init_template=0
-  local wayland=0
-  local uwsm=0
-  local from_session=""
-  local install_session=""
-  local install_session_wayland=0
-  local install_session_dest=""
-  local install_session_template_exists=0
-  local INSTALL_SESSION_GNOME_TEMPLATE=""
-  local pam_only=0
-  local take_pacnew=0
-  local pam_only_saved=0
-  local login_mode=""
-  local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
-  local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-
-  parse_install_args "$@"
-
-  if [[ -n "$set_owner" ]]; then
-    if [[ $argument_count -ne $((2 + dry_run)) ]]; then
-      log "--set-owner takes only the account name and optional --dry-run."
-      return 1
-    fi
-    set_machine_owner "$set_owner" "$dry_run"
-    return
-  fi
-
-  if [[ $json_output -eq 1 && $status_only -eq 0 && $preflight_only -eq 0 && $doctor_only -eq 0 && $list_sessions -eq 0 && -z "$check_keyring" && $verify_session -eq 0 ]]; then
-    log "--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."
-    echo "$usage" >&2
-    exit 1
-  fi
-
-  if [[ $gpg_ssh -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
-    log "--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
-    echo "$usage" >&2
-    exit 1
-  fi
-
-  if [[ $gpg_replace_pinentry -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
-    log "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
-    echo "$usage" >&2
-    exit 1
-  fi
-
-  # PAM and login modes check the home below when they need user state.
-  # Other modes follow a trusted link here so diagnostics also see the real home.
-  if [[ $pam_only -eq 0 && -z "$login_mode" ]]; then
-    follow_home_link || true
-  fi
-
+# Dispatch exclusive/standalone modes and validate option combinations, reading and writing
+# install_main's and main's locals through dynamic scope. Returns 0 when handled (status in
+# mode_rc), 1 to continue install, or 2 for recursive --update/--guided hand-off.
+run_install_mode() {
   if [[ $status_only -eq 1 ]]; then
     if ! only_options_seen --status --json; then
       log "--status cannot be combined with any other option."
@@ -1578,9 +1490,9 @@ install_main() {
       exit 1
     fi
     if [[ $json_output -eq 1 ]]; then
-      show_install_status --json
+      show_install_status --json || mode_rc=$?
     else
-      show_install_status
+      show_install_status || mode_rc=$?
     fi
     return 0
   fi
@@ -1592,9 +1504,9 @@ install_main() {
       exit 1
     fi
     if [[ $json_output -eq 1 ]]; then
-      list_desktop_sessions --json
+      list_desktop_sessions --json || mode_rc=$?
     else
-      list_desktop_sessions
+      list_desktop_sessions || mode_rc=$?
     fi
     return 0
   fi
@@ -1605,8 +1517,8 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    print_shell_snippet "$shell_snippet"
-    return
+    print_shell_snippet "$shell_snippet" || mode_rc=$?
+    return 0
   fi
 
   if [[ $preflight_only -eq 1 ]]; then
@@ -1615,13 +1527,12 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    local preflight_status=0
     if [[ $json_output -eq 1 ]]; then
-      run_preflight --json || preflight_status=$?
+      run_preflight --json || mode_rc=$?
     else
-      run_preflight || preflight_status=$?
+      run_preflight || mode_rc=$?
     fi
-    return "$preflight_status"
+    return 0
   fi
 
   if [[ $doctor_only -eq 1 ]]; then
@@ -1630,13 +1541,12 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    local doctor_status=0
     if [[ $json_output -eq 1 ]]; then
-      run_doctor --json || doctor_status=$?
+      run_doctor --json || mode_rc=$?
     else
-      run_doctor || doctor_status=$?
+      run_doctor || mode_rc=$?
     fi
-    return "$doctor_status"
+    return 0
   fi
 
   if [[ $recover -eq 1 ]]; then
@@ -1660,9 +1570,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local recover_status=0
-    run_recover "$de" "$dry_run" "$setup_shell" || recover_status=$?
-    return "$recover_status"
+    run_recover "$de" "$dry_run" "$setup_shell" || mode_rc=$?
+    return 0
   fi
 
   if [[ $resume_autostart -eq 1 ]]; then
@@ -1676,9 +1585,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local resume_autostart_status=0
-    run_resume_autostart "$dry_run" || resume_autostart_status=$?
-    return "$resume_autostart_status"
+    run_resume_autostart "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ $fix_mode -eq 1 ]]; then
@@ -1697,9 +1605,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local fix_status=0
-    run_fix "$de" "$dry_run" "$non_interactive" || fix_status=$?
-    return "$fix_status"
+    run_fix "$de" "$dry_run" "$non_interactive" || mode_rc=$?
+    return 0
   fi
 
   if [[ $update -eq 1 ]]; then
@@ -1716,7 +1623,7 @@ install_main() {
       log "Do not run --dotfile-updates $dotfile_updates as root or with sudo; run it as the user who logs in."
       exit 1
     fi
-    plan_install_owner 0 "$dry_run" || return 1
+    plan_install_owner 0 "$dry_run" || { mode_rc=1; return 0; }
     if [[ $dry_run -eq 0 && ( $EUID -eq 0 || $shared_login -eq 1 ) ]]; then
       check_root || exit $?
     fi
@@ -1744,11 +1651,11 @@ install_main() {
       sudo_ready=1
     fi
     if [[ $shared_login -eq 1 ]]; then
-      start_update_run "$dry_run"
+      start_update_run "$dry_run" || { mode_rc=$?; return 0; }
     else
       UPDATE_RUN=1
     fi
-    local saved_output saved_args=()
+    local saved_output
     saved_output="$(saved_install_args "$dry_run")" || exit 1
     mapfile -t saved_args <<<"$saved_output"
     if [[ $dry_run -eq 1 ]]; then
@@ -1758,32 +1665,9 @@ install_main() {
       saved_args+=(--non-interactive)
     fi
     log "Updating with the saved choices: ${saved_args[*]}"
-    local update_dotfile_action="$dotfile_updates" update_status=0
+    update_dotfile_action="$dotfile_updates"
     dotfile_updates=""
-    if [[ -z "$update_dotfile_action" ]]; then
-      install_main "${saved_args[@]}"
-      return
-    fi
-    local update_had_errexit=0
-    if [[ $- == *e* ]]; then
-      update_had_errexit=1
-    fi
-    set +e
-    (
-      [[ $update_had_errexit -eq 0 ]] || set -e
-      install_main "${saved_args[@]}"
-    )
-    update_status=$?
-    [[ $update_had_errexit -eq 0 ]] || set -e
-    if [[ $update_status -ne 0 ]]; then
-      return "$update_status"
-    fi
-    if [[ $dry_run -eq 1 ]]; then
-      printf 'Dotfile updates (--dotfile-updates %s; dry run): files marked "stays: your own edits" above would join this review once written.\n' "$update_dotfile_action"
-    fi
-    local dotfile_updates_status=0
-    run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?
-    return "$dotfile_updates_status"
+    return 2
   fi
   if [[ -n "$check_keyring" ]]; then
     if [[ $argument_count -ne $((2 + json_output)) ]]; then
@@ -1862,8 +1746,7 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    run_guided_wizard "$dry_run"
-    return
+    return 2
   fi
 
   if [[ -n "$login_mode" ]]; then
@@ -1888,9 +1771,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local login_mode_status=0
-    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" || login_mode_status=$?
-    return "$login_mode_status"
+    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$dotfile_updates" ]]; then
@@ -1900,9 +1782,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local dotfile_updates_status=0
-    run_dotfile_updates "$dotfile_updates" "$dry_run" || dotfile_updates_status=$?
-    return "$dotfile_updates_status"
+    run_dotfile_updates "$dotfile_updates" "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$from_session" ]]; then
@@ -1957,7 +1838,7 @@ install_main() {
     # desktop can get its GNOME session type from saved choices or a home template.
     if [[ $no_keyring -eq 0 ]] || ! is_builtin_de_id "$de"; then
       check_home_dir_safe || exit 1
-      plan_install_owner 0 "$dry_run" || return 1
+      plan_install_owner 0 "$dry_run" || { mode_rc=1; return 0; }
       # The saved desktop still works after its session template is gone.
       if [[ $de_specified -eq 0 ]]; then
         de="$(saved_install_de)" || exit 1
@@ -2000,8 +1881,8 @@ install_main() {
       echo "$usage" >&2
       exit 1
     fi
-    init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"
-    exit $?
+    init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm" || exit $?
+    exit 0
   fi
 
   if [[ -n "$install_session" ]]; then
@@ -2071,9 +1952,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local setup_shell_status=0
-    apply_shell_hook "$setup_shell" "$dry_run" || setup_shell_status=$?
-    return "$setup_shell_status"
+    apply_shell_hook "$setup_shell" "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ "$setup_shell" == "remove" ]]; then
@@ -2093,10 +1973,9 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" "$gpg_replace_pinentry" || return 1
-    local setup_gpg_status=0
-    apply_gpg_setup gpg_edit "$dry_run" || setup_gpg_status=$?
-    return "$setup_gpg_status"
+    validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" "$gpg_replace_pinentry" || { mode_rc=1; return 0; }
+    apply_gpg_setup gpg_edit "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$autostart_delay" && $de_specified -eq 0 ]]; then
@@ -2110,9 +1989,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local autostart_delay_status=0
-    apply_autostart_delay "$autostart_delay" "$dry_run" || autostart_delay_status=$?
-    return "$autostart_delay_status"
+    apply_autostart_delay "$autostart_delay" "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$crash_window" && $de_specified -eq 0 ]]; then
@@ -2126,9 +2004,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local crash_window_status=0
-    apply_crash_window "$crash_window" "$dry_run" || crash_window_status=$?
-    return "$crash_window_status"
+    apply_crash_window "$crash_window" "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$session_journal" && $de_specified -eq 0 ]]; then
@@ -2142,9 +2019,8 @@ install_main() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    local session_journal_status=0
-    apply_session_journal "$session_journal" "$dry_run" || session_journal_status=$?
-    return "$session_journal_status"
+    apply_session_journal "$session_journal" "$dry_run" || mode_rc=$?
+    return 0
   fi
 
   if [[ -n "$setup_gpg" ]]; then
@@ -2200,9 +2076,9 @@ install_main() {
     fi
     if is_builtin_de_id "$de"; then
       if [[ $no_keyring -eq 1 ]]; then
-        list_packages "$de" --no-keyring
+        list_packages "$de" --no-keyring || exit $?
       else
-        list_packages "$de"
+        list_packages "$de" || exit $?
       fi
       exit 0
     else
@@ -2210,6 +2086,139 @@ install_main() {
       exit 1
     fi
   fi
+
+  return 1
+}
+
+install_main() {
+  local DESKTOP_USER="$DESKTOP_USER" set_owner=""
+  local installing_template=""
+  local display_manager_disabled=0
+  local de=""
+  local de_specified=0
+  local list_only=0
+  local dry_run=0
+  local non_interactive=0
+  local no_packages=0
+  local no_keyring=0
+  local keyring=""
+  local check_keyring=""
+  local verify_session=0
+  local sync_env=0
+  local session_log=0
+  local argument_count=$#
+  local -a seen_opts=()
+  local no_polkit_rule=0
+  local install_login=""
+  local update=0
+  local status_only=0
+  local json_output=0
+  local list_sessions=0
+  local shell_snippet=""
+  local setup_shell=""
+  local setup_gpg=""
+  local gpg_ssh=0
+  local gpg_replace_pinentry=0
+  local autostart_delay=""
+  local crash_window=""
+  local session_journal=""
+  # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
+  local -A gpg_edit
+  local preflight_only=0
+  local guided=0
+  local doctor_only=0
+  local recover=0
+  local resume_autostart=0
+  local fix_mode=0
+  local init_template=0
+  local wayland=0
+  local uwsm=0
+  local from_session=""
+  local install_session=""
+  local install_session_wayland=0
+  local install_session_dest=""
+  local install_session_template_exists=0
+  local INSTALL_SESSION_GNOME_TEMPLATE=""
+  local pam_only=0
+  local take_pacnew=0
+  local pam_only_saved=0
+  local login_mode=""
+  local dotfile_updates=""
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
+
+  parse_install_args "$@"
+
+  if [[ -n "$set_owner" ]]; then
+    if [[ $argument_count -ne $((2 + dry_run)) ]]; then
+      log "--set-owner takes only the account name and optional --dry-run."
+      return 1
+    fi
+    set_machine_owner "$set_owner" "$dry_run"
+    return
+  fi
+
+  if [[ $json_output -eq 1 && $status_only -eq 0 && $preflight_only -eq 0 && $doctor_only -eq 0 && $list_sessions -eq 0 && -z "$check_keyring" && $verify_session -eq 0 ]]; then
+    log "--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."
+    echo "$usage" >&2
+    exit 1
+  fi
+
+  if [[ $gpg_ssh -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
+    log "--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
+    echo "$usage" >&2
+    exit 1
+  fi
+
+  if [[ $gpg_replace_pinentry -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
+    log "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
+    echo "$usage" >&2
+    exit 1
+  fi
+
+  # PAM and login modes check the home below when they need user state.
+  # Other modes follow a trusted link here so diagnostics also see the real home.
+  if [[ $pam_only -eq 0 && -z "$login_mode" ]]; then
+    follow_home_link || true
+  fi
+
+  run_install_mode || mode_dispatch=$?
+  case "$mode_dispatch" in
+    0)
+      return "$mode_rc"
+      ;;
+    2)
+      if [[ $guided -eq 1 ]]; then
+        run_guided_wizard "$dry_run"
+        return
+      fi
+      if [[ -z "$update_dotfile_action" ]]; then
+        install_main "${saved_args[@]}"
+        return
+      fi
+      local update_status=0 update_had_errexit=0
+      if [[ $- == *e* ]]; then
+        update_had_errexit=1
+      fi
+      set +e
+      (
+        [[ $update_had_errexit -eq 0 ]] || set -e
+        install_main "${saved_args[@]}"
+      )
+      update_status=$?
+      [[ $update_had_errexit -eq 0 ]] || set -e
+      if [[ $update_status -ne 0 ]]; then
+        return "$update_status"
+      fi
+      if [[ $dry_run -eq 1 ]]; then
+        printf 'Dotfile updates (--dotfile-updates %s; dry run): files marked "stays: your own edits" above would join this review once written.\n' "$update_dotfile_action"
+      fi
+      local dotfile_updates_status=0
+      run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?
+      return "$dotfile_updates_status"
+      ;;
+  esac
 
   if [[ $de_specified -eq 1 && -z "$install_session" && $pam_only_saved -eq 0 ]] && ! is_builtin_de_id "$de"; then
     local custom_template=""
