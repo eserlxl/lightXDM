@@ -460,7 +460,7 @@ lines.
     `if template="$(xinitrc_template "$de" 2>/dev/null)"` branch (`:1154-1170`), so when `$template`
     is missing (`template_source="missing"` at `:1161-1164`), `:1170` exits `1`; Move 5 must end
     `status_collect_template` with explicit `return 0` (matching `doctor_check_boot` in
-    `lib/doctor.sh:408`) so a bare call does not abort under `set -e`. In Move 2 (extracted), the
+    `lib/doctor.sh:617`) so a bare call does not abort under `set -e`. In Move 2 (extracted), the
     `if [[ $json_mode -eq 1 ]]; then ... return 0; fi` wrapper (`:1369-1372`) stays in
     `show_install_status`, calling `status_print_json` (`:777-956`, body `:778-955`, ending on
     `printf '}\n'`). In Move 3 (extracted), `status_print_prose` (`:959-1069`, body `:960-1068`,
@@ -839,7 +839,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
 | `doctor_check_environment` | `run_doctor` | Reads `HOME`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `dm_wait`, `de`, `fix_de_arg`, `expected_mode`, `active_launcher`, `wl`, `xi`); updates `run_doctor`'s `warnings` and scratch `diag_msg` (warn-only; never touches `issues`); calls `diag_record_check`, `diag_system_locale`, `diag_kernel_modules`, `diag_nvidia_drm_modeset`, `session_wrapper_state`, `autostart_delay_state` and `crash_window_state` (`lib/status.sh`), `move_aside_cmd` and `perm_fix` (`lib/paths.sh`), and `check_console_keymap`, `is_wayland_target`, `is_x11_target` and `check_xauthority` (`lib/checks.sh`) |
 | `session_log_source` | `doctor_check_autostart`, `run_session_log` | Reads `HOME`, `XDG_DATA_HOME`; writes caller-local `SESSION_LOG_KIND`, `SESSION_LOG_PATH` and `SESSION_LOG_USER_JOURNAL`; carries `SC2162`; calls `home_target_parent_is_safe` (`lib/paths.sh`) |
 | `run_session_log` | `run_install_mode` (`install.sh`, `--session-log`) | Reads `HOME`, `XDG_DATA_HOME`, `PATH_ISSUE_AT`; scopes `SESSION_LOG_KIND`, `SESSION_LOG_PATH` and `SESSION_LOG_USER_JOURNAL` (`SC2034`) local; calls `check_home_dir_safe` and `home_target_parent_is_safe` (`lib/paths.sh`), `saved_install_de` (`lib/choices.sh`), `xinitrc_template` (`lib/sessions.sh`), `session_log_source`, `crash_window_seconds` (`lib/dotfiles.sh`), `script_cmd` and `log` (`lib/common.sh`), `journalctl` / `tail` |
-| `doctor_check_autostart` | `run_doctor` | Reads `HOME`, `XDG_DATA_HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `de`, `expected_mode`, `active_launcher`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `SESSION_LOG_KIND`, `SESSION_LOG_PATH`, `SESSION_LOG_USER_JOURNAL`, `PAUSE_RESUME` and `PAUSE_FIRST` local; carries two `SC2088` directives; calls `session_log_source`, `diag_record_check`, `perm_fix` (`lib/paths.sh`), `pause_marker_remedy` (`lib/repair.sh`), `session_wrapper_state` (`lib/status.sh`), and `crash_window_seconds`, `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
+| `doctor_check_autostart` | `run_doctor` | Reads `HOME`, `XDG_DATA_HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `de`, `expected_mode`, `active_launcher`, `xi`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `SESSION_LOG_KIND`, `SESSION_LOG_PATH`, `SESSION_LOG_USER_JOURNAL`, `PAUSE_RESUME` and `PAUSE_FIRST` local; carries two `SC2088` directives; calls `session_log_source`, `diag_record_check`, `perm_fix` (`lib/paths.sh`), `pause_marker_remedy` (`lib/repair.sh`), `session_wrapper_state` (`lib/status.sh`), and `crash_window_seconds`, `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
 | `doctor_check_boot` | `run_doctor` | Reads `SCRIPT_DIR`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE`, `HOME`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `home_wait`, `dm_unit_what`, `dm_unit_fix`, `dm_state_bad`, `dm_state_unreadable`, `enabled_dms`, `de`, `fix_de_arg`, `pam_expected`, `keyring_configured`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; keeps `auto_state` and `auto_needs_root` local; carries `SC2088`; ends with explicit `return 0`; calls `diag_tty1_getty`, `diag_record_check`, `linked_unit_file` (`lib/display-managers.sh`), `autologin_note_needs_root` (`lib/status.sh`) and `script_cmd` (`lib/common.sh`) |
 | `keyring_predates_password_change` | `run_doctor` | Reads `HOME`, `XDG_DATA_HOME`; writes caller variables named in `$3`, `$4` and `$5` (`printf -v`) |
 | `doctor_check_login_hooks` | `run_doctor` | Reads `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `recover_cmd`, `home_wait`, `dm_wait`, `de`, `fix_de_arg`, `installed_any`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `SHELL_HOOK_STATUS_*` local; carries three `SC2088` directives; calls `diag_record_check`, `perm_fix` (`lib/paths.sh`), `doc_path` (`lib/common.sh`), `inspect_shell_hook_status` and `managed_shell_hook_is_current` (`lib/status.sh`), and `validate_setup_shell` and `shell_has_tty1_hook` (`lib/shell-hooks.sh`) |
@@ -2710,7 +2710,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 - **Current ranges & interleaving:** five internal `_`-prefixed helpers totaling 170 lines sit in
   two runs interleaved with module source lines and constants in `install.sh:200-387`:
   - **Run 1 (`install.sh:200-250`, 51 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
-    (leading comments at `:200` and `:215`). Callers: `gpg_autostart_file` (`lib/dotfiles.sh:366`),
+    (leading comments at `:200` and `:215`). Callers: `gpg_autostart_file` (`lib/dotfiles.sh:384`),
     `shell_hook_relpath` (`lib/shell-hooks.sh:10-11`) and `_gpg_conf_relpath` (`lib/gpg.sh:12`).
   - **Interleaved (`install.sh:252-259`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
     (`:252-256`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:258-259`).
@@ -2718,7 +2718,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     (leading comment for `_write_managed_fenced_block` at `:349`). Callers:
     `check_shell_hook_path_safe`, `check_shell_hook_markers` and `_write_managed_shell_hook_block`
     (`lib/shell-hooks.sh:303,308,467`), `validate_setup_gpg` and `apply_gpg_setup`
-    (`lib/gpg.sh:144,150,226,255,313`), and `inspect_gpg_setup_status` (`lib/status.sh:571`).
+    (`lib/gpg.sh:217,223,303,325,461,494`), and `inspect_gpg_setup_status` (`lib/status.sh:571`).
   - **Followed by (`install.sh:381-387`):** `. ".../lib/shell-hooks.sh"` (`:381`),
     `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:383-384`), and `. ".../lib/{gpg,login-mode}.sh"`
     (`:386-387`).
