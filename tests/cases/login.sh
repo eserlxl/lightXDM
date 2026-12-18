@@ -1586,6 +1586,90 @@ else
   fail "overlapping machine login commands (output=$output)"
 fi
 
+# A failing start_update_run ends --update (live and --dry-run) with its own
+# exit status before saved choices are replayed or the install path runs.
+update_start_failure_case() (
+  local mode="$1" machine="$TMP_DIR/update-start-failure-$1" setup_out out rc=0
+  local state="$machine/etc/lightxdm" login="$machine/etc/login"
+  local choices="$machine/home/.local/state/lightxdm/install-choices"
+  local pending="$machine/home/.local/state/lightxdm/install-pending"
+  local sudo_log="$machine/sudo.log"
+  local fixture=(env -u SUDO_USER -u SUDO_UID HOME="$machine/home" USER=testuser
+    XDG_STATE_HOME="$machine/home/.local/state"
+    MACHINE_OWNER_FILE="$state/owner-uid" DM_STATE_FILE="$state/disabled-display-managers"
+    LOGIN_FILE="$login" PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" OVERRIDE_DIR="$machine/getty.d"
+    AUTOLOGIN_DROPIN_DIR="$machine/getty.d" DISPLAY_MANAGER_LINK="$machine/display-manager.service"
+    POLKIT_RULE="$machine/polkit" POLKIT_RULE_DEST="$machine/polkit"
+    STUB_LOG="$machine/log" SUDO_LOG="$sudo_log" PATH="$machine/bin:$PATH")
+  mkdir -p "$machine"/{bin,etc,home}
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$login"
+  cat >"$machine/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && ( "${2:-}" == testuser || "${2:-}" == "$EUID" ) ]]; then
+  printf 'testuser:x:%s:1000::%s:/bin/bash\n' "$EUID" "$HOME"
+  exit 0
+fi
+exit 2
+EOF
+  cat >"$machine/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SUDO_LOG"
+if [[ "${1:-}" == -n ]]; then
+  shift
+fi
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+exec "$@"
+EOF
+  cat >"$machine/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$1" in
+  list-unit-files) echo "$TEST_DM enabled" ;;
+  is-enabled) [[ "$2" == "$TEST_DM" || "$2" == getty@tty1.service ]] && echo enabled ;;
+  disable) echo "$2" >>"$STUB_LOG" ;;
+esac
+EOF
+  chmod +x "$machine/bin/getent" "$machine/bin/sudo" "$machine/bin/systemctl"
+  : >"$sudo_log"
+  if ! setup_out="$("${fixture[@]}" TEST_DM=sddm.service bash "$REPO_ROOT/install.sh" --de xfce --no-packages </dev/null 2>&1)"; then
+    echo "setup failed: $setup_out"
+    return 1
+  fi
+  [[ -f "$state/owner-uid" ]] || return 1
+  cp -- "$choices" "$machine/choices.before" || return 1
+  : >"$sudo_log"
+
+  # shellcheck disable=SC2016
+  local update_cmd='source "$1"; start_update_run() { return 7; }; main --update'
+  if [[ "$mode" == dry-run ]]; then
+    update_cmd+=' --dry-run'
+  fi
+  out="$("${fixture[@]}" TEST_DM=gdm.service bash -c "$update_cmd" _ "$REPO_ROOT/install.sh" </dev/null 2>&1)" || rc=$?
+
+  if [[ $rc -ne 7 ||
+    "$out" == *"Updating with the saved choices"* ||
+    "$out" == *"lightXDM install complete!"* ||
+    "$out" == *"Configured the "* ||
+    "$out" == *"Desktop: "* ||
+    "$out" == *"Install choices: "* ||
+    ( "$mode" == dry-run && -s "$sudo_log" ) ||
+    -e "$pending" || -L "$pending" ]] ||
+    grep -Evxq '(-n )?-v' "$sudo_log" ||
+    ! cmp -s -- "$choices" "$machine/choices.before"; then
+    echo "mode=$mode rc=$rc sudo=$(cat "$sudo_log") out=$out"
+    return 1
+  fi
+)
+for update_fail_mode in live dry-run; do
+  if output="$(update_start_failure_case "$update_fail_mode" 2>&1)"; then
+    pass "--update ($update_fail_mode) stops with start_update_run's status without replaying choices or installing"
+  else
+    fail "--update ($update_fail_mode) with failing start_update_run (output=$output)"
+  fi
+done
+
 run_lm_sim_cmd() {
   env -u SUDO_USER \
     HOME="$lm_case/home" \
