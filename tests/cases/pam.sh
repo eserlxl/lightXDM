@@ -434,6 +434,15 @@ if [[ "${PAM_TP_SUDO_FAIL_RESTORE:-0}" == 1 && -n "${LOGIN_FILE:-}" && -n "${PAM
   -e "${PAM_TP_SUDO_LOG}.corrupted" && "${1:-}" == mv && "${!#}" == "$LOGIN_FILE" ]]; then
   exit 1
 fi
+if [[ -n "${PAM_TP_SUDO_MARK_AFTER_MV:-}" && -n "${LOGIN_FILE:-}" &&
+  ! -e "$PAM_TP_SUDO_MARK_AFTER_MV" && "${1:-}" == mv && "${!#}" == "$LOGIN_FILE" ]]; then
+  "$@"
+  rc=$?
+  if [[ $rc -eq 0 ]]; then
+    : >"$PAM_TP_SUDO_MARK_AFTER_MV"
+  fi
+  exit "$rc"
+fi
 if [[ -n "${PAM_TP_SUDO_REWRITE_PACNEW_SRC:-}" && -n "${PAM_TP_SUDO_REWRITE_PACNEW_MARK:-}" &&
   -n "${LOGIN_FILE:-}" && ! -e "$PAM_TP_SUDO_REWRITE_PACNEW_MARK" &&
   "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacnew."* ]]; then
@@ -508,7 +517,7 @@ reset_pam_tp_fixture() {
   write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.3-1"
 }
 
-run_pam_tp_install() {
+run_pam_tp_env() {
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
     HOME="$pam_tp_home" \
     USER="testuser" \
@@ -526,7 +535,11 @@ run_pam_tp_install() {
     STUB_PACMAN_VERSION="${STUB_PACMAN_VERSION-2.41.3-1}" \
     PAM_TP_SUDO_LOG="$pam_tp_sudo_log" \
     PATH="$pam_tp_bin:$STUB_BIN:$PATH" \
-    bash "$REPO_ROOT/install.sh" "$@"
+    "$@"
+}
+
+run_pam_tp_install() {
+  run_pam_tp_env bash "$REPO_ROOT/install.sh" "$@"
 }
 
 # (a) & (i) Clean takeover: login becomes .pacnew + lightXDM lines, mode preserved, .pacnew gone,
@@ -944,6 +957,44 @@ if [[ $pam_tp_j2_rc -eq 1 && -e "$pam_tp_j2_corrupt_mark" && -f "$pam_tp_j2_logi
   pass "--pam-only --take-pacnew reports failed rollback and keeps .pacnew and rollback copy on restore failure"
 else
   fail "--pam-only --take-pacnew post-write rollback failure (rc=$pam_tp_j2_rc out=$pam_tp_j2_out)"
+fi
+
+# (j3) Post-write re-read failure restores previous login file, keeps .pacnew, and exits 1
+reset_pam_tp_fixture
+pam_tp_j3_login="$pam_tp_etc/pam.d/login"
+pam_tp_j3_rollback="$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+pam_tp_j3_pacnew="$pam_tp_etc/pam.d/login.pacnew"
+pam_tp_j3_base="$pam_tp_etc/lightxdm/pam-login-base"
+pam_tp_j3_login_orig="$pam_tp_dir/j3_login_orig"
+pam_tp_j3_pacnew_orig="$pam_tp_dir/j3_pacnew_orig"
+pam_tp_j3_mark="$pam_tp_dir/j3_published.mark"
+pam_tp_j3_tmp="$pam_tp_dir/j3_tmp"
+mkdir -p "$pam_tp_j3_tmp"
+chmod 640 "$pam_tp_j3_login"
+cp -- "$pam_tp_j3_login" "$pam_tp_j3_login_orig"
+cp -- "$pam_tp_j3_pacnew" "$pam_tp_j3_pacnew_orig"
+pam_tp_j3_rc=0
+# shellcheck disable=SC2016  # the bash -c body expands in the child shell
+pam_tp_j3_out="$(
+  TMPDIR="$pam_tp_j3_tmp" \
+    PAM_TP_SUDO_MARK_AFTER_MV="$pam_tp_j3_mark" \
+    run_pam_tp_env bash -c 'source "$1"; eval "orig_$(declare -f read_pam_file)"; read_pam_file() { if [[ -e "$PAM_TP_SUDO_MARK_AFTER_MV" && "$1" == "$LOGIN_FILE" ]]; then return 1; fi; orig_read_pam_file "$@"; }; main --pam-only --take-pacnew --de i3' \
+    _ "$REPO_ROOT/install.sh" </dev/null 2>&1
+)" || pam_tp_j3_rc=$?
+pam_tp_j3_marked=0
+[[ ! -e "$pam_tp_j3_mark" ]] || pam_tp_j3_marked=1
+pam_tp_j3_mode="$(stat -c %a -- "$pam_tp_j3_login")"
+pam_tp_j3_want="ERROR: Post-write check failed (could not re-read $pam_tp_j3_login); restored $pam_tp_j3_login from $pam_tp_j3_rollback and kept $pam_tp_j3_pacnew."
+if [[ $pam_tp_j3_rc -eq 1 && $pam_tp_j3_marked -eq 1 && "$pam_tp_j3_mode" == 640 &&
+  "$pam_tp_j3_out" == *"$pam_tp_j3_want"* &&
+  -f "$pam_tp_j3_rollback" && ! -L "$pam_tp_j3_rollback" &&
+  ! -e "$pam_tp_j3_base" && -z "$(ls -A -- "$pam_tp_j3_tmp")" ]] &&
+  cmp -s -- "$pam_tp_j3_login" "$pam_tp_j3_login_orig" &&
+  cmp -s -- "$pam_tp_j3_pacnew" "$pam_tp_j3_pacnew_orig" &&
+  cmp -s -- "$pam_tp_j3_rollback" "$pam_tp_j3_login_orig"; then
+  pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write re-read failure"
+else
+  fail "--pam-only --take-pacnew post-write re-read failure (rc=$pam_tp_j3_rc mark=$pam_tp_j3_marked mode=$pam_tp_j3_mode tmp=$(ls -A -- "$pam_tp_j3_tmp") out=$pam_tp_j3_out)"
 fi
 
 # (k) --pam-only --take-pacnew --no-keyring --de i3 (non-GNOME, no lines to add) still records pam-login-base
