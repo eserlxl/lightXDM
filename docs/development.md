@@ -1147,6 +1147,375 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
 | `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local |
 
+#### `run_fix` phases (planned)
+
+Status: design only; nothing below is implemented. Line numbers and counts below are from the
+862-line `lib/repair.sh` (where `validate_repair_target_de`..`inspect_fix_pam_state` span `:7-403`,
+with `inspect_fix_pam_state` at `:276-403`, and `run_fix` spans `:406-862`, 457 lines); re-check
+line numbers with `rg -n` before implementing each move (every extraction inserts a function above
+`run_fix` and shrinks `run_fix`).
+
+Splits `run_fix` into two deduplication helpers (`fix_collect_extra_dm_units` and
+`fix_report_xauthority_advice`) and nine named phase functions — five read-only inspectors
+(`fix_inspect_launch_triggers`, `fix_inspect_home_paths`, `fix_inspect_home_dotfiles`,
+`fix_inspect_systemd_state`, `fix_inspect_xauthority`, joining the already-extracted PAM probe
+`inspect_fix_pam_state`), the dry-run plan printer (`fix_print_plan`), and three live apply phases
+(`fix_apply_xauthority`, `fix_apply_home`, `fix_apply_system`) — kept in `lib/repair.sh` right
+before `run_fix` (after `inspect_fix_pam_state` at `:403`). `run_fix` keeps its prelude
+(`:406-421`, 16 lines), the hoisted shared `local` declarations, the five inspector calls plus the
+existing `inspect_fix_pam_state` probe (`:584-586`, 3 lines), the `need_sudo` calculation
+(`:668-673`, 6 lines), the `preview` wrapper around `fix_print_plan` (`:675`, `:740`), the live
+no-op path (`:742-752`, shrinking from 11 to 7 lines after Move 2), the `sudo` authentication and
+re-probe (`:754-778`, shrinking from 25 to 19 lines after Move 1), the three apply phase calls, and
+the final `run_doctor` verification (`:859-862`, 4 lines), shrinking `run_fix` from 457 lines to
+~90 lines.
+
+- **Why kept in `lib/repair.sh`:** Follows the same dynamic-scope pattern as
+  [`run_doctor` check groups (planned)](#run_doctor-check-groups-planned),
+  [`show_install_status` split (planned)](#show_install_status-split-planned) and the named
+  `install_main` phases in [Wave 6 (complete)](#wave-6-complete). Every inspector populates shared
+  locals declared in `run_fix`, and `need_sudo`, `fix_print_plan`, the live no-op and `sudo`
+  re-probe blocks, and the three apply phases read those locals without re-running probes or
+  changing behaviour. Keeping all 11 extracted functions inside `lib/repair.sh` lets both standalone
+  `shellcheck lib/repair.sh` and `shellcheck -x -a install.sh` see every declaration, write, and
+  read in one file with zero new suppressions, instead of dozens of standalone `SC2154`/`SC2034`
+  directives in a second module. It also avoids adding a `lib/` file, a `lint.sh` `scripts=()`
+  entry, or fixture updates.
+- **Per move (`|| return $?`, `set -e`, reused locals & `check_module_docs`):** Define each helper
+  or phase immediately before `run_fix` (moving the block unchanged except for dropping `local` on
+  shared outputs hoisted into `run_fix`), hoist its shared outputs into `run_fix` with their exact
+  current initializers, and call every phase as `phase || return $?`.
+  - **`|| return $?` and `set -e` contract:** In production (`install.sh:1608`), `run_install_mode`
+    invokes `run_fix "$de" "$dry_run" "$non_interactive" || mode_rc=$?`. Being on the left-hand side
+    of `||` disables `set -e` for the entire dynamic extent of `run_fix` and every function it calls,
+    so a bare phase call that returns non-zero would silently fall through into `sudo` or live
+    repairs instead of stopping. Calling every phase as `phase || return $?` propagates any non-zero
+    failure immediately (preserving `xauth_lock_rc` from `fix_apply_xauthority` at `:787` as well as
+    `return 1` exits), and also keeps `set -e` uniformly off inside every phase when direct-source
+    tests call `run_fix` under `install.sh:7`'s `set -e` (`run_fix_unowned_cmd` in
+    `tests/cases/home-files.sh:4278`). Wrap `fix_print_plan` in
+    `if [[ $preview -eq 1 ]]; then fix_print_plan || return $?; return 0; fi` (matching
+    `status_print_json`) and keep `if [[ $shared_login -eq 1 ]]; then fix_inspect_systemd_state || return $?; fi`
+    in `run_fix` (see lint suppressions below).
+  - **Fall-through exit status & explicit `return 0`:** All five inspectors, `fix_apply_home`,
+    `fix_apply_system` and `fix_collect_extra_dm_units` end on `0`-status `if`/`while` compounds,
+    and `fix_print_plan` ends with `return 0` (`:739`). One trap requires an explicit `return 0`:
+    the live Xauthority advice blocks (`:743-747` and `:802-806`) end on
+    `[[ -n "$xauth_advice" ]] && log ...` (`:746`, `:805`), which exits `1` whenever
+    `xauth_has_unrepairable=1` and `check_xauthority` leaves `xauth_advice` empty — and `:802-806`
+    is the final statement of `fix_apply_xauthority`. Ending `fix_report_xauthority_advice` with an
+    explicit `return 0` (matching `doctor_check_boot` in `lib/doctor.sh:617`) guarantees a `0` exit
+    on empty advice or `xauth_has_unrepairable=0` at all three call sites and on
+    `fix_apply_xauthority`'s fall-through tail.
+  - **Reused-name scratch locals:** Five non-shared scratch variables declared in one inspector are
+    reused later in `run_fix` without a second `local`: `fix_dot` (`:536` reused at `:811`),
+    `dm_unit` (`:589` reused at `:732` and `:852`), `dm_state_content` (`:589` reused at `:763`),
+    and `getty_state`/`getty_detail` (`:616` reused at `:834`). Move 6 (`fix_inspect_home_dotfiles`)
+    must add `local fix_dot=""` in `run_fix` ahead of `:811` (moved into `fix_apply_home` in Move 8),
+    and Move 7 (`fix_inspect_systemd_state`) must add `local dm_state_content=""` in `run_fix`'s
+    sudo re-probe (`:763`, stays in `run_fix`), `local dm_unit=""` for `:732` (moved into
+    `fix_print_plan` in Move 11) and `:852` (moved into `fix_apply_system` in Move 10), and
+    `local getty_state="" getty_detail=""` for `:834` (moved into `fix_apply_system` in Move 10).
+    Likewise, `wl` and `xi` (`:424`) are read only by `fix_inspect_home_dotfiles` (`:536-537`), so
+    Move 5 leaves `:424` in `run_fix` and Move 6 pulls it into `fix_inspect_home_dotfiles` as
+    private scratch locals.
+  - **`check_module_docs` (`tests/check_repo_integrity.py`):** Every move must add a row for the new
+    helper or phase to the `lib/repair.sh` table above (caller: `run_fix`, plus later phase callers
+    for the two dedupe helpers) and update the Callers column in `lib/repair.sh` and every other
+    `lib/*.sh` table whose helper moves out of `run_fix`.
+- **Expected lint suppressions:** **Zero new** standalone or `-x -a` suppressions while all 11
+  functions stay in `lib/repair.sh`. Both existing inline directives stay in `run_fix`'s prelude:
+  `SC2034` at `:408` on `UPDATE_RUN`/`display_manager_disabled` and `SC2154` at `:415` on
+  `shared_login`. Keeping the `if [[ $shared_login -eq 1 ]]` guard in `run_fix` around
+  `fix_inspect_systemd_state` (matching `:416` and `:586`) ensures `shared_login` is never
+  referenced above `:415`, where standalone `shellcheck lib/repair.sh` would otherwise emit a new
+  `SC2154` warning. None of the 11 extracted blocks carries an existing directive.
+- **Move order:** The two deduplication helpers first, then the five read-only inspectors (least
+  coupled first, with `fix_inspect_systemd_state` last among the inspectors), then the three live
+  apply phases, then `fix_print_plan` last (once every plan-producing local is already hoisted):
+  1. `fix_collect_extra_dm_units` (dedupe helper for the recorded display-manager unit scan at
+     `:596-605` and `:762-771`, extracting the identical 8-line loop `:598-605` / `:764-771` while
+     each caller keeps its `-f && -r`/`cat` + `check_dm_record_units` `:596-597,:606-608` or
+     `sudo test -f`/`sudo cat || return 1` `:762-763` file read) — takes `dm_state_content` in `$1`,
+     reads `enabled_dms`, appends to `extra_dm_units`, keeps `dm_unit`/`dm_short` local, hoists 0
+     locals, ends on a `0`-status `while` loop.
+  2. `fix_report_xauthority_advice` (dedupe helper for the three Xauthority advice blocks at
+     `:694-700`, `:743-747` and `:802-806`) — takes `print` or `log` in `$1` (default `log`), reads
+     `xauth_has_unrepairable`, calls `check_xauthority xauth_advice || true`, emits via `printf` or
+     `log`, keeps `mode`/`xauth_advice` local, hoists 0 locals, and ends with an explicit
+     `return 0`.
+  3. `fix_inspect_xauthority` (`:631-666`, 36 lines) — smallest, never-failing inspector; reads
+     `expected_mode`, `real_user` and `EUID`; outputs and hoists 10 locals (`xauth_file`,
+     `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`,
+     `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` — all four
+     `XAUTH_*` arrays/scalars stay hoisted in `run_fix` because `clear_xauthority_locks` in
+     `fix_apply_xauthority` writes them via `inspect_xauthority_locks` without declaring them
+     `local`); 0 private scratch locals.
+  4. `fix_inspect_home_paths` (`:478-528`, 51 lines) — reads 0 `run_fix` locals (only `HOME`,
+     `PATH_ISSUE_AT`, `PERM_*`); outputs and hoists 1 local (`gpg_entry`); keeps 5 private scratch
+     locals (`fix_dir`, `fix_msg`, `fix_record`, `fix_record_dir`, `fix_record_parent_rc`).
+  5. `fix_inspect_launch_triggers` (`:423-476`, 54 lines; leaves `:424` `wl`/`xi` in `run_fix` until
+     Move 6) — reads `expected_mode` and `preview`; outputs and hoists 2 locals
+     (`need_home_recover`, `need_shell_hook`); keeps 7 private scratch locals
+     (`SHELL_HOOK_STATUS_*` and `trigger_rc`).
+  6. `fix_inspect_home_dotfiles` (`:530-582`, 53 lines, plus `:424` `wl`/`xi`) — reads `target_de`,
+     `expected_mode`, `gpg_entry` and `need_home_recover`; updates `need_home_recover` (already
+     hoisted in Move 5) and outputs/hoists 2 locals (`missing_gpg`, `need_clear_attempts`); keeps 7
+     private scratch locals (`wl`, `xi`, `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`,
+     `fix_launchers`, `fix_recent_attempts`) and adds `local fix_dot=""` in `run_fix` before `:811`.
+  7. `fix_inspect_systemd_state` (`:588-629`, 42 lines; ~35 after Move 1; `if [[ $shared_login -eq 1 ]]`
+     guard stays in `run_fix`) — reads 0 `run_fix` locals (uses `DM_STATE_FILE` and calls
+     `fix_collect_extra_dm_units`); outputs and hoists 6 locals (`need_getty_unmask`,
+     `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms`,
+     `extra_dm_units`); keeps 3 private scratch locals (`dm_state_content`, `getty_state`,
+     `getty_detail`) and scopes `dm_state_content`, `dm_unit`, `getty_state`, `getty_detail` local
+     in `run_fix` where still used (`:732`, `:763`, `:834`, `:852`).
+  8. `fix_apply_home` (`:808-823`, 16 lines) — smallest apply phase (no `sudo`); reads `target_de`,
+     `need_home_recover`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts` (and dynamic
+     `UPDATE_RUN=0`); 0 downstream outputs, 0 hoisted locals; takes `fix_dot` private.
+  9. `fix_apply_xauthority` (`:780-806`, 27 lines; ~23 after Move 2) — reads `need_xauth_fix`,
+     `xauth_file`, `XAUTH_LOCK_STAMPS`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`,
+     `real_user` and `xauth_has_unrepairable` (via `fix_report_xauthority_advice log`);
+     `clear_xauthority_locks` transiently overwrites `run_fix`'s `XAUTH_LOCK_*`/`XAUTH_STALE_LOCKS`;
+     0 downstream outputs, 0 hoisted locals; keeps `xauth_lock_rc` local and preserves its exit code
+     via `fix_apply_xauthority || return $?`.
+  10. `fix_apply_system` (`:825-857`, 33 lines) — reads `target_de`, `real_user`,
+      `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `need_getty_unmask`,
+      `need_getty_enable`, `need_disable_dms`, `enabled_dms`, `extra_dm_units` (and dynamic
+      `UPDATE_RUN=0`, `display_manager_disabled=0`); updates `need_getty_enable` (consumed at `:842`)
+      and `display_manager_disabled` (via `disable_display_managers`), 0 downstream outputs, 0
+      hoisted locals; takes `getty_state`, `getty_detail` and `dm_unit` private.
+  11. `fix_print_plan` (`:675-740`, 66 lines; 64-line body `:676-739`, ~58 after Move 2;
+      `if [[ $preview -eq 1 ]]` wrapper `:675`, `:740` stays in `run_fix`) — read-only dry-run plan
+      printer reading 24 shared locals plus `LOGIN_FILE` and `DM_STATE_FILE` (and dynamic
+      `UPDATE_RUN=0`, `display_manager_disabled=0`); 0 outputs, 0 hoisted locals; keeps `q_locks`
+      and takes `dm_unit` private.
+
+Fourteen blank separator lines (`:422`, `:477`, `:529`, `:583`, `:587`, `:630`, `:667`, `:674`,
+`:741`, `:753`, `:779`, `:807`, `:824`, `:858`) divide `run_fix` (`:406-862`) into these 15
+contiguous slots (plus the two dedupe helpers factored out of `:598-605`/`:764-771` and
+`:694-700`/`:743-747`/`:802-806`):
+
+| Block / function | Current range | Lines | Outputs written / locals hoisted | Disposition |
+| --- | --- | --- | --- | --- |
+| `fix_collect_extra_dm_units` | `:598-605`, `:764-771` (inside `:596-605`, `:762-771`) | 8 (×2) | Appends enabled recorded units to `extra_dm_units`; hoists 0 | Move 1 (dedupe helper) |
+| `fix_report_xauthority_advice` | `:694-700`, `:743-747`, `:802-806` | 7 / 5 / 5 | None (prints or logs `check_xauthority` advice; explicit `return 0`); hoists 0 | Move 2 (dedupe helper) |
+| `run_fix` prelude | `:406-421` | 16 | Sets `LC_ALL`, `target_de`, `preview`, `non_interactive`, `UPDATE_RUN`, `display_manager_disabled`, `real_user`, `expected_mode` (carries `SC2034` `:408`, `SC2154` `:415`) | Stays in `run_fix` |
+| `fix_inspect_launch_triggers` | `:423-476` (excl. `:424` `wl`/`xi`) | 54 (53) | Outputs & hoists `need_home_recover`, `need_shell_hook` | Move 5 (`\|\| return $?`) |
+| `fix_inspect_home_paths` | `:478-528` | 51 | Outputs & hoists `gpg_entry` | Move 4 (`\|\| return $?`) |
+| `fix_inspect_home_dotfiles` | `:530-582` (plus `:424` `wl`/`xi`) | 53 (54) | Updates `need_home_recover`; outputs & hoists `missing_gpg` (array), `need_clear_attempts` | Move 6 (`\|\| return $?`) |
+| `run_fix` PAM probe | `:584-586` | 3 | Declares `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE`; calls `inspect_fix_pam_state 1` | Stays in `run_fix` |
+| `fix_inspect_systemd_state` | `:588-629` | 42 (~35 post-M1) | Outputs & hoists `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms` (array), `extra_dm_units` (array) | Move 7 (guarded by `shared_login -eq 1`, `\|\| return $?`) |
+| `fix_inspect_xauthority` | `:631-666` | 36 | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (`\|\| return $?`) |
+| `run_fix` `need_sudo` | `:668-673` | 6 | Declares and sets `need_sudo` | Stays in `run_fix` |
+| `fix_print_plan` | `:675-740` (body `:676-739`) | 66 (64-line body, ~58 post-M2) | None (dry-run stdout only; `if [[ $preview -eq 1 ]]` `:675`, `:740` stays in `run_fix`); hoists 0 | Move 11 (`\|\| return $?`) |
+| `run_fix` live no-op path | `:742-752` | 11 (~7 post-M2) | Calls `fix_report_xauthority_advice log` and `run_doctor "" "$target_de"`; returns `$healthy_status` | Stays in `run_fix` |
+| `run_fix` sudo auth & re-probe | `:754-778` | 25 (~19 post-M1) | Runs `check_root`, `authenticate_sudo`, `inspect_fix_pam_state 0`, and `sudo` DM-state re-probe (calling `fix_collect_extra_dm_units`); updates `FIX_*`, `extra_dm_units`, `need_disable_dms` | Stays in `run_fix` |
+| `fix_apply_xauthority` | `:780-806` | 27 (~23 post-M2) | None downstream (`clear_xauthority_locks` writes `run_fix`'s `XAUTH_*`; ends on `fix_report_xauthority_advice log`); hoists 0 | Move 9 (`\|\| return $?`) |
+| `fix_apply_home` | `:808-823` | 16 | None (`run_recover`, `copy_gpg_dotfiles`, `clear_launch_attempt_counters`, `apply_shell_hook`); hoists 0 | Move 8 (`\|\| return $?`) |
+| `fix_apply_system` | `:825-857` | 33 | None downstream (updates `need_getty_enable` internally at `:839` and `display_manager_disabled` via `disable_display_managers`); hoists 0 | Move 10 (`\|\| return $?`) |
+| `run_fix` final `run_doctor` | `:859-862` | 4 | Calls `run_doctor "" "$target_de"` and returns `$doctor_status` | Stays in `run_fix` |
+
+#### `run_fix` dynamic-scope contract
+
+`run_fix` currently holds 69 `local` declarations across 66 unique variable names (`dm_short` is
+declared twice at `:600`, `:766`; `xauth_advice` is declared three times at `:695`, `:744`,
+`:803`). Thirty-three of those names form the shared dynamic-scope contract (12 already declared in
+`run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
+hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
+33 variables `local`; each declares only its own private scratch locals (covering the remaining 33
+unique names across 36 declarations). In addition, `run_fix` itself reads `main`'s `shared_login`
+(`:416`, `:586`, and the `:590` guard kept in `run_fix`) and passes `main`'s `plan_install_owner`
+locals (`install_uid`, `claim_owner`, `claim_pending`, `owner_lock_fd`, `sudo_ready`) through
+dynamic scope.
+
+**`fix_print_plan` (`:676-739`) reads 24 shared locals** (plus `LOGIN_FILE`, `DM_STATE_FILE`, and
+dynamically inherited `LC_ALL`, `UPDATE_RUN=0` and `display_manager_disabled=0`):
+- Prelude (2): `target_de`, `real_user`.
+- `fix_inspect_launch_triggers` (2): `need_home_recover`, `need_shell_hook`.
+- `fix_inspect_home_dotfiles` (2): `missing_gpg`, `need_clear_attempts`.
+- PAM probe (4): `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`,
+  `FIX_NEED_PAM_PROBE`.
+- `fix_inspect_systemd_state` (6): `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`,
+  `need_dm_state_probe`, `enabled_dms`, `extra_dm_units`.
+- `fix_inspect_xauthority` (7): `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`,
+  `xauth_has_unrepairable` (direct at `:677` and via `fix_report_xauthority_advice print` at
+  `:694`), `need_xauth_fix`, `XAUTH_STALE_LOCKS`.
+- `run_fix` `need_sudo` (1): `need_sudo`.
+
+| Local | Current decl | Writer(s) | Reader(s) |
+| --- | --- | --- | --- |
+| `LC_ALL` | `:407` (`LC_ALL=C`, stays) | `run_fix` prelude (`:407`) | Inherited via dynamic scope by all helpers, phases and subcommands (`fix_inspect_home_dotfiles` also prefixes `LC_ALL=C` at `:554`, `:568`) |
+| `target_de` | `:407` (stays) | `run_fix` prelude (`:407`, `:412`) | `run_fix` prelude (`:411`), `fix_inspect_home_dotfiles` (`:531`, `:532`), PAM probe (`:586`), `fix_print_plan` (`:678`, `:681`, `:702`, `:716`, `:719`), no-op (`:748`, `:750`), sudo re-probe (`:758`), `fix_apply_home` (`:809`), `fix_apply_system` (`:826`, `:829`), final `run_doctor` (`:860`) |
+| `preview` | `:407` (stays) | `run_fix` prelude (`:407`) | `run_fix` prelude (`:410`), `fix_inspect_launch_triggers` (`:475`), `run_fix` preview wrapper (`:675`) |
+| `UPDATE_RUN` | `:409` (`UPDATE_RUN=0`, stays; `SC2034` `:408`) | `run_fix` prelude (`:409`) | Read via dynamic scope by `copy_gpg_dotfiles` / `copy_dotfile`, `disable_display_managers` and `record_and_disable_unit` (`fix_print_plan`, `fix_apply_home`, `fix_apply_system`) |
+| `display_manager_disabled` | `:409` (`=0`, stays; `SC2034` `:408`) | `run_fix` prelude (`:409`), `disable_display_managers` (`fix_print_plan` `:730`, `fix_apply_system` `:850`) | Scoped for `disable_display_managers` (`lib/display-managers.sh`) |
+| `real_user` | `:413` (stays) | `run_fix` prelude (`:413`) | PAM probe (`:586`), `fix_inspect_xauthority` (`:654`), `fix_print_plan` (`:687`, `:719`), sudo re-probe (`:756`, `:758`), `fix_apply_xauthority` (`:795`), `fix_apply_system` (`:829`) |
+| `expected_mode` | `:418` (stays) | `run_fix` prelude (`:418`, `:420`) | `fix_inspect_launch_triggers` (`:426`), `fix_inspect_home_dotfiles` (`:537`), `fix_inspect_xauthority` (`:634`) |
+| `need_home_recover` | `:423` (**hoist in Move 5**) | `fix_inspect_launch_triggers` (`:423`, `:426`, `:436`, `:440`, `:447`, `:471`), `fix_inspect_home_dotfiles` (`:560`, `:569`) | `fix_inspect_home_dotfiles` (`:573`, `:577`), `fix_print_plan` (`:676`, `:701`), no-op (`:742`), `fix_apply_home` (`:808`) |
+| `need_shell_hook` | `:423` (**hoist in Move 5**) | `fix_inspect_launch_triggers` (`:423`, `:458`, `:463`) | `fix_inspect_launch_triggers` (`:474`, `:475`), `fix_print_plan` (`:676`, `:702`, `:708`, `:709`), no-op (`:742`), `fix_apply_home` (`:809`, `:820`, `:821`) |
+| `gpg_entry` | `:478` (**hoist in Move 4**) | `fix_inspect_home_paths` (`:479`) | `fix_inspect_home_paths` (`:491`, `:494`), `fix_inspect_home_dotfiles` (`:540`, `:558`) |
+| `missing_gpg` (array) | `:530` (**hoist in Move 6**) | `fix_inspect_home_dotfiles` (`:530`, `:563`) | `fix_print_plan` (`:676`, `:704`), no-op (`:742`), `fix_apply_home` (`:811`) |
+| `need_clear_attempts` | `:576` (**hoist in Move 6**) | `fix_inspect_home_dotfiles` (`:576`, `:580`) | `fix_print_plan` (`:676`, `:705`), no-op (`:742`), `fix_apply_home` (`:817`) |
+| `FIX_NEED_PAM_KEYRING` | `:584` (stays) | PAM probe (`:584`, `inspect_fix_pam_state 1` `:586`), sudo re-probe (`inspect_fix_pam_state 0` `:758`) | `need_sudo` (`:669`), `fix_print_plan` (`:715`), `fix_apply_system` (`:825`) |
+| `FIX_PAM_BACKEND` | `:584` (stays) | PAM probe (`:584`, `inspect_fix_pam_state 1` `:586`), sudo re-probe (`inspect_fix_pam_state 0` `:758`) | `fix_print_plan` (`:716`), `fix_apply_system` (`:826`) |
+| `FIX_NEED_GNOME_PAM` | `:584` (stays) | PAM probe (`:584`, `inspect_fix_pam_state 1` `:586`), sudo re-probe (`inspect_fix_pam_state 0` `:758`) | `need_sudo` (`:669`), `fix_print_plan` (`:718`), `fix_apply_system` (`:828`) |
+| `FIX_NEED_PAM_PROBE` | `:585` (stays) | PAM probe (`:585`, `inspect_fix_pam_state 1` `:586`), sudo re-probe (`inspect_fix_pam_state 0` `:758`) | `need_sudo` (`:669`), `fix_print_plan` (`:712`), sudo re-probe (`:757`) |
+| `need_getty_unmask` | `:588` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:588`, `:619`) | `need_sudo` (`:670`), `fix_print_plan` (`:722`, `:725`), `fix_apply_system` (`:831`) |
+| `need_getty_enable` | `:588` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:588`, `:620`), `fix_apply_system` (`:839`) | `need_sudo` (`:670`), `fix_print_plan` (`:725`), `fix_apply_system` (`:842`) |
+| `need_disable_dms` | `:588` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:588`, `:593`, `:614`), sudo re-probe (`:774`) | `fix_inspect_systemd_state` (`:622`), `need_sudo` (`:670`), `fix_print_plan` (`:728`), `fix_apply_system` (`:846`) |
+| `need_dm_state_probe` | `:588` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:588`, `:610`) | `need_sudo` (`:671`), `fix_print_plan` (`:736`), sudo re-probe (`:760`) |
+| `enabled_dms` (array) | `:589` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:589`, `:591`) | `fix_inspect_systemd_state` (`:592`, `:606`), `fix_collect_extra_dm_units` (`:601`, `:767`), `fix_print_plan` (`:729`), `fix_apply_system` (`:849`) |
+| `extra_dm_units` (array) | `:589` (**hoist in Move 7**) | `fix_inspect_systemd_state` (`:589`), `fix_collect_extra_dm_units` (`:603`, `:769`) | `fix_inspect_systemd_state` (`:606`, `:612`, `:613`), `fix_print_plan` (`:732`), sudo re-probe (`:772`, `:773`), `fix_apply_system` (`:852`) |
+| `xauth_file` | `:631` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:631`, `:635`) | `fix_inspect_xauthority` (`:636-654`), `fix_print_plan` (`:683`, `:685`, `:687`), `fix_apply_xauthority` (`:782-799`) |
+| `xauth_rm_broken` | `:632` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:632`, `:640`) | `fix_inspect_xauthority` (`:663`), `fix_print_plan` (`:682`), `fix_apply_xauthority` (`:788`) |
+| `xauth_chmod` | `:632` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:632`, `:652`) | `fix_inspect_xauthority` (`:663`), `fix_print_plan` (`:684`), `fix_apply_xauthority` (`:791`) |
+| `xauth_chown` | `:632` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:632`, `:655`) | `fix_inspect_xauthority` (`:663`), `need_sudo` (`:671`), `fix_print_plan` (`:686`), `fix_apply_xauthority` (`:791`, `:793`) |
+| `xauth_has_unrepairable` | `:632` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:632`, `:638`, `:644`, `:648`, `:657`, `:661`) | `fix_print_plan` (`:677`), `fix_report_xauthority_advice` (`:694`, `:743`, `:802`) |
+| `need_xauth_fix` | `:632` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:632`, `:664`) | `fix_print_plan` (`:677`), no-op (`:742`), `fix_apply_xauthority` (`:781`) |
+| `XAUTH_LOCK_STAMPS` (array) | `:633` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:633`, `inspect_xauthority_locks` `:636`), `fix_apply_xauthority` (`clear_xauthority_locks` `:782`) | `fix_apply_xauthority` (`:782`) |
+| `XAUTH_LOCK_ADVICE` | `:633` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:633`, `inspect_xauthority_locks` `:636`), `fix_apply_xauthority` (`clear_xauthority_locks` `:782`) | `fix_inspect_xauthority` (`:661`; stays hoisted in `run_fix` so `clear_xauthority_locks` at `:782` never leaks a global) |
+| `XAUTH_LOCK_BUSY` | `:633` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:633`, `inspect_xauthority_locks` `:636`), `fix_apply_xauthority` (`clear_xauthority_locks` `:782`) | `fix_inspect_xauthority` (`:637`; stays hoisted in `run_fix` so `clear_xauthority_locks` at `:782` never leaks a global) |
+| `XAUTH_STALE_LOCKS` (array) | `:633` (**hoist in Move 3**) | `fix_inspect_xauthority` (`:633`, `inspect_xauthority_locks` `:636`), `fix_apply_xauthority` (`clear_xauthority_locks` `:782`) | `fix_inspect_xauthority` (`:663`), `fix_print_plan` (`:689`, `:691`) |
+| `need_sudo` | `:668` (stays) | `run_fix` `need_sudo` (`:668`, `:672`) | `fix_print_plan` (`:676`), no-op (`:742`), sudo re-probe (`:754`) |
+
+- **Single-phase / private scratch locals not hoisted to `run_fix` (33 unique names across 36
+  existing declarations, plus re-scoped locals for reused names):**
+  - `run_fix` staying blocks (6 existing + 1 re-scoped in Move 7): `non_interactive` (`:407`, read
+    only at `:756`), `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` (`:409`), `template` (`:418`, read only
+    at `:419`), `healthy_status` (`:749`), `doctor_status` (`:859`), plus `dm_state_content`
+    re-scoped inside the sudo re-probe (`:763`) in Move 7.
+  - `fix_collect_extra_dm_units` (Move 1): `dm_state_content` (`$1`), `dm_unit`, `dm_short` (`:600`,
+    `:766`).
+  - `fix_report_xauthority_advice` (Move 2): `mode` (`${1:-log}`), `xauth_advice` (`:695`, `:744`,
+    `:803`).
+  - `fix_inspect_xauthority` (Move 3): none.
+  - `fix_inspect_home_paths` (Move 4, 5): `fix_dir`, `fix_msg` (`:478`), `fix_record`,
+    `fix_record_dir`, `fix_record_parent_rc` (`:499`).
+  - `fix_inspect_launch_triggers` (Move 5, 7): `SHELL_HOOK_STATUS_LOGIN_SHELL`,
+    `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH` (`:428`), `SHELL_HOOK_STATUS_DISPLAY`,
+    `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT` (`:429`), `trigger_rc` (`:438`).
+  - `fix_inspect_home_dotfiles` (Move 6, 7): `wl`, `xi` (moved from `:424`), `active_gpg_helper`,
+    `inactive_gpg_helper` (`:530`), `fix_dot`, `fix_launchers` (`:536`), `fix_recent_attempts`
+    (`:576`).
+  - `fix_inspect_systemd_state` (Move 7, 3): `dm_state_content` (`:589`), `getty_state`,
+    `getty_detail` (`:616`).
+  - `fix_apply_home` (Move 8, 1 re-scoped): `fix_dot` (reused at `:811`, re-scoped in Move 6 and
+    moved here in Move 8).
+  - `fix_apply_xauthority` (Move 9, 1): `xauth_lock_rc` (`:780`).
+  - `fix_apply_system` (Move 10, 3 re-scoped): `getty_state`, `getty_detail` (reused at `:834`),
+    `dm_unit` (reused at `:852`) — all three re-scoped in Move 7 and moved here in Move 10.
+  - `fix_print_plan` (Move 11, 1 existing + 1 re-scoped): `q_locks` (`:690`), `dm_unit` (reused at
+    `:732`, re-scoped in Move 7 and moved here in Move 11).
+
+#### `run_fix` follow-up items
+
+Ordered; one item per move. Line numbers below are from the 862-line `lib/repair.sh`; re-check them
+with `rg -n` before implementing each move (every earlier extraction inserts a function above
+`run_fix` and shrinks `run_fix`).
+
+```text
+- [ ] Extract fix_collect_extra_dm_units helper inside lib/repair.sh
+  - Mode: code
+  - Rationale: Deduplicates the recorded display-manager unit scan loop repeated across `run_fix`'s read-only systemd inspection and post-sudo `DM_STATE_FILE` re-probe before extracting `fix_inspect_systemd_state`.
+  - Evidence: lib/repair.sh:596-605 and :762-771 both read `DM_STATE_FILE` into `dm_state_content` and run the identical 8-line `while IFS= read -r dm_unit ... done < <(recorded_dm_units "$dm_state_content")` scan (:598-605 and :764-771) reading `enabled_dms` and appending enabled recorded units to `extra_dm_units`; `:596-597` also feeds `check_dm_record_units "$dm_state_content"` (:607) and pairs with `elif` (:609), while `:762-763` uses `sudo test -f` and `sudo cat || return 1`, so each caller keeps its file read and passes `"$dm_state_content"` as `$1`.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; define `fix_collect_extra_dm_units` before `run_fix` (after `inspect_fix_pam_state` at :403) taking `local dm_state_content="$1" dm_unit="" dm_short=""` and running the :598-605 `while` scan loop against `run_fix`'s `enabled_dms` and `extra_dm_units` (0 hoisted locals; ends on a `0`-status `while` loop); replace :598-605 and :764-771 in `run_fix` with `fix_collect_extra_dm_units "$dm_state_content"` (keeping `dm_unit` and `dm_state_content` on :589 for now because :732, :763 and :852 still use them). In docs/development.md, add a `fix_collect_extra_dm_units` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_collect_extra_dm_units` on `recorded_dm_units` (`lib/display-managers.sh`), and mark this item done.
+  - Acceptance: Read-only and post-sudo recorded display-manager scanning (`--fix --dry-run` and live `--fix`), including re-enabled recorded units outside `DM_LIST` and unreadable `DM_STATE_FILE` parent directories, passes unchanged in tests/cases/home-files.sh (:3266-3355), tests/cases/diagnostics.sh (:3499-3522) and tests/cases/packages.sh (:3992-4249); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_report_xauthority_advice helper inside lib/repair.sh
+  - Mode: code
+  - Rationale: Deduplicates the three repeated Xauthority manual-action advice blocks (`printf` in preview, `log` in live no-op and live apply) and removes the exit-1 tail trap (`[[ -n "$xauth_advice" ]] && log ...`) before extracting `fix_apply_xauthority` and `fix_print_plan`.
+  - Evidence: lib/repair.sh:694-700 (preview `printf`), :743-747 (live no-op `log`) and :802-806 (live apply `log`) repeat `if [[ $xauth_has_unrepairable -eq 1 ]]; then local xauth_advice=""; check_xauthority xauth_advice || true; ...; fi`; :746 and :805 exit 1 when `$xauth_advice` is empty, which would abort `fix_apply_xauthority || return $?` once :780-806 moves out.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; define `fix_report_xauthority_advice` before `run_fix` taking `local mode="${1:-log}" xauth_advice=""`, returning `0` early unless `xauth_has_unrepairable -eq 1`, running `check_xauthority xauth_advice || true`, emitting `printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"` when `mode == print` or `log "Xauthority: manual action needed — $xauth_advice"` otherwise when `-n "$xauth_advice"`, and ending with an explicit `return 0` (0 hoisted locals); replace :694-700 with `fix_report_xauthority_advice print` and :743-747 and :802-806 with `fix_report_xauthority_advice log`. In docs/development.md, add a `fix_report_xauthority_advice` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_report_xauthority_advice` on `check_xauthority` (`lib/checks.sh`), and mark this item done.
+  - Acceptance: All unrepairable Xauthority advice paths (preview `printf`, live no-op `log` and live repair `log`, including spaces, lock directories, directories, foreign-owner custom paths and symlinks) in tests/cases/home-files.sh (:4315-4489) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_inspect_xauthority inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the smallest, never-failing read-only inspector first (36 lines, 0 private scratch locals, 0 directives, no reused-name local traps).
+  - Evidence: lib/repair.sh:631-666 (36 lines) reads `expected_mode`, `real_user` and `EUID`, writes 10 shared locals (`xauth_file` :631, `xauth_rm_broken`/`xauth_chmod`/`xauth_chown`/`xauth_has_unrepairable`/`need_xauth_fix` :632, and `XAUTH_LOCK_STAMPS`/`XAUTH_LOCK_ADVICE`/`XAUTH_LOCK_BUSY`/`XAUTH_STALE_LOCKS` :633 — all four `XAUTH_*` must stay hoisted in `run_fix` because `clear_xauthority_locks` at :782 overwrites them via `inspect_xauthority_locks`), and ends on a `0`-status `if`/`fi` (:634-666); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; keep `local xauth_file=""`, `local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0` and `local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()` hoisted in `run_fix`; move lib/repair.sh:634-666 unchanged into `fix_inspect_xauthority` defined before `run_fix`; call `fix_inspect_xauthority || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_xauthority` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_inspect_xauthority` alongside `run_fix` on `xauthority_can_chown`, `xauthority_file_is_owned` and `xauthority_permissions_ok` (`lib/checks.sh`, still called in live apply until Move 9), replace `run_fix` with `fix_inspect_xauthority` on `inspect_xauthority_locks` and `resolve_xauthority_file` (`lib/checks.sh`), and mark this item done.
+  - Acceptance: All X11 and Wayland Xauthority inspection cases (broken symlinks, stale/busy/orphan locks, chmod, unowned chown via `run_fix_unowned_cmd`, unrepairable dirs/symlinks/non-regular locks, and Wayland no-op) in tests/cases/home-files.sh (:4061-4510) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_inspect_home_paths inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the 51-line `~/.config`, GPG autostart parent and `installed-dotfiles` safety inspector with zero `run_fix`-local inputs and only one hoisted output (`gpg_entry`).
+  - Evidence: lib/repair.sh:478-528 (51 lines) reads `HOME`, `PATH_ISSUE_AT` and `PERM_*` (0 `run_fix` locals), sets `gpg_entry` (:478-479, read downstream at :540 and :558), keeps `fix_dir`, `fix_msg`, `fix_record`, `fix_record_dir` and `fix_record_parent_rc` private, returns 1 on every unsafe/unsearchable/unreadable path, and ends on a `0`-status `if`/`elif`/`fi` (:506-528); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; hoist `local gpg_entry=""` into `run_fix`; move lib/repair.sh:478-528 into `fix_inspect_home_paths` defined before `run_fix` (dropping `gpg_entry` from :478 while keeping `fix_dir`, `fix_msg`, `fix_record`, `fix_record_dir` and `fix_record_parent_rc` local); call `fix_inspect_home_paths || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_home_paths` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_inspect_home_paths` alongside `run_fix` on `perm_fix` (`lib/paths.sh`, still called at :542 until Move 6), replace `run_fix` with `fix_inspect_home_paths` on `symlinked_state_remedy` (`lib/choices.sh`), `script_cmd` (`lib/common.sh`), `dotfile_record_file` and `gpg_autostart_file` (`lib/dotfiles.sh`), and `check_dotfile_dir_writable`, `home_target_parent_is_safe` and `state_path_is_safe` (`lib/paths.sh`), and mark this item done.
+  - Acceptance: Unsafe/unsearchable `~/.config`, `~/.config/lightxdm`, autostart directory and symlinked/non-directory/unsearchable/unreadable `installed-dotfiles` refusals before sudo in tests/cases/home-files.sh (:3802-4010) and tests/cases/diagnostics.sh (:7171-7775, :8760-8915) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_inspect_launch_triggers inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts active-launcher, login-shell TTY1 hook and pause-marker detection (53 lines excluding `:424` `wl`/`xi`) with only two hoisted outputs (`need_home_recover`, `need_shell_hook`).
+  - Evidence: lib/repair.sh:423-476 (54 lines; :424 `wl`/`xi` is read only at :536-537 and stays in `run_fix` until Move 6) reads `expected_mode`, `preview` and `HOME`, outputs `need_home_recover` (:423,:426,:436,:440,:447,:471) and `need_shell_hook` (:423,:458,:463), keeps `SHELL_HOOK_STATUS_*` (:428-429) and `trigger_rc` (:438) private, returns 1 on ambiguous/outside-home/invalid hooks, and ends on a `0`-status `if`/`fi` (:474-476); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; hoist `local need_home_recover=0 need_shell_hook=""` into `run_fix` (leaving `local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"` from :424 in `run_fix` until Move 6); move lib/repair.sh:426-476 into `fix_inspect_launch_triggers` defined before `run_fix` (keeping `SHELL_HOOK_STATUS_*` and `trigger_rc` local); call `fix_inspect_launch_triggers || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_launch_triggers` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_inspect_launch_triggers` on `active_launcher_fails` (`lib/repair.sh`), `shell_has_tty1_hook` and `validate_setup_shell` (`lib/shell-hooks.sh`), and `inspect_shell_hook_status` and `managed_shell_hook_is_current` (`lib/status.sh`), and mark this item done.
+  - Acceptance: Active launcher, bash/unknown/zsh/fish shell-hook detection (healthy, outdated, malformed, symlinked, outside-home, ambiguous), dangling vs active `no-autostart` pause marker and pre-sudo refusals in tests/cases/home-files.sh (:3075-3150, :3690-3756) and tests/cases/diagnostics.sh (:1772-1875) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_inspect_home_dotfiles inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts dotfile readability/syntax/missing-GPG inspection, pause-marker removability pre-check and launch-attempt counting (53 lines plus `:424` `wl`/`xi`), pulling `wl`/`xi` private out of `run_fix` and hoisting only `missing_gpg` and `need_clear_attempts`.
+  - Evidence: lib/repair.sh:530-582 (53 lines) plus :424 (`wl`, `xi`, read only at :536-537) reads `target_de`, `expected_mode`, `gpg_entry` and `need_home_recover`, updates `need_home_recover` (:560,:569), outputs `missing_gpg` (:530,:563) and `need_clear_attempts` (:576,:580), keeps `wl`, `xi`, `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`, `fix_launchers` and `fix_recent_attempts` private, and ends on a `0`-status `if`/`fi` (:577-582); `fix_dot` from :536 is also reused as a loop variable at :811.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; hoist `local missing_gpg=() need_clear_attempts=0` into `run_fix`; move `local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"` (:424) and lib/repair.sh:530-582 into `fix_inspect_home_dotfiles` defined before `run_fix` (dropping `missing_gpg=()` from :530 and `need_clear_attempts=0` from :576 while keeping `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`, `fix_launchers` and `fix_recent_attempts` local); add `local fix_dot=""` in `run_fix` ahead of :811 so `fix_dot` never becomes global before Move 8; call `fix_inspect_home_dotfiles || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_home_dotfiles` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_inspect_home_dotfiles` on `gpg_helper_file` and `recent_launch_attempts_count` (`lib/dotfiles.sh`), `check_dotfile_copyable` and `perm_fix` (`lib/paths.sh`), and `check_pause_marker_removable` (`lib/repair.sh`), and mark this item done.
+  - Acceptance: Missing GPG helper/autostart files, broken helper/`.bash_profile` symlinks, syntax-broken active/inactive helpers, Wayland ignoring `~/.xinitrc`, non-removable pause markers and recent/runtime launch-attempt detection in tests/cases/home-files.sh (:3757-4060) and tests/cases/diagnostics.sh (:8760-8915, :9391-9511) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_inspect_systemd_state inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the last read-only inspector (display-manager detection, `DM_STATE_FILE` pre-probe and `getty@tty1.service` inspection, ~35 lines post-Move-1) while keeping `shared_login` guarded in `run_fix` so standalone ShellCheck needs zero new `SC2154` suppressions.
+  - Evidence: lib/repair.sh:588-629 (42 lines, ~35 after Move 1 replaces :598-605 with `fix_collect_extra_dm_units`) checks `shared_login -eq 1` and `systemctl`, outputs `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe` (:588), `enabled_dms` and `extra_dm_units` (:589), and keeps `dm_state_content`, `getty_state` and `getty_detail` private; :589's `dm_unit`/`dm_state_content` and :616's `getty_state`/`getty_detail` are also reused at :732, :763, :834 and :852.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; hoist `local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0` and `local enabled_dms=() extra_dm_units=()` into `run_fix`; move the body inside `shared_login -eq 1` (lib/repair.sh:590-629 wrapped in `if command -v systemctl >/dev/null 2>&1; then ... fi`, keeping `dm_state_content`, `getty_state` and `getty_detail` local) into `fix_inspect_systemd_state` defined before `run_fix`; call `if [[ $shared_login -eq 1 ]]; then fix_inspect_systemd_state || return $?; fi` in `run_fix` (keeping `shared_login` strictly below :415's `SC2154`); add `local dm_state_content=""` in `run_fix`'s sudo re-probe (:763), `local dm_unit=""` for :732 (until Move 11) and :852 (until Move 10), and `local getty_state="" getty_detail=""` for :834 (until Move 10). In docs/development.md, add a `fix_inspect_systemd_state` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_inspect_systemd_state` alongside `run_fix` on `tty1_getty_ready` (`lib/common.sh`, still called at :834 until Move 10), `check_display_manager_losses` (`lib/display-managers.sh`, also called at :773), `_login_mode_check_state_target` (`lib/login-mode.sh`, also called at :761) and `fix_collect_extra_dm_units` (`lib/repair.sh`, also called at :764), replace `run_fix` with `fix_inspect_systemd_state` on `check_dm_record_units` and `detect_enabled_dms` (`lib/display-managers.sh`) and `pam_path_needs_sudo` (`lib/pam.sh`), and mark this item done.
+  - Acceptance: Enabled display managers, invalid/unreadable/directory `DM_STATE_FILE` paths, `need_dm_state_probe`, masked/disabled/missing `getty@tty1.service` and non-owner (`shared_login == 0`) skips in tests/cases/home-files.sh (:3151-3189, :3254-3385), tests/cases/diagnostics.sh (:3359-3540) and tests/cases/packages.sh (:3798-4249) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_apply_home inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the smallest live apply phase first (16 lines, no `sudo`, 0 hoisted locals, 0 downstream outputs) and moves Move 6's temporary `fix_dot` local out of `run_fix`.
+  - Evidence: lib/repair.sh:808-823 (16 lines) reads `need_home_recover`, `target_de`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts` (and dynamic `UPDATE_RUN=0`), runs `run_recover` or restores `missing_gpg`, clears launch-attempt counters and applies the shell hook, keeps `fix_dot` private, and ends on a `0`-status `if`/`else`/`fi`; zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; move lib/repair.sh:808-823 (with `local fix_dot=""` from Move 6) into `fix_apply_home` defined before `run_fix` (0 hoisted locals); call `fix_apply_home || return $?` in `run_fix`. In docs/development.md, add a `fix_apply_home` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_apply_home` alongside `run_fix` on `copy_gpg_dotfiles` (`lib/dotfiles.sh`), `clear_launch_attempt_counters` and `run_recover` (`lib/repair.sh`), and `apply_shell_hook` (`lib/shell-hooks.sh`) (all four still called in `fix_print_plan` until Move 11), and mark this item done.
+  - Acceptance: Live home recovery, individual GPG dotfile restoration preserving edited launchers, launch-attempt counter clearing and non-bash shell-hook updates in tests/cases/home-files.sh (:3104-3150, :3701-3800) and tests/cases/diagnostics.sh (:9391-9511) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_apply_xauthority inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the live Xauthority lock-cleanup, broken-symlink removal, `sudo chown` and `chmod 600` phase (~23 lines post-Move-2, 0 hoisted locals, 0 downstream outputs) while preserving `xauth_lock_rc` propagation via `|| return $?`.
+  - Evidence: lib/repair.sh:780-806 (27 lines; ~23 after Move 2 replaces :802-806 with `fix_report_xauthority_advice log`) reads `need_xauth_fix`, `xauth_file`, `XAUTH_LOCK_STAMPS`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `real_user` and `xauth_has_unrepairable`, keeps `xauth_lock_rc` (:780) private, returns `"$xauth_lock_rc"` (:787) or `1` (:790,:795,:799) on failure, and ends on `fix_report_xauthority_advice log` (guaranteed exit `0`); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; move lib/repair.sh:780-806 (post-Move-2) unchanged into `fix_apply_xauthority` defined before `run_fix` (keeping `local xauth_lock_rc=0`; 0 hoisted locals); call `fix_apply_xauthority || return $?` in `run_fix`. In docs/development.md, add a `fix_apply_xauthority` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_apply_xauthority` alongside `run_fix` on `fix_report_xauthority_advice` (`lib/repair.sh`), replace `run_fix` with `fix_apply_xauthority` on `clear_xauthority_locks`, `xauthority_can_chown`, `xauthority_file_is_owned` and `xauthority_permissions_ok` (`lib/checks.sh`), and mark this item done.
+  - Acceptance: Live Xauthority lock clearing (stale, busy, changed-during-sudo, orphan), broken-symlink removal, `chmod 600`, unowned `sudo chown` (`run_fix_unowned_cmd`) and manual-action logging in tests/cases/home-files.sh (:4061-4510) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_apply_system inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the live PAM, `getty@tty1.service` unmask/enable and display-manager disable phase (33 lines, 0 hoisted locals, 0 downstream outputs), pulling Move 7's temporary `getty_state`, `getty_detail` and live `dm_unit` locals out of `run_fix`.
+  - Evidence: lib/repair.sh:825-857 (33 lines) reads `target_de`, `real_user`, `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `enabled_dms`, `extra_dm_units` (and dynamic `UPDATE_RUN=0`, `display_manager_disabled=0`), updates `need_getty_enable=1` (:839, consumed at :842) and `display_manager_disabled` (via `disable_display_managers`), keeps `getty_state`, `getty_detail` and `dm_unit` private, and ends on a `0`-status `if`/`fi` (:846-857); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; move lib/repair.sh:825-857 (with `local getty_state="" getty_detail="" dm_unit=""` from Move 7) into `fix_apply_system` defined before `run_fix` (0 hoisted locals); call `fix_apply_system || return $?` in `run_fix`. In docs/development.md, add a `fix_apply_system` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_apply_system` alongside `run_fix` on `disable_display_managers` and `record_and_disable_unit` (`lib/display-managers.sh`) and `configure_gnome_session_type` and `configure_pam` (`lib/pam.sh`) (all four still called in `fix_print_plan` until Move 11), replace `run_fix` with `fix_apply_system` on `check_tty1_getty` and `tty1_getty_ready` (`lib/common.sh`), and mark this item done.
+  - Acceptance: Live PAM keyring/GNOME session-type fixes, password-less PAM warnings, `getty@tty1.service` unmask/enable/missing-unit handling and display-manager + recorded extra-unit disabling in tests/cases/home-files.sh (:3151-3253, :3266-3355, :3427-3689, :4517-4570), tests/cases/diagnostics.sh (:9740-10190) and tests/cases/packages.sh (:3992-4249) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+- [ ] Extract fix_print_plan inside lib/repair.sh
+  - Mode: code
+  - Rationale: Extracts the dry-run plan printer last (~58-line body post-Move-2, 0 hoisted locals, 0 outputs, reading all 24 plan locals), finishing the `run_fix` named-phase split and dropping Move 7's last temporary `dm_unit` local from `run_fix`.
+  - Evidence: lib/repair.sh:675-740 (66 lines; 64-line body :676-739, ~58 after Move 2 replaces :694-700 with `fix_report_xauthority_advice print`; `if [[ $preview -eq 1 ]]` :675 and `fi` :740 stay in `run_fix`) reads 24 shared locals plus `LOGIN_FILE` and `DM_STATE_FILE`, keeps `q_locks` (:690) and `dm_unit` (:732) private, and ends with `return 0` (:739); zero directives.
+  - Surfaces: lib/repair.sh, docs/development.md
+  - New Surfaces: (none)
+  - Development: Re-check line numbers; move lib/repair.sh:676-739 (post-Move-2, with `local dm_unit=""` from Move 7 and `local q_locks=""` at :690) into `fix_print_plan` defined before `run_fix` (0 hoisted locals); keep `if [[ $preview -eq 1 ]]; then fix_print_plan || return $?; return 0; fi` in `run_fix`. In docs/development.md, add a `fix_print_plan` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_print_plan` alongside `run_fix` and `fix_apply_xauthority` on `fix_report_xauthority_advice` (`lib/repair.sh`), replace `run_fix` with `fix_print_plan` on `disable_display_managers` and `record_and_disable_unit` (`lib/display-managers.sh`), `copy_gpg_dotfiles` (`lib/dotfiles.sh`), `configure_gnome_session_type` and `configure_pam` (`lib/pam.sh`), `clear_launch_attempt_counters` and `run_recover` (`lib/repair.sh`), and `apply_shell_hook` (`lib/shell-hooks.sh`), update the `run_fix` table row, and mark the `run_fix` named-phase split complete.
+  - Acceptance: Byte-identical stdout, stderr and exit codes across all `--fix --dry-run` healthy, Xauthority, home, GPG, launch-attempt, shell-hook, PAM/PAM-probe, getty, display-manager and DM-state-probe cases in tests/cases/home-files.sh (:3075-4570), tests/cases/diagnostics.sh (:1772-1875, :3359-3540, :9391-9511, :9740-10190, :11637-11945) and tests/cases/packages.sh (:3798-4249); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Verification: bash tests/run.sh && bash lint.sh
+```
+
 ### `lib/uninstall-home.sh` (extracted: uninstall target-home cleanup)
 
 - **Source point:** `uninstall.sh`, after `lib/common.sh`, entry-script settings (`SCRIPT_DIR`,
