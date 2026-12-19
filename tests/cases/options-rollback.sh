@@ -1863,6 +1863,43 @@ else
   fail "zsh TTY1 snippet lightxdm.autostart=0 / autostart-delay / paused or no-launcher hints contract"
 fi
 
+# Compare the full zsh TTY1 launch dispatch in lib/shell-hooks.sh against dotfiles/.bash_profile
+# so wrapper, return-to-shell, journal, or hint changes cannot drift on hosts without zsh.
+zsh_dispatch_bash="$TMP_DIR/zsh_dispatch_bash.norm"
+zsh_dispatch_zsh="$TMP_DIR/zsh_dispatch_zsh.norm"
+zsh_dispatch_sed=(
+  -e 's/^[[:blank:]]*//'
+  -e '/^#/d'
+  -e 's/\[\[ [$]- == \*i\* &&/[[ -o interactive \&\&/'
+  -e '/^export PATH="[$]HOME\/\.local\/bin:[$]PATH"$/d'
+  -e 's/^elif _lightxdm_record_attempt; then$/elif @record@; then/'
+  -e 's/^elif XDG_STATE_HOME="[$]{XDG_STATE_HOME:-}" XDG_RUNTIME_DIR="[$]{XDG_RUNTIME_DIR:-}" @record_attempt@; then$/elif @record@; then/'
+)
+LC_ALL=C awk 'index($0, "if [[ $- == *i* ") == 1 { emit = 1 } emit { print; if ($0 == "fi") exit }' \
+  "$REPO_ROOT/dotfiles/.bash_profile" | LC_ALL=C sed "${zsh_dispatch_sed[@]}" >"$zsh_dispatch_bash"
+LC_ALL=C awk -v heredoc="<<'EOF'" '
+  $0 == "    zsh)" { in_zsh = 1; next }
+  in_zsh && !emit {
+    if (index($0, heredoc) > 0) { emit = 1; next }
+    if ($0 ~ /^[ \t]*;;/) { in_zsh = 0 }
+    next
+  }
+  emit { if ($0 == "EOF") exit; print }
+' "$REPO_ROOT/lib/shell-hooks.sh" | LC_ALL=C sed "${zsh_dispatch_sed[@]}" >"$zsh_dispatch_zsh"
+zsh_dispatch_bash_lines="$(wc -l <"$zsh_dispatch_bash")"
+zsh_dispatch_zsh_lines="$(wc -l <"$zsh_dispatch_zsh")"
+if (( zsh_dispatch_bash_lines >= 30 && zsh_dispatch_zsh_lines >= 30 )) &&
+  cmp -s -- "$zsh_dispatch_bash" "$zsh_dispatch_zsh"; then
+  pass "zsh TTY1 launch dispatch matches .bash_profile after normalizing known shell differences"
+else
+  zsh_dispatch_diff="$(diff -u -- "$zsh_dispatch_bash" "$zsh_dispatch_zsh" 2>&1 || true)"
+  zsh_dispatch_msg="zsh TTY1 launch dispatch matches .bash_profile (bash_lines=$zsh_dispatch_bash_lines, zsh_lines=$zsh_dispatch_zsh_lines)"
+  if [[ -n "$zsh_dispatch_diff" ]]; then
+    zsh_dispatch_msg+=$'\n'"$zsh_dispatch_diff"
+  fi
+  fail "$zsh_dispatch_msg"
+fi
+
 fish_snippet_check="$TMP_DIR/fish_snippet_check"
 bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$fish_snippet_check"
 # shellcheck disable=SC2016  # literal guard text, not expanded
