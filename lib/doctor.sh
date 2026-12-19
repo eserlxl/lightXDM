@@ -400,6 +400,11 @@ doctor_check_autostart() {
   if [[ "$SESSION_LOG_KIND" != none ]]; then
     pause_log_alt=" (or read it: $install_cmd --session-log$home_wait)"
   fi
+  # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+  local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
+  if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+    pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
+  fi
 
   if [[ -L "$HOME/.config" || ( -e "$HOME/.config" && ! -d "$HOME/.config" ) ]]; then
     diag_record_check "$json_mode" "Auto-start pause" "fail" "$HOME/.config is not a real directory; lightXDM skips symlinks there"
@@ -437,11 +442,6 @@ doctor_check_autostart() {
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$pause_head — ${pause_first}${pause_user_log}check logs: journalctl -b -t lightxdm$pause_log_alt, then resume: $PAUSE_RESUME$pause_resume_alt"
     elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      local pause_xorg_log='~/.local/share/xorg/Xorg.0.log'
-      if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
-        pause_xorg_log="${XDG_DATA_HOME%/}/xorg/Xorg.0.log"
-      fi
       printf -v diag_msg '%s — %scheck %s%s (or enable journal capture for next start: %s --session-journal on%s), then resume: %s%s' "$pause_head" "$pause_first" "$pause_xorg_log" "$pause_log_alt" "$install_cmd" "$home_wait" "$PAUSE_RESUME" "$pause_resume_alt"
       diag_record_check "$json_mode" "Auto-start pause" "fail" "$diag_msg"
     else
@@ -456,7 +456,13 @@ doctor_check_autostart() {
       diag_record_check "$json_mode" "Auto-start status" "warn" "lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"
       warnings=$((warnings + 1))
     elif [[ $recent_count -gt 0 ]]; then
-      printf -v diag_msg '%d launch attempt(s) in last %ss — %scheck journalctl -b -t lightxdm or %s --session-journal on%s%s' "$recent_count" "$crash_window" "$pause_user_log" "$install_cmd" "$home_wait" "$pause_log_alt"
+      if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+        printf -v diag_msg '%d launch attempt(s) in last %ss — %scheck logs: journalctl -b -t lightxdm%s' "$recent_count" "$crash_window" "$pause_user_log" "$pause_log_alt"
+      elif [[ "$expected_mode" == x11 || ( -z "$expected_mode" && "$active_launcher" == "$xi" ) ]]; then
+        printf -v diag_msg '%d launch attempt(s) in last %ss — check %s%s (or enable journal capture for next start: %s --session-journal on%s)' "$recent_count" "$crash_window" "$pause_xorg_log" "$pause_log_alt" "$install_cmd" "$home_wait"
+      else
+        printf -v diag_msg '%d launch attempt(s) in last %ss — %ssession journal capture is off (enable for next start: %s --session-journal on%s)%s' "$recent_count" "$crash_window" "$pause_user_log" "$install_cmd" "$home_wait" "$pause_log_alt"
+      fi
       diag_record_check "$json_mode" "Auto-start status" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else

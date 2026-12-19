@@ -1888,7 +1888,8 @@ fi
 # its log hint. Only the active launcher counts: x11-journal (an X11
 # desktop with capture on) keeps the plain capture advice with GNOME's ~/.wayland-session made non-executable, as the
 # doctor's shadow remedy leaves it. The recent case has no marker but two launches in the last 30 s: the doctor's
-# recent-launch warning names the user journal for the same sessions and appends --session-log whenever a source applies.
+# recent-launch warning mirrors the pause row's log advice for each branch, naming the user journal for the same
+# sessions and appending --session-log whenever a source applies.
 doc_pause_home="$doctor_dir/home sp"
 doc_pause_marker="$doc_pause_home/.config/lightxdm/no-autostart"
 for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodesk gnome plasma plasma-nodesk uwsm-nodesk \
@@ -1945,8 +1946,8 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     else
       printf -v doc_pause_now '%(%s)T' -1
       printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"
-      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %scheck journalctl -b -t lightxdm or %s --session-journal on%s)' \
-        "$doc_pause_hint" "$CMD_INSTALL" "$doc_pause_log_alt"
+      printf -v doc_pause_want 'Auto-start status: WARN (2 launch attempt(s) in last 30s — %s)' \
+        "$doc_pause_log"
     fi
     doc_rc=0
     doc_out="$(doctor_home="$doc_pause_home" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -12216,30 +12217,47 @@ PY
     assert_psl_row "paused-$kind-none" "Auto-start pause" "fail" 1 "$want_detail" || return 1
   done
 
-  # 2. Recent-attempts warn rows (exit 0, 1 warning): user-journal, X11, journal capture, and kind=none.
+  # 2. Recent-attempts warn rows (exit 0, 1 warning): user-journal, journal capture, X11 (default and custom XDG_DATA_HOME),
+  #    and Wayland kind=none (sway and uwsm app, without --session-log).
   printf -v now_ts '%(%s)T' -1
   for kind in gnome plasma uwsm; do
     setup_psl_fixture "$kind"
     printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
-    want_detail="2 launch attempt(s) in last 30s — ${user_hint}check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
+    want_detail="2 launch attempt(s) in last 30s — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)${log_alt}"
     assert_psl_row "recent-$kind" "Auto-start status" "warn" 0 "$want_detail" || return 1
   done
 
-  setup_psl_fixture xfce
-  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
-  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
-  assert_psl_row "recent-x11" "Auto-start status" "warn" 0 "$want_detail" || return 1
-
-  setup_psl_fixture sway
+  setup_psl_fixture gnome
   : >"$home/.config/lightxdm/session-journal"
   printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
-  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on${log_alt}"
-  assert_psl_row "recent-sway-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  want_detail="2 launch attempt(s) in last 30s — ${user_hint}check logs: journalctl -b -t lightxdm${log_alt}"
+  assert_psl_row "recent-gnome-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
 
-  setup_psl_fixture sway
+  for kind in xfce sway; do
+    setup_psl_fixture "$kind"
+    : >"$home/.config/lightxdm/session-journal"
+    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    want_detail="2 launch attempt(s) in last 30s — check logs: journalctl -b -t lightxdm${log_alt}"
+    assert_psl_row "recent-$kind-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  done
+
+  setup_psl_fixture xfce
+  printf -v now_ts '%(%s)T' -1
   printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
-  want_detail="2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on"
-  assert_psl_row "recent-sway-none" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  want_detail="2 launch attempt(s) in last 30s — check ~/.local/share/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
+  assert_psl_row "recent-x11" "Auto-start status" "warn" 0 "$want_detail" || return 1
+
+  psl_xdg_data="$custom_xdg"
+  want_detail="2 launch attempt(s) in last 30s — check $custom_xdg/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
+  assert_psl_row "recent-x11-custom-xdg" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  psl_xdg_data=""
+
+  for kind in sway uwsm-app; do
+    setup_psl_fixture "$kind"
+    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    want_detail="2 launch attempt(s) in last 30s — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
+    assert_psl_row "recent-$kind-none" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  done
 
   # 3. Refused symlinked HOME appends home_wait to --session-log across all paused and recent branches,
   #    while kind=none sway still omits --session-log.
@@ -12252,7 +12270,15 @@ PY
         : >"$home/.config/lightxdm/no-autostart"
         : >"$home/.config/lightxdm/session-journal"
         ;;
-      recent) printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts" ;;
+      recent)
+        printf -v now_ts '%(%s)T' -1
+        printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+        ;;
+      recent-journal)
+        : >"$home/.config/lightxdm/session-journal"
+        printf -v now_ts '%(%s)T' -1
+        printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+        ;;
     esac
     home_mode="$(stat -c %a -- "$root")"
     rm -rf -- "$root/home_real"
@@ -12275,12 +12301,16 @@ PY
     "$pause_head — check ~/.local/share/xorg/Xorg.0.log${log_alt_wait} (or enable journal capture for next start: $CMD_INSTALL --session-journal on$wait_clause)${resume_tail_wait}" || return 1
   check_home_wait_branch "home-wait-gnome" gnome paused "Auto-start pause" "fail" \
     "$pause_head — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)${log_alt_wait}${resume_tail_wait}" || return 1
+  check_home_wait_branch "home-wait-recent-journal" sway recent-journal "Auto-start status" "warn" \
+    "2 launch attempt(s) in last 30s — check logs: journalctl -b -t lightxdm${log_alt_wait}" || return 1
+  check_home_wait_branch "home-wait-recent-x11" xfce recent "Auto-start status" "warn" \
+    "2 launch attempt(s) in last 30s — check ~/.local/share/xorg/Xorg.0.log${log_alt_wait} (or enable journal capture for next start: $CMD_INSTALL --session-journal on$wait_clause)" || return 1
   check_home_wait_branch "home-wait-recent-gnome" gnome recent "Auto-start status" "warn" \
-    "2 launch attempt(s) in last 30s — ${user_hint}check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on$wait_clause${log_alt_wait}" || return 1
+    "2 launch attempt(s) in last 30s — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)${log_alt_wait}" || return 1
   check_home_wait_branch "home-wait-paused-sway-none" sway paused "Auto-start pause" "fail" \
     "$pause_head — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)${resume_tail_wait}" || return 1
   check_home_wait_branch "home-wait-recent-sway-none" sway recent "Auto-start status" "warn" \
-    "2 launch attempt(s) in last 30s — check journalctl -b -t lightxdm or $CMD_INSTALL --session-journal on$wait_clause" || return 1
+    "2 launch attempt(s) in last 30s — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on$wait_clause)" || return 1
 
   # 4. Command name follows script_cmd (e.g. lightxdm-install) in both paused and recent rows.
   setup_psl_fixture xfce
