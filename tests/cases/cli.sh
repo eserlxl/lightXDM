@@ -7703,6 +7703,155 @@ else
   fail "bash completion user session dirs:$comp_b_user_report"
 fi
 
+# Compare bash --install-session/--from-session completion with install.sh --list-sessions --json
+# across the same six user-dir environments.
+comp_usess_cmp_dir="$comp_dir/user_sess_cmp"
+rm -rf "$comp_usess_cmp_dir"
+mkdir -p "$comp_usess_cmp_dir"
+comp_usess_cmp_report=""
+set +e
+(
+  cd "$comp_usess_dir/cwd" || exit 1
+  export HOME="$comp_usess_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+
+  comp_usess_cmp_collect() {
+    local env_name="$1" item comp_rc=0 list_rc=0
+    COMPREPLY=()
+    COMP_WORDS=(lightxdm-install --install-session "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install || comp_rc=$?
+    if (( ${#COMPREPLY[@]} > 0 )); then
+      for item in "${COMPREPLY[@]}"; do
+        if [[ "$item" == *.desktop ]]; then
+          printf '%s\n' "$item"
+        fi
+      done
+    fi >"$comp_usess_cmp_dir/$env_name.comp"
+    bash "$REPO_ROOT/install.sh" --list-sessions --json </dev/null \
+      >"$comp_usess_cmp_dir/$env_name.json" 2>"$comp_usess_cmp_dir/$env_name.err" || list_rc=$?
+    printf '%d %d\n' "$comp_rc" "$list_rc" >"$comp_usess_cmp_dir/$env_name.rc"
+  }
+
+  export XDG_DATA_HOME="$comp_usess_dir/xdg"
+  comp_usess_cmp_collect xdg
+  export SESSION_ROOT="$comp_dir/sess"
+  comp_usess_cmp_collect root
+  export USER_WAYLAND_SESSIONS_DIR="$comp_usess_dir/custom_wl"
+  comp_usess_cmp_collect user_wl_root
+  unset SESSION_ROOT
+  comp_usess_cmp_collect user_wl_alone
+  unset USER_WAYLAND_SESSIONS_DIR
+  export XDG_DATA_HOME="rel_xdg"
+  comp_usess_cmp_collect rel_xdg
+  unset XDG_DATA_HOME
+  export XSESSIONS_DIR="$comp_dir/sess/usr/share/xsessions//" \
+    USER_XSESSIONS_DIR="$comp_dir/sess/usr/share/xsessions" \
+    WAYLAND_SESSIONS_DIR="$comp_dir/sess/usr/share/wayland-sessions" \
+    USER_WAYLAND_SESSIONS_DIR="$comp_dir/sess/usr/share/wayland-sessions/"
+  comp_usess_cmp_collect dedup
+) 2>"$comp_usess_cmp_dir/subshell.err"
+comp_usess_cmp_rc=$?
+set -e
+
+if [[ $comp_usess_cmp_rc -ne 0 || -s "$comp_usess_cmp_dir/subshell.err" ]]; then
+  comp_usess_cmp_report+=" [collect: rc=$comp_usess_cmp_rc err=$(<"$comp_usess_cmp_dir/subshell.err")]"
+else
+  set +e
+  comp_usess_cmp_py_out="$(
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$comp_usess_cmp_dir" 2>&1 <<'PY'
+import json
+import os
+import sys
+
+cmp_dir = sys.argv[1]
+host_basenames = set()
+for host_dir in ("/usr/share/xsessions", "/usr/share/wayland-sessions"):
+    if not (os.path.isdir(host_dir) and os.access(host_dir, os.R_OK | os.X_OK)):
+        continue
+    try:
+        names = os.listdir(host_dir)
+    except OSError:
+        continue
+    for name in names:
+        if name.endswith(".desktop"):
+            host_basenames.add(name)
+
+envs = [
+    ("xdg", True),
+    ("root", False),
+    ("user_wl_root", False),
+    ("user_wl_alone", True),
+    ("rel_xdg", True),
+    ("dedup", False),
+]
+
+errors = []
+for env_name, strip_host in envs:
+    try:
+        with open(os.path.join(cmp_dir, f"{env_name}.rc"), encoding="utf-8") as f:
+            comp_rc_str, list_rc_str = f.read().split()
+        with open(os.path.join(cmp_dir, f"{env_name}.err"), encoding="utf-8", errors="replace") as f:
+            err_text = f.read().strip()
+        with open(os.path.join(cmp_dir, f"{env_name}.comp"), encoding="utf-8", errors="surrogateescape") as f:
+            comp_set = {line.rstrip("\n") for line in f if line.rstrip("\n")}
+        with open(os.path.join(cmp_dir, f"{env_name}.json"), encoding="utf-8") as f:
+            raw_json = f.read()
+    except (OSError, ValueError) as exc:
+        errors.append(f"[{env_name}: read failed: {exc}]")
+        continue
+
+    if comp_rc_str != "0" or list_rc_str != "0" or err_text:
+        errors.append(f"[{env_name}: comp_rc={comp_rc_str} list_rc={list_rc_str} err={err_text!r}]")
+        continue
+
+    try:
+        data = json.loads(raw_json)
+        if data.get("mode") != "list-sessions" or not isinstance(data.get("sessions"), list):
+            raise ValueError("unexpected JSON structure")
+        json_set = {os.path.basename(entry["file"]) for entry in data["sessions"]}
+    except (ValueError, KeyError, TypeError) as exc:
+        errors.append(f"[{env_name}: invalid json: {exc}]")
+        continue
+
+    if strip_host:
+        comp_set -= host_basenames
+        json_set -= host_basenames
+
+    comp_sorted = sorted(comp_set)
+    json_sorted = sorted(json_set)
+    if comp_sorted != json_sorted or not comp_sorted:
+        errors.append(f"[{env_name}: comp={comp_sorted} json={json_sorted}]")
+
+if errors:
+    print(" ".join(errors))
+    sys.exit(1)
+PY
+  )"
+  comp_usess_cmp_py_rc=$?
+  set -e
+  if [[ $comp_usess_cmp_py_rc -ne 0 || -n "$comp_usess_cmp_py_out" ]]; then
+    comp_usess_cmp_report+=" ${comp_usess_cmp_py_out:-[python3 rc=$comp_usess_cmp_py_rc]}"
+  fi
+fi
+
+comp_usess_home_after="$(cd "$comp_usess_dir/home" && find . | LC_ALL=C sort)"
+if [[ "$comp_usess_home_after" != "$comp_usess_home_before" ]]; then
+  comp_usess_cmp_report+=" [HOME modified during bash completion vs --list-sessions comparison]"
+fi
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_usess_cmp_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_usess_cmp_report" ]]; then
+  pass "bash completion for --install-session/--from-session matches install.sh --list-sessions --json across all six user-dir environments without sudo or HOME writes"
+else
+  fail "bash completion vs --list-sessions --json:$comp_usess_cmp_report"
+fi
+
 # (c) lightxdm-uninstall, lightxdm-update, and lightxdm-autologin loader files and completions.
 comp_c_report=""
 set +e
