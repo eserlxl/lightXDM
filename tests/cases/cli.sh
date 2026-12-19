@@ -11128,26 +11128,45 @@ mode_cmd_write_error_case() (
   local init_ok_home="$root/init_ok_home"
   local bin="$root/bin"
   local sess="$root/sess"
+  local EMPTY_CMDLINE="$root/empty-cmdline"
   local tool="" tool_path="" mode_flags="" rc=0 ok_rc=0 init_ok_err="" tmpl="" ok_tmpl="" tmpl_exists=0
   local -a args=() stdout_modes=()
 
   rm -rf -- "$root"
   mkdir -p "$home" "$init_home" "$init_ok_home" "$bin" \
     "$sess/usr/share/xsessions" "$sess/usr/share/wayland-sessions"
+  : >"$EMPTY_CMDLINE"
   printf '[Desktop Entry]\nName=Dummy\nExec=bash\n' >"$sess/usr/share/xsessions/dummy.desktop"
   printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$root/login"
 
-  for tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk stat id getent sed head tail sort find wc basename; do
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -nG) printf 'testuser wheel\n' ;;
+  *) printf '1000\n' ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == passwd && "${2:-}" == testuser ]] || exit 2
+printf 'testuser:x:1000:1000::%s:/bin/bash\n' "$HOME"
+EOF
+  for tool in bash env dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk stat sed head tail sort find wc basename; do
     if tool_path="$(PATH="/usr/bin:/bin" command -v "$tool" 2>/dev/null)"; then
       ln -sf -- "$tool_path" "$bin/$tool"
     fi
   done
+  if [[ -L "$bin/id" || -L "$bin/getent" ]]; then
+    echo "write-error fixture linked a host account tool"
+    return 1
+  fi
   rm -f -- "$bin/uwsm"
   cat >"$bin/busctl" <<'EOF'
 #!/usr/bin/env bash
 printf 'b false\n'
 EOF
-  chmod +x "$bin/busctl"
+  chmod +x "$bin/"{id,getent,busctl}
 
   # 1) --status --json, --list-sessions [--json], --check-keyring gnome --json and --verify-session --json
   # exit non-zero when stdout fails (/dev/full).
@@ -11162,6 +11181,7 @@ EOF
       HOME="$home" \
       USER="testuser" \
       PATH="$bin" \
+      KERNEL_CMDLINE_FILE="$EMPTY_CMDLINE" \
       SESSION_ROOT="$sess" \
       LOGIN_FILE="$root/login" \
       GNOME_SESSION_TYPE_DEST="$root/missing-gnome.conf" \
@@ -11174,11 +11194,19 @@ EOF
       printf 'control failed for %s: rc=%d\n' "$mode_flags" "$ok_rc"
       return 1
     fi
+    if [[ "$mode_flags" == "--status --json" ]]; then
+      if ! grep -Fq '"login_shell": "/bin/bash"' "$root/ok.out" ||
+        ! grep -Fq '"autostart_skipped_this_boot": false' "$root/ok.out"; then
+        echo "status control did not report the fixture login shell and boot settings"
+        return 1
+      fi
+    fi
     rc=0
     env -i \
       HOME="$home" \
       USER="testuser" \
       PATH="$bin" \
+      KERNEL_CMDLINE_FILE="$EMPTY_CMDLINE" \
       SESSION_ROOT="$sess" \
       LOGIN_FILE="$root/login" \
       GNOME_SESSION_TYPE_DEST="$root/missing-gnome.conf" \
