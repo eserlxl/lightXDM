@@ -1386,6 +1386,79 @@ else
   fail ".bash_profile symlinked parent without crash-window:$profile_window_sym_absent_detail"
 fi
 
+# One input table drives the login guard, crash_window_state and crash_window_seconds on the same file:
+# every row matches on all three readers (with none read by the guard as 30s without a warning).
+window_parity_dir="$TMP_DIR/bash_profile/window-parity"
+rm -rf "$window_parity_dir"
+mkdir -p "$window_parity_dir" "$profile_home/.config/lightxdm" "${profile_attempts%/*}"
+printf '60\n' >"$window_parity_dir/target"
+window_parity_ok=1
+window_parity_detail=""
+window_parity_banner_re=$'^TTY1 auto-start paused: the session was started 3 times within ([0-9]+)s; [^\n]*\nafter[|]$'
+# Each row: case, expected class (seconds, ignored or none).
+for window_parity_row in absent:none 30:30 60:60 060:60 300:300 29:ignored 301:ignored 1000:ignored 0060:ignored \
+  60s:ignored space:ignored empty:ignored directory:ignored symlink:ignored dangling:ignored; do
+  window_parity_case="${window_parity_row%%:*}"
+  window_parity_want="${window_parity_row#*:}"
+  rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
+  case "$window_parity_case" in
+    absent) ;;
+    space) printf ' 60\n' >"$profile_window_file" ;;
+    empty) : >"$profile_window_file" ;;
+    directory) mkdir "$profile_window_file" ;;
+    symlink) ln -s "$window_parity_dir/target" "$profile_window_file" ;;
+    dangling) ln -s "$window_parity_dir/missing" "$profile_window_file" ;;
+    *) printf '%s\n' "$window_parity_case" >"$profile_window_file" ;;
+  esac
+
+  printf -v profile_now '%(%s)T' -1
+  printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 1))" >"$profile_attempts"
+  run_tty1_profile </dev/null
+  window_parity_err="$(cat "$profile_home/profile.err")"
+  window_parity_hook="unexpected"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" &&
+    -f "$profile_home/.config/lightxdm/no-autostart" && ! -s "$profile_attempts" &&
+    "$output" =~ $window_parity_banner_re ]]; then
+    window_parity_num="${BASH_REMATCH[1]}"
+    if [[ "$output" == "${profile_pause_msg/within 30s;/within ${window_parity_num}s;}"$'\n'"after|" ]]; then
+      if [[ -z "$window_parity_err" ]]; then
+        window_parity_hook="$window_parity_num"
+      elif [[ "$window_parity_err" == "$profile_window_warn" && "$window_parity_num" == 30 ]]; then
+        window_parity_hook="ignored"
+      fi
+    fi
+  fi
+
+  window_parity_state_rc=0
+  window_parity_state="$(HOME="$profile_home" crash_window_state 2>&1)" || window_parity_state_rc=$?
+  window_parity_seconds_rc=0
+  window_parity_seconds="$(HOME="$profile_home" crash_window_seconds 2>&1)" || window_parity_seconds_rc=$?
+
+  window_parity_want_seconds="$window_parity_want"
+  if [[ "$window_parity_want" == none || "$window_parity_want" == ignored ]]; then
+    window_parity_want_seconds=30
+  fi
+  window_parity_state_for_hook="$window_parity_state"
+  [[ "$window_parity_state_for_hook" != none ]] || window_parity_state_for_hook=30
+
+  if [[ $window_parity_state_rc -ne 0 || $window_parity_seconds_rc -ne 0 ||
+    "$window_parity_state" != "$window_parity_want" ||
+    "$window_parity_seconds" != "$window_parity_want_seconds" ||
+    "$window_parity_hook" != "$window_parity_state_for_hook" ]]; then
+    window_parity_ok=0
+    window_parity_detail+=" [$window_parity_case want=$window_parity_want hook=$window_parity_hook"
+    window_parity_detail+=" state=$window_parity_state(rc=$window_parity_state_rc)"
+    window_parity_detail+=" seconds=$window_parity_seconds(rc=$window_parity_seconds_rc)"
+    window_parity_detail+=" (rc=$status log=$actual_log output=$output stderr=$window_parity_err)]"
+  fi
+done
+rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts" "$window_parity_dir"
+if [[ $window_parity_ok -eq 1 ]]; then
+  pass "crash_window_state, crash_window_seconds and the TTY1 guard classify every crash-window input the same way"
+else
+  fail "crash-window reader parity:$window_parity_detail"
+fi
+
 # On a crash loop, the login guard refuses to create no-autostart through a symlinked ~/.config/lightxdm or ~/.config.
 profile_marker_link_dir="$TMP_DIR/bash_profile/marker-link"
 profile_marker_err="TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $profile_home/.config/lightxdm/no-autostart."
