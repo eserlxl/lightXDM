@@ -196,22 +196,47 @@ restore_login_pam() (
   fi
 )
 
+# Check each planned unlink before restoring login or consuming its backup. Only live
+# rollback needs the list. The preview reports inaccessible paths as unknown.
+plan_pam_cleanup() {
+  local keyring_only="$1" keep_gnome_config="$2" preview="${3:-0}" target targets=()
+  if [[ $keyring_only -eq 0 ]]; then
+    if [[ $keep_gnome_config -eq 0 ]]; then
+      targets+=("$GNOME_SESSION_TYPE_DEST")
+    fi
+    # The packaged login version recorded after a .pacnew merge goes with the full rollback.
+    targets+=("$PAM_LOGIN_BASE_STATE")
+  fi
+  # The keyring backend install.sh recorded for --update goes with its lines.
+  targets+=("$PAM_KEYRING_STATE")
+  for target in "${targets[@]}"; do
+    [[ ! -L "$target" && -d "$target" ]] || continue
+    if [[ $preview -eq 1 ]] && path_needs_sudo "$target"; then
+      continue
+    fi
+    pam_cleanup_issue="$target is a directory. Review this path before uninstalling."
+    return 1
+  done
+  if [[ $preview -eq 0 ]]; then
+    pam_cleanup_targets=("${targets[@]}")
+  fi
+}
+
 uninstall_login_pam() {
   local keyring_only="$1" backup_file="$2" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  local pam_cleanup_targets=() pam_cleanup_issue="" target
   if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file"; then
     echo "Error: $gnome_pam_issue" >&2
     return 1
   fi
-  restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" || return 1
-  if [[ $keyring_only -eq 0 ]]; then
-    if [[ $gnome_config_in_use -eq 0 ]]; then
-      rm -f -- "$GNOME_SESSION_TYPE_DEST" || return 1
-    fi
-    # The packaged login version recorded after a .pacnew merge goes with the full rollback.
-    rm -f -- "$PAM_LOGIN_BASE_STATE" || return 1
+  if ! plan_pam_cleanup "$keyring_only" "$gnome_config_in_use"; then
+    echo "Error: $pam_cleanup_issue" >&2
+    return 1
   fi
-  # The keyring backend install.sh recorded for --update goes with its lines.
-  rm -f -- "$PAM_KEYRING_STATE"
+  restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" || return 1
+  for target in "${pam_cleanup_targets[@]}"; do
+    rm -f -- "$target" || return 1
+  done
 }
 
 warn_remaining_keyring_pam() {

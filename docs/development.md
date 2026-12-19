@@ -3312,6 +3312,14 @@ evidence lines).
   `login_pam_backup`, `uninstall_login_pam` and `warn_remaining_keyring_pam` in the shell where
   `run_login_mode` sourced `uninstall.sh` first; the module's source line keeps them defined
   there.
+- **Before restoring login**, `plan_pam_cleanup` checks `pam-keyring` for both full and
+  `--keyring-only` rollback. Full rollback also checks `pam-login-base`. It checks the GNOME
+  config only when `plan_gnome_pam_removal` finds no surviving reference. A directory at any
+  planned removal path stops rollback with login and its backup intact. Symlinks can be
+  unlinked even when they point to directories. The preview uses the same check, reports
+  `pam.status` as `needs-review` for a confirmed directory and omits later actions.
+  Inaccessible paths retain `unknown-needs-root`. Cases 56a and 64 in
+  `tests/cases/options-rollback.sh` cover these decisions on an owned machine.
 - **Preview outputs & privileges:** never runs `sudo`. `restore_login_pam_backup` with `$2 == 1`
   only records the plan (`dry_action`); live runs publish through `publish_login_pam_file`
   (`lib/common.sh`) and remove state files.
@@ -3336,7 +3344,8 @@ evidence lines).
 | `restore_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`; writes `preview_uninstall`'s `pam_status`, `pam_keep_backup` in preview; calls `dry_action` (`uninstall.sh`), `publish_login_pam_file` (`lib/common.sh`) |
 | `login_pam_backup` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/sessions.sh` | Reads `LOGIN_FILE` |
 | `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
-| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`; scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` local; calls `plan_gnome_pam_removal`, `restore_login_pam` |
+| `plan_pam_cleanup` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$3=1`) | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`. Sets caller-local `pam_cleanup_issue` on failure and `pam_cleanup_targets` on live success. Calls `path_needs_sudo` in preview. |
+| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue` locally. Calls `plan_gnome_pam_removal`, `plan_pam_cleanup`, `restore_login_pam`. |
 | `warn_remaining_keyring_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | Reads `LOGIN_FILE`; calls `pam_has_keyring_rule` (`lib/common.sh`) |
 
 ### `lib/uninstall-preview.sh` (extracted: dry-run preview collectors)

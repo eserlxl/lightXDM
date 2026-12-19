@@ -105,6 +105,12 @@ preview_shared_uninstall() {
       return 0
     fi
   fi
+  # An unreadable PAM stack may still reference the GNOME config after rollback.
+  local pam_cleanup_issue=""
+  if ! plan_pam_cleanup "$keyring_only" "$((pam_unknown || gnome_config_in_use))" 1; then
+    preview_pam_needs_review "$pam_cleanup_issue"
+    return 0
+  fi
   if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
     # Each block adds one -e pair and removes four lines.
     gnome_hits=$(( ${#gnome_pam_sed[@]} * 4 / 2 ))

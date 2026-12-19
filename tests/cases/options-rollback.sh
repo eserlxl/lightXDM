@@ -3012,7 +3012,7 @@ else
   dm_blk_sim="$dm_blk_dir/sim"
   mkdir -p "$dm_blk_sim"
   # shellcheck disable=SC2016  # literal bash text matched in sed
-  sed -e 's/if \[\[ \$keyring_only -eq 1 \]\] || machine_owner_matches "\$EUID"; then/if false; then/' \
+  sed -e 's/if \[\[ \$keyring_only -eq 1 || "\$MACHINE_OWNER_UID" == unknown \]\] || machine_owner_matches "\$EUID"; then/if false; then/' \
     -e 's/if \[\[ \$EUID -ne 0 \]\]; then/if false; then/' \
     "$REPO_ROOT/uninstall.sh" >"$dm_blk_sim/uninstall.sh"
   ln -s "$REPO_ROOT/lib" "$dm_blk_sim/lib"
@@ -3053,10 +3053,16 @@ dm_blk_setup_case() {
 }
 
 dm_blk_unchanged() {
-  local case_dir="$1"
+  local case_dir="$1" directory="${2:-}" name
+  for name in gnome-session-type.conf pam-keyring pam-login-base; do
+    if [[ "$name" == "$directory" ]]; then
+      [[ -d "$case_dir/$name" && ! -L "$case_dir/$name" ]] || return 1
+    else
+      [[ -f "$case_dir/$name" ]] || return 1
+    fi
+  done
   cmp -s -- "$case_dir/login" "$case_dir/login.before" &&
     cmp -s -- "$case_dir/login.lightxdm.bak" "$case_dir/login.bak.before" &&
-    [[ -f "$case_dir/gnome-session-type.conf" && -f "$case_dir/pam-keyring" && -f "$case_dir/pam-login-base" ]] &&
     [[ -f "$case_dir/getty.d/lightxdm-autologin.conf" && -f "$case_dir/49-nopasswd.rules" ]] &&
     cmp -s -- "$case_dir/home/.bash_profile" "$case_dir/bash_profile.before" &&
     [[ -f "$case_dir/home/.bash_profile.lightxdm.bak" && -f "$case_dir/home/.local/state/lightxdm/install-choices" ]] &&
@@ -3216,6 +3222,87 @@ if [[ -z "$dm_blk_report" ]]; then
   pass "uninstall validates DM_STATE_FILE under the owner lock before mutation while keeping linked-unit, symlink and --keyring-only behavior"
 else
   fail "uninstall DM_STATE_FILE pre-mutation validation:$dm_blk_report"
+fi
+
+# Case 56a: A directory at a planned PAM removal stops the owner's rollback before login changes.
+for pam_blk_kind in pam-keyring pam-login-base gnome-session-type.conf keyring-only; do
+  pam_blk_case="$dm_blk_dir/$pam_blk_kind"
+  dm_blk_setup_case "$pam_blk_case"
+  pam_blk_name="$pam_blk_kind"
+  pam_blk_args=()
+  if [[ "$pam_blk_kind" == keyring-only ]]; then
+    pam_blk_name=pam-keyring
+    pam_blk_args=(--keyring-only)
+  elif [[ "$pam_blk_kind" == gnome-session-type.conf ]]; then
+    pam_blk_block="$(gnome_session_type_block testuser)"
+    printf '%s\n' "${pam_blk_block%"$GNOME_SESSION_TYPE_DEST"}$pam_blk_case/$pam_blk_name" >>"$pam_blk_case/login"
+    cp -- "$pam_blk_case/login" "$pam_blk_case/login.before"
+  fi
+  pam_blk_path="$pam_blk_case/$pam_blk_name"
+  rm -- "$pam_blk_path"
+  mkdir -- "$pam_blk_path"
+  printf 'sddm.service\n' >"$pam_blk_case/dm-state"
+  pam_blk_cmd=(dm_blk_run "$pam_blk_case" "$pam_blk_case/dm-state" "${pam_blk_args[@]}")
+  : >"$STUB_LOG"
+  pam_blk_json="" pam_blk_live=""
+  if pam_blk_text="$("${pam_blk_cmd[@]}" --dry-run)" &&
+    pam_blk_json="$("${pam_blk_cmd[@]}" --dry-run --json)" &&
+    ! pam_blk_live="$("${pam_blk_cmd[@]}")" &&
+    [[ "$pam_blk_live" == *"Error: $pam_blk_path is a directory"* &&
+      "$pam_blk_text" == *"Warning: $pam_blk_path is a directory"*"Review"* && "$pam_blk_text" != *"Would "* &&
+      ! -s "$STUB_LOG" && "$(<"$pam_blk_case/dm-state")" == sddm.service ]] &&
+    dm_blk_unchanged "$pam_blk_case" "$pam_blk_name" &&
+    python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+pam = d["pam"]
+assert pam["status"] == "needs-review" and pam["keep_backup"], pam
+assert pam["gnome_lines_to_remove"] == pam["lightxdm_lines_to_remove"] == 0, pam
+assert any(sys.argv[2] in w and "is a directory" in w and "Review" in w for w in d["warnings"]), d["warnings"]
+assert d["pam_keyring_state"]["status"] == "kept" and not d["needs_root"], d
+kept = "kept-keyring-only" if d["keyring_only"] else "kept"
+for key in ("gnome_session_type", "pam_login_base_state", "autologin", "polkit", "display_managers", "state_files"):
+    assert d[key]["status"] == kept, d[key]
+assert not (d["actions"] or d["dotfiles"] or d["shell_hooks"] or d["state_files"]["files"]), d
+' "$pam_blk_json" "$pam_blk_path"; then
+    pass "uninstall and both previews stop before changing login ($pam_blk_kind)"
+  else
+    fail "PAM cleanup directory $pam_blk_kind (live=$pam_blk_live preview=$pam_blk_text json=$pam_blk_json)"
+  fi
+done
+
+# Only the keyring symlink is scheduled for removal. Its target directory must survive.
+pam_ko_case="$dm_blk_dir/pam_ko"
+dm_blk_setup_case "$pam_ko_case"
+rm -- "$pam_ko_case/pam-keyring" "$pam_ko_case/pam-login-base" "$pam_ko_case/gnome-session-type.conf"
+mkdir -- "$pam_ko_case/pam-login-base" "$pam_ko_case/gnome-session-type.conf"
+ln -s "$pam_ko_case/pam-login-base" "$pam_ko_case/pam-keyring"
+pam_ko_cmd=(dm_blk_run "$pam_ko_case" "$pam_ko_case/dm-state" --keyring-only)
+if pam_ko_text="$("${pam_ko_cmd[@]}" --dry-run)" &&
+  [[ "$pam_ko_text" == *"Would remove $pam_ko_case/pam-keyring."* ]] &&
+  "${pam_ko_cmd[@]}" >/dev/null && cmp -s -- "$pam_ko_case/login" "$pam_ko_case/login.bak.before" &&
+  [[ ! -L "$pam_ko_case/pam-keyring" && -d "$pam_ko_case/pam-login-base" && -d "$pam_ko_case/gnome-session-type.conf" ]]; then
+  pass "keyring-only unlinks a symlink and ignores directories used only by full rollback"
+else
+  fail "keyring-only with unrelated PAM directories (preview=$pam_ko_text)"
+fi
+
+# A standalone pam_env rule survives the rollback, so its config is outside the removal plan.
+pam_ref_case="$dm_blk_dir/pam_referenced"
+dm_blk_setup_case "$pam_ref_case"
+pam_ref_config="$pam_ref_case/gnome-session-type.conf"
+rm -- "$pam_ref_config"
+mkdir -- "$pam_ref_config"
+pam_ref_rule="${GNOME_PAM_ENV_LINE%"$GNOME_SESSION_TYPE_DEST"}$pam_ref_config"
+printf '%s\n' "$pam_ref_rule" >>"$pam_ref_case/login"
+pam_ref_cmd=(dm_blk_run "$pam_ref_case" "$pam_ref_case/dm-state")
+if pam_ref_text="$("${pam_ref_cmd[@]}" --dry-run)" &&
+  [[ "$pam_ref_text" == *"Would keep $pam_ref_config because"* ]] &&
+  "${pam_ref_cmd[@]}" >/dev/null && grep -Fxq -- "$pam_ref_rule" "$pam_ref_case/login" &&
+  [[ -d "$pam_ref_config" && ! -e "$pam_ref_case/pam-keyring" && ! -e "$pam_ref_case/owner/owner-uid" ]]; then
+  pass "uninstall skips the directory check for a GNOME config still referenced by login"
+else
+  fail "PAM cleanup with a surviving GNOME config reference (preview=$pam_ref_text)"
 fi
 
 # Case 56b: The selective-lib uninstall.sh sims below ($unr_bak_sim, $upw_sim, $uos_sim, $uop_sim, $uod_sim, $bth_sim,
@@ -5473,7 +5560,8 @@ uos_run_dry() {
 uos_report=""
 
 if [[ $EUID -ne 0 ]]; then
-  for uos_case in unreadable-autologin unreadable-polkit-bak unreadable-gnome-session unreadable-pam-login-base unreadable-pam-keyring; do
+  for uos_case in unreadable-autologin unreadable-polkit-bak unreadable-gnome-session unreadable-pam-login-base \
+    unreadable-pam-keyring unreadable-pam-keyring-dir; do
     case "$uos_case" in
       unreadable-autologin)
         uos_target="$uos_dir/shared/getty.d/lightxdm-autologin.conf"
@@ -5495,12 +5583,16 @@ if [[ $EUID -ne 0 ]]; then
         uos_json_key="pam_login_base_state"
         uos_want_action="PAM login base state ($uos_dir/shared/pam-login-base): unknown (needs root)."
         ;;
-      unreadable-pam-keyring)
+      unreadable-pam-keyring | unreadable-pam-keyring-dir)
         uos_target="$uos_dir/shared/pam-keyring"
         uos_json_key="pam_keyring_state"
         uos_want_action="PAM keyring state ($uos_dir/shared/pam-keyring): unknown (needs root)."
         ;;
     esac
+    if [[ "$uos_case" == unreadable-pam-keyring-dir ]]; then
+      mv -- "$uos_target" "$uos_target.saved"
+      mkdir -- "$uos_target"
+    fi
     chmod 000 -- "$uos_target"
     set +e
     uos_dry_out="$(uos_run_dry "$REPO_ROOT/uninstall.sh" "$uos_dir/${uos_case}.dry.err" --dry-run)"
@@ -5509,6 +5601,10 @@ if [[ $EUID -ne 0 ]]; then
     uos_json_rc=$?
     set -e
     chmod 600 -- "$uos_target"
+    if [[ "$uos_case" == unreadable-pam-keyring-dir ]]; then
+      rmdir -- "$uos_target"
+      mv -- "$uos_target.saved" "$uos_target"
+    fi
 
     if [[ $uos_dry_rc -ne 0 || -s "$uos_dir/${uos_case}.dry.err" ]] ||
       [[ "$uos_dry_out" != *"$uos_want_action"* ]] ||
