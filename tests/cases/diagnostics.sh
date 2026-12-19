@@ -12333,3 +12333,60 @@ else
   fail "--doctor pause/recent --session-log advice: $psl_out"
 fi
 rm -rf "$TMP_DIR/doctor_pause_session_log_hint"
+
+# --- Write-error exit status for --doctor --json and --preflight --json ---
+diag_json_write_error_case() (
+  local root="$TMP_DIR/diag_json_write_errors"
+  local ok_out="$root/ok.out" ok_err="$root/ok.err"
+  local ok_rc=0 rc=0
+
+  rm -rf -- "$root"
+  mkdir -p "$root"
+
+  # 1) Healthy --doctor --json fixture ("healthy": true): control exits 0 with non-empty JSON, /dev/full exits non-zero.
+  reset_doctor_gnome_fixture
+  ok_rc=0
+  run_doctor_cmd --doctor --json </dev/null >"$ok_out" 2>"$ok_err" || ok_rc=$?
+  if [[ $ok_rc -ne 0 || ! -s "$ok_out" || -s "$ok_err" ]] ||
+    ! grep -Fq '"healthy": true' "$ok_out"; then
+    printf 'control failed for --doctor --json: rc=%d err=[%s]\n' "$ok_rc" "$(cat -- "$ok_err" 2>/dev/null || true)"
+    return 1
+  fi
+  rc=0
+  run_doctor_cmd --doctor --json </dev/null >/dev/full 2>/dev/null || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    printf '%s exited 0 with stdout on /dev/full\n' "--doctor --json"
+    return 1
+  fi
+
+  # 2) Ready --preflight --json fixture ("ready": true): control exits 0 with non-empty JSON, /dev/full exits non-zero.
+  if [[ $EUID -ne 0 ]]; then
+    ok_rc=0
+    env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+      "${preflight_env[@]}" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json </dev/null >"$ok_out" 2>"$ok_err" || ok_rc=$?
+    if [[ $ok_rc -ne 0 || ! -s "$ok_out" || -s "$ok_err" ]] ||
+      ! grep -Fq '"ready": true' "$ok_out"; then
+      printf 'control failed for --preflight --json: rc=%d err=[%s]\n' "$ok_rc" "$(cat -- "$ok_err" 2>/dev/null || true)"
+      return 1
+    fi
+    rc=0
+    env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+      "${preflight_env[@]}" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json </dev/null >/dev/full 2>/dev/null || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      printf '%s exited 0 with stdout on /dev/full\n' "--preflight --json"
+      return 1
+    fi
+  fi
+)
+if [[ ! -w /dev/full ]]; then
+  skip "install.sh --doctor --json and --preflight --json write-error exit status (/dev/full unavailable)"
+elif diag_js_err_out="$(diag_json_write_error_case 2>&1)"; then
+  pass "install.sh --doctor --json and --preflight --json exit non-zero when stdout fails (/dev/full)"
+else
+  fail "install.sh --doctor --json and --preflight --json write-error exit status (output=$diag_js_err_out)"
+fi
+rm -rf "$TMP_DIR/diag_json_write_errors"

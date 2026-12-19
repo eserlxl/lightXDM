@@ -470,7 +470,7 @@ run_preflight_checks() {
   fi
 
   if [[ $json_mode -eq 1 ]]; then
-    local ready_bool="false" pf_status="fail"
+    local ready_bool="false" pf_status="fail" json_out=""
     if [[ $blockers -eq 0 ]]; then
       ready_bool="true"
       if [[ $warnings -gt 0 ]]; then
@@ -479,51 +479,54 @@ run_preflight_checks() {
         pf_status="pass"
       fi
     fi
-    printf '{\n'
-    printf '  "mode": "preflight",\n'
-    printf '  "ready": %s,\n' "$ready_bool"
-    printf '  "status": %s,\n' "$(json_str "$pf_status")"
-    printf '  "blockers": %d,\n' "$blockers"
-    printf '  "warnings": %d,\n' "$warnings"
-    if [[ ${#detected_des[@]} -gt 0 ]]; then
-      print_json_string_array "detected_desktops" "${detected_des[@]}"
-    else
-      print_json_string_array "detected_desktops"
-    fi
-    printf ',\n'
-    if [[ ${#custom_session_entries[@]} -gt 0 ]]; then
-      print_json_string_array "detected_custom_sessions" "${custom_session_entries[@]}"
-    else
-      print_json_string_array "detected_custom_sessions"
-    fi
-    printf ',\n'
-    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
-      print_json_string_array "enabled_display_managers" "${enabled_dms[@]}"
-    else
-      print_json_string_array "enabled_display_managers"
-    fi
-    printf ',\n'
-    if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" ]]; then
-      printf '  "display_manager_autologin": {"display_manager": %s, "user": %s},\n' \
-        "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_DM")" "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_USER")"
-    else
-      printf '  "display_manager_autologin": null,\n'
-    fi
-    if [[ -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
-      printf '  "display_manager_session": {"display_manager": %s, "id": %s, "entry": %s},\n' \
-        "$(json_str "$_PREFLIGHT_DM_SESSION_DM")" "$(json_str "$_PREFLIGHT_DM_SESSION_ID")" \
-        "$(json_str_or_null "$_PREFLIGHT_DM_SESSION_ENTRY")"
-    else
-      printf '  "display_manager_session": null,\n'
-    fi
-    printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
-    printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
-    if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
-      print_diag_checks_json "${_DIAG_CHECKS[@]}"
-    else
-      print_diag_checks_json
-    fi
-    printf '}\n'
+    json_out="$(
+      printf '{\n'
+      printf '  "mode": "preflight",\n'
+      printf '  "ready": %s,\n' "$ready_bool"
+      printf '  "status": %s,\n' "$(json_str "$pf_status")"
+      printf '  "blockers": %d,\n' "$blockers"
+      printf '  "warnings": %d,\n' "$warnings"
+      if [[ ${#detected_des[@]} -gt 0 ]]; then
+        print_json_string_array "detected_desktops" "${detected_des[@]}"
+      else
+        print_json_string_array "detected_desktops"
+      fi
+      printf ',\n'
+      if [[ ${#custom_session_entries[@]} -gt 0 ]]; then
+        print_json_string_array "detected_custom_sessions" "${custom_session_entries[@]}"
+      else
+        print_json_string_array "detected_custom_sessions"
+      fi
+      printf ',\n'
+      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+        print_json_string_array "enabled_display_managers" "${enabled_dms[@]}"
+      else
+        print_json_string_array "enabled_display_managers"
+      fi
+      printf ',\n'
+      if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" ]]; then
+        printf '  "display_manager_autologin": {"display_manager": %s, "user": %s},\n' \
+          "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_DM")" "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_USER")"
+      else
+        printf '  "display_manager_autologin": null,\n'
+      fi
+      if [[ -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
+        printf '  "display_manager_session": {"display_manager": %s, "id": %s, "entry": %s},\n' \
+          "$(json_str "$_PREFLIGHT_DM_SESSION_DM")" "$(json_str "$_PREFLIGHT_DM_SESSION_ID")" \
+          "$(json_str_or_null "$_PREFLIGHT_DM_SESSION_ENTRY")"
+      else
+        printf '  "display_manager_session": null,\n'
+      fi
+      printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
+      printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+      if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
+        print_diag_checks_json "${_DIAG_CHECKS[@]}"
+      else
+        print_diag_checks_json
+      fi
+      printf '}\n'
+    )"
+    printf '%s\n' "$json_out" || return 1
   else
     printf '%s\n' "$summary_msg"
   fi

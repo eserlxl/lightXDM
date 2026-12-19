@@ -34,17 +34,20 @@ check_keyring_unlocked() {
     reason="${output:-busctl returned no output (status $status)}"
   fi
   if [[ $json_mode -eq 1 ]]; then
-    local LC_ALL=C
-    printf '{\n'
-    printf '  "mode": "check-keyring",\n'
-    printf '  "backend": %s,\n' "$(json_str "$backend")"
-    printf '  "collection": %s,\n' "$(json_str "$collection")"
-    printf '  "state": %s,\n' "$(json_str "$state")"
-    printf '  "unlocked": %s,\n' "$unlocked_json"
-    printf '  "locked": %s,\n' "$locked_json"
-    printf '  "reason": %s,\n' "$(json_str_or_null "$reason")"
-    printf '  "bus_exit_code": %d\n' "$status"
-    printf '}\n'
+    local LC_ALL=C json_out=""
+    json_out="$(
+      printf '{\n'
+      printf '  "mode": "check-keyring",\n'
+      printf '  "backend": %s,\n' "$(json_str "$backend")"
+      printf '  "collection": %s,\n' "$(json_str "$collection")"
+      printf '  "state": %s,\n' "$(json_str "$state")"
+      printf '  "unlocked": %s,\n' "$unlocked_json"
+      printf '  "locked": %s,\n' "$locked_json"
+      printf '  "reason": %s,\n' "$(json_str_or_null "$reason")"
+      printf '  "bus_exit_code": %d\n' "$status"
+      printf '}\n'
+    )"
+    printf '%s\n' "$json_out" || return 1
     return "$result"
   fi
   case "$state" in
@@ -529,49 +532,52 @@ run_verify_session() {
   done
 
   if [[ $json_mode -eq 1 ]]; then
-    local ok_bool="false" overall_status="fail"
+    local ok_bool="false" overall_status="fail" json_out=""
     if [[ $failures -eq 0 ]]; then
       ok_bool="true"
       overall_status="pass"
     fi
-    printf '{\n'
-    printf '  "mode": "verify-session",\n'
-    printf '  "ok": %s,\n' "$ok_bool"
-    printf '  "status": %s,\n' "$(json_str "$overall_status")"
-    printf '  "failures": %d,\n' "$failures"
-    printf '  "de": %s,\n' "$(json_str_or_null "$de")"
-    printf '  "session_id": %s,\n' "$(json_str_or_null "$session_id")"
-    printf '  "session_id_source": %s,\n' "$(json_str_or_null "$session_id_source")"
-    printf '  "session": {\n'
-    printf '    "tty": %s,\n' "$(json_str_or_null "$session_tty")"
-    printf '    "expected_tty": "tty1",\n'
-    printf '    "type": %s,\n' "$(json_str_or_null "$session_type")"
-    printf '    "logind_type": %s,\n' "$(json_str_or_null "$logind_type")"
-    printf '    "expected_type": %s,\n' "$(json_str_or_null "$expected_type")"
-    printf '    "class": %s\n' "$(json_str_or_null "$session_class")"
-    printf '  },\n'
-    printf '  "keyring": {\n'
-    printf '    "backend": %s,\n' "$(json_str "$keyring_backend")"
-    printf '    "collection": %s,\n' "$(json_str "$keyring_collection")"
-    printf '    "state": %s,\n' "$(json_str "$keyring_state")"
-    printf '    "unlocked": %s,\n' "$keyring_unlocked"
-    printf '    "locked": %s\n' "$keyring_locked"
-    printf '  },\n'
-    printf '  "checks": [\n'
-    printf '    {"name": "tty", "status": %s, "detail": %s, "fix": %s},\n' \
-      "$(json_str "$tty_status")" "$(json_str "$tty_detail")" "$(json_str_or_null "$tty_fix")"
-    printf '    {"name": "type", "status": %s, "detail": %s, "fix": %s},\n' \
-      "$(json_str "$type_status")" "$(json_str "$type_detail")" "$(json_str_or_null "$type_fix")"
-    printf '    {"name": "keyring", "status": %s, "detail": %s, "fix": %s},\n' \
-      "$(json_str "$keyring_status")" "$(json_str "$keyring_detail")" "$(json_str_or_null "$keyring_fix")"
-    printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s},\n' \
-      "$(json_str "$power_status")" "$(json_str "$power_detail")" "$(json_str_or_null "$power_fix")"
-    printf '    {"name": "gpg_agent_display", "status": %s, "detail": %s, "fix": %s},\n' \
-      "$(json_str "$gpg_status")" "$(json_str "$gpg_detail")" "$(json_str_or_null "$gpg_fix")"
-    printf '    {"name": "activation_display", "status": %s, "detail": %s, "fix": %s}\n' \
-      "$(json_str "$activation_status")" "$(json_str "$activation_detail")" "$(json_str_or_null "$activation_fix")"
-    printf '  ]\n'
-    printf '}\n'
+    json_out="$(
+      printf '{\n'
+      printf '  "mode": "verify-session",\n'
+      printf '  "ok": %s,\n' "$ok_bool"
+      printf '  "status": %s,\n' "$(json_str "$overall_status")"
+      printf '  "failures": %d,\n' "$failures"
+      printf '  "de": %s,\n' "$(json_str_or_null "$de")"
+      printf '  "session_id": %s,\n' "$(json_str_or_null "$session_id")"
+      printf '  "session_id_source": %s,\n' "$(json_str_or_null "$session_id_source")"
+      printf '  "session": {\n'
+      printf '    "tty": %s,\n' "$(json_str_or_null "$session_tty")"
+      printf '    "expected_tty": "tty1",\n'
+      printf '    "type": %s,\n' "$(json_str_or_null "$session_type")"
+      printf '    "logind_type": %s,\n' "$(json_str_or_null "$logind_type")"
+      printf '    "expected_type": %s,\n' "$(json_str_or_null "$expected_type")"
+      printf '    "class": %s\n' "$(json_str_or_null "$session_class")"
+      printf '  },\n'
+      printf '  "keyring": {\n'
+      printf '    "backend": %s,\n' "$(json_str "$keyring_backend")"
+      printf '    "collection": %s,\n' "$(json_str "$keyring_collection")"
+      printf '    "state": %s,\n' "$(json_str "$keyring_state")"
+      printf '    "unlocked": %s,\n' "$keyring_unlocked"
+      printf '    "locked": %s\n' "$keyring_locked"
+      printf '  },\n'
+      printf '  "checks": [\n'
+      printf '    {"name": "tty", "status": %s, "detail": %s, "fix": %s},\n' \
+        "$(json_str "$tty_status")" "$(json_str "$tty_detail")" "$(json_str_or_null "$tty_fix")"
+      printf '    {"name": "type", "status": %s, "detail": %s, "fix": %s},\n' \
+        "$(json_str "$type_status")" "$(json_str "$type_detail")" "$(json_str_or_null "$type_fix")"
+      printf '    {"name": "keyring", "status": %s, "detail": %s, "fix": %s},\n' \
+        "$(json_str "$keyring_status")" "$(json_str "$keyring_detail")" "$(json_str_or_null "$keyring_fix")"
+      printf '    {"name": "power_off", "status": %s, "detail": %s, "fix": %s},\n' \
+        "$(json_str "$power_status")" "$(json_str "$power_detail")" "$(json_str_or_null "$power_fix")"
+      printf '    {"name": "gpg_agent_display", "status": %s, "detail": %s, "fix": %s},\n' \
+        "$(json_str "$gpg_status")" "$(json_str "$gpg_detail")" "$(json_str_or_null "$gpg_fix")"
+      printf '    {"name": "activation_display", "status": %s, "detail": %s, "fix": %s}\n' \
+        "$(json_str "$activation_status")" "$(json_str "$activation_detail")" "$(json_str_or_null "$activation_fix")"
+      printf '  ]\n'
+      printf '}\n'
+    )"
+    printf '%s\n' "$json_out" || return 1
     if [[ $failures -eq 0 ]]; then
       return 0
     fi

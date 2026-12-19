@@ -1880,7 +1880,7 @@ run_doctor() {
   fi
 
   if [[ $json_mode -eq 1 ]]; then
-    local healthy_bool="false" doc_status="fail"
+    local healthy_bool="false" doc_status="fail" json_out=""
     if [[ $issues -eq 0 ]]; then
       healthy_bool="true"
       if [[ $warnings -gt 0 ]]; then
@@ -1889,20 +1889,23 @@ run_doctor() {
         doc_status="pass"
       fi
     fi
-    printf '{\n'
-    printf '  "mode": "doctor",\n'
-    printf '  "healthy": %s,\n' "$healthy_bool"
-    printf '  "status": %s,\n' "$(json_str "$doc_status")"
-    printf '  "issues": %d,\n' "$issues"
-    printf '  "warnings": %d,\n' "$warnings"
-    printf '  "de": %s,\n' "$(json_str_or_null "$de")"
-    printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
-    if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
-      print_diag_checks_json "${_DIAG_CHECKS[@]}"
-    else
-      print_diag_checks_json
-    fi
-    printf '}\n'
+    json_out="$(
+      printf '{\n'
+      printf '  "mode": "doctor",\n'
+      printf '  "healthy": %s,\n' "$healthy_bool"
+      printf '  "status": %s,\n' "$(json_str "$doc_status")"
+      printf '  "issues": %d,\n' "$issues"
+      printf '  "warnings": %d,\n' "$warnings"
+      printf '  "de": %s,\n' "$(json_str_or_null "$de")"
+      printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+      if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
+        print_diag_checks_json "${_DIAG_CHECKS[@]}"
+      else
+        print_diag_checks_json
+      fi
+      printf '}\n'
+    )"
+    printf '%s\n' "$json_out" || return 1
   else
     printf '%s\n' "$summary_msg"
   fi

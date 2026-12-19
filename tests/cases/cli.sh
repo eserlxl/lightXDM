@@ -10695,7 +10695,7 @@ else
 fi
 rm -rf "$TMP_DIR/exclusive_mode_verdicts"
 
-# --- Write-error exit status for mode_cmd-dispatched modes (--status, --list-sessions, --init-template) ---
+# --- Write-error exit status for mode_cmd and JSON diagnostic modes (--status, --list-sessions, --check-keyring, --verify-session, --init-template) ---
 mode_cmd_write_error_case() (
   local root="$TMP_DIR/mode_cmd_write_errors"
   local home="$root/home"
@@ -10704,7 +10704,7 @@ mode_cmd_write_error_case() (
   local bin="$root/bin"
   local sess="$root/sess"
   local tool="" tool_path="" mode_flags="" rc=0 ok_rc=0 init_ok_err="" tmpl="" ok_tmpl="" tmpl_exists=0
-  local -a args=()
+  local -a args=() stdout_modes=()
 
   rm -rf -- "$root"
   mkdir -p "$home" "$init_home" "$init_ok_home" "$bin" \
@@ -10718,9 +10718,19 @@ mode_cmd_write_error_case() (
     fi
   done
   rm -f -- "$bin/uwsm"
+  cat >"$bin/busctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'b false\n'
+EOF
+  chmod +x "$bin/busctl"
 
-  # 1) --status --json, --list-sessions and --list-sessions --json exit non-zero when stdout fails (/dev/full).
-  for mode_flags in "--status --json" "--list-sessions" "--list-sessions --json"; do
+  # 1) --status --json, --list-sessions [--json], --check-keyring gnome --json and --verify-session --json
+  # exit non-zero when stdout fails (/dev/full).
+  stdout_modes=("--status --json" "--list-sessions" "--list-sessions --json")
+  if [[ $EUID -ne 0 ]]; then
+    stdout_modes+=("--check-keyring gnome --json" "--verify-session --json")
+  fi
+  for mode_flags in "${stdout_modes[@]}"; do
     read -r -a args <<<"$mode_flags"
     ok_rc=0
     env -i \
@@ -10796,7 +10806,7 @@ mode_cmd_write_error_case() (
 if [[ ! -w /dev/full ]]; then
   skip "install.sh mode_cmd write-error exit status (/dev/full unavailable)"
 elif mode_cmd_err_out="$(mode_cmd_write_error_case 2>&1)"; then
-  pass "install.sh --status --json, --list-sessions [--json], and --init-template exit non-zero on write errors without partial template writes"
+  pass "install.sh --status --json, --list-sessions [--json], --check-keyring --json, --verify-session --json, and --init-template exit non-zero on write errors without partial template writes"
 else
   fail "install.sh mode_cmd write-error exit status (output=$mode_cmd_err_out)"
 fi
