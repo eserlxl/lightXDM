@@ -443,11 +443,15 @@ if [[ -n "${PAM_TP_SUDO_MARK_AFTER_MV:-}" && -n "${LOGIN_FILE:-}" &&
   fi
   exit "$rc"
 fi
-if [[ -n "${PAM_TP_SUDO_REWRITE_PACNEW_SRC:-}" && -n "${PAM_TP_SUDO_REWRITE_PACNEW_MARK:-}" &&
-  -n "${LOGIN_FILE:-}" && ! -e "$PAM_TP_SUDO_REWRITE_PACNEW_MARK" &&
-  "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacnew."* ]]; then
-  cp -- "$PAM_TP_SUDO_REWRITE_PACNEW_SRC" "${LOGIN_FILE}.pacnew"
-  : >"$PAM_TP_SUDO_REWRITE_PACNEW_MARK"
+if [[ -n "${LOGIN_FILE:-}" && "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacnew."* ]]; then
+  if [[ -n "${PAM_TP_SUDO_REWRITE_PACNEW_SRC:-}" && -n "${PAM_TP_SUDO_REWRITE_PACNEW_MARK:-}" &&
+    ! -e "$PAM_TP_SUDO_REWRITE_PACNEW_MARK" ]]; then
+    cp -- "$PAM_TP_SUDO_REWRITE_PACNEW_SRC" "${LOGIN_FILE}.pacnew"
+    : >"$PAM_TP_SUDO_REWRITE_PACNEW_MARK"
+  fi
+  if [[ -n "${PAM_TP_SUDO_REWRITE_LOGIN_SRC:-}" ]]; then
+    cp -- "$PAM_TP_SUDO_REWRITE_LOGIN_SRC" "$LOGIN_FILE" || exit 1
+  fi
 fi
 exec "$@"
 EOF
@@ -1072,6 +1076,31 @@ if [[ $pam_tp_m_rc -eq 0 && $pam_tp_m_marked -eq 1 && ! -e "$pam_tp_etc/pam.d/lo
   pass "--pam-only --take-pacnew publishes its checked private copy even if .pacnew is rewritten after the second hash"
 else
   fail "--pam-only --take-pacnew post-hash rewrite (rc=$pam_tp_m_rc mark=$pam_tp_m_marked base=$pam_tp_m_base vs $pam_tp_m_sum tmp=$(ls -A -- "$pam_tp_m_tmp") out=$pam_tp_m_out)"
+fi
+
+# (m2) The only change when rollback staging begins must be the administrator's edit to login.
+reset_pam_tp_fixture
+pam_tp_m2_tmp="$pam_tp_dir/m2_tmp"
+mkdir -p "$pam_tp_m2_tmp" "$pam_tp_state/lightxdm"
+cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+printf 'kwallet\n' >"$pam_tp_etc/lightxdm/pam-keyring"
+printf 'de=i3\nkeyring=kwallet\n' >"$pam_tp_state/lightxdm/install-choices"
+cp -a -- "$pam_tp_etc" "$pam_tp_dir/m2_expected"
+cp -a -- "$pam_tp_state" "$pam_tp_dir/m2_state"
+printf '# administrator edit' >>"$pam_tp_dir/m2_expected/pam.d/login"
+pam_tp_m2_rc=0
+pam_tp_m2_out="$(
+  TMPDIR="$pam_tp_m2_tmp" \
+    PAM_TP_SUDO_REWRITE_LOGIN_SRC="$pam_tp_dir/m2_expected/pam.d/login" \
+    run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1
+)" || pam_tp_m2_rc=$?
+if [[ $pam_tp_m2_rc -eq 1 && "$pam_tp_m2_out" == *"Refusing --take-pacnew: $pam_tp_etc/pam.d/login changed during validation"* &&
+  -z "$(ls -A -- "$pam_tp_m2_tmp")" ]] &&
+  diff -qr --no-dereference -- "$pam_tp_dir/m2_expected" "$pam_tp_etc" &&
+  diff -qr --no-dereference -- "$pam_tp_dir/m2_state" "$pam_tp_state"; then
+  pass "--pam-only --take-pacnew preserves a concurrent login edit, .pacnew, previous rollback, PAM state and saved choices"
+else
+  fail "--pam-only --take-pacnew login changed during validation (rc=$pam_tp_m2_rc tmp=$(ls -A -- "$pam_tp_m2_tmp") out=$pam_tp_m2_out)"
 fi
 
 # (n) --de gnome --no-keyring with mtree-matching .pacnew lacking a session line: refuses without writes

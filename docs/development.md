@@ -2191,6 +2191,14 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   root-only paths via `sudo`, creating or adopting `${LOGIN_FILE}.lightxdm.bak`, publishing edited
   `$LOGIN_FILE` via `publish_login_pam_file` (`lib/common.sh`), and installing `$PAM_KEYRING_STATE`
   / `$GNOME_SESSION_TYPE_DEST` (`sudo install -TDm644`).
+- For `--take-pacnew`, `login_pacnew_takeover_check` compares the stripped login with the backup or
+  recorded base. On success it prints the SHA-256 of the original snapshot (`login_tmp`) on live
+  runs and nothing in preview. On refusal it prints a diff (status 1) or a reason (status 2).
+  After `sudo cp -p`, `install_main` reads the staged rollback copy with `read_pam_backup_file` and
+  checks its SHA-256 against the snapshot checksum before replacing either the previous rollback
+  or the active login. It removes both temporary files if the read or hash fails or the checksums
+  are missing or differ. This detects edits captured by the copy. It does not lock out other
+  editors or detect edits made after the copy.
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/pam.sh` (`0644`, auto-packaged by
   `aur/aurgen.install.yaml`'s `lib:` section and verified by `check_launcher_paths` as a module
   sourced by `install.sh`); listed in `lint.sh` `scripts=()` (checked standalone and via
@@ -2249,7 +2257,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
 | `keyring_unlock_removed` | `gnome_pam_restore_cmd` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; calls `pam_path_needs_sudo`, `pam_has_keyring_rule` (`lib/common.sh`) |
 | `packaged_login_pam_sha256` | `login_pacnew_takeover_check`, `install_main` (`install.sh`) | Reads `LOGIN_FILE`, `PACMAN_DB_DIR` (default `/var/lib/pacman`); sets `PACKAGED_LOGIN_SHA256`, `PACKAGED_LOGIN_MTREE` and `PACKAGED_LOGIN_REASON` (callers scope them); runs `pacman -Qqo`/`pacman -Q` and `gzip -dc` on the owning package's local `mtree`, no sudo |
-| `login_pacnew_takeover_check` | `preview_pam_only` and `install_main` (`install.sh`), `tests/cases/pam.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`; scopes `PAM_PREVIEW_LOGIN_SRC`, `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `pam_path_needs_sudo`, `inspect_login_pam_path`, `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file`, `pam_auth_stack_problem` (`lib/common.sh`) |
+| `login_pacnew_takeover_check` (with nested `print_checked_login_sum`) | `preview_pam_only` and `install_main` (`install.sh`), `tests/cases/pam.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`; scopes `PAM_PREVIEW_LOGIN_SRC`, `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `pam_path_needs_sudo`, `inspect_login_pam_path`, `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file`, `pam_auth_stack_problem` (`lib/common.sh`) |
 
 ### `lib/choices.sh` (extracted: install-choices persistence, .pacnew tracking and --update arguments)
 

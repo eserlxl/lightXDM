@@ -2385,6 +2385,7 @@ install_main() {
         log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
         return 1
       fi
+      local checked_login_sum="$takeover_out"
       backup_login_pam_file --check || return 1
       check_login_pam_edit_dirs || return 1
       check_install_pam_state_target "$PAM_LOGIN_BASE_STATE" || return 1
@@ -2420,15 +2421,25 @@ install_main() {
       fi
       rollback_dir_target="$rollback_copy"
       [[ "$rollback_dir_target" == */* ]] || rollback_dir_target="./$rollback_dir_target"
+      local rollback_sum="" rollback_error=""
+      local rollback_create_error="ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
       if ! rollback_staged="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
         rm -f -- "$pacnew_tmp"
-        log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
+        log "$rollback_create_error"
         return 1
       fi
-      if ! sudo cp -p -- "$LOGIN_FILE" "$rollback_staged" || ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
+      if ! sudo cp -p -- "$LOGIN_FILE" "$rollback_staged"; then
+        rollback_error="$rollback_create_error"
+      elif ! rollback_sum="$(set -o pipefail; read_pam_backup_file "$rollback_staged" 0 | sha256sum)" ||
+        [[ -z "$checked_login_sum" || "${rollback_sum%% *}" != "$checked_login_sum" ]]; then
+        rollback_error="Refusing --take-pacnew: $LOGIN_FILE changed during validation or the rollback copy could not be verified."
+      elif ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
+        rollback_error="$rollback_create_error"
+      fi
+      if [[ -n "$rollback_error" ]]; then
         sudo rm -f -- "$rollback_staged" 2>/dev/null || true
         rm -f -- "$pacnew_tmp"
-        log "ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
+        log "$rollback_error"
         return 1
       fi
       if ! publish_login_pam_file edit "$pacnew_tmp" sudo; then

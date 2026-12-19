@@ -1147,8 +1147,9 @@ packaged_login_pam_sha256() {
 # lightXDM's exact keyring lines and complete 4-line GNOME blocks, and whether ${LOGIN_FILE}.pacnew
 # is a regular non-symlink file with a valid auth stack matching the owning package's mtree sha256.
 # Uses sudo only when preview ($1) is 0.
-# Returns: 0 = safe to take over (no user edits); 1 = user edits (prints diff -u against backup);
-# 2 = cannot tell or invalid/missing/mismatched .pacnew (prints reason).
+# On success, return 0 and print the raw login snapshot's SHA-256 only on live runs.
+# For user edits, print a unified diff against the backup and return 1.
+# For other refusals, print the reason and return 2.
 login_pacnew_takeover_check() (
   local LC_ALL=C
   local preview="${1:-0}"
@@ -1342,8 +1343,21 @@ login_pacnew_takeover_check() (
     return 2
   }
   backup_sum="${backup_sum%% *}"
+
+  # Include lightXDM's lines and preserve whether the last line ends in a newline.
+  print_checked_login_sum() {
+    [[ $preview -eq 0 ]] || return 0
+    local sum
+    if ! sum="$(sha256sum <"$login_tmp")" || [[ ! "${sum%% *}" =~ ^[0-9a-f]{64}$ ]]; then
+      printf 'cannot tell: failed to hash %s\n' "$LOGIN_FILE"
+      return 2
+    fi
+    printf '%s\n' "${sum%% *}"
+  }
+
   if [[ "$stripped_sum" == "$backup_sum" ]]; then
-    return 0
+    print_checked_login_sum
+    return
   fi
   last="$(tail -c 1 -- "$backup_tmp")" || {
     printf 'cannot tell: failed to inspect %s\n' "$backup"
@@ -1355,7 +1369,8 @@ login_pacnew_takeover_check() (
       return 2
     }
     if [[ "$stripped_sum" == "${backup_nl_sum%% *}" ]]; then
-      return 0
+      print_checked_login_sum
+      return
     fi
   fi
 
@@ -1376,7 +1391,8 @@ login_pacnew_takeover_check() (
   fi
   if [[ -n "$base" ]]; then
     if [[ "$stripped_sum" == "$base" ]]; then
-      return 0
+      print_checked_login_sum
+      return
     fi
     if [[ "$last_kept_nl" == $'\n' && -n "$last_kept_line" ]]; then
       stripped_no_nl_sum="$(set -o pipefail; head -c -1 -- "$stripped_tmp" | sha256sum)" || {
@@ -1384,7 +1400,8 @@ login_pacnew_takeover_check() (
         return 2
       }
       if [[ "${stripped_no_nl_sum%% *}" == "$base" ]]; then
-        return 0
+        print_checked_login_sum
+        return
       fi
     fi
   fi
