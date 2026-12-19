@@ -6421,3 +6421,47 @@ else
   fail "install.sh --session-journal exclusive-mode refusal: $sj_excl_out"
 fi
 rm -rf "$TMP_DIR/session_journal_excl"
+
+# --- print_shell_snippet refuses when the crash guard cannot be cut from dotfiles/.bash_profile ---
+snip_guard_dir="$TMP_DIR/shell_snippet_guard_refusal"
+rm -rf -- "$snip_guard_dir"
+mkdir -p "$snip_guard_dir/hdr/dotfiles" "$snip_guard_dir/close/dotfiles"
+snip_guard_hdr="$snip_guard_dir/hdr/dotfiles/.bash_profile"
+snip_guard_close="$snip_guard_dir/close/dotfiles/.bash_profile"
+snip_guard_setup_ok=1
+if ! awk '{ if ($0 == "_lightxdm_record_attempt() (") { $0 = "_lightxdm_record_attempt_v2() ("; changed++ } print } END { exit (changed == 1 ? 0 : 1) }' \
+  "$REPO_ROOT/dotfiles/.bash_profile" >"$snip_guard_hdr" ||
+  ! awk '!dropped && $0 == ")" { dropped = 1; next } { print } END { exit (dropped == 1 ? 0 : 1) }' \
+    "$REPO_ROOT/dotfiles/.bash_profile" >"$snip_guard_close"; then
+  snip_guard_setup_ok=0
+  fail "print_shell_snippet crash-guard refusal fixture setup (could not mutate bundled .bash_profile)"
+fi
+if [[ $snip_guard_setup_ok -eq 1 ]]; then
+  for snip_guard_variant in hdr close; do
+    snip_guard_tree="$snip_guard_dir/$snip_guard_variant"
+    for snip_guard_sh in zsh fish; do
+      snip_guard_home="$snip_guard_dir/home_${snip_guard_variant}_${snip_guard_sh}"
+      snip_guard_out="$snip_guard_dir/${snip_guard_variant}_${snip_guard_sh}.out"
+      snip_guard_err="$snip_guard_dir/${snip_guard_variant}_${snip_guard_sh}.err"
+      mkdir -p "$snip_guard_home"
+      snip_guard_rc=0
+      (
+        export HOME="$snip_guard_home"
+        unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR ZDOTDIR
+        # shellcheck disable=SC2034  # print_shell_snippet reads SCRIPT_DIR from the sourced installer
+        SCRIPT_DIR="$snip_guard_tree"
+        print_shell_snippet "$snip_guard_sh"
+      ) >"$snip_guard_out" 2>"$snip_guard_err" || snip_guard_rc=$?
+      snip_guard_err_text="$(<"$snip_guard_err")"
+      snip_guard_home_entries="$(find "$snip_guard_home" -mindepth 1 -print -quit)"
+      if [[ $snip_guard_rc -eq 1 && ! -s "$snip_guard_out" &&
+        "$snip_guard_err_text" == *"Could not read the TTY1 crash guard from the bundled .bash_profile."* &&
+        -z "$snip_guard_home_entries" ]]; then
+        pass "print_shell_snippet refuses $snip_guard_sh when bundled .bash_profile crash guard cannot be cut ($snip_guard_variant)"
+      else
+        fail "print_shell_snippet crash-guard refusal ($snip_guard_variant $snip_guard_sh: rc=$snip_guard_rc, out_bytes=$(wc -c <"$snip_guard_out"), err=$snip_guard_err_text, home=$snip_guard_home_entries)"
+      fi
+    done
+  done
+fi
+rm -rf -- "$snip_guard_dir"
