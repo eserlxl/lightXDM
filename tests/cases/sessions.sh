@@ -3990,7 +3990,7 @@ EOF
 echo "sudo should not be called" >&2
 exit 99
 EOF
-  for stub in busctl loginctl gpgconf gpg-connect-agent pkcheck homectl; do
+  for stub in busctl loginctl gpgconf gpg-connect-agent pkcheck homectl journalctl chage dbus-update-activation-environment; do
     printf '#!/usr/bin/env bash\nexit 1\n' >"$ro_bin/$stub"
   done
   chmod +x "$ro_bin"/*
@@ -4024,6 +4024,18 @@ EOF
     "--update --dry-run"
     "--verify-session --sync-env"
     "--verify-session --sync-env --dry-run"
+    "--session-log"
+    "--resume-autostart"
+    "--resume-autostart --dry-run"
+    "--pam-only --take-pacnew --dry-run --de i3"
+    "--list-sessions"
+    "--check-keyring auto"
+    "--shell-snippet zsh"
+    "--recover --dry-run"
+    "--fix --dry-run"
+    "--dotfile-updates diff"
+    "--login-mode password --dry-run"
+    "--guided --dry-run"
   )
   local -a ro_env=(
     HOME="$ro_home"
@@ -4075,7 +4087,7 @@ EOF
   for cmd_str in "${ro_cmds[@]}"; do
     read -r -a cmd_argv <<<"$cmd_str"
     env -i "${ro_env[@]}" \
-      bash "$REPO_ROOT/install.sh" "${cmd_argv[@]}" >/dev/null 2>&1 || true
+      bash "$REPO_ROOT/install.sh" "${cmd_argv[@]}" </dev/null >/dev/null 2>&1 || true
     if [[ -e "$root/ro_state/lightxdm/install-pending" || -e "$ro_home/.local/state/lightxdm/install-pending" ]]; then
       echo "non-install command wrote install-pending: $cmd_str"
       return 1
