@@ -102,7 +102,7 @@ Hand-kept places to check when adding an install option:
   names outside the spelled-out portable charset (with a `compgen -u` fallback minus `root`). Zsh
   (`_lightxdm` in `completions/zsh/_lightxdm`) and fish (`__lightxdm_complete` in
   `completions/fish/lightxdm-install.fish`) do not filter accounts. Pinned by the
-  `"(d) User completion"` block in `tests/cases/cli.sh`.
+  `"(d) User completion"` block in `tests/cases/completions.sh`.
 - **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
   (`tests/cases/sessions.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
@@ -750,7 +750,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Surfaces: lib/status.sh, docs/development.md
   - New Surfaces: (none)
   - Development: Hoist `local reproduce_text=""` and `local reproduce_args=()` into `show_install_status` right before the call; move lib/status.sh:1009-1065 into `status_reproduce_args` defined before `show_install_status` (dropping `reproduce_text=""` and `local reproduce_args=()` while keeping the leading comment, scratch locals and `SC2034` at :1024 intact); call `status_reproduce_args` bare in `show_install_status`. In docs/development.md, add a `status_reproduce_args` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_reproduce_args` on `inspect_machine_owner`, `login_actor_uid` and `machine_owner_matches` (`lib/common.sh`) and `saved_install_args` (`lib/choices.sh`), and mark this item done.
-  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases, pinned by tests/cases/cli.sh (:171-1172, especially :243 fresh, :335 active GNOME, :424-475 `--no-keyring --autologin`, :477-701 `.pacnew` package-replaced, :939-1050 managed shell/GPG, :1052-1150 symlink/dir `session-journal`; :3165-3883 JSON `reproduce_args` at :3234, :3322; :9667-10085 `crash_window_cli_case`), tests/cases/diagnostics.sh (:8740-8957 `status_owner_reproduce_case`, :9753-10016 `status_autostart_delay_reproduce_case`, :10023-10243 `status_session_journal_reproduce_case`), and tests/cases/login.sh (:3805-3849 GPG pinentry override Reproduce); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases, pinned by tests/cases/cli.sh (:171-1172, especially :243 fresh, :335 active GNOME, :424-475 `--no-keyring --autologin`, :477-701 `.pacnew` package-replaced, :939-1050 managed shell/GPG, :1052-1150 symlink/dir `session-journal`; :3165-3883 JSON `reproduce_args` at :3234, :3322; :7700-8119 `crash_window_cli_case`), tests/cases/diagnostics.sh (:8740-8957 `status_owner_reproduce_case`, :9753-10016 `status_autostart_delay_reproduce_case`, :10023-10243 `status_session_journal_reproduce_case`), and tests/cases/login.sh (:3805-3849 GPG pinentry override Reproduce); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
 - [x] Extract status_print_json inside lib/status.sh
   - Mode: code
@@ -759,7 +759,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Surfaces: lib/status.sh, docs/development.md
   - New Surfaces: (none)
   - Development: Re-check line numbers; move lib/status.sh:1075-1252 unchanged into `status_print_json` defined before `show_install_status` (keeping `if [[ $json_mode -eq 1 ]]; then status_print_json; return 0; fi` in `show_install_status`). In docs/development.md, add a `status_print_json` row to the `lib/status.sh` table (caller: `show_install_status`), add `status_print_json` alongside `show_install_status` on `json_str` (`lib/common.sh`, still called in `show_install_status` for `dm_invalid_json` until Move 6), replace `show_install_status` with `status_print_json` on `json_str_or_null` (`lib/common.sh`) and `autologin_note_needs_root` and `inspect_dotfile_status` (`lib/status.sh`), and mark this item done.
-  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status --json` (and `--json --status`) cases, pinned by tests/cases/cli.sh (:1175-1378 `status_install_pending_case`; :3165-3883 full JSON schema, minimal/rich/symlinked/kernel-skip/invalid-DM/unreadable-root/shell-hook cases; :424-783, :939-1150; :3885-4001 runtime launch attempts; :9667-10085 `crash_window_cli_case`), tests/cases/diagnostics.sh (:6585-6999 state-path JSON, :8740-8957 owner reproduce, :9753-10016 delay reproduce, :10023-10243 journal reproduce), tests/cases/sessions.sh (:1476-1770 delay, return-to-shell, session-wrapper JSON), tests/cases/home-files.sh (:4649-4871 invalid/missing/unsearchable PAM JSON), and tests/cases/login.sh (:3687-4014 GPG setup JSON); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status --json` (and `--json --status`) cases, pinned by tests/cases/cli.sh (:1175-1378 `status_install_pending_case`; :3165-3883 full JSON schema, minimal/rich/symlinked/kernel-skip/invalid-DM/unreadable-root/shell-hook cases; :424-783, :939-1150; :3885-4001 runtime launch attempts; :7700-8119 `crash_window_cli_case`), tests/cases/diagnostics.sh (:6585-6999 state-path JSON, :8740-8957 owner reproduce, :9753-10016 delay reproduce, :10023-10243 journal reproduce), tests/cases/sessions.sh (:1476-1770 delay, return-to-shell, session-wrapper JSON), tests/cases/home-files.sh (:4649-4871 invalid/missing/unsearchable PAM JSON), and tests/cases/login.sh (:3687-4014 GPG setup JSON); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
 - [x] Extract status_print_prose inside lib/status.sh
   - Mode: code
@@ -768,7 +768,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Surfaces: lib/status.sh, docs/development.md
   - New Surfaces: (none)
   - Development: Re-check line numbers; move lib/status.sh:1261-1369 unchanged into `status_print_prose` defined before `show_install_status` and call `status_print_prose` bare at the end of `show_install_status`. In docs/development.md, add a `status_print_prose` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_print_prose` on `dotfile_status_line` (`lib/status.sh`) and `script_cmd` (`lib/common.sh`), and mark this item done.
-  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` prose cases, pinned by tests/cases/cli.sh (:171-1172 full prose matrix including fresh, symlinked `~/.config`, active GNOME, `.pacnew` command wording, `--no-keyring`, GNOME other-user, unreadable PAM/state, shell hooks, GPG, session-journal; :1175-1378 `status_install_pending_case`; :3453-3569 marker/kernel-skip/invalid-DM prose; :3885-4001 runtime attempts prose; :9667-10085 `crash_window_cli_case`), tests/cases/diagnostics.sh (:5762, :5786, :6069 symlinked `HOME`/`XDG_STATE_HOME`; :6532-7066 state-path & bad-`de` prose; :8740-8957, :9753-10243 Reproduce prose), tests/cases/sessions.sh (:1476-1770 delay, return-to-shell, session-wrapper prose), tests/cases/home-files.sh (:245-302 shell hooks; :4649-4871 PAM prose), tests/cases/login.sh (:3687-4014 GPG prose), and tests/cases/packages.sh (:4052-4109 DM `not-found` prose; :4741-4780 launcher `--status`); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` prose cases, pinned by tests/cases/cli.sh (:171-1172 full prose matrix including fresh, symlinked `~/.config`, active GNOME, `.pacnew` command wording, `--no-keyring`, GNOME other-user, unreadable PAM/state, shell hooks, GPG, session-journal; :1175-1378 `status_install_pending_case`; :3453-3569 marker/kernel-skip/invalid-DM prose; :3885-4001 runtime attempts prose; :7700-8119 `crash_window_cli_case`), tests/cases/diagnostics.sh (:5762, :5786, :6069 symlinked `HOME`/`XDG_STATE_HOME`; :6532-7066 state-path & bad-`de` prose; :8740-8957, :9753-10243 Reproduce prose), tests/cases/sessions.sh (:1476-1770 delay, return-to-shell, session-wrapper prose), tests/cases/home-files.sh (:245-302 shell hooks; :4649-4871 PAM prose), tests/cases/login.sh (:3687-4014 GPG prose), and tests/cases/packages.sh (:4052-4109 DM `not-found` prose; :4741-4780 launcher `--status`); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
 - [ ] Extract status_collect_dotfiles inside lib/status.sh
   - Mode: code
@@ -804,7 +804,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Surfaces: lib/status.sh, docs/development.md
   - New Surfaces: (none)
   - Development: Re-check line numbers; hoist `local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"`, `local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_skipped_at=""`, `local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""`, `local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""` and `local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0` into `show_install_status`; move lib/status.sh:1178-1225 into `status_collect_tty1` defined before `show_install_status` (keeping `local config_parent_rc=0`); call `status_collect_tty1` bare in `show_install_status`. In docs/development.md, add a `status_collect_tty1` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_collect_tty1` on `autostart_delay_state`, `crash_window_state` and `session_wrapper_state` (`lib/status.sh`), `home_target_parent_is_safe` (`lib/paths.sh`), `crash_window_seconds`, `kernel_autostart_skipped` and `recent_launch_attempts_count` (`lib/dotfiles.sh`) and `session_command_exists` (`lib/sessions.sh`), and mark this item done.
-  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases covering Wayland/X11/none launchers, symlinked/non-dir `~/.config` and `~/.config/lightxdm`, `no-autostart`, `session-journal`, `return-to-shell`, `session-wrapper`, `autostart-delay`, `crash-window`, `lightxdm.autostart=0` and runtime launch attempts, pinned by tests/cases/cli.sh (:171-1172, :3165-4001, especially :247-275, :1052-1150, :3375-3512, :3885-4001; :9667-10085 `crash_window_cli_case`), tests/cases/sessions.sh (:1476-1770), and tests/cases/diagnostics.sh (:9753-10243); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
+  - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases covering Wayland/X11/none launchers, symlinked/non-dir `~/.config` and `~/.config/lightxdm`, `no-autostart`, `session-journal`, `return-to-shell`, `session-wrapper`, `autostart-delay`, `crash-window`, `lightxdm.autostart=0` and runtime launch attempts, pinned by tests/cases/cli.sh (:171-1172, :3165-4001, especially :247-275, :1052-1150, :3375-3512, :3885-4001; :7700-8119 `crash_window_cli_case`), tests/cases/sessions.sh (:1476-1770), and tests/cases/diagnostics.sh (:9753-10243); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
 - [ ] Extract status_collect_choices inside lib/status.sh
   - Mode: code
@@ -1736,7 +1736,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `read_session_program` | `missing_session_program`, `unwrap_uwsm_start_exec`, `check_session_commands` | Writes caller variables via namerefs `program_word` (`$2`) and `program_args` (`$3`, carries `SC2034`, `SC2162`) |
 | `missing_session_program` | `unwrap_uwsm_start_exec`, `desktop_session_missing_reason`, `prepare_install_session`, `check_session_commands` | None (via `read_session_program`, `session_command_exists`) |
 | `lowercase_ascii` | `suggest_custom_session_id`, `tests/cases/uninstall.sh` | None |
-| `builtin_de_ids` | `parse_install_args`, `run_install_mode` and `install_main` (`install.sh`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/sessions.sh` | None |
+| `builtin_de_ids` | `parse_install_args`, `run_install_mode` and `install_main` (`install.sh`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/sessions.sh`, `tests/cases/completions.sh` | None |
 | `is_builtin_de_id` | `builtin_session_entry_id`, `suggest_custom_session_id`, `init_xinitrc_template`, `check_reused_session_template`, `prepare_install_session`, `needs_gnome_session_type` (`lib/pam.sh`), `install_de_command`, `saved_install_command`, `save_install_choices` and `saved_install_args` (`lib/choices.sh`), `is_wayland_target` and `is_x11_target` (`lib/checks.sh`), `run_login_mode` (`lib/login-mode.sh`), `run_install_mode` and `install_main` (`install.sh`), `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `tests/cases/sessions.sh` | None |
 | `is_valid_de_id` | `init_xinitrc_template`, `prepare_install_session`, `needs_gnome_session_type` (`lib/pam.sh`), `read_install_choices`, `read_install_pending` (`lib/choices.sh`), `run_login_mode` (`lib/login-mode.sh`), `install_main`, `validate_repair_target_de` (`lib/repair.sh`) | None |
 | `builtin_session_entry_id` | `list_desktop_sessions`, `init_xinitrc_template`, `prepare_install_session`, `collect_ready_custom_sessions` | Reads caller-local `SESSION_ENTRY_EXEC_LINE`, `SESSION_ENTRY_DESKTOP` |
@@ -2831,11 +2831,11 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
     `tests/cases/packages.sh:2836`) keep passing. `record_seen_opt` (`:655-663`) and
     `only_options_seen` (`:666-682`) live outside `parse_install_args` (right before it in
-    `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so all three `awk`
-    `parse_install_args()` scrapers in `tests/cases/cli.sh:6919-6984`, `:7125-7158`, and
-    `:10303-10372` (`exclusive_mode_verdicts_case`) see the exact same `case_depth` and option arms.
-    `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts` matches one of
-    its arguments.
+    `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so the three `awk` scrapers
+    for `parse_install_args()` in `tests/cases/cli.sh:6919-6984`, `tests/cases/completions.sh:49-82`,
+    and `tests/cases/cli.sh:8214-8283` (`exclusive_mode_verdicts_case`) see the same `case_depth`
+    and option arms. `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts`
+    matches one of its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
     - `--status` (`:1487`): `! only_options_seen --status --json`
     - `--list-sessions` (`:1501`): `! only_options_seen --list-sessions --json`
@@ -2919,8 +2919,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/cli-exclusive-mode-verdicts.tsv:14,434,926,939,942-943,950,952` (`:14,926` pin
       precedence over `--list-packages` without `--de`, `:434,939` pin precedence over
       `--session-journal`, within the `:926-967` `--crash-window` matrix block); standalone CLI
-      and root-refusal checks in `tests/cases/cli.sh:9789-10203` (`crash_window_cli_case`, root
-      refusal at `:10050,10058`).
+      and root-refusal checks in `tests/cases/cli.sh:7700-8114` (`crash_window_cli_case`, root
+      refusal at `:7961,7969`).
     - standalone `--session-journal` (`Standalone --session-journal takes only optional --dry-run ...`):
       `tests/cases/options-rollback.sh:6344,6346` (`:6344` pins precedence over `--list-packages`
       without `--de`, while `:6343` pins `--list-packages --de i3 --session-journal on`).
