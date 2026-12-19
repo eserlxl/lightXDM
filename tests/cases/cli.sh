@@ -9678,6 +9678,104 @@ else
   fail "docs/cli-reference.md option coverage:$cli_ref_report"
 fi
 
+# docs/installation.md's launcher table matches --help for lightxdm-update, lightxdm-uninstall, and lightxdm-autologin.
+inst_tbl_doc="$REPO_ROOT/docs/installation.md"
+inst_tbl_report=""
+inst_tbl_bt='`'
+inst_tbl_pipe_esc='\|'
+inst_tbl_sep="${inst_tbl_bt} | "
+if [[ ! -r "$inst_tbl_doc" ]]; then
+  inst_tbl_report+=" [missing or unreadable $inst_tbl_doc]"
+else
+  for inst_tbl_launcher in lightxdm-update lightxdm-uninstall lightxdm-autologin; do
+    set +e
+    inst_tbl_help_out="$(
+      cd / && HOME="$TMP_DIR/home" LIGHTXDM_DIR="$REPO_ROOT" \
+        "$REPO_ROOT/bin/$inst_tbl_launcher" --help </dev/null 2>&1
+    )"
+    inst_tbl_help_rc=$?
+    set -e
+    if [[ $inst_tbl_help_rc -ne 0 ]]; then
+      inst_tbl_report+=" [$inst_tbl_launcher --help rc=$inst_tbl_help_rc]"
+      continue
+    fi
+
+    inst_tbl_help_opts="$(
+      printf '%s\n' "$inst_tbl_help_out" |
+        LC_ALL=C awk '
+          match($0, /^  --[a-z][a-z-]*/) {
+            opt = substr($0, 3, RLENGTH - 2)
+            if (opt != "--help") print opt
+          }
+        ' |
+        LC_ALL=C sort -u
+    )"
+    if [[ -z "$inst_tbl_help_opts" ]]; then
+      inst_tbl_report+=" [$inst_tbl_launcher: no options parsed from --help]"
+    fi
+
+    inst_tbl_row_re="^\\| ${inst_tbl_bt}(sudo )?${inst_tbl_launcher}[ ${inst_tbl_bt}]"
+    inst_tbl_rows=()
+    while IFS= read -r inst_tbl_row || [[ -n "$inst_tbl_row" ]]; do
+      inst_tbl_rows+=("$inst_tbl_row")
+    done < <(LC_ALL=C grep -E -- "$inst_tbl_row_re" "$inst_tbl_doc" || true)
+
+    if (( ${#inst_tbl_rows[@]} != 1 )); then
+      inst_tbl_report+=" [$inst_tbl_launcher: expected 1 table row in docs/installation.md, found ${#inst_tbl_rows[@]}]"
+      continue
+    fi
+
+    inst_tbl_row="${inst_tbl_rows[0]}"
+    if [[ "$inst_tbl_row" != *"$inst_tbl_sep"* ]]; then
+      inst_tbl_report+=" [$inst_tbl_launcher: malformed table row in docs/installation.md]"
+      continue
+    fi
+    inst_tbl_cell="${inst_tbl_row#\| }"
+    inst_tbl_cell="${inst_tbl_cell%%"${inst_tbl_sep}"*}"
+
+    inst_tbl_doc_opts="$(
+      printf '%s\n' "$inst_tbl_cell" |
+        LC_ALL=C awk '{
+          s = $0
+          while (match(s, /--[a-z][a-z-]*/)) {
+            print substr(s, RSTART, RLENGTH)
+            s = substr(s, RSTART + RLENGTH)
+          }
+        }' |
+        LC_ALL=C sort -u
+    )"
+
+    if [[ "$inst_tbl_help_opts" != "$inst_tbl_doc_opts" ]]; then
+      inst_tbl_report+=" [$inst_tbl_launcher options mismatch: help=(${inst_tbl_help_opts//$'\n'/ }) doc=(${inst_tbl_doc_opts//$'\n'/ })]"
+    fi
+
+    if [[ "$inst_tbl_launcher" == "lightxdm-update" ]]; then
+      inst_tbl_usage_lines=()
+      while IFS= read -r inst_tbl_usage_line || [[ -n "$inst_tbl_usage_line" ]]; do
+        inst_tbl_usage_lines+=("$inst_tbl_usage_line")
+      done < <(printf '%s\n' "$inst_tbl_help_out" | LC_ALL=C grep -E '^Usage: ' || true)
+
+      if (( ${#inst_tbl_usage_lines[@]} != 1 )); then
+        inst_tbl_report+=" [lightxdm-update: expected 1 Usage: line in --help, found ${#inst_tbl_usage_lines[@]}]"
+      else
+        inst_tbl_expected_usage="${inst_tbl_usage_lines[0]#Usage: }"
+        inst_tbl_expected_usage="${inst_tbl_expected_usage/" [-h|--help]"/}"
+        inst_tbl_doc_usage="${inst_tbl_cell//"${inst_tbl_bt}"/}"
+        inst_tbl_doc_usage="${inst_tbl_doc_usage//"${inst_tbl_pipe_esc}"/|}"
+        if [[ "$inst_tbl_doc_usage" != "$inst_tbl_expected_usage" ]]; then
+          inst_tbl_report+=" [lightxdm-update usage mismatch: help=($inst_tbl_expected_usage) doc=($inst_tbl_doc_usage)]"
+        fi
+      fi
+    fi
+  done
+fi
+
+if [[ -z "$inst_tbl_report" ]]; then
+  pass "docs/installation.md launcher table matches --help for lightxdm-update, lightxdm-uninstall, and lightxdm-autologin"
+else
+  fail "docs/installation.md launcher table:$inst_tbl_report"
+fi
+
 # --- install.sh --session-journal <on|off>: standalone, combined, safety, validation, and root checks ---
 session_journal_cli_case() (
   local root="$TMP_DIR/session_journal_cli"
