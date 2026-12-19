@@ -1386,6 +1386,117 @@ else
   fail ".bash_profile symlinked parent without crash-window:$profile_window_sym_absent_detail"
 fi
 
+# On a crash loop, the login guard refuses to create no-autostart through a symlinked ~/.config/lightxdm or ~/.config.
+profile_marker_link_dir="$TMP_DIR/bash_profile/marker-link"
+profile_marker_err="TTY1 auto-start paused for this login after 3 starts within 30s. Could not create $profile_home/.config/lightxdm/no-autostart."
+profile_marker_attempts_copy="$TMP_DIR/bash_profile/marker-attempts-copy"
+rm -rf "$profile_marker_link_dir" "$profile_marker_attempts_copy" "$profile_attempts" "$profile_home/.config"
+mkdir -p "$profile_marker_link_dir/lightxdm" "$profile_home/.config" "${profile_attempts%/*}"
+ln -s "$profile_marker_link_dir/lightxdm" "$profile_home/.config/lightxdm"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 1))" >"$profile_attempts"
+cp "$profile_attempts" "$profile_marker_attempts_copy"
+run_tty1_profile </dev/null
+profile_marker_present=no
+if [[ -e "$profile_marker_link_dir/lightxdm/no-autostart" || -L "$profile_marker_link_dir/lightxdm/no-autostart" ]] ||
+  compgen -G "$profile_marker_link_dir/lightxdm/.no-autostart.*" >/dev/null; then
+  profile_marker_present=yes
+fi
+profile_attempts_same=no
+if [[ -f "$profile_attempts" ]] && cmp -s "$profile_marker_attempts_copy" "$profile_attempts"; then
+  profile_attempts_same=yes
+fi
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+  "$(cat "$profile_home/profile.err")" == "$profile_marker_err" &&
+  "$profile_marker_present" == no && "$profile_attempts_same" == yes ]]; then
+  pass ".bash_profile refuses to create no-autostart through a symlinked ~/.config/lightxdm"
+else
+  fail ".bash_profile pause marker under symlinked ~/.config/lightxdm (status=$status, log=$actual_log, output=$output, marker=$profile_marker_present, attempts_same=$profile_attempts_same, stderr=$(cat "$profile_home/profile.err"))"
+fi
+rm -rf "$profile_home/.config/lightxdm"
+mkdir -p "$profile_home/.config/lightxdm"
+
+rm -rf "$profile_marker_link_dir" "$profile_marker_attempts_copy" "$profile_attempts" "$profile_home/.config"
+mkdir -p "$profile_marker_link_dir/lightxdm" "${profile_attempts%/*}"
+ln -s "$profile_marker_link_dir" "$profile_home/.config"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 1))" >"$profile_attempts"
+cp "$profile_attempts" "$profile_marker_attempts_copy"
+run_tty1_profile </dev/null
+profile_marker_present=no
+if [[ -e "$profile_marker_link_dir/lightxdm/no-autostart" || -L "$profile_marker_link_dir/lightxdm/no-autostart" ]] ||
+  compgen -G "$profile_marker_link_dir/lightxdm/.no-autostart.*" >/dev/null; then
+  profile_marker_present=yes
+fi
+profile_attempts_same=no
+if [[ -f "$profile_attempts" ]] && cmp -s "$profile_marker_attempts_copy" "$profile_attempts"; then
+  profile_attempts_same=yes
+fi
+if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+  "$(cat "$profile_home/profile.err")" == "$profile_marker_err" &&
+  "$profile_marker_present" == no && "$profile_attempts_same" == yes ]]; then
+  pass ".bash_profile refuses to create no-autostart through a symlinked ~/.config"
+else
+  fail ".bash_profile pause marker under symlinked ~/.config (status=$status, log=$actual_log, output=$output, marker=$profile_marker_present, attempts_same=$profile_attempts_same, stderr=$(cat "$profile_home/profile.err"))"
+fi
+rm -rf "$profile_home/.config" "$profile_marker_link_dir" "$profile_marker_attempts_copy"
+mkdir -p "$profile_home/.config/lightxdm"
+
+# Holding the counter directory lock skips auto-start without changing the attempts file; releasing it resumes startx.
+profile_lock_copy="$TMP_DIR/bash_profile/lock-attempts-copy"
+profile_lock_err="TTY1 auto-start skipped: another login is recording a launch attempt."
+rm -f "$profile_attempts" "$profile_lock_copy" "$profile_home/.config/lightxdm/no-autostart"
+mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
+printf -v profile_now '%(%s)T' -1
+printf '%s\n' "$((profile_now - 200))" >"$profile_attempts"
+cp "$profile_attempts" "$profile_lock_copy"
+profile_lock_acquired=0
+exec {profile_lock_fd}<"${profile_attempts%/*}"
+if flock -x "$profile_lock_fd"; then
+  profile_lock_acquired=1
+  run_tty1_profile </dev/null
+fi
+exec {profile_lock_fd}<&-
+profile_lock_held_ok=0
+profile_lock_held_detail=""
+if [[ $profile_lock_acquired -eq 1 ]]; then
+  profile_lock_held_err="$(cat "$profile_home/profile.err")"
+  profile_lock_same=no
+  if [[ -f "$profile_attempts" ]] && cmp -s "$profile_lock_copy" "$profile_attempts"; then
+    profile_lock_same=yes
+  fi
+  profile_lock_marker=no
+  if [[ -e "$profile_home/.config/lightxdm/no-autostart" || -L "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    profile_lock_marker=yes
+  fi
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+    "$profile_lock_held_err" == "$profile_lock_err" &&
+    "$profile_lock_same" == yes && "$profile_lock_marker" == no ]]; then
+    profile_lock_held_ok=1
+  else
+    profile_lock_held_detail="held(status=$status, log=$actual_log, output=$output, attempts_same=$profile_lock_same, marker=$profile_lock_marker, stderr=$profile_lock_held_err)"
+  fi
+else
+  profile_lock_held_detail="held(flock-failed)"
+fi
+printf -v profile_lock_after_start '%(%s)T' -1
+run_tty1_profile </dev/null
+recorded_lines=()
+if [[ -f "$profile_attempts" ]]; then
+  mapfile -t recorded_lines <"$profile_attempts"
+fi
+profile_lock_ts="${recorded_lines[0]-}"
+if [[ $profile_lock_held_ok -eq 1 && $status -eq 0 && "$actual_log" == "$profile_expected_startx" &&
+  -z "$output" && ! -s "$profile_home/profile.err" &&
+  ! -e "$profile_home/.config/lightxdm/no-autostart" && ! -L "$profile_home/.config/lightxdm/no-autostart" &&
+  ${#recorded_lines[@]} -eq 1 && "$profile_lock_ts" =~ ^[0-9]{1,18}$ ]] &&
+  (( 10#$profile_lock_ts >= profile_lock_after_start )); then
+  pass ".bash_profile skips auto-start while another login holds the counter lock and launches after release"
+else
+  fail ".bash_profile counter lock contention (${profile_lock_held_detail:-held-ok}; after status=$status, log=$actual_log, output=$output, count=${#recorded_lines[@]}, ts=$profile_lock_ts, min_ts=$profile_lock_after_start, stderr=$(cat "$profile_home/profile.err"))"
+fi
+rm -f "$profile_lock_copy" "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+
 # A session wrapper that fails at once still trips the pause: each login records its attempt before the wrapper runs.
 rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
 cat >"$profile_wrapper" <<'EOF'
