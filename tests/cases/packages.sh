@@ -2640,6 +2640,39 @@ for launcher_case in "lightxdm-install|--help|0|Usage: bash $REPO_ROOT/install.s
     launcher_report+=" [$launcher: status=$status, output=$launcher_out]"
   fi
 done
+# Each bin/ launcher forwards argv unchanged (spaces, empty words, no argument) and returns its script's exit status.
+mkdir -p "$TMP_DIR/launcher_stub"
+for launcher_stub_script in install.sh uninstall.sh enable-autologin.sh; do
+  cat >"$TMP_DIR/launcher_stub/$launcher_stub_script" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:' "${0##*/}"
+if [[ $# -gt 0 ]]; then
+  printf '<%s>' "$@"
+fi
+printf '\n'
+exit 7
+EOF
+done
+launcher_check_argv() {
+  local fwd_launcher="$1" fwd_expected="$2" fwd_label="$3"
+  shift 3
+  local fwd_out fwd_rc
+  set +e
+  fwd_out="$(cd / && HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$TMP_DIR/launcher_stub" "$REPO_ROOT/bin/$fwd_launcher" "$@" 2>&1)"
+  fwd_rc=$?
+  set -e
+  if [[ $fwd_rc -ne 7 || "$fwd_out" != "$fwd_expected" ]]; then
+    launcher_report+=" [$fwd_launcher $fwd_label: status=$fwd_rc, output=$fwd_out]"
+  fi
+}
+launcher_check_argv lightxdm-install 'install.sh:<a b><><--x>' 'argv' 'a b' '' '--x'
+launcher_check_argv lightxdm-install 'install.sh:' 'no-args'
+launcher_check_argv lightxdm-uninstall 'uninstall.sh:<a b><>' 'argv' 'a b' ''
+launcher_check_argv lightxdm-autologin 'enable-autologin.sh:<a b><>' 'argv' 'a b' ''
+launcher_check_argv lightxdm-update 'install.sh:<--update><--dry-run><a b><>' 'argv' --dry-run 'a b' ''
+launcher_check_argv lightxdm-update 'install.sh:<--update>' 'no-args'
+unset -f launcher_check_argv
+rm -rf -- "$TMP_DIR/launcher_stub"
 set +e
 upd_help_out="$(cd / && HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$REPO_ROOT" "$REPO_ROOT/bin/lightxdm-update" --help 2>&1)"
 upd_help_rc=$?
