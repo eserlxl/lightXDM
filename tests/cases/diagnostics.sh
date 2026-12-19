@@ -9325,6 +9325,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# tests/fixtures.sh unsets inherited recovery and session-directory overrides
+# ---------------------------------------------------------------------------
+ov_env_rc=0
+# shellcheck disable=SC2016 # LIGHTXDM_FIXTURES and override variables expand inside the child shell
+ov_env_out="$(
+  env \
+    DOCTOR_RUNTIME_DIR="$TMP_DIR/doctor_rt_canary" \
+    XSESSIONS_DIR="$TMP_DIR/xsessions_canary" \
+    WAYLAND_SESSIONS_DIR="$TMP_DIR/wayland_sessions_canary" \
+    USER_XSESSIONS_DIR="$TMP_DIR/user_xsessions_canary" \
+    USER_WAYLAND_SESSIONS_DIR="$TMP_DIR/user_wayland_sessions_canary" \
+    LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
+    bash -c '
+      set -euo pipefail
+      source "$LIGHTXDM_FIXTURES"
+      printf "%s|%s|%s|%s|%s" \
+        "${DOCTOR_RUNTIME_DIR-unset}" \
+        "${XSESSIONS_DIR-unset}" \
+        "${WAYLAND_SESSIONS_DIR-unset}" \
+        "${USER_XSESSIONS_DIR-unset}" \
+        "${USER_WAYLAND_SESSIONS_DIR-unset}"
+    ' 2>&1
+)" || ov_env_rc=$?
+if [[ $ov_env_rc -eq 0 && "$ov_env_out" == "unset|unset|unset|unset|unset" ]]; then
+  pass "tests/fixtures.sh unsets inherited recovery and session-directory overrides"
+else
+  fail "tests/fixtures.sh unsets inherited recovery and session-directory overrides (rc=$ov_env_rc out=$ov_env_out)"
+fi
+
+# ---------------------------------------------------------------------------
 # Runtime launch counter ($XDG_RUNTIME_DIR/lightxdm-startx-attempts) in --doctor, --recover, and --fix
 # ---------------------------------------------------------------------------
 rt_diag_dir="$doctor_dir/runtime_attempts"
