@@ -412,6 +412,57 @@ else
   fi
 fi
 
+# tests/fixtures.sh unsets inherited Git repo and storage overrides so temporary git fixtures stay inside TMP_DIR
+git_env_canary_dir="$TMP_DIR/git_env_canary"
+rm -rf -- "$git_env_canary_dir"
+mkdir -p "$git_env_canary_dir"
+git_env_expect_repo=0
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git_env_expect_repo=1
+fi
+git_env_rc=0
+# shellcheck disable=SC2016 # variables expand inside the child shell after sourcing fixtures.sh
+git_env_out="$(
+  env \
+    GIT_DIR="$git_env_canary_dir/git-dir" \
+    GIT_WORK_TREE="$git_env_canary_dir/work-tree" \
+    GIT_INDEX_FILE="$git_env_canary_dir/index" \
+    GIT_COMMON_DIR="$git_env_canary_dir/common-dir" \
+    GIT_OBJECT_DIRECTORY="$git_env_canary_dir/objects" \
+    LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
+    bash -c '
+      set -euo pipefail
+      source "$LIGHTXDM_FIXTURES"
+      git_probe_repo=0
+      if command -v git >/dev/null 2>&1; then
+        mkdir -p "$TMP_DIR/git_probe"
+        printf "probe\n" >"$TMP_DIR/git_probe/file"
+        git -C "$TMP_DIR/git_probe" init -q
+        git -C "$TMP_DIR/git_probe" add -- file
+        if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+          git_probe_repo=1
+        fi
+      fi
+      printf "%s|%s|%s|%s|%s|%s|%s|%s" \
+        "${GIT_DIR-unset}" \
+        "${GIT_WORK_TREE-unset}" \
+        "${GIT_INDEX_FILE-unset}" \
+        "${GIT_COMMON_DIR-unset}" \
+        "${GIT_OBJECT_DIRECTORY-unset}" \
+        "${GIT_CONFIG_NOSYSTEM-unset}" \
+        "${GIT_CONFIG_GLOBAL-unset}" \
+        "$git_probe_repo"
+    ' 2>&1
+)" || git_env_rc=$?
+if [[ $git_env_rc -eq 0 && "$git_env_out" == "unset|unset|unset|unset|unset|1|/dev/null|$git_env_expect_repo" &&
+  ! -e "$git_env_canary_dir/index" && ! -e "$git_env_canary_dir/objects" &&
+  ! -e "$git_env_canary_dir/common-dir" && ! -e "$git_env_canary_dir/git-dir" &&
+  ! -e "$git_env_canary_dir/work-tree" ]]; then
+  pass "tests/fixtures.sh unsets inherited Git repository and storage overrides"
+else
+  fail "tests/fixtures.sh unsets inherited Git repository and storage overrides (rc=$git_env_rc out=$git_env_out)"
+fi
+
 # Case 57: .xinitrc-* templates load environment.d, merge X resources/keymaps, export session vars, source xinitrc.d before gpg-agent, manage activation/polkit per DE, and exec the session command
 xinit_test_dir="$TMP_DIR/xinitrc_templates"
 xinit_home="$xinit_test_dir/home"
