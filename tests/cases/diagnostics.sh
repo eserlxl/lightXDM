@@ -9310,6 +9310,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# tests/fixtures.sh unsets inherited XDG_RUNTIME_DIR so --recover/--fix rows cannot touch host state
+# ---------------------------------------------------------------------------
+rt_env_rc=0
+# shellcheck disable=SC2016 # LIGHTXDM_FIXTURES and XDG_RUNTIME_DIR expand inside the child shell
+rt_env_out="$(
+  env XDG_RUNTIME_DIR="$TMP_DIR/rt_canary" LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
+    bash -c 'source "$LIGHTXDM_FIXTURES"; printf "%s" "${XDG_RUNTIME_DIR-unset}"' 2>&1
+)" || rt_env_rc=$?
+if [[ $rt_env_rc -eq 0 && "$rt_env_out" == "unset" ]]; then
+  pass "tests/fixtures.sh unsets inherited XDG_RUNTIME_DIR"
+else
+  fail "tests/fixtures.sh unsets inherited XDG_RUNTIME_DIR (rc=$rt_env_rc out=$rt_env_out)"
+fi
+
+# ---------------------------------------------------------------------------
 # Runtime launch counter ($XDG_RUNTIME_DIR/lightxdm-startx-attempts) in --doctor, --recover, and --fix
 # ---------------------------------------------------------------------------
 rt_diag_dir="$doctor_dir/runtime_attempts"
