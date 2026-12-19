@@ -7767,6 +7767,91 @@ else
   fail "bash completion sibling loaders:$comp_c_report"
 fi
 
+# Caller nullglob/failglob preservation and completion under failglob for --de and --install-session.
+comp_glob_dir="$comp_dir/glob"
+rm -rf "$comp_glob_dir"
+mkdir -p "$comp_glob_dir/home/.config/lightxdm" "$comp_glob_dir/cwd" \
+  "$comp_glob_dir/sess/usr/share/xsessions" "$comp_glob_dir/sess/usr/share/wayland-sessions"
+: >"$comp_glob_dir/home/.config/lightxdm/.xinitrc-globx"
+: >"$comp_glob_dir/sess/usr/share/wayland-sessions/sway.desktop"
+
+comp_glob_report=""
+for comp_glob_case in A B; do
+  comp_glob_err="$comp_glob_dir/${comp_glob_case}.err"
+  set +e
+  comp_glob_out="$(
+    exec 2>"$comp_glob_err"
+    cd "$comp_glob_dir/cwd" || exit 1
+    export HOME="$comp_glob_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_glob_dir/sess"
+    unset XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+    if [[ "$comp_glob_case" == "A" ]]; then
+      shopt -u nullglob
+      shopt -s failglob
+    else
+      shopt -s nullglob
+      shopt -u failglob
+    fi
+    printf 'BEFORE:%s\n' "$(shopt -p nullglob failglob | tr '\n' ' ')"
+    # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+    source "$REPO_ROOT/completions/bash/lightxdm-install"
+    COMP_WORDS=(lightxdm-install --de "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    printf 'DE:%s\n' "${COMPREPLY[*]}"
+    printf 'OPTS:%s\n' "$(shopt -p nullglob failglob | tr '\n' ' ')"
+    COMP_WORDS=(lightxdm-install --install-session "")
+    COMP_CWORD=2
+    _lightxdm_complete lightxdm-install
+    printf 'SESS:%s\n' "${COMPREPLY[*]}"
+    printf 'OPTS:%s\n' "$(shopt -p nullglob failglob | tr '\n' ' ')"
+  )"
+  comp_glob_rc=$?
+  set -e
+
+  comp_glob_before=""
+  comp_glob_de=""
+  comp_glob_sess=""
+  comp_glob_opts=()
+  while IFS= read -r comp_glob_line; do
+    case "$comp_glob_line" in
+      BEFORE:*) comp_glob_before="${comp_glob_line#BEFORE:}" ;;
+      DE:*) comp_glob_de="${comp_glob_line#DE:}" ;;
+      SESS:*) comp_glob_sess="${comp_glob_line#SESS:}" ;;
+      OPTS:*) comp_glob_opts+=("${comp_glob_line#OPTS:}") ;;
+    esac
+  done <<<"$comp_glob_out"
+
+  if [[ "$comp_glob_case" == "A" ]]; then
+    comp_glob_expected="shopt -u nullglob shopt -s failglob "
+  else
+    comp_glob_expected="shopt -s nullglob shopt -u failglob "
+  fi
+  if [[ $comp_glob_rc -ne 0 || -s "$comp_glob_err" ]]; then
+    comp_glob_report+=" [$comp_glob_case: rc=$comp_glob_rc, err=$(tr '\n' ';' <"$comp_glob_err")]"
+  fi
+  if [[ " $comp_glob_de " != *" globx "* || " $comp_glob_de " != *" plasma "* ]]; then
+    comp_glob_report+=" [$comp_glob_case: --de got '$comp_glob_de']"
+  fi
+  if [[ "$comp_glob_sess" != "sway.desktop" ]]; then
+    comp_glob_report+=" [$comp_glob_case: --install-session got '$comp_glob_sess', expected 'sway.desktop']"
+  fi
+  if [[ "$comp_glob_before" != "$comp_glob_expected" || ${#comp_glob_opts[@]} -ne 2 ||
+    "${comp_glob_opts[0]}" != "$comp_glob_before" ||
+    "${comp_glob_opts[1]}" != "$comp_glob_before" ]]; then
+    comp_glob_report+=" [$comp_glob_case: opts before='$comp_glob_before', after --de='${comp_glob_opts[0]:-}', after --install-session='${comp_glob_opts[1]:-}']"
+  fi
+done
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_glob_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_glob_report" ]]; then
+  pass "bash completion preserves caller nullglob and failglob settings and completes under failglob"
+else
+  fail "bash completion nullglob/failglob preservation:$comp_glob_report"
+fi
+
 # (d) User completion for lightxdm-autologin <username> and lightxdm-install --set-owner <user>:
 # filter accounts via getent passwd (first entry per name wins; non-numeric and zero/zero-padded
 # UIDs always excluded; *nologin/*false shells and names outside change_autologin's charset excluded
