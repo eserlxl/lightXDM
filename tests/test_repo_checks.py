@@ -17,6 +17,13 @@ CHECK_SCRIPT = TESTS_DIR / "check_repo_integrity.py"
 
 FROZEN_POLKIT_SHA256 = "5f0b2207f050dd9f56f748c54cb2956abbc894f5bb85aecc47cdbee230316b2a"
 
+VALID_COMMON_SH = f"""\
+#!/usr/bin/env bash
+LIGHTXDM_OLD_POLKIT_HASHES=(
+  {FROZEN_POLKIT_SHA256}
+)
+"""
+
 BASE_YAML = """\
 package:
   name: lightxdm
@@ -107,7 +114,7 @@ def _create_valid_fixture(root: Path) -> None:
     for launcher in ("lightxdm-install", "lightxdm-update", "lightxdm-uninstall", "lightxdm-autologin"):
         shutil.copyfile(REPO_ROOT / "bin" / launcher, root / "bin" / launcher)
     (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML, encoding="utf-8")
-    (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (root / "lib" / "common.sh").write_text(VALID_COMMON_SH, encoding="utf-8")
     (root / "lib" / "status.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "install.sh").write_text(
         '#!/usr/bin/env bash\n'
@@ -125,8 +132,7 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "docs" / "development.md").write_text(VALID_MODULE_DOCS, encoding="utf-8")
     (root / "uninstall.sh").write_text(
         '#!/usr/bin/env bash\n'
-        '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
-        f"LIGHTXDM_OLD_POLKIT_HASHES=(\n  {FROZEN_POLKIT_SHA256}\n)\n",
+        '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n',
         encoding="utf-8",
     )
     (root / "pam" / "login-pacnew-note.sh").write_text("#!/usr/bin/env sh\n", encoding="utf-8")
@@ -276,7 +282,7 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("missing runtime path: /usr/share/lightxdm/lib/common.sh", missing.stderr)
 
-            (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "lib" / "common.sh").write_text(VALID_COMMON_SH, encoding="utf-8")
             (root / "lib" / "status.sh").unlink()
             missing_area = _run_integrity(root)
             self.assertNotEqual(missing_area.returncode, 0)
@@ -912,7 +918,7 @@ class RepoIntegrityTests(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0, f"{name} unexpectedly passed")
                     self.assertIn(expected_error, proc.stderr)
 
-    def test_altered_frozen_files_or_uninstall_hash_fail(self):
+    def test_altered_frozen_files_or_shared_polkit_hash_fail(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _create_valid_fixture(root)
@@ -932,10 +938,10 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertIn("LICENSE", proc_license.stderr)
 
             license_path.write_bytes(original_license)
-            (root / "uninstall.sh").write_text("LIGHTXDM_OLD_POLKIT_HASHES=()\n", encoding="utf-8")
-            proc_uninstall = _run_integrity(root)
-            self.assertNotEqual(proc_uninstall.returncode, 0)
-            self.assertIn("LIGHTXDM_OLD_POLKIT_HASHES", proc_uninstall.stderr)
+            (root / "lib" / "common.sh").write_text("LIGHTXDM_OLD_POLKIT_HASHES=()\n", encoding="utf-8")
+            proc_common = _run_integrity(root)
+            self.assertNotEqual(proc_common.returncode, 0)
+            self.assertIn("lib/common.sh LIGHTXDM_OLD_POLKIT_HASHES missing current frozen hash", proc_common.stderr)
 
     def test_unflagged_python_invocations_fail(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1123,8 +1129,8 @@ class RepoIntegrityTests(unittest.TestCase):
             _create_valid_fixture(root)
 
             (root / "lib" / "common.sh").write_text(
-                "#!/usr/bin/env bash\n"
-                "helper_a() {\n"
+                VALID_COMMON_SH
+                + "helper_a() {\n"
                 "  echo ok\n"
                 "}\n"
                 "sub_helper() (\n"
@@ -1184,7 +1190,6 @@ class RepoIntegrityTests(unittest.TestCase):
                 '#!/usr/bin/env bash\n'
                 '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
                 '. "$(dirname "${BASH_SOURCE[0]}")/lib/uninst.sh"\n'
-                f"LIGHTXDM_OLD_POLKIT_HASHES=(\n  {FROZEN_POLKIT_SHA256}\n)\n"
                 "main() {\n"
                 "  shared_printer\n"
                 "  uninst_run\n"

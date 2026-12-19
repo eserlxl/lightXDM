@@ -116,6 +116,31 @@ is_past_lightxdm_template() {
   grep -Fqx -- "${hash%% *}  $pathspec" "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
 }
 
+# Hashes of the Polkit rules older lightXDM versions installed at this path (git history of
+# polkit/49-nopasswd.rules), pinned so an edit to that file cannot hide a copy users still have.
+LIGHTXDM_OLD_POLKIT_HASHES=(
+  b40b6310d9bd99611c1954dfbc28a18f3c8a579eacac9deb12b39806dc5ce01e
+  dad6a3771ac75a4411fb4bff0a000ac97140b4d62b99919ea167c02a10f39aa6
+  4bc421259361fb23b640176b88ea7df8a3c30e841fe38be2c24d48d5132f6262
+  b6073bfb5c36b1df6f03a7e274646e4a2d71dcb5467855a0a4641b8a30c2dad4
+  d7e2e00acab61ca5c7d081f86705d699fa81b4da85c6d4e8bdfc88cda1234fc2
+  154c72602e1e8667b94446a2370dadff5f8328534572965f48788c76272fb43f
+  5f0b2207f050dd9f56f748c54cb2956abbc894f5bb85aecc47cdbee230316b2a
+)
+
+# True for a regular file equal to any rule an older lightXDM version installed.
+# Return 2 if hashing fails so a failed probe cannot authorize a first install.
+is_lightxdm_polkit_rule() {
+  local path="$1" hash old
+  [[ -f "$path" && ! -L "$path" && -r "$path" ]] || return 1
+  hash="$(sha256sum < "$path")" || return 2
+  hash="${hash%% *}"
+  for old in "${LIGHTXDM_OLD_POLKIT_HASHES[@]}"; do
+    [[ "$hash" == "$old" ]] && return 0
+  done
+  return 1
+}
+
 # Refuse links in the directories leading to a system state file. The installer
 # can use sudo to inspect a link hidden inside an unsearchable directory.
 check_state_file_parents() {

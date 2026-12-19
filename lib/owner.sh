@@ -29,10 +29,12 @@ resolve_desktop_user() {
 # and 2 when use_sudo is 0 and a root-only path prevented a verdict.
 machine_login_is_fresh() {
   local use_sudo="${1:-0}" needs_sudo=0 file choices login_dir
+  local polkit_rule="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
   choices="$(install_choices_file)"
   [[ ! -e "$choices" && ! -L "$choices" ]] || return 1
   for file in "$DM_STATE_FILE" "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" \
-    "${LOGIN_FILE}.lightxdm.bak" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"; do
+    "${LOGIN_FILE}.lightxdm.bak" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" \
+    "${polkit_rule}.lightxdm.bak" "${polkit_rule}.lightxdm.absent"; do
     [[ ! -e "$file" && ! -L "$file" ]] || return 1
     if pam_path_needs_sudo "$file"; then
       if [[ $use_sudo -eq 1 ]]; then
@@ -55,25 +57,36 @@ machine_login_is_fresh() {
       needs_sudo=1
     fi
   fi
-  local legacy="$AUTOLOGIN_DROPIN_DIR/override.conf"
-  if [[ -f "$legacy" && ! -L "$legacy" && -r "$legacy" ]]; then
-    ! is_legacy_autologin_override "$legacy" || return 1
-  elif pam_path_needs_sudo "$legacy" 2; then
-    if [[ $use_sudo -eq 1 ]]; then
-      if ! { sudo test ! -e "$legacy" || sudo test -L "$legacy" || sudo test ! -f "$legacy"; }; then
-        local legacy_copy="" legacy_rc=0
-        legacy_copy="$(mktemp)" || return 1
-        # shellcheck disable=SC2024  # the temporary copy belongs to the calling user
-        if ! sudo cat -- "$legacy" >"$legacy_copy" || is_legacy_autologin_override "$legacy_copy"; then
-          legacy_rc=1
-        fi
-        rm -f -- "$legacy_copy"
-        [[ $legacy_rc -eq 0 ]] || return 1
+  # Administrators also use these paths. Check for the exact files older lightXDM versions wrote.
+  local override="$AUTOLOGIN_DROPIN_DIR/override.conf" legacy_copy legacy_rc
+  for file in "$override" "$polkit_rule"; do
+    legacy_copy=""
+    if [[ ! -r "$file" ]]; then
+      pam_path_needs_sudo "$file" 2 || continue
+      if [[ $use_sudo -ne 1 ]]; then
+        needs_sudo=1
+        continue
       fi
-    else
-      needs_sudo=1
+      if sudo test ! -e "$file" || sudo test -L "$file" || sudo test ! -f "$file"; then
+        continue
+      fi
+      legacy_copy="$(mktemp)" || return 1
+      # shellcheck disable=SC2024  # the temporary copy belongs to the calling user
+      if ! sudo cat -- "$file" >"$legacy_copy"; then
+        rm -f -- "$legacy_copy"
+        return 1
+      fi
     fi
-  fi
+    legacy_rc=0
+    if [[ "$file" == "$override" ]]; then
+      is_legacy_autologin_override "${legacy_copy:-$file}" || legacy_rc=$?
+    else
+      is_lightxdm_polkit_rule "${legacy_copy:-$file}" || legacy_rc=$?
+    fi
+    [[ -z "$legacy_copy" ]] || rm -f -- "$legacy_copy"
+    # Only a definite non-match lets the claim proceed.
+    [[ $legacy_rc -eq 1 ]] || return 1
+  done
   local login_content="" check_login=0
   if [[ -f "$LOGIN_FILE" ]]; then
     if [[ -r "$LOGIN_FILE" || $use_sudo -eq 1 ]]; then
@@ -122,7 +135,7 @@ plan_install_owner() {
     local fresh_rc=0
     machine_login_is_fresh 0 || fresh_rc=$?
     if [[ $preview -eq 0 && ( $fresh_rc -eq 0 || $fresh_rc -eq 2 ) ]]; then
-      # Defer sudo, creating the owner directory, locking, and any elevated PAM probe
+      # Defer sudo, creating the owner directory, locking, and probing root-only paths
       # until the pre-sudo checks pass.
       claim_pending=1
     elif [[ $fresh_rc -eq 0 ]]; then

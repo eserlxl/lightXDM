@@ -634,7 +634,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def check_frozen_checksums(root: Path, errors: list[str]) -> None:
-    """Verify frozen polkit rule and LICENSE SHA-256 digests and uninstall.sh polkit hash list."""
+    """Verify the frozen Polkit rule and LICENSE digests and the shared Polkit hash list."""
     polkit_file = root / FROZEN_POLKIT_PATH
     if not polkit_file.is_file():
         errors.append(f"Missing frozen file: {FROZEN_POLKIT_PATH}")
@@ -655,19 +655,19 @@ def check_frozen_checksums(root: Path, errors: list[str]) -> None:
                 f"Frozen file {FROZEN_LICENSE_PATH} SHA-256 mismatch: got {actual}, expected {FROZEN_LICENSE_SHA256}"
             )
 
-    uninstall_file = root / "uninstall.sh"
-    if not uninstall_file.is_file():
-        errors.append("Missing uninstall.sh for LIGHTXDM_OLD_POLKIT_HASHES verification")
+    common_file = root / "lib" / "common.sh"
+    if not common_file.is_file():
+        errors.append("Missing lib/common.sh for LIGHTXDM_OLD_POLKIT_HASHES verification")
     else:
-        text = uninstall_file.read_text(encoding="utf-8")
+        text = common_file.read_text(encoding="utf-8")
         match = re.search(r"LIGHTXDM_OLD_POLKIT_HASHES=\((.*?)\)", text, re.DOTALL)
         if not match:
-            errors.append("uninstall.sh missing LIGHTXDM_OLD_POLKIT_HASHES=(...) array")
+            errors.append("lib/common.sh missing LIGHTXDM_OLD_POLKIT_HASHES=(...) array")
         else:
             hashes = re.findall(r"[0-9a-f]{64}", match.group(1))
             if FROZEN_POLKIT_SHA256 not in hashes:
                 errors.append(
-                    f"uninstall.sh LIGHTXDM_OLD_POLKIT_HASHES missing current frozen hash {FROZEN_POLKIT_SHA256}"
+                    f"lib/common.sh LIGHTXDM_OLD_POLKIT_HASHES missing current frozen hash {FROZEN_POLKIT_SHA256}"
                 )
 
 

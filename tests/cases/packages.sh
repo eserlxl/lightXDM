@@ -657,7 +657,7 @@ else
   fail "two-account machine login ownership and GNOME handover (output=$output)"
 fi
 
-# Root-only PAM and getty paths must be probed via sudo on live first installs,
+# Root-only PAM, getty and Polkit paths must be probed via sudo on live first installs,
 # while previews (--dry-run and --guided --dry-run) remain strictly sudo-free.
 machine_login_restricted_case() (
   local root="$TMP_DIR/machine-login-restricted" sudo_log="$TMP_DIR/machine-login-restricted/sudo.log"
@@ -749,7 +749,7 @@ EOF
       AUTOLOGIN_DROPIN_DIR="$dir/getty.d" \
       OVERRIDE_DIR="$dir/getty.d" \
       DISPLAY_MANAGER_LINK="$dir/display-manager.service" \
-      POLKIT_RULE="$dir/polkit" \
+      POLKIT_RULE="$dir/rules.d/49-nopasswd.rules" \
       bash "$REPO_ROOT/install.sh" "$@"
   }
 
@@ -868,10 +868,10 @@ EOF
     return 1
   fi
 
-  # A sudo-free preview cannot see the root-only state that blocks c4-c6, so it must show the
+  # A sudo-free preview cannot see the root-only state in c4-c7, so it must show the
   # conditional claim, never the unconditional one a clean readable machine gets.
   local claim_note="Machine login owner: this install would assign testuser (UID $EUID)."
-  blocked_dry_run() {
+  pending_dry_run() {
     local label="$1" dir="$2" pdirs="$3" pfiles="$4"
     shift 4
     if ! out="$(run_case "$dir" "$pdirs" "$pfiles" --dry-run --de xfce --no-packages "$@" 2>&1)"; then
@@ -899,9 +899,9 @@ EOF
     cp -- "$c/etc/pam.d/login" "$c/login.before"
     chmod 000 -- "$c/etc/pam.d/login" "$c/getty.d"
 
-    blocked_dry_run "c4 ($marker_kind)" "$c" "$c/getty.d" "$c/etc/pam.d/login" || return 1
+    pending_dry_run "c4 ($marker_kind)" "$c" "$c/getty.d" "$c/etc/pam.d/login" || return 1
     if [[ "$marker_kind" == keyring ]]; then
-      blocked_dry_run "c4 ($marker_kind) --no-keyring --autologin" "$c" "$c/getty.d" "$c/etc/pam.d/login" \
+      pending_dry_run "c4 ($marker_kind) --no-keyring --autologin" "$c" "$c/getty.d" "$c/etc/pam.d/login" \
         --no-keyring --autologin || return 1
     fi
     if ! out="$(run_case "$c" "$c/getty.d" "$c/etc/pam.d/login" --de xfce --no-packages 2>&1)"; then
@@ -927,7 +927,7 @@ EOF
     cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login.${bak_kind}"
     chmod 000 -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.${bak_kind}" "$c/etc/pam.d"
 
-    blocked_dry_run "c5 ($bak_kind)" "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" || return 1
+    pending_dry_run "c5 ($bak_kind)" "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" || return 1
     if ! out="$(run_case "$c" "$c/etc/pam.d" "$c/etc/pam.d/login:$c/etc/pam.d/login.${bak_kind}" --de xfce --no-packages 2>&1)"; then
       echo "c5 ($bak_kind) live failed: $out"
       return 1
@@ -943,12 +943,12 @@ EOF
   done
 
   # 6. Existing legacy autologin override (mode-0600 or inside mode-0700 getty.d) and drop-in block claiming ownership.
-  local ov_case
+  local ov_case pdirs pfiles
   for ov_case in hidden_legacy_override mode600_legacy_override hidden_dropin; do
     c="$root/blocked_${ov_case}"
     mkdir -p "$c/etc/pam.d" "$c/getty.d" "$c/home"
     cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login"
-    local pdirs="" pfiles="$c/etc/pam.d/login"
+    pdirs="" pfiles="$c/etc/pam.d/login"
     case "$ov_case" in
       hidden_legacy_override)
         # shellcheck disable=SC2016  # $TERM is literal systemd syntax
@@ -972,7 +972,7 @@ EOF
         ;;
     esac
 
-    blocked_dry_run "c6 ($ov_case)" "$c" "$pdirs" "$pfiles" || return 1
+    pending_dry_run "c6 ($ov_case)" "$c" "$pdirs" "$pfiles" || return 1
     if ! out="$(run_case "$c" "$pdirs" "$pfiles" --de xfce --no-packages 2>&1)"; then
       echo "c6 ($ov_case) live failed: $out"
       return 1
@@ -986,13 +986,59 @@ EOF
       return 1
     fi
   done
+
+  # 7. Only the Polkit rule or its directory is restricted. A symlink to the old rule is foreign.
+  local polkit_case rule
+  for polkit_case in rule hidden-rule bak absent foreign symlink; do
+    c="$root/polkit_$polkit_case"
+    rule="$c/rules.d/49-nopasswd.rules"
+    mkdir -p "$c/etc/pam.d" "$c/rules.d" "$c/home" || return 1
+    cp -- "$TMP_DIR/gnome-original" "$c/etc/pam.d/login" || return 1
+    case "$polkit_case" in
+      rule | hidden-rule) cp -- "$POLKIT_RULE_SRC" "$rule" || return 1 ;;
+      bak) ln -s -- missing.rules "${rule}.lightxdm.bak" || return 1 ;;
+      absent) : >"${rule}.lightxdm.absent" || return 1 ;;
+      foreign) printf '// administrator rule\n' >"$rule" || return 1 ;;
+      symlink) ln -s -- "$POLKIT_RULE_SRC" "$rule" || return 1 ;;
+    esac
+    if [[ "$polkit_case" == foreign || "$polkit_case" == symlink ]]; then
+      if ! out="$(run_case "$c" "" "" --dry-run --de xfce --no-packages 2>&1)" ||
+        [[ -s "$sudo_log" ]] || ! grep -Fxq -- "$claim_note" <<<"$out"; then
+        echo "c7 ($polkit_case) readable rule prevented a clean preview: $out"
+        return 1
+      fi
+    fi
+    if [[ "$polkit_case" == rule ]]; then
+      pdirs="" pfiles="$rule"
+      chmod 000 -- "$rule" || return 1
+    else
+      pdirs="$c/rules.d" pfiles=""
+      chmod 000 -- "$pdirs" || return 1
+    fi
+    pending_dry_run "c7 ($polkit_case)" "$c" "$pdirs" "$pfiles" || return 1
+    if ! out="$(run_case "$c" "$pdirs" "$pfiles" --de xfce --no-packages 2>&1)" ||
+      ! grep -Fq -- "$rule" "$sudo_log"; then
+      echo "c7 ($polkit_case) live Polkit probe failed: $out"
+      return 1
+    fi
+    if [[ "$polkit_case" == foreign || "$polkit_case" == symlink ]]; then
+      if [[ ! -f "$c/etc/lightxdm/owner-uid" || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]]; then
+        echo "c7 ($polkit_case) unrelated rule blocked ownership: $out"
+        return 1
+      fi
+    elif [[ -e "$c/etc/lightxdm/owner-uid" || -e "$c/etc/pam.d/login.lightxdm.bak" ||
+      "$out" != *"Shared login configuration is skipped"* ]] || ! cmp -s "$c/etc/pam.d/login" "$TMP_DIR/gnome-original"; then
+      echo "c7 ($polkit_case) legacy Polkit state did not block ownership: $out"
+      return 1
+    fi
+  done
 )
 if [[ $EUID -eq 0 ]]; then
-  skip "first-install freshness with restricted PAM and getty paths (running as root)"
+  skip "first-install freshness with restricted PAM, getty and Polkit paths (running as root)"
 elif output="$(machine_login_restricted_case 2>&1)"; then
-  pass "first live install probes root-only PAM and getty paths before claiming ownership, blocks existing state, and keeps previews sudo-free"
+  pass "first live install probes root-only PAM, getty and Polkit paths before claiming ownership, blocks existing state, and keeps previews sudo-free"
 else
-  fail "first-install freshness with restricted PAM and getty paths (output=$output)"
+  fail "first-install freshness with restricted PAM, getty and Polkit paths (output=$output)"
 fi
 
 # Pre-sudo checks (--setup-shell validation and display-manager unit check) must stop a live
@@ -7251,29 +7297,44 @@ EOF
     fi
   done
 
-  # 2. Unowned machine with readable legacy PAM backup: refused before preview/sudo for both login flags.
-  c="$root/unowned_legacy"
-  mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
-  chmod 755 -- "$c/etc/lightxdm" || return 1
-  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
-    >"$c/etc/pam.d/login" || return 1
-  cp -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" || return 1
-  printf 'unchanged\n' >"$c/home/sentinel" || return 1
-  before="$(sha256sum -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" "$c/home/sentinel")" || return 1
+  # 2. Each readable legacy artifact alone requires explicit adoption before either login change.
+  local legacy_case artifact
+  for legacy_case in pam-backup polkit-rule polkit-bak polkit-absent; do
+    c="$root/unowned_$legacy_case"
+    mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
+    chmod 755 -- "$c/etc/lightxdm" || return 1
+    write_stock_login "$c/etc/pam.d/login" || return 1
+    case "$legacy_case" in
+      pam-backup)
+        artifact="$c/etc/pam.d/login.lightxdm.bak"
+        cp -- "$c/etc/pam.d/login" "$artifact" || return 1
+        ;;
+      polkit-rule)
+        artifact="$c/polkit"
+        cp -- "$POLKIT_RULE_SRC" "$artifact" || return 1
+        ;;
+      polkit-bak | polkit-absent)
+        artifact="$c/polkit.lightxdm.${legacy_case#polkit-}"
+        : >"$artifact" || return 1
+        ;;
+    esac
+    printf 'unchanged\n' >"$c/home/sentinel" || return 1
+    before="$(sha256sum -- "$c/etc/pam.d/login" "$artifact" "$c/home/sentinel")" || return 1
 
-  for flag_set in \
-    "--dry-run --de xfce --no-packages --no-keyring --autologin" \
-    "--de xfce --no-packages --password-login"; do
-    read -r -a argv <<<"$flag_set"
-    run_noil "$c" "" "${argv[@]}"
-    if [[ $rc -ne 1 || -n "$out" ||
-      "$err" != *"Machine login owner: unassigned."* ||
-      "$err" != *"Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."* ||
-      -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ]] ||
-      [[ "$(sha256sum -- "$c/etc/pam.d/login" "$c/etc/pam.d/login.lightxdm.bak" "$c/home/sentinel" 2>/dev/null)" != "$before" ]]; then
-      echo "unowned_legacy ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
-      return 1
-    fi
+    for flag_set in \
+      "--dry-run --de xfce --no-packages --no-keyring --autologin" \
+      "--de xfce --no-packages --password-login"; do
+      read -r -a argv <<<"$flag_set"
+      run_noil "$c" "" "${argv[@]}"
+      if [[ $rc -ne 1 || -n "$out" ||
+        "$err" != *"Machine login owner: unassigned."* || "$err" != *"--set-owner <user>"* ||
+        "$err" != *"Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."* ||
+        -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ]] ||
+        [[ "$(sha256sum -- "$c/etc/pam.d/login" "$artifact" "$c/home/sentinel" 2>/dev/null)" != "$before" ]]; then
+        echo "$legacy_case ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
+        return 1
+      fi
+    done
   done
 
   # 3. Deferred claim_install_owner failure: root-only (mode-000) LOGIN_FILE hides a legacy managed

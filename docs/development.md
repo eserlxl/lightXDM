@@ -157,7 +157,7 @@ lightXDM/
 │   ├── gnome-session-type.conf
 │   └── login-pacnew-note.sh  # reminds to run lightxdm-update while /etc/pam.d/login.pacnew waits; reads only
 ├── polkit/
-│   └── 49-nopasswd.rules  # last rule older versions installed; frozen: uninstall.sh pins its sha256 in LIGHTXDM_OLD_POLKIT_HASHES and the tests install it as the old rule, so an edit fails them
+│   └── 49-nopasswd.rules  # last rule older versions installed, pinned in lib/common.sh by LIGHTXDM_OLD_POLKIT_HASHES and used by the tests
 ├── docs/
 │   ├── development.md
 │   ├── features.md
@@ -202,10 +202,10 @@ described under [Wave 5 (complete)](#wave-5-complete).
 `uninstall.sh` sources `lib/common.sh`, `lib/uninstall-home.sh` (target-home cleanup),
 `lib/uninstall-pam.sh` (login PAM rollback), `lib/uninstall-display-managers.sh`
 (display-manager rollback) and `lib/uninstall-preview.sh` (dry-run preview collectors),
-completing [Uninstall wave 2 (complete)](#uninstall-wave-2-complete), while keeping autologin,
-Polkit, the `DRY_*` preview globals/helpers, the `$EUID` helpers and `main` in `uninstall.sh`.
+completing [Uninstall wave 2 (complete)](#uninstall-wave-2-complete), while keeping autologin
+and Polkit rollback, the `DRY_*` preview globals/helpers, the `$EUID` helpers and `main` in `uninstall.sh`.
 
-A module holds functions only, moved from its entry script unchanged; the entry script keeps its
+Apart from the shared settings in `lib/common.sh`, modules hold functions only. Each entry script keeps its
 settings, constants, shared arrays/preview globals and `main` (guarded by
 `[[ "${BASH_SOURCE[0]}" == "$0" ]]` so tests and `uninstall_home` can source it), and loads each
 module with `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` so modules resolve beside the script
@@ -308,10 +308,10 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
     `lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`, `lib/uninstall-preview.sh`,
     `dotfiles/`, `enable-autologin.sh`). Case 56b checks from the text, on every host, that these seven provide
     exactly the modules `uninstall.sh` sources.
-  - Static checks kept on the entry scripts: `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`,
-    `GNOME_PAM_TTY_GATE` and `GNOME_PAM_ENV_LINE` stay in both `install.sh` and `uninstall.sh`
-    (`tests/cases/sessions.sh`), and `LIGHTXDM_OLD_POLKIT_HASHES` stays in `uninstall.sh`
-    (`tests/check_repo_integrity.py`).
+  - `tests/cases/sessions.sh` checks that `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`,
+    `GNOME_PAM_TTY_GATE` and `GNOME_PAM_ENV_LINE` stay in both `install.sh` and `uninstall.sh`.
+    `tests/check_repo_integrity.py` checks that `LIGHTXDM_OLD_POLKIT_HASHES` in `lib/common.sh`
+    includes the frozen Polkit rule's SHA-256 digest.
 
 ### `lib/common.sh` (shared helpers across all entry scripts)
 
@@ -319,8 +319,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   `SCRIPT_DIR`) and `enable-autologin.sh` (after `SCRIPT_DIR`). `run_login_mode`
   (`lib/login-mode.sh`) sources `uninstall.sh` and `enable-autologin.sh` together in one privileged
   shell, so `lib/common.sh` can be sourced more than once in the same shell.
-- **Shared settings & constants:** Declares `MACHINE_OWNER_FILE` (env-overridable default
-  `/etc/lightxdm/owner-uid`) and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
+- **Shared settings & constants:** Declares `MACHINE_OWNER_FILE` (env-overridable,
+  default `/etc/lightxdm/owner-uid`), `LIGHTXDM_OLD_POLKIT_HASHES` and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
   `readonly` so re-sourcing `lib/common.sh` stays safe. Also reads `SCRIPT_DIR`, `LOGIN_FILE`,
   `EUID`, `SUDO_UID`, `SUDO_USER`, `PWD`, and test seam `LIGHTXDM_TRUSTED_ROOT`.
 - **Package & lint:** `/usr/share/lightxdm/lib/common.sh` (world-readable `0644`, required when
@@ -332,6 +332,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `log` | `install.sh`, `main` (`uninstall.sh`), `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
 | `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`lib/paths.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
 | `is_past_lightxdm_template` | `preserve_dotfile` and `dotfile_match_state` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
+| `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `shared_login_state_present` and `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
 | `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `set_machine_owner` (`lib/owner.sh`), `status_reproduce_args` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
@@ -1540,7 +1541,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` hoisted above the source line, `DRY_*` preview globals),
   the preview collectors (`dry_action`, `dry_warn_err`, `dry_warn_out`, `dry_note`,
   `append_dry_dotfile_json`, `append_dry_shell_hook_json`, `append_dry_state_file_json`),
-  `path_needs_sudo` and `is_lightxdm_polkit_rule`, and before the `lib/uninstall-pam.sh`,
+  and `path_needs_sudo`, and before the `lib/uninstall-pam.sh`,
   `lib/uninstall-display-managers.sh` and `lib/uninstall-preview.sh` source lines,
   `shared_login_state_present` and `main`
   (`files_match` moves here from above `path_needs_sudo`, and `uninstall_home` moves here from
@@ -2500,7 +2501,11 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID` and `OWNER_NOTE`, which `lib/common.sh` declares or
   writes. `machine_login_is_fresh` reads the `install.sh` constants `DM_STATE_FILE`,
   `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`,
-  `AUTOLOGIN_DROPIN_DIR`, `LIGHTXDM_KEYRING_LINES` and `GNOME_PAM_MARKER`. `plan_install_owner` and
+  `AUTOLOGIN_DROPIN_DIR`, `LIGHTXDM_KEYRING_LINES` and `GNOME_PAM_MARKER`. It also checks
+  `POLKIT_RULE` (default `/etc/polkit-1/rules.d/49-nopasswd.rules`, read with a local fallback as
+  `lib/login-mode.sh` does) with `is_lightxdm_polkit_rule` from `lib/common.sh`. A historical rule, a `.lightxdm.bak` backup or a
+  `.lightxdm.absent` marker requires explicit adoption with `--set-owner`. An unmarked foreign
+  rule leaves the machine eligible for a first install. `plan_install_owner` and
   `claim_install_owner` read and write `main`'s locals `install_uid`, `shared_login`,
   `claim_owner`, `claim_pending` and `sudo_ready` through dynamic scope, as `lib/choices.sh`
   already reads `shared_login`. `claim_install_owner` also reads `install_main`'s
@@ -2551,7 +2556,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | --- | --- | --- |
 | `desktop_user` | `resolve_desktop_user`, `perm_fix` and `home_link_refusal` (`lib/paths.sh`), `check_xauthority` (`lib/checks.sh`), `inspect_shell_hook_status` and `show_install_status` (`lib/status.sh`), `resolve_setup_shell` and `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/options-rollback.sh` | Reads `DESKTOP_USER`, `EUID`, `SUDO_USER` |
 | `resolve_desktop_user` | `plan_install_owner`, `run_guided_wizard` (`lib/guided.sh`) | Reads `EUID`; writes `DESKTOP_USER` (`install_main`'s local copy); calls `desktop_user`, `log` (`lib/common.sh`) |
-| `machine_login_is_fresh` | `plan_install_owner`, `claim_install_owner` | Reads `DM_STATE_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`; calls `install_choices_file` (`lib/choices.sh`), `pam_path_needs_sudo` and `read_pam_file` (`lib/pam.sh`), `is_legacy_autologin_override` (`lib/common.sh`) |
+| `machine_login_is_fresh` | `plan_install_owner`, `claim_install_owner` | Reads `DM_STATE_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`, `POLKIT_RULE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`. Calls `install_choices_file` (`lib/choices.sh`), `pam_path_needs_sudo` and `read_pam_file` (`lib/pam.sh`), `is_legacy_autologin_override` and `is_lightxdm_polkit_rule` (`lib/common.sh`) |
 | `plan_install_owner` | `run_install_mode` and `install_main` (`install.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_login_mode` (`lib/login-mode.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `MACHINE_OWNER_UID`; reads and writes `main`'s `install_uid`, `shared_login`, `claim_owner`, `claim_pending`; writes `OWNER_NOTE`; calls `resolve_desktop_user`, `machine_login_is_fresh`, `login_actor_uid`, `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner` (`lib/common.sh`) |
 | `claim_install_owner` | `install_main` (`install.sh`) | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
 | `write_machine_owner` (subshell) | `set_machine_owner`, `apply_install` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
@@ -3377,7 +3382,7 @@ evidence lines).
 | `preview_dm_state_blocked` | `preview_shared_uninstall` | Reads `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
 | `preview_pam_needs_review` | `preview_shared_uninstall` | Reads `keyring_only`, `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
 | `preview_autologin_refused` | `preview_shared_uninstall` | Writes `preview_stopped`, `autologin_status`, `polkit_status`, `dm_status`; calls `dry_warn_err` |
-| `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`; writes `preview_uninstall`'s status locals; calls `path_needs_sudo`, `autologin_hint_user`, `is_lightxdm_polkit_rule` and the `dry_*` helpers (`uninstall.sh`), `save_edited_dotfile` (`lib/uninstall-home.sh`), the PAM and display-manager helpers (`lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`), `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`) |
+| `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`. Writes `preview_uninstall`'s status locals. Calls `path_needs_sudo`, `autologin_hint_user` and the `dry_*` helpers (`uninstall.sh`), `save_edited_dotfile` (`lib/uninstall-home.sh`), the PAM and display-manager helpers (`lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`), `is_lightxdm_polkit_rule`, `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `preview_uninstall` | `main` (`uninstall.sh`, `--dry-run [--json]`) | Reads `DRY_RUN_JSON`, `OWNER_NOTE`, `OVERRIDE_DIR`, `MACHINE_OWNER_UID`, `main`'s `shared_login` (`SC2154` standalone); resets and reads the `DRY_*` globals; calls `preview_shared_uninstall`, `preview_owner_blocked`, `preview_home_dotfiles` (`lib/uninstall-home.sh`), `json_str`, `json_str_or_null`, `print_json_string_array` (`lib/common.sh`) |
 
 ### Uninstall wave 2 (complete)
@@ -3395,10 +3400,10 @@ The `uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` 
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood. Settings
   and constants (`LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`,
   `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`, `DM_STATE_FILE`,
-  `DISPLAY_MANAGER_LINK`, the PAM state paths, `POLKIT_RULE`, `OVERRIDE_DIR`,
-  `LIGHTXDM_OLD_POLKIT_HASHES`) and the `DRY_*` preview globals stay in `uninstall.sh`, as do the
-  static checks on them (`tests/cases/sessions.sh`, `tests/check_repo_integrity.py`). All top-level
-  sourcing still finishes before `main "$@"` runs.
+  `DISPLAY_MANAGER_LINK`, the PAM state paths, `POLKIT_RULE` and `OVERRIDE_DIR`) and the `DRY_*`
+  preview globals stay in `uninstall.sh`. `lib/common.sh` holds `LIGHTXDM_OLD_POLKIT_HASHES` and `is_lightxdm_polkit_rule`
+  so installation and rollback recognize the same historical rules. All top-level sourcing still
+  finishes before `main "$@"` runs.
 - **Per extraction:** the same checklist as Wave 5 (`lint.sh` `scripts=()`, the Project Structure
   `lib/` comment, the Packaging list, the Lint entries bullet, and a ``### `lib/<name>.sh`
   (extracted: ...)`` section replacing the "(planned)" subsection). Also update the
@@ -3472,8 +3477,7 @@ The `uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` 
 | `append_dry_shell_hook_json` | Called only by `lib/uninstall-home.sh`; kept beside `DRY_SHELL_HOOK_JSON` |
 | `append_dry_state_file_json` | Called only by `lib/uninstall-home.sh`; kept beside `DRY_STATE_FILE_JSON` |
 | `path_needs_sudo` | Holds `[[ $EUID -ne 0 ]]`, which every selective-lib sim patches in `uninstall.sh` only |
-| `is_lightxdm_polkit_rule` | Polkit check that reads `LIGHTXDM_OLD_POLKIT_HASHES`, which `tests/check_repo_integrity.py` pins in `uninstall.sh`; called by `main`, `shared_login_state_present` and `preview_shared_uninstall` |
-| `shared_login_state_present` | `main`'s owner probe across PAM, autologin and Polkit state; no seam of its own |
+| `shared_login_state_present` | `main`'s owner probe checks PAM, autologin and Polkit state. It uses `is_lightxdm_polkit_rule` from `lib/common.sh` for unmarked rules. |
 | `main` | Entry point; holds the remaining `$EUID` comparisons and scopes the locals the modules read and write |
 
 ## Design: username-preset TTY1 login (planned)
