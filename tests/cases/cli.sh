@@ -7971,6 +7971,51 @@ else
   fail "bash completion account filtering:$comp_d_report"
 fi
 
+# (e) Guard rails for bash <username> completion: empty word, non-first word, and
+# commands without a <username> positional stay on option completion without getent.
+comp_user_neg_getent_log="$comp_user_dir/neg-getent.log"
+: >"$comp_user_neg_getent_log"
+comp_d_neg_report=""
+set +e
+comp_d_neg="$(
+  export HOME="$comp_user_home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_GETENT_LOG="$comp_user_neg_getent_log" \
+    PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-autologin disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-autologin"
+  COMP_WORDS=(lightxdm-autologin "")
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-autologin
+  printf 'R1:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-autologin --disable a)
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-autologin
+  printf 'R2:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install a)
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install
+  printf 'R3:%s\n' "${COMPREPLY[*]}"
+)"
+comp_d_neg_rc=$?
+set -e
+
+if [[ $comp_d_neg_rc -ne 0 ||
+  "$comp_d_neg" != $'R1:--disable --require-password --status --json --help\nR2:\nR3:' ]]; then
+  comp_d_neg_report+=" [guards: rc=$comp_d_neg_rc, out=$comp_d_neg]"
+fi
+if [[ -s "$comp_user_neg_getent_log" ]]; then
+  comp_d_neg_report+=" [getent invoked: $(tr '\n' ';' <"$comp_user_neg_getent_log")]"
+fi
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_d_neg_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+
+if [[ -z "$comp_d_neg_report" ]]; then
+  pass "bash completion restricts <username> account lookup to non-empty first arguments of lightxdm-autologin without getent or sudo"
+else
+  fail "bash completion <username> guards:$comp_d_neg_report"
+fi
+
 # Zsh and fish completion files: static packaging/safety contract (runs on every host).
 comp_zf_static_report=""
 for comp_zf_file in \
