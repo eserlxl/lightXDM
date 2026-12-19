@@ -7112,6 +7112,9 @@ case "${COMP_MUTATE_MODE:-}" in
     "$COMP_REAL_BIN/lightxdm-install" "$@"
     printf '  --synthetic-flag <alpha|beta>  synthetic help-only option\n'
     ;;
+  delist)
+    "$COMP_REAL_BIN/lightxdm-install" "$@" | sed 's/configure this desktop: plasma gnome xfce lxqt lxde mate cinnamon budgie i3,/configure this desktop: plasma newde,/'
+    ;;
   *)
     exec "$COMP_REAL_BIN/lightxdm-install" "$@"
     ;;
@@ -7428,6 +7431,45 @@ if [[ -z "$comp_b_report" ]]; then
   pass "bash completion completes --setup-shell, --login-mode, --autostart-delay (off only), --session-journal, --de (built-ins + custom ids), and --install-session/--from-session"
 else
   fail "bash completion option values:$comp_b_report"
+fi
+
+# Built-in --de completion reads the desktop list from --help rather than the fallback list.
+: >"$comp_help_log"
+comp_delist_report=""
+set +e
+comp_delist_out="$(
+  export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+    COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=delist \
+    PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+  # shellcheck source=completions/bash/lightxdm-install disable=SC1091
+  source "$REPO_ROOT/completions/bash/lightxdm-install"
+  COMP_WORDS=(lightxdm-install --de "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf '%s\n' "${COMPREPLY[*]}"
+)"
+comp_delist_rc=$?
+set -e
+if [[ $comp_delist_rc -ne 0 ]]; then
+  comp_delist_report+=" [rc=$comp_delist_rc]"
+fi
+for comp_de in plasma newde myx11 mywl; do
+  if [[ " $comp_delist_out " != *" $comp_de "* ]]; then
+    comp_delist_report+=" [missing '$comp_de' in '$comp_delist_out']"
+  fi
+done
+for comp_de in budgie gnome; do
+  if [[ " $comp_delist_out " == *" $comp_de "* ]]; then
+    comp_delist_report+=" [unexpected '$comp_de' in '$comp_delist_out']"
+  fi
+done
+if [[ -s "$comp_sudo_log" ]]; then
+  comp_delist_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
+fi
+if [[ -z "$comp_delist_report" ]]; then
+  pass "bash completion --de reads built-in desktop ids from --help alongside custom templates"
+else
+  fail "bash completion --de --help mutation:$comp_delist_report"
 fi
 
 # User session directories for --install-session/--from-session (shared fixtures + helper for bash, fish, and zsh).
@@ -8319,6 +8361,12 @@ if [[ ${comp_pat_de_counts[bash]} -eq 1 && -n "${comp_pat_de_vals[bash]:-}" &&
     comp_pat_report+=" [${comp_pat_files[fish]} fallback desktop list (de_builtins) differs: '$comp_pat_f' vs '$comp_pat_b']"
   else
     comp_pat_report+=" [${comp_pat_files[bash]}, ${comp_pat_files[zsh]}, ${comp_pat_files[fish]} fallback desktop list (de_builtins) all differ: bash='$comp_pat_b', zsh='$comp_pat_z', fish='$comp_pat_f']"
+  fi
+fi
+if [[ ${comp_pat_de_counts[bash]} -eq 1 && -n "${comp_pat_de_vals[bash]:-}" ]]; then
+  comp_pat_builtin_de="$(builtin_de_ids)"
+  if [[ "${comp_pat_de_vals[bash]}" != "$comp_pat_builtin_de" ]]; then
+    comp_pat_report+=" [fallback desktop list differs from builtin_de_ids: '${comp_pat_de_vals[bash]}' vs '$comp_pat_builtin_de']"
   fi
 fi
 
