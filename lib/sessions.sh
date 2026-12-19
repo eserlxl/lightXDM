@@ -1050,13 +1050,21 @@ EOF
 #!/bin/bash
 ${source_comment}# Wayland session for lightXDM: start $id
 
-# Session variables from ~/.config/environment.d, like a display manager session; lightXDM's own
-# exports below win.
-lightxdm_envgen=/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator
+# Session variables from ~/.config/environment.d, like a display manager session; the TTY's display
+# variables stay and lightXDM's own exports below win.
+lightxdm_envgen="\${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}"
 if [ -x "\$lightxdm_envgen" ]; then
+  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
+  if [ -n "\${DISPLAY+x}" ]; then _lightxdm_display="\$DISPLAY"; fi
+  if [ -n "\${XAUTHORITY+x}" ]; then _lightxdm_xauthority="\$XAUTHORITY"; fi
+  if [ -n "\${WAYLAND_DISPLAY+x}" ]; then _lightxdm_wayland_display="\$WAYLAND_DISPLAY"; fi
   set -a
   eval "\$("\$lightxdm_envgen")"
   set +a
+  if [ -n "\${_lightxdm_display+x}" ]; then export DISPLAY="\$_lightxdm_display"; else unset DISPLAY; fi
+  if [ -n "\${_lightxdm_xauthority+x}" ]; then export XAUTHORITY="\$_lightxdm_xauthority"; else unset XAUTHORITY; fi
+  if [ -n "\${_lightxdm_wayland_display+x}" ]; then export WAYLAND_DISPLAY="\$_lightxdm_wayland_display"; else unset WAYLAND_DISPLAY; fi
+  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
 fi
 
 export DESKTOP_SESSION=$id

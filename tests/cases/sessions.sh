@@ -5986,13 +5986,21 @@ cat >"$expected_sway_template" <<'EOF'
 #!/bin/bash
 # Wayland session for lightXDM: start sway
 
-# Session variables from ~/.config/environment.d, like a display manager session; lightXDM's own
-# exports below win.
-lightxdm_envgen=/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator
+# Session variables from ~/.config/environment.d, like a display manager session; the TTY's display
+# variables stay and lightXDM's own exports below win.
+lightxdm_envgen="${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}"
 if [ -x "$lightxdm_envgen" ]; then
+  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
+  if [ -n "${DISPLAY+x}" ]; then _lightxdm_display="$DISPLAY"; fi
+  if [ -n "${XAUTHORITY+x}" ]; then _lightxdm_xauthority="$XAUTHORITY"; fi
+  if [ -n "${WAYLAND_DISPLAY+x}" ]; then _lightxdm_wayland_display="$WAYLAND_DISPLAY"; fi
   set -a
   eval "$("$lightxdm_envgen")"
   set +a
+  if [ -n "${_lightxdm_display+x}" ]; then export DISPLAY="$_lightxdm_display"; else unset DISPLAY; fi
+  if [ -n "${_lightxdm_xauthority+x}" ]; then export XAUTHORITY="$_lightxdm_xauthority"; else unset XAUTHORITY; fi
+  if [ -n "${_lightxdm_wayland_display+x}" ]; then export WAYLAND_DISPLAY="$_lightxdm_wayland_display"; else unset WAYLAND_DISPLAY; fi
+  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
 fi
 
 export DESKTOP_SESSION=sway
@@ -6063,7 +6071,8 @@ if [[ -f "$uwsm_mywm_tmpl" ]]; then
   bash -n "$uwsm_mywm_tmpl" 2>/dev/null || uwsm_mywm_syntax=$?
 fi
 
-envgen_line='lightxdm_envgen=/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator'
+# shellcheck disable=SC2016  # the template lines are matched literally
+envgen_line='lightxdm_envgen="${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}"'
 # shellcheck disable=SC2016  # the template lines are matched literally
 dbus_act_line='  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK}'
 mywm_gpg_ln="$(grep -Fxn -m1 -- '  source ~/.gpg-agent-gnome' "$mywm_tmpl" 2>/dev/null | cut -d: -f1 || true)"
@@ -6074,7 +6083,7 @@ if [[ $status -eq 0 && -f "$mywm_tmpl" && $mywm_syntax -eq 0 &&
   $status_uwsm -eq 0 && -f "$uwsm_mywm_tmpl" && $uwsm_mywm_syntax -eq 0 &&
   -n "$mywm_gpg_ln" && -n "$mywm_dbus_ln" && -n "$mywm_exec_ln" &&
   $mywm_gpg_ln -lt $mywm_dbus_ln && $mywm_dbus_ln -lt $mywm_exec_ln ]] &&
-  grep -Fxq "$envgen_line" "$mywm_tmpl" &&
+  grep -Fxq -- "$envgen_line" "$mywm_tmpl" &&
   grep -Fxq 'if [ -x "$lightxdm_envgen" ]; then' "$mywm_tmpl" &&
   grep -Fxq '  set -a' "$mywm_tmpl" &&
   grep -Fxq '  eval "$("$lightxdm_envgen")"' "$mywm_tmpl" &&
@@ -6082,7 +6091,8 @@ if [[ $status -eq 0 && -f "$mywm_tmpl" && $mywm_syntax -eq 0 &&
   grep -Fxq 'fi' "$mywm_tmpl" &&
   grep -Fxq 'if command -v dbus-update-activation-environment >/dev/null 2>&1; then' "$mywm_tmpl" &&
   grep -Fxq -- "$dbus_act_line" "$mywm_tmpl" &&
-  ! grep -Fq "$envgen_line" "$uwsm_mywm_tmpl" &&
+  ! grep -Fq -- "$envgen_line" "$uwsm_mywm_tmpl" &&
+  ! grep -Fq '30-systemd-environment-d-generator' "$uwsm_mywm_tmpl" &&
   ! grep -Fq 'dbus-update-activation-environment' "$uwsm_mywm_tmpl"; then
   pass "custom Wayland template loads environment.d variables, updates activation environment before exec, and passes bash -n, while --uwsm does neither"
 else
@@ -6207,6 +6217,149 @@ if [[ $wl_act_ssh_status -eq 0 && -z "$wl_act_ssh_err" && "$wl_act_ssh_log" == "
   pass "custom Wayland template updates the activation environment (with SSH_AUTH_SOCK only when set) before exec and skips when dbus-update-activation-environment is absent"
 else
   fail "custom Wayland activation environment runtime (ssh=$wl_act_ssh_status:$wl_act_ssh_err:$wl_act_ssh_log | nossh=$wl_act_nossh_status:$wl_act_nossh_err:$wl_act_nossh_log | nodbus=$wl_act_nodbus_status:$wl_act_nodbus_err:$wl_act_nodbus_log)"
+fi
+
+# Running a rendered custom Wayland template passes environment.d's other variables while keeping
+# DISPLAY, XAUTHORITY and WAYLAND_DISPLAY as they were before launch, and lightXDM's session exports win.
+wl_envd_dir="$TMP_DIR/wayland_envd_display"
+wl_envd_home="$wl_envd_dir/home"
+wl_envd_bin="$wl_envd_dir/bin"
+wl_envd_gen="$wl_envd_dir/envgen"
+wl_envd_out="$wl_envd_dir/env.out"
+wl_envd_err="$wl_envd_dir/stderr.log"
+mkdir -p "$wl_envd_home" "$wl_envd_bin"
+set +e
+wl_envd_init_out="$(HOME="$wl_envd_home" PATH="$sudo_pw_dir:$PATH" bash "$REPO_ROOT/install.sh" --init-template --wayland --de mywm 2>&1)"
+wl_envd_init_status=$?
+set -e
+wl_envd_tmpl="$wl_envd_home/.config/lightxdm/.wayland-session-mywm"
+wl_envd_syntax=0
+if [[ -f "$wl_envd_tmpl" ]]; then
+  bash -n "$wl_envd_tmpl" 2>/dev/null || wl_envd_syntax=$?
+fi
+cat >"$wl_envd_gen" <<'EOF'
+#!/bin/bash
+printf '%s\n' \
+  'DISPLAY=:9' \
+  'XAUTHORITY=/nonexistent/xauth' \
+  'WAYLAND_DISPLAY=wayland-9' \
+  'LIGHTXDM_T=1' \
+  'DESKTOP_SESSION=wrong' \
+  'XDG_CURRENT_DESKTOP=wrong' \
+  'XDG_SESSION_TYPE=wrong'
+EOF
+cat >"$wl_envd_bin/mywm" <<'EOF'
+#!/bin/bash
+env >"$WL_ENVD_OUT"
+EOF
+chmod +x "$wl_envd_gen" "$wl_envd_bin/mywm"
+ln -sf "$(command -v bash)" "$wl_envd_bin/bash"
+ln -sf "$(command -v env)" "$wl_envd_bin/env"
+
+wl_envd_ok=1
+wl_envd_report=""
+if [[ $wl_envd_init_status -ne 0 || ! -f "$wl_envd_tmpl" || $wl_envd_syntax -ne 0 ]]; then
+  wl_envd_ok=0
+  wl_envd_report+=" init(status=$wl_envd_init_status syntax=$wl_envd_syntax out=$wl_envd_init_out);"
+else
+  # 1) Unset display variables stay unset while environment.d's other variables and lightXDM's exports reach the compositor.
+  : >"$wl_envd_out"
+  : >"$wl_envd_err"
+  set +e
+  (
+    exec 2>"$wl_envd_err"
+    exec env -i \
+      HOME="$wl_envd_home" \
+      XDG_CONFIG_HOME="$wl_envd_home/.config" \
+      PATH="$wl_envd_bin" \
+      ENVIRONMENT_D_GENERATOR="$wl_envd_gen" \
+      WL_ENVD_OUT="$wl_envd_out" \
+      "$wl_envd_bin/bash" "$wl_envd_tmpl"
+  )
+  wl_envd_rc=$?
+  set -e
+  wl_envd_stderr="$(cat "$wl_envd_err")"
+  if [[ $wl_envd_rc -ne 0 || -n "$wl_envd_stderr" ]] ||
+    ! grep -Fxq 'LIGHTXDM_T=1' "$wl_envd_out" ||
+    ! grep -Fxq 'DESKTOP_SESSION=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_CURRENT_DESKTOP=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_SESSION_TYPE=wayland' "$wl_envd_out" ||
+    grep -q '^DISPLAY=' "$wl_envd_out" ||
+    grep -q '^XAUTHORITY=' "$wl_envd_out" ||
+    grep -q '^WAYLAND_DISPLAY=' "$wl_envd_out" ||
+    grep -q '^_lightxdm_' "$wl_envd_out"; then
+    wl_envd_ok=0
+    wl_envd_report+=" unset(rc=$wl_envd_rc err=$wl_envd_stderr env=$(tr '\n' ' ' <"$wl_envd_out"));"
+  fi
+
+  # 2) Preset WAYLAND_DISPLAY=wayland-0 survives while DISPLAY and XAUTHORITY remain unset.
+  : >"$wl_envd_out"
+  : >"$wl_envd_err"
+  set +e
+  (
+    exec 2>"$wl_envd_err"
+    exec env -i \
+      HOME="$wl_envd_home" \
+      XDG_CONFIG_HOME="$wl_envd_home/.config" \
+      PATH="$wl_envd_bin" \
+      ENVIRONMENT_D_GENERATOR="$wl_envd_gen" \
+      WL_ENVD_OUT="$wl_envd_out" \
+      WAYLAND_DISPLAY="wayland-0" \
+      "$wl_envd_bin/bash" "$wl_envd_tmpl"
+  )
+  wl_envd_rc=$?
+  set -e
+  wl_envd_stderr="$(cat "$wl_envd_err")"
+  if [[ $wl_envd_rc -ne 0 || -n "$wl_envd_stderr" ]] ||
+    ! grep -Fxq 'LIGHTXDM_T=1' "$wl_envd_out" ||
+    ! grep -Fxq 'WAYLAND_DISPLAY=wayland-0' "$wl_envd_out" ||
+    ! grep -Fxq 'DESKTOP_SESSION=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_CURRENT_DESKTOP=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_SESSION_TYPE=wayland' "$wl_envd_out" ||
+    grep -q '^DISPLAY=' "$wl_envd_out" ||
+    grep -q '^XAUTHORITY=' "$wl_envd_out" ||
+    grep -q '^_lightxdm_' "$wl_envd_out"; then
+    wl_envd_ok=0
+    wl_envd_report+=" preset-wayland(rc=$wl_envd_rc err=$wl_envd_stderr env=$(tr '\n' ' ' <"$wl_envd_out"));"
+  fi
+
+  # 3) Preset DISPLAY, XAUTHORITY and empty WAYLAND_DISPLAY also survive across environment.d loading.
+  : >"$wl_envd_out"
+  : >"$wl_envd_err"
+  set +e
+  (
+    exec 2>"$wl_envd_err"
+    exec env -i \
+      HOME="$wl_envd_home" \
+      XDG_CONFIG_HOME="$wl_envd_home/.config" \
+      PATH="$wl_envd_bin" \
+      ENVIRONMENT_D_GENERATOR="$wl_envd_gen" \
+      WL_ENVD_OUT="$wl_envd_out" \
+      DISPLAY=":3" \
+      XAUTHORITY="$wl_envd_dir/preset-xauth" \
+      WAYLAND_DISPLAY="" \
+      "$wl_envd_bin/bash" "$wl_envd_tmpl"
+  )
+  wl_envd_rc=$?
+  set -e
+  wl_envd_stderr="$(cat "$wl_envd_err")"
+  if [[ $wl_envd_rc -ne 0 || -n "$wl_envd_stderr" ]] ||
+    ! grep -Fxq 'LIGHTXDM_T=1' "$wl_envd_out" ||
+    ! grep -Fxq 'DISPLAY=:3' "$wl_envd_out" ||
+    ! grep -Fxq "XAUTHORITY=$wl_envd_dir/preset-xauth" "$wl_envd_out" ||
+    ! grep -Fxq 'WAYLAND_DISPLAY=' "$wl_envd_out" ||
+    ! grep -Fxq 'DESKTOP_SESSION=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_CURRENT_DESKTOP=mywm' "$wl_envd_out" ||
+    ! grep -Fxq 'XDG_SESSION_TYPE=wayland' "$wl_envd_out" ||
+    grep -q '^_lightxdm_' "$wl_envd_out"; then
+    wl_envd_ok=0
+    wl_envd_report+=" preset-all(rc=$wl_envd_rc err=$wl_envd_stderr env=$(tr '\n' ' ' <"$wl_envd_out"));"
+  fi
+fi
+if [[ $wl_envd_ok -eq 1 ]]; then
+  pass "custom Wayland template loads environment.d without passing on its DISPLAY, XAUTHORITY or WAYLAND_DISPLAY"
+else
+  fail "custom Wayland environment.d display guard:$wl_envd_report"
 fi
 
 # A custom id keeps one session template: --init-template refuses to add the sibling.
