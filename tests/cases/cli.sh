@@ -9254,10 +9254,10 @@ if comp_fish_path="$(command -v fish)"; then
 
   comp_fish_update_clean="$(cut -f1 <<<"$comp_fish_update")"
   mapfile -t comp_fish_update_arr <<<"$comp_fish_update_clean"
-  if [[ $comp_fish_update_rc -ne 0 || ${#comp_fish_update_arr[@]} -ne 3 ]]; then
+  if [[ $comp_fish_update_rc -ne 0 || ${#comp_fish_update_arr[@]} -ne 4 ]]; then
     comp_fish_c_report+=" [update rc=$comp_fish_update_rc out=$comp_fish_update]"
   else
-    for comp_opt in --dry-run --non-interactive --help; do
+    for comp_opt in --dry-run --non-interactive --dotfile-updates --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_fish_update_clean" || comp_fish_c_report+=" [update missing $comp_opt]"
     done
   fi
@@ -9379,10 +9379,10 @@ if comp_zsh_path="$(command -v zsh)"; then
     done
 
     mapfile -t comp_zsh_update_arr <<<"$comp_zsh_c_update"
-    if [[ ${#comp_zsh_update_arr[@]} -ne 3 ]]; then
+    if [[ ${#comp_zsh_update_arr[@]} -ne 4 ]]; then
       comp_zsh_c_report+=" [update count=${#comp_zsh_update_arr[@]}]"
     fi
-    for comp_opt in --dry-run --non-interactive --help; do
+    for comp_opt in --dry-run --non-interactive --dotfile-updates --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_update" || comp_zsh_c_report+=" [update missing $comp_opt]"
     done
 
