@@ -9,21 +9,25 @@ guided_case="$TMP_DIR/guided_onboarding"
 mkdir -p "$guided_case/bin" "$guided_case/home/.config" "$guided_case/sess/usr/share/wayland-sessions" \
   "$guided_case/sess/usr/share/xsessions" "$guided_case/sess/usr/bin" "$guided_case/dm"
 : >"$guided_case/sudo.log"
-cat >"$guided_case/bin/id" <<'EOF'
+guided_owner_uid="$((EUID == 0 ? 1000 : EUID))"
+cat >"$guided_case/bin/id" <<EOF
 #!/bin/bash
-case "${1:-}" in
-  -u) echo 1000 ;;
+case "\${1:-}" in
+  -u) echo "$guided_owner_uid" ;;
   -un)
-    [[ -z "${GUIDED_LOG:-}" ]] || echo 'id -un' >>"$GUIDED_LOG"
+    [[ -z "\${GUIDED_LOG:-}" ]] || echo 'id -un' >>"\$GUIDED_LOG"
     echo testuser
     ;;
   -nG) echo "testuser wheel" ;;
-  *) echo 1000 ;;
+  *) echo "$guided_owner_uid" ;;
 esac
 EOF
-cat >"$guided_case/bin/getent" <<'EOF'
+cat >"$guided_case/bin/getent" <<EOF
 #!/bin/bash
-printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "$HOME" "${GUIDED_SHELL:-/bin/bash}"
+uid="\$EUID"
+[[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$guided_owner_uid}"
+[[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$guided_owner_uid"
+printf '%s:x:%s:%s::%s:%s\n' "\${2:-testuser}" "\$uid" "\$uid" "\$HOME" "\${GUIDED_SHELL:-/bin/bash}"
 EOF
 cat >"$guided_case/bin/sudo" <<EOF
 #!/bin/bash
@@ -1187,18 +1191,22 @@ fi
 exec /usr/bin/id "$@"
 EOF
 
-cat >"$lm_case/bin/getent" <<'EOF'
+lm_owner_uid="$((EUID == 0 ? 1000 : EUID))"
+cat >"$lm_case/bin/getent" <<EOF
 #!/usr/bin/env bash
-if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
-  echo "testuser:x:1000:1000:Test User:/home/testuser:/bin/bash"
+uid="\$EUID"
+[[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$lm_owner_uid}"
+[[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$lm_owner_uid"
+if [[ "\${1:-}" == "passwd" && "\${2:-}" == "testuser" ]]; then
+  printf 'testuser:x:%s:%s:Test User:/home/testuser:/bin/bash\n' "\$uid" "\$uid"
   exit 0
 fi
-if [[ "${1:-}" == "passwd" && "${2:-}" == "otheruser" ]]; then
-  echo "otheruser:x:1002:1002:Other User:/home/otheruser:/bin/bash"
+if [[ "\${1:-}" == "passwd" && "\${2:-}" == "otheruser" ]]; then
+  printf 'otheruser:x:%s:%s:Other User:/home/otheruser:/bin/bash\n' "\$((uid + 2))" "\$((uid + 2))"
   exit 0
 fi
-if [[ "${1:-}" == "passwd" && "${2:-}" == "nologinuser" ]]; then
-  echo "nologinuser:x:1001:1001:Locked:/home/nologinuser:/usr/bin/nologin"
+if [[ "\${1:-}" == "passwd" && "\${2:-}" == "nologinuser" ]]; then
+  printf 'nologinuser:x:%s:%s:Locked:/home/nologinuser:/usr/bin/nologin\n' "\$((uid + 1))" "\$((uid + 1))"
   exit 0
 fi
 exit 2
@@ -2523,7 +2531,7 @@ EOF
   set +e
   lm_sudo_dry_out="$(
     env \
-      SUDO_USER=testuser SUDO_UID=1000 \
+      SUDO_USER=testuser SUDO_UID="$lm_owner_uid" \
       HOME="$lm_case/home" \
       USER=root \
       XDG_STATE_HOME="$lm_case/home/.local/state" \

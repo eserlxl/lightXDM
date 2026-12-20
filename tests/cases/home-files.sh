@@ -14,21 +14,25 @@ setup_shell_bin="$setup_shell_dir/bin"
 setup_shell_sudo_log="$setup_shell_dir/sudo.log"
 mkdir -p "$setup_shell_home" "$setup_shell_state" "$setup_shell_etc/pam.d" "$setup_shell_etc/lightxdm" "$setup_shell_etc/systemd/system" "$setup_shell_etc/getty@tty1.service.d" "$setup_shell_bin"
 
-cat >"$setup_shell_bin/id" <<'EOF'
+setup_shell_owner_uid="$((EUID == 0 ? 1000 : EUID))"
+cat >"$setup_shell_bin/id" <<EOF
 #!/usr/bin/env bash
-case "${1:-}" in
+case "\${1:-}" in
   -un) printf 'testuser\n' ;;
   -nG) printf 'testuser wheel\n' ;;
-  *) printf '1000\n' ;;
+  *) printf '%s\n' "$setup_shell_owner_uid" ;;
 esac
 EOF
-cat >"$setup_shell_bin/getent" <<'EOF'
+cat >"$setup_shell_bin/getent" <<EOF
 #!/usr/bin/env bash
-if [[ "${1:-}" == passwd ]]; then
-  if [[ "${FAKE_SHELL:-}" == "__UNKNOWN__" ]]; then
+if [[ "\${1:-}" == passwd ]]; then
+  if [[ "\${FAKE_SHELL:-}" == "__UNKNOWN__" ]]; then
     exit 2
   fi
-  printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
+  uid="\$EUID"
+  [[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$setup_shell_owner_uid}"
+  [[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$setup_shell_owner_uid"
+  printf '%s:x:%s:%s::%s:%s\n' "\${2:-testuser}" "\$uid" "\$uid" "\${HOME:-/tmp}" "\${FAKE_SHELL:-/bin/bash}"
   exit 0
 fi
 exit 2

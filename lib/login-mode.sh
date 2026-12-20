@@ -62,9 +62,17 @@ _login_mode_sudo_script() {
 
 # The privileged writer independently verifies the account and its UID before writing the drop-in.
 check_autologin_account() {
-  local user="$1" account_problem="" account_rc=0
-  autologin_account_problem "$user" account_problem || account_rc=$?
+  local LC_ALL=C user="$1" expected_uid="${2:-}" account_problem="" account_rc=0 pw_uid=""
+  autologin_account_problem "$user" account_problem pw_uid || account_rc=$?
   if [[ $account_rc -eq 0 ]]; then
+    if [[ ! "$expected_uid" =~ ^[1-9][0-9]*$ ]]; then
+      log "Refusing to enable autologin for '$user' (UID $pw_uid): expected a non-root machine login owner UID."
+      return 1
+    fi
+    if [[ "$pw_uid" != "$expected_uid" ]]; then
+      log "Refusing to enable autologin for '$user': account resolves to UID $pw_uid, expected machine login owner UID $expected_uid (check 'id' and 'getent passwd', or run from the machine login owner account)."
+      return 1
+    fi
     return 0
   elif [[ $account_rc -eq 2 ]]; then
     log "Refusing to switch to autologin: $account_problem"
@@ -246,7 +254,7 @@ run_login_mode() {
 
   if [[ "$target_mode" == "autologin" ]]; then
     check_tty1_getty || return 1
-    check_autologin_account "$real_user" || return 1
+    check_autologin_account "$real_user" "$MACHINE_OWNER_UID" || return 1
     if [[ ! -f "$SCRIPT_DIR/uninstall.sh" || ! -f "$SCRIPT_DIR/enable-autologin.sh" ]]; then
       log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
       return 1

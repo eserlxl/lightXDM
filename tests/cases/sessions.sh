@@ -7967,36 +7967,55 @@ else
   fail "enable-autologin.sh numeric-UID, getent-failure, and owner/actor guards (output=$output)"
 fi
 
-# Installs and mode switches must report unusable autologin accounts before sudo.
+# Installs and mode switches must report unusable autologin accounts (including UID mismatches) before sudo.
 login_mode_autologin_account_guards_case() (
   local root="$TMP_DIR/login_mode_autologin_account_guards"
   local bin="$root/bin" home_dir="$root/home" dropins="$root/getty.d"
   local owner_dir="$root/owner" owner_file="$root/owner/owner-uid"
+  local fresh_owner_dir="$root/fresh-owner" fresh_owner_file="$root/fresh-owner/owner-uid"
+  local fresh_home="$root/fresh-home"
   local login_file="$root/etc/pam.d/login" state_dir="$root/etc/lightxdm"
   local sudo_log="$root/sudo.log" out_f="$root/stdout" err_f="$root/stderr"
-  local owner_uid="$((EUID == 0 ? 1000 : EUID))"
+  local owner_uid="$((EUID == 0 ? 1000 : EUID))" other_uid=""
   local out="" err="" sudo_lines="" rc=0 root_name="" shell_user="" shell_path=""
+  local want_uid_err="" login_before="" sim_file="" lib_file="" sudo_uid_case=""
+  local -a root_runner=()
+  other_uid="$((owner_uid + 1))"
+  want_uid_err="Refusing to enable autologin for 'wronguid': account resolves to UID $other_uid, expected machine login owner UID $owner_uid (check 'id' and 'getent passwd', or run from the machine login owner account)."
 
   rm -rf -- "$root"
-  mkdir -p "$bin" "$home_dir/.local/state" "$dropins" "$owner_dir" "$root/etc/pam.d" "$state_dir" || return 1
+  mkdir -p "$bin" "$home_dir/.local/state" "$fresh_home/.local/state" "$dropins" "$owner_dir" "$root/etc/pam.d" "$root/etc/polkit-1/rules.d" "$state_dir" || return 1
   chmod 755 -- "$owner_dir" || return 1
   printf '%s\n' "$owner_uid" >"$owner_file" || return 1
   chmod 644 -- "$owner_file" || return 1
   printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$login_file" || return 1
+  login_before="$(sha256sum -- "$login_file")" || return 1
 
   cat >"$bin/getent" <<'EOF' || return 1
 #!/usr/bin/env bash
 case "${1:-}:${2:-}" in
-  passwd:alice) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
-  passwd:1001) printf 'alice:x:1001:1001::/home/alice:/bin/bash\n' ;;
+  passwd:alice | passwd:"$LM_AG_OWNER_UID")
+    printf 'alice:x:%s:%s::/home/alice:/bin/bash\n' "$LM_AG_OWNER_UID" "$LM_AG_OWNER_UID"
+    ;;
+  passwd:wronguid)
+    printf 'wronguid:x:%s:%s::/home/wronguid:/bin/bash\n' "$LM_AG_OTHER_UID" "$LM_AG_OTHER_UID"
+    ;;
   passwd:root) printf 'root:x:0:0::/root:/bin/bash\n' ;;
   passwd:rootalias) printf 'rootalias:x:0:0::/root:/bin/bash\n' ;;
-  passwd:nologinuser) printf 'nologinuser:x:1001:1001::/home/nologinuser:/usr/bin/nologin\n' ;;
-  passwd:falseuser) printf 'falseuser:x:1001:1001::/home/falseuser:/bin/false\n' ;;
+  passwd:nologinuser)
+    printf 'nologinuser:x:%s:%s::/home/nologinuser:/usr/bin/nologin\n' "$LM_AG_OWNER_UID" "$LM_AG_OWNER_UID"
+    ;;
+  passwd:falseuser)
+    printf 'falseuser:x:%s:%s::/home/falseuser:/bin/false\n' "$LM_AG_OWNER_UID" "$LM_AG_OWNER_UID"
+    ;;
   passwd:nssfail) exit 3 ;;
   passwd:missinguser) exit 2 ;;
   *) exit 2 ;;
 esac
+EOF
+  cat >"$bin/chage" <<'EOF' || return 1
+#!/usr/bin/env bash
+exit 1
 EOF
   cat >"$bin/id" <<'EOF' || return 1
 #!/usr/bin/env bash
@@ -8026,11 +8045,34 @@ case "${1:-}" in
 esac
 exit 1
 EOF
-  chmod +x "$bin/getent" "$bin/id" "$bin/sudo" "$bin/systemctl" || return 1
+  chmod +x "$bin/getent" "$bin/chage" "$bin/id" "$bin/sudo" "$bin/systemctl" || return 1
+
+  if [[ $EUID -eq 0 ]]; then
+    root_runner=(bash "$REPO_ROOT/install.sh")
+  elif [[ $can_unshare -eq 1 ]]; then
+    root_runner=(unshare -r bash "$REPO_ROOT/install.sh")
+  else
+    mkdir -p "$root/sim/lib" || return 1
+    for sim_file in install.sh lib/common.sh lib/owner.sh; do
+      # shellcheck disable=SC2016  # literal bash text matched in sed
+      sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
+        "$REPO_ROOT/$sim_file" >"$root/sim/$sim_file" || return 1
+    done
+    for lib_file in "$REPO_ROOT"/lib/*.sh; do
+      [[ -e "$root/sim/lib/${lib_file##*/}" ]] || ln -s "$lib_file" "$root/sim/lib/${lib_file##*/}" || return 1
+    done
+    for sim_file in dotfiles polkit uninstall.sh enable-autologin.sh; do
+      ln -s "$REPO_ROOT/$sim_file" "$root/sim/$sim_file" || return 1
+    done
+    root_runner=(bash "$root/sim/install.sh")
+  fi
 
   run_lm_ag() {
     local user="$1"
     shift
+    local target_home="${LM_AG_HOME:-$home_dir}"
+    local target_owner="${LM_AG_OWNER_FILE:-$owner_file}"
+    local env_user="${LM_AG_ENV_USER:-$user}"
     local -a sudo_env=()
     if [[ $EUID -eq 0 ]]; then
       sudo_env=(SUDO_UID="$owner_uid" SUDO_USER="$user")
@@ -8038,19 +8080,21 @@ EOF
       sudo_env=(-u SUDO_UID -u SUDO_USER)
     fi
     : >"$sudo_log"
+    : >"$root/changes.log"
     : >"$out_f"
     : >"$err_f"
     rc=0
     env -u SHELLOPTS "${sudo_env[@]}" \
-      HOME="$home_dir" \
-      USER="$user" \
-      XDG_STATE_HOME="$home_dir/.local/state" \
+      HOME="$target_home" \
+      USER="$env_user" \
+      XDG_STATE_HOME="$target_home/.local/state" \
       PATH="$bin:$STUB_BIN:$PATH" \
       LM_AG_USER="$user" \
       LM_AG_OWNER_UID="$owner_uid" \
+      LM_AG_OTHER_UID="$other_uid" \
       LM_AG_SUDO_LOG="$sudo_log" \
       STUB_LOG="$root/changes.log" \
-      MACHINE_OWNER_FILE="$owner_file" \
+      MACHINE_OWNER_FILE="$target_owner" \
       LOGIN_FILE="$login_file" \
       PAM_KEYRING_STATE="$state_dir/pam-keyring" \
       PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
@@ -8066,18 +8110,55 @@ EOF
     sudo_lines="$(<"$sudo_log")"
   }
 
+  run_lm_ag_sudo_preview() {
+    local sudo_user="$1" sudo_uid="$2" target_owner="$3" target_home="$4"
+    shift 4
+    : >"$sudo_log"
+    : >"$root/changes.log"
+    : >"$out_f"
+    : >"$err_f"
+    rc=0
+    env -u SHELLOPTS \
+      SUDO_USER="$sudo_user" \
+      SUDO_UID="$sudo_uid" \
+      HOME="$target_home" \
+      USER=root \
+      XDG_STATE_HOME="$target_home/.local/state" \
+      PATH="$bin:$STUB_BIN:$PATH" \
+      LM_AG_USER=root \
+      LM_AG_OWNER_UID="$owner_uid" \
+      LM_AG_OTHER_UID="$other_uid" \
+      LM_AG_SUDO_LOG="$sudo_log" \
+      STUB_LOG="$root/changes.log" \
+      MACHINE_OWNER_FILE="$target_owner" \
+      LOGIN_FILE="$login_file" \
+      PAM_KEYRING_STATE="$state_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
+      AUTOLOGIN_DROPIN_DIR="$dropins" \
+      DM_STATE_FILE="$state_dir/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$root/display-manager.service" \
+      POLKIT_RULE="$root/etc/polkit-1/rules.d/49-nopasswd.rules" \
+      SYSTEMD_RUN_DIR="$root/no-systemd" \
+      "${root_runner[@]}" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    out="$(<"$out_f")"
+    err="$(<"$err_f")"
+    sudo_lines="$(<"$sudo_log")"
+  }
+
   # Leave packages enabled so a late check cannot pass by skipping installation.
   check_bad_install_account() {
-    local user="$1" problem="$2"
+    local user="$1" problem="$2" check_home="${LM_AG_HOME:-$home_dir}"
     run_lm_ag "$user" --de xfce --no-keyring --autologin --dry-run
     if [[ $rc -ne 0 || -n "$sudo_lines" || "$err" != *"$problem"* ||
-      "$out" != *"installation would stop"* || "$out" == *"TTY1 autologin: enable"* ]]; then
+      "$out" != *"TTY1 autologin: cannot enable for $user (installation would stop)"* ||
+      "$out" == *"TTY1 autologin: enable"* ]]; then
       echo "install preview ($user): rc=$rc out=$out err=$err sudo=$sudo_lines"
       return 1
     fi
     run_lm_ag "$user" --de xfce --no-keyring --autologin --non-interactive
     if [[ $rc -ne 1 || -n "$sudo_lines" || "$err" != *"$problem"* || -s "$root/changes.log" ||
-      -e "$home_dir/.bash_profile" || -e "$home_dir/.xinitrc" || -e "$home_dir/.local/state/lightxdm" ||
+      -e "$check_home/.bash_profile" || -e "$check_home/.xinitrc" || -e "$check_home/.local/state/lightxdm" ||
       -e "$dropins/lightxdm-autologin.conf" ]]; then
       echo "live install ($user): rc=$rc out=$out err=$err sudo=$sudo_lines"
       return 1
@@ -8114,11 +8195,11 @@ EOF
   fi
 
   # 3. Name mismatch (numeric UID resolving to another passwd name) keeps the missing-account wording.
-  check_bad_install_account 1001 "User '1001' does not exist." || return 1
-  run_lm_ag 1001 --login-mode autologin --dry-run
+  check_bad_install_account "$owner_uid" "User '$owner_uid' does not exist." || return 1
+  run_lm_ag "$owner_uid" --login-mode autologin --dry-run
   if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"could not verify"* ]] ||
-    ! grep -Fxq -- "=> User '1001' does not exist." <<<"$err"; then
-    echo "name mismatch (1001): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    ! grep -Fxq -- "=> User '$owner_uid' does not exist." <<<"$err"; then
+    echo "name mismatch ($owner_uid): rc=$rc out=$out err=$err sudo=$sudo_lines"
     return 1
   fi
 
@@ -8147,18 +8228,122 @@ nologinuser:/usr/bin/nologin
 falseuser:/bin/false
 EOF
 
-  # 6. Positive control: a valid account previews switching to autologin with no sudo call.
+  # 6. Matching username resolving to a different positive UID stops installs and mode switches before sudo or writes.
+  check_bad_install_account wronguid "$want_uid_err" || return 1
+  run_lm_ag wronguid --login-mode autologin --dry-run
+  if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"does not exist"* ]] ||
+    ! grep -Fxq -- "=> $want_uid_err" <<<"$err" ||
+    [[ -e "$dropins/lightxdm-autologin.conf" ]]; then
+    echo "uid mismatch (--login-mode --dry-run): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    run_lm_ag wronguid --login-mode autologin --non-interactive
+    if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"does not exist"* ]] ||
+      ! grep -Fxq -- "=> $want_uid_err" <<<"$err" ||
+      [[ -e "$dropins/lightxdm-autologin.conf" || "$(sha256sum -- "$login_file")" != "$login_before" ]]; then
+      echo "uid mismatch (--login-mode live): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  fi
+
+  # 7. Fresh claim: a mismatched positive UID stops preview and live installs against the planned actor before sudo or owner creation,
+  # while a matching positive UID previews the first claim cleanly.
+  LM_AG_OWNER_FILE="$fresh_owner_file" LM_AG_HOME="$fresh_home" \
+    check_bad_install_account wronguid "$want_uid_err" || return 1
+  if [[ -e "$fresh_owner_dir" ]]; then
+    echo "uid mismatch (fresh claim): owner dir created ($fresh_owner_dir)"
+    return 1
+  fi
+  LM_AG_OWNER_FILE="$fresh_owner_file" LM_AG_HOME="$fresh_home" \
+    run_lm_ag alice --de xfce --no-packages --no-keyring --autologin --dry-run
+  if [[ $rc -ne 0 || -n "$sudo_lines" || -e "$fresh_owner_dir" ||
+    "$out" != *"Machine login owner: this install would assign alice (UID $owner_uid)."* ||
+    "$out" != *"TTY1 autologin: enable for alice (--autologin)"* ||
+    "$out" == *"installation would stop"* ]]; then
+    echo "fresh claim positive (alice): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+
+  # 8. Positive controls: established owner, stale USER handling, and sudo previews.
   run_lm_ag alice --login-mode autologin --dry-run
   if [[ $rc -ne 0 || -n "$sudo_lines" ||
     "$out" != *"Login mode: autologin (dry run"* ||
     "$out" != *"TTY1 autologin: enable for alice ($dropins/lightxdm-autologin.conf)"* ||
     -e "$dropins/lightxdm-autologin.conf" ]]; then
-    echo "positive control (alice): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    echo "positive control (alice --login-mode): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+  run_lm_ag alice --de xfce --no-packages --no-keyring --autologin --dry-run
+  if [[ $rc -ne 0 || -n "$sudo_lines" ||
+    "$out" != *"TTY1 autologin: enable for alice (--autologin)"* ||
+    "$out" == *"installation would stop"* ]]; then
+    echo "positive control (alice --autologin): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    LM_AG_ENV_USER=wronguid run_lm_ag alice --de xfce --no-packages --no-keyring --autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" ||
+      "$out" != *"TTY1 autologin: enable for alice (--autologin)"* ||
+      "$out" == *"wronguid"* ]]; then
+      echo "stale USER (install preview): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+    LM_AG_ENV_USER=wronguid run_lm_ag alice --login-mode autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" ||
+      "$out" != *"TTY1 autologin: enable for alice ($dropins/lightxdm-autologin.conf)"* ||
+      "$out" == *"wronguid"* ]]; then
+      echo "stale USER (--login-mode preview): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  fi
+
+  for sudo_uid_case in "$owner_uid" 0; do
+    run_lm_ag_sudo_preview alice "$sudo_uid_case" "$owner_file" "$home_dir" --login-mode autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" ||
+      "$out" != *"TTY1 autologin: enable for alice ($dropins/lightxdm-autologin.conf)"* ]]; then
+      echo "sudo preview match (alice, SUDO_UID=$sudo_uid_case, --login-mode): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+    run_lm_ag_sudo_preview alice "$sudo_uid_case" "$owner_file" "$home_dir" --de xfce --no-packages --no-keyring --autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" ||
+      "$out" != *"TTY1 autologin: enable for alice (--autologin)"* ]]; then
+      echo "sudo preview match (alice, SUDO_UID=$sudo_uid_case, --autologin): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+    run_lm_ag_sudo_preview wronguid "$sudo_uid_case" "$owner_file" "$home_dir" --login-mode autologin --dry-run
+    if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" ]] ||
+      ! grep -Fxq -- "=> $want_uid_err" <<<"$err"; then
+      echo "sudo preview mismatch (wronguid, SUDO_UID=$sudo_uid_case, --login-mode): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+    run_lm_ag_sudo_preview wronguid "$sudo_uid_case" "$owner_file" "$home_dir" --de xfce --no-packages --no-keyring --autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" || "$err" != *"$want_uid_err"* ||
+      "$out" != *"TTY1 autologin: cannot enable for wronguid (installation would stop)"* ||
+      "$out" == *"TTY1 autologin: enable"* ]]; then
+      echo "sudo preview mismatch (wronguid, SUDO_UID=$sudo_uid_case, --autologin): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  done
+
+  run_lm_ag_sudo_preview alice "$owner_uid" "$fresh_owner_file" "$fresh_home" --de xfce --no-packages --no-keyring --autologin --dry-run
+  if [[ $rc -ne 0 || -n "$sudo_lines" || -e "$fresh_owner_dir" ||
+    "$out" != *"Machine login owner: this install would assign alice (UID $owner_uid)."* ||
+    "$out" != *"TTY1 autologin: enable for alice (--autologin)"* ]]; then
+    echo "sudo preview fresh claim match (alice): rc=$rc out=$out err=$err sudo=$sudo_lines"
+    return 1
+  fi
+  run_lm_ag_sudo_preview wronguid "$owner_uid" "$fresh_owner_file" "$fresh_home" --de xfce --no-packages --no-keyring --autologin --dry-run
+  if [[ $rc -ne 0 || -n "$sudo_lines" || -e "$fresh_owner_dir" || "$err" != *"$want_uid_err"* ||
+    "$out" != *"TTY1 autologin: cannot enable for wronguid (installation would stop)"* ||
+    "$out" == *"TTY1 autologin: enable"* ]]; then
+    echo "sudo preview fresh claim mismatch (wronguid): rc=$rc out=$out err=$err sudo=$sudo_lines"
     return 1
   fi
 )
 if output="$(login_mode_autologin_account_guards_case 2>&1)"; then
-  pass "autologin installs and switches check lookup failures, missing accounts, name mismatches, root and shells before sudo"
+  pass "autologin installs and switches check lookup failures, missing accounts, name mismatches, root, shells and owner UID mismatches before sudo"
 else
   fail "install.sh autologin account guards (output=$output)"
 fi

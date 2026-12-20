@@ -24,10 +24,14 @@ case "${1:-}" in
   *) exit 1 ;;
 esac
 EOF
-cat >"$tty1_bin/getent" <<'EOF'
+tty1_owner_uid="$((EUID == 0 ? 1000 : EUID))"
+cat >"$tty1_bin/getent" <<EOF
 #!/usr/bin/env bash
-[[ "$1" == passwd ]] || exit 2
-printf '%s:x:1000:1000::%s:/bin/bash\n' "$2" "$HOME"
+[[ "\$1" == passwd ]] || exit 2
+uid="\$EUID"
+[[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$tty1_owner_uid}"
+[[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$tty1_owner_uid"
+printf '%s:x:%s:%s::%s:/bin/bash\n' "\$2" "\$uid" "\$uid" "\$HOME"
 EOF
 chmod +x "$tty1_bin/systemctl" "$tty1_bin/getent"
 # Exercise the real autologin write path in the fixture even when unshare -r is unavailable.
