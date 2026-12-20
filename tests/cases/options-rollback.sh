@@ -1960,11 +1960,6 @@ for summary_shell in bash zsh fish; do
   done
 done
 
-# Read all of locale -a first: under pipefail, grep -q exiting on an early match would turn
-# locale's SIGPIPE into a false "not installed".
-tr_locale_available() {
-  grep -qi '^tr_TR\.utf-\?8$' <<<"$(locale -a 2>/dev/null)"
-}
 # The stub prints 220 KB after the match, more than two 64 KiB pipe buffers, so a pipe-fed grep -q
 # leaves it names to write even when grep starts reading late.
 tr_locale_bin="$TMP_DIR/tr_locale_bin"

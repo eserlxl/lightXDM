@@ -192,7 +192,7 @@ lightXDM/
 │   ├── cases/             # behavior test groups by feature, sourced by run.sh in a fixed order
 │   ├── check_repo_integrity.py  # verifies aurgen manifest, ALPM hook, frozen SHA-256 files, and -B Python hygiene
 │   ├── docker-arch.sh     # real PAM checks in an Arch container (needs Docker)
-│   ├── fixtures.sh        # shared counters, stubs and fixtures that run.sh sources before the cases
+│   ├── fixtures.sh        # shared counters, stubs, fixtures, cross-suite case helpers and init_preflight_fixture, sourced by run.sh before the cases
 │   ├── qemu-arch.sh       # real TTY1 logins in QEMU VMs (needs Docker and KVM)
 │   ├── qemu/
 │   │   ├── build-image.sh  # builds the VM image in a privileged Arch container

@@ -414,3 +414,182 @@ can_unshare=0
 if unshare -r true >/dev/null 2>&1; then
   can_unshare=1
 fi
+
+# Shared case helpers: defined here so a suite can call them whatever order run.sh sources the case files in.
+
+write_stock_login() {
+  cat >"${1:-$LOGIN_FILE}" <<'EOF'
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+EOF
+}
+
+# Read all of locale -a first: under pipefail, grep -q exiting on an early match would turn
+# locale's SIGPIPE into a false "not installed".
+tr_locale_available() {
+  grep -qi '^tr_TR\.utf-\?8$' <<<"$(locale -a 2>/dev/null)"
+}
+
+# Write pacman log $1 for login file $2 and its package $3: a first line from 2000, or at time $4 when that is not
+# 2000, then one line per <time>:<event> in the rest, the event being pacnew or the verb libalpm logs for a change of
+# that package: upgraded, downgraded, reinstalled or installed (the upgrade that writes a .pacnew logs it first). A
+# time is b or c, the ctime of $2.lightxdm.bak or of $2, plus or minus seconds (c+1), so no stamp needs the clock or
+# a timestamp past 2038. The --status and --doctor rows use this and touch_past too.
+write_pacman_log() {
+  local b c event time
+  b="$(stat -c %Z -- "$2.lightxdm.bak")" && c="$(stat -c %Z -- "$2")" && : >"$1" || return 1
+  for event in "$4:start" "${@:5}"; do
+    time="${event%%:*}"
+    time="${time/#b/$b}"
+    time="${time/#c/$c}"
+    if [[ "$time" == 2000 ]]; then
+      time='[2000-01-01T00:00:00+0000]'
+    else
+      printf -v time '[%(%FT%T%z)T]' "$((time))"
+    fi
+    case "${event#*:}" in
+      start) printf '%s [PACMAN] Running '\''pacman -Syu'\''\n' "$time" ;;
+      pacnew) printf '%s [ALPM] warning: %s installed as %s.pacnew\n' "$time" "$2" "$2" ;;
+      upgraded) printf '%s [ALPM] upgraded %s (1-1 -> 2-1)\n' "$time" "$3" ;;
+      downgraded) printf '%s [ALPM] downgraded %s (2-1 -> 1-1)\n' "$time" "$3" ;;
+      *) printf '%s [ALPM] %s %s (2-1)\n' "$time" "${event#*:}" "$3" ;;
+    esac >>"$1"
+  done
+}
+# Touch file $1 until its ctime lies at least 2 s after time $2 (giving up after about 10 s), so a log stamp can fall
+# at or after $2 and more than a second before the file's last change: a merge written after the logged upgrade.
+touch_past() {
+  local tries=20
+  until touch -- "$1" && (( $(stat -c %Z -- "$1") >= $2 + 2 )); do
+    (( --tries > 0 )) || return 1
+    sleep 0.5
+  done
+}
+
+has_home_correction_advice() {
+  [[ "$1" == *"Correct the account's home directory"* && "$1" != *"usermod -d "* && "$1" != *"TARGET_HOME="* ]]
+}
+
+# Base state of the install.sh --preflight cases: a hermetic HOME, stub binaries on a minimal PATH, and the base
+# preflight_env every onboarding --preflight run starts from. Suites add their own keys with preflight_env+=.
+init_preflight_fixture() {
+  preflight_dir="$TMP_DIR/preflight_test"
+  preflight_home="$preflight_dir/home"
+  preflight_bin="$preflight_dir/bin"
+  preflight_log="$preflight_dir/sudo.log"
+  preflight_dm_dir="$preflight_dir/systemd"
+  preflight_pacman_db="$preflight_dir/pacman_db"
+  preflight_session_root="$preflight_dir/session_root"
+  mkdir -p "$preflight_home" "$preflight_bin" "$preflight_dm_dir" "$preflight_pacman_db/sync" \
+    "$preflight_session_root/usr/share/xsessions" "$preflight_session_root/usr/share/wayland-sessions"
+  touch "$preflight_pacman_db/sync/core.db"
+  # bash: the gate's syntax check of an existing custom session template runs it from PATH.
+  for core_cmd in awk cut dirname grep readlink stat date find uname bash; do
+    ln -sf "$(command -v "$core_cmd")" "$preflight_bin/$core_cmd"
+  done
+  cat >"$preflight_bin/id" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  -un) echo testuser ;;
+  -nG) echo "${PREFLIGHT_GROUPS:-testuser wheel}" ;;
+  *) echo 1000 ;;
+esac
+EOF
+  cat >"$preflight_bin/getent" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "passwd" ]; then
+  echo "testuser:x:1000:1000::/home/testuser:${PREFLIGHT_SHELL:-/bin/bash}"
+fi
+EOF
+  cat >"$preflight_bin/sudo" <<EOF
+#!/bin/sh
+echo "sudo \$*" >>"$preflight_log"
+exit 99
+EOF
+  cat >"$preflight_bin/pacman" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKG:-}" ] && [ "${3:-}" = "$PREFLIGHT_PKG" ]; then
+  exit 0
+fi
+exit 1
+EOF
+  cat >"$preflight_bin/systemctl" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  is-enabled)
+    case "${2:-}" in
+      getty@tty1.service)
+        echo "${PREFLIGHT_GETTY:-enabled}"
+        [ "${PREFLIGHT_GETTY:-enabled}" = "enabled" ]
+        ;;
+      "${PREFLIGHT_DM:-}" )
+        if [ -n "${PREFLIGHT_DM:-}" ]; then
+          echo "${PREFLIGHT_DM_STATE:-enabled}"
+          [ "${PREFLIGHT_DM_STATE:-enabled}" = enabled ]
+          exit
+        fi
+        echo disabled
+        exit 1
+        ;;
+      *)
+        echo disabled
+        exit 1
+        ;;
+    esac
+    ;;
+  list-unit-files)
+    if [ -n "${PREFLIGHT_DM:-}" ]; then
+      printf '%s enabled -\n' "$PREFLIGHT_DM"
+    fi
+    ;;
+esac
+EOF
+  cat >"$preflight_bin/locale" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-a" ]; then
+  if [ -n "${PREFLIGHT_LOCALE_A:-}" ]; then
+    printf '%s\n' "$PREFLIGHT_LOCALE_A"
+  else
+    printf 'C\nC.utf8\nPOSIX\nen_US.utf8\ntr_TR.utf8\n'
+  fi
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$preflight_bin"/{id,getent,sudo,pacman,systemctl,locale}
+
+  preflight_bash="$(command -v bash)"
+  preflight_env=(
+    SESSION_ROOT="$preflight_session_root"
+    DISPLAY_MANAGER_LINK="$preflight_dm_dir/display-manager.service"
+    AUTOLOGIN_DROPIN_DIR="$preflight_dm_dir/getty@tty1.service.d"
+    LOGIN_FILE="$preflight_dir/login"
+    DM_STATE_FILE="$preflight_dir/missing-dm-state"
+    PAM_KEYRING_STATE="$preflight_dir/missing-pam-keyring"
+    PACMAN_DB_DIR="$preflight_pacman_db"
+    KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR"
+    LOCALE_CONF="$LOCALE_CONF"
+    NVIDIA_DRM_MODESET="$NVIDIA_DRM_MODESET"
+    SDDM_CONF_DIRS="$SDDM_CONF_DIRS"
+    SDDM_CONF="$SDDM_CONF"
+    LIGHTDM_CONF_DIRS="$LIGHTDM_CONF_DIRS"
+    LIGHTDM_CONF="$LIGHTDM_CONF"
+    GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
+    LXDM_CONF="$LXDM_CONF"
+    KBD_MODEL_MAP="$KBD_MODEL_MAP"
+    VCONSOLE_CONF=/nonexistent
+    X11_KEYBOARD_CONF=/nonexistent
+    KXKB_CONF=/nonexistent
+    GSETTINGS_BIN=/nonexistent
+    LIGHT_LOCKER_BIN=/nonexistent
+    XFCE_KEYBOARD_CONF=/nonexistent
+    LXQT_KEYBOARD_CONF=/nonexistent
+    SWAY_CONF=/nonexistent
+    HYPRLAND_CONF=/nonexistent
+  )
+}

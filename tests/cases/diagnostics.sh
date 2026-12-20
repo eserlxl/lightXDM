@@ -7,6 +7,7 @@
 
 # Keep the ownership preview and unit lookups on fixture paths even under env -i.
 # The minimal onboarding PATH cannot run the Bash stat stub for an existing owner directory.
+# These keys belong with the diagnostics preflight cases and move with them, never into init_preflight_fixture.
 preflight_env+=(
   MACHINE_OWNER_FILE="$preflight_dir/missing-owner/owner-uid" SYSTEMD_UNIT_DIRS="$SYSTEMD_UNIT_DIRS"
   PAM_LOGIN_BASE_STATE="$preflight_dir/pam-login-base" GNOME_SESSION_TYPE_DEST="$preflight_dir/gnome-session-type.conf"
@@ -1366,7 +1367,14 @@ rm -rf "$doctor_dir"
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
 
 ln -sf "$STUB_BIN/stat" "$doctor_bin/stat"
-cp "$preflight_bin/id" "$doctor_bin/id"
+cat >"$doctor_bin/id" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  -un) echo testuser ;;
+  -nG) echo "${PREFLIGHT_GROUPS:-testuser wheel}" ;;
+  *) echo 1000 ;;
+esac
+EOF
 cat >"$doctor_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DOCTOR_SUDO_LOG:?}"
@@ -1444,7 +1452,7 @@ if [[ "${1:-}" == "-a" ]]; then
 fi
 exit 1
 EOF
-chmod +x "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/chage" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
+chmod +x "$doctor_bin/id" "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/chage" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
 
 run_doctor_cmd() {
   local -a doctor_runtime_env=(-u XDG_RUNTIME_DIR)

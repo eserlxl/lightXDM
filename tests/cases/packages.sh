@@ -3637,41 +3637,6 @@ plog_run() {
     PACMAN_LOG_FILE="$plog_dir/pacman.log" STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$plog_dir/login [unmodified]" \
     bash "$REPO_ROOT/install.sh" "$@" 2>&1
 }
-# Write pacman log $1 for login file $2 and its package $3: a first line from 2000, or at time $4 when that is not
-# 2000, then one line per <time>:<event> in the rest, the event being pacnew or the verb libalpm logs for a change of
-# that package: upgraded, downgraded, reinstalled or installed (the upgrade that writes a .pacnew logs it first). A
-# time is b or c, the ctime of $2.lightxdm.bak or of $2, plus or minus seconds (c+1), so no stamp needs the clock or
-# a timestamp past 2038. The --status and --doctor rows use this and touch_past too.
-write_pacman_log() {
-  local b c event time
-  b="$(stat -c %Z -- "$2.lightxdm.bak")" && c="$(stat -c %Z -- "$2")" && : >"$1" || return 1
-  for event in "$4:start" "${@:5}"; do
-    time="${event%%:*}"
-    time="${time/#b/$b}"
-    time="${time/#c/$c}"
-    if [[ "$time" == 2000 ]]; then
-      time='[2000-01-01T00:00:00+0000]'
-    else
-      printf -v time '[%(%FT%T%z)T]' "$((time))"
-    fi
-    case "${event#*:}" in
-      start) printf '%s [PACMAN] Running '\''pacman -Syu'\''\n' "$time" ;;
-      pacnew) printf '%s [ALPM] warning: %s installed as %s.pacnew\n' "$time" "$2" "$2" ;;
-      upgraded) printf '%s [ALPM] upgraded %s (1-1 -> 2-1)\n' "$time" "$3" ;;
-      downgraded) printf '%s [ALPM] downgraded %s (2-1 -> 1-1)\n' "$time" "$3" ;;
-      *) printf '%s [ALPM] %s %s (2-1)\n' "$time" "${event#*:}" "$3" ;;
-    esac >>"$1"
-  done
-}
-# Touch file $1 until its ctime lies at least 2 s after time $2 (giving up after about 10 s), so a log stamp can fall
-# at or after $2 and more than a second before the file's last change: a merge written after the logged upgrade.
-touch_past() {
-  local tries=20
-  until touch -- "$1" && (( $(stat -c %Z -- "$1") >= $2 + 2 )); do
-    (( --tries > 0 )) || return 1
-    sleep 0.5
-  done
-}
 plog_report=""
 # <name>|<restore or keep>|<log start: 2000, a time, or nothing for no log>|<events>|<pam-login-base mtime: c plus
 # seconds>|<backup mtime>|<1: the login file changes 2 s or more after the backup>. A silent upgrade logs c+1, or
@@ -6771,10 +6736,6 @@ if [[ -z "$uninst_sym_report" ]]; then
 else
   fail "uninstall.sh symlink helper guards:$uninst_sym_report"
 fi
-
-has_home_correction_advice() {
-  [[ "$1" == *"Correct the account's home directory"* && "$1" != *"usermod -d "* && "$1" != *"TARGET_HOME="* ]]
-}
 
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh follows a TARGET_HOME symlink only root controls and refuses others and symlinked intermediate home dirs end-to-end (unshare -r unavailable)"
