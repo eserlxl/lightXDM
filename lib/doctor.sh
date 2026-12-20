@@ -86,8 +86,10 @@ print_diag_checks_json() {
 # NVIDIA DRM modeset and Xauthority), updating run_doctor's locals through dynamic scope.
 doctor_check_environment() {
   # The login hooks skip a session wrapper, delay, or crash-window file they cannot trust with a stderr warning the desktop covers at
-  # once, so the feature silently stays off or defaults; named here only below the real, searchable directories they read.
-  if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
+  # once, so the feature silently stays off or defaults; wrapper and crash-window checks run below real, searchable directories, and
+  # a present autostart-delay under a symlinked parent is warned here too so --doctor matches the hook's classification.
+  local delay_file="${HOME:-}/.config/lightxdm/autostart-delay" delay_fix=""
+  if [[ -n "${HOME:-}" && -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
     -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" ]]; then
     local wrapper_file="$HOME/.config/lightxdm/session-wrapper" wrapper_fix=""
     if [[ "$(session_wrapper_state)" == ignored ]]; then
@@ -103,7 +105,6 @@ doctor_check_environment() {
       diag_record_check "$json_mode" "Session wrapper" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
-    local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_fix=""
     if [[ "$(autostart_delay_state)" == ignored ]]; then
       if [[ -L "$delay_file" ]]; then
         delay_fix="replace the link: $install_cmd --autostart-delay off$home_wait, then $install_cmd --autostart-delay 5"
@@ -133,6 +134,15 @@ doctor_check_environment() {
       fi
       printf -v diag_msg '%s is ignored (using 30s): its first line must be a whole number of seconds from 30 to 300 — %s' "$window_file" "$window_fix"
       diag_record_check "$json_mode" "Crash window" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  elif [[ -n "${HOME:-}" && ( -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ) ]]; then
+    local delay_sym_parent="$HOME/.config/lightxdm"
+    [[ ! -L "$HOME/.config" ]] || delay_sym_parent="$HOME/.config"
+    if [[ "$(autostart_delay_state)" == ignored ]]; then
+      printf -v diag_msg '%s is ignored: %s is a symlink — make %s a real directory, then re-run' \
+        "$delay_file" "$delay_sym_parent" "$delay_sym_parent"
+      diag_record_check "$json_mode" "Auto-start delay" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     fi
   fi

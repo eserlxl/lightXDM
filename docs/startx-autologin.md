@@ -59,7 +59,6 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     local locked_dir="" lock_fd lock_status
     local -a candidates=("$persistent") files=() histories=()
     [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
-    printf -v now "%(%s)T" -1
 
     # The kernel leaves dotted parameters such as systemd.* and rd.* to userspace. This one skips
     # auto-start for one boot without recording an attempt.
@@ -73,17 +72,21 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     # lock or recording an attempt, so a skipped launch leaves no trace.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""
     if [[ -e $delay_file || -L $delay_file ]]; then
-        if [[ -f $delay_file && ! -L $delay_file ]]; then
-            { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
-        fi
-        if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
-            printf "Starting the desktop in %d s; press any key for a shell.\n" "$((10#$delay))"
-            if read -rsn1 -t "$((10#$delay))"; then
-                printf "%s\n" "TTY1 auto-start skipped: key pressed." >&2
-                return 1
+        if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
+            if [[ -f $delay_file && ! -L $delay_file ]]; then
+                { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
+            fi
+            if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
+                printf "Starting the desktop in %d s; press any key for a shell.\n" "$((10#$delay))"
+                if read -rsn1 -t "$((10#$delay))"; then
+                    printf "%s\n" "TTY1 auto-start skipped: key pressed." >&2
+                    return 1
+                fi
+            else
+                printf "%s\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
             fi
         else
-            printf "%s\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
+            printf "%s\n" "TTY1 auto-start delay ignored: ~/.config or ~/.config/lightxdm is a symlink." >&2
         fi
     fi
 
@@ -103,6 +106,9 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
             printf "%s\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
+
+    # Sample the clock after any keypress wait so the escape window consumes no launch history.
+    printf -v now "%(%s)T" -1
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
@@ -240,7 +246,6 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     local locked_dir="" lock_fd lock_status
     local -a candidates=("$persistent") files=() histories=()
     [[ -z ${XDG_RUNTIME_DIR:-} ]] || candidates+=("${XDG_RUNTIME_DIR%/}/lightxdm-startx-attempts")
-    printf -v now "%(%s)T" -1
 
     # The kernel leaves dotted parameters such as systemd.* and rd.* to userspace. This one skips
     # auto-start for one boot without recording an attempt.
@@ -254,17 +259,21 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     # lock or recording an attempt, so a skipped launch leaves no trace.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay=""
     if [[ -e $delay_file || -L $delay_file ]]; then
-        if [[ -f $delay_file && ! -L $delay_file ]]; then
-            { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
-        fi
-        if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
-            printf "Starting the desktop in %d s; press any key for a shell.\\n" "$((10#$delay))"
-            if read -rsn1 -t "$((10#$delay))"; then
-                printf "%s\\n" "TTY1 auto-start skipped: key pressed." >&2
-                return 1
+        if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
+            if [[ -f $delay_file && ! -L $delay_file ]]; then
+                { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
+            fi
+            if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
+                printf "Starting the desktop in %d s; press any key for a shell.\\n" "$((10#$delay))"
+                if read -rsn1 -t "$((10#$delay))"; then
+                    printf "%s\\n" "TTY1 auto-start skipped: key pressed." >&2
+                    return 1
+                fi
+            else
+                printf "%s\\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
             fi
         else
-            printf "%s\\n" "TTY1 auto-start delay ignored: $delay_file must be a regular file whose first line is 1 to 30 seconds." >&2
+            printf "%s\\n" "TTY1 auto-start delay ignored: ~/.config or ~/.config/lightxdm is a symlink." >&2
         fi
     fi
 
@@ -284,6 +293,9 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
             printf "%s\\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
+
+    # Sample the clock after any keypress wait so the escape window consumes no launch history.
+    printf -v now "%(%s)T" -1
 
     # Each counter keeps its own timestamps. Both count toward the limit when storage changes.
     for file in "${candidates[@]}"; do
@@ -461,7 +473,7 @@ To get a shell from the TTY1 keyboard at any boot, with no second TTY, SSH, or m
 mkdir -p ~/.config/lightxdm
 echo 5 > ~/.config/lightxdm/autostart-delay
 ```
-Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular file that is not a symlink and accept only the digits 1 to 30; anything else prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within the default 30-second window (raise `--crash-window` if you want the pause to still trigger, or use the key press as your way out of a crash loop). `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`. The hooks' warning scrolls away as soon as the desktop starts, so `--doctor` adds an `Auto-start delay` warning for a file they ignore, with a remedy for the cause: `bash install.sh --autostart-delay 5` (or `--autostart-delay off`) for a regular file whose first line is invalid, `chmod u+r -- <path>` for an unreadable regular file (with a `sudo chown` first when someone else owns it), `bash install.sh --autostart-delay off`, then `bash install.sh --autostart-delay 5` to replace a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0. Remove the file to start the desktop without waiting.
+Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 1 to 30 under real `~/.config` and `~/.config/lightxdm` directories; anything else (including a file under a symlinked `~/.config` or `~/.config/lightxdm`) prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within the default 30-second window (raise `--crash-window` if you want the pause to still trigger, or use the key press as your way out of a crash loop). `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`. The hooks' warning scrolls away as soon as the desktop starts, so `--doctor` adds an `Auto-start delay` warning for a file they ignore, with a remedy for the cause: `bash install.sh --autostart-delay 5` (or `--autostart-delay off`) for a regular file whose first line is invalid, `chmod u+r -- <path>` for an unreadable regular file (with a `sudo chown` first when someone else owns it), `bash install.sh --autostart-delay off`, then `bash install.sh --autostart-delay 5` to replace a symlink, making a symlinked `~/.config` or `~/.config/lightxdm` a real directory, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0. Remove the file to start the desktop without waiting.
 
 To restore desktop auto-start at the next TTY1 login:
 ```sh
@@ -491,7 +503,7 @@ The session launchers point `SSH_AUTH_SOCK` at `gpg-agent` when `enable-ssh-supp
 exec systemd-run --user --scope --quiet -p MemoryMax=8G -- "$@"
 ```
 
-The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds (or the `--crash-window` value); `--doctor` then names it in the `Auto-start pause` advice (`mv ~/.config/lightxdm/session-wrapper{,.off}`). `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). The stderr warning scrolls away as soon as the desktop starts, so `--doctor` adds a `Session wrapper` warning for a wrapper the hooks ignore, with a remedy for the cause: `chmod u+x -- <path>` for a file that is not executable (with a `sudo chown` first when someone else owns it), replacing the link with the file it points to for a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0, and both doctor rows appear only when `~/.config` and `~/.config/lightxdm` are real, searchable directories. Remove the file to start the launcher directly again.
+The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds (or the `--crash-window` value); `--doctor` then names it in the `Auto-start pause` advice (`mv ~/.config/lightxdm/session-wrapper{,.off}`). `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). The stderr warning scrolls away as soon as the desktop starts, so `--doctor` adds a `Session wrapper` warning for a wrapper the hooks ignore, with a remedy for the cause: `chmod u+x -- <path>` for a file that is not executable (with a `sudo chown` first when someone else owns it), replacing the link with the file it points to for a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0, and the `Session wrapper` doctor row appears only when `~/.config` and `~/.config/lightxdm` are real, searchable directories. Remove the file to start the launcher directly again.
 
 `uninstall.sh` keeps `~/.config/lightxdm` and every file inside it in place, so these settings (`no-autostart`, `autostart-delay`, `crash-window`, `session-journal`, `return-to-shell`, `session-wrapper`) and any user session templates survive an uninstall and take effect again on a reinstall; see [What uninstall keeps](installation.md#what-uninstall-keeps) for why they are kept and how to remove the directory.
 

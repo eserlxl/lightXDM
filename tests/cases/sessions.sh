@@ -1066,6 +1066,10 @@ EOF
 cat >"$profile_bin/startx" <<'EOF'
 #!/bin/bash
 printf 'startx|%s\n' "$PATH" >>"$HOME/profile.log"
+if [[ -f $HOME/capture-stdin ]]; then
+  IFS= read -r -d '' _startx_in || :
+  printf '%s' "$_startx_in" >"$HOME/startx-stdin"
+fi
 # The return-to-shell cases end the session with a known status for the shell to report.
 if [[ -f $HOME/startx-status ]]; then exit "$(<"$HOME/startx-status")"; fi
 EOF
@@ -1437,6 +1441,135 @@ else
   fail ".bash_profile symlinked parent without crash-window:$profile_window_sym_absent_detail"
 fi
 
+# An autostart-delay file under a symlinked ~/.config or ~/.config/lightxdm is skipped with a warning, without
+# prompting or consuming a waiting key; a symlinked parent without autostart-delay stays quiet. autostart_delay_state,
+# --status, and --doctor classify both symlinked-parent states the same way.
+profile_delay_sym_warn="TTY1 auto-start delay ignored: ~/.config or ~/.config/lightxdm is a symlink."
+profile_delay_sym_dir="$TMP_DIR/bash_profile/delay-symlink-parent"
+rm -rf "$profile_delay_sym_dir" "$profile_attempts" "$profile_home/.config" "$profile_home/capture-stdin" "$profile_home/startx-stdin"
+mkdir -p "$profile_delay_sym_dir/lightxdm" "$profile_delay_sym_dir/bin"
+printf '#!/bin/sh\nexit 1\n' >"$profile_delay_sym_dir/bin/systemctl"
+printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$profile_delay_sym_dir/sudo.log" >"$profile_delay_sym_dir/bin/sudo"
+chmod +x "$profile_delay_sym_dir/bin/systemctl" "$profile_delay_sym_dir/bin/sudo"
+printf '30\n' >"$profile_delay_sym_dir/lightxdm/autostart-delay"
+: >"$profile_home/capture-stdin"
+delay_sym_env=(env -u XDG_STATE_HOME HOME="$profile_home" USER=statususer
+  PATH="$profile_delay_sym_dir/bin:$STUB_BIN:$PATH"
+  LOGIN_FILE="$profile_delay_sym_dir/missing-login"
+  GNOME_SESSION_TYPE_DEST="$profile_delay_sym_dir/missing-gnome.conf"
+  PAM_KEYRING_STATE="$profile_delay_sym_dir/missing-pam-keyring"
+  PAM_LOGIN_BASE_STATE="$profile_delay_sym_dir/missing-pam-login-base"
+  DM_STATE_FILE="$profile_delay_sym_dir/missing-dm-state"
+  AUTOLOGIN_DROPIN_DIR="$profile_delay_sym_dir/missing-getty.d")
+
+for profile_delay_sym_case in lightxdm config; do
+  rm -rf "$profile_home/.config" "$profile_attempts" "$profile_home/startx-stdin"
+  if [[ "$profile_delay_sym_case" == lightxdm ]]; then
+    mkdir -p "$profile_home/.config"
+    ln -s "$profile_delay_sym_dir/lightxdm" "$profile_home/.config/lightxdm"
+    profile_delay_sym_parent="$profile_home/.config/lightxdm"
+    profile_delay_sym_suffix="/lightxdm"
+  else
+    ln -s "$profile_delay_sym_dir" "$profile_home/.config"
+    profile_delay_sym_parent="$profile_home/.config"
+    profile_delay_sym_suffix=""
+  fi
+  run_tty1_profile <<<"x"
+  recorded_lines=()
+  if [[ -f "$profile_attempts" ]]; then
+    mapfile -t recorded_lines <"$profile_attempts"
+  fi
+  profile_delay_sym_stdin=""
+  [[ ! -f "$profile_home/startx-stdin" ]] || profile_delay_sym_stdin="$(cat "$profile_home/startx-stdin")"
+  profile_delay_sym_state_rc=0
+  profile_delay_sym_state="$(HOME="$profile_home" autostart_delay_state 2>&1)" || profile_delay_sym_state_rc=$?
+  profile_delay_sym_st_rc=0
+  profile_delay_sym_st="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --status 2>/dev/null)" || profile_delay_sym_st_rc=$?
+  profile_delay_sym_st_js_rc=0
+  profile_delay_sym_st_js="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null)" || profile_delay_sym_st_js_rc=$?
+  profile_delay_sym_doc_rc=0
+  profile_delay_sym_doc="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || profile_delay_sym_doc_rc=$?
+  profile_delay_sym_doc_js_rc=0
+  profile_delay_sym_doc_js="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --doctor --json 2>"$profile_delay_sym_dir/doc.err")" || profile_delay_sym_doc_js_rc=$?
+  profile_delay_sym_doc_want="$profile_home/.config/lightxdm/autostart-delay is ignored: $profile_delay_sym_parent is a symlink — make $profile_delay_sym_parent a real directory, then re-run"
+  profile_delay_sym_st_want="Auto-start delay: unknown ($profile_delay_sym_parent is not a real directory; lightXDM skips symlinks there)"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" && -z "$output" &&
+    "$(cat "$profile_home/profile.err")" == "$profile_delay_sym_warn" &&
+    "$profile_delay_sym_stdin" == "x" && ${#recorded_lines[@]} -eq 1 &&
+    ! -e "$profile_home/.config/lightxdm/no-autostart" &&
+    $profile_delay_sym_state_rc -eq 0 && "$profile_delay_sym_state" == ignored &&
+    $profile_delay_sym_st_rc -eq 0 && $profile_delay_sym_st_js_rc -eq 0 &&
+    "$(grep '^Auto-start delay:' <<<"$profile_delay_sym_st" || true)" == "$profile_delay_sym_st_want" &&
+    $profile_delay_sym_doc_rc -eq 1 && $profile_delay_sym_doc_js_rc -eq 1 && ! -s "$profile_delay_sym_dir/doc.err" &&
+    "$profile_delay_sym_doc" == *$'\n'"Auto-start delay: WARN ($profile_delay_sym_doc_want)"$'\n'* &&
+    ! -s "$profile_delay_sym_dir/sudo.log" ]] &&
+    ST_JSON="$profile_delay_sym_st_js" DOC_JSON="$profile_delay_sym_doc_js" WANT_DETAIL="$profile_delay_sym_doc_want" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+st = json.loads(os.environ["ST_JSON"])
+assert st["tty1"]["autostart_delay_seconds"] is None, st["tty1"]
+doc = json.loads(os.environ["DOC_JSON"])
+rows = [c for c in doc["checks"] if c["name"] == "Auto-start delay"]
+assert rows == [{"name": "Auto-start delay", "status": "warn", "detail": os.environ["WANT_DETAIL"]}], rows
+PY
+  then
+    pass ".bash_profile, autostart_delay_state, --status and --doctor ignore autostart-delay under symlinked ~/.config$profile_delay_sym_suffix"
+  else
+    fail ".bash_profile autostart-delay under symlinked $profile_delay_sym_case (status=$status, log=$actual_log, output=$output, stdin=$profile_delay_sym_stdin, count=${#recorded_lines[@]}, stderr=$(cat "$profile_home/profile.err"), state=$profile_delay_sym_state($profile_delay_sym_state_rc), st_rc=$profile_delay_sym_st_rc/$profile_delay_sym_st_js_rc, doc_rc=$profile_delay_sym_doc_rc/$profile_delay_sym_doc_js_rc, doc=$profile_delay_sym_doc)"
+  fi
+done
+
+rm -f "$profile_delay_sym_dir/lightxdm/autostart-delay"
+profile_delay_sym_absent_ok=1
+profile_delay_sym_absent_detail=""
+for profile_delay_sym_case in config lightxdm; do
+  rm -rf "$profile_home/.config" "$profile_attempts" "$profile_home/startx-stdin"
+  if [[ "$profile_delay_sym_case" == config ]]; then
+    ln -s "$profile_delay_sym_dir" "$profile_home/.config"
+  else
+    mkdir -p "$profile_home/.config"
+    ln -s "$profile_delay_sym_dir/lightxdm" "$profile_home/.config/lightxdm"
+  fi
+  run_tty1_profile <<<"x"
+  recorded_lines=()
+  if [[ -f "$profile_attempts" ]]; then
+    mapfile -t recorded_lines <"$profile_attempts"
+  fi
+  profile_delay_sym_stdin=""
+  [[ ! -f "$profile_home/startx-stdin" ]] || profile_delay_sym_stdin="$(cat "$profile_home/startx-stdin")"
+  profile_delay_sym_state_rc=0
+  profile_delay_sym_state="$(HOME="$profile_home" autostart_delay_state 2>&1)" || profile_delay_sym_state_rc=$?
+  profile_delay_sym_doc_rc=0
+  profile_delay_sym_doc="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || profile_delay_sym_doc_rc=$?
+  profile_delay_sym_doc_js_rc=0
+  profile_delay_sym_doc_js="$("${delay_sym_env[@]}" bash "$REPO_ROOT/install.sh" --doctor --json 2>"$profile_delay_sym_dir/doc.err")" || profile_delay_sym_doc_js_rc=$?
+  if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" || -n "$output" ||
+    -s "$profile_home/profile.err" || "$profile_delay_sym_stdin" != "x" || ${#recorded_lines[@]} -ne 1 ||
+    $profile_delay_sym_state_rc -ne 0 || "$profile_delay_sym_state" != none ||
+    $profile_delay_sym_doc_rc -ne 1 || $profile_delay_sym_doc_js_rc -ne 1 || -s "$profile_delay_sym_dir/doc.err" ||
+    "$profile_delay_sym_doc" == *"Auto-start delay"* ]] ||
+    ! DOC_JSON="$profile_delay_sym_doc_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+doc = json.loads(os.environ["DOC_JSON"])
+assert not any(c["name"] == "Auto-start delay" for c in doc["checks"]), doc["checks"]
+PY
+  then
+    profile_delay_sym_absent_ok=0
+    profile_delay_sym_absent_detail+=" [$profile_delay_sym_case status=$status log=$actual_log output=$output stdin=$profile_delay_sym_stdin stderr=$(cat "$profile_home/profile.err") state=$profile_delay_sym_state($profile_delay_sym_state_rc) doc_rc=$profile_delay_sym_doc_rc/$profile_delay_sym_doc_js_rc]"
+  fi
+done
+if [[ -s "$profile_delay_sym_dir/sudo.log" ]]; then
+  profile_delay_sym_absent_ok=0
+  profile_delay_sym_absent_detail+=" [sudo called: $(cat "$profile_delay_sym_dir/sudo.log")]"
+fi
+rm -rf "$profile_home/.config" "$profile_home/capture-stdin" "$profile_home/startx-stdin" "$profile_delay_sym_dir" "$profile_attempts"
+mkdir -p "$profile_home/.config/lightxdm"
+if [[ $profile_delay_sym_absent_ok -eq 1 ]]; then
+  pass ".bash_profile, autostart_delay_state and --doctor stay quiet without consuming a waiting key when a symlinked ~/.config or ~/.config/lightxdm has no autostart-delay"
+else
+  fail ".bash_profile symlinked parent without autostart-delay:$profile_delay_sym_absent_detail"
+fi
+
 # One input table drives the login guard, crash_window_state and crash_window_seconds on the same file:
 # every row matches on all three readers (with none read by the guard as 30s without a warning).
 window_parity_dir="$TMP_DIR/bash_profile/window-parity"
@@ -1755,9 +1888,13 @@ rm -f "$profile_delay_fifo" "$profile_attempts"
 mkfifo "$profile_delay_fifo"
 exec {profile_delay_fd}<>"$profile_delay_fifo"
 printf '1\n' >"$profile_delay_file"
-profile_delay_start=${EPOCHREALTIME/[.,]/}
+profile_delay_start_rt="$EPOCHREALTIME"
+profile_delay_start_s="${profile_delay_start_rt%%[.,]*}"
+profile_delay_start="${profile_delay_start_rt/[.,]/}"
 run_tty1_profile <&"$profile_delay_fd"
-profile_delay_elapsed=$((${EPOCHREALTIME/[.,]/} - profile_delay_start))
+profile_delay_end_rt="$EPOCHREALTIME"
+profile_delay_end_s="${profile_delay_end_rt%%[.,]*}"
+profile_delay_elapsed=$((${profile_delay_end_rt/[.,]/} - profile_delay_start))
 exec {profile_delay_fd}>&-
 rm -f "$profile_delay_fifo"
 recorded_lines=()
@@ -1766,10 +1903,112 @@ if [[ -f "$profile_attempts" ]]; then
 fi
 if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" &&
   "$output" == "Starting the desktop in 1 s; press any key for a shell." && ! -s "$profile_home/profile.err" &&
-  ${#recorded_lines[@]} -eq 1 && $profile_delay_elapsed -ge 1000000 ]]; then
-  pass ".bash_profile autostart-delay 1 with no input execs startx after the timeout"
+  ${#recorded_lines[@]} -eq 1 && "${recorded_lines[0]}" =~ ^[0-9]+$ &&
+  ${recorded_lines[0]} -ge $((profile_delay_start_s + 1)) && ${recorded_lines[0]} -le $profile_delay_end_s &&
+  $profile_delay_elapsed -ge 1000000 ]]; then
+  pass ".bash_profile autostart-delay 1 with no input execs startx and timestamps the launch after the timeout"
 else
-  fail ".bash_profile autostart-delay timeout (status=$status, log=$actual_log, output=$output, elapsed_us=$profile_delay_elapsed, count=${#recorded_lines[@]}, stderr=$(cat "$profile_home/profile.err"))"
+  fail ".bash_profile autostart-delay timeout (status=$status, log=$actual_log, output=$output, elapsed_us=$profile_delay_elapsed, start_s=$profile_delay_start_s, end_s=$profile_delay_end_s, recorded=${recorded_lines[*]:-}, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
+# Controlled-clock regression: sampling now after the delay wait means the escape window consumes no launch
+# history. A test-only copy of .bash_profile reads a controlled clock and advances it by the configured delay
+# when the wait times out, leaving the production clock implementation unchanged.
+delay_clock_profile="$TMP_DIR/bash_profile/bash_profile.delay_clock"
+delay_clock_file="$TMP_DIR/bash_profile/delay-clock"
+delay_clock_cmdline="$TMP_DIR/bash_profile/delay-clock-cmdline"
+delay_clock_fifo="$TMP_DIR/bash_profile/delay-clock-stdin"
+printf -v delay_clock_q '%q' "$delay_clock_file"
+: >"$delay_clock_cmdline"
+# shellcheck disable=SC2016  # literal bash statements matched and emitted into the test-only profile copy
+if ! copy_without_host_cmdline "$REPO_ROOT/dotfiles/.bash_profile" "$delay_clock_profile.base" "$delay_clock_cmdline" ||
+  ! awk -v clock="$delay_clock_q" '
+    {
+      trimmed = $0
+      sub(/^[ \t]+/, "", trimmed)
+      if (trimmed == "printf -v now \"%(%s)T\" -1") {
+        printf "    { IFS= read -r now <%s; } 2>/dev/null || now=0\n", clock
+        now_hits++
+        next
+      }
+      if (trimmed == "if read -rsn1 -t \"$((10#$delay))\"; then") {
+        printf "                if { read -rsn1 -t 0.05 || { local _test_now=0; { IFS= read -r _test_now <%s; } 2>/dev/null || :; printf \"%%d\\n\" \"$((_test_now + 10#$delay))\" >%s; false; }; }; then\n", clock, clock
+        wait_hits++
+        next
+      }
+      print
+    }
+    END { exit (now_hits == 1 && wait_hits == 1 ? 0 : 1) }
+  ' "$delay_clock_profile.base" >"$delay_clock_profile"; then
+  fail ".bash_profile controlled-clock copy setup failed"
+else
+  rm -f "$delay_clock_fifo"
+  mkfifo "$delay_clock_fifo"
+  exec {delay_clock_fd}<>"$delay_clock_fifo"
+  printf '10\n' >"$profile_delay_file"
+
+  # Attempts at 75, 80, 95 with login at 100 waiting 10s: at 110, 75 has aged out (35s > 30s), so startx runs
+  # and records 80, 95, 110.
+  rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  printf '100\n' >"$delay_clock_file"
+  printf '%s\n' 75 80 95 >"$profile_attempts"
+  run_tty1_profile "" "" "$delay_clock_profile" <&"$delay_clock_fd"
+  delay_clock_recorded=""
+  [[ ! -f "$profile_attempts" ]] || delay_clock_recorded="$(cat "$profile_attempts")"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" &&
+    "$output" == "Starting the desktop in 10 s; press any key for a shell." &&
+    ! -s "$profile_home/profile.err" && ! -e "$profile_home/.config/lightxdm/no-autostart" &&
+    "$(cat "$delay_clock_file")" == "110" && "$delay_clock_recorded" == $'80\n95\n110' ]]; then
+    pass ".bash_profile timestamps the launch after the autostart-delay wait (75,80,95 at t=100+10s starts and records 80,95,110)"
+  else
+    fail ".bash_profile controlled-clock post-wait launch (status=$status, log=$actual_log, output=$output, clock=$(cat "$delay_clock_file"), recorded=[$delay_clock_recorded], marker=$([[ -e "$profile_home/.config/lightxdm/no-autostart" ]] && echo present || echo absent), stderr=$(cat "$profile_home/profile.err"))"
+  fi
+
+  # Three attempts still inside the 30s window at 110 (80, 95, 100) still pause auto-start.
+  rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  printf '100\n' >"$delay_clock_file"
+  printf '%s\n' 80 95 100 >"$profile_attempts"
+  run_tty1_profile "" "" "$delay_clock_profile" <&"$delay_clock_fd"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" &&
+    "$output" == $'Starting the desktop in 10 s; press any key for a shell.\n'"$profile_pause_msg"$'\nafter|' &&
+    ! -s "$profile_home/profile.err" && -f "$profile_home/.config/lightxdm/no-autostart" &&
+    ! -s "$profile_attempts" && "$(cat "$delay_clock_file")" == "110" ]]; then
+    pass ".bash_profile still pauses after the autostart-delay wait when three attempts remain within the window (80,95,100 at t=110)"
+  else
+    fail ".bash_profile controlled-clock post-wait pause (status=$status, log=$actual_log, output=$output, clock=$(cat "$delay_clock_file"), stderr=$(cat "$profile_home/profile.err"))"
+  fi
+
+  # A key press during the delay records nothing and leaves the controlled clock untouched.
+  rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  printf '100\n' >"$delay_clock_file"
+  run_tty1_profile "" "" "$delay_clock_profile" <<<"x"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" &&
+    "$output" == $'Starting the desktop in 10 s; press any key for a shell.\nafter|' &&
+    "$(cat "$profile_home/profile.err")" == "TTY1 auto-start skipped: key pressed." &&
+    ! -e "$profile_attempts" && ! -e "$profile_home/.config/lightxdm/no-autostart" &&
+    "$(cat "$delay_clock_file")" == "100" ]]; then
+    pass ".bash_profile controlled-clock key press during autostart-delay records nothing"
+  else
+    fail ".bash_profile controlled-clock key press (status=$status, log=$actual_log, output=$output, clock=$(cat "$delay_clock_file"), attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent), stderr=$(cat "$profile_home/profile.err"))"
+  fi
+
+  # The kernel command-line skip still skips before the delay and records nothing.
+  rm -f "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart"
+  printf '100\n' >"$delay_clock_file"
+  printf 'rw lightxdm.autostart=0 quiet\n' >"$delay_clock_cmdline"
+  run_tty1_profile "" "" "$delay_clock_profile" <<<"x"
+  if [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == "after|" &&
+    "$(cat "$profile_home/profile.err")" == "$cmdline_skip_msg" &&
+    ! -e "$profile_attempts" && ! -e "$profile_home/.config/lightxdm/no-autostart" &&
+    "$(cat "$delay_clock_file")" == "100" ]]; then
+    pass ".bash_profile controlled-clock lightxdm.autostart=0 skips before the delay and records nothing"
+  else
+    fail ".bash_profile controlled-clock kernel skip (status=$status, log=$actual_log, output=$output, clock=$(cat "$delay_clock_file"), attempts=$([[ -e "$profile_attempts" ]] && echo present || echo absent), stderr=$(cat "$profile_home/profile.err"))"
+  fi
+
+  exec {delay_clock_fd}>&-
+  rm -f "$delay_clock_fifo" "$delay_clock_file" "$delay_clock_cmdline" "$delay_clock_profile" "$delay_clock_profile.base" \
+    "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart" "$profile_delay_file"
 fi
 
 profile_delay_ok=1
@@ -1913,7 +2152,10 @@ for delay_parity_row in absent:absent 1:1 07:7 30:30 0:ignored 31:ignored 100:ig
     fi
   fi
 
-  # The same home and file through --status text and --status --json.
+  # Direct helper classification (autostart_delay_state) and --status text/JSON on the same home and file.
+  delay_parity_helper_rc=0
+  delay_parity_helper="$(HOME="$profile_home" autostart_delay_state 2>&1)" || delay_parity_helper_rc=$?
+  [[ "$delay_parity_helper" != none ]] || delay_parity_helper="absent"
   delay_parity_text_rc=0
   delay_parity_json_rc=0
   delay_parity_env=(env -u XDG_STATE_HOME HOME="$profile_home" USER=statususer
@@ -1927,7 +2169,7 @@ for delay_parity_row in absent:absent 1:1 07:7 30:30 0:ignored 31:ignored 100:ig
   delay_parity_text="$("${delay_parity_env[@]}" bash "$REPO_ROOT/install.sh" --status 2>/dev/null)" || delay_parity_text_rc=$?
   delay_parity_json="$("${delay_parity_env[@]}" bash "$REPO_ROOT/install.sh" --status --json 2>/dev/null)" || delay_parity_json_rc=$?
   delay_parity_row_text="$(grep '^Auto-start delay:' <<<"$delay_parity_text" || true)"
-  delay_parity_value="$(python3 -c '
+  delay_parity_value="$(PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 v = json.load(sys.stdin)["tty1"]["autostart_delay_seconds"]
 print(v if type(v) is int else "null" if v is None else "bad:" + repr(v))
@@ -1944,10 +2186,10 @@ print(v if type(v) is int else "null" if v is None else "bad:" + repr(v))
     fi
   fi
 
-  # Both sides must match the expected class: guard == status == want.
-  if [[ "$delay_parity_guard|$delay_parity_status" != "$delay_parity_want|$delay_parity_want" ]]; then
+  # Every reader must match the expected class: guard == helper == status == want.
+  if [[ $delay_parity_helper_rc -ne 0 || "$delay_parity_guard|$delay_parity_helper|$delay_parity_status" != "$delay_parity_want|$delay_parity_want|$delay_parity_want" ]]; then
     delay_parity_ok=0
-    delay_parity_detail+=" [$delay_parity_case want=$delay_parity_want guard=$delay_parity_guard status=$delay_parity_status"
+    delay_parity_detail+=" [$delay_parity_case want=$delay_parity_want guard=$delay_parity_guard helper=$delay_parity_helper(rc=$delay_parity_helper_rc) status=$delay_parity_status"
     delay_parity_detail+=" (rc=$status log=$actual_log output=$output stderr=$delay_parity_err"
     delay_parity_detail+=" text_rc=$delay_parity_text_rc json_rc=$delay_parity_json_rc row=$delay_parity_row_text json=$delay_parity_value)]"
   fi

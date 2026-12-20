@@ -675,10 +675,15 @@ session_wrapper_state() {
 }
 
 # Classify ~/.config/lightxdm/autostart-delay as the TTY1 login guard does: the seconds it waits for a key, for a
-# regular, non-symlink file whose first line is 1 to 30; "ignored" for anything else there; else "none".
+# regular, non-symlink file whose first line is 1 to 30 under real ~/.config and ~/.config/lightxdm directories;
+# "ignored" for anything else there (including under a symlinked parent); else "none".
 autostart_delay_state() {
-  local delay_file="$HOME/.config/lightxdm/autostart-delay" delay_line=""
-  if [[ -f "$delay_file" && ! -L "$delay_file" ]]; then
+  local delay_file="${HOME:-}/.config/lightxdm/autostart-delay" delay_line=""
+  [[ -n "${HOME:-}" ]] || {
+    printf 'none\n'
+    return 0
+  }
+  if [[ ! -L "$HOME/.config" && ! -L "${delay_file%/*}" && -f "$delay_file" && ! -L "$delay_file" ]]; then
     { IFS= read -r delay_line <"$delay_file"; } 2>/dev/null || :
     if [[ -n "$delay_line" && ${#delay_line} -le 2 && "$delay_line" != *[!0123456789]* ]] &&
       ((10#$delay_line >= 1 && 10#$delay_line <= 30)); then
