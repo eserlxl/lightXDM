@@ -131,7 +131,24 @@ run_preflight_checks() {
 
   local enabled_dms=()
   if [[ $have_systemctl -eq 1 ]]; then
-    diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
+    # Preview a full install without reusing or changing main's cached ownership plan.
+    # shellcheck disable=SC2034  # scoped for plan_install_owner and inspect_machine_owner
+    local DESKTOP_USER="$current_user" install_uid="" shared_login=1 claim_owner=0 claim_pending=0 MACHINE_OWNER_UID="" OWNER_NOTE=""
+    if [[ -n "$current_user" && $EUID -ne 0 ]]; then
+      plan_install_owner 1 1 || shared_login=1
+    fi
+
+    if [[ $shared_login -eq 1 ]]; then
+      diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
+    else
+      local getty_state=""
+      if tty1_getty_ready getty_state diag_msg; then
+        diag_record_check "$json_mode" "getty@tty1.service" "ok" "$getty_state"
+      else
+        diag_record_check "$json_mode" "getty@tty1.service" "warn" "$getty_state — TTY1 login may be unavailable after reboot"
+        warnings=$((warnings + 1))
+      fi
+    fi
 
     if [[ -n "$current_user" ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$current_user" >/dev/null 2>&1; then
       printf -v diag_msg "account '%s' is managed by systemd-homed; its home may not unlock with passwordless autologin" "$current_user"
@@ -148,21 +165,28 @@ run_preflight_checks() {
       fi
     fi
 
-    local dm_unit_what="" dm_unit_fix="" dm_lost="" dm_bad_unit=""
+    local dm_issue="" dm_fix="" dm_unit_fix="" dm_bad_unit=""
     mapfile -t enabled_dms < <(detect_enabled_dms)
-    display_manager_losses dm_lost "${enabled_dms[@]}"
-    if display_manager_unit_file dm_unit_what dm_unit_fix; then
-      printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
-      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
-      blockers=$((blockers + 1))
-    elif [[ -n "$dm_lost" ]]; then
-      diag_record_check "$json_mode" "Display managers" "fail" "$dm_lost"
-      blockers=$((blockers + 1))
-    elif [[ ${#enabled_dms[@]} -gt 0 && ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
-      -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]] &&
-      dm_bad_unit="$(first_invalid_dm_record_unit "$(<"$DM_STATE_FILE")")"; then
-      printf -v diag_msg '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_bad_unit"
-      diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
+    if display_manager_unit_file dm_issue dm_unit_fix; then
+      dm_fix="$dm_unit_fix"
+    else
+      display_manager_losses dm_issue "${enabled_dms[@]}"
+      if [[ -z "$dm_issue" && ${#enabled_dms[@]} -gt 0 && ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
+        -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]] &&
+        dm_bad_unit="$(first_invalid_dm_record_unit "$(<"$DM_STATE_FILE")")"; then
+        printf -v dm_issue '%s records the invalid unit name %q, so uninstall.sh refuses the file' "$DM_STATE_FILE" "$dm_bad_unit"
+        dm_fix="edit or remove that line with sudo"
+      fi
+    fi
+
+    if [[ $shared_login -eq 0 ]]; then
+      diag_msg="none enabled"
+      [[ ${#enabled_dms[@]} -eq 0 ]] || diag_msg="${enabled_dms[*]} enabled"
+      diag_msg+=". This install changes home files only and leaves shared login settings unchanged."
+      [[ -z "$dm_issue" ]] || diag_msg+=" A handover would fail because $dm_issue."
+      diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
+    elif [[ -n "$dm_issue" ]]; then
+      diag_record_check "$json_mode" "Display managers" "fail" "$dm_issue${dm_fix:+ — $dm_fix}"
       blockers=$((blockers + 1))
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"
@@ -178,8 +202,12 @@ run_preflight_checks() {
           dm_autologin_user "$enabled_dm" dm_auto_user && [[ "$dm_auto_user" == "$current_user" ]]; then
           _PREFLIGHT_DM_AUTOLOGIN_DM="$enabled_dm"
           _PREFLIGHT_DM_AUTOLOGIN_USER="$dm_auto_user"
-          printf -v diag_msg '%s logs %s in without a password; to keep that on TTY1: %s --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it' \
-            "$enabled_dm" "$dm_auto_user" "$install_cmd"
+          diag_msg="$enabled_dm logs $dm_auto_user in without a password"
+          if [[ $shared_login -eq 1 ]]; then
+            diag_msg+="; to keep that on TTY1: $install_cmd --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it"
+          else
+            diag_msg+=". TTY1 login stays unchanged."
+          fi
           diag_record_check "$json_mode" "Display manager autologin" "info" "$diag_msg" "$diag_msg"
         fi
         if [[ -z "$_PREFLIGHT_DM_SESSION_DM" ]] && dm_default_session "$enabled_dm" dm_sess_id dm_sess_entry; then

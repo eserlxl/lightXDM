@@ -4441,7 +4441,7 @@ rm -rf -- "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/cage.se
 
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
-for b in cut dirname grep readlink stat date find uname id getent pacman systemctl locale; do
+for b in bash cut dirname grep readlink stat date find uname id getent pacman systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_no_sudo/$b"
 done
 set +e
@@ -4458,7 +4458,7 @@ fi
 
 preflight_no_pacman="$preflight_dir/no_pacman_bin"
 mkdir -p "$preflight_no_pacman"
-for b in cut dirname grep readlink stat date find uname id getent sudo systemctl locale; do
+for b in bash cut dirname grep readlink stat date find uname id getent sudo systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_no_pacman/$b"
 done
 set +e
@@ -4713,7 +4713,7 @@ fi
 
 preflight_homed_bin="$preflight_dir/homed_bin"
 mkdir -p "$preflight_homed_bin"
-for b in cut dirname grep readlink stat date find uname id getent sudo pacman systemctl; do
+for b in bash cut dirname grep readlink stat date find uname id getent sudo pacman systemctl; do
   ln -sf "$preflight_bin/$b" "$preflight_homed_bin/$b"
 done
 cat >"$preflight_homed_bin/homectl" <<'EOF'
@@ -6407,7 +6407,7 @@ fi
 preflight_kmod_dir="$preflight_dir/kmod_fixtures"
 preflight_kmod_bin="$preflight_kmod_dir/bin"
 mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1" "$preflight_kmod_dir/empty"
-for b in cut dirname grep readlink stat date find id getent sudo pacman systemctl locale; do
+for b in bash cut dirname grep readlink stat date find id getent sudo pacman systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_kmod_bin/$b"
 done
 cat >"$preflight_kmod_bin/uname" <<'EOF'

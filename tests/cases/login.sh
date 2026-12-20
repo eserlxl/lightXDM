@@ -571,16 +571,19 @@ guided_dm_autologin_case() (
     return 1
   fi
 
-  # 5. Secondary account still skips Step 2 unchanged even when SDDM autologin matches testuser.
-  printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/autologin.conf"
+  # 5. A secondary account keeps its SDDM session choice even when a handover would be unsafe.
+  printf '[Autologin]\nUser=testuser\nSession=xfce.desktop\n' >"$sddm_dir/autologin.conf"
   chmod 755 "$root/sec/etc/lightxdm"
   printf '%s\n' "$((EUID + 1))" >"$root/sec/etc/lightxdm/owner-uid"
   chmod 644 "$root/sec/etc/lightxdm/owner-uid"
+  printf 'bad name\n' >"$root/sec/etc/lightxdm/disabled-display-managers"
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$root/sec/etc/pam.d/login"
+  local before
+  before="$(sha256sum "$root/sec/etc/lightxdm/"* "$root/sec/etc/pam.d/login")"
   rc=0
-  out="$(printf '4\n' | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+  out="$(printf '1\n' | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
     HOME="$root/sec/home" USER=testuser PATH="$guided_case/bin:$PATH" \
-    GUIDED_SHELL=/bin/bash GUIDED_PKGS="" GUIDED_DM=sddm.service \
+    GUIDED_SHELL=/bin/bash GUIDED_PKGS="plasma-desktop xfce4-session" GUIDED_DM=sddm.service GUIDED_GETTY=masked \
     SESSION_ROOT="$guided_case/empty_sess" \
     DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
     SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" \
@@ -593,14 +596,21 @@ guided_dm_autologin_case() (
     AUTOLOGIN_DROPIN_DIR="$root/sec/getty.d" OVERRIDE_DIR="$root/sec/getty.d" \
     bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 2"* || "$out" == *"matches your current"* ||
+    "$out" != *"getty@tty1.service: WARN (masked"* || "$out" != *"Preflight: PASS"* ||
+    "$out" != *"Display managers: sddm enabled"*"shared login settings unchanged"* ||
+    "$out" != *"Display manager autologin: sddm logs testuser in without a password"* ||
+    "$out" != *"  1) xfce (detected built-in desktop) (your current sddm session)"* ||
+    "$out" == *"install will disable"* || "$out" == *"--autologin"* ||
     "$out" != *"Skipping login and keyring settings (home files only)."* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ]]; then
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Guided dry run complete"* || -s "$guided_case/sudo.log" || -n "$(ls -A "$root/sec/home")" ||
+    "$(sha256sum "$root/sec/etc/lightxdm/"* "$root/sec/etc/pam.d/login")" != "$before" ]]; then
     echo "secondary-account case failed (rc=$rc): $out"
     return 1
   fi
 )
 if guided_dm_auto_out="$(guided_dm_autologin_case 2>&1)"; then
-  pass "install.sh --guided Step 2 labels the autologin option for matching enabled DM autologin while keeping default 1 -> --password-login"
+  pass "install.sh --guided labels matching autologin with password login as the default and lets secondary accounts continue without a handover"
 else
   fail "install.sh --guided display-manager autologin: $guided_dm_auto_out"
 fi

@@ -5,6 +5,14 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
+# Keep the ownership preview and unit lookups on fixture paths even under env -i.
+# The minimal onboarding PATH cannot run the Bash stat stub for an existing owner directory.
+preflight_env+=(
+  MACHINE_OWNER_FILE="$preflight_dir/missing-owner/owner-uid" SYSTEMD_UNIT_DIRS="$SYSTEMD_UNIT_DIRS"
+  PAM_LOGIN_BASE_STATE="$preflight_dir/pam-login-base" GNOME_SESSION_TYPE_DEST="$preflight_dir/gnome-session-type.conf"
+  POLKIT_RULE="$preflight_dir/polkit.rules"
+)
+
 # --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
 # reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.
 pf_link_report=""
@@ -308,10 +316,11 @@ pf_dm_autologin_case() (
   local sddm_dir="$root/sddm.conf.d" sddm_dir2="$root/sddm2.conf.d" sddm_file="$root/sddm.conf"
   local lightdm_dir="$root/lightdm.conf.d" lightdm_dir2="$root/lightdm2.conf.d"
   local lightdm_file="$root/lightdm.conf" gdm_file="$root/custom.conf" lxdm_file="$root/lxdm.conf"
-  local out="" js="" rc=0 jrc=0 err="" want_detail=""
+  local out="" js="" rc=0 jrc=0 err="" home_only=0
   rm -rf "$root"
   mkdir -p "$sddm_dir" "$sddm_dir2" "$lightdm_dir" "$lightdm_dir2"
   : >"$preflight_log"
+  preflight_env+=(MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE")
 
   run_pf_dm() {
     local mode="$1" dm="$2"
@@ -330,24 +339,40 @@ pf_dm_autologin_case() (
   }
 
   assert_dm_match() {
-    local label="$1" dm="$2"
+    local label="$1" dm="$2" want_detail="" want_managers=""
     shift 2
-    want_detail="$dm logs testuser in without a password; to keep that on TTY1: $CMD_INSTALL --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it"
+    if [[ $home_only -eq 1 ]]; then
+      want_detail="$dm logs testuser in without a password. TTY1 login stays unchanged."
+      want_managers="$dm enabled. This install changes home files only and leaves shared login settings unchanged."
+    else
+      want_detail="$dm logs testuser in without a password; to keep that on TTY1: $CMD_INSTALL --de <id> --no-keyring --autologin (the keyring will not unlock by itself); the default password login unlocks it"
+      want_managers="$dm enabled (install will disable cleanly; uninstall restores)"
+    fi
     rc=0 jrc=0
     out="$(run_pf_dm prose "${dm}.service" "$@")" || rc=$?
     js="$(run_pf_dm json "${dm}.service" "$@")" || jrc=$?
     err="$(cat "$root/json.err" 2>/dev/null || true)"
     if [[ $rc -ne 0 || $jrc -ne 0 || -n "$err" || -s "$preflight_log" ||
-      "$out" != *"Display manager autologin: $want_detail"* || "$out" != *"Preflight: PASS"* ]] ||
-      ! JSON_OUT="$js" WANT_DM="$dm" WANT_DETAIL="$want_detail" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+      "$out" != *"Display managers: $want_managers"* || "$out" != *"Display manager autologin: $want_detail"* ||
+      "$out" != *"Preflight: PASS"* ||
+      ( $home_only -eq 1 && ( "$out$js" == *"install will disable"* || "$out$js" == *"--autologin"* ||
+        "$out" != *"Display manager session: $dm starts xfce — suggested --de xfce"* ) ) ]] ||
+      ! JSON_OUT="$js" WANT_DM="$dm" WANT_DETAIL="$want_detail" WANT_MANAGERS="$want_managers" HOME_ONLY="$home_only" \
+        PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 dm = os.environ["WANT_DM"]
 assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
 assert d["enabled_display_managers"] == [dm], d
 assert d["display_manager_autologin"] == {"display_manager": dm, "user": "testuser"}, d
-chk = {c["name"]: c for c in d["checks"]}["Display manager autologin"]
+checks = {c["name"]: c for c in d["checks"]}
+chk = checks["Display manager autologin"]
 assert chk["status"] == "info" and chk["detail"] == os.environ["WANT_DETAIL"], chk
+managers = checks["Display managers"]
+assert managers["status"] == "info" and managers["detail"].startswith(os.environ["WANT_MANAGERS"]), managers
+if os.environ["HOME_ONLY"] == "1":
+    assert d["blockers"] == 0 and "--dry-run --de xfce" in d["next_step"], d
+    assert d["display_manager_session"] == {"display_manager": dm, "id": "xfce", "entry": None}, d
 PY
     then
       echo "$label failed: rc=$rc/$jrc err=$err sudo=$(cat "$preflight_log") out=$out json=$js"
@@ -377,9 +402,34 @@ PY
     fi
   }
 
-  # 1. SDDM drop-in for current user -> prose row + JSON field.
-  printf '[Autologin]\nUser=testuser\nSession=plasma\n' >"$sddm_dir/autologin.conf"
-  assert_dm_match "sddm-current-user" sddm SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
+  # 1. The owner and a possible first install can both take over the matching SDDM login.
+  printf '[Autologin]\nUser=testuser\nSession=xfce.desktop\n' >"$sddm_dir/autologin.conf"
+  local -a sddm_env=(SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf")
+  assert_dm_match "sddm-current-user" sddm "${sddm_env[@]}" || return 1
+  assert_dm_match "sddm-first-install" sddm "${sddm_env[@]}" MACHINE_OWNER_FILE="$root/fresh/owner-uid" || return 1
+
+  # Secondary accounts and unowned existing installs keep the session match without a handover.
+  local owner="$root/owner-uid" record="$root/disabled-display-managers"
+  printf '%s\n' "$((EUID + 1))" >"$owner"
+  chmod 755 "$root"
+  chmod 644 "$owner"
+  sddm_env+=(MACHINE_OWNER_FILE="$owner" DM_STATE_FILE="$record")
+  home_only=1 assert_dm_match "sddm-secondary" sddm "${sddm_env[@]}" || return 1
+  printf 'bad name\n' >"$record"
+  home_only=1 assert_dm_match "sddm-secondary-invalid-record" sddm "${sddm_env[@]}" || return 1
+  if [[ "$out" != *"invalid unit name"* || "$js" != *"invalid unit name"* ||
+    -e "$root/fresh" || -n "$(ls -A "$preflight_home")" || "$(<"$owner")" != "$((EUID + 1))" || "$(<"$record")" != "bad name" ]]; then
+    echo "secondary handover report or preview side effects: out=$out json=$js"
+    return 1
+  fi
+  rc=0
+  out="$(run_pf_dm prose sddm.service "${sddm_env[@]}" HOME="$root/missing-home")" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Home directory: FAIL"* || "$out" != *"Preflight: FAIL (1 blocker(s)"* ||
+    "$out" == *"Next step:"* || -s "$preflight_log" ]]; then
+    echo "secondary missing home failed: rc=$rc out=$out"
+    return 1
+  fi
+  home_only=1 assert_dm_match "sddm-unowned-existing" sddm "${sddm_env[@]}" MACHINE_OWNER_FILE="$root/unassigned" || return 1
 
   # 2. SDDM DM not enabled -> file is not read and dm_autologin_user is not called.
   assert_dm_none "sddm-not-enabled" "" SDDM_CONF_DIRS="$sddm_dir" SDDM_CONF="$root/no-sddm.conf" || return 1
@@ -579,7 +629,7 @@ PY
   assert_dm_none "lxdm-commented" lxdm.service LXDM_CONF="$lxdm_file" || return 1
 )
 if pf_dm_auto_out="$(pf_dm_autologin_case 2>&1)"; then
-  pass "install.sh --preflight and --preflight --json report enabled display-manager autologin for the current user only"
+  pass "install.sh --preflight and --preflight --json match the current user's display-manager autologin and limit handover advice to shared installs"
 else
   fail "install.sh --preflight display-manager autologin: $pf_dm_auto_out"
 fi
