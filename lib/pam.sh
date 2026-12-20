@@ -405,7 +405,19 @@ legacy_pam_backup_candidate() {
   # Without old keyring lines in the login file, an uninstall already restored the original;
   # a newer leftover backup may hold keyring lines and must not become the original.
   login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 1
-  grep -Fxq -f <(printf '%s\n' "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || return 0
+  local line rc=0
+  local -a grep_patterns=()
+  for line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+    [[ -z "$line" ]] || grep_patterns+=(-e "$line")
+  done
+  [[ ${#grep_patterns[@]} -gt 0 ]] || return 0
+  grep -Fxq "${grep_patterns[@]}" <<<"$login_content" || rc=$?
+  if [[ $rc -eq 1 ]]; then
+    return 0
+  elif [[ $rc -ne 0 ]]; then
+    log "ERROR: Could not inspect $LOGIN_FILE for lightXDM keyring lines."
+    return 1
+  fi
   login_dir="$(dirname -- "$LOGIN_FILE")"
   local candidates=()
   if [[ -r "$login_dir" && -x "$login_dir" ]]; then
@@ -444,21 +456,48 @@ adopt_legacy_pam_backup() {
 # Print only the keyring rules missing from the current login stack; the lines in $4 (one per line)
 # do not count, because configure_pam removes them first.
 pam_lines_to_add() {
-  local module="$1" auth_line="$2" session_line="$3" removed="${4:-}" preview="${5:-0}" login_content stack
+  local module="$1" auth_line="$2" session_line="$3" removed="${4:-}" preview="${5:-0}"
+  local login_content stack removed_line rc
+  local -a exclude_args=() add_lines=()
   login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 1
-  stack="$(grep -Fvx -f <(grep -v '^$' <<<"$removed") <<<"$login_content" || true)"
-  if ! pam_has_keyring_rule "$module" auth <<<"$stack"; then
-    printf '%s\n' "$auth_line"
+  while IFS= read -r removed_line || [[ -n "$removed_line" ]]; do
+    [[ -z "$removed_line" ]] || exclude_args+=(-e "$removed_line")
+  done <<<"$removed"
+  if [[ ${#exclude_args[@]} -gt 0 ]]; then
+    rc=0
+    stack="$(grep -Fvx "${exclude_args[@]}" <<<"$login_content")" || rc=$?
+    if [[ $rc -ne 0 && $rc -ne 1 ]]; then
+      log "ERROR: Could not filter removed keyring lines from $LOGIN_FILE."
+      return 1
+    fi
+  else
+    stack="$login_content"
   fi
-  if ! pam_has_keyring_rule "$module" session <<<"$stack"; then
-    printf '%s\n' "$session_line"
+  rc=0
+  pam_has_keyring_rule "$module" auth <<<"$stack" || rc=$?
+  if [[ $rc -eq 1 ]]; then
+    add_lines+=("$auth_line")
+  elif [[ $rc -ne 0 ]]; then
+    log "ERROR: Could not inspect $LOGIN_FILE for $module auth rules."
+    return 1
   fi
+  rc=0
+  pam_has_keyring_rule "$module" session <<<"$stack" || rc=$?
+  if [[ $rc -eq 1 ]]; then
+    add_lines+=("$session_line")
+  elif [[ $rc -ne 0 ]]; then
+    log "ERROR: Could not inspect $LOGIN_FILE for $module session rules."
+    return 1
+  fi
+  [[ ${#add_lines[@]} -eq 0 ]] || printf '%s\n' "${add_lines[@]}"
 }
 
 # Print the lightXDM keyring lines to remove: each line lightXDM ever appended that the login file
 # has, the original backup lacks, and the chosen backend ($1 auth, $2 session line) no longer uses.
 pam_lines_to_remove() {
-  local keep_auth="$1" keep_session="$2" preview="${3:-0}" backup_file="${LOGIN_FILE}.lightxdm.bak" line module="" login_content backup_content
+  local keep_auth="$1" keep_session="$2" preview="${3:-0}" backup_file="${LOGIN_FILE}.lightxdm.bak"
+  local line module="" login_content backup_content rc
+  local -a remove_lines=()
   # backup_login_pam_file replaces a symlink before editing, so it supplies no removal history.
   if [[ -L "$backup_file" ]] ||
     { [[ $preview -eq 0 && ! -e "$backup_file" ]] && pam_path_needs_sudo "$backup_file" 2 && sudo test -L "$backup_file"; }; then
@@ -481,11 +520,29 @@ pam_lines_to_remove() {
     if [[ "${UPDATE_RUN:-0}" == 1 && "$line" != *" $module"* ]]; then
       continue
     fi
-    if [[ "$line" != "$keep_auth" && "$line" != "$keep_session" ]] &&
-      grep -Fxq -- "$line" <<<"$login_content" && ! grep -Fxq -- "$line" <<<"$backup_content"; then
-      printf '%s\n' "$line"
+    if [[ "$line" == "$keep_auth" || "$line" == "$keep_session" ]]; then
+      continue
+    fi
+    rc=0
+    grep -Fxq -- "$line" <<<"$login_content" || rc=$?
+    if [[ $rc -eq 1 ]]; then
+      continue
+    elif [[ $rc -ne 0 ]]; then
+      log "ERROR: Could not inspect $LOGIN_FILE for lightXDM keyring lines."
+      return 1
+    fi
+    rc=0
+    grep -Fxq -- "$line" <<<"$backup_content" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      continue
+    elif [[ $rc -eq 1 ]]; then
+      remove_lines+=("$line")
+    else
+      log "ERROR: Could not inspect $backup_file for lightXDM keyring lines."
+      return 1
     fi
   done
+  [[ ${#remove_lines[@]} -eq 0 ]] || printf '%s\n' "${remove_lines[@]}"
 }
 
 # Print the fixed keyring backend for a built-in desktop id, returning 1 for custom ids.
@@ -574,8 +631,14 @@ select_keyring_pam_rules() {
 
 plan_keyring_pam_edits() {
   local preview="$1"
+  removals=""
+  additions=""
   removals="$(pam_lines_to_remove "$auth_line" "$session_line" "$preview")" || return 1
-  additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" "$preview")"
+  additions="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "$removals" "$preview")" || {
+    removals=""
+    additions=""
+    return 1
+  }
 }
 
 # Configure PAM for KWallet/GNOME Keyring auto-unlock, or preview the missing lines.
@@ -664,8 +727,17 @@ configure_pam() {
     deferred_missing="$(pam_lines_to_add "$module" "$auth_line" "$session_line" "" 0)" || return 1
     if [[ -n "$deferred_missing" ]]; then
       deferred_login="$(read_pam_file "$LOGIN_FILE" 0)" || return 1
-      if [[ "$deferred_record" == gnome || "$deferred_record" == kwallet ]] ||
-        pam_has_keyring_rule "$module" <<<"$deferred_login"; then
+      local deferred_has_rule=0 deferred_rc=0
+      if [[ "$deferred_record" != gnome && "$deferred_record" != kwallet ]]; then
+        pam_has_keyring_rule "$module" <<<"$deferred_login" || deferred_rc=$?
+        if [[ $deferred_rc -eq 0 ]]; then
+          deferred_has_rule=1
+        elif [[ $deferred_rc -ne 1 ]]; then
+          log "ERROR: Could not inspect $LOGIN_FILE for $module rules."
+          return 1
+        fi
+      fi
+      if [[ "$deferred_record" == gnome || "$deferred_record" == kwallet || $deferred_has_rule -eq 1 ]]; then
         local deferred_hint
         deferred_hint="$(pam_restore_hint "$de" "$backend")"
         log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $deferred_hint, or turn keyring unlock off with sudo $(script_cmd uninstall.sh) --keyring-only."
@@ -1079,8 +1151,10 @@ configure_gnome_session_type() (
 
 # Keyring unlock was removed (uninstall.sh --keyring-only): no PAM keyring line and no lightXDM keyring record.
 keyring_unlock_removed() {
-  [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-    ! pam_has_keyring_rule <"$LOGIN_FILE" &&
+  [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] || return 1
+  local rc=0
+  pam_has_keyring_rule <"$LOGIN_FILE" || rc=$?
+  [[ $rc -eq 1 ]] &&
     ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
 }
 

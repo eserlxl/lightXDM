@@ -4073,7 +4073,7 @@ mkdir -p "$preflight_home" "$preflight_bin" "$preflight_dm_dir" "$preflight_pacm
   "$preflight_session_root/usr/share/xsessions" "$preflight_session_root/usr/share/wayland-sessions"
 touch "$preflight_pacman_db/sync/core.db"
 # bash: the gate's syntax check of an existing custom session template runs it from PATH.
-for core_cmd in cut dirname grep readlink stat date find uname bash; do
+for core_cmd in awk cut dirname grep readlink stat date find uname bash; do
   ln -sf "$(command -v "$core_cmd")" "$preflight_bin/$core_cmd"
 done
 cat >"$preflight_bin/id" <<'EOF'

@@ -155,6 +155,356 @@ else
   fail "configure_pam pre-existing pam_gnome_keyring.so on switch to plasma (content=$preexisting_switch_content)"
 fi
 
+# Case 8b2: Failed grep/awk probes during PAM keyring planning abort preview and live runs without changing state
+pam_probe_failures_case() (
+  local root="$TMP_DIR/pam_probe_failures"
+  local real_grep real_awk
+  real_grep="$(command -v grep)" || return 1
+  real_awk="$(command -v awk)" || return 1
+  rm -rf -- "$root"
+  mkdir -p "$root/bin"
+
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PAM_PROBE_SUDO_LOG:-/dev/null}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -k | -K | -n | -S) shift ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+[[ $# -gt 0 ]] || exit 0
+if [[ -n "${PAM_PROBE_PRIV_LOGIN:-}" ]]; then
+  for arg in "$@"; do
+    if [[ "$arg" == "$PAM_PROBE_PRIV_LOGIN" ]]; then
+      chmod 644 -- "$PAM_PROBE_PRIV_LOGIN"
+      "$@"
+      rc=$?
+      chmod 000 -- "$PAM_PROBE_PRIV_LOGIN"
+      exit "$rc"
+    fi
+  done
+fi
+exec "$@"
+EOF
+  cat >"$root/bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  printf '%s:x:%s:1000::%s:/bin/bash\n' "${2:-testuser}" "$EUID" "${HOME:-/tmp}"
+  exit 0
+fi
+exit 2
+EOF
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'REAL_GREP=%q\n' "$real_grep"
+    cat <<'EOF'
+if [[ $# -eq 3 && "$1" == -Fxq && "$2" == -- && "$3" == "${PAM_PROBE_TARGET_LINE:-}" ]]; then
+  input="$(cat)"
+  if [[ "${PAM_PROBE_FAIL_GREP:-}" == backup && "$input" != *"${PAM_PROBE_LOGIN_ONLY_LINE:-}"* ]]; then
+    exit 2
+  fi
+  if [[ "${PAM_PROBE_FAIL_GREP:-}" == login && "$input" == *"${PAM_PROBE_LOGIN_ONLY_LINE:-}"* ]]; then
+    exit 2
+  fi
+  exec "$REAL_GREP" "$@" <<<"$input"
+fi
+if [[ "${PAM_PROBE_FAIL_GREP:-}" == exclude && "${1:-}" == -Fvx ]]; then
+  exit 2
+fi
+if [[ "${PAM_PROBE_FAIL_GREP:-}" == legacy && "${1:-}" == -Fxq && ( "${2:-}" == -e || "${2:-}" == -f ) ]]; then
+  exit 2
+fi
+exec "$REAL_GREP" "$@"
+EOF
+  } >"$root/bin/grep"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'REAL_AWK=%q\n' "$real_awk"
+    cat <<'EOF'
+if [[ -n "${PAM_PROBE_FAIL_AWK:-}" ]]; then
+  want_mod="" want_type="__unset__"
+  for arg in "$@"; do
+    case "$arg" in
+      want_module=*) want_mod="${arg#want_module=}" ;;
+      want_type=*) want_type="${arg#want_type=}" ;;
+    esac
+  done
+  case "$PAM_PROBE_FAIL_AWK" in
+    auth) [[ "$want_type" != auth ]] || exit 2 ;;
+    session) [[ "$want_type" != session ]] || exit 2 ;;
+    any) [[ "$want_type" != "" || "$want_mod" != "" ]] || exit 2 ;;
+    deferred) [[ "$want_mod" != pam_kwallet5.so || "$want_type" != "" ]] || exit 2 ;;
+  esac
+fi
+exec "$REAL_AWK" "$@"
+EOF
+  } >"$root/bin/awk"
+  chmod +x "$root/bin/sudo" "$root/bin/getent" "$root/bin/grep" "$root/bin/awk"
+
+  setup_probe_case() {
+    local d="$1" mode="$2"
+    rm -rf -- "$d"
+    mkdir -p "$d/home" "$d/state" "$d/etc/pam.d" "$d/etc/lightxdm" "$d/etc/getty@tty1.service.d" "$d/etc/systemd/system"
+    chmod 755 "$d/etc/lightxdm"
+    printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$d/etc/lightxdm/owner-uid"
+    chmod 644 "$d/etc/lightxdm/owner-uid"
+    printf 'gnome\n' >"$d/etc/lightxdm/pam-keyring"
+    chmod 644 "$d/etc/lightxdm/pam-keyring"
+    local bak="$d/etc/pam.d/login.lightxdm.bak"
+    if [[ "$mode" == legacy-grep ]]; then
+      bak="$d/etc/pam.d/login.lightxde.bak.1"
+    fi
+    write_stock_login "$bak"
+    printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$bak"
+    cp -- "$bak" "$d/etc/pam.d/login"
+    printf '%s\n' "$PAM_GNOME_KEYRING_SESSION" >>"$d/etc/pam.d/login"
+    if [[ "$mode" == exclude-grep || "$mode" == awk-auth ]]; then
+      printf '%s\n%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$d/etc/pam.d/login"
+    fi
+    cp -- "$d/etc/pam.d/login" "$d/login.orig"
+    cp -- "$bak" "$d/backup.orig"
+  }
+
+  run_probe_env() {
+    local d="$1" fail_grep="$2" fail_awk="$3" target_line="$4"
+    shift 4
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      HOME="$d/home" \
+      USER="testuser" \
+      XDG_STATE_HOME="$d/state" \
+      MACHINE_OWNER_FILE="$d/etc/lightxdm/owner-uid" \
+      LOGIN_FILE="$d/etc/pam.d/login" \
+      GNOME_SESSION_TYPE_DEST="$d/etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$d/etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$d/etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$d/etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$d/etc/systemd/system/display-manager.service" \
+      AUTOLOGIN_DROPIN_DIR="$d/etc/getty@tty1.service.d" \
+      PAM_PROBE_SUDO_LOG="$d/sudo.log" \
+      PAM_PROBE_FAIL_GREP="$fail_grep" \
+      PAM_PROBE_FAIL_AWK="$fail_awk" \
+      PAM_PROBE_TARGET_LINE="$target_line" \
+      PAM_PROBE_LOGIN_ONLY_LINE="$PAM_GNOME_KEYRING_SESSION" \
+      PATH="$root/bin:$STUB_BIN:$PATH" \
+      "$@"
+  }
+
+  probe_state_unchanged() {
+    local d="$1" mode="$2"
+    local bak="$d/etc/pam.d/login.lightxdm.bak"
+    if [[ "$mode" == legacy-grep ]]; then
+      [[ ! -e "$bak" && ! -L "$bak" ]] || return 1
+      bak="$d/etc/pam.d/login.lightxde.bak.1"
+    fi
+    cmp -s -- "$d/etc/pam.d/login" "$d/login.orig" &&
+      cmp -s -- "$bak" "$d/backup.orig" &&
+      cmp -s -- "$d/etc/lightxdm/pam-keyring" <(printf 'gnome\n') &&
+      [[ ! -e "$d/etc/lightxdm/pam-login-base" ]]
+  }
+
+  local kind d fail_grep fail_awk target_line preview rc out err helper_cmd
+  for kind in backup-grep login-grep exclude-grep awk-auth awk-session legacy-grep; do
+    d="$root/$kind"
+    fail_grep=""
+    fail_awk=""
+    target_line=""
+    case "$kind" in
+      backup-grep)
+        fail_grep="backup"
+        target_line="$PAM_GNOME_KEYRING_AUTH"
+        ;;
+      login-grep)
+        fail_grep="login"
+        target_line="$PAM_GNOME_KEYRING_SESSION"
+        ;;
+      exclude-grep)
+        fail_grep="exclude"
+        ;;
+      awk-auth)
+        fail_awk="auth"
+        ;;
+      awk-session)
+        fail_awk="session"
+        ;;
+      legacy-grep)
+        fail_grep="legacy"
+        ;;
+    esac
+
+    for preview in 1 0; do
+      setup_probe_case "$d" "$kind"
+      : >"$d/sudo.log"
+      # 1. Direct helper and plan_keyring_pam_edits must return nonzero with empty stdout and ERROR on stderr.
+      # shellcheck disable=SC2016  # expanded in the child shell
+      case "$kind" in
+        backup-grep | login-grep)
+          helper_cmd='source "$1/install.sh" && pam_lines_to_remove "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "$2"'
+          ;;
+        exclude-grep | awk-auth | awk-session)
+          helper_cmd='source "$1/install.sh" && pam_lines_to_add pam_kwallet5.so "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "$PAM_GNOME_KEYRING_SESSION" "$2"'
+          ;;
+        legacy-grep)
+          helper_cmd='source "$1/install.sh" && legacy_pam_backup_candidate "$2"'
+          ;;
+      esac
+      rc=0
+      out="$(run_probe_env "$d" "$fail_grep" "$fail_awk" "$target_line" \
+        bash -c "$helper_cmd" _ "$REPO_ROOT" "$preview" 2>"$d/helper.err")" || rc=$?
+      err="$(<"$d/helper.err")"
+      if [[ $rc -eq 0 || -n "$out" || "$err" != *"ERROR:"* ]]; then
+        printf '%s direct helper (preview=%s): rc=%d out=[%s] err=[%s]\n' "$kind" "$preview" "$rc" "$out" "$err"
+        return 1
+      fi
+
+      rc=0
+      # shellcheck disable=SC2016  # expanded in the child shell
+      out="$(run_probe_env "$d" "$fail_grep" "$fail_awk" "$target_line" \
+        bash -c 'source "$1/install.sh"; module=""; auth_line=""; session_line=""; backend=""; removals="stale"; additions="stale"; select_keyring_pam_rules plasma; rc=0; plan_keyring_pam_edits "$2" || rc=$?; printf "rc=%d|rem=%s|add=%s\n" "$rc" "$removals" "$additions"' \
+        _ "$REPO_ROOT" "$preview" 2>"$d/plan.err")" || rc=$?
+      err="$(<"$d/plan.err")"
+      if [[ $rc -ne 0 || "$out" != "rc=1|rem=|add=" || "$err" != *"ERROR:"* ]]; then
+        printf '%s plan_keyring_pam_edits (preview=%s): rc=%d out=[%s] err=[%s]\n' "$kind" "$preview" "$rc" "$out" "$err"
+        return 1
+      fi
+
+      # 2. Direct configure_pam (preview and live) must return nonzero without printing actions or modifying state.
+      : >"$d/sudo.log"
+      rc=0
+      # shellcheck disable=SC2016  # expanded in the child shell
+      out="$(run_probe_env "$d" "$fail_grep" "$fail_awk" "$target_line" \
+        bash -c 'source "$1/install.sh" && configure_pam plasma "$2"' _ "$REPO_ROOT" "$preview" 2>"$d/cfg.err")" || rc=$?
+      err="$(<"$d/cfg.err")"
+      if [[ $rc -eq 0 || "$err" != *"ERROR:"* ||
+        "$out" == *"  remove:"* || "$out" == *"$PAM_GNOME_KEYRING_AUTH"* || "$out" == *"$PAM_GNOME_KEYRING_SESSION"* ||
+        "$out" == *"$PAM_KWALLET_AUTH"* || "$out" == *"$PAM_KWALLET_SESSION"* ||
+        "$out" == *"already configured"* || "$out" == *"already exists"* || "$out" == *"  record:"* ||
+        "$err" == *"Removed '"* || "$err" == *"Configured "* || "$err" == *"already exists"* ]] ||
+        { [[ $preview -eq 1 ]] && [[ -s "$d/sudo.log" ]]; } ||
+        ! probe_state_unchanged "$d" "$kind"; then
+        printf '%s configure_pam (preview=%s): rc=%d out=[%s] err=[%s] sudo=[%s]\n' \
+          "$kind" "$preview" "$rc" "$out" "$err" "$(<"$d/sudo.log")"
+        return 1
+      fi
+
+      # 3. End-to-end install.sh --pam-only [--dry-run] must also return nonzero and preserve state.
+      setup_probe_case "$d" "$kind"
+      : >"$d/sudo.log"
+      local -a cli_args=(--pam-only --de plasma)
+      [[ $preview -eq 0 ]] || cli_args=(--pam-only --dry-run --de plasma)
+      rc=0
+      out="$(run_probe_env "$d" "$fail_grep" "$fail_awk" "$target_line" \
+        bash "$REPO_ROOT/install.sh" "${cli_args[@]}" 2>"$d/cli.err")" || rc=$?
+      err="$(<"$d/cli.err")"
+      if [[ $rc -eq 0 || "$err" != *"ERROR:"* ||
+        "$out" == *"  remove:"* || "$out" == *"$PAM_KWALLET_AUTH"* || "$out" == *"$PAM_KWALLET_SESSION"* ||
+        "$out" == *"already configured"* || "$out" == *"  record:"* ]] ||
+        { [[ $preview -eq 1 ]] && [[ -s "$d/sudo.log" ]]; } ||
+        ! probe_state_unchanged "$d" "$kind"; then
+        printf '%s install.sh (preview=%s): rc=%d out=[%s] err=[%s] sudo=[%s]\n' \
+          "$kind" "$preview" "$rc" "$out" "$err" "$(<"$d/sudo.log")"
+        return 1
+      fi
+    done
+  done
+
+  # 4. keyring_unlock_removed must not report removed when pam_has_keyring_rule fails operationally.
+  d="$root/unlock-removed"
+  setup_probe_case "$d" normal
+  write_stock_login "$d/etc/pam.d/login"
+  rm -f -- "$d/etc/lightxdm/pam-keyring"
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  run_probe_env "$d" "" "any" "" bash -c 'source "$1/install.sh" && keyring_unlock_removed' _ "$REPO_ROOT" 2>/dev/null || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    printf 'keyring_unlock_removed succeeded despite awk failure\n'
+    return 1
+  fi
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  run_probe_env "$d" "" "" "" bash -c 'source "$1/install.sh" && keyring_unlock_removed' _ "$REPO_ROOT" 2>/dev/null || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    printf 'keyring_unlock_removed failed on stock login without state (rc=%d)\n' "$rc"
+    return 1
+  fi
+
+  # 5. Deferred --update pam_has_keyring_rule check on an unreadable login file must fail on awk status >1.
+  if [[ $EUID -ne 0 ]]; then
+    d="$root/deferred-awk"
+    setup_probe_case "$d" normal
+    write_stock_login "$d/etc/pam.d/login"
+    printf '%s\n' "$PAM_KWALLET_AUTH" >>"$d/etc/pam.d/login"
+    cp -- "$d/etc/pam.d/login" "$d/login.orig"
+    rm -f -- "$d/etc/lightxdm/pam-keyring"
+    chmod 000 -- "$d/etc/pam.d/login"
+    rc=0
+    # shellcheck disable=SC2016  # expanded in the child shell
+    out="$(PAM_PROBE_PRIV_LOGIN="$d/etc/pam.d/login" UPDATE_RUN=1 UPDATE_RESTORE_PAM=0 \
+      run_probe_env "$d" "" "deferred" "" bash -c 'source "$1/install.sh" && configure_pam plasma 0' _ "$REPO_ROOT" 2>"$d/def.err")" || rc=$?
+    chmod 644 -- "$d/etc/pam.d/login"
+    err="$(<"$d/def.err")"
+    if [[ $rc -eq 0 || "$err" != *"ERROR:"* || -e "$d/etc/lightxdm/pam-keyring" ]] ||
+      ! cmp -s -- "$d/etc/pam.d/login" "$d/login.orig"; then
+      printf 'deferred awk failure: rc=%d out=[%s] err=[%s]\n' "$rc" "$out" "$err"
+      return 1
+    fi
+  fi
+
+  # 6. Positive control: conclusive comparisons remove only lightXDM's rule, preserve original GNOME auth, and stay idempotent.
+  d="$root/conclusive"
+  setup_probe_case "$d" normal
+  : >"$d/sudo.log"
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  out="$(run_probe_env "$d" "" "" "" bash -c 'source "$1/install.sh" && configure_pam plasma 1' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || -s "$d/sudo.log" || "$out" != *"  remove: $PAM_GNOME_KEYRING_SESSION"* ||
+    "$out" == *"  remove: $PAM_GNOME_KEYRING_AUTH"* ||
+    "$out" != *"$PAM_KWALLET_AUTH"* || "$out" != *"$PAM_KWALLET_SESSION"* ]] ||
+    ! probe_state_unchanged "$d" normal; then
+    printf 'conclusive preview failed: rc=%d sudo=[%s] out=[%s]\n' "$rc" "$(<"$d/sudo.log")" "$out"
+    return 1
+  fi
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  out="$(run_probe_env "$d" "" "" "" bash -c 'source "$1/install.sh" && configure_pam plasma 0' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]] ||
+    ! grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$d/etc/pam.d/login" ||
+    grep -Fxq -- "$PAM_GNOME_KEYRING_SESSION" "$d/etc/pam.d/login" ||
+    ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$d/etc/pam.d/login" ||
+    ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$d/etc/pam.d/login" ||
+    ! cmp -s -- "$d/etc/lightxdm/pam-keyring" <(printf 'kwallet\n'); then
+    printf 'conclusive live switch failed: rc=%d out=[%s] login=[%s]\n' "$rc" "$out" "$(<"$d/etc/pam.d/login")"
+    return 1
+  fi
+  cp -- "$d/etc/pam.d/login" "$d/after_switch"
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  out="$(run_probe_env "$d" "" "" "" bash -c 'source "$1/install.sh" && configure_pam plasma 1' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"  remove:"* || "$out" != *"no lines to add (already configured)"* ]]; then
+    printf 'conclusive repeat preview failed: rc=%d out=[%s]\n' "$rc" "$out"
+    return 1
+  fi
+  rc=0
+  # shellcheck disable=SC2016  # expanded in the child shell
+  out="$(run_probe_env "$d" "" "" "" bash -c 'source "$1/install.sh" && configure_pam plasma 0' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"already exists. Skipping."* ]] ||
+    ! cmp -s -- "$d/etc/pam.d/login" "$d/after_switch"; then
+    printf 'conclusive repeat live failed: rc=%d out=[%s]\n' "$rc" "$out"
+    return 1
+  fi
+
+  rm -rf -- "$root"
+)
+if pam_probe_err="$(pam_probe_failures_case 2>&1)"; then
+  pass "configure_pam requires conclusive grep/awk probes before planning PAM keyring additions or removals"
+else
+  fail "configure_pam probe failures ($pam_probe_err)"
+fi
+
 # Case 8c: missing keyring modules warn without preventing PAM configuration
 missing_module_ok=1
 for keyring_de in plasma xfce custom-kwallet; do
