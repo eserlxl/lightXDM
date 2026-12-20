@@ -1963,11 +1963,15 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     the full install writes anything to the home or installs packages. `configure_password_login`
     checks it before removing autologin on both paths. A preview reports an unusable stack
     with status 0 and leaves unreadable PAM files as unknown until a live run can use sudo.
-  - In preview (`preview == 1`), `run_login_mode` and `configure_password_login` never run `sudo`:
-    they check drop-in/state paths read-only (`use_sudo=0`), run `uninstall.sh --keyring-only --dry-run`
-    (filtered by `_login_mode_print_keyring_only_preview`) and `enable-autologin.sh --status`
-    (interpreting warnings/notes via `is_legacy_autologin_override` in `lib/common.sh` and
-    `autologin_note_needs_root` in `lib/status.sh`), and call `configure_pam ... 1` /
+  - In preview (`preview == 1`), `preview_install` (`--autologin`), `run_login_mode` and
+    `configure_password_login` never run `sudo`:
+    they check drop-in/state paths read-only (`use_sudo=0`, via `_login_mode_check_dropin_paths`
+    and `check_password_login_paths`), `configure_password_login` enumerates the current drop-in
+    file/symlink and accepted legacy override directly (retaining `enable-autologin.sh --status`
+    for warnings and inaccessible paths via `is_legacy_autologin_override` in `lib/common.sh` and
+    `autologin_note_needs_root` in `lib/status.sh`), `run_login_mode` / `configure_password_login`
+    run `uninstall.sh --keyring-only --dry-run` (filtered by
+    `_login_mode_print_keyring_only_preview`), and they call `configure_pam ... 1` /
     `configure_gnome_session_type ... 1`.
   - On live runs (`preview == 0`), `run_login_mode` enforces root refusal and machine ownership
     (`check_root`, `plan_install_owner 0 0`, requiring `shared_login -eq 1`), authenticates `sudo`
@@ -2021,7 +2025,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `_lm_test_path` | `check_install_directory`, `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `run_login_mode`, `check_install_pam_state_target` | None |
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `check_login_pam_edit_dirs` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
-| `_login_mode_check_dropin_paths` | `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
+| `_login_mode_check_dropin_paths` | `preview_install` (`install.sh`), `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
 | `_login_mode_check_state_target` | `check_password_login_paths`, `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `_resolve_password_keyring_backend` | `run_login_mode` (`lib/login-mode.sh`), `install_main` (`install.sh`, `--pam-only` and live install) | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file`, `read_pam_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `run_login_mode` | `run_install_mode` (`install.sh`, `--login-mode autologin\|password`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` and `MACHINE_OWNER_UID` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`, `builtin_de_ids`, `is_builtin_de_id`, `is_valid_de_id`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`), `lib/owner.sh` (`plan_install_owner`) and `install.sh` helpers (`authenticate_sudo`) |
@@ -2265,7 +2269,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `run_install_mode` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `run_install_mode` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `login_pacnew_takeover_check`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `install_main` (`install.sh`), `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_PREVIEW_LOGIN_SRC`; calls `pam_path_needs_sudo` |
@@ -3202,8 +3206,9 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 | Function | Reason |
 | --- | --- |
-| `preview_pam_only` (`:62-91`) | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
-| `preview_install` (`:94-166`) | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |
+| `check_pacnew_rollback_copy` | Shared `--take-pacnew` rollback-copy symlink/type check called by `preview_pam_only` (read-only) and `install_main` (with `sudo` probes) |
+| `preview_pam_only` | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
+| `preview_install` | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |
 | `authenticate_sudo` (`:171-186`) | Entry-script privilege helper whose `sudo()` wrapper applies globally (see `lib/choices.sh` above) |
 | `print_json_string_array` (`:189-194`) | Installer override of the `lib/common.sh` printer; must stay defined after `lib/common.sh` is sourced |
 | `_normalize_abs_dir_path` (`:201-213`) | Shared path normalizer kept in `install.sh` (see Fenced-block helpers above; callers: `_resolve_env_shell_hook_relpath`, `gpg_autostart_file` in `lib/dotfiles.sh`) |

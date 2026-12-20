@@ -1621,11 +1621,12 @@ fi
 
 # A live install must detect unusable system destinations before its first home write.
 for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state \
-  autologin password-login password-empty password-comments password-keyring-only; do
+  autologin autologin-dropin autologin-dir-symlink password-login password-empty password-comments password-keyring-only; do
   reset_isess_fixture
   printf 'original profile\n' >"$isess_home/.bash_profile"
   isess_bad_path="$isess_etc/pam.d/login"
   isess_auth_problem=""
+  isess_dry_login_blocker=0
   isess_args=(--install-session "$isess_wl/sway.desktop")
   case "$isess_failure" in
     missing-login)
@@ -1650,11 +1651,32 @@ for isess_failure in missing-login invalid-auth gnome-import missing-session bac
       isess_bad_path="$isess_etc/lightxdm/pam-keyring"
       mkdir -- "$isess_bad_path"
       ;;
-    autologin | password-login)
-      isess_bad_path="$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
-      [[ "$isess_failure" != autologin ]] || isess_bad_path="$isess_etc/getty@tty1.service.d/override.conf"
-      mkdir -- "$isess_bad_path"
-      isess_args+=(--no-keyring "--$isess_failure")
+    autologin | autologin-dropin | autologin-dir-symlink | password-login)
+      isess_dry_login_blocker=1
+      case "$isess_failure" in
+        autologin)
+          isess_bad_path="$isess_etc/getty@tty1.service.d/override.conf"
+          mkdir -- "$isess_bad_path"
+          isess_args+=(--no-keyring --autologin)
+          ;;
+        autologin-dropin)
+          isess_bad_path="$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+          mkdir -- "$isess_bad_path"
+          isess_args+=(--no-keyring --autologin)
+          ;;
+        autologin-dir-symlink)
+          isess_bad_path="$isess_etc/getty@tty1.service.d"
+          rmdir -- "$isess_bad_path"
+          mkdir -p -- "$isess_dir/dropin-link-target"
+          ln -s -- "$isess_dir/dropin-link-target" "$isess_bad_path"
+          isess_args+=(--no-keyring --autologin)
+          ;;
+        password-login)
+          isess_bad_path="$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+          mkdir -- "$isess_bad_path"
+          isess_args+=(--no-keyring --password-login)
+          ;;
+      esac
       ;;
     password-empty | password-comments | password-keyring-only)
       isess_auth_problem='missing an active authentication rule'
@@ -1672,6 +1694,33 @@ for isess_failure in missing-login invalid-auth gnome-import missing-session bac
   esac
   cp -a -- "$isess_etc" "$isess_dir/before-$isess_failure"
   cp -a -- "$isess_state" "$isess_dir/state-before-$isess_failure"
+  if [[ $isess_dry_login_blocker -eq 1 ]]; then
+    is_dry_rc=0
+    is_dry_out="$(run_isess_cmd "${isess_args[@]}" --dry-run 2>&1)" || is_dry_rc=$?
+    if [[ $is_dry_rc -eq 0 || -s "$isess_sudo_log" ||
+      "$is_dry_out" != *"$isess_bad_path"* ||
+      "$is_dry_out" == *"TTY1 autologin: enable"* ||
+      "$is_dry_out" == *"TTY1 autologin: disable"* ||
+      "$(find "$isess_home" -mindepth 1 -printf '%P\n')" != .bash_profile ]] ||
+      ! cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') ||
+      ! diff -qr --no-dereference -- "$isess_dir/state-before-$isess_failure" "$isess_state" >/dev/null ||
+      ! diff -qr --no-dereference -- "$isess_dir/before-$isess_failure" "$isess_etc" >/dev/null; then
+      fail "login destination preview ($isess_failure, status=$is_dry_rc, sudo=$(cat "$isess_sudo_log" 2>/dev/null), output=$is_dry_out)"
+    fi
+    if [[ "$isess_failure" == autologin* ]]; then
+      is_de_dry_rc=0
+      is_de_dry_out="$(run_isess_cmd --de plasma --no-packages --no-keyring --autologin --dry-run 2>&1)" || is_de_dry_rc=$?
+      if [[ $is_de_dry_rc -eq 0 || -s "$isess_sudo_log" ||
+        "$is_de_dry_out" != *"$isess_bad_path"* ||
+        "$is_de_dry_out" == *"TTY1 autologin: enable"* ||
+        "$(find "$isess_home" -mindepth 1 -printf '%P\n')" != .bash_profile ]] ||
+        ! cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') ||
+        ! diff -qr --no-dereference -- "$isess_dir/state-before-$isess_failure" "$isess_state" >/dev/null ||
+        ! diff -qr --no-dereference -- "$isess_dir/before-$isess_failure" "$isess_etc" >/dev/null; then
+        fail "full autologin preview ($isess_failure, status=$is_de_dry_rc, sudo=$(cat "$isess_sudo_log" 2>/dev/null), output=$is_de_dry_out)"
+      fi
+    fi
+  fi
   if [[ -n "$isess_auth_problem" ]]; then
     if ! is_out="$(run_isess_cmd "${isess_args[@]}" --dry-run 2>&1)" ||
       [[ -s "$isess_sudo_log" || "$is_out" != *"$isess_auth_problem (installation would stop)"* ]]; then

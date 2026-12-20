@@ -1304,30 +1304,77 @@ if [[ $pam_tp_j_rc -eq 1 && -e "$pam_tp_sudo_log.corrupted" && "$pam_tp_j_mode" 
   cmp -s -- "$pam_tp_j_pacnew" "$pam_tp_j_pacnew_orig"; then
   pam_tp_j_restore_ok=1
 fi
-# Symlink or directory at rollback copy path refuses before any change
+# Symlink or directory at rollback copy path refuses before any change (in --dry-run and live)
 pam_tp_j_rb_ok=1
-for pam_tp_j_rb_case in symlink dir; do
+pam_tp_j_rb_report=""
+for pam_tp_j_rb_case in symlink broken-symlink dir; do
   reset_pam_tp_fixture
   cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig"
   cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"
-  if [[ "$pam_tp_j_rb_case" == symlink ]]; then
-    ln -s "$pam_tp_dir/j_rb_login_orig" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+  case "$pam_tp_j_rb_case" in
+    symlink)
+      ln -s "$pam_tp_dir/j_rb_login_orig" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+      pam_tp_j_rb_want="ERROR: $pam_tp_etc/pam.d/login.lightxdm-pre-pacnew is a symlink; refusing to write rollback copy"
+      ;;
+    broken-symlink)
+      ln -s "$pam_tp_dir/nonexistent-rollback" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+      pam_tp_j_rb_want="ERROR: $pam_tp_etc/pam.d/login.lightxdm-pre-pacnew is a symlink; refusing to write rollback copy"
+      ;;
+    dir)
+      mkdir "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+      pam_tp_j_rb_want="ERROR: $pam_tp_etc/pam.d/login.lightxdm-pre-pacnew is not a regular file; refusing to write rollback copy"
+      ;;
+  esac
+  pam_tp_j_rb_dry_rc=0
+  pam_tp_j_rb_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_j_rb_dry_rc=$?
+  pam_tp_j_rb_dry_sudo_empty=1
+  [[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_j_rb_dry_sudo_empty=0
+  pam_tp_j_rb_dry_path_ok=0
+  if [[ "$pam_tp_j_rb_case" == dir ]]; then
+    [[ -d "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -L "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" ]] && pam_tp_j_rb_dry_path_ok=1
   else
-    mkdir "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+    [[ -L "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" ]] && pam_tp_j_rb_dry_path_ok=1
   fi
-  pam_tp_j_rb_rc=0
-  pam_tp_j_rb_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j_rb_rc=$?
-  if [[ $pam_tp_j_rb_rc -eq 0 || "$pam_tp_j_rb_out" != *"ERROR:"* ||
+  if [[ $pam_tp_j_rb_dry_rc -eq 0 || $pam_tp_j_rb_dry_sudo_empty -ne 1 || $pam_tp_j_rb_dry_path_ok -ne 1 ||
+    "$pam_tp_j_rb_dry_out" != *"$pam_tp_j_rb_want"* ||
+    "$pam_tp_j_rb_dry_out" == *"Would replace "* ||
     -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
     ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig" ||
     ! cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"; then
     pam_tp_j_rb_ok=0
+    pam_tp_j_rb_report+=" [$pam_tp_j_rb_case-dry: rc=$pam_tp_j_rb_dry_rc sudo_empty=$pam_tp_j_rb_dry_sudo_empty path_ok=$pam_tp_j_rb_dry_path_ok out=$pam_tp_j_rb_dry_out]"
+  fi
+  pam_tp_j_rb_rc=0
+  pam_tp_j_rb_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j_rb_rc=$?
+  if [[ $pam_tp_j_rb_rc -eq 0 || "$pam_tp_j_rb_out" != *"$pam_tp_j_rb_want"* ||
+    -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig" ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"; then
+    pam_tp_j_rb_ok=0
+    pam_tp_j_rb_report+=" [$pam_tp_j_rb_case-live: rc=$pam_tp_j_rb_rc out=$pam_tp_j_rb_out]"
   fi
 done
+# An existing regular rollback copy still plans replacement cleanly in --dry-run without sudo
+reset_pam_tp_fixture
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig"
+cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+cp -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/j_rb_prev_orig"
+pam_tp_j_rb_reg_dry_rc=0
+pam_tp_j_rb_reg_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_j_rb_reg_dry_rc=$?
+if [[ $pam_tp_j_rb_reg_dry_rc -ne 0 || -s "$pam_tp_sudo_log" ||
+  "$pam_tp_j_rb_reg_dry_out" != *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* ||
+  -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
+  ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/j_rb_login_orig" ||
+  ! cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/j_rb_pacnew_orig" ||
+  ! cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/j_rb_prev_orig"; then
+  pam_tp_j_rb_ok=0
+  pam_tp_j_rb_report+=" [regular-dry: rc=$pam_tp_j_rb_reg_dry_rc out=$pam_tp_j_rb_reg_dry_out]"
+fi
 if [[ $pam_tp_j_restore_ok -eq 1 && $pam_tp_j_rb_ok -eq 1 ]]; then
-  pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write failure (and refuses unsafe rollback paths)"
+  pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write failure (and refuses unsafe rollback paths in live and --dry-run)"
 else
-  fail "--pam-only --take-pacnew post-write rollback (restore_ok=$pam_tp_j_restore_ok rb_ok=$pam_tp_j_rb_ok rc=$pam_tp_j_rc mode=$pam_tp_j_mode out=$pam_tp_j_out)"
+  fail "--pam-only --take-pacnew post-write rollback (restore_ok=$pam_tp_j_restore_ok rb_ok=$pam_tp_j_rb_ok rc=$pam_tp_j_rc mode=$pam_tp_j_mode rb=$pam_tp_j_rb_report out=$pam_tp_j_out)"
 fi
 
 # (j2) Post-write failure when rollback restore also fails logs the failure, keeps .pacnew and rollback copy, and exits 1

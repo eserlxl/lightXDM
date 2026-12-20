@@ -448,21 +448,31 @@ configure_password_login() {
   local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5"
   if [[ $preview -eq 1 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
-    local auto_status_out="" auto_line="" auto_file="" auto_needs_root=0
-    local -a auto_warnings=() auto_notes=()
+    local auto_status_out="" auto_line="" auto_needs_root=0
+    local override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+    local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf"
+    local override_broken=0 remove_legacy=0
+    local -a auto_remove_files=() auto_warnings=() auto_notes=()
+    if [[ -L "$override_file" && ! -e "$override_file" ]]; then
+      override_broken=1
+      auto_remove_files+=("$override_file")
+    elif [[ -f "$override_file" || -L "$override_file" ]]; then
+      auto_remove_files+=("$override_file")
+    fi
+    if is_legacy_autologin_override "$legacy_override"; then
+      remove_legacy=1
+      auto_remove_files+=("$legacy_override")
+    fi
     auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
     while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
       [[ -n "$auto_line" ]] || continue
-      if [[ "$auto_line" =~ ^enabled\ for\ [^[:space:]]+\ \((.*)\)$ ]]; then
-        auto_file="${BASH_REMATCH[1]}"
-      elif [[ "$auto_line" == Warning:\ * ]]; then
+      if [[ "$auto_line" == Warning:\ * ]]; then
         # --disable removes these drop-ins, so an unusable autologin account or a later ExecStart= only matters while autologin stays on.
         [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
           "$auto_line" == "Warning: autologin account "* ||
           "$auto_line" == *"overrides autologin with a later ExecStart="* ||
-          "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf still enables autologin." ]] && continue
-        if [[ "$auto_line" == "Warning: $AUTOLOGIN_DROPIN_DIR/override.conf still enables autologin." ]] &&
-          is_legacy_autologin_override "$AUTOLOGIN_DROPIN_DIR/override.conf"; then
+          "$auto_line" == "Warning: $override_file still enables autologin." ]] && continue
+        if [[ $remove_legacy -eq 1 && "$auto_line" == "Warning: $legacy_override still enables autologin." ]]; then
           continue
         fi
         auto_warnings+=("$auto_line")
@@ -471,10 +481,12 @@ configure_password_login() {
         auto_needs_root=1
       fi
     done <<<"$auto_status_out"
-    if [[ -n "$auto_file" ]]; then
-      printf 'TTY1 autologin: disable (%s)\n' "$auto_file"
-    elif [[ -L "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" && ! -e "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
-      printf 'TTY1 autologin: remove broken symlink (%s/lightxdm-autologin.conf)\n' "$AUTOLOGIN_DROPIN_DIR"
+    if [[ ${#auto_remove_files[@]} -eq 1 && $override_broken -eq 1 ]]; then
+      printf 'TTY1 autologin: remove broken symlink (%s)\n' "$override_file"
+    elif [[ ${#auto_remove_files[@]} -gt 0 ]]; then
+      local removed_list=""
+      printf -v removed_list '%s, ' "${auto_remove_files[@]}"
+      printf 'TTY1 autologin: disable (%s)\n' "${removed_list%, }"
     elif [[ $auto_needs_root -eq 1 ]]; then
       printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"
     else

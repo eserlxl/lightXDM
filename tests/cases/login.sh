@@ -2583,15 +2583,159 @@ fi
 
 # Broken symlink lightxdm-autologin.conf preview in password mode
 ln -s "$lm_case/nonexistent-dropin-target" "$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
 set +e
 lm_broken_drop_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
 lm_broken_drop_rc=$?
 set -e
-rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
-if [[ $lm_broken_drop_rc -ne 0 || "$lm_broken_drop_out" != *"TTY1 autologin: remove broken symlink ($lm_case/getty.d/lightxdm-autologin.conf)"* ]]; then
+if [[ $lm_broken_drop_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_broken_drop_out" != *"TTY1 autologin: remove broken symlink ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  ! -L "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
   lm_ok=0
   lm_report+=" [broken-dropin-dry rc=$lm_broken_drop_rc out=$lm_broken_drop_out]"
 fi
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+
+# Reset current override, valid symlink, both managed files, foreign override, and unreadable override previews in password mode
+# shellcheck disable=SC2016  # drop-ins hold literal $TERM
+lm_reset_dropin_body=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM\nExecStart=\nExecStart=-/usr/bin/agetty --noclear %I $TERM\n'
+# shellcheck disable=SC2016  # drop-ins hold literal $TERM
+lm_legacy_dropin_body=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin legacyuser --noclear %I $TERM\n'
+# shellcheck disable=SC2016  # drop-ins hold literal $TERM
+lm_foreign_override_body=$'[Service]\n# local custom override\nExecStart=\nExecStart=-/usr/bin/agetty --autologin foreignuser --noclear %I $TERM\n'
+# shellcheck disable=SC2016  # drop-ins hold literal $TERM
+lm_active_dropin_body=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM\n'
+
+# Reset current override alone: enable-autologin.sh --status reports disabled, yet --disable removes it
+printf '%s' "$lm_reset_dropin_body" >"$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
+set +e
+lm_reset_pw_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_reset_pw_rc=$?
+set -e
+if [[ $lm_reset_pw_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_reset_pw_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_reset_pw_out" == *"already disabled"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ]] ||
+  ! cmp -s -- "$lm_case/getty.d/lightxdm-autologin.conf" <(printf '%s' "$lm_reset_dropin_body"); then
+  lm_ok=0
+  lm_report+=" [reset-current-dry rc=$lm_reset_pw_rc out=$lm_reset_pw_out]"
+fi
+
+# Reset current override + accepted legacy override: both managed files are named for removal
+printf '%s' "$lm_legacy_dropin_body" >"$lm_case/getty.d/override.conf"
+: >"$lm_sudo_log"
+set +e
+lm_reset_both_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_reset_both_rc=$?
+set -e
+if [[ $lm_reset_both_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_reset_both_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf, $lm_case/getty.d/override.conf)"* ||
+  "$lm_reset_both_out" == *"still enables autologin"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || ! -f "$lm_case/getty.d/override.conf" ]] ||
+  ! cmp -s -- "$lm_case/getty.d/lightxdm-autologin.conf" <(printf '%s' "$lm_reset_dropin_body") ||
+  ! cmp -s -- "$lm_case/getty.d/override.conf" <(printf '%s' "$lm_legacy_dropin_body"); then
+  lm_ok=0
+  lm_report+=" [reset-both-dry rc=$lm_reset_both_rc out=$lm_reset_both_out]"
+fi
+
+# Active current override + accepted legacy override: both managed files are named for removal
+printf '%s' "$lm_active_dropin_body" >"$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
+set +e
+lm_active_both_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_active_both_rc=$?
+set -e
+if [[ $lm_active_both_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_active_both_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf, $lm_case/getty.d/override.conf)"* ||
+  "$lm_active_both_out" == *"still enables autologin"* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || ! -f "$lm_case/getty.d/override.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [active-both-dry rc=$lm_active_both_rc out=$lm_active_both_out]"
+fi
+
+# Broken symlink current override + accepted legacy override: both managed files are named for removal
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+ln -s "$lm_case/nonexistent-dropin-target" "$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
+set +e
+lm_broken_both_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_broken_both_rc=$?
+set -e
+if [[ $lm_broken_both_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_broken_both_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf, $lm_case/getty.d/override.conf)"* ||
+  ! -L "$lm_case/getty.d/lightxdm-autologin.conf" || ! -f "$lm_case/getty.d/override.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [broken-both-dry rc=$lm_broken_both_rc out=$lm_broken_both_out]"
+fi
+
+# Valid symlink to a reset drop-in alone: listed for removal independently of enabled-for status
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf" "$lm_case/getty.d/override.conf"
+printf '%s' "$lm_reset_dropin_body" >"$lm_case/valid-dropin-target"
+ln -s "$lm_case/valid-dropin-target" "$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
+set +e
+lm_symlink_reset_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_symlink_reset_rc=$?
+set -e
+if [[ $lm_symlink_reset_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_symlink_reset_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  ! -L "$lm_case/getty.d/lightxdm-autologin.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [symlink-reset-dry rc=$lm_symlink_reset_rc out=$lm_symlink_reset_out]"
+fi
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf" "$lm_case/valid-dropin-target"
+
+# Reset current override + foreign override.conf: only current file is listed for removal and foreign warning stays
+printf '%s' "$lm_reset_dropin_body" >"$lm_case/getty.d/lightxdm-autologin.conf"
+printf '%s' "$lm_foreign_override_body" >"$lm_case/getty.d/override.conf"
+: >"$lm_sudo_log"
+set +e
+lm_reset_foreign_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_reset_foreign_rc=$?
+set -e
+if [[ $lm_reset_foreign_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_reset_foreign_out" != *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf)"* ||
+  "$lm_reset_foreign_out" == *"TTY1 autologin: disable ($lm_case/getty.d/lightxdm-autologin.conf, $lm_case/getty.d/override.conf)"* ||
+  "$lm_reset_foreign_out" != *"Warning: $lm_case/getty.d/override.conf still enables autologin."* ||
+  ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || ! -f "$lm_case/getty.d/override.conf" ]] ||
+  ! cmp -s -- "$lm_case/getty.d/override.conf" <(printf '%s' "$lm_foreign_override_body"); then
+  lm_ok=0
+  lm_report+=" [reset-foreign-dry rc=$lm_reset_foreign_rc out=$lm_reset_foreign_out]"
+fi
+
+# Foreign override.conf alone: reported as already disabled (untouched) with foreign warning
+rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+: >"$lm_sudo_log"
+set +e
+lm_foreign_only_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+lm_foreign_only_rc=$?
+set -e
+if [[ $lm_foreign_only_rc -ne 0 || -s "$lm_sudo_log" ||
+  "$lm_foreign_only_out" != *"TTY1 autologin: already disabled (no lightXDM drop-in)"* ||
+  "$lm_foreign_only_out" != *"Warning: $lm_case/getty.d/override.conf still enables autologin."* ||
+  ! -f "$lm_case/getty.d/override.conf" ]]; then
+  lm_ok=0
+  lm_report+=" [foreign-only-dry rc=$lm_foreign_only_rc out=$lm_foreign_only_out]"
+fi
+
+# Unreadable override.conf alone (non-root) retains the pinned unknown-needs-root message
+if [[ $EUID -ne 0 ]]; then
+  chmod 000 "$lm_case/getty.d/override.conf"
+  : >"$lm_sudo_log"
+  set +e
+  lm_unread_legacy_only_out="$(run_lm_cmd --login-mode password --dry-run 2>&1)"
+  lm_unread_legacy_only_rc=$?
+  set -e
+  chmod 644 "$lm_case/getty.d/override.conf"
+  if [[ $lm_unread_legacy_only_rc -ne 0 || -s "$lm_sudo_log" ||
+    "$lm_unread_legacy_only_out" != *"TTY1 autologin: unknown (needs root — inspect $lm_case/getty.d live)"* ||
+    "$lm_unread_legacy_only_out" != *"Note: cannot read $lm_case/getty.d/override.conf"* ]]; then
+    lm_ok=0
+    lm_report+=" [unread-override-only-dry rc=$lm_unread_legacy_only_rc out=$lm_unread_legacy_only_out]"
+  fi
+fi
+rm -f "$lm_case/getty.d/override.conf"
 
 # Phase-2 blockers abort before Phase-1 mutations in autologin and password modes
 printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"

@@ -58,6 +58,20 @@ DESKTOP_USER=""
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/display-managers.sh"
 
+# Refuse a symlink or non-regular rollback-copy path before replacing $LOGIN_FILE; probe via sudo only when $1 == 1.
+check_pacnew_rollback_copy() {
+  local use_sudo="${1:-0}" rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew"
+  if [[ -L "$rollback_copy" ]] || { [[ $use_sudo -eq 1 ]] && pam_path_needs_sudo "$rollback_copy" 2 && sudo test -L "$rollback_copy"; }; then
+    log "ERROR: $rollback_copy is a symlink; refusing to write rollback copy before changing $LOGIN_FILE."
+    return 1
+  fi
+  if [[ -e "$rollback_copy" && ! -f "$rollback_copy" ]] ||
+    { [[ $use_sudo -eq 1 ]] && pam_path_needs_sudo "$rollback_copy" 2 && sudo test -e "$rollback_copy" && ! sudo test -f "$rollback_copy"; }; then
+    log "ERROR: $rollback_copy is not a regular file; refusing to write rollback copy before changing $LOGIN_FILE."
+    return 1
+  fi
+}
+
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
   local de="$1" no_keyring="$2" keyring="$3" real_user="$4" take_pacnew="${5:-0}"
@@ -69,6 +83,7 @@ preview_pam_only() {
     local takeover_out="" takeover_rc=0
     takeover_out="$(login_pacnew_takeover_check 1)" || takeover_rc=$?
     if [[ $takeover_rc -eq 0 ]]; then
+      check_pacnew_rollback_copy 0 || return 1
       printf 'Would replace %s with %s.pacnew\n' "$LOGIN_FILE" "$LOGIN_FILE"
       PAM_PREVIEW_LOGIN_SRC="${LOGIN_FILE}.pacnew"
       UPDATE_LOGIN_SUM="$(set -o pipefail; read_pam_backup_file "${LOGIN_FILE}.pacnew" 1 2>/dev/null | sha256sum)" || UPDATE_LOGIN_SUM=""
@@ -157,6 +172,7 @@ preview_install() {
   configure_gnome_session_type "$de" "$real_user" 1 "$no_keyring" || return 1
   disable_display_managers 1 || return 1
   if [[ "$install_login" == --autologin ]]; then
+    _login_mode_check_dropin_paths 0 1 || return 1
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
@@ -2410,15 +2426,7 @@ install_main() {
       check_login_pam_edit_dirs || return 1
       check_install_pam_state_target "$PAM_LOGIN_BASE_STATE" || return 1
       check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
-      if [[ -L "$rollback_copy" ]] || { pam_path_needs_sudo "$rollback_copy" 2 && sudo test -L "$rollback_copy"; }; then
-        log "ERROR: $rollback_copy is a symlink; refusing to write rollback copy before changing $LOGIN_FILE."
-        return 1
-      fi
-      if [[ -e "$rollback_copy" && ! -f "$rollback_copy" ]] ||
-        { pam_path_needs_sudo "$rollback_copy" 2 && sudo test -e "$rollback_copy" && ! sudo test -f "$rollback_copy"; }; then
-        log "ERROR: $rollback_copy is not a regular file; refusing to write rollback copy before changing $LOGIN_FILE."
-        return 1
-      fi
+      check_pacnew_rollback_copy 1 || return 1
       pacnew_tmp="$(mktemp)" || return 1
       if ! read_pam_backup_file "${LOGIN_FILE}.pacnew" 0 >"$pacnew_tmp"; then
         rm -f -- "$pacnew_tmp"
