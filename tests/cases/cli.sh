@@ -4928,58 +4928,6 @@ if [[ $pf_km_kxkb_off_rc -ne 0 || "$pf_km_kxkb_off" == *"Console keymap"* ||
   preflight_report+=" [kxkbrc Use=false preflight rc=$pf_km_kxkb_off_rc out=$pf_km_kxkb_off]"
 fi
 
-gsettings_stub_log="$TMP_DIR/gsettings_stub.log"
-for gs_pair in \
-  "de:[('xkb', 'de'), ('xkb', 'us')]" \
-  "us:[('xkb', 'us')]" \
-  "empty:@a(ss) []" \
-  "ibus_fr:[('ibus', 'anthy'), ('xkb', 'fr+oss')]"; do
-  gs_name="${gs_pair%%:*}"
-  gs_val="${gs_pair#*:}"
-  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>"$gsettings_stub_log"
-printf '%s\n' "$gs_val"
-EOF
-  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
-done
-
-for gs_cinn_pair in \
-  "cinnamon_de:[('xkb', 'de'), ('xkb', 'us')]" \
-  "cinnamon_us:[('xkb', 'us')]"; do
-  gs_name="${gs_cinn_pair%%:*}"
-  gs_val="${gs_cinn_pair#*:}"
-  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>"$gsettings_stub_log"
-if [ "\$2" = "org.cinnamon.desktop.input-sources" ]; then
-  printf '%s\n' "$gs_val"
-else
-  printf '%s\n' "@a(ss) []"
-fi
-EOF
-  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
-done
-
-for gs_mate_pair in \
-  "mate_de:['de', 'us']" \
-  "mate_us:['us']" \
-  "mate_de_variant:['de\\tnodeadkeys']" \
-  "mate_empty:@as []"; do
-  gs_name="${gs_mate_pair%%:*}"
-  gs_val="${gs_mate_pair#*:}"
-  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>"$gsettings_stub_log"
-if [ "\$2" = "org.mate.peripherals-keyboard-xkb.kbd" ]; then
-  printf '%s\n' "$gs_val"
-else
-  printf '%s\n' "@a(ss) []"
-fi
-EOF
-  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
-done
-
 : >"$gsettings_stub_log"
 set +e
 pf_km_gs_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \

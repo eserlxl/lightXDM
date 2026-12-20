@@ -593,3 +593,228 @@ EOF
     HYPRLAND_CONF=/nonexistent
   )
 }
+
+# Cross-suite fixtures: several case files read these, so they are built here whatever order run.sh sources
+# the case files in. Each block moved here unchanged from the suite that first built it.
+
+tty1_bin="$TMP_DIR/tty1_bin"
+mkdir -p "$tty1_bin"
+cat >"$tty1_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == 'is-enabled getty@tty1.service' ]]; then
+  printf '%s\n' "$*" >>"$TTY1_CHECK_LOG"
+  printf '%s\n' "$STUB_TTY1_STATE"
+  exit "$STUB_TTY1_RC"
+fi
+echo "systemctl $*" >>"$STUB_LOG"
+case "${1:-}" in
+  list-unit-files) exit 0 ;;
+  is-enabled) echo disabled; exit 1 ;;
+  daemon-reload) exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+tty1_owner_uid="$((EUID == 0 ? 1000 : EUID))"
+cat >"$tty1_bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\$1" == passwd ]] || exit 2
+uid="\$EUID"
+[[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$tty1_owner_uid}"
+[[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$tty1_owner_uid"
+printf '%s:x:%s:%s::%s:/bin/bash\n' "\$2" "\$uid" "\$uid" "\$HOME"
+EOF
+chmod +x "$tty1_bin/systemctl" "$tty1_bin/getent"
+# Exercise the real autologin write path in the fixture even when unshare -r is unavailable.
+sim_autologin="$tty1_bin/enable-autologin.sh"
+sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$sim_autologin"
+ln -s "$REPO_ROOT/lib" "$tty1_bin/lib"
+
+recovery_hint="After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
+
+sudo_fail_dir="$TMP_DIR/sudo_fail"
+mkdir -p "$sudo_fail_dir"
+cat >"$sudo_fail_dir/sudo" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "-n" ]]; then
+  exit 1
+fi
+exec "$@"
+EOF
+chmod +x "$sudo_fail_dir/sudo"
+
+real_test_user="$(command -p id -un)"
+
+sudo_hard_fail_dir="$TMP_DIR/sudo_hard_fail"
+mkdir -p "$sudo_hard_fail_dir"
+cat >"$sudo_hard_fail_dir/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected sudo $*" >>"${STUB_LOG:-/dev/null}"
+exit 1
+EOF
+chmod +x "$sudo_hard_fail_dir/sudo"
+
+no_sudo_path="$TMP_DIR/no_sudo_path"
+mkdir -p "$no_sudo_path"
+grep_bin="$(command -v grep)"
+bash_bin="$(command -v bash)"
+ln -sf "$STUB_BIN/stat" "$no_sudo_path/stat"
+ln -sf "$STUB_BIN/id" "$no_sudo_path/id"
+ln -sf "$(command -v flock)" "$no_sudo_path/flock"
+ln -sf "$grep_bin" "$no_sudo_path/grep"
+ln -sf "$bash_bin" "$no_sudo_path/bash"
+ln -sf "$STUB_BIN/systemctl" "$no_sudo_path/systemctl"
+
+help_home="$TMP_DIR/help_home"
+mkdir -p "$help_home"
+echo "# untouched bash_profile" >"$help_home/.bash_profile"
+echo "# backup bash_profile" >"$help_home/.bash_profile.lightxdm.bak"
+
+uninstall_runner=(bash "$REPO_ROOT/uninstall.sh")
+if [[ $can_unshare -eq 1 ]]; then
+  uninstall_runner=(unshare -r bash "$REPO_ROOT/uninstall.sh")
+fi
+
+custom_template_dir="$TMP_DIR/custom_template"
+mkdir -p "$custom_template_dir"
+cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$custom_template_dir/"
+cp "$custom_template_dir/dotfiles/.xinitrc-i3" "$custom_template_dir/dotfiles/.xinitrc-dwm"
+
+zsh_stub_dir="$TMP_DIR/getent_zsh"
+mkdir -p "$zsh_stub_dir"
+cat >"$zsh_stub_dir/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
+  echo "testuser:x:1000:1000::/home/testuser:/usr/bin/zsh"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$zsh_stub_dir/getent"
+
+bash_stub_dir="$TMP_DIR/getent_bash"
+mkdir -p "$bash_stub_dir"
+cat >"$bash_stub_dir/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
+  echo "testuser:x:1000:1000::/home/testuser:/usr/bin/bash"
+  exit 0
+fi
+exit 2
+EOF
+chmod +x "$bash_stub_dir/getent"
+
+gpg_tty_entry=".config/autostart/lightxdm-gpg-agent-tty.desktop"
+
+de_pkg_specs=(
+  "plasma|plasma-desktop|plasma-desktop konsole dolphin kwallet-pam polkit-kde-agent"
+  "gnome|gnome-shell|gnome-shell gnome-session gnome-control-center nautilus gnome-terminal gnome-keyring"
+  "xfce|xfce4-session|xfce4 xfce4-session xfce4-terminal gnome-keyring polkit-gnome"
+  "lxqt|lxqt-session|lxqt xdg-utils lxterminal gnome-keyring lxqt-policykit"
+  "lxde|lxde-common|lxde-common lxsession lxpanel openbox pcmanfm lxterminal gnome-keyring"
+  "mate|mate-session-manager|mate mate-terminal gnome-keyring"
+  "cinnamon|cinnamon|cinnamon gnome-terminal gnome-keyring"
+  "budgie|budgie-desktop|budgie-desktop gnome-terminal gnome-keyring"
+  "i3|i3-wm|i3 xterm dex gnome-keyring polkit-gnome"
+)
+
+dr_dir="$TMP_DIR/dry_run"
+dr_bin="$dr_dir/bin"
+mkdir -p "$dr_bin"
+cat >"$dr_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_LOG"
+[[ "${1:-}" == -v ]] && exit 0
+exec "$@"
+EOF
+cat >"$dr_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$STUB_LOG"
+case "$1" in
+  list-unit-files)
+    printf '%s\n' 'sddm.service enabled' 'lightdm.service disabled' 'gdm.service static' 'lxdm.service enabled'
+    ;;
+  is-enabled)
+    case "$2" in
+      sddm.service | lxdm.service | getty@tty1.service) echo enabled ;;
+      *) echo disabled; exit 1 ;;
+    esac
+    ;;
+  disable) exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$dr_bin/sudo" "$dr_bin/systemctl"
+
+ck_dir="$TMP_DIR/check-keyring"
+mkdir -p "$ck_dir/bin" "$ck_dir/home"
+cat >"$ck_dir/bin/busctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$KEYRING_CHECK_LOG"
+case "$KEYRING_CHECK_RESULT" in
+  unlocked) echo 'b false' ;;
+  locked) echo 'b true' ;;
+  unavailable) echo 'Unknown object' >&2; exit 1 ;;
+  unexpected) echo 's unexpected' ;;
+  empty) exit 0 ;;
+esac
+EOF
+chmod +x "$ck_dir/bin/busctl"
+
+ck_root_runner=()
+if [[ $EUID -ne 0 ]]; then
+  ck_root_runner=(unshare -r)
+fi
+
+gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
+
+gsettings_stub_log="$TMP_DIR/gsettings_stub.log"
+for gs_pair in \
+  "de:[('xkb', 'de'), ('xkb', 'us')]" \
+  "us:[('xkb', 'us')]" \
+  "empty:@a(ss) []" \
+  "ibus_fr:[('ibus', 'anthy'), ('xkb', 'fr+oss')]"; do
+  gs_name="${gs_pair%%:*}"
+  gs_val="${gs_pair#*:}"
+  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
+printf '%s\n' "$gs_val"
+EOF
+  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
+done
+
+for gs_cinn_pair in \
+  "cinnamon_de:[('xkb', 'de'), ('xkb', 'us')]" \
+  "cinnamon_us:[('xkb', 'us')]"; do
+  gs_name="${gs_cinn_pair%%:*}"
+  gs_val="${gs_cinn_pair#*:}"
+  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
+if [ "\$2" = "org.cinnamon.desktop.input-sources" ]; then
+  printf '%s\n' "$gs_val"
+else
+  printf '%s\n' "@a(ss) []"
+fi
+EOF
+  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
+done
+
+for gs_mate_pair in \
+  "mate_de:['de', 'us']" \
+  "mate_us:['us']" \
+  "mate_de_variant:['de\\tnodeadkeys']" \
+  "mate_empty:@as []"; do
+  gs_name="${gs_mate_pair%%:*}"
+  gs_val="${gs_mate_pair#*:}"
+  cat >"$TMP_DIR/gsettings_stub_$gs_name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$gsettings_stub_log"
+if [ "\$2" = "org.mate.peripherals-keyboard-xkb.kbd" ]; then
+  printf '%s\n' "$gs_val"
+else
+  printf '%s\n' "@a(ss) []"
+fi
+EOF
+  chmod +x "$TMP_DIR/gsettings_stub_$gs_name"
+done

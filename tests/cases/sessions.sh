@@ -3036,17 +3036,6 @@ fi
 # Case 61: install_packages and detect_de cover all nine desktops' package lists and detection pairs
 expected_base_pkgs="xorg-server xorg-xinit udisks2 polkit gvfs gvfs-mtp gvfs-gphoto2 gvfs-afc"
 expected_wayland_base_pkgs="udisks2 polkit gvfs gvfs-mtp gvfs-gphoto2 gvfs-afc"
-de_pkg_specs=(
-  "plasma|plasma-desktop|plasma-desktop konsole dolphin kwallet-pam polkit-kde-agent"
-  "gnome|gnome-shell|gnome-shell gnome-session gnome-control-center nautilus gnome-terminal gnome-keyring"
-  "xfce|xfce4-session|xfce4 xfce4-session xfce4-terminal gnome-keyring polkit-gnome"
-  "lxqt|lxqt-session|lxqt xdg-utils lxterminal gnome-keyring lxqt-policykit"
-  "lxde|lxde-common|lxde-common lxsession lxpanel openbox pcmanfm lxterminal gnome-keyring"
-  "mate|mate-session-manager|mate mate-terminal gnome-keyring"
-  "cinnamon|cinnamon|cinnamon gnome-terminal gnome-keyring"
-  "budgie|budgie-desktop|budgie-desktop gnome-terminal gnome-keyring"
-  "i3|i3-wm|i3 xterm dex gnome-keyring polkit-gnome"
-)
 
 for wl_pkg_de in plasma gnome budgie; do
   wl_pkg_list="$(list_packages "$wl_pkg_de")"
@@ -5137,34 +5126,6 @@ for lp_bad_case in custom custom-no-packages unknown empty; do
 done
 
 # Dry-run resolves the same destinations as a real install without changing its inputs.
-dr_dir="$TMP_DIR/dry_run"
-dr_bin="$dr_dir/bin"
-mkdir -p "$dr_bin"
-cat >"$dr_bin/sudo" <<'EOF'
-#!/usr/bin/env bash
-echo "sudo $*" >>"$STUB_LOG"
-[[ "${1:-}" == -v ]] && exit 0
-exec "$@"
-EOF
-cat >"$dr_bin/systemctl" <<'EOF'
-#!/usr/bin/env bash
-echo "systemctl $*" >>"$STUB_LOG"
-case "$1" in
-  list-unit-files)
-    printf '%s\n' 'sddm.service enabled' 'lightdm.service disabled' 'gdm.service static' 'lxdm.service enabled'
-    ;;
-  is-enabled)
-    case "$2" in
-      sddm.service | lxdm.service | getty@tty1.service) echo enabled ;;
-      *) echo disabled; exit 1 ;;
-    esac
-    ;;
-  disable) exit 0 ;;
-  *) exit 1 ;;
-esac
-EOF
-chmod +x "$dr_bin/sudo" "$dr_bin/systemctl"
-
 # Invalid backend options must stop before privilege checks or any changes.
 kr_reject_dir="$dr_dir/keyring-validation"
 mkdir -p "$kr_reject_dir/home/.config/lightxdm" "$kr_reject_dir/system"
@@ -5232,21 +5193,6 @@ for kr_reject_case in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 builti
 done
 
 # --check-keyring reads only the user's existing collection, without service activation.
-ck_dir="$TMP_DIR/check-keyring"
-mkdir -p "$ck_dir/bin" "$ck_dir/home"
-cat >"$ck_dir/bin/busctl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$KEYRING_CHECK_LOG"
-case "$KEYRING_CHECK_RESULT" in
-  unlocked) echo 'b false' ;;
-  locked) echo 'b true' ;;
-  unavailable) echo 'Unknown object' >&2; exit 1 ;;
-  unexpected) echo 's unexpected' ;;
-  empty) exit 0 ;;
-esac
-EOF
-chmod +x "$ck_dir/bin/busctl"
-
 if [[ $EUID -eq 0 ]]; then
   skip "--check-keyring session results (requires a non-root user)"
 else
@@ -5515,10 +5461,6 @@ for ck_help_order in "--check-keyring gnome --help" "--help --check-keyring gnom
   fi
 done
 
-ck_root_runner=()
-if [[ $EUID -ne 0 ]]; then
-  ck_root_runner=(unshare -r)
-fi
 if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
   skip "--check-keyring refuses root (unshare -r unavailable)"
 else

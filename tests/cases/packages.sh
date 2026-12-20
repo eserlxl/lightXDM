@@ -6,7 +6,7 @@
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
 # main --no-packages --de plasma stops in check_session_commands before copy_dotfiles when startplasma-wayland is missing
-wl_incomplete_root="$wl_chk_dir/incomplete_root"
+wl_incomplete_root="$TMP_DIR/wayland_check_cmd/incomplete_root"
 mkdir -p "$wl_incomplete_root/usr/lib"
 printf '#!/bin/bash\nexit 0\n' >"$wl_incomplete_root/usr/lib/plasma-dbus-run-session-if-needed"
 chmod 755 "$wl_incomplete_root/usr/lib/plasma-dbus-run-session-if-needed"
@@ -517,7 +517,6 @@ fi
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
 write_stock_login
 cp "$LOGIN_FILE" "$TMP_DIR/gnome-original"
-gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
 gnome_user='Test_i.9-user'
 cat >"$TMP_DIR/gnome-expected" <<EOF
 #%PAM-1.0
@@ -3467,7 +3466,6 @@ if [[ $status -ne 0 || $pam_rc -ne 0 || $pam_nk2_rc -ne 0 || $upd_rc -ne 0 ||
 fi
 # --update leaves out a GNOME block the user removed (from an edited file, or back to the original) and
 # puts it back into a file a .pacnew merge replaced; an explicit install still adds it.
-gnome_marker='# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)'
 gnome_report=""
 printf 'de=gnome\nno_packages=1\n' >"$update_choices"
 rm -f -- "$update_record" "$update_base"

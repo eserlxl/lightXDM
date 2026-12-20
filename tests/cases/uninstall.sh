@@ -6,38 +6,8 @@
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
 # Check the unit-file state and the query status independently on each handover path.
-tty1_bin="$TMP_DIR/tty1_bin"
 tty1_home="$TMP_DIR/tty1_home"
-mkdir -p "$tty1_bin" "$tty1_home"
-cat >"$tty1_bin/systemctl" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$*" == 'is-enabled getty@tty1.service' ]]; then
-  printf '%s\n' "$*" >>"$TTY1_CHECK_LOG"
-  printf '%s\n' "$STUB_TTY1_STATE"
-  exit "$STUB_TTY1_RC"
-fi
-echo "systemctl $*" >>"$STUB_LOG"
-case "${1:-}" in
-  list-unit-files) exit 0 ;;
-  is-enabled) echo disabled; exit 1 ;;
-  daemon-reload) exit 0 ;;
-  *) exit 1 ;;
-esac
-EOF
-tty1_owner_uid="$((EUID == 0 ? 1000 : EUID))"
-cat >"$tty1_bin/getent" <<EOF
-#!/usr/bin/env bash
-[[ "\$1" == passwd ]] || exit 2
-uid="\$EUID"
-[[ \$uid -ne 0 ]] || uid="\${SUDO_UID:-$tty1_owner_uid}"
-[[ "\$uid" =~ ^[1-9][0-9]*\$ ]] || uid="$tty1_owner_uid"
-printf '%s:x:%s:%s::%s:/bin/bash\n' "\$2" "\$uid" "\$uid" "\$HOME"
-EOF
-chmod +x "$tty1_bin/systemctl" "$tty1_bin/getent"
-# Exercise the real autologin write path in the fixture even when unshare -r is unavailable.
-sim_autologin="$tty1_bin/enable-autologin.sh"
-sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$sim_autologin"
-ln -s "$REPO_ROOT/lib" "$tty1_bin/lib"
+mkdir -p "$tty1_home"
 while IFS='|' read -r tty1_state tty1_rc tty1_problem tty1_advice; do
   tty1_case="${tty1_state:-empty}, exit $tty1_rc"
   tty1_env=(STUB_TTY1_STATE="$tty1_state" STUB_TTY1_RC="$tty1_rc" TTY1_CHECK_LOG="$TMP_DIR/tty1-check.log"
@@ -321,7 +291,6 @@ fi
 
 # A failure at any install step reports only completed steps and preserves status.
 completed_install_steps=()
-recovery_hint="After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
 for failed_install_step in install_packages copy_dotfiles configure_pam configure_gnome_session_type disable_display_managers; do
   for failed_install_status in 1 23; do
     : >"$STUB_LOG"
@@ -368,17 +337,6 @@ fi
 
 # Case 10: main fails with clear error when sudo -v fails. The stub id puts the user in wheel, so
 # only the visudo hint applies: the usermod hint is for users outside wheel.
-sudo_fail_dir="$TMP_DIR/sudo_fail"
-mkdir -p "$sudo_fail_dir"
-cat >"$sudo_fail_dir/sudo" <<'EOF'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "-v" || "${1:-}" == "-n" ]]; then
-  exit 1
-fi
-exec "$@"
-EOF
-chmod +x "$sudo_fail_dir/sudo"
-
 : >"$STUB_LOG"
 set +e
 output="$(run_main_with_stubs "$sudo_fail_dir" 2>&1)"
@@ -901,7 +859,6 @@ else
 fi
 
 # Case 12: enable-autologin.sh requires exactly one argument
-real_test_user="$(command -p id -un)"
 if [[ $can_unshare -eq 0 ]]; then
   skip "enable-autologin.sh requires exactly one argument (unshare -r unavailable)"
 else
@@ -2340,14 +2297,6 @@ fi
 # Case 25: copy_dotfiles writes dotfiles to HOME without invoking sudo
 no_sudo_home="$TMP_DIR/home_no_sudo"
 mkdir -p "$no_sudo_home"
-sudo_hard_fail_dir="$TMP_DIR/sudo_hard_fail"
-mkdir -p "$sudo_hard_fail_dir"
-cat >"$sudo_hard_fail_dir/sudo" <<'EOF'
-#!/usr/bin/env bash
-echo "unexpected sudo $*" >>"${STUB_LOG:-/dev/null}"
-exit 1
-EOF
-chmod +x "$sudo_hard_fail_dir/sudo"
 
 : >"$STUB_LOG"
 set +e
@@ -2370,17 +2319,6 @@ else
 fi
 
 # Case 26: main prints check_root message when sudo is not installed
-no_sudo_path="$TMP_DIR/no_sudo_path"
-mkdir -p "$no_sudo_path"
-grep_bin="$(command -v grep)"
-bash_bin="$(command -v bash)"
-ln -sf "$STUB_BIN/stat" "$no_sudo_path/stat"
-ln -sf "$STUB_BIN/id" "$no_sudo_path/id"
-ln -sf "$(command -v flock)" "$no_sudo_path/flock"
-ln -sf "$grep_bin" "$no_sudo_path/grep"
-ln -sf "$bash_bin" "$no_sudo_path/bash"
-ln -sf "$STUB_BIN/systemctl" "$no_sudo_path/systemctl"
-
 : >"$STUB_LOG"
 set +e
 output="$(
@@ -2617,10 +2555,6 @@ else
 fi
 
 # Case 31: install.sh and uninstall.sh handle -h/--help (exit 0) and unknown args (exit 1) with no side effects
-help_home="$TMP_DIR/help_home"
-mkdir -p "$help_home"
-echo "# untouched bash_profile" >"$help_home/.bash_profile"
-echo "# backup bash_profile" >"$help_home/.bash_profile.lightxdm.bak"
 echo "# untouched login" >"$LOGIN_FILE"
 echo "# backup login" >"${LOGIN_FILE}.lightxdm.bak"
 help_dir="$TMP_DIR/help_getty.d"
@@ -2665,11 +2599,6 @@ if [[ $status -eq 1 && "$output" == *"Unknown option: --unknown"* && "$output" =
   pass "install.sh rejects unknown argument with usage and exits 1"
 else
   fail "install.sh --unknown (status=$status, output=$output, log=$log_content)"
-fi
-
-uninstall_runner=(bash "$REPO_ROOT/uninstall.sh")
-if [[ $can_unshare -eq 1 ]]; then
-  uninstall_runner=(unshare -r bash "$REPO_ROOT/uninstall.sh")
 fi
 
 for flag in --help -h; do

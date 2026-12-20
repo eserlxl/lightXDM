@@ -362,10 +362,6 @@ else
 fi
 
 # Case 43a: custom session templates work with --no-packages in either option order
-custom_template_dir="$TMP_DIR/custom_template"
-mkdir -p "$custom_template_dir"
-cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$custom_template_dir/"
-cp "$custom_template_dir/dotfiles/.xinitrc-i3" "$custom_template_dir/dotfiles/.xinitrc-dwm"
 for custom_order in packages-first de-first; do
   custom_args=(--no-packages --de dwm)
   if [[ "$custom_order" == "de-first" ]]; then
@@ -613,6 +609,9 @@ else
   fail "copy_dotfiles post-install edits preservation"
 fi
 
+# The rollback paths of tests/cases/uninstall.sh Case 17, which also builds what they hold.
+uninstall_dir="$TMP_DIR/uninstall"
+uninstall_polkit="$uninstall_dir/49-nopasswd.rules"
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh saves post-install edits to .lightxdm-edited before restoring backup (unshare -r unavailable)"
 else
@@ -848,18 +847,6 @@ else
 fi
 
 # Case 47: main warns when login shell is not bash (zsh, fish) and leaves bash output unchanged
-zsh_stub_dir="$TMP_DIR/getent_zsh"
-mkdir -p "$zsh_stub_dir"
-cat >"$zsh_stub_dir/getent" <<'EOF'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
-  echo "testuser:x:1000:1000::/home/testuser:/usr/bin/zsh"
-  exit 0
-fi
-exit 2
-EOF
-chmod +x "$zsh_stub_dir/getent"
-
 fish_stub_dir="$TMP_DIR/getent_fish"
 mkdir -p "$fish_stub_dir"
 cat >"$fish_stub_dir/getent" <<'EOF'
@@ -871,18 +858,6 @@ fi
 exit 2
 EOF
 chmod +x "$fish_stub_dir/getent"
-
-bash_stub_dir="$TMP_DIR/getent_bash"
-mkdir -p "$bash_stub_dir"
-cat >"$bash_stub_dir/getent" <<'EOF'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "passwd" && "${2:-}" == "testuser" ]]; then
-  echo "testuser:x:1000:1000::/home/testuser:/usr/bin/bash"
-  exit 0
-fi
-exit 2
-EOF
-chmod +x "$bash_stub_dir/getent"
 
 set +e
 out_zsh="$(USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
@@ -2444,7 +2419,6 @@ else
 fi
 
 # Case 52b: the gpg-agent autostart entry installs on every desktop, reinstalls cleanly, and uninstall removes or saves it
-gpg_tty_entry=".config/autostart/lightxdm-gpg-agent-tty.desktop"
 gpg_tty_dir="$TMP_DIR/gpg_tty_entry"
 for gpg_tty_de in xfce plasma; do
   gpg_tty_home="$gpg_tty_dir/home_$gpg_tty_de"
