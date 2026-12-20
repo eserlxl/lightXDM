@@ -30,7 +30,7 @@ Options:
                      cannot combine with --non-interactive)
   -h, --help         show this help
 EOF
-      exit 0
+      exit
       ;;
     --dry-run | --non-interactive | --update) ;;
     --dotfile-updates) expect_dotfile_action=1 ;;

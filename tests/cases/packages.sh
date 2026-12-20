@@ -2779,6 +2779,306 @@ if [[ -z "$launcher_report" ]]; then
 else
   fail "package launchers:$launcher_report"
 fi
+# Packaged launcher output controls and stdout /dev/full write-error propagation for all four bin/
+# --help paths (lightxdm-install, lightxdm-update including after a valid --dotfile-updates action,
+# lightxdm-uninstall, lightxdm-autologin) plus lightxdm-autologin --status --json and
+# lightxdm-uninstall --keyring-only --dry-run --json.
+launcher_output_case() (
+  local mode="$1"
+  local root="$TMP_DIR/launcher_output"
+  local home="$root/home"
+  local xdg_config="$root/xdg/config"
+  local xdg_state="$root/xdg/state"
+  local xdg_data="$root/xdg/data"
+  local xdg_runtime="$root/xdg/runtime"
+  local bin="$root/bin"
+  local etc="$root/etc"
+  local owner_file="$etc/lightxdm/owner-uid"
+  local login_file="$etc/pam.d/login"
+  local gnome_conf="$etc/lightxdm/gnome-session-type.conf"
+  local pam_keyring_state="$etc/lightxdm/pam-keyring"
+  local pam_login_base="$etc/lightxdm/pam-login-base"
+  local dm_state_file="$etc/lightxdm/disabled-display-managers"
+  local dm_link="$etc/systemd/system/display-manager.service"
+  local unit_dirs="$etc/systemd/system"
+  local systemd_run_dir="$root/run/systemd"
+  local polkit_rule="$etc/polkit-1/rules.d/49-nopasswd.rules"
+  local getty_dir="$etc/systemd/system/getty@tty1.service.d"
+  local logs="$root/logs"
+  local sudo_log="$logs/sudo.log"
+  local journal_log="$logs/journalctl.log"
+  local stub_log="$logs/stub.log"
+  local out_file="$logs/case.out"
+  local err_file="$logs/case.err"
+  local owner_uid=$((EUID == 0 ? 1000 : EUID))
+  local before_snapshot="" after_snapshot="" update_help_ref="" report=""
+  local row="" launcher="" args_str="" kind=""
+  local out_text="" err_text="" rc=0
+  local -a args=()
+
+  rm -rf -- "$root" || return 1
+  mkdir -p \
+    "$home" \
+    "$xdg_config" "$xdg_state" "$xdg_data" "$xdg_runtime" \
+    "$bin" \
+    "$etc/pam.d" "$etc/lightxdm" "$etc/polkit-1/rules.d" "$getty_dir" \
+    "$systemd_run_dir" \
+    "$logs" || return 1
+  chmod 700 "$xdg_runtime" || return 1
+  chmod 755 "$etc/lightxdm" || return 1
+  printf '%s\n' "$owner_uid" >"$owner_file" || return 1
+  chmod 644 "$owner_file" || return 1
+  printf '%s\n' \
+    '#%PAM-1.0' \
+    'auth       include      system-local-login' \
+    'session    include      system-local-login' >"${login_file}.lightxdm.bak" || return 1
+  printf '%s\n' \
+    '#%PAM-1.0' \
+    'auth       include      system-local-login' \
+    'session    include      system-local-login' \
+    'auth       optional   pam_gnome_keyring.so' \
+    'session    optional   pam_gnome_keyring.so auto_start' >"$login_file" || return 1
+  printf 'gnome\n' >"$pam_keyring_state" || return 1
+  # shellcheck disable=SC2016  # $TERM is literal systemd drop-in syntax
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+    >"$getty_dir/lightxdm-autologin.conf" || return 1
+
+  cat >"$bin/sudo" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"${LAUNCHER_SUDO_LOG:?}"
+exit 99
+EOF
+  cat >"$bin/getent" <<'EOF' || return 1
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd ]]; then
+  case "${2:-}" in
+    testuser | "${LAUNCHER_OWNER_UID:?}")
+      printf 'testuser:x:%s:1000::%s:/bin/bash\n' "$LAUNCHER_OWNER_UID" "$HOME"
+      exit 0
+      ;;
+  esac
+fi
+exit 2
+EOF
+  cat >"$bin/chage" <<'EOF' || return 1
+#!/usr/bin/env bash
+exit 1
+EOF
+  cat >"$bin/id" <<'EOF' || return 1
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) printf 'testuser\n' ;;
+  -gn) printf 'users\n' ;;
+  -nG) printf 'users wheel\n' ;;
+  *) printf '%s\n' "${LAUNCHER_OWNER_UID:?}" ;;
+esac
+EOF
+  cat >"$bin/journalctl" <<'EOF' || return 1
+#!/usr/bin/env bash
+printf 'journalctl %s\n' "$*" >>"${LAUNCHER_JOURNAL_LOG:?}"
+exit 99
+EOF
+  chmod +x "$bin/sudo" "$bin/getent" "$bin/chage" "$bin/id" "$bin/journalctl" || return 1
+
+  snapshot_state() (
+    local entry="" mode_bits=""
+    cd "$root" &&
+      LC_ALL=C find home xdg etc -print0 | LC_ALL=C sort -z |
+      while IFS= read -r -d '' entry; do
+        if [[ -L "$entry" ]]; then
+          printf 'LINK %s -> %s\n' "$entry" "$(readlink -- "$entry")"
+        elif [[ -f "$entry" ]]; then
+          mode_bits="$(command -p stat -c '%a' -- "$entry")"
+          printf 'FILE %s ' "$mode_bits"
+          sha256sum -- "$entry"
+        else
+          mode_bits="$(command -p stat -c '%a' -- "$entry")"
+          printf 'DIR %s %s\n' "$mode_bits" "$entry"
+        fi
+      done
+  )
+
+  run_launcher() (
+    local cmd="$1"
+    shift
+    cd / &&
+      env \
+        -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u GNUPGHOME -u BASH_ENV \
+        HOME="$home" \
+        TARGET_HOME="$home" \
+        USER="testuser" \
+        XDG_CONFIG_HOME="$xdg_config" \
+        XDG_STATE_HOME="$xdg_state" \
+        XDG_DATA_HOME="$xdg_data" \
+        XDG_RUNTIME_DIR="$xdg_runtime" \
+        PATH="$bin:$STUB_BIN:$PATH" \
+        LIGHTXDM_DIR="$REPO_ROOT" \
+        STUB_LOG="$stub_log" \
+        LAUNCHER_SUDO_LOG="$sudo_log" \
+        LAUNCHER_JOURNAL_LOG="$journal_log" \
+        LAUNCHER_OWNER_UID="$owner_uid" \
+        MACHINE_OWNER_FILE="$owner_file" \
+        LOGIN_FILE="$login_file" \
+        GNOME_SESSION_TYPE_DEST="$gnome_conf" \
+        PAM_KEYRING_STATE="$pam_keyring_state" \
+        PAM_LOGIN_BASE_STATE="$pam_login_base" \
+        DM_STATE_FILE="$dm_state_file" \
+        DISPLAY_MANAGER_LINK="$dm_link" \
+        SYSTEMD_UNIT_DIRS="$unit_dirs" \
+        SYSTEMD_RUN_DIR="$systemd_run_dir" \
+        POLKIT_RULE="$polkit_rule" \
+        OVERRIDE_DIR="$getty_dir" \
+        AUTOLOGIN_DROPIN_DIR="$getty_dir" \
+        "$REPO_ROOT/bin/$cmd" "$@" </dev/null
+  )
+
+  before_snapshot="$(snapshot_state)" || return 1
+  for row in \
+    "lightxdm-install|--help|install-help" \
+    "lightxdm-update|--help|update-help" \
+    "lightxdm-update|--dotfile-updates accept --help|update-help" \
+    "lightxdm-update|--dry-run --dotfile-updates diff --help|update-help" \
+    "lightxdm-uninstall|--help|uninstall-help" \
+    "lightxdm-autologin|--help|autologin-help" \
+    "lightxdm-autologin|--status --json|autologin-json" \
+    "lightxdm-uninstall|--keyring-only --dry-run --json|uninstall-json"; do
+    IFS='|' read -r launcher args_str kind <<<"$row"
+    read -r -a args <<<"$args_str"
+    : >"$sudo_log"
+    : >"$journal_log"
+    : >"$stub_log"
+    : >"$out_file"
+    : >"$err_file"
+    rc=0
+
+    if [[ "$mode" == controls ]]; then
+      run_launcher "$launcher" "${args[@]}" >"$out_file" 2>"$err_file" || rc=$?
+      out_text="$(<"$out_file")"
+      err_text="$(<"$err_file")"
+      if [[ $rc -ne 0 || -n "$err_text" ]]; then
+        report+=" [control $launcher $args_str: rc=$rc err=$err_text out=$out_text]"
+      else
+        case "$kind" in
+          install-help)
+            if [[ "$out_text" != *"Usage: bash $REPO_ROOT/install.sh "* ]]; then
+              report+=" [control $launcher $args_str: unexpected help]"
+            fi
+            ;;
+          update-help)
+            if [[ "$out_text" != *"Usage: lightxdm-update [-h|--help] [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]"* ||
+              "$out_text" == *"Usage: bash"* ]]; then
+              report+=" [control $launcher $args_str: unexpected update help]"
+            elif [[ -z "$update_help_ref" ]]; then
+              update_help_ref="$out_text"
+            elif [[ "$out_text" != "$update_help_ref" ]]; then
+              report+=" [control $launcher $args_str: diverged from lightxdm-update --help]"
+            fi
+            ;;
+          uninstall-help)
+            if [[ "$out_text" != *"Usage: sudo bash $REPO_ROOT/uninstall.sh "* ]]; then
+              report+=" [control $launcher $args_str: unexpected help]"
+            fi
+            ;;
+          autologin-help)
+            if [[ "$out_text" != *"Usage: sudo bash $REPO_ROOT/enable-autologin.sh "* ]]; then
+              report+=" [control $launcher $args_str: unexpected help]"
+            fi
+            ;;
+          autologin-json)
+            if command -v python3 >/dev/null 2>&1; then
+              if ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+getty_dir, login_file = sys.argv[2], sys.argv[3]
+assert d["mode"] == "autologin-status", d
+assert d["state"] == "enabled", d
+assert d["user"] == "testuser", d
+assert d["file"] == f"{getty_dir}/lightxdm-autologin.conf", d
+assert d["override_dir"] == getty_dir, d
+assert d["login_file"] == login_file, d
+assert d["keyring_configured"] is True, d
+assert d["dropin_files"] == [f"{getty_dir}/lightxdm-autologin.conf"], d
+assert any("PAM keyring unlock is configured" in w for w in d["warnings"]), d
+assert d["notes"] == [], d
+' "$out_text" "$getty_dir" "$login_file"; then
+                report+=" [control $launcher $args_str: invalid JSON out=$out_text]"
+              fi
+            elif ! grep -Fq '"mode": "autologin-status"' "$out_file" ||
+              ! grep -Fq '"state": "enabled"' "$out_file" ||
+              ! grep -Fq '"user": "testuser"' "$out_file" ||
+              ! grep -Fq '"keyring_configured": true' "$out_file"; then
+              report+=" [control $launcher $args_str: missing JSON fields out=$out_text]"
+            fi
+            ;;
+          uninstall-json)
+            if command -v python3 >/dev/null 2>&1; then
+              if ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+owner_uid = int(sys.argv[2])
+login_file, keyring_state, getty_dir, dm_state = sys.argv[3:7]
+assert d["mode"] == "uninstall-dry-run", d
+assert d["keyring_only"] is True, d
+assert d["machine_owner_uid"] == owner_uid, d
+assert d["target_home"] is None, d
+assert d["login_file"] == login_file, d
+assert d["needs_root"] is False, d
+assert d["pam"]["status"] == "restore-from-backup", d
+assert d["pam"]["lightxdm_lines_to_remove"] == 2, d
+assert d["pam"]["keep_backup"] is False, d
+assert d["pam_keyring_state"] == {"path": keyring_state, "status": "remove"}, d
+assert d["autologin"]["override_dir"] == getty_dir, d
+assert d["autologin"]["status"] == "kept-keyring-only", d
+assert d["autologin"]["recommended_command"] is None, d
+assert d["display_managers"]["state_file"] == dm_state, d
+assert d["display_managers"]["status"] == "kept-keyring-only", d
+' "$out_text" "$owner_uid" "$login_file" "$pam_keyring_state" "$getty_dir" "$dm_state_file"; then
+                report+=" [control $launcher $args_str: invalid JSON out=$out_text]"
+              fi
+            elif ! grep -Fq '"mode": "uninstall-dry-run"' "$out_file" ||
+              ! grep -Fq '"keyring_only": true' "$out_file" ||
+              ! grep -Fq '"status": "restore-from-backup"' "$out_file" ||
+              ! grep -Fq '"status": "remove"' "$out_file"; then
+              report+=" [control $launcher $args_str: missing JSON fields out=$out_text]"
+            fi
+            ;;
+        esac
+      fi
+    else
+      run_launcher "$launcher" "${args[@]}" >/dev/full 2>"$err_file" || rc=$?
+      if [[ $rc -eq 0 ]]; then
+        report+=" [$launcher $args_str: exited 0 with stdout on /dev/full]"
+      fi
+    fi
+
+    if [[ -s "$sudo_log" || -s "$journal_log" || -s "$stub_log" ]]; then
+      report+=" [$launcher $args_str ($mode): unexpected tool call sudo=$(<"$sudo_log") journal=$(<"$journal_log") stub=$(<"$stub_log")]"
+    fi
+    after_snapshot="$(snapshot_state)" || return 1
+    if [[ "$after_snapshot" != "$before_snapshot" ]]; then
+      report+=" [$launcher $args_str ($mode): modified fixture configuration]"
+    fi
+  done
+
+  if [[ -n "$report" ]]; then
+    printf '%s\n' "$report"
+    return 1
+  fi
+)
+if launcher_ctrl_out="$(launcher_output_case controls 2>&1)"; then
+  pass "packaged launchers (lightxdm-install, lightxdm-update, lightxdm-uninstall, lightxdm-autologin) --help, --status --json, and --keyring-only --dry-run --json controls succeed without sudo or state changes"
+else
+  fail "packaged launcher output controls (output=$launcher_ctrl_out)"
+fi
+if [[ ! -w /dev/full ]]; then
+  skip "packaged launcher stdout write-error checks (/dev/full unavailable)"
+elif launcher_full_out="$(launcher_output_case devfull 2>&1)"; then
+  pass "packaged launchers (lightxdm-install, lightxdm-update, lightxdm-uninstall, lightxdm-autologin) --help, --status --json, and --keyring-only --dry-run --json exit non-zero when stdout fails (/dev/full) without sudo or state changes"
+else
+  fail "packaged launcher stdout write-error checks (output=$launcher_full_out)"
+fi
+rm -rf -- "$TMP_DIR/launcher_output"
+unset -f launcher_output_case
 # The pacman hook's note prints only while a login.pacnew and lightXDM's keyring record or GNOME session-type config exist,
 # stays read-only and independent of user home directories, and qualifies --no-keyring takeover when a keyring record exists.
 note_dir="$TMP_DIR/pacnew_note"
