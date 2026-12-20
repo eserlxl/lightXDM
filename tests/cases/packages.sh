@@ -3590,18 +3590,39 @@ fi
 # The same Plasma launcher can be a rollback from GNOME, an unchanged install, or a legacy copy.
 check_wayland_update() (
   local installed_de="$1" live_de="$2" mode="$3" expected_status="$4"
-  export HOME="$TMP_DIR/update_wayland_${installed_de}_${live_de}_${mode}"
-  local target="$HOME/.wayland-session" templates="$REPO_ROOT/dotfiles"
-  local source="$HOME/.config/lightxdm/.wayland-session-gnome" live="$templates/.wayland-session-$live_de"
+  local base_home="$TMP_DIR/update_wayland_${installed_de}_${live_de}_${mode}"
+  local templates="$REPO_ROOT/dotfiles"
+  local live="$templates/.wayland-session-$live_de"
+  local source_sum=""
+  source_sum="$(sha256sum <"$templates/.wayland-session-gnome")" || return 1
+  source_sum="${source_sum%% *}"
+
+  stage_wayland_home() {
+    local home="$1" target="$1/.wayland-session" source="$1/.config/lightxdm/.wayland-session-gnome"
+    rm -rf -- "$home" || return 1
+    export HOME="$home"
+    # The installer gives the launcher execute permission even when its source lacks it.
+    install -Dm644 "$templates/.wayland-session-gnome" "$source" || return 1
+    # Even the legacy case has an installed-dotfiles record for a different path.
+    copy_dotfile 0 644 "$templates/.bash_profile" "$HOME/.bash_profile" || return 1
+    if [[ "$installed_de" != none ]]; then
+      copy_dotfile 0 755 "$templates/.wayland-session-$installed_de" "$target" || return 1
+    fi
+    install -m "$mode" "$live" "$target" || return 1
+  }
+
+  check_wayland_markers() {
+    local target="$1"
+    if [[ "$installed_de" != none ]]; then
+      [[ -f "$target.lightxdm.absent" && ! -e "$target.lightxdm.bak" ]]
+    else
+      [[ ! -e "$target.lightxdm.absent" && ! -e "$target.lightxdm.bak" ]]
+    fi
+  }
+
+  stage_wayland_home "$base_home" || return 1
+  local target="$HOME/.wayland-session" source="$HOME/.config/lightxdm/.wayland-session-gnome"
   local candidate="$target.lightxdm-new" preview status_line before expected_line="Dotfile: $target"
-  # The installer gives the launcher execute permission even when its source lacks it.
-  install -Dm644 "$templates/.wayland-session-gnome" "$source" || return 1
-  # Even the legacy case has an installed-dotfiles record for a different path.
-  copy_dotfile 0 644 "$templates/.bash_profile" "$HOME/.bash_profile" || return 1
-  if [[ "$installed_de" != none ]]; then
-    copy_dotfile 0 755 "$templates/.wayland-session-$installed_de" "$target" || return 1
-  fi
-  install -m "$mode" "$live" "$target" || return 1
   before="$(recorded_dotfile_sum "$target")"
   # shellcheck disable=SC2034  # read by the sourced install.sh functions
   UPDATE_RUN=1
@@ -3617,13 +3638,71 @@ check_wayland_update() (
   else
     cmp -s "$source" "$target" && [[ -x "$target" && ! -e "$candidate" ]] || return 1
   fi
-  [[ "$status_line" == "  $target: $expected_status" ]] && grep -Fxq -- "$expected_line" <<<"$preview"
+  [[ "$status_line" == "  $target: $expected_status" ]] && grep -Fxq -- "$expected_line" <<<"$preview" || return 1
+
+  # Verify dry-run acceptance, live acceptance, and interactive adoption (including a pre-existing edited copy).
+  local action_mode accept_preview expected_adopt edited_copy prior_copy=""
+  for action_mode in accept accept-numbered interactive interactive-numbered; do
+    UPDATE_RUN=0
+    stage_wayland_home "${base_home}_${action_mode}" || return 1
+    target="$HOME/.wayland-session"
+    source="$HOME/.config/lightxdm/.wayland-session-gnome"
+    candidate="$target.lightxdm-new"
+    before="$(recorded_dotfile_sum "$target")"
+    if [[ "$expected_status" == modified ]]; then
+      UPDATE_RUN=1
+      copy_dotfiles gnome || return 1
+      UPDATE_RUN=0
+      expected_adopt="Would adopt $candidate -> $target (mode 755; preserving existing file before replacing)"
+    else
+      install -m 755 "$source" "$candidate" || return 1
+      expected_adopt="Would adopt $candidate -> $target (mode 755) and remove $candidate"
+    fi
+    edited_copy="$target.lightxdm-edited"
+    prior_copy=""
+    if [[ "$action_mode" == *-numbered ]]; then
+      prior_copy="$target.lightxdm-edited"
+      printf '# prior edited launcher\n' >"$prior_copy" || return 1
+      chmod 600 -- "$prior_copy" || return 1
+      edited_copy="$target.lightxdm-edited.1"
+    fi
+
+    if [[ "$action_mode" == accept* ]]; then
+      accept_preview="$(run_dotfile_updates accept 1)" || return 1
+      grep -Fxq -- "$expected_adopt" <<<"$accept_preview" || return 1
+    else
+      accept_preview="$(run_dotfile_updates interactive 1 <<<"a")" || return 1
+      grep -Fq -- "$expected_adopt" <<<"$accept_preview" || return 1
+    fi
+    cmp -s "$live" "$target" && [[ "$(stat -c %a -- "$target")" == "$mode" ]] || return 1
+    cmp -s "$source" "$candidate" && [[ -x "$candidate" ]] || return 1
+    [[ "$(recorded_dotfile_sum "$target")" == "$before" ]] || return 1
+    [[ ! -e "$edited_copy" ]] || return 1
+    check_wayland_markers "$target" || return 1
+
+    if [[ "$action_mode" == accept* ]]; then
+      run_dotfile_updates accept >/dev/null || return 1
+    else
+      run_dotfile_updates interactive >/dev/null <<<"a" || return 1
+    fi
+    cmp -s "$source" "$target" && [[ "$(stat -c %a -- "$target")" == "755" && ! -e "$candidate" ]] || return 1
+    [[ "$(recorded_dotfile_sum "$target")" == "$source_sum" ]] || return 1
+    check_wayland_markers "$target" || return 1
+    if [[ "$expected_status" == modified ]]; then
+      cmp -s "$live" "$edited_copy" && [[ "$(stat -c %a -- "$edited_copy")" == "$mode" ]] || return 1
+    else
+      [[ ! -e "$edited_copy" ]] || return 1
+    fi
+    if [[ -n "$prior_copy" ]]; then
+      [[ "$(cat "$prior_copy")" == "# prior edited launcher" && "$(stat -c %a -- "$prior_copy")" == "600" ]] || return 1
+    fi
+  done
 )
 while read -r wl_case wl_installed wl_live wl_mode wl_status; do
   if wl_output="$(check_wayland_update "$wl_installed" "$wl_live" "$wl_mode" "$wl_status" 2>&1)"; then
-    pass "Wayland launcher $wl_case agrees across --update, preview and --status"
+    pass "Wayland launcher $wl_case agrees across --update, preview, --status and pending adoption"
   else
-    fail "Wayland launcher $wl_case (--update, preview and --status): $wl_output"
+    fail "Wayland launcher $wl_case (--update, preview, --status and pending adoption): $wl_output"
   fi
 done <<'EOF'
 rollback gnome plasma 755 modified

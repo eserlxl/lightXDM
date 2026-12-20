@@ -3400,6 +3400,112 @@ if [[ $can_unshare -eq 1 ]]; then
   fi
 fi
 
+# Restored Plasma launcher over a recorded GNOME launcher, disabled mode-644 Wayland launcher,
+# and failed preservation (target and pending candidate left untouched).
+du_wl_rb="$du_case/wayland_rollback_home"
+mkdir -p "$du_wl_rb/.local/state/lightxdm"
+printf '#!/bin/sh\n# original user wayland launcher\n' >"$du_wl_rb/.wayland-session"
+chmod 755 "$du_wl_rb/.wayland-session"
+HOME="$du_wl_rb" XDG_STATE_HOME="$du_wl_rb/.local/state" \
+  copy_dotfile 0 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_rb/.wayland-session" >/dev/null 2>&1
+install -m 755 "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$du_wl_rb/.wayland-session"
+install -m 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_rb/.wayland-session.lightxdm-new"
+set +e
+du_wl_rb_dry_out="$(env -u SUDO_USER HOME="$du_wl_rb" USER="testuser" XDG_STATE_HOME="$du_wl_rb/.local/state" \
+  bash "$REPO_ROOT/install.sh" --dotfile-updates accept --dry-run 2>&1)"
+du_wl_rb_dry_rc=$?
+set -e
+if [[ $du_wl_rb_dry_rc -ne 0 ||
+  "$du_wl_rb_dry_out" != *"Would adopt $du_wl_rb/.wayland-session.lightxdm-new -> $du_wl_rb/.wayland-session (mode 755; preserving existing file before replacing)"* ||
+  -e "$du_wl_rb/.wayland-session.lightxdm-edited" || ! -f "$du_wl_rb/.wayland-session.lightxdm-new" ]] ||
+  ! cmp -s "$du_wl_rb/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma"; then
+  du_ok=0
+  du_report+=" [wl-rollback-dry rc=$du_wl_rb_dry_rc out=$du_wl_rb_dry_out]"
+fi
+set +e
+du_wl_rb_out="$(env -u SUDO_USER HOME="$du_wl_rb" USER="testuser" XDG_STATE_HOME="$du_wl_rb/.local/state" \
+  bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1)"
+du_wl_rb_rc=$?
+set -e
+if [[ $du_wl_rb_rc -ne 0 || -e "$du_wl_rb/.wayland-session.lightxdm-new" ||
+  ! -f "$du_wl_rb/.wayland-session" || ! -f "$du_wl_rb/.wayland-session.lightxdm-edited" ||
+  ! -f "$du_wl_rb/.wayland-session.lightxdm.bak" ||
+  "$(stat -c %a "$du_wl_rb/.wayland-session")" != "755" ||
+  "$(stat -c %a "$du_wl_rb/.wayland-session.lightxdm-edited")" != "755" ||
+  "$(cat "$du_wl_rb/.wayland-session.lightxdm.bak")" != *"# original user wayland launcher"* ]] ||
+  ! cmp -s "$du_wl_rb/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-gnome" ||
+  ! cmp -s "$du_wl_rb/.wayland-session.lightxdm-edited" "$REPO_ROOT/dotfiles/.wayland-session-plasma"; then
+  du_ok=0
+  du_report+=" [wl-rollback-accept rc=$du_wl_rb_rc out=$du_wl_rb_out]"
+fi
+
+du_wl_dis="$du_case/wayland_disabled_home"
+mkdir -p "$du_wl_dis/.local/state/lightxdm"
+HOME="$du_wl_dis" XDG_STATE_HOME="$du_wl_dis/.local/state" \
+  copy_dotfile 0 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_dis/.wayland-session" >/dev/null 2>&1
+chmod 644 "$du_wl_dis/.wayland-session"
+install -m 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_dis/.wayland-session.lightxdm-new"
+printf '# prior disabled edit\n' >"$du_wl_dis/.wayland-session.lightxdm-edited"
+chmod 600 "$du_wl_dis/.wayland-session.lightxdm-edited"
+set +e
+du_wl_dis_dry_out="$(env -u SUDO_USER HOME="$du_wl_dis" USER="testuser" XDG_STATE_HOME="$du_wl_dis/.local/state" \
+  bash "$REPO_ROOT/install.sh" --dotfile-updates accept --dry-run 2>&1)"
+du_wl_dis_dry_rc=$?
+du_wl_dis_out="$(printf 'a\n' | env -u SUDO_USER HOME="$du_wl_dis" USER="testuser" XDG_STATE_HOME="$du_wl_dis/.local/state" \
+  bash "$REPO_ROOT/install.sh" --dotfile-updates interactive 2>&1)"
+du_wl_dis_rc=$?
+set -e
+if [[ $du_wl_dis_dry_rc -ne 0 ||
+  "$du_wl_dis_dry_out" != *"Would adopt $du_wl_dis/.wayland-session.lightxdm-new -> $du_wl_dis/.wayland-session (mode 755; preserving existing file before replacing)"* ||
+  $du_wl_dis_rc -ne 0 || -e "$du_wl_dis/.wayland-session.lightxdm-new" ||
+  ! -f "$du_wl_dis/.wayland-session.lightxdm.absent" || -e "$du_wl_dis/.wayland-session.lightxdm.bak" ||
+  "$(stat -c %a "$du_wl_dis/.wayland-session")" != "755" ||
+  ! -f "$du_wl_dis/.wayland-session.lightxdm-edited" || ! -f "$du_wl_dis/.wayland-session.lightxdm-edited.1" ||
+  "$(cat "$du_wl_dis/.wayland-session.lightxdm-edited")" != "# prior disabled edit" ||
+  "$(stat -c %a "$du_wl_dis/.wayland-session.lightxdm-edited")" != "600" ||
+  "$(stat -c %a "$du_wl_dis/.wayland-session.lightxdm-edited.1")" != "644" ]] ||
+  ! cmp -s "$du_wl_dis/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-gnome" ||
+  ! cmp -s "$du_wl_dis/.wayland-session.lightxdm-edited.1" "$REPO_ROOT/dotfiles/.wayland-session-gnome"; then
+  du_ok=0
+  du_report+=" [wl-disabled-interactive rc=$du_wl_dis_dry_rc/$du_wl_dis_rc dry=$du_wl_dis_dry_out out=$du_wl_dis_out]"
+fi
+
+du_wl_fail="$du_case/wayland_fail_preserve_home"
+mkdir -p "$du_wl_fail/.local/state/lightxdm" "$du_case/failcp_bin"
+cat >"$du_case/failcp_bin/cp" <<'EOF'
+#!/usr/bin/env bash
+printf 'partial\n' >"${@: -1}" 2>/dev/null || true
+exit 1
+EOF
+chmod +x "$du_case/failcp_bin/cp"
+HOME="$du_wl_fail" XDG_STATE_HOME="$du_wl_fail/.local/state" \
+  copy_dotfile 0 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_fail/.wayland-session" >/dev/null 2>&1
+install -m 644 "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$du_wl_fail/.wayland-session"
+install -m 755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$du_wl_fail/.wayland-session.lightxdm-new"
+printf '# prior edit before failure\n' >"$du_wl_fail/.wayland-session.lightxdm-edited"
+chmod 600 "$du_wl_fail/.wayland-session.lightxdm-edited"
+du_wl_fail_rec_before="$(cat "$du_wl_fail/.local/state/lightxdm/installed-dotfiles")"
+set +e
+du_wl_fail_acc_out="$(env -u SUDO_USER PATH="$du_case/failcp_bin:$PATH" HOME="$du_wl_fail" USER="testuser" \
+  XDG_STATE_HOME="$du_wl_fail/.local/state" bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1)"
+du_wl_fail_acc_rc=$?
+du_wl_fail_int_out="$(printf 'a\n' | env -u SUDO_USER PATH="$du_case/failcp_bin:$PATH" HOME="$du_wl_fail" USER="testuser" \
+  XDG_STATE_HOME="$du_wl_fail/.local/state" bash "$REPO_ROOT/install.sh" --dotfile-updates interactive 2>&1)"
+du_wl_fail_int_rc=$?
+set -e
+if [[ $du_wl_fail_acc_rc -eq 0 || $du_wl_fail_int_rc -eq 0 ||
+  "$(stat -c %a "$du_wl_fail/.wayland-session")" != "644" ||
+  ! -f "$du_wl_fail/.wayland-session.lightxdm-new" ||
+  ! -f "$du_wl_fail/.wayland-session.lightxdm.absent" ||
+  "$(cat "$du_wl_fail/.wayland-session.lightxdm-edited")" != "# prior edit before failure" ||
+  -e "$du_wl_fail/.wayland-session.lightxdm-edited.1" ||
+  "$(cat "$du_wl_fail/.local/state/lightxdm/installed-dotfiles")" != "$du_wl_fail_rec_before" ]] ||
+  ! cmp -s "$du_wl_fail/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma" ||
+  ! cmp -s "$du_wl_fail/.wayland-session.lightxdm-new" "$REPO_ROOT/dotfiles/.wayland-session-gnome"; then
+  du_ok=0
+  du_report+=" [wl-fail-preserve rc=$du_wl_fail_acc_rc/$du_wl_fail_int_rc out=$du_wl_fail_acc_out|$du_wl_fail_int_out]"
+fi
+
 if [[ $du_ok -eq 1 ]]; then
   pass "install.sh --dotfile-updates <diff|accept|dismiss|interactive> resolution, dry-run, mode/backup/record handling, and symlink safety"
 else

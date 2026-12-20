@@ -335,7 +335,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | --- | --- | --- |
 | `log` | `install.sh`, `main` (`uninstall.sh`), `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
 | `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`lib/paths.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
-| `is_past_lightxdm_template` | `preserve_dotfile` and `dotfile_match_state` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
+| `is_past_lightxdm_template` | `preserve_dotfile`, `dotfile_match_state` and `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
 | `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `shared_login_state_present` and `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
@@ -2091,7 +2091,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   after `. "$(dirname "${BASH_SOURCE[0]}")/lib/sessions.sh"` and immediately before
   `. "$(dirname "${BASH_SOURCE[0]}")/lib/pam.sh"`. The module holds the three runs in their
   original order:
-  - **Run 1:** `preserve_dotfile` (with its leading comment).
+  - **Run 1:** `save_edited_dotfile_copy` and `preserve_dotfile` (with their leading comments).
     Immediately above where Run 1 stood, `_path_parent_issue`..`check_dotfile_dir_writable`
     stood; they now live in `lib/paths.sh` because `lib/status.sh`, `lib/doctor.sh`,
     `lib/repair.sh`, `lib/shell-hooks.sh`, `lib/preflight.sh` and `lib/choices.sh` share those
@@ -2115,7 +2115,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     `GPG_CONF_{BEGIN,END}`) alongside the Wave 1–3 module source lines (`lib/status.sh`,
     `lib/checks.sh`, `lib/preflight.sh`, `lib/guided.sh`, `lib/doctor.sh`, `lib/repair.sh`,
     `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/login-mode.sh`).
-  - **Run 3:** `run_dotfile_updates` (with its leading comment), moved up from between
+  - **Run 3:** `dotfile_update_needs_preservation`, `preserve_pending_dotfile` and `run_dotfile_updates` (with their leading comments), moved up from between
     `lib/login-mode.sh` and `main`. All top-level sourcing finishes before
     `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** Reads `SCRIPT_DIR`, `EUID`, and env
@@ -2131,7 +2131,11 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `copy_dotfile` and `update_dotfile` validate parent safety and writability without writing and
   print planned `Dotfile:` / `Remove dotfile (preserving existing content):` lines;
   `run_dotfile_updates` supports read-only `diff` and dry-run `accept`/`dismiss`/`interactive`
-  previews (`Would adopt ...` / `Would dismiss ...`). Live runs back up pre-existing files to
+  previews (`Would adopt ...` / `Would dismiss ...`), using `dotfile_update_needs_preservation` so
+  both previews and live/interactive adoption (`preserve_pending_dotfile`) respect Wayland
+  execute-bit removals (mode-only preservation) and recorded-hash mismatches before the historical
+  template shortcut while preserving existing `*.lightxdm.bak` / `*.lightxdm.absent` markers and
+  saving previous copies through `save_edited_dotfile_copy`. Live runs back up pre-existing files to
   `*.lightxdm.bak` / `*.lightxdm.absent` or post-install edits to `*.lightxdm-edited*`, install
   files with explicit modes (`install -TDm...` or `mktemp` + `mv -Tf`), record hashes in
   `installed-dotfiles` (calling `remember_state_home` for custom `XDG_STATE_HOME`), write pending
@@ -2153,7 +2157,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `preserve_dotfile` | `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template`, `log` in `lib/common.sh`) |
+| `save_edited_dotfile_copy` | `preserve_dotfile`, `preserve_pending_dotfile` | None directly (copies `$1` with mode and timestamps preserved to the next unused `*.lightxdm-edited*` path; calls `log` in `lib/common.sh`) |
+| `preserve_dotfile` | `update_dotfile`, `copy_dotfile`, `copy_dotfiles` | None directly (calls `save_edited_dotfile_copy`, `recorded_dotfile_sum`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template`, `log` in `lib/common.sh`) |
 | `user_state_file` | `recent_launch_attempts_count`, `dotfile_record_file`, `install_choices_file`, `install_pending_file` (`lib/choices.sh`), `clear_launch_attempt_counters` (`lib/repair.sh`), `shell_hook_record_file` (`lib/shell-hooks.sh`), `tests/cases/home-files.sh` | Reads `XDG_STATE_HOME`, `HOME` |
 | `runtime_attempts_file` | `recent_launch_attempts_count`, `clear_launch_attempt_counters` (`lib/repair.sh`) | Reads `XDG_RUNTIME_DIR`, `HOME` |
 | `crash_window_seconds` | `recent_launch_attempts_count`, `show_install_status` (`lib/status.sh`), `run_session_log` and `doctor_check_autostart` (`lib/doctor.sh`) | Reads `HOME`; calls `home_target_parent_is_safe` (`lib/paths.sh`) |
@@ -2162,7 +2167,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `remember_state_home` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | Reads `HOME`; calls `log` (`lib/common.sh`) |
 | `ensure_user_state_dir` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | None |
 | `dotfile_record_file` | `recorded_dotfile_sum`, `record_dotfile`, `update_dotfile`, `copy_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `preview_install` (`install.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (wraps `user_state_file`) |
-| `recorded_dotfile_sum` | `preserve_dotfile`, `dotfile_installed_before`, `dotfile_match_state`, `tests/cases/packages.sh` | None directly (calls `dotfile_record_file`, and `_home_relpath`, `state_path_is_safe` in `lib/paths.sh`) |
+| `recorded_dotfile_sum` | `preserve_dotfile`, `dotfile_installed_before`, `dotfile_match_state`, `dotfile_update_needs_preservation`, `tests/cases/packages.sh` | None directly (calls `dotfile_record_file`, and `_home_relpath`, `state_path_is_safe` in `lib/paths.sh`) |
 | `read_record_lines` | `record_dotfile`, `record_shell_hook` (`lib/shell-hooks.sh`) | Writes caller array named in `$2` (`mapfile -t "$2"`) |
 | `record_dotfile` | `update_dotfile`, `copy_dotfile`, `run_dotfile_updates`, `tests/cases/home-files.sh`, `tests/cases/packages.sh` | None directly (calls `dotfile_record_file`, `read_record_lines`, `ensure_user_state_dir`, `remember_state_home`, and `_home_relpath`, `state_path_is_safe` in `lib/paths.sh`) |
 | `dotfile_installed_before` | `update_dotfile` | None directly (calls `recorded_dotfile_sum`, and `home_target_parent_is_safe` in `lib/paths.sh`) |
@@ -2175,7 +2180,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `gpg_helper_file` | `copy_dotfiles`, `show_install_status` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
 | `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,packages,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
-| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `run_install_mode` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `install_main` (`install.sh`, `--update --dotfile-updates <action> [--dry-run]`), `tests/cases/options-rollback.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `preserve_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
+| `dotfile_update_needs_preservation` | `preserve_pending_dotfile`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
+| `preserve_pending_dotfile` | `run_dotfile_updates` | None directly (calls `dotfile_update_needs_preservation`, `save_edited_dotfile_copy`, `home_target_parent_is_safe` and `check_dotfile_copyable` in `lib/paths.sh`, and `log` in `lib/common.sh`) |
+| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `run_install_mode` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `install_main` (`install.sh`, `--update --dotfile-updates <action> [--dry-run]`), `tests/cases/options-rollback.sh`, `tests/cases/packages.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `dotfile_update_needs_preservation`, `preserve_pending_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 
 ### `lib/pam.sh` (extracted: PAM keyring rules, backups and GNOME TTY1 session-type configuration)
 
@@ -2430,10 +2437,10 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `_path_parent_issue` | `home_target_parent_is_safe`, `state_path_is_safe` | Reads `HOME`; writes `PATH_ISSUE_AT` |
-| `home_target_parent_is_safe` | `preserve_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `show_install_status` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `run_fix` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
+| `home_target_parent_is_safe` | `preserve_dotfile`, `preserve_pending_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `show_install_status` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `run_fix` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
 | `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `write_install_pending`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `apply_install` (`install.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `run_fix` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
-| `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state` (`lib/dotfiles.sh`), `tests/cases/packages.sh` | Reads `HOME` |
-| `check_dotfile_copyable` | `preserve_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
+| `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state`, `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `tests/cases/packages.sh` | Reads `HOME` |
+| `check_dotfile_copyable` | `preserve_dotfile`, `preserve_pending_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
 | `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_choices` and `run_doctor` (`lib/doctor.sh`), `pause_marker_remedy`, `run_fix` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`lib/owner.sh`) |
 | `check_dotfile_dir_writable` | `check_dotfile_copyable`, `update_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `check_install_choices_path` (`lib/choices.sh`), `record_shell_hook_or_warn`, `_collect_shell_hook_remove_candidates`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `check_pause_marker_removable`, `run_resume_autostart`, `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics.sh` | Reads `XDG_STATE_HOME`, `PERM_FIX`; writes `PATH_ISSUE_AT`, `PERM_ADVICE`; calls `perm_fix`, `log` (`lib/common.sh`) |
 | `follow_home_link` | `check_home_dir_safe`, `install_main` (`install.sh`) | Reads `HOME`, `EUID`, `HOME_LINK_REAL`; writes `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME`; calls `home_link_is_trusted` (`lib/common.sh`) |

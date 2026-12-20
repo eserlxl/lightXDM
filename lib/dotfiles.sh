@@ -3,6 +3,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lib/dotfiles.sh: user state, dotfile preservation, installation and pending updates
 
+# Copy $1 to the next unused *.lightxdm-edited path, preserving mode and timestamps.
+save_edited_dotfile_copy() {
+  local target="$1" edited="${1}.lightxdm-edited" n=1
+  if [[ -e "$edited" || -L "$edited" ]]; then
+    while [[ -e "${edited}.${n}" || -L "${edited}.${n}" ]]; do
+      n=$((n + 1))
+    done
+    edited="${edited}.${n}"
+  fi
+  log "Saving edited $target to $edited"
+  cp -P --preserve=mode,timestamps -- "$target" "$edited" || { rm -f -- "$edited"; return 1; }
+}
+
 # Back up a pre-existing dotfile once, or save post-install user edits before overwriting
 preserve_dotfile() {
   local target="$1"
@@ -62,15 +75,7 @@ preserve_dotfile() {
     fi
   fi
 
-  local edited="${target}.lightxdm-edited" n=1
-  if [[ -e "$edited" || -L "$edited" ]]; then
-    while [[ -e "${edited}.${n}" || -L "${edited}.${n}" ]]; do
-      n=$((n + 1))
-    done
-    edited="${edited}.${n}"
-  fi
-  log "Saving edited $target to $edited"
-  cp -P --preserve=mode,timestamps -- "$target" "$edited" || { rm -f -- "$edited"; return 1; }
+  save_edited_dotfile_copy "$target"
 }
 
 # Keep state independent of the working directory. The standalone login guard uses the same rule.
@@ -503,6 +508,59 @@ copy_dotfiles() {
   fi
 }
 
+# Return 0 when adopting pending update $2 over existing regular dotfile $1 must preserve $1 first,
+# 1 when $1 is already up-to-date or an unchanged lightXDM copy, or 2 if either file cannot be hashed.
+dotfile_update_needs_preservation() {
+  local target="$1" new_file="$2" rel target_sum new_sum recorded_sum
+  rel="$(_home_relpath "$target")"
+  # Keep a deliberately disabled Wayland launcher even when its contents match the candidate or history.
+  [[ "$rel" != .wayland-session || -x "$target" ]] || return 0
+  target_sum="$(sha256sum <"$target")" || return 2
+  new_sum="$(sha256sum <"$new_file")" || return 2
+  if [[ "$target_sum" == "$new_sum" ]]; then
+    return 1
+  fi
+  # A per-path record wins over historical templates, matching dotfile_match_state.
+  recorded_sum="$(recorded_dotfile_sum "$target")"
+  if [[ -n "$recorded_sum" ]]; then
+    if [[ "${target_sum%% *}" == "$recorded_sum" ]]; then
+      return 1
+    fi
+    return 0
+  fi
+  if is_past_lightxdm_template "$target" "$rel"; then
+    return 1
+  fi
+  return 0
+}
+
+# Preserve an existing edited target or mark a missing one before adopting pending update $2 into $1.
+preserve_pending_dotfile() {
+  local target="$1" new_file="$2" backup="${1}.lightxdm.bak" absent="${1}.lightxdm.absent" preserve_rc=0
+  if ! home_target_parent_is_safe "$target"; then
+    log "Refusing unsafe parent directory for $target (lightXDM skips symlinks there)."
+    return 1
+  fi
+  check_dotfile_copyable "$target" || return 1
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    if [[ ! -e "$backup" && ! -L "$backup" && ! -e "$absent" && ! -L "$absent" ]]; then
+      if [[ "$absent" == */* && ! -d "${absent%/*}" ]]; then
+        mkdir -p -- "${absent%/*}" || return 1
+      fi
+      : > "$absent" || return 1
+    fi
+    return 0
+  fi
+  [[ -f "$target" && ! -L "$target" ]] || return 1
+  dotfile_update_needs_preservation "$target" "$new_file" || preserve_rc=$?
+  if [[ $preserve_rc -eq 1 ]]; then
+    return 0
+  elif [[ $preserve_rc -ne 0 ]]; then
+    return 1
+  fi
+  save_edited_dotfile_copy "$target"
+}
+
 # Inspect, adopt, or dismiss pending *.lightxdm-new dotfile updates safely without sudo.
 run_dotfile_updates() {
   local LC_ALL=C action="$1" preview="${2:-0}" home="${HOME:-}" had_error=0 pending_count=0
@@ -584,11 +642,17 @@ run_dotfile_updates() {
     esac
     check_dotfile_copyable "$target" || return 1
     if [[ $is_preview -eq 1 ]]; then
-      if [[ -f "$target" ]] && [[ "$(sha256sum <"$target")" != "$(sha256sum <"$new_file")" ]]; then
-        printf 'Would adopt %s -> %s (mode %s; preserving existing file before replacing)\n' "$new_file" "$target" "$mode"
-      else
-        printf 'Would adopt %s -> %s (mode %s) and remove %s\n' "$new_file" "$target" "$mode" "$new_file"
+      if [[ -f "$target" ]]; then
+        local preserve_rc=0
+        dotfile_update_needs_preservation "$target" "$new_file" || preserve_rc=$?
+        if [[ $preserve_rc -gt 1 ]]; then
+          return 1
+        elif [[ $preserve_rc -eq 0 ]]; then
+          printf 'Would adopt %s -> %s (mode %s; preserving existing file before replacing)\n' "$new_file" "$target" "$mode"
+          return 0
+        fi
       fi
+      printf 'Would adopt %s -> %s (mode %s) and remove %s\n' "$new_file" "$target" "$mode" "$new_file"
       return 0
     fi
     local parent_dir="${target%/*}" tmp_dest=""
@@ -598,7 +662,7 @@ run_dotfile_updates() {
       return 1
     fi
     if [[ -f "$target" ]] || [[ ! -e "$target" && ! -L "$target" ]]; then
-      preserve_dotfile "$target" "$new_file" || return 1
+      preserve_pending_dotfile "$target" "$new_file" || return 1
     fi
     tmp_dest="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || return 1
     if ! { cat -- "$new_file" >"$tmp_dest" && chmod "$mode" -- "$tmp_dest" && mv -Tf -- "$tmp_dest" "$target"; }; then
