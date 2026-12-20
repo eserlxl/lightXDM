@@ -815,6 +815,103 @@ else
   fail "--pam-only --take-pacnew GNOME+kwallet strip (clean_ok=$pam_tp_f_clean_ok rc=$pam_tp_f_rc edit_rc=$pam_tp_f_edit_rc base=$pam_tp_f_base vs $pam_tp_f_v2_sum out=$pam_tp_f_out edit_out=$pam_tp_f_edit_out)"
 fi
 
+# (f2) GNOME-only --no-keyring setup: the pacnew hook's preview command and its live equivalent retain
+# saved no_keyring=1, restore the 4-line GNOME block, and create no keyring record or keyring rules.
+reset_pam_tp_fixture
+cat >"$pam_tp_etc/pam.d/login" <<EOF
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+$GNOME_PAM_MARKER
+$GNOME_PAM_TTY_GATE
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
+session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$pam_tp_etc/lightxdm/gnome-session-type.conf
+session    include      system-local-login
+password   include      system-local-login
+EOF
+rm -f -- "$pam_tp_etc/lightxdm/pam-keyring"
+printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$pam_tp_etc/lightxdm/gnome-session-type.conf"
+mkdir -p "$pam_tp_state/lightxdm"
+printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$pam_tp_state/lightxdm/install-choices"
+cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/fnk_login_orig"
+cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/fnk_v2"
+pam_tp_fnk_v2_sum="$(sha256sum <"$pam_tp_dir/fnk_v2" | awk '{print $1}')"
+pam_tp_fnk_note_rc=0
+pam_tp_fnk_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
+  PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
+  GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
+  sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_fnk_note_rc=$?
+pam_tp_fnk_cmd=""
+if [[ "$pam_tp_fnk_note_out" == *"with: lightxdm-install "* ]]; then
+  pam_tp_fnk_cmd="${pam_tp_fnk_note_out##*with: }"
+fi
+pam_tp_fnk_preview_args=()
+pam_tp_fnk_live_args=()
+if [[ "$pam_tp_fnk_cmd" == "lightxdm-install "* ]]; then
+  read -r -a pam_tp_fnk_preview_args <<<"${pam_tp_fnk_cmd#lightxdm-install }" || true
+  for pam_tp_fnk_arg in "${pam_tp_fnk_preview_args[@]}"; do
+    if [[ "$pam_tp_fnk_arg" != --dry-run ]]; then
+      pam_tp_fnk_live_args+=("$pam_tp_fnk_arg")
+    fi
+  done
+fi
+pam_tp_fnk_dry_rc=1
+pam_tp_fnk_dry_out=""
+pam_tp_fnk_dry_ok=0
+if [[ ${#pam_tp_fnk_preview_args[@]} -gt 0 ]]; then
+  pam_tp_fnk_dry_rc=0
+  pam_tp_fnk_dry_out="$(run_pam_tp_install "${pam_tp_fnk_preview_args[@]}" 2>&1)" || pam_tp_fnk_dry_rc=$?
+  if [[ $pam_tp_fnk_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
+    "$pam_tp_fnk_dry_out" == *"Desktop: gnome (--pam-only:"* &&
+    "$pam_tp_fnk_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
+    "$pam_tp_fnk_dry_out" == *"PAM keyring: skipped (--no-keyring)"* &&
+    "$pam_tp_fnk_dry_out" == *"$GNOME_PAM_MARKER"* &&
+    "$pam_tp_fnk_dry_out" != *"pam_gnome_keyring.so"* &&
+    "$pam_tp_fnk_dry_out" != *"pam_kwallet5.so"* &&
+    ! -e "$pam_tp_etc/lightxdm/pam-keyring" &&
+    ! -e "$pam_tp_etc/lightxdm/pam-login-base" &&
+    ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" &&
+    "$(cat -- "$pam_tp_state/lightxdm/install-choices" 2>/dev/null || true)" == $'de=gnome\nno_packages=1\nno_keyring=1' ]] &&
+    cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/fnk_login_orig" &&
+    cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/fnk_v2"; then
+    pam_tp_fnk_dry_ok=1
+  fi
+fi
+pam_tp_fnk_live_rc=1
+pam_tp_fnk_live_out=""
+pam_tp_fnk_base=""
+pam_tp_fnk_choices=""
+pam_tp_fnk_live_ok=0
+if [[ ${#pam_tp_fnk_live_args[@]} -gt 0 ]]; then
+  pam_tp_fnk_live_rc=0
+  pam_tp_fnk_live_out="$(run_pam_tp_install "${pam_tp_fnk_live_args[@]}" 2>&1)" || pam_tp_fnk_live_rc=$?
+  pam_tp_fnk_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+  pam_tp_fnk_choices="$(cat -- "$pam_tp_state/lightxdm/install-choices" 2>/dev/null || true)"
+  if [[ $pam_tp_fnk_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+    "$pam_tp_fnk_base" == "$pam_tp_fnk_v2_sum" &&
+    -f "$pam_tp_etc/lightxdm/gnome-session-type.conf" &&
+    ! -e "$pam_tp_etc/lightxdm/pam-keyring" &&
+    "$pam_tp_fnk_choices" == $'de=gnome\nno_packages=1\nno_keyring=1' ]] &&
+    cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/fnk_login_orig" &&
+    grep -Fq -- '# updated util-linux v2' "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "$GNOME_PAM_MARKER" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "$GNOME_PAM_TTY_GATE" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$pam_tp_etc/lightxdm/gnome-session-type.conf" "$pam_tp_etc/pam.d/login" &&
+    ! grep -Eq 'pam_(gnome_keyring|kwallet5)\.so' "$pam_tp_etc/pam.d/login"; then
+    pam_tp_fnk_live_ok=1
+  fi
+fi
+if [[ $pam_tp_fnk_note_rc -eq 0 &&
+  "$pam_tp_fnk_cmd" == "lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+  $pam_tp_fnk_dry_ok -eq 1 && $pam_tp_fnk_live_ok -eq 1 ]]; then
+  pass "--pam-only --take-pacnew --no-keyring (from GNOME-only hook reminder) preserves no_keyring=1, restores GNOME block, and creates no keyring state or rules"
+else
+  fail "--pam-only --take-pacnew --no-keyring GNOME-only (note_rc=$pam_tp_fnk_note_rc cmd=$pam_tp_fnk_cmd dry_ok=$pam_tp_fnk_dry_ok dry_rc=$pam_tp_fnk_dry_rc live_ok=$pam_tp_fnk_live_ok live_rc=$pam_tp_fnk_live_rc base=$pam_tp_fnk_base vs $pam_tp_fnk_v2_sum choices=$pam_tp_fnk_choices dry=$pam_tp_fnk_dry_out live=$pam_tp_fnk_live_out)"
+fi
+
 # (g) .pacnew sha256 differs from packaged mtree digest: refuses live and in --dry-run, files byte-identical, no rollback copy
 reset_pam_tp_fixture
 write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "tampered util-linux v2"

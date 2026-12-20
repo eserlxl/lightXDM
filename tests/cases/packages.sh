@@ -2799,16 +2799,16 @@ for note_case in "none|||" "pacnew-only|pacnew||" "record-only||record|" "gnome-
   set -e
   case "$note_name" in
     both-keyring)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login again."*"--pam-only --take-pacnew --dry-run"* &&
-        "$note_out" != *"GNOME"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"keyring unlocks at login again."*"with: lightxdm-install --pam-only --take-pacnew --dry-run" &&
+        "$note_out" != *"GNOME"* && "$note_out" != *"--no-keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-gnome)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"GNOME starts on Wayland on TTY1 again."*"--pam-only --take-pacnew --dry-run"* &&
-        "$note_out" != *"keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"GNOME starts on Wayland on TTY1 again."*"with: lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+        "$note_out" != *"keyring unlocks at login"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-all)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update"*"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."*"--pam-only --take-pacnew --dry-run"* ]] ||
-        note_report+=" [$note_name: status=$status, output=$note_out]"
+      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."*"with: lightxdm-install --pam-only --take-pacnew --dry-run" &&
+        "$note_out" != *"--no-keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     *)
       [[ $status -eq 0 && -z "$note_out" ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
@@ -2823,6 +2823,16 @@ if [[ -z "$note_report" ]]; then
   pass "the login.pacnew hook note prints only while a .pacnew and the keyring record or GNOME session-type config exist"
 else
   fail "login.pacnew hook note:$note_report"
+fi
+# Package post_upgrade guidance conditions --set-owner on an absent owner record and distinguishes deliberate transfer.
+post_upgrade_notes="$(awk '/^    post_upgrade:/{in_sec=1; next} in_sec && /^    [a-z_]+:/{exit} in_sec{print}' "$REPO_ROOT/aur/aurgen.install.yaml")"
+if [[ "$post_upgrade_notes" != *"before this version"* &&
+  "$post_upgrade_notes" == *"no owner record"*"/etc/lightxdm/owner-uid"*"--set-owner <user>"* &&
+  "$post_upgrade_notes" == *"run lightxdm-update"* &&
+  "$post_upgrade_notes" == *"skip --set-owner"*"transfer ownership"* ]]; then
+  pass "aur/aurgen.install.yaml post_upgrade conditions --set-owner on an absent owner record and distinguishes transfer"
+else
+  fail "aur/aurgen.install.yaml post_upgrade guidance: $post_upgrade_notes"
 fi
 # install.sh --update reruns the last finished install with its saved choices; the keyring comes from PAM.
 update_home="$TMP_DIR/update_home"
