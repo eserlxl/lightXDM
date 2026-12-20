@@ -1275,27 +1275,7 @@ lightXDM install complete!
 
 $pause_run to start $de automatically at the next TTY1 login, then $test_summary_after_then.
 EOF
-  elif [[ -z "$shell_profile" && $is_wayland -eq 1 ]]; then
-    cat <<EOF
-
-lightXDM install complete!
-- $de will auto-start on TTY1 for $real_user
-- $unlock_summary
-- $test_summary
-
-On next boot, after logging in, your desktop environment will start automatically on TTY1.
-EOF
-  elif [[ -z "$shell_profile" ]]; then
-    cat <<EOF
-
-lightXDM install complete!
-- $de will auto-start on TTY1 for $real_user
-- $unlock_summary
-- $test_summary
-
-On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.
-EOF
-  else
+  elif [[ -n "$shell_profile" ]]; then
     cat <<EOF
 
 lightXDM install complete!
@@ -1305,6 +1285,95 @@ lightXDM install complete!
 
 Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
 EOF
+  else
+    local managed_bash_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
+    local bash_profile="$HOME/.bash_profile" shipped_bash_profile="$SCRIPT_DIR/dotfiles/.bash_profile"
+    local bash_profile_text="" shipped_bash_profile_text=""
+    # Like shell_file_has_trigger, accept the complete shipped file as one block, so lines the user
+    # added before or after it keep the prediction; an edit inside the block keeps the plain wording.
+    if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == configured &&
+      -f "$bash_profile" && ! -L "$bash_profile" && -r "$bash_profile" &&
+      -f "$shipped_bash_profile" && -r "$shipped_bash_profile" ]] &&
+      bash_profile_text=$'\n'"$(<"$bash_profile")"$'\n' &&
+      shipped_bash_profile_text="$(<"$shipped_bash_profile")" &&
+      [[ -n "$shipped_bash_profile_text" && "$bash_profile_text" == *$'\n'"$shipped_bash_profile_text"$'\n'* ]]; then
+      managed_bash_update=1
+      if [[ -f "$wl_session" && -x "$wl_session" ]]; then
+        effective_launcher="wayland"
+      elif session_command_exists startx; then
+        effective_launcher="x11"
+      else
+        effective_launcher="none"
+      fi
+    fi
+
+    if [[ $managed_bash_update -eq 1 && $is_wayland -eq 0 && "$effective_launcher" == wayland ]]; then
+      cat <<EOF
+
+lightXDM install complete!
+- $de is configured in ~/$session_dotfile for $real_user
+- $unlock_summary
+- TTY1 will keep starting ~/.wayland-session instead of startx because ~/.wayland-session is executable (--update leaves it alone)
+
+Remove ~/.wayland-session, or make it non-executable (chmod -x ~/.wayland-session), to start $de on TTY1, then $test_summary_after_then.
+EOF
+    elif [[ $managed_bash_update -eq 1 && $is_wayland -eq 1 && "$effective_launcher" != wayland ]]; then
+      local wl_reason="is missing" wl_update_note="--update leaves it out" wl_remedy=""
+      wl_remedy="Restore ~/.wayland-session with '$(script_cmd install.sh) --recover'"
+      if [[ -f "$wl_session" ]]; then
+        wl_reason="is not executable"
+        wl_update_note="--update leaves it alone"
+        wl_remedy="Run 'chmod +x ~/.wayland-session'"
+      elif [[ -L "$wl_session" ]]; then
+        wl_reason="is not a regular executable file"
+        wl_update_note="--update leaves it alone"
+      elif [[ -e "$wl_session" ]]; then
+        wl_reason="is not a regular file"
+        wl_update_note="--update leaves it alone"
+        wl_remedy="Move ~/.wayland-session aside, then run '$(script_cmd install.sh) --recover'"
+      fi
+      if [[ "$effective_launcher" == x11 ]]; then
+        cat <<EOF
+
+lightXDM install complete!
+- $de will not auto-start from ~/.wayland-session for $real_user
+- $unlock_summary
+- TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session $wl_reason ($wl_update_note)
+
+$wl_remedy to start $de on TTY1, then $test_summary_after_then.
+EOF
+      else
+        cat <<EOF
+
+lightXDM install complete!
+- $de will not auto-start from ~/.wayland-session for $real_user
+- $unlock_summary
+- No TTY1 desktop launcher is available (~/.wayland-session $wl_reason and startx is not on PATH; $wl_update_note)
+
+$wl_remedy to start $de on TTY1, then $test_summary_after_then.
+EOF
+      fi
+    elif [[ $is_wayland -eq 1 ]]; then
+      cat <<EOF
+
+lightXDM install complete!
+- $de will auto-start on TTY1 for $real_user
+- $unlock_summary
+- $test_summary
+
+On next boot, after logging in, your desktop environment will start automatically on TTY1.
+EOF
+    else
+      cat <<EOF
+
+lightXDM install complete!
+- $de will auto-start on TTY1 for $real_user
+- $unlock_summary
+- $test_summary
+
+On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.
+EOF
+    fi
   fi
 
   if [[ -n "$summary_delay" ]]; then

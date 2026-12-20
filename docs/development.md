@@ -1737,7 +1737,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `xinitrc_template` | `run_verify_session` (`lib/verify-session.sh`), `copy_dotfiles`, `needs_gnome_session_type` (`lib/pam.sh`), `preview_install`, `is_wayland_target` and `is_x11_target` (`lib/checks.sh`), `run_login_mode` (`lib/login-mode.sh`), `install_main`, `show_install_status` (`lib/status.sh`), `run_session_log` and `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `tests/cases/sessions.sh`, `tests/cases/uninstall.sh`, `tests/cases/diagnostics.sh` | Reads `SESSION_PREVIEW_TEMPLATE`, `HOME`, `SCRIPT_DIR`; scopes `SAVED_CHOICES_*` local for `read_install_choices` (four unread in module, SC2034 standalone) |
 | `desktop_action_group_declared` | `parse_desktop_session_entry` | None (carries `SC1003`) |
 | `parse_desktop_session_entry` | `unwrap_uwsm_start_exec`, `list_desktop_sessions`, `init_xinitrc_template`, `prepare_install_session`, `collect_ready_custom_sessions`, `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `SESSION_ENTRY_NAME`, `SESSION_ENTRY_EXEC_LINE`, `SESSION_ENTRY_EXEC_CMD`, `SESSION_ENTRY_DESKTOP`, `SESSION_ENTRY_TRY_EXEC`, `SESSION_ENTRY_HIDDEN`, `SESSION_ENTRY_NO_DISPLAY`, `SESSION_ENTRY_ERROR` |
-| `session_command_exists` | `missing_session_program`, `desktop_session_missing_reason`, `init_xinitrc_template`, `prepare_install_session`, `check_session_commands`, `run_guided_wizard` (`lib/guided.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `SESSION_ROOT`, `HOME`, `PATH` |
+| `session_command_exists` | `missing_session_program`, `desktop_session_missing_reason`, `init_xinitrc_template`, `prepare_install_session`, `check_session_commands`, `run_guided_wizard` (`lib/guided.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `SESSION_ROOT`, `HOME`, `PATH` |
 | `read_session_program` | `missing_session_program`, `unwrap_uwsm_start_exec`, `check_session_commands` | Writes caller variables via namerefs `program_word` (`$2`) and `program_args` (`$3`, carries `SC2034`, `SC2162`) |
 | `missing_session_program` | `unwrap_uwsm_start_exec`, `desktop_session_missing_reason`, `prepare_install_session`, `check_session_commands` | None (via `read_session_program`, `session_command_exists`) |
 | `lowercase_ascii` | `suggest_custom_session_id`, `tests/cases/uninstall.sh` | None |
@@ -3136,26 +3136,39 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   suppressions. Pre-trap template checks (`:2496-2512`, declaring `template`, `is_wayland`,
   `session_dotfile`, `manual_start` with `SC2088` at `:2501`) stay in `install_main` right before
   `apply_install`.
-- **`print_install_summary` (extracted, `install.sh:1200-1302`; called at `:2515`):** pure
+- **`print_install_summary` (extracted, `install.sh:1222-1401`; called at `:2637`):** pure
   output-only final phase of `install_main`, holding the originally 76-line body moved unchanged
-  from pre-Move-3 `:1709-1725` and `:1745-1803` (now 101 lines, `:1201-1301`, after adding the
-  `autostart_delay` summary block at `:1219-1229`, `:1233-1236` and `:1288-1294`), reading
-  `install_main`'s and `main`'s locals (`de`, `real_user`, `no_keyring`, `install_login`,
-  `display_manager_disabled`, `shared_login`, `autostart_delay`, `session_dotfile`, `is_wayland`,
-  `shell_profile`, `shell_hint`, `login_shell`, `manual_start`, `SHELL_HOOK_STATUS_STATE`,
-  `SHELL_HOOK_STATUS_TEXT`) through dynamic scope with only its own scratch locals
+  from pre-Move-3 `:1709-1725` and `:1745-1803` (now 172 lines, `:1222-1393`, after adding the
+  `autostart_delay` summary block at `:1241-1251`, `:1255-1258` and `:1379-1385` and the
+  managed-Bash update launcher-selection check at `:1289-1355`), reading `install_main`'s and
+  `main`'s locals (`de`, `real_user`, `no_keyring`, `install_login`, `display_manager_disabled`,
+  `shared_login`, `autostart_delay`, `session_dotfile`, `is_wayland`, `shell_profile`, `shell_hint`,
+  `login_shell`, `manual_start`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT`) plus
+  `UPDATE_RUN` and `SCRIPT_DIR` through dynamic scope with only its own scratch locals
   (`unlock_summary`, `test_summary`, `test_summary_after_then`, `summary_delay`,
   `summary_delay_file`, `summary_delay_line`, `PAUSE_RESUME`, `PAUSE_FIRST`, `pause_run`,
-  `lock_note`). Reordering `:1201-1217` (`unlock_summary`, `test_summary`,
-  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1459-1479`) has no side
+  `managed_bash_update`, `effective_launcher`, `wl_session`, `bash_profile`, `shipped_bash_profile`,
+  `bash_profile_text`, `shipped_bash_profile_text`, `wl_reason`, `wl_update_note`, `wl_remedy`,
+  `lock_note`). Reordering `:1223-1239` (`unlock_summary`, `test_summary`,
+  `test_summary_after_then`) past `save_install_choices` + `trap - EXIT` (`:1550-1570`) has no side
   effects (those lines only read `display_manager_disabled`, `no_keyring`, `install_login` and
-  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1459-1479` modifies). Handles
-  the `shared_login == 0` short summary (`return 0` skipping the lock warnings), the five
-  full-summary variants (`ambiguous`, paused `no-autostart` via `pause_marker_remedy`, Wayland,
-  X11, non-bash shell without hook), the auto-start delay note (`:1288-1294`), and the GNOME /
-  `light-locker` screen-lock warnings (`:1296-1301`). Called as a bare command under `set -e` right
-  after `apply_install` at `:2515`; holds no `$EUID` comparison and adds zero ShellCheck
-  suppressions.
+  `SCRIPT_DIR` via `script_cmd enable-autologin.sh`, none of which `:1550-1570` modifies). Handles
+  the `shared_login == 0` short summary (`return 0` skipping the lock warnings), keeps `ambiguous`,
+  paused `no-autostart` (via `pause_marker_remedy`), and non-bash missing-hook (`-n "$shell_profile"`)
+  handling ahead of automatic-start promises, then — only when `UPDATE_RUN == 1` and the managed Bash
+  hook is in use (`login_shell == *bash`, `SHELL_HOOK_STATUS_STATE == configured`, a regular
+  non-symlink `~/.bash_profile` that contains the complete `$SCRIPT_DIR/dotfiles/.bash_profile` as
+  one block, the containment rule `shell_file_has_trigger` uses, so lines added before or after it
+  still count while an edit inside it keeps the plain wording) — predicts the
+  effective TTY1 launcher with `[[ -f "$wl_session" && -x "$wl_session" ]]` and
+  `session_command_exists startx` (`lib/sessions.sh`, matching `dotfiles/.bash_profile` and
+  `lib/status.sh`) so shadowed X11 updates and disabled/missing/non-regular Wayland updates report
+  the retained launcher, `startx` fallback, or absence of a launcher and its remedy at the end of
+  the update phase (before any subsequent `--dotfile-updates` review), while custom/non-bash hooks
+  and healthy or explicit runs retain their existing Wayland/X11 wording; finishes with the
+  auto-start delay note (`:1379-1385`) and GNOME / `light-locker` screen-lock warnings
+  (`:1387-1392`). Called as a bare command under `set -e` right after `apply_install` at `:2628`;
+  holds no `$EUID` comparison and adds zero ShellCheck suppressions.
 - **What stays in `install_main` (`:2093-2516`, 424 lines):** local declarations (`:2094-2150`,
   including `seen_opts` at `:2110`, shell-hook summary locals at `:2148`, and `run_install_mode`
   hand-off locals including `mode_cmd` at `:2149-2150`), `parse_install_args "$@"` (`:2152`),

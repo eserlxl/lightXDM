@@ -8284,3 +8284,373 @@ else
   fail "install.sh --update install-pending: $uip_out"
 fi
 rm -rf "$TMP_DIR/update_install_pending"
+
+# Shared-login --update summaries reflect the retained TTY1 launcher when the managed Bash hook is in use,
+# keep explicit X11 installs moving ~/.wayland-session aside, ignore executable directories as launchers,
+# preserve home-only/ambiguous/paused/non-bash/custom-hook wording, and report the update phase before
+# pending-file review (--dotfile-updates).
+update_launcher_summary_case() (
+  local root="$TMP_DIR/update_launcher_summary"
+  local base_bin="$root/base_bin" startx_bin="$root/startx_bin" etc="$root/etc"
+  local dm_dir="$root/dm" getty_dir="$root/getty.d" owner_file="$etc/lightxdm/owner-uid"
+  local other_owner_file="$etc/lightxdm/other-owner-uid"
+  local tool="" tool_path="" rc=0 out=""
+  mkdir -p "$base_bin" "$startx_bin" "$etc/pam.d" "$etc/lightxdm" "$dm_dir" "$getty_dir"
+  chmod 755 "$etc/lightxdm"
+
+  for tool in awk basename bash cat chmod chown cp cut date diff dirname env find flock grep head \
+    install ln mkdir mktemp mv readlink realpath rm sed sha256sum sort tail touch tr uname wc; do
+    tool_path="$(command -v "$tool" 2>/dev/null || true)"
+    [[ -n "$tool_path" ]] || continue
+    ln -sf -- "$tool_path" "$base_bin/$tool"
+  done
+  cp -- "$STUB_BIN/stat" "$base_bin/stat"
+
+  cat >"$base_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v | -n) shift ;;
+    *) break ;;
+  esac
+done
+[[ $# -gt 0 ]] || exit 0
+exec "$@"
+EOF
+  cat >"$base_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "$HOME" "${STUB_LOGIN_SHELL:-/bin/bash}"
+EOF
+  cat >"$base_bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) echo "${USER:-testuser}" ;;
+  -gn) echo "users" ;;
+  -nG) echo "users wheel" ;;
+  *) echo "1000" ;;
+esac
+EOF
+  cat >"$base_bin/chage" <<'EOF'
+#!/usr/bin/env bash
+echo "Account expires : never"
+EOF
+  cat >"$base_bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -T) exit 0 ;;
+  -Qqo | -Qii) exit 1 ;;
+esac
+exit 0
+EOF
+  cat >"$base_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == is-enabled && "${2:-}" == getty@tty1.service ]]; then
+  echo enabled
+  exit 0
+fi
+if [[ "${1:-}" == is-enabled ]]; then
+  echo disabled
+  exit 1
+fi
+exit 0
+EOF
+  cat >"$base_bin/journalctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat >"$base_bin/homectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$base_bin/i3"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$base_bin/startxfce4"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$startx_bin/startx"
+  chmod +x "$base_bin"/{sudo,getent,id,chage,pacman,systemctl,journalctl,homectl,i3,startxfce4} "$startx_bin/startx"
+
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
+  printf '%s\n' "$EUID" >"$owner_file"
+  printf '%s\n' "$((EUID + 2000))" >"$other_owner_file"
+  chmod 644 "$owner_file" "$other_owner_file"
+
+  run_uls() {
+    local h="$1" xdg_cfg="$2" state="$3" run_path="$4" own="$5" login_sh="$6"
+    shift 6
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_RUNTIME_DIR -u XDG_DATA_HOME \
+        HOME="$h" XDG_CONFIG_HOME="$xdg_cfg" XDG_STATE_HOME="$state" USER=testuser \
+        PATH="$run_path" STUB_LOGIN_SHELL="$login_sh" \
+        SESSION_ROOT="$SESSION_ROOT" \
+        MACHINE_OWNER_FILE="$own" \
+        LOGIN_FILE="$etc/pam.d/login" \
+        PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+        GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+        DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+        DISPLAY_MANAGER_LINK="$dm_dir/display-manager.service" \
+        AUTOLOGIN_DROPIN_DIR="$getty_dir" \
+        OVERRIDE_DIR="$getty_dir" \
+        bash "$REPO_ROOT/install.sh" "$@" </dev/null 2>&1
+    )" || rc=$?
+  }
+
+  local with_startx="$startx_bin:$base_bin"
+
+  # 1. Shadowed X11 update retains executable ~/.wayland-session and never promises i3 auto-start.
+  local h="$root/shadow_x11"
+  mkdir -p "$h" "$h/.config" "$h/.local/state"
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "shadow_x11 seed failed (rc=$rc, out=$out)"; return 1; }
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$h/.wayland-session"
+  chmod 755 "$h/.wayland-session"
+  cp -- "$h/.wayland-session" "$root/shadow_wl.expected"
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || ! -f "$h/.wayland-session" || ! -x "$h/.wayland-session" ]] ||
+    ! cmp -s "$root/shadow_wl.expected" "$h/.wayland-session" ||
+    [[ "$out" == *"will auto-start on TTY1"* ||
+      "$out" == *"start automatically on TTY1"* ||
+      "$out" == *"No need to run 'startx'."* ||
+      "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ||
+      "$out" != *"Remove ~/.wayland-session, or make it non-executable (chmod -x ~/.wayland-session), to start i3 on TTY1"* ]]; then
+    echo "shadow_x11 update summary mismatch (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 1b. Lines the user added before and after the shipped ~/.bash_profile keep the prediction.
+  local he="$root/shadow_x11_edited"
+  mkdir -p "$he" "$he/.config" "$he/.local/state"
+  run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "shadow_x11_edited seed failed (rc=$rc, out=$out)"; return 1; }
+  # shellcheck disable=SC2016  # a literal line the user added
+  local path_line='export PATH="$HOME/bin:$PATH"'
+  { printf '# user line before\n'; cat -- "$he/.bash_profile"; printf '%s\n' "$path_line"; } >"$he/.bash_profile.tmp"
+  mv -- "$he/.bash_profile.tmp" "$he/.bash_profile"
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$he/.wayland-session"
+  chmod 755 "$he/.wayland-session"
+  run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
+    "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]] ||
+    ! grep -qxF -- "$path_line" "$he/.bash_profile"; then
+    echo "shadow_x11_edited update summary mismatch (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 2. Explicit X11 installation still moves the executable ~/.wayland-session aside and promises i3 auto-start.
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  if [[ $rc -ne 0 || -e "$h/.wayland-session" || -L "$h/.wayland-session" ]] ||
+    ! cmp -s "$root/shadow_wl.expected" "$h/.wayland-session.lightxdm.bak" ||
+    [[ "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+      "$out" != *"No need to run 'startx'."* ]]; then
+    echo "explicit X11 install after shadowed Wayland failed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 3. Healthy X11 update retains its existing wording.
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+    "$out" != *"No need to run 'startx'."* ]]; then
+    echo "healthy X11 update summary changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 4. Executable directory at ~/.wayland-session does not count on an X11 update.
+  mkdir -m 755 -- "$h/.wayland-session"
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || ! -d "$h/.wayland-session" ||
+    "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+    "$out" != *"No need to run 'startx'."* ||
+    "$out" == *"instead of startx"* ]]; then
+    echo "executable directory on X11 update misreported (rc=$rc, out=$out)"
+    return 1
+  fi
+  rmdir -- "$h/.wayland-session"
+
+  # 5. Disabled Wayland launcher with startx reports startx fallback and no unconditional Wayland promise.
+  local w="$root/wayland_upd"
+  mkdir -p "$w" "$w/.config" "$w/.local/state"
+  run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de plasma --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "wayland_upd seed failed (rc=$rc, out=$out)"; return 1; }
+  # Healthy Wayland update first retains existing wording.
+  run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" != *"- plasma will auto-start on TTY1 for testuser"* ||
+    "$out" != *"your desktop environment will start automatically on TTY1."* ||
+    "$out" == *"No need to run 'startx'."* ]]; then
+    echo "healthy Wayland update summary changed (rc=$rc, out=$out)"
+    return 1
+  fi
+  chmod -x -- "$w/.wayland-session"
+  run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || -x "$w/.wayland-session" || ! -f "$w/.wayland-session.lightxdm-new" ||
+    "$out" == *"- plasma will auto-start on TTY1"* ||
+    "$out" == *"start automatically on TTY1"* ||
+    "$out" != *"TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session is not executable"* ||
+    "$out" != *"chmod +x ~/.wayland-session"* ]]; then
+    echo "disabled Wayland update with startx mismatch (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 6. Disabled Wayland launcher without startx reports absence of a launcher (never startx fallback).
+  run_uls "$w" "$w/.config" "$w/.local/state" "$base_bin" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || -x "$w/.wayland-session" ||
+    "$out" == *"- plasma will auto-start on TTY1"* ||
+    "$out" == *"start automatically on TTY1"* ||
+    "$out" == *"fall back to startx"* ||
+    "$out" != *"No TTY1 desktop launcher is available (~/.wayland-session is not executable and startx is not on PATH"* ||
+    "$out" != *"chmod +x ~/.wayland-session"* ]]; then
+    echo "disabled Wayland update without startx mismatch (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 7. Executable directory at ~/.wayland-session does not count on a Wayland update either.
+  local wdir="$root/wayland_dir"
+  mkdir -p "$wdir" "$wdir/.config" "$wdir/.local/state"
+  run_uls "$wdir" "$wdir/.config" "$wdir/.local/state" "$base_bin" "$owner_file" /bin/bash \
+    --de plasma --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "wayland_dir seed failed (rc=$rc, out=$out)"; return 1; }
+  rm -f -- "$wdir/.wayland-session"
+  mkdir -m 755 -- "$wdir/.wayland-session"
+  run_uls "$wdir" "$wdir/.config" "$wdir/.local/state" "$base_bin" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || ! -d "$wdir/.wayland-session" ||
+    "$out" == *"- plasma will auto-start on TTY1"* ||
+    "$out" == *"start automatically on TTY1"* ||
+    "$out" != *"No TTY1 desktop launcher is available (~/.wayland-session is not a regular file"* ||
+    "$out" != *"Move ~/.wayland-session aside, then run"* ]]; then
+    echo "executable directory on Wayland update misreported (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 7b. Removed Wayland launcher stays removed on --update and receives no unconditional Wayland promise.
+  local wrm="$root/wayland_removed"
+  mkdir -p "$wrm" "$wrm/.config" "$wrm/.local/state"
+  run_uls "$wrm" "$wrm/.config" "$wrm/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de plasma --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "wayland_removed seed failed (rc=$rc, out=$out)"; return 1; }
+  rm -f -- "$wrm/.wayland-session"
+  run_uls "$wrm" "$wrm/.config" "$wrm/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || -e "$wrm/.wayland-session" ||
+    "$out" == *"- plasma will auto-start on TTY1"* ||
+    "$out" == *"start automatically on TTY1"* ||
+    "$out" != *"TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session is missing (--update leaves it out)"* ||
+    "$out" != *"Restore ~/.wayland-session with"* ]]; then
+    echo "removed Wayland launcher update misreported (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 8. Update summary reports the update phase before pending-file review (--update --dotfile-updates accept).
+  run_uls "$w" "$w/.config" "$w/.local/state" "$base_bin" "$owner_file" /bin/bash \
+    --update --dotfile-updates accept
+  local summary_pos="${out%%Adopted *}"
+  if [[ $rc -ne 0 || ! -x "$w/.wayland-session" || -e "$w/.wayland-session.lightxdm-new" ||
+    "$out" != *"Adopted $w/.wayland-session.lightxdm-new -> $w/.wayland-session (mode 755)."* ||
+    "$summary_pos" != *"No TTY1 desktop launcher is available"* ||
+    "$summary_pos" == *"- plasma will auto-start on TTY1"* ]]; then
+    echo "update + --dotfile-updates accept order/summary mismatch (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 9. Home-only, paused, ambiguous-hook, and non-bash missing-hook stay ahead of launcher mismatch.
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$h/.wayland-session"
+  chmod 755 "$h/.wayland-session"
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$other_owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" != *"Configured the i3 home files for testuser."* ||
+    "$out" == *"lightXDM install complete!"* ]]; then
+    echo "home-only shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  mkdir -p "$h/.config/lightxdm"
+  : >"$h/.config/lightxdm/no-autostart"
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  rm -f -- "$h/.config/lightxdm/no-autostart"
+  if [[ $rc -ne 0 || "$out" != *"Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists"* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "paused shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
+  if [[ $rc -ne 0 || "$out" != *"- i3 is configured in ~/.xinitrc for testuser (auto-start requires ~/.zprofile)"* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "non-bash missing-hook shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  local hamb="$root/shadow_ambig"
+  mkdir -p "$hamb" "$hamb/.config" "$hamb/.local/state"
+  run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "shadow_ambig seed failed (rc=$rc, out=$out)"; return 1; }
+  printf 'eval "startx"\n' >"$hamb/.bash_profile"
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$hamb/.wayland-session"
+  chmod 755 "$hamb/.wayland-session"
+  run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" != *"ambiguous TTY1 trigger"* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "ambiguous-hook shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  # 10. Scope: custom Bash hook and zsh hook keep today's wording even when ~/.wayland-session is executable.
+  local hcust="$root/shadow_custom_bash"
+  mkdir -p "$hcust" "$hcust/.config" "$hcust/.local/state"
+  run_uls "$hcust" "$hcust/.config" "$hcust/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "shadow_custom_bash seed failed (rc=$rc, out=$out)"; return 1; }
+  cat >"$hcust/.bash_profile" <<'EOF'
+[[ -z ${DISPLAY:-} && $(tty) == /dev/tty1 ]] && exec startx
+EOF
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$hcust/.wayland-session"
+  chmod 755 "$hcust/.wayland-session"
+  run_uls "$hcust" "$hcust/.config" "$hcust/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+    "$out" != *"No need to run 'startx'."* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "custom Bash hook shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  local hzsh="$root/shadow_zsh"
+  mkdir -p "$hzsh" "$hzsh/.config" "$hzsh/.local/state"
+  run_uls "$hzsh" "$hzsh/.config" "$hzsh/.local/state" "$with_startx" "$owner_file" /bin/zsh \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "shadow_zsh seed failed (rc=$rc, out=$out)"; return 1; }
+  cat >"$hzsh/.zprofile" <<'EOF'
+[[ -z ${DISPLAY:-} && ${XDG_VTNR:-} -eq 1 ]] && exec startx
+EOF
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$hzsh/.wayland-session"
+  chmod 755 "$hzsh/.wayland-session"
+  run_uls "$hzsh" "$hzsh/.config" "$hzsh/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
+  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+    "$out" != *"No need to run 'startx'."* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "zsh custom hook shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+
+  local hzsh_m="$root/shadow_zsh_managed"
+  mkdir -p "$hzsh_m" "$hzsh_m/.config" "$hzsh_m/.local/state"
+  run_uls "$hzsh_m" "$hzsh_m/.config" "$hzsh_m/.local/state" "$with_startx" "$owner_file" /bin/zsh \
+    --de i3 --no-packages --no-keyring --setup-shell zsh
+  [[ $rc -eq 0 ]] || { echo "shadow_zsh_managed seed failed (rc=$rc, out=$out)"; return 1; }
+  printf '#!/bin/bash\nexec custom-wayland\n' >"$hzsh_m/.wayland-session"
+  chmod 755 "$hzsh_m/.wayland-session"
+  run_uls "$hzsh_m" "$hzsh_m/.config" "$hzsh_m/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
+  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
+    "$out" != *"No need to run 'startx'."* ||
+    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
+    echo "zsh managed hook shadowed X11 update changed (rc=$rc, out=$out)"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "install.sh --update summary reflects retained TTY1 launcher (running as root)"
+elif uls_out="$(update_launcher_summary_case 2>&1)"; then
+  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, and Bash-hook scope"
+else
+  fail "install.sh --update launcher summary: $uls_out"
+fi
+rm -rf "$TMP_DIR/update_launcher_summary"
