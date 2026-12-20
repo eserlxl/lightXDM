@@ -882,15 +882,16 @@ fi
 
 # --guided Step 4 offers --setup-gpg and --gpg-ssh only when gpg exists, GNUPGHOME/.gnupg is a directory,
 # and validate_setup_gpg reports managed without an existing lightXDM block for the target backend;
+# skips Step 4 with a one-line replacement note when an unmanaged pinentry-program exists outside the block;
 # passes explicit backend instead of auto under --no-keyring, leaves gpg-agent.conf untouched on --dry-run,
 # and applies GPG config after copy_dotfiles on live runs.
 guided_gpg_case() (
   local root="$guided_case/gpg_step"
-  local out="" rc=0 conf="" sha_before="" steps=""
+  local out="" err="" rc=0 conf="" sha_before="" steps="" want_note=""
   rm -rf "$root"
   mkdir -p "$root/bin_gpg" "$root/bin_tools" "$root/etc/pam.d" "$root/etc/lightxdm" "$root/getty.d" "$root/dm" \
     "$root/home_dry/.gnupg" "$root/home_unm/.gnupg" "$root/home_no_gnupg" "$root/home_no_gpg/.gnupg" \
-    "$root/home_same/.gnupg" "$root/home_other/.gnupg" "$root/home_refused/.gnupg" \
+    "$root/home_same/.gnupg" "$root/home_other/.gnupg" "$root/home_refused/.gnupg" "$root/home_unsafe/.gnupg" \
     "$root/home_nokr/.gnupg" "$root/home_live/.gnupg"
   chmod 755 "$root/etc/lightxdm"
   printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$root/etc/lightxdm/owner-uid"
@@ -978,53 +979,76 @@ EOF
     fi
   done
 
-  # 2a. Unmanaged pinentry-program outside the block -> no Step 4 and gpg-agent.conf stays untouched.
+  # 2a. Unmanaged pinentry-program outside the block -> Step 4 skipped with one-line stdout note naming the replacement CLI,
+  # no new prompt, no GPG flag in the summary/command, and gpg-agent.conf stays byte-identical.
   conf="$root/home_unm/.gnupg/gpg-agent.conf"
   printf 'pinentry-program /usr/bin/pinentry-curses\n' >"$conf"
   sha_before="$(sha256sum <"$conf")"
+  want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg gnome --gpg-replace-pinentry"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+  out="$(run_guided_gpg '4\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
+  err="$(cat "$root/unm.err" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || "$out" == *"Step 4 —"* || "$out" == *"GPG configuration"* ||
+    "$out" != *$'\n'"$want_note"$'\n\n--- Review & Preview ---\n'* ||
+    "$(grep -Fxc "$want_note" <<<"$out")" -ne 1 ||
+    "$(grep -Fc -- '--setup-gpg' <<<"$out")" -ne 1 ||
+    "$(grep -Fc -- '--gpg-replace-pinentry' <<<"$out")" -ne 1 ||
+    "$err" == *"Step 4"* || "$err" == *"--setup-gpg"* || "$err" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
-    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
-    echo "row 2a (unmanaged pinentry-program) failed (rc=$rc): $out"
+    "$(sha256sum <"$conf")" != "$sha_before" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
+    echo "row 2a (unmanaged pinentry-program, gnome) failed (rc=$rc err=$err): $out"
+    return 1
+  fi
+  want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg kwallet --gpg-replace-pinentry"
+  rc=0
+  out="$(run_guided_gpg '1\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
+  err="$(cat "$root/unm.err" 2>/dev/null || true)"
+  if [[ $rc -ne 0 || "$out" == *"Step 4 —"* || "$out" == *"GPG configuration"* ||
+    "$out" != *$'\n'"$want_note"$'\n\n--- Review & Preview ---\n'* ||
+    "$(grep -Fxc "$want_note" <<<"$out")" -ne 1 ||
+    "$(grep -Fc -- '--setup-gpg' <<<"$out")" -ne 1 ||
+    "$(grep -Fc -- '--gpg-replace-pinentry' <<<"$out")" -ne 1 ||
+    "$err" == *"Step 4"* || "$err" == *"--setup-gpg"* || "$err" == *"--gpg-replace-pinentry"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ||
+    "$(sha256sum <"$conf")" != "$sha_before" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
+    echo "row 2a (unmanaged pinentry-program, kwallet) failed (rc=$rc err=$err): $out"
     return 1
   fi
 
-  # 2b. Fresh home without .gnupg/ (even with gpg on PATH) -> no Step 4.
+  # 2b. Fresh home without .gnupg/ (even with gpg on PATH) -> no Step 4 and no skip note.
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_no_gnupg" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
     -e "$root/home_no_gnupg/.gnupg" ]]; then
     echo "row 2b (no .gnupg) failed (rc=$rc): $out"
     return 1
   fi
 
-  # 2c. .gnupg/ present but gpg absent from PATH -> no Step 4.
+  # 2c. .gnupg/ present but gpg absent from PATH -> no Step 4 and no skip note.
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_no_gpg" empty_sess 0 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
     echo "row 2c (no gpg binary) failed (rc=$rc): $out"
     return 1
   fi
 
-  # 2d. Existing lightXDM block already matching target backend (gnome) -> no Step 4.
+  # 2d. Control: existing lightXDM managed block already matching target backend (gnome) -> no Step 4 and no skip note.
   conf="$root/home_same/.gnupg/gpg-agent.conf"
   printf '# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n' \
     "$root/bin_tools/pinentry-gnome3" >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_same" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* ||
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2d (managed block already target backend) failed (rc=$rc): $out"
     return 1
   fi
 
-  # 2e. Existing lightXDM block with the other backend (kwallet while selecting xfce) -> offers Step 4 and leaves file untouched on dry-run.
+  # 2e. Control: existing lightXDM managed block with the other backend (kwallet while selecting xfce) -> offers Step 4 without skip note and leaves file untouched on dry-run.
   conf="$root/home_other/.gnupg/gpg-agent.conf"
   printf '# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n' \
     "$root/bin_tools/pinentry-qt" >"$conf"
@@ -1032,6 +1056,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
+    "$out" == *"Step 4 skipped"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would update managed block in $conf"* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
@@ -1039,16 +1064,34 @@ EOF
     return 1
   fi
 
-  # 2f. Refused line outside block -> gate closed silently and file untouched.
+  # 2f. Refused/malformed or unsafe gpg-agent.conf -> gate closed silently (no skip note) and file untouched.
   conf="$root/home_refused/.gnupg/gpg-agent.conf"
   printf 'enable-ssh-support # note\n' >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"trailing text"* ||
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
     "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2f (refused line outside block) failed (rc=$rc): $out"
+    return 1
+  fi
+  printf 'pinentry-program /usr/bin/pinentry-curses\nenable-ssh-support # note\n' >"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$(sha256sum <"$conf")" != "$sha_before" ]]; then
+    echo "row 2f (malformed config with unmanaged pinentry) failed (rc=$rc): $out"
+    return 1
+  fi
+  ln -sf "$root/home_unm/.gnupg/gpg-agent.conf" "$root/home_unsafe/.gnupg/gpg-agent.conf"
+  rc=0
+  out="$(run_guided_gpg '4\n1\n' "$root/home_unsafe" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
+    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    echo "row 2f (symlinked gpg-agent.conf) failed (rc=$rc): $out"
     return 1
   fi
 

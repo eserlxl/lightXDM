@@ -1902,9 +1902,13 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   optional `--uwsm` prompt), Step 2 owner-aware login/keyring mode selection (non-owners skip Step
   2), Step 3 optional zsh/fish `--setup-shell` choice, and Step 4 optional GPG passphrase/pinentry
   (`--setup-gpg` and `--gpg-ssh`) prompts when `gpg` is installed, `$GNUPGHOME` (or `~/.gnupg`)
-  exists, `validate_setup_gpg` (`lib/gpg.sh`) reports `managed`, and any existing managed
-  `gpg-agent.conf` block does not already target the chosen keyring backend (resolved via
-  `builtin_de_keyring_backend` in `lib/pam.sh` for built-in desktops). Never invokes `sudo` itself:
+  exists, `validate_setup_gpg` (`lib/gpg.sh`, called with replace detection enabled) reports
+  `managed`, and any existing managed `gpg-agent.conf` block does not already target the chosen
+  keyring backend (resolved via `builtin_de_keyring_backend` in `lib/pam.sh` for built-in
+  desktops); when `validate_setup_gpg` reports `replace` (a valid `pinentry-program` line outside
+  lightXDM's block), Step 4 is skipped with a one-line stdout note naming
+  `--setup-gpg <backend> --gpg-replace-pinentry` and leaving `gpg-agent.conf` untouched. Never
+  invokes `sudo` itself:
   builds `guided_args=()`,
   runs `main "${guided_args[@]}" --dry-run`, stops on `--guided --dry-run` (`$dry_run == 1`), and
   runs live `main "${guided_args[@]}"` only after explicit `y`/`yes` confirmation.
@@ -3032,7 +3036,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
         failed stderr write creates the template before failing on the final `log`;
       - recursive installs in both the bare `install_main "${saved_args[@]}"` (`:2204`) and the
         `--update --dotfile-updates` errexit-restoring subshell (`:2212-2215`), as well as
-        `run_guided_wizard` → `main "${guided_args[@]}"` (`lib/guided.sh:514` preview, `:530` live,
+        `run_guided_wizard` → `main "${guided_args[@]}"` (`lib/guided.sh:528` preview, `:544` live,
         tested by `guided_pkg_fail` in `tests/cases/login.sh:339-362`), where `errexit` must stay
         active so a failing live step in `apply_install` aborts immediately into `apply_install`'s
         `EXIT` trap instead of continuing past the failure, disarming the trap, reporting success,
