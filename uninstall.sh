@@ -285,22 +285,37 @@ check_login_pam_before_polkit_error() {
 }
 
 # Return 0 when shared login state is present, 1 when definitely absent, or 2 when
-# POLKIT_RULE cannot be compared to tell whether it is a legacy lightXDM rule.
+# LOGIN_FILE or POLKIT_RULE cannot be inspected (setting caller-local unowned_probe_reason
+# to "pam" or "polkit").
 shared_login_state_present() {
-  local file polkit_rc=0
+  local file pam_rc=0 polkit_rc=0
+  unowned_probe_reason=""
   for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$@" \
     "$OVERRIDE_DIR/lightxdm-autologin.conf" "${POLKIT_RULE}.lightxdm.bak" "${POLKIT_RULE}.lightxdm.absent"; do
     [[ -e "$file" || -L "$file" ]] && return 0
   done
-  if [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE"; then
-    return 0
+  if [[ -f "$LOGIN_FILE" ]]; then
+    if [[ ! -r "$LOGIN_FILE" ]]; then
+      unowned_probe_reason="pam"
+      return 2
+    fi
+    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE" 2>/dev/null || pam_rc=$?
+    if [[ $pam_rc -eq 0 ]]; then
+      return 0
+    elif [[ $pam_rc -ne 1 ]]; then
+      unowned_probe_reason="pam"
+      return 2
+    fi
   fi
   if is_legacy_autologin_override "$OVERRIDE_DIR/override.conf"; then
     return 0
   fi
   polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
-  return "$polkit_rc"
+  if [[ $polkit_rc -eq 0 || $polkit_rc -eq 1 ]]; then
+    return "$polkit_rc"
+  fi
+  unowned_probe_reason="polkit"
+  return 2
 }
 
 main() {
@@ -495,7 +510,7 @@ main() {
       check_state_file_parents "$state_file" || return 1
     done
   fi
-  local owner_blocked_issue="" unowned_polkit_issue="" unowned_probe_rc=0
+  local owner_blocked_issue="" unowned_probe_issue="" unowned_probe_reason="" unowned_probe_rc=0
   if [[ $shared_login -eq 0 ]]; then
     if [[ $probe_unowned -eq 1 ]]; then
       shared_login_state_present "${state_files[@]}" || unowned_probe_rc=$?
@@ -513,9 +528,13 @@ main() {
       elif [[ $unowned_probe_rc -eq 1 ]]; then
         OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
       else
-        unowned_polkit_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules to verify whether shared login settings are installed without a valid owner record at $MACHINE_OWNER_FILE. Review $POLKIT_RULE before uninstalling."
+        if [[ "$unowned_probe_reason" == pam ]]; then
+          unowned_probe_issue="Cannot check $LOGIN_FILE for lightXDM PAM lines to verify whether shared login settings are installed without a valid owner record at $MACHINE_OWNER_FILE. Review $LOGIN_FILE before uninstalling."
+        else
+          unowned_probe_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules to verify whether shared login settings are installed without a valid owner record at $MACHINE_OWNER_FILE. Review $POLKIT_RULE before uninstalling."
+        fi
         if [[ $dry_run -eq 0 ]]; then
-          log "Error: $unowned_polkit_issue"
+          log "Error: $unowned_probe_issue"
           log "$OWNER_NOTE"
           return 1
         fi
@@ -541,7 +560,7 @@ main() {
 
   if [[ $dry_run -eq 1 ]]; then
     DRY_RUN_JSON="$json_mode"
-    preview_uninstall "$keyring_only" "$BACKUP_FILE" "$owner_blocked_issue" "$unowned_polkit_issue"
+    preview_uninstall "$keyring_only" "$BACKUP_FILE" "$owner_blocked_issue" "$unowned_probe_issue" "$unowned_probe_reason"
     exit 0
   fi
 

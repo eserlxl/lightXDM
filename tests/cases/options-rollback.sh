@@ -5867,7 +5867,8 @@ fi
 
 # Case 65: Unowned root uninstall (preview and live) blocks with the owner hint when $LOGIN_FILE
 # still carries managed PAM lines (GNOME_PAM_MARKER or LIGHTXDM_KEYRING_LINES) even without a PAM
-# backup or other shared state, while stock/foreign-only login files and owned machines behave as before.
+# backup or other shared state, stops with a PAM review diagnosis when the managed-line probe fails
+# or $LOGIN_FILE is unreadable, and lets stock/foreign-only login files and owned machines proceed.
 uopm_dir="$TMP_DIR/root_unowned_pam_lines"
 rm -rf -- "$uopm_dir"
 mkdir -p "$uopm_dir/owner"
@@ -5947,8 +5948,9 @@ uopm_run_root() {
   env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
     HOME="$case_dir/home" TARGET_HOME="$target_home" \
     MACHINE_OWNER_FILE="$owner_file" \
-    UOPM_SIM_UID="$EUID" UOPM_ORIG_STUB_BIN="$STUB_BIN" \
-    PATH="$uopm_path" \
+    UOPM_SIM_UID="$EUID" UOPM_ORIG_STUB_BIN="$STUB_BIN" UOPM_OWNER_UID="$uopm_owner_uid" \
+    UOPM_FAIL_LOGIN="${UOPM_FAIL_LOGIN:-}" \
+    PATH="${UOPM_EXTRA_BIN:+$UOPM_EXTRA_BIN:}$uopm_path" \
     LOGIN_FILE="$case_dir/shared/login" \
     GNOME_SESSION_TYPE_DEST="$case_dir/shared/gnome-session-type.conf" \
     PAM_KEYRING_STATE="$case_dir/shared/pam-keyring" \
@@ -6074,6 +6076,185 @@ assert "Skipping shared rollback" not in note, note
   fi
 done
 
+# Failed PAM probe: targeted grep status 2 on a present regular LOGIN_FILE must stop live root
+# uninstall and report PAM needs-review in prose/JSON previews without falling through to Polkit
+# or cleaning up home files.
+uopm_fail_bin="$uopm_dir/fail_bin"
+mkdir -p "$uopm_fail_bin"
+uopm_real_grep="$(command -v grep)"
+cat >"$uopm_fail_bin/grep" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ -n "\${UOPM_FAIL_LOGIN:-}" && "\$arg" == "\$UOPM_FAIL_LOGIN" ]]; then
+    echo "grep: simulated PAM probe failure" >&2
+    exit 2
+  fi
+done
+exec "$uopm_real_grep" "\$@"
+EOF
+cat >"$uopm_fail_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo should not be called" >&2
+exit 99
+EOF
+cat >"$uopm_fail_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && "${2:-}" == "${UOPM_OWNER_UID:-1000}" && -n "${TARGET_HOME:-}" ]]; then
+  printf 'testuser:x:%s:1001::%s:/bin/bash\n' "$2" "$TARGET_HOME"
+  exit 0
+fi
+exit 2
+EOF
+cat >"$uopm_fail_bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -u) echo "${UOPM_OWNER_UID:-1000}" ;;
+  -un) echo testuser ;;
+  -gn) echo users ;;
+  -nG) echo "users wheel" ;;
+  *) echo "${UOPM_OWNER_UID:-1000}" ;;
+esac
+EOF
+chmod +x "$uopm_fail_bin/grep" "$uopm_fail_bin/sudo" "$uopm_fail_bin/getent" "$uopm_fail_bin/id"
+
+for uopm_fail_kind in grep-fail-clean grep-fail-symlink grep-fail-with-polkit; do
+  uopm_fail_dir="$uopm_dir/$uopm_fail_kind"
+  uopm_setup_case "$uopm_fail_dir"
+  uopm_fail_tracked=(
+    "$uopm_fail_dir/home/.bash_profile"
+    "$uopm_fail_dir/home/.zprofile"
+    "$uopm_fail_dir/home/.local/state/lightxdm/install-choices"
+    "$uopm_fail_dir/shared/login"
+  )
+  case "$uopm_fail_kind" in
+    grep-fail-symlink)
+      mv -- "$uopm_fail_dir/shared/login" "$uopm_fail_dir/shared/login-target"
+      ln -s "$uopm_fail_dir/shared/login-target" "$uopm_fail_dir/shared/login"
+      ;;
+    grep-fail-with-polkit)
+      cp -- "$POLKIT_RULE_SRC" "$uopm_fail_dir/shared/49-nopasswd.rules"
+      uopm_fail_tracked+=("$uopm_fail_dir/shared/49-nopasswd.rules")
+      ;;
+  esac
+  uopm_fail_before="$(sha256sum -- "${uopm_fail_tracked[@]}")"
+  uopm_fail_issue="Cannot check $uopm_fail_dir/shared/login for lightXDM PAM lines to verify whether shared login settings are installed without a valid owner record at $uopm_owner_file. Review $uopm_fail_dir/shared/login before uninstalling."
+  uopm_fail_warn="Warning: $uopm_fail_issue Uninstall would stop before making changes."
+  uopm_fail_err_expect="Error: $uopm_fail_issue"
+
+  : >"$STUB_LOG"
+  set +e
+  uopm_fail_dry="$(UOPM_EXTRA_BIN="$uopm_fail_bin" UOPM_FAIL_LOGIN="$uopm_fail_dir/shared/login" \
+    uopm_run_root "$uopm_fail_dir" "$uopm_owner_file" "$uopm_fail_dir/home" "$uopm_fail_dir/dry.err" --dry-run)"
+  uopm_fail_dry_rc=$?
+  uopm_fail_json="$(UOPM_EXTRA_BIN="$uopm_fail_bin" UOPM_FAIL_LOGIN="$uopm_fail_dir/shared/login" \
+    uopm_run_root "$uopm_fail_dir" "$uopm_owner_file" "$uopm_fail_dir/home" "$uopm_fail_dir/json.err" --dry-run --json)"
+  uopm_fail_json_rc=$?
+  uopm_fail_live="$(UOPM_EXTRA_BIN="$uopm_fail_bin" UOPM_FAIL_LOGIN="$uopm_fail_dir/shared/login" \
+    uopm_run_root "$uopm_fail_dir" "$uopm_owner_file" "$uopm_fail_dir/home" "$uopm_fail_dir/live.err")"
+  uopm_fail_live_rc=$?
+  set -e
+  uopm_fail_dry_err="$(cat -- "$uopm_fail_dir/dry.err")"
+  uopm_fail_live_err="$(cat -- "$uopm_fail_dir/live.err")"
+
+  if [[ $uopm_fail_dry_rc -ne 0 ]] ||
+    [[ "$uopm_fail_dry_err" != *"$uopm_fail_warn"* || "$uopm_fail_dry_err" == *"Polkit"* ]] ||
+    [[ "$uopm_fail_dry" != *"$uopm_want_note"* ]] ||
+    [[ "$uopm_fail_dry" == *"Would remove"* || "$uopm_fail_dry" == *"Would release"* ||
+      "$uopm_fail_dry" == *"Skipping shared rollback"* ||
+      "$uopm_fail_dry" == *".bash_profile"* || "$uopm_fail_dry" == *".zprofile"* ||
+      "$uopm_fail_dry" == *"install-choices"* ]]; then
+    uopm_report+=" [$uopm_fail_kind-dry: rc=$uopm_fail_dry_rc err=$uopm_fail_dry_err out=$uopm_fail_dry]"
+  fi
+
+  if [[ $uopm_fail_json_rc -ne 0 || -s "$uopm_fail_dir/json.err" ]] ||
+    { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+home, want_warn, want_note = sys.argv[2], sys.argv[3], sys.argv[4]
+assert d["mode"] == "uninstall-dry-run" and d["keyring_only"] is False, d
+assert d["machine_owner_uid"] is None and d["needs_root"] is False, d
+pam = d["pam"]
+assert pam["status"] == "needs-review" and pam["keep_backup"] is False, pam
+assert pam["gnome_lines_to_remove"] == 0 and pam["lightxdm_lines_to_remove"] == 0 and pam["residual_keyring_warning"] is False, pam
+assert d["polkit"]["status"] == "kept" and d["polkit"]["edited_backup"] is None, d["polkit"]
+for key in ("gnome_session_type", "pam_keyring_state", "pam_login_base_state", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], (d["dotfiles"], d["shell_hooks"])
+sf = d["state_files"]
+assert sf["dir"] == f"{home}/.local/state/lightxdm", sf
+assert sf["status"] == "kept" and sf["remove_dir_if_empty"] is False and sf["files"] == [], sf
+assert d["actions"] == [], d["actions"]
+assert d["warnings"] == [want_warn], d["warnings"]
+assert len(d["notes"]) == 1 and want_note in d["notes"][0] and "Skipping shared rollback" not in d["notes"][0], d["notes"]
+' "$uopm_fail_json" "$uopm_fail_dir/home" "$uopm_fail_warn" "$uopm_want_note"; }; then
+    uopm_report+=" [$uopm_fail_kind-json: rc=$uopm_fail_json_rc err=$(cat -- "$uopm_fail_dir/json.err") out=$uopm_fail_json]"
+  fi
+
+  if [[ $uopm_fail_live_rc -eq 0 ]] ||
+    [[ "$uopm_fail_live_err" != *"$uopm_fail_err_expect"* || "$uopm_fail_live_err" != *"$uopm_want_note"* ||
+      "$uopm_fail_live_err" == *"Polkit"* || "$uopm_fail_live_err" == *"Skipping shared rollback"* ]] ||
+    [[ "$uopm_fail_live" == *"Home uninstall complete."* || "$uopm_fail_live" == *"Removing"* ||
+      "$uopm_fail_live" == *"Uninstall complete."* ]] ||
+    [[ "$(sha256sum -- "${uopm_fail_tracked[@]}" 2>/dev/null)" != "$uopm_fail_before" ]] ||
+    [[ -s "$STUB_LOG" ]]; then
+    uopm_report+=" [$uopm_fail_kind-live: rc=$uopm_fail_live_rc err=$uopm_fail_live_err out=$uopm_fail_live log=$(cat -- "$STUB_LOG")]"
+  fi
+
+  if [[ "$uopm_fail_kind" == grep-fail-clean ]]; then
+    set +e
+    uopm_fail_ko_json="$(UOPM_EXTRA_BIN="$uopm_fail_bin" UOPM_FAIL_LOGIN="$uopm_fail_dir/shared/login" \
+      uopm_run_root "$uopm_fail_dir" "$uopm_owner_file" "" "$uopm_fail_dir/ko.json.err" --keyring-only --dry-run --json)"
+    uopm_fail_ko_json_rc=$?
+    uopm_fail_ko_live="$(UOPM_EXTRA_BIN="$uopm_fail_bin" UOPM_FAIL_LOGIN="$uopm_fail_dir/shared/login" \
+      uopm_run_root "$uopm_fail_dir" "$uopm_owner_file" "" "$uopm_fail_dir/ko.live.err" --keyring-only)"
+    uopm_fail_ko_live_rc=$?
+    set -e
+    uopm_fail_ko_live_err="$(cat -- "$uopm_fail_dir/ko.live.err")"
+    if [[ $uopm_fail_ko_json_rc -ne 0 || -s "$uopm_fail_dir/ko.json.err" ]] ||
+      { command -v python3 >/dev/null 2>&1 && ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_warn = sys.argv[2]
+assert d["keyring_only"] is True and d["pam"]["status"] == "needs-review" and d["polkit"]["status"] == "kept", d
+assert d["state_files"]["status"] == "kept-keyring-only" and d["actions"] == [], d
+assert d["warnings"] == [want_warn], d["warnings"]
+' "$uopm_fail_ko_json" "$uopm_fail_warn"; }; then
+      uopm_report+=" [grep-fail-clean-ko-json: rc=$uopm_fail_ko_json_rc err=$(cat -- "$uopm_fail_dir/ko.json.err") out=$uopm_fail_ko_json]"
+    fi
+    if [[ $uopm_fail_ko_live_rc -eq 0 ]] ||
+      [[ "$uopm_fail_ko_live_err" != *"$uopm_fail_err_expect"* || "$uopm_fail_ko_live_err" != *"$uopm_want_note"* ]] ||
+      [[ "$(sha256sum -- "${uopm_fail_tracked[@]}" 2>/dev/null)" != "$uopm_fail_before" ]]; then
+      uopm_report+=" [grep-fail-clean-ko-live: rc=$uopm_fail_ko_live_rc err=$uopm_fail_ko_live_err out=$uopm_fail_ko_live]"
+    fi
+  fi
+done
+
+# Unreadable regular LOGIN_FILE must also fail closed as an inconclusive PAM probe (status 2, reason=pam).
+if [[ $EUID -ne 0 ]]; then
+  uopm_unr_dir="$uopm_dir/unreadable_login"
+  uopm_setup_case "$uopm_unr_dir"
+  chmod 000 -- "$uopm_unr_dir/shared/login"
+  set +e
+  uopm_unr_res="$(
+    bash -e -s "$REPO_ROOT" "$uopm_unr_dir" <<'EOF'
+source "$1/uninstall.sh"
+LOGIN_FILE="$2/shared/login"
+OVERRIDE_DIR="$2/shared/getty.d"
+POLKIT_RULE="$2/shared/49-nopasswd.rules"
+unowned_probe_reason=""
+rc=0
+shared_login_state_present "$2/shared/pam-keyring" "$2/shared/pam-login-base" "$2/shared/gnome-session-type.conf" "$2/shared/dm-state" || rc=$?
+printf '%s:%s\n' "$rc" "$unowned_probe_reason"
+EOF
+  )"
+  uopm_unr_rc=$?
+  set -e
+  chmod 600 -- "$uopm_unr_dir/shared/login"
+  if [[ $uopm_unr_rc -ne 0 || "$uopm_unr_res" != "2:pam" ]]; then
+    uopm_report+=" [unreadable-login: rc=$uopm_unr_rc res=$uopm_unr_res]"
+  fi
+fi
+
 # Controls: stock login file and foreign-only PAM lines still allow unowned home cleanup.
 for uopm_ctrl in stock foreign-pam; do
   uopm_ctrl_dir="$uopm_dir/ctrl_$uopm_ctrl"
@@ -6166,7 +6347,7 @@ if [[ $uopm_owned_live_rc -ne 0 || -s "$STUB_LOG" ]] ||
 fi
 
 if [[ -z "$uopm_report" ]]; then
-  pass "unowned root uninstall blocks when managed PAM lines remain without a backup while stock, foreign-only and owned logins proceed"
+  pass "unowned root uninstall blocks on managed PAM lines or failed PAM probes while stock, foreign-only and owned logins proceed"
 else
   fail "unowned root uninstall managed PAM line detection:$uopm_report"
 fi

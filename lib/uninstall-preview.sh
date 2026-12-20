@@ -11,11 +11,12 @@ preview_keep_home_state() {
   DRY_STATE_DIR_STATUS=kept
 }
 
-# Stop the dry-run preview before home cleanup when shared login lacks a valid owner.
+# Stop the dry-run preview before home cleanup when shared login lacks a valid owner
+# or an unowned PAM probe cannot verify LOGIN_FILE.
 preview_owner_blocked() {
-  local issue="$1"
+  local issue="$1" pam_override="${2:-kept}"
   preview_stopped=1
-  pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
+  pam_status="$pam_override" gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
   polkit_status=kept autologin_status=kept dm_status=kept
   [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   [[ $keyring_only -eq 1 ]] || preview_keep_home_state
@@ -503,7 +504,7 @@ preview_shared_uninstall() {
 }
 
 preview_uninstall() {
-  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}" unowned_polkit_issue="${4:-}"
+  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}" unowned_probe_issue="${4:-}" unowned_probe_reason="${5:-}"
   DRY_NEEDS_ROOT=false
   DRY_ACTIONS=()
   DRY_WARNINGS=()
@@ -534,8 +535,12 @@ preview_uninstall() {
     preview_shared_uninstall
   elif [[ -n "$owner_blocked_issue" ]]; then
     preview_owner_blocked "$owner_blocked_issue"
-  elif [[ -n "$unowned_polkit_issue" ]]; then
-    preview_polkit_needs_review "$unowned_polkit_issue"
+  elif [[ -n "$unowned_probe_issue" ]]; then
+    if [[ "$unowned_probe_reason" == pam ]]; then
+      preview_owner_blocked "$unowned_probe_issue" needs-review
+    else
+      preview_polkit_needs_review "$unowned_probe_issue"
+    fi
   else
     pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
     polkit_status=kept autologin_status=kept dm_status=kept
