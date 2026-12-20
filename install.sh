@@ -213,11 +213,11 @@ _DIAG_CHECKS=()
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"
 
-# Normalize an absolute directory path without resolving symlinks; return 1 if relative or containing '..'.
+# Normalize an absolute directory path without resolving symlinks; return 1 if relative or containing newlines or '..'.
 _normalize_abs_dir_path() {
   local raw="$1" seg out=""
   local -a segs=()
-  [[ "$raw" == /* ]] || return 1
+  [[ "$raw" == /* && "$raw" != *$'\n'* ]] || return 1
   IFS=/ read -r -a segs <<<"$raw"
   for seg in "${segs[@]}"; do
     [[ -n "$seg" && "$seg" != "." ]] || continue
@@ -245,7 +245,13 @@ _resolve_env_shell_hook_relpath() {
     return 1
   fi
   if ! norm_env="$(_normalize_abs_dir_path "$env_val")"; then
-    [[ $strict -eq 1 ]] && log "Refusing unsafe $env_name path ($env_val): '..' segments are not allowed."
+    if [[ $strict -eq 1 ]]; then
+      if [[ "$env_val" == *$'\n'* ]]; then
+        log "Refusing unsafe $env_name path: newlines are not allowed."
+      else
+        log "Refusing unsafe $env_name path ($env_val): '..' segments are not allowed."
+      fi
+    fi
     return 1
   fi
   if [[ "$norm_env" == "$home" ]]; then

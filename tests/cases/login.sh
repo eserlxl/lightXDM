@@ -4715,12 +4715,102 @@ set +e
 sg_custom_dir_out="$(GNUPGHOME="$sg_case/home/.config/custom-gnupg" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
   PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
 sg_custom_dir_rc=$?
+sg_custom_slash_out="$(GNUPGHOME="$sg_case/home/.config/custom-gnupg/" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+  PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" --setup-gpg gnome 2>&1)"
+sg_custom_slash_rc=$?
 set -e
-if [[ $sg_custom_dir_rc -ne 0 ||
+if [[ $sg_custom_dir_rc -ne 0 || $sg_custom_slash_rc -ne 0 || "$sg_custom_slash_out" != *"already up to date"* ||
   "$(stat -c %a "$sg_case/home/.config/custom-gnupg")" != "700" ||
   "$(stat -c %a "$sg_case/home/.config/custom-gnupg/gpg-agent.conf")" != "600" ]]; then
   sg_ok=0
-  sg_report+=" [custom-gnupghome rc=$sg_custom_dir_rc out=$sg_custom_dir_out]"
+  sg_report+=" [custom-gnupghome rc=$sg_custom_dir_rc slash_rc=$sg_custom_slash_rc out=$sg_custom_dir_out slash_out=$sg_custom_slash_out]"
+fi
+
+# Multiline GNUPGHOME with a valid nondefault in-home prefix must never create, replace, delete, or propose the prefix
+sg_ml_prefix="$sg_case/home/.config/custom-gnupg"
+sg_ml_conf="$sg_ml_prefix/gpg-agent.conf"
+sg_ml_env="$sg_ml_prefix"$'\n'"extra"
+sg_ml_sha="$(sha256sum <"$sg_ml_conf")"
+sg_ml_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+for sg_ml_args in \
+  "--setup-gpg remove --dry-run" \
+  "--setup-gpg remove" \
+  "--setup-gpg kwallet --dry-run" \
+  "--setup-gpg kwallet"; do
+  read -r -a sg_ml_argv <<<"$sg_ml_args"
+  set +e
+  sg_ml_out="$(GNUPGHOME="$sg_ml_env" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+    PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" PINENTRY_QT_BIN="$sg_case/bin/pinentry-qt" \
+    bash "$REPO_ROOT/install.sh" "${sg_ml_argv[@]}" 2>&1)"
+  sg_ml_rc=$?
+  set -e
+  if [[ $sg_ml_rc -eq 0 || "$sg_ml_out" != *"Refusing unsafe GNUPGHOME path: newlines are not allowed."* ||
+    "$sg_ml_out" == *"'..' segments"* || "$sg_ml_out" == *"would "* || ! -f "$sg_ml_conf" ||
+    "$(sha256sum <"$sg_ml_conf")" != "$sg_ml_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ml_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [multiline-gnupghome-managed($sg_ml_args) rc=$sg_ml_rc out=$sg_ml_out]"
+  fi
+done
+
+printf 'default-cache-ttl 900\npinentry-program /usr/bin/pinentry-curses\n' >"$sg_ml_conf"
+sg_ml_unm_sha="$(sha256sum <"$sg_ml_conf")"
+for sg_ml_args in \
+  "--setup-gpg kwallet --gpg-replace-pinentry --dry-run" \
+  "--setup-gpg kwallet --gpg-replace-pinentry"; do
+  read -r -a sg_ml_argv <<<"$sg_ml_args"
+  set +e
+  sg_ml_out="$(GNUPGHOME="$sg_ml_env" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+    PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" PINENTRY_QT_BIN="$sg_case/bin/pinentry-qt" \
+    bash "$REPO_ROOT/install.sh" "${sg_ml_argv[@]}" 2>&1)"
+  sg_ml_rc=$?
+  set -e
+  if [[ $sg_ml_rc -eq 0 || "$sg_ml_out" != *"Refusing unsafe GNUPGHOME path: newlines are not allowed."* ||
+    "$sg_ml_out" == *"'..' segments"* || "$sg_ml_out" == *"would "* ||
+    "$(sha256sum <"$sg_ml_conf")" != "$sg_ml_unm_sha" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ml_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [multiline-gnupghome-replace($sg_ml_args) rc=$sg_ml_rc out=$sg_ml_out]"
+  fi
+done
+
+sg_ml_new_prefix="$sg_case/home/.config/ml-gnupg-new"
+for sg_ml_args in "--setup-gpg gnome --dry-run" "--setup-gpg gnome"; do
+  read -r -a sg_ml_argv <<<"$sg_ml_args"
+  set +e
+  sg_ml_out="$(GNUPGHOME="$sg_ml_new_prefix"$'\n'"extra" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+    PINENTRY_GNOME_BIN="$sg_case/bin/pinentry-gnome3" bash "$REPO_ROOT/install.sh" "${sg_ml_argv[@]}" 2>&1)"
+  sg_ml_rc=$?
+  set -e
+  if [[ $sg_ml_rc -eq 0 || "$sg_ml_out" != *"Refusing unsafe GNUPGHOME path: newlines are not allowed."* ||
+    "$sg_ml_out" == *"would "* || -e "$sg_ml_new_prefix" || "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_ml_reloads" ]]; then
+    sg_ok=0
+    sg_report+=" [multiline-gnupghome-create($sg_ml_args) rc=$sg_ml_rc out=$sg_ml_out]"
+  fi
+done
+
+set +e
+sg_ml_st_out="$(env -u SUDO_USER GNUPGHOME="$sg_ml_env" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+  XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
+  PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
+  AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
+  bash "$REPO_ROOT/install.sh" --status --json 2>"$sg_case/ml_st.err")"
+sg_ml_st_rc=$?
+sg_ml_doc_out="$(env -u SUDO_USER GNUPGHOME="$sg_ml_env" PATH="$sg_case/bin:$PATH" HOME="$sg_case/home" USER=testuser \
+  XDG_STATE_HOME="$sg_case/home/.local/state" LOGIN_FILE="$sg_case/etc/pam.d/login" \
+  PAM_KEYRING_STATE="$sg_case/etc/lightxdm/pam-keyring" DM_STATE_FILE="$sg_case/etc/lightxdm/disabled-display-managers" \
+  AUTOLOGIN_DROPIN_DIR="$sg_case/etc/systemd/system/getty@tty1.service.d" \
+  bash "$REPO_ROOT/install.sh" --doctor --json 2>"$sg_case/ml_doc.err")"
+set -e
+if [[ $sg_ml_st_rc -ne 0 || -s "$sg_case/ml_st.err" || -s "$sg_case/ml_doc.err" ]] ||
+  ! ST="$sg_ml_st_out" DOC="$sg_ml_doc_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+st = json.loads(os.environ["ST"])["gpg_setup"]
+assert st["state"] == "outside-home" and st["path"] is None, st
+doc = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}
+assert doc["GPG agent setup"]["status"] == "warn" and "outside HOME" in doc["GPG agent setup"]["detail"], doc
+PY
+then
+  sg_ok=0
+  sg_report+=" [multiline-gnupghome-quiet rc=$sg_ml_st_rc st_err=$(cat "$sg_case/ml_st.err") doc_err=$(cat "$sg_case/ml_doc.err") st=$sg_ml_st_out doc=$sg_ml_doc_out]"
 fi
 
 printf 'keep\n' >"$sg_case/symlink-target"

@@ -1599,7 +1599,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `past_lightxdm_template_status` | `matches_lightxdm_template`, `cleanup_home_dotfiles` | Uses `is_past_lightxdm_template` (`lib/common.sh`, reads `SCRIPT_DIR`) |
 | `matches_lightxdm_template` | `cleanup_home_dotfiles`, `tests/cases/options-rollback.sh`, `tests/cases/packages.sh` | Reads `TARGET_HOME`, `SCRIPT_DIR` |
 | `is_safe_rel_hook_path` | `cleanup_shell_hooks`, `cleanup_home_dotfiles` | None |
-| `resolve_home_subpath` | `resolve_uninstall_state_dir`, `cleanup_shell_hooks`, `cleanup_home_dotfiles` | None |
+| `resolve_home_subpath` | `resolve_uninstall_state_dir`, `cleanup_shell_hooks`, `cleanup_home_dotfiles`, `tests/cases/options-rollback.sh` | None; rejects empty, relative, multiline (embedded newline before `IFS=/ read`), `..`, and out-of-home paths quietly without resolving symlinks |
 | `resolve_uninstall_state_dir` | `recorded_dotfile_sum`, `cleanup_home_dotfiles`, `cleanup_home_state_dir`, `preview_keep_home_state` (`lib/uninstall-preview.sh`) | Reads `XDG_STATE_HOME`; writes caller-local `state_dir`, `saved_state_home` |
 | `dry_caller_is_unprivileged` | `cleanup_shell_hooks`, `cleanup_home_dotfiles`, `cleanup_home_state_dir` | Reads `DRY_CALLER_IS_ROOT`, `EUID` |
 | `cleanup_shell_hooks` (with nested `_add_shell_hook_rel`) | `cleanup_home_dotfiles` | Reads `TARGET_HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (plus `DRY_CALLER_IS_ROOT`, `EUID` via `dry_caller_is_unprivileged`); writes caller-local `hook_record_status` and `DRY_NEEDS_ROOT`; calls `dry_action`, `dry_warn_err`, `append_dry_shell_hook_json`, `append_dry_state_file_json` |
@@ -3173,9 +3173,14 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 
 - **Current ranges & interleaving:** five internal `_`-prefixed helpers totaling 170 lines sit in
   two runs interleaved with module source lines and constants in `install.sh:200-387`:
-  - **Run 1 (`install.sh:200-250`, 51 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
-    (leading comments at `:200` and `:215`). Callers: `gpg_autostart_file` (`lib/dotfiles.sh:384`),
-    `shell_hook_relpath` (`lib/shell-hooks.sh:10-11`) and `_gpg_conf_relpath` (`lib/gpg.sh:12`).
+  - **Run 1 (`install.sh:216-272`, 57 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
+    (leading comments at `:216` and `:231`). `_normalize_abs_dir_path` rejects relative paths,
+    embedded newlines (before `IFS=/ read`), and `..` segments without resolving symlinks;
+    `_resolve_env_shell_hook_relpath` falls back to the default for empty/relative overrides,
+    enforces `$HOME` containment, prints accurate refusal diagnostics when `strict=1` (newlines vs.
+    `..` vs. outside `$HOME`), and stays quiet when `strict=0`. Callers: `gpg_autostart_file`
+    (`lib/dotfiles.sh:386`), `shell_hook_relpath` (`lib/shell-hooks.sh:10-11`) and `_gpg_conf_relpath`
+    (`lib/gpg.sh:12`).
   - **Interleaved (`install.sh:252-259`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
     (`:252-256`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:258-259`).
   - **Run 2 (`install.sh:261-379`, 119 lines):** `_check_home_relpath_safe`..`_write_managed_fenced_block`

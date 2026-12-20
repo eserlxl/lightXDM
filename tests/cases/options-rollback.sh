@@ -7737,3 +7737,142 @@ else
   fail "uninstall Polkit comparison/metadata failure handling: $polkit_cmp_out"
 fi
 rm -rf -- "$TMP_DIR/polkit_cmp_failure"
+
+# Multiline absolute-path resolver and home-cleanup contract across install.sh and lib/uninstall-home.sh.
+multiline_path_resolver_case() (
+  local root="$TMP_DIR/multiline_path_resolvers"
+  local home="$root/home"
+  local out="" err="" bad="" rc=0
+  rm -rf -- "$root"
+  mkdir -p "$home"
+
+  # 1. _normalize_abs_dir_path: ordinary paths and trailing slashes succeed; relative, '..' and newlines fail quietly.
+  [[ "$(_normalize_abs_dir_path "/a/b" 2>"$root/err")" == "/a/b" && ! -s "$root/err" ]] || { echo "norm basic failed"; return 1; }
+  [[ "$(_normalize_abs_dir_path "/a/b/" 2>"$root/err")" == "/a/b" && ! -s "$root/err" ]] || { echo "norm trailing slash failed"; return 1; }
+  [[ "$(_normalize_abs_dir_path "/a/./b//c/" 2>"$root/err")" == "/a/b/c" && ! -s "$root/err" ]] || { echo "norm dot/double-slash failed"; return 1; }
+  [[ "$(_normalize_abs_dir_path "/" 2>"$root/err")" == "/" && ! -s "$root/err" ]] || { echo "norm root failed"; return 1; }
+  [[ "$(_normalize_abs_dir_path "///" 2>"$root/err")" == "/" && ! -s "$root/err" ]] || { echo "norm multi-slash root failed"; return 1; }
+  for bad in "" "rel/path" "/a/../b" "/.." "$home/.cfg"$'\n'"extra" "$home/.cfg"$'\n' "/"$'\n'"extra" "$home/.cfg/"$'\n'"extra"; do
+    rc=0
+    out="$(_normalize_abs_dir_path "$bad" 2>"$root/err")" || rc=$?
+    if [[ $rc -eq 0 || -n "$out" || -s "$root/err" ]]; then
+      echo "norm bad failed: rc=$rc out=[$out] err=[$(<"$root/err")]"
+      return 1
+    fi
+  done
+
+  # 2. _resolve_env_shell_hook_relpath: strict diagnostics stay accurate, quiet lookups stay quiet,
+  # and ordinary overrides, trailing slashes, relative fallback and containment refusals are unchanged.
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "$home/.cfg/zsh/" "ZDOTDIR" ".zprofile" ".zprofile" 1 2>"$root/err")" || { echo "resolve slash failed"; return 1; }
+  [[ "$out" == ".cfg/zsh/.zprofile" && ! -s "$root/err" ]] || { echo "resolve slash out=[$out] err=[$(<"$root/err")]"; return 1; }
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "relative/xdg" "XDG_CONFIG_HOME" ".config/fish/config.fish" "fish/config.fish" 1 2>"$root/err")" || { echo "resolve rel failed"; return 1; }
+  [[ "$out" == ".config/fish/config.fish" && ! -s "$root/err" ]] || { echo "resolve rel out=[$out] err=[$(<"$root/err")]"; return 1; }
+
+  rc=0
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "$home/.cfg/zsh"$'\n'"extra" "ZDOTDIR" ".zprofile" ".zprofile" 1 2>"$root/err")" || rc=$?
+  err="$(<"$root/err")"
+  if [[ $rc -eq 0 || -n "$out" || "$err" != *"Refusing unsafe ZDOTDIR path: newlines are not allowed."* || "$err" == *"'..' segments"* ]]; then
+    echo "resolve strict newline failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+  rc=0
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "$home/.cfg/zsh"$'\n'"extra" "ZDOTDIR" ".zprofile" ".zprofile" 0 2>"$root/err")" || rc=$?
+  if [[ $rc -eq 0 || -n "$out" || -s "$root/err" ]]; then
+    echo "resolve quiet newline failed: rc=$rc out=[$out] err=[$(<"$root/err")]"
+    return 1
+  fi
+  rc=0
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "$home/.cfg/../escape" "XDG_CONFIG_HOME" ".config/fish/config.fish" "fish/config.fish" 1 2>"$root/err")" || rc=$?
+  err="$(<"$root/err")"
+  if [[ $rc -eq 0 || -n "$out" || "$err" != *"Refusing unsafe XDG_CONFIG_HOME path ($home/.cfg/../escape): '..' segments are not allowed."* ]]; then
+    echo "resolve strict dotdot failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+  rc=0
+  out="$(HOME="$home" _resolve_env_shell_hook_relpath "$root/outside" "GNUPGHOME" ".gnupg/gpg-agent.conf" "gpg-agent.conf" 1 2>"$root/err")" || rc=$?
+  err="$(<"$root/err")"
+  if [[ $rc -eq 0 || -n "$out" || "$err" != *"Refusing GNUPGHOME outside HOME ($home): $root/outside"* ]]; then
+    echo "resolve strict outside failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+  rc=0
+  out="$(HOME="$home"$'\n'"extra" _resolve_env_shell_hook_relpath "$home/.cfg" "ZDOTDIR" ".zprofile" ".zprofile" 1 2>"$root/err")" || rc=$?
+  err="$(<"$root/err")"
+  if [[ $rc -eq 0 || -n "$out" || "$err" != *"Refusing unsafe HOME path"* ]]; then
+    echo "resolve strict multiline HOME failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+  rc=0
+  out="$(HOME="$home"$'\n'"extra" _resolve_env_shell_hook_relpath "$home/.cfg" "ZDOTDIR" ".zprofile" ".zprofile" 0 2>"$root/err")" || rc=$?
+  if [[ $rc -eq 0 || -n "$out" || -s "$root/err" ]]; then
+    echo "resolve quiet multiline HOME failed: rc=$rc out=[$out] err=[$(<"$root/err")]"
+    return 1
+  fi
+
+  # 3. resolve_home_subpath and cleanup_home_dotfiles in lib/uninstall-home.sh:
+  # reject newlines quietly before splitting while keeping trailing slashes, containment, and recorded/default cleanup.
+  # shellcheck disable=SC2016 # inner shell expands variables
+  bash -e -c '
+    source "$1/uninstall.sh"
+    home="$2"
+    root="$3"
+    nl="$4"
+    [[ "$(resolve_home_subpath "$home" "$home/.cfg/zsh/" 2>"$root/uerr")" == ".cfg/zsh" && ! -s "$root/uerr" ]]
+    [[ "$(resolve_home_subpath "$home" "$home" 2>"$root/uerr")" == "" && ! -s "$root/uerr" ]]
+    [[ "$(resolve_home_subpath "/" "/var/state/" 2>"$root/uerr")" == "var/state" && ! -s "$root/uerr" ]]
+    for bad in "" "rel/path" "$home/.cfg/../escape" "$root/outside" "${home}2/.cfg" \
+      "$home/.cfg/zsh${nl}extra" "$home/.cfg/zsh${nl}" "$home${nl}extra" "/${nl}extra"; do
+      rc=0
+      out="$(resolve_home_subpath "$home" "$bad" 2>"$root/uerr")" || rc=$?
+      [[ $rc -ne 0 && -z "$out" && ! -s "$root/uerr" ]]
+    done
+    rc=0
+    out="$(resolve_home_subpath "/" "$home/.state${nl}extra" 2>"$root/uerr")" || rc=$?
+    [[ $rc -ne 0 && -z "$out" && ! -s "$root/uerr" ]]
+  ' _ "$REPO_ROOT" "$home" "$root" $'\n' || { echo "resolve_home_subpath checks failed"; return 1; }
+
+  # 4. Direct cleanup_home_dotfiles with multiline ZDOTDIR, XDG_CONFIG_HOME and XDG_STATE_HOME ignores
+  # every truncated prefix while removing default and independently recorded hooks, dotfiles and default state.
+  mkdir -p "$home/.z-ml" "$home/.x-ml/fish" "$home/.x-ml/autostart" "$home/.st-ml/lightxdm" \
+    "$home/.z-rec" "$home/.config/fish" "$home/.config/autostart" "$home/.local/state/lightxdm"
+  printf '# distinct prefix zsh\n# >>> lightXDM TTY1 auto-start >>>\necho keep\n# <<< lightXDM TTY1 auto-start <<<\n' >"$home/.z-ml/.zprofile"
+  printf '# distinct prefix fish\n# >>> lightXDM TTY1 auto-start >>>\necho keep\n# <<< lightXDM TTY1 auto-start <<<\n' >"$home/.x-ml/fish/config.fish"
+  cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.x-ml/autostart/lightxdm-gpg-agent-tty.desktop"
+  printf 'de=i3\n' >"$home/.st-ml/lightxdm/install-choices"
+  printf '# >>> lightXDM TTY1 auto-start >>>\necho drop-rec\n# <<< lightXDM TTY1 auto-start <<<\n' >"$home/.z-rec/.zprofile"
+  printf '# >>> lightXDM TTY1 auto-start >>>\necho drop-def\n# <<< lightXDM TTY1 auto-start <<<\n' >"$home/.config/fish/config.fish"
+  cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+  printf '.z-rec/.zprofile\n' >"$home/.local/state/lightxdm/installed-shell-hooks"
+  printf 'de=i3\n' >"$home/.local/state/lightxdm/install-choices"
+  local z_sha f_sha a_sha s_sha
+  z_sha="$(sha256sum <"$home/.z-ml/.zprofile")"
+  f_sha="$(sha256sum <"$home/.x-ml/fish/config.fish")"
+  a_sha="$(sha256sum <"$home/.x-ml/autostart/lightxdm-gpg-agent-tty.desktop")"
+  s_sha="$(sha256sum <"$home/.st-ml/lightxdm/install-choices")"
+
+  # shellcheck disable=SC2016 # inner shell expands variables
+  env \
+    TARGET_HOME="$home" \
+    ZDOTDIR="$home/.z-ml"$'\n'"extra" \
+    XDG_CONFIG_HOME="$home/.x-ml"$'\n'"extra" \
+    XDG_STATE_HOME="$home/.st-ml"$'\n'"extra" \
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" >"$root/cleanup.out" 2>"$root/cleanup.err" || {
+    echo "cleanup_home_dotfiles failed: out=[$(<"$root/cleanup.out")] err=[$(<"$root/cleanup.err")]"
+    return 1
+  }
+  if [[ -e "$home/.z-rec/.zprofile" || -e "$home/.config/fish/config.fish" ||
+    -e "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop" || -e "$home/.local/state/lightxdm" ||
+    "$(sha256sum <"$home/.z-ml/.zprofile")" != "$z_sha" ||
+    "$(sha256sum <"$home/.x-ml/fish/config.fish")" != "$f_sha" ||
+    "$(sha256sum <"$home/.x-ml/autostart/lightxdm-gpg-agent-tty.desktop")" != "$a_sha" ||
+    "$(sha256sum <"$home/.st-ml/lightxdm/install-choices")" != "$s_sha" ]]; then
+    echo "cleanup_home_dotfiles post-state mismatch: out=[$(<"$root/cleanup.out")] err=[$(<"$root/cleanup.err")]"
+    return 1
+  fi
+)
+if ml_res_out="$(multiline_path_resolver_case 2>&1)"; then
+  pass "absolute-path resolvers and home cleanup reject embedded newlines quietly while keeping strict diagnostics, ordinary overrides and recorded/default cleanup"
+else
+  fail "multiline path resolver and cleanup checks: $ml_res_out"
+fi
+rm -rf -- "$TMP_DIR/multiline_path_resolvers"

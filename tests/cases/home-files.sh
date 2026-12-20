@@ -1214,6 +1214,242 @@ else
   fail "custom ZDOTDIR/XDG_CONFIG_HOME shell hook integration:$xdg_ss_report"
 fi
 
+# Multiline ZDOTDIR and XDG_CONFIG_HOME overrides with a valid nondefault in-home prefix must never
+# create, edit, propose, or remove configurations selected only by the truncated first line, while
+# preserving ordinary overrides, relative XDG fallback, and independently recorded/default cleanup.
+ml_ss_ok=1
+ml_ss_report=""
+rm -rf -- "$xdg_ss_home"
+mkdir -p \
+  "$xdg_ss_home/.config/zsh-ml" \
+  "$xdg_ss_home/.xdg-ml/fish" \
+  "$xdg_ss_home/.xdg-ml/autostart" \
+  "$xdg_ss_home/.config/zsh-rec" \
+  "$xdg_ss_home/.xdg-rec/fish" \
+  "$xdg_ss_home/.xdg-rec/autostart" \
+  "$xdg_ss_home/.config/fish" \
+  "$xdg_ss_home/.config/autostart"
+ml_zdot_prefix="$xdg_ss_home/.config/zsh-ml"
+ml_zdot_file="$ml_zdot_prefix/.zprofile"
+ml_zdot_env="$ml_zdot_prefix"$'\n'"extra"
+ml_xdg_prefix="$xdg_ss_home/.xdg-ml"
+ml_xdg_fish="$ml_xdg_prefix/fish/config.fish"
+ml_xdg_autostart="$ml_xdg_prefix/autostart/lightxdm-gpg-agent-tty.desktop"
+ml_xdg_env="$ml_xdg_prefix"$'\n'"extra"
+ml_zdot_new="$xdg_ss_home/.config/zsh-ml-new"
+ml_xdg_new="$xdg_ss_home/.xdg-ml-new"
+printf '# distinct multiline zsh prefix\n# >>> lightXDM TTY1 auto-start >>>\necho old-zsh\n# <<< lightXDM TTY1 auto-start <<<\n' >"$ml_zdot_file"
+printf '# distinct multiline fish prefix\n# >>> lightXDM TTY1 auto-start >>>\necho old-fish\n# <<< lightXDM TTY1 auto-start <<<\n' >"$ml_xdg_fish"
+cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$ml_xdg_autostart"
+ml_zdot_sha="$(sha256sum <"$ml_zdot_file")"
+ml_xdg_fish_sha="$(sha256sum <"$ml_xdg_fish")"
+ml_xdg_auto_sha="$(sha256sum <"$ml_xdg_autostart")"
+
+# Relative XDG fallback and trailing slash on an ordinary XDG_CONFIG_HOME override stay unchanged
+ml_rel_xdg_rc=0
+ml_rel_xdg_out="$(XDG_CONFIG_HOME="relative/cfg" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish --dry-run 2>&1)" || ml_rel_xdg_rc=$?
+ml_slash_xdg_rc=0
+ml_slash_xdg_out="$(XDG_CONFIG_HOME="$xdg_ss_home/.xdg-rec/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish --dry-run 2>&1)" || ml_slash_xdg_rc=$?
+if [[ $ml_rel_xdg_rc -ne 0 || "$ml_rel_xdg_out" != *"$xdg_ss_home/.config/fish/config.fish"* || -e "$xdg_ss_home/relative" ||
+  $ml_slash_xdg_rc -ne 0 || "$ml_slash_xdg_out" != *"$xdg_ss_home/.xdg-rec/fish/config.fish"* ]]; then
+  ml_ss_ok=0
+  ml_ss_report+=" rel-or-slash rel_rc=$ml_rel_xdg_rc slash_rc=$ml_slash_xdg_rc rel_out=[$ml_rel_xdg_out] slash_out=[$ml_slash_xdg_out];"
+fi
+
+# Standalone --setup-shell (dry-run and live) refuses multiline ZDOTDIR/XDG_CONFIG_HOME without editing or creating prefixes
+for ml_mode in "--dry-run" ""; do
+  ml_extra_args=()
+  if [[ -n "$ml_mode" ]]; then
+    ml_extra_args+=("$ml_mode")
+  fi
+  for ml_pair in \
+    "ZDOTDIR:zsh:$ml_zdot_env" \
+    "ZDOTDIR:zsh:$ml_zdot_new"$'\n'"extra" \
+    "XDG_CONFIG_HOME:fish:$ml_xdg_env" \
+    "XDG_CONFIG_HOME:fish:$ml_xdg_new"$'\n'"extra"; do
+    ml_var="${ml_pair%%:*}"
+    ml_rest="${ml_pair#*:}"
+    ml_shell="${ml_rest%%:*}"
+    ml_val="${ml_rest#*:}"
+    ml_rc=0
+    ml_out="$(run_xdg_ss_cmd env "$ml_var=$ml_val" bash "$REPO_ROOT/install.sh" --setup-shell "$ml_shell" "${ml_extra_args[@]}" 2>&1)" || ml_rc=$?
+    if [[ $ml_rc -eq 0 || "$ml_out" != *"Refusing unsafe $ml_var path: newlines are not allowed."* ||
+      "$ml_out" == *"'..' segments"* || "$ml_out" == *"would "* ]]; then
+      ml_ss_ok=0
+      ml_ss_report+=" setup-$ml_var-$ml_shell($ml_mode) rc=$ml_rc out=[$ml_out];"
+    fi
+  done
+done
+if [[ "$(sha256sum <"$ml_zdot_file")" != "$ml_zdot_sha" || "$(sha256sum <"$ml_xdg_fish")" != "$ml_xdg_fish_sha" ||
+  -e "$ml_zdot_new" || -e "$ml_xdg_new" ]]; then
+  ml_ss_ok=0
+  ml_ss_report+=" setup-mutated-prefix;"
+fi
+
+# Quiet lookups (--status --json, --preflight --json, --doctor --json) stay silent on stderr and never inspect truncated prefixes
+for ml_q_kind in zsh fish; do
+  if [[ "$ml_q_kind" == "zsh" ]]; then
+    ml_q_shell="/usr/bin/zsh"
+    ml_q_var="ZDOTDIR"
+    ml_q_val="$ml_zdot_env"
+    ml_q_prefix="$ml_zdot_prefix"
+  else
+    ml_q_shell="/usr/bin/fish"
+    ml_q_var="XDG_CONFIG_HOME"
+    ml_q_val="$ml_xdg_env"
+    ml_q_prefix="$ml_xdg_prefix"
+  fi
+  ml_st_rc=0
+  ml_st_out="$(run_xdg_ss_cmd env FAKE_SHELL="$ml_q_shell" "$ml_q_var=$ml_q_val" \
+    bash "$REPO_ROOT/install.sh" --status --json 2>"$xdg_ss_dir/ml_${ml_q_kind}_st.err")" || ml_st_rc=$?
+  ml_pf_rc=0
+  ml_pf_out="$(run_xdg_ss_cmd env FAKE_SHELL="$ml_q_shell" "$ml_q_var=$ml_q_val" \
+    bash "$REPO_ROOT/install.sh" --preflight --json 2>"$xdg_ss_dir/ml_${ml_q_kind}_pf.err")" || ml_pf_rc=$?
+  ml_doc_rc=0
+  ml_doc_out="$(run_xdg_ss_cmd env FAKE_SHELL="$ml_q_shell" "$ml_q_var=$ml_q_val" \
+    bash "$REPO_ROOT/install.sh" --doctor --json 2>"$xdg_ss_dir/ml_${ml_q_kind}_doc.err")" || ml_doc_rc=$?
+  if [[ $ml_st_rc -ne 0 || $ml_pf_rc -ne 0 ||
+    -s "$xdg_ss_dir/ml_${ml_q_kind}_st.err" || -s "$xdg_ss_dir/ml_${ml_q_kind}_pf.err" || -s "$xdg_ss_dir/ml_${ml_q_kind}_doc.err" ]] ||
+    ! ST="$ml_st_out" PF="$ml_pf_out" DOC="$ml_doc_out" PREFIX="$ml_q_prefix" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+prefix = os.environ["PREFIX"]
+st = json.loads(os.environ["ST"])["shell_hook"]
+assert st["state"] == "outside-home" and st["path"] is None, st
+pf = {c["name"]: c for c in json.loads(os.environ["PF"])["checks"]}["Login shell"]
+assert pf["status"] == "warn" and "outside HOME" in pf["detail"] and "--setup-shell" not in pf["detail"], pf
+assert f"{prefix}/.zprofile" not in pf["detail"] and f"{prefix}/fish/config.fish" not in pf["detail"], pf
+doc = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}
+if "Login shell auto-start" in doc:
+    assert doc["Login shell auto-start"]["status"] == "fail" and "outside HOME" in doc["Login shell auto-start"]["detail"], doc
+PY
+  then
+    ml_ss_ok=0
+    ml_ss_report+=" quiet-$ml_q_kind st_rc=$ml_st_rc pf_rc=$ml_pf_rc doc_rc=$ml_doc_rc st_err=$(cat "$xdg_ss_dir/ml_${ml_q_kind}_st.err") pf_err=$(cat "$xdg_ss_dir/ml_${ml_q_kind}_pf.err") doc_err=$(cat "$xdg_ss_dir/ml_${ml_q_kind}_doc.err");"
+  fi
+done
+
+# Install legitimate default and independently recorded custom hooks, then verify --setup-shell remove
+# (preview and live) ignores multiline env candidates while removing recorded and default hooks.
+run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ml_ss_ok=0
+run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish >/dev/null 2>&1 || ml_ss_ok=0
+ZDOTDIR="$xdg_ss_home/.config/zsh-rec" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ml_ss_ok=0
+XDG_CONFIG_HOME="$xdg_ss_home/.xdg-rec" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish >/dev/null 2>&1 || ml_ss_ok=0
+ml_hooks_rec="$xdg_ss_home/.local/state/lightxdm/installed-shell-hooks"
+
+ml_rm_dry_rc=0
+ml_rm_dry_out="$(ZDOTDIR="$ml_zdot_env" XDG_CONFIG_HOME="$ml_xdg_env" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell remove --dry-run 2>&1)" || ml_rm_dry_rc=$?
+if [[ $ml_rm_dry_rc -ne 0 ||
+  "$ml_rm_dry_out" != *"Ignoring unsafe or out-of-HOME ZDOTDIR"* ||
+  "$ml_rm_dry_out" != *"Ignoring unsafe or out-of-HOME XDG_CONFIG_HOME"* ||
+  "$ml_rm_dry_out" != *"would remove $xdg_ss_home/.zprofile"* ||
+  "$ml_rm_dry_out" != *"would remove $xdg_ss_home/.config/fish/config.fish"* ||
+  "$ml_rm_dry_out" != *"would remove $xdg_ss_home/.config/zsh-rec/.zprofile"* ||
+  "$ml_rm_dry_out" != *"would remove $xdg_ss_home/.xdg-rec/fish/config.fish"* ||
+  "$ml_rm_dry_out" == *"$ml_zdot_file"* || "$ml_rm_dry_out" == *"$ml_xdg_fish"* ||
+  "$(sha256sum <"$ml_zdot_file")" != "$ml_zdot_sha" || "$(sha256sum <"$ml_xdg_fish")" != "$ml_xdg_fish_sha" ]]; then
+  ml_ss_ok=0
+  ml_ss_report+=" rm-dry rc=$ml_rm_dry_rc out=[$ml_rm_dry_out];"
+fi
+
+ml_rm_rc=0
+ml_rm_out="$(ZDOTDIR="$ml_zdot_env" XDG_CONFIG_HOME="$ml_xdg_env" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell remove 2>&1)" || ml_rm_rc=$?
+if [[ $ml_rm_rc -ne 0 ||
+  -e "$xdg_ss_home/.zprofile" || -e "$xdg_ss_home/.config/fish/config.fish" ||
+  -e "$xdg_ss_home/.config/zsh-rec/.zprofile" || -e "$xdg_ss_home/.xdg-rec/fish/config.fish" ||
+  -e "$ml_hooks_rec" ||
+  "$(sha256sum <"$ml_zdot_file")" != "$ml_zdot_sha" || "$(sha256sum <"$ml_xdg_fish")" != "$ml_xdg_fish_sha" ]]; then
+  ml_ss_ok=0
+  ml_ss_report+=" rm-live rc=$ml_rm_rc out=[$ml_rm_out];"
+fi
+
+# Re-install default + independently recorded hooks and GPG autostart entries; verify uninstall.sh
+# (--dry-run --json and live) ignores malformed multiline env candidates while retaining recorded and default cleanup.
+run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ml_ss_ok=0
+run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish >/dev/null 2>&1 || ml_ss_ok=0
+ZDOTDIR="$xdg_ss_home/.config/zsh-rec" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh >/dev/null 2>&1 || ml_ss_ok=0
+XDG_CONFIG_HOME="$xdg_ss_home/.xdg-rec" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell fish >/dev/null 2>&1 || ml_ss_ok=0
+cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$xdg_ss_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
+cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$xdg_ss_home/.xdg-rec/autostart/lightxdm-gpg-agent-tty.desktop"
+ml_auto_sum="$(sha256sum <"$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop")"
+printf '%s  .xdg-rec/autostart/lightxdm-gpg-agent-tty.desktop\n' "${ml_auto_sum%% *}" >"$xdg_ss_home/.local/state/lightxdm/installed-dotfiles"
+
+ml_un_dry_rc=0
+ml_un_dry_out="$(env \
+  ZDOTDIR="$ml_zdot_env" \
+  XDG_CONFIG_HOME="$ml_xdg_env" \
+  TARGET_HOME="$xdg_ss_home" \
+  LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
+  GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
+  PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
+  PAM_LOGIN_BASE_STATE="$xdg_ss_etc/lightxdm/pam-login-base" \
+  DM_STATE_FILE="$xdg_ss_etc/lightxdm/disabled-display-managers" \
+  OVERRIDE_DIR="$xdg_ss_etc/getty@tty1.service.d" \
+  POLKIT_RULE="$xdg_ss_etc/49-nopasswd.rules" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$xdg_ss_dir/ml_un_dry.err")" || ml_un_dry_rc=$?
+if [[ $ml_un_dry_rc -ne 0 || -s "$xdg_ss_dir/ml_un_dry.err" ]] ||
+  ! PYTHONDONTWRITEBYTECODE=1 python3 -B - "$ml_un_dry_out" "$xdg_ss_home" "$ml_zdot_file" "$ml_xdg_fish" "$ml_xdg_autostart" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+home, ml_zdot, ml_fish, ml_auto = sys.argv[2:6]
+hooks = {x["path"]: x["status"] for x in d["shell_hooks"]}
+assert hooks.get(f"{home}/.zprofile") == "remove", hooks
+assert hooks.get(f"{home}/.config/fish/config.fish") == "remove", hooks
+assert hooks.get(f"{home}/.config/zsh-rec/.zprofile") == "remove", hooks
+assert hooks.get(f"{home}/.xdg-rec/fish/config.fish") == "remove", hooks
+assert ml_zdot not in hooks and ml_fish not in hooks, hooks
+dotfiles = {x["path"]: x["action"] for x in d["dotfiles"]}
+assert dotfiles.get(f"{home}/.config/autostart/lightxdm-gpg-agent-tty.desktop") == "remove", dotfiles
+assert dotfiles.get(f"{home}/.xdg-rec/autostart/lightxdm-gpg-agent-tty.desktop") == "remove", dotfiles
+assert ml_auto not in dotfiles, dotfiles
+assert all(ml_zdot not in a and ml_fish not in a and ml_auto not in a for a in d["actions"]), d["actions"]
+PY
+then
+  ml_ss_ok=0
+  ml_ss_report+=" un-dry rc=$ml_un_dry_rc err=$(cat "$xdg_ss_dir/ml_un_dry.err") out=[$ml_un_dry_out];"
+fi
+
+ml_un_rc=0
+if [[ $can_unshare -eq 1 ]]; then
+  ml_un_out="$(env \
+    ZDOTDIR="$ml_zdot_env" \
+    XDG_CONFIG_HOME="$ml_xdg_env" \
+    TARGET_HOME="$xdg_ss_home" \
+    LOGIN_FILE="$xdg_ss_etc/pam.d/login" \
+    GNOME_SESSION_TYPE_DEST="$xdg_ss_etc/lightxdm/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$xdg_ss_etc/lightxdm/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$xdg_ss_etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$xdg_ss_etc/lightxdm/disabled-display-managers" \
+    OVERRIDE_DIR="$xdg_ss_etc/getty@tty1.service.d" \
+    POLKIT_RULE="$xdg_ss_etc/49-nopasswd.rules" \
+    PATH="$setup_shell_bin:/usr/bin:/bin" \
+    unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || ml_un_rc=$?
+else
+  # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
+  ml_un_out="$(env \
+    ZDOTDIR="$ml_zdot_env" \
+    XDG_CONFIG_HOME="$ml_xdg_env" \
+    TARGET_HOME="$xdg_ss_home" \
+    bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)" || ml_un_rc=$?
+fi
+if [[ $ml_un_rc -ne 0 ||
+  -e "$xdg_ss_home/.zprofile" || -e "$xdg_ss_home/.config/fish/config.fish" ||
+  -e "$xdg_ss_home/.config/zsh-rec/.zprofile" || -e "$xdg_ss_home/.xdg-rec/fish/config.fish" ||
+  -e "$xdg_ss_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" ||
+  -e "$xdg_ss_home/.xdg-rec/autostart/lightxdm-gpg-agent-tty.desktop" ||
+  -e "$ml_hooks_rec" ||
+  "$(sha256sum <"$ml_zdot_file")" != "$ml_zdot_sha" ||
+  "$(sha256sum <"$ml_xdg_fish")" != "$ml_xdg_fish_sha" ||
+  "$(sha256sum <"$ml_xdg_autostart")" != "$ml_xdg_auto_sha" ]]; then
+  ml_ss_ok=0
+  ml_ss_report+=" un-live rc=$ml_un_rc out=[$ml_un_out];"
+fi
+
+if [[ $ml_ss_ok -eq 1 ]]; then
+  pass "install.sh and uninstall.sh reject multiline \$ZDOTDIR and \$XDG_CONFIG_HOME overrides without touching truncated prefixes"
+else
+  fail "multiline ZDOTDIR/XDG_CONFIG_HOME safety:$ml_ss_report"
+fi
+
 # A failed rename and an unmatched marker leave only those two custom paths for the next uninstall.
 if (
   export HOME="$xdg_ss_dir/retry-home" TARGET_HOME="$xdg_ss_dir/retry-home"

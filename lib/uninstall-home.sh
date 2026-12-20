@@ -263,7 +263,7 @@ is_safe_rel_hook_path() {
 resolve_home_subpath() {
   local home="$1" raw="$2" seg out="" base=""
   local -a segs=()
-  [[ -n "$raw" && "$raw" == /* ]] || return 1
+  [[ -n "$raw" && "$raw" == /* && "$raw" != *$'\n'* ]] || return 1
   IFS=/ read -r -a segs <<<"$raw"
   for seg in "${segs[@]}"; do
     [[ -n "$seg" && "$seg" != "." ]] || continue
