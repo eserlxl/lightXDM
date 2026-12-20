@@ -12,6 +12,24 @@ bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker
 Both `tests/docker-arch.sh` and `tests/qemu-arch.sh` accept `--strict` (or
 `LIGHTXDM_STRICT_TESTS=1`) to exit 1 instead of 0 when a missing prerequisite causes a `SKIP`.
 
+**Memory-capped checks.** ShellCheck in `lint.sh` peaks at about 8.4 GB on the largest test files,
+and the peak moves with the checkout path, so run the gate in a capped scope and never run two at
+once: `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 bash lint.sh`. To measure each
+file's peak (target: at most 6 GB per file), check one file at a time:
+
+```sh
+for f in tests/cases/*.sh tests/fixtures.sh tests/run.sh; do
+  echo "=== $f"
+  systemd-run --user --wait --pipe --same-dir -p MemoryMax=16G -p MemorySwapMax=0 \
+    shellcheck "$PWD/$f" 2>&1 >/dev/null | sed -n '/Memory peak/p'
+done
+```
+
+To check that a test refactor keeps every assertion, save the normalized `PASS:`/`SKIP:` rows of a
+`bash tests/run.sh` log before the change and compare them with a run after it (the sed masks the
+per-run `mktemp -d` paths):
+`sed -nE '/^(PASS|SKIP): /{s#/[^[:space:]]*/tmp\.[A-Za-z0-9]{10}#<TMP>#g;p}' run.log | LC_ALL=C sort > after.sorted && diff before.sorted after.sorted`.
+
 `install.sh` and `uninstall.sh` recognize a home file that an older lightXDM version installed by
 its sha256 in `dotfiles/template-history.sha256`, which lists every version of every bundled
 template, so the check also works in a copy without `.git`. After editing a template in

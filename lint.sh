@@ -75,10 +75,10 @@ scripts=(
   dotfiles/.xinitrc-xfce
 )
 
-# Check the 65,000+ lines of behavior tests one file at a time; the largest (tests/cases/diagnostics.sh) is about 12,500 lines.
-# Files run one after another. The largest full analysis (tests/cases/cli.sh) peaks near 8.7 GB and every other file
-# stays under 8 GB, but ShellCheck's peak also moves with the checkout path (the unsplit cli.sh measured 8.7 GB in one
-# checkout and 14.9 GB in another), so do not run several lint.sh at once.
+# Check the ~70,000 lines of behavior tests one file at a time; the largest (tests/cases/diagnostics.sh) is ~12,650 lines.
+# Files run one after another. Five case files (cli, sessions, options-rollback, packages, diagnostics) peak at 7.7-8.4 GB
+# and the rest stay under 4.5 GB, but ShellCheck's peak also moves with the checkout path (cli.sh has reached 14.9 GB in
+# another checkout), so run lint.sh under a memory cap (docs/development.md) and never run several at once.
 for script in "${scripts[@]}"; do
   if [ -f "$SCRIPT_DIR/$script" ]; then
     echo "Checking $script..."
