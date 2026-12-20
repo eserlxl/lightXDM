@@ -56,6 +56,28 @@ preview_pam_needs_review() {
   dry_warn_err "Warning: $issue"
 }
 
+# Stop the dry-run preview before PAM actions when Polkit inspection cannot classify the rule.
+preview_polkit_needs_review() {
+  local issue="$1" check_backup="${2:-0}"
+  preview_stopped=1
+  pam_status=kept
+  gnome_hits=0
+  keyring_hits=0
+  pam_residual_warning=false
+  if [[ $check_backup -eq 1 && -f "$backup_file" && ! -L "$backup_file" ]]; then
+    pam_keep_backup=true
+  fi
+  pam_keyring_status=kept
+  gnome_session_status=kept
+  pam_login_base_status=kept
+  polkit_status="needs-review"
+  autologin_status=kept
+  dm_status=kept
+  [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
+  [[ $keyring_only -eq 1 ]] || preview_keep_home_state
+  dry_warn_err "Warning: $issue Uninstall would stop before making changes."
+}
+
 # Stop the dry-run preview at autologin when an unsafe getty path stops the live run after PAM.
 preview_autologin_refused() {
   local issue="$1"
@@ -86,9 +108,6 @@ preview_shared_uninstall() {
 
   if path_needs_sudo "$LOGIN_FILE" 1 || path_needs_sudo "$backup_file"; then
     pam_unknown=1
-    pam_status="unknown-needs-root"
-    DRY_NEEDS_ROOT=true
-    dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
   fi
 
   local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
@@ -172,6 +191,18 @@ preview_shared_uninstall() {
   if ! plan_pam_cleanup "$keyring_only" "$((pam_unknown || gnome_config_in_use))" 1; then
     preview_pam_needs_review "$pam_cleanup_issue"
     return 0
+  fi
+
+  local polkit_plan="" polkit_issue=""
+  if [[ $keyring_only -eq 0 ]] && ! plan_polkit_rollback 1; then
+    preview_polkit_needs_review "$polkit_issue" 1
+    return 0
+  fi
+
+  if [[ $pam_unknown -eq 1 ]]; then
+    pam_status="unknown-needs-root"
+    DRY_NEEDS_ROOT=true
+    dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
   fi
 
   if [[ $pam_unknown -eq 0 && "$pam_plan" == restore-backup ]]; then
@@ -330,46 +361,58 @@ preview_shared_uninstall() {
       fi
     fi
 
-    if path_needs_sudo "$POLKIT_RULE" || path_needs_sudo "${POLKIT_RULE}.lightxdm.bak" || path_needs_sudo "${POLKIT_RULE}.lightxdm.absent"; then
-      polkit_status="unknown-needs-root"
-      DRY_NEEDS_ROOT=true
-      dry_action "Polkit rule ($POLKIT_RULE): unknown (needs root)."
-    elif [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
-      polkit_status="restore-from-backup"
-      if [[ -L "$POLKIT_RULE" ]] || { [[ -e "$POLKIT_RULE" && -r "$POLKIT_RULE" ]] && ! is_lightxdm_polkit_rule "$POLKIT_RULE"; }; then
+    case "$polkit_plan" in
+      unknown-needs-root)
+        polkit_status="unknown-needs-root"
+        DRY_NEEDS_ROOT=true
+        dry_action "Polkit rule ($POLKIT_RULE): unknown (needs root)."
+        ;;
+      restore-from-backup)
+        polkit_status="restore-from-backup"
+        dry_action "Would restore $POLKIT_RULE from backup (${POLKIT_RULE}.lightxdm.bak)."
+        ;;
+      save-edited-and-restore-from-backup)
+        polkit_status="restore-from-backup"
         DRY_LAST_EDITED_DEST=""
         save_edited_dotfile "$POLKIT_RULE" 1
         polkit_edited_backup="$DRY_LAST_EDITED_DEST"
-      elif [[ -e "$POLKIT_RULE" && ! -r "$POLKIT_RULE" ]]; then
+        dry_action "Would restore $POLKIT_RULE from backup (${POLKIT_RULE}.lightxdm.bak)."
+        ;;
+      restore-from-backup-unreadable)
         polkit_status="restore-from-backup-unreadable"
         DRY_NEEDS_ROOT=true
         dry_action "Would restore $POLKIT_RULE from backup (existing rule unreadable without root to check edits)."
-      fi
-      dry_action "Would restore $POLKIT_RULE from backup (${POLKIT_RULE}.lightxdm.bak)."
-    elif [[ -e "${POLKIT_RULE}.lightxdm.absent" || -L "${POLKIT_RULE}.lightxdm.absent" ]]; then
-      polkit_status="remove-absent-marker"
-      if [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
-        if [[ -r "$POLKIT_RULE" ]] && is_lightxdm_polkit_rule "$POLKIT_RULE"; then
-          polkit_status="remove"
-          dry_action "Would remove Polkit rule: $POLKIT_RULE."
-        else
-          DRY_LAST_EDITED_DEST=""
-          save_edited_dotfile "$POLKIT_RULE" 1
-          polkit_edited_backup="$DRY_LAST_EDITED_DEST"
-          polkit_status="save-edited-and-remove-absent"
-        fi
-      fi
-      dry_action "Would remove ${POLKIT_RULE}.lightxdm.absent."
-    elif is_lightxdm_polkit_rule "$POLKIT_RULE"; then
-      polkit_status="remove"
-      dry_action "Would remove Polkit rule: $POLKIT_RULE."
-    elif [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
-      polkit_status="keep"
-      dry_action "Would keep $POLKIT_RULE (not an unmodified lightXDM rule)."
-    else
-      polkit_status="absent"
-      dry_action "No Polkit rule found; would skip."
-    fi
+        dry_action "Would restore $POLKIT_RULE from backup (${POLKIT_RULE}.lightxdm.bak)."
+        ;;
+      remove-absent-marker)
+        polkit_status="remove-absent-marker"
+        dry_action "Would remove ${POLKIT_RULE}.lightxdm.absent."
+        ;;
+      remove-with-absent)
+        polkit_status="remove"
+        dry_action "Would remove Polkit rule: $POLKIT_RULE."
+        dry_action "Would remove ${POLKIT_RULE}.lightxdm.absent."
+        ;;
+      save-edited-and-remove-absent)
+        DRY_LAST_EDITED_DEST=""
+        save_edited_dotfile "$POLKIT_RULE" 1
+        polkit_edited_backup="$DRY_LAST_EDITED_DEST"
+        polkit_status="save-edited-and-remove-absent"
+        dry_action "Would remove ${POLKIT_RULE}.lightxdm.absent."
+        ;;
+      remove)
+        polkit_status="remove"
+        dry_action "Would remove Polkit rule: $POLKIT_RULE."
+        ;;
+      keep)
+        polkit_status="keep"
+        dry_action "Would keep $POLKIT_RULE (not an unmodified lightXDM rule)."
+        ;;
+      absent)
+        polkit_status="absent"
+        dry_action "No Polkit rule found; would skip."
+        ;;
+    esac
 
     if path_needs_sudo "$DM_STATE_FILE"; then
       dm_status="unknown-needs-root"
@@ -460,7 +503,7 @@ preview_shared_uninstall() {
 }
 
 preview_uninstall() {
-  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}"
+  local keyring_only="$1" backup_file="$2" owner_blocked_issue="${3:-}" unowned_polkit_issue="${4:-}"
   DRY_NEEDS_ROOT=false
   DRY_ACTIONS=()
   DRY_WARNINGS=()
@@ -491,6 +534,8 @@ preview_uninstall() {
     preview_shared_uninstall
   elif [[ -n "$owner_blocked_issue" ]]; then
     preview_owner_blocked "$owner_blocked_issue"
+  elif [[ -n "$unowned_polkit_issue" ]]; then
+    preview_polkit_needs_review "$unowned_polkit_issue"
   else
     pam_status=kept gnome_session_status=kept pam_login_base_status=kept pam_keyring_status=kept
     polkit_status=kept autologin_status=kept dm_status=kept
@@ -501,7 +546,7 @@ preview_uninstall() {
     preview_home_dotfiles || home_cleanup_status=$?
     for shared_status in "$pam_status" "$gnome_session_status" "$pam_login_base_status" \
       "$pam_keyring_status" "$autologin_status" "$polkit_status" "$dm_status"; do
-      if [[ "$shared_status" == unknown-needs-root || "$shared_status" == restore-from-backup-unreadable ]]; then
+      if [[ "$shared_status" == unknown-needs-root || "$shared_status" == restore-from-backup-unreadable || "$shared_status" == needs-review ]]; then
         shared_unknown=1
         break
       fi

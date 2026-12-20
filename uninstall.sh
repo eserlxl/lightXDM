@@ -152,8 +152,142 @@ path_needs_sudo() {
 . "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-display-managers.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-preview.sh"
 
+# Return 0 if $1 is a regular file matching a lightXDM Polkit rule, 1 if absent/symlink/non-regular/foreign,
+# or 2 if a regular file cannot be read or hashed.
+polkit_rule_match_status() {
+  local path="$1" rc=0
+  if [[ -f "$path" && ! -L "$path" && ! -r "$path" ]]; then
+    return 2
+  fi
+  is_lightxdm_polkit_rule "$path" 2>/dev/null || rc=$?
+  if [[ $rc -eq 0 || $rc -eq 1 ]]; then
+    return "$rc"
+  fi
+  return 2
+}
+
+# Classify Polkit rollback into caller-local polkit_plan (and polkit_issue on failure).
+# Returns 0 when an action is determined (including preview-only unknown-needs-root /
+# restore-from-backup-unreadable), or 1 when a required legacy-rule comparison fails.
+plan_polkit_rollback() {
+  local preview="${1:-0}" polkit_rc=0
+  polkit_plan=""
+  polkit_issue=""
+  if [[ $preview -eq 1 ]] && {
+    path_needs_sudo "$POLKIT_RULE" ||
+      path_needs_sudo "${POLKIT_RULE}.lightxdm.bak" ||
+      path_needs_sudo "${POLKIT_RULE}.lightxdm.absent"
+  }; then
+    polkit_plan="unknown-needs-root"
+    return 0
+  fi
+  if [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
+    if [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
+      polkit_plan="restore-from-backup"
+    elif [[ -L "$POLKIT_RULE" ]]; then
+      polkit_plan="save-edited-and-restore-from-backup"
+    elif [[ $preview -eq 1 && ! -r "$POLKIT_RULE" ]]; then
+      polkit_plan="restore-from-backup-unreadable"
+    else
+      polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
+      if [[ $polkit_rc -eq 0 ]]; then
+        polkit_plan="restore-from-backup"
+      elif [[ $polkit_rc -eq 1 ]]; then
+        polkit_plan="save-edited-and-restore-from-backup"
+      else
+        polkit_plan="needs-review"
+        polkit_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules. Review $POLKIT_RULE before uninstalling."
+        return 1
+      fi
+    fi
+  elif [[ -e "${POLKIT_RULE}.lightxdm.absent" || -L "${POLKIT_RULE}.lightxdm.absent" ]]; then
+    if [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
+      polkit_plan="remove-absent-marker"
+    elif [[ -L "$POLKIT_RULE" ]]; then
+      polkit_plan="save-edited-and-remove-absent"
+    else
+      polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
+      if [[ $polkit_rc -eq 0 ]]; then
+        polkit_plan="remove-with-absent"
+      elif [[ $polkit_rc -eq 1 ]]; then
+        polkit_plan="save-edited-and-remove-absent"
+      else
+        polkit_plan="needs-review"
+        polkit_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules. Review $POLKIT_RULE before uninstalling."
+        return 1
+      fi
+    fi
+  elif [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
+    polkit_plan="absent"
+  elif [[ -L "$POLKIT_RULE" ]]; then
+    polkit_plan="keep"
+  else
+    polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
+    if [[ $polkit_rc -eq 0 ]]; then
+      polkit_plan="remove"
+    elif [[ $polkit_rc -eq 1 ]]; then
+      polkit_plan="keep"
+    else
+      polkit_plan="needs-review"
+      polkit_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules. Review $POLKIT_RULE before uninstalling."
+      return 1
+    fi
+  fi
+}
+
+# Check read-only PAM planning and comparison before reporting a Polkit comparison failure,
+# so a shared tool outage (e.g. broken sha256sum) still reports the earlier PAM error without mutating PAM.
+check_login_pam_before_polkit_error() {
+  local backup_file="$1" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  local keyring_pam_sed=() keyring_pam_issue=""
+  # shellcheck disable=SC2034  # scoped for plan_keyring_pam_removal and plan_pam_cleanup
+  local keyring_hits=0 pam_cleanup_targets=() pam_cleanup_issue=""
+  if ! plan_gnome_pam_removal "$backup_file"; then
+    echo "Error: $gnome_pam_issue" >&2
+    return 1
+  fi
+  if ! plan_keyring_pam_removal "$backup_file"; then
+    echo "Error: $keyring_pam_issue" >&2
+    return 1
+  fi
+  if ! plan_pam_cleanup 0 "$gnome_config_in_use"; then
+    echo "Error: $pam_cleanup_issue" >&2
+    return 1
+  fi
+  if [[ -f "$backup_file" && ! -L "$backup_file" ]]; then
+    if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
+      echo "Error: $LOGIN_FILE is not a regular file." >&2
+      return 1
+    elif [[ ! -e "$LOGIN_FILE" ]]; then
+      local pam_backup_issue=""
+      if ! validate_missing_login_pam_backup "$backup_file"; then
+        echo "Error: $pam_backup_issue" >&2
+        return 1
+      fi
+    else
+      local -a pam_sed=("${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}") pam_stream_cmd=(cat -- "$LOGIN_FILE") pipe_status=()
+      if [[ ${#pam_sed[@]} -gt 0 ]]; then
+        pam_stream_cmd=(sed "${pam_sed[@]}" -- "$LOGIN_FILE")
+      fi
+      if "${pam_stream_cmd[@]}" | pam_matches_backup_stream "$backup_file"; then
+        pipe_status=("${PIPESTATUS[@]}")
+      else
+        pipe_status=("${PIPESTATUS[@]}")
+      fi
+      if [[ ${pipe_status[0]} -ne 0 ]]; then
+        return 1
+      elif [[ ${pipe_status[1]} -ne 0 && ${pipe_status[1]} -ne 1 ]]; then
+        echo "Error: Cannot compare $LOGIN_FILE against $backup_file." >&2
+        return 1
+      fi
+    fi
+  fi
+}
+
+# Return 0 when shared login state is present, 1 when definitely absent, or 2 when
+# POLKIT_RULE cannot be compared to tell whether it is a legacy lightXDM rule.
 shared_login_state_present() {
-  local file
+  local file polkit_rc=0
   for file in "${LOGIN_FILE}.lightxdm.bak" "${LOGIN_FILE}".lightxde.bak.* "$@" \
     "$OVERRIDE_DIR/lightxdm-autologin.conf" "${POLKIT_RULE}.lightxdm.bak" "${POLKIT_RULE}.lightxdm.absent"; do
     [[ -e "$file" || -L "$file" ]] && return 0
@@ -162,7 +296,11 @@ shared_login_state_present() {
     grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE"; then
     return 0
   fi
-  is_legacy_autologin_override "$OVERRIDE_DIR/override.conf" || is_lightxdm_polkit_rule "$POLKIT_RULE"
+  if is_legacy_autologin_override "$OVERRIDE_DIR/override.conf"; then
+    return 0
+  fi
+  polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
+  return "$polkit_rc"
 }
 
 main() {
@@ -357,18 +495,30 @@ main() {
       check_state_file_parents "$state_file" || return 1
     done
   fi
-  local owner_blocked_issue=""
+  local owner_blocked_issue="" unowned_polkit_issue="" unowned_probe_rc=0
   if [[ $shared_login -eq 0 ]]; then
-    if [[ $probe_unowned -eq 1 ]] && shared_login_state_present "${state_files[@]}"; then
-      owner_blocked_issue="Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
-      if [[ "$MACHINE_OWNER_UID" != none ]]; then
-        OWNER_NOTE+=" After correcting the owner record, run sudo $(script_cmd install.sh) --set-owner <user>."
-      fi
-      OWNER_NOTE+=" Then run the uninstall again from the owner's account."
-      if [[ $dry_run -eq 0 ]]; then
-        log "Error: $owner_blocked_issue"
-        log "$OWNER_NOTE"
-        return 1
+    if [[ $probe_unowned -eq 1 ]]; then
+      shared_login_state_present "${state_files[@]}" || unowned_probe_rc=$?
+      if [[ $unowned_probe_rc -eq 0 ]]; then
+        owner_blocked_issue="Shared login settings are still installed without a valid owner record at $MACHINE_OWNER_FILE."
+        if [[ "$MACHINE_OWNER_UID" != none ]]; then
+          OWNER_NOTE+=" After correcting the owner record, run sudo $(script_cmd install.sh) --set-owner <user>."
+        fi
+        OWNER_NOTE+=" Then run the uninstall again from the owner's account."
+        if [[ $dry_run -eq 0 ]]; then
+          log "Error: $owner_blocked_issue"
+          log "$OWNER_NOTE"
+          return 1
+        fi
+      elif [[ $unowned_probe_rc -eq 1 ]]; then
+        OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
+      else
+        unowned_polkit_issue="Cannot compare $POLKIT_RULE against lightXDM Polkit rules to verify whether shared login settings are installed without a valid owner record at $MACHINE_OWNER_FILE. Review $POLKIT_RULE before uninstalling."
+        if [[ $dry_run -eq 0 ]]; then
+          log "Error: $unowned_polkit_issue"
+          log "$OWNER_NOTE"
+          return 1
+        fi
       fi
     else
       OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
@@ -391,13 +541,18 @@ main() {
 
   if [[ $dry_run -eq 1 ]]; then
     DRY_RUN_JSON="$json_mode"
-    preview_uninstall "$keyring_only" "$BACKUP_FILE" "$owner_blocked_issue"
+    preview_uninstall "$keyring_only" "$BACKUP_FILE" "$owner_blocked_issue" "$unowned_polkit_issue"
     exit 0
   fi
 
-  local dm_units=() dm_records=()
+  local dm_units=() dm_records=() polkit_plan="" polkit_issue=""
   if [[ $keyring_only -eq 0 ]]; then
     read_dm_records || return 1
+    if ! plan_polkit_rollback 0; then
+      check_login_pam_before_polkit_error "$BACKUP_FILE" || return 1
+      echo "Error: $polkit_issue" >&2
+      return 1
+    fi
   fi
 
   uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
@@ -423,32 +578,44 @@ main() {
     disable_autologin 0
   )
 
-  # Restore the original Polkit rule or remove the installed rule
-  if [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
-    if [[ -L "$POLKIT_RULE" ]] ||
-      { [[ -e "$POLKIT_RULE" ]] && ! is_lightxdm_polkit_rule "$POLKIT_RULE"; }; then
+  # Restore the original Polkit rule or remove the installed rule using the pre-checked plan
+  case "$polkit_plan" in
+    restore-from-backup)
+      echo "Restoring $POLKIT_RULE from backup..."
+      mv -T -- "${POLKIT_RULE}.lightxdm.bak" "$POLKIT_RULE"
+      ;;
+    save-edited-and-restore-from-backup)
       save_edited_dotfile "$POLKIT_RULE"
-    fi
-    echo "Restoring $POLKIT_RULE from backup..."
-    mv -T -- "${POLKIT_RULE}.lightxdm.bak" "$POLKIT_RULE"
-  elif [[ -e "${POLKIT_RULE}.lightxdm.absent" || -L "${POLKIT_RULE}.lightxdm.absent" ]]; then
-    if [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
-      if is_lightxdm_polkit_rule "$POLKIT_RULE"; then
-        echo "Removing Polkit rule..."
-        rm -f "$POLKIT_RULE"
-      else
-        save_edited_dotfile "$POLKIT_RULE"
-      fi
-    fi
-    rm -f -- "${POLKIT_RULE}.lightxdm.absent"
-  elif is_lightxdm_polkit_rule "$POLKIT_RULE"; then
-    echo "Removing Polkit rule..."
-    rm -f "$POLKIT_RULE"
-  elif [[ -e "$POLKIT_RULE" || -L "$POLKIT_RULE" ]]; then
-    echo "Keeping $POLKIT_RULE (not an unmodified lightXDM rule)."
-  else
-    echo "No Polkit rule found; skipping."
-  fi
+      echo "Restoring $POLKIT_RULE from backup..."
+      mv -T -- "${POLKIT_RULE}.lightxdm.bak" "$POLKIT_RULE"
+      ;;
+    remove-absent-marker)
+      rm -f -- "${POLKIT_RULE}.lightxdm.absent"
+      ;;
+    remove-with-absent)
+      echo "Removing Polkit rule..."
+      rm -f -- "$POLKIT_RULE"
+      rm -f -- "${POLKIT_RULE}.lightxdm.absent"
+      ;;
+    save-edited-and-remove-absent)
+      save_edited_dotfile "$POLKIT_RULE"
+      rm -f -- "${POLKIT_RULE}.lightxdm.absent"
+      ;;
+    remove)
+      echo "Removing Polkit rule..."
+      rm -f -- "$POLKIT_RULE"
+      ;;
+    keep)
+      echo "Keeping $POLKIT_RULE (not an unmodified lightXDM rule)."
+      ;;
+    absent)
+      echo "No Polkit rule found; skipping."
+      ;;
+    *)
+      echo "Error: ${polkit_issue:-Cannot compare $POLKIT_RULE against lightXDM Polkit rules. Review $POLKIT_RULE before uninstalling.}" >&2
+      return 1
+      ;;
+  esac
 
   local home_cleanup_status=0
   uninstall_home || home_cleanup_status=$?

@@ -6866,3 +6866,413 @@ else
   fail "uninstall PAM probe/comparison failure handling: $pam_probe_out"
 fi
 rm -rf -- "$TMP_DIR/pam_probe_failure"
+
+# --- Legacy Polkit comparison failure: stop live rollback and previews without losing owner state or breaking normal rules ---
+polkit_comparison_failure_case() (
+  local root="$TMP_DIR/polkit_cmp_failure"
+  local fail_bin="$root/fail_bin" sudo_bin="$root/sudo_bin" unowned_owner_dir="$root/unowned_owner"
+  local unowned_owner_file="$unowned_owner_dir/owner-uid"
+  local kind="" case_dir="" fail_expect="" marker_path="" polkit_before=""
+  local dry_out="" dry_rc=0 json_out="" json_rc=0 live_out="" live_rc=0
+  local lock_case="" lock_out="" lock_rc=0
+  local ko_case="" ko_json="" ko_json_rc=0 ko_live="" ko_live_rc=0
+  local uo_case="" uo_expect="" uo_home_before="" uo_rule_before=""
+  local nr_case="" nr_json="" nr_json_rc=0 nr_live="" nr_live_rc=0
+  local ctrl_kind="" ctrl_case="" ctrl_bin="" ctrl_want_status="" ctrl_want_edited="False"
+  local uo_foreign=""
+
+  rm -rf -- "$root"
+  mkdir -p "$fail_bin" "$sudo_bin" "$unowned_owner_dir"
+  chmod 755 "$unowned_owner_dir"
+
+  cat >"$sudo_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo should not be called" >&2
+exit 99
+EOF
+  chmod +x "$sudo_bin/sudo"
+  cp -- "$sudo_bin/sudo" "$fail_bin/sudo"
+
+  cat >"$fail_bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [[ \$# -gt 0 ]]; then
+  command -p sha256sum "\$@"
+  exit \$?
+fi
+tmp="\$(mktemp)"
+trap 'rm -f -- "\$tmp"' EXIT
+cat >"\$tmp"
+if cmp -s -- "\$tmp" "$POLKIT_RULE_SRC"; then
+  echo "sha256sum: simulated polkit comparison failure" >&2
+  exit 1
+fi
+command -p sha256sum <"\$tmp"
+EOF
+  chmod +x "$fail_bin/sha256sum"
+
+  run_owner_case() {
+    local d="$1" dm_path="$2" path_prefix="$3" err_file="$4"
+    shift 4
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$d/home" TARGET_HOME="$d/home" \
+      PATH="$path_prefix:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$d/owner/owner-uid" \
+      LOGIN_FILE="$d/login" \
+      GNOME_SESSION_TYPE_DEST="$d/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$d/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$d/pam-login-base" \
+      OVERRIDE_DIR="$d/getty.d" \
+      POLKIT_RULE="$d/49-nopasswd.rules" \
+      DM_STATE_FILE="$dm_path" \
+      DISPLAY_MANAGER_LINK="$d/no-dm-link" \
+      SYSTEMD_UNIT_DIRS="$d/etc-units:$d/usr-units" \
+      "${dm_blk_runner[@]}" "$dm_blk_script" "$@" 2>"$err_file"
+  }
+
+  run_unowned_root() {
+    local d="$1" path_prefix="$2" err_file="$3"
+    shift 3
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$d/home" TARGET_HOME="$d/home" \
+      MACHINE_OWNER_FILE="$unowned_owner_file" \
+      UOD_SIM_UID="$EUID" UOD_ORIG_STUB_BIN="$STUB_BIN" \
+      PATH="$path_prefix:$uod_path" \
+      LOGIN_FILE="$d/shared/login" \
+      GNOME_SESSION_TYPE_DEST="$d/shared/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$d/shared/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$d/shared/pam-login-base" \
+      DM_STATE_FILE="$d/shared/dm-state" \
+      DISPLAY_MANAGER_LINK="$d/shared/no-link" \
+      OVERRIDE_DIR="$d/shared/getty.d" \
+      POLKIT_RULE="$d/shared/49-nopasswd.rules" \
+      "${uod_root_runner[@]}" "$uod_root_script" "$@" 2>"$err_file"
+  }
+
+  # 1) Full owner rollback (live and both previews) stops before PAM mutation on Polkit comparison failure
+  #    across marker-less legacy rules, backup markers, and absent markers without renaming/removing or releasing ownership.
+  for kind in unmarked backup absent-marker; do
+    case_dir="$root/owner_${kind}"
+    dm_blk_setup_case "$case_dir"
+    printf 'sddm.service\n' >"$case_dir/dm-state"
+    marker_path=""
+    case "$kind" in
+      backup)
+        marker_path="$case_dir/49-nopasswd.rules.lightxdm.bak"
+        printf '// original admin polkit rule\n' >"$marker_path"
+        ;;
+      absent-marker)
+        marker_path="$case_dir/49-nopasswd.rules.lightxdm.absent"
+        : >"$marker_path"
+        ;;
+    esac
+    polkit_before="$(sha256sum -- "$case_dir/49-nopasswd.rules")"
+    fail_expect="Cannot compare $case_dir/49-nopasswd.rules against lightXDM Polkit rules. Review $case_dir/49-nopasswd.rules before uninstalling."
+
+    : >"$STUB_LOG"
+    dry_rc=0
+    dry_out="$(run_owner_case "$case_dir" "$case_dir/dm-state" "$fail_bin" "$case_dir/dry.err" --dry-run)" || dry_rc=$?
+    json_rc=0
+    json_out="$(run_owner_case "$case_dir" "$case_dir/dm-state" "$fail_bin" "$case_dir/json.err" --dry-run --json)" || json_rc=$?
+    live_rc=0
+    live_out="$(run_owner_case "$case_dir" "$case_dir/dm-state" "$fail_bin" "$case_dir/live.err")" || live_rc=$?
+
+    if [[ $dry_rc -ne 0 || "$(<"$case_dir/dry.err")" != *"Warning: $fail_expect Uninstall would stop before making changes."* || "$dry_out" == *"Would "* ]]; then
+      printf 'owner/%s prose preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$dry_rc" "$(<"$case_dir/dry.err")" "$dry_out"
+      return 1
+    fi
+    if [[ $json_rc -ne 0 || -s "$case_dir/json.err" ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+expect = sys.argv[2]
+assert d["needs_root"] is False, d
+assert d["polkit"]["status"] == "needs-review" and d["polkit"]["edited_backup"] is None, d["polkit"]
+pam = d["pam"]
+assert pam["status"] == "kept" and pam["keep_backup"] is True, pam
+assert pam["gnome_lines_to_remove"] == 0 and pam["lightxdm_lines_to_remove"] == 0 and pam["residual_keyring_warning"] is False, pam
+for key in ("gnome_session_type", "pam_keyring_state", "pam_login_base_state", "autologin", "display_managers", "state_files"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["actions"] == [], d["actions"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [] and d["state_files"]["files"] == [], d
+assert any(expect in w and "Uninstall would stop before making changes." in w for w in d["warnings"]), d["warnings"]
+' "$json_out" "$fail_expect"; then
+      printf 'owner/%s json preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$json_rc" "$(<"$case_dir/json.err")" "$json_out"
+      return 1
+    fi
+    if [[ $live_rc -eq 0 || "$(<"$case_dir/live.err")" != *"Error: $fail_expect"* || -s "$STUB_LOG" ]] ||
+      ! dm_blk_unchanged "$case_dir" ||
+      [[ "$(sha256sum -- "$case_dir/49-nopasswd.rules" 2>/dev/null)" != "$polkit_before" ]] ||
+      [[ "$(<"$case_dir/dm-state")" != "sddm.service" ]] ||
+      compgen -G "$case_dir/49-nopasswd.rules.lightxdm-edited*" >/dev/null ||
+      { [[ -n "$marker_path" ]] && [[ ! -f "$marker_path" ]]; }; then
+      printf 'owner/%s live failed: rc=%d log=[%s] err=[%s] out=[%s]\n' "$kind" "$live_rc" "$(<"$STUB_LOG")" "$(<"$case_dir/live.err")" "$live_out"
+      return 1
+    fi
+  done
+
+  # 2) Classification happens under the owner lock, so a busy lock fails before Polkit comparison.
+  lock_case="$root/owner_lock_order"
+  dm_blk_setup_case "$lock_case"
+  : >"$STUB_LOG"
+  lock_rc=0
+  lock_out="$(
+    flock -x "$lock_case/owner" \
+      env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$lock_case/home" TARGET_HOME="$lock_case/home" \
+        PATH="$fail_bin:$STUB_BIN:$PATH" \
+        MACHINE_OWNER_FILE="$lock_case/owner/owner-uid" \
+        LOGIN_FILE="$lock_case/login" \
+        GNOME_SESSION_TYPE_DEST="$lock_case/gnome-session-type.conf" \
+        PAM_KEYRING_STATE="$lock_case/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$lock_case/pam-login-base" \
+        OVERRIDE_DIR="$lock_case/getty.d" \
+        POLKIT_RULE="$lock_case/49-nopasswd.rules" \
+        DM_STATE_FILE="$lock_case/missing-dm" \
+        DISPLAY_MANAGER_LINK="$lock_case/no-dm-link" \
+        SYSTEMD_UNIT_DIRS="$lock_case/etc-units:$lock_case/usr-units" \
+        "${dm_blk_runner[@]}" "$dm_blk_script" 2>&1
+  )" || lock_rc=$?
+  if [[ $lock_rc -eq 0 || "$lock_out" != *"Machine login configuration is busy."* ||
+    "$lock_out" == *"Cannot compare"* || -s "$STUB_LOG" ]] || ! dm_blk_unchanged "$lock_case"; then
+    printf 'lock-order failed: rc=%d log=[%s] out=[%s]\n' "$lock_rc" "$(<"$STUB_LOG")" "$lock_out"
+    return 1
+  fi
+
+  # 3) Owner-authorized --keyring-only stays independent of Polkit comparison failures.
+  ko_case="$root/owner_keyring_only"
+  dm_blk_setup_case "$ko_case"
+  printf 'sddm.service\n' >"$ko_case/dm-state"
+  : >"$STUB_LOG"
+  ko_json_rc=0
+  ko_json="$(run_owner_case "$ko_case" "$ko_case/dm-state" "$fail_bin" "$ko_case/json.err" --keyring-only --dry-run --json)" || ko_json_rc=$?
+  ko_live_rc=0
+  ko_live="$(run_owner_case "$ko_case" "$ko_case/dm-state" "$fail_bin" "$ko_case/live.err" --keyring-only)" || ko_live_rc=$?
+  if [[ $ko_json_rc -ne 0 || -s "$ko_case/json.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["keyring_only"] is True and d["warnings"] == [], d
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["polkit"]["status"] == "kept-keyring-only", d["polkit"]
+' "$ko_json" ||
+    [[ $ko_live_rc -ne 0 || -s "$STUB_LOG" || -e "$ko_case/pam-keyring" ]] ||
+    ! cmp -s -- "$ko_case/login" "$ko_case/login.bak.before" ||
+    [[ ! -f "$ko_case/49-nopasswd.rules" || ! -f "$ko_case/getty.d/lightxdm-autologin.conf" ||
+      ! -f "$ko_case/owner/owner-uid" || "$(<"$ko_case/dm-state")" != "sddm.service" ]] ||
+    ! cmp -s -- "$ko_case/home/.bash_profile" "$ko_case/bash_profile.before"; then
+    printf 'keyring-only failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+      "$ko_json_rc" "$ko_live_rc" "$(<"$ko_case/live.err")" "$ko_live" "$ko_json"
+    return 1
+  fi
+
+  # 4) Unowned root run with only an inconclusive Polkit rule stops before home cleanup (live and both previews).
+  uo_case="$root/unowned_root_inconclusive"
+  uod_setup_case "$uo_case"
+  cp -- "$POLKIT_RULE_SRC" "$uo_case/shared/49-nopasswd.rules"
+  uo_home_before="$(sha256sum -- "$uo_case/home/.bash_profile" "$uo_case/home/.zprofile" "$uo_case/home/.local/state/lightxdm/install-choices")"
+  uo_rule_before="$(sha256sum -- "$uo_case/shared/49-nopasswd.rules")"
+  uo_expect="Cannot compare $uo_case/shared/49-nopasswd.rules against lightXDM Polkit rules to verify whether shared login settings are installed without a valid owner record at $unowned_owner_file. Review $uo_case/shared/49-nopasswd.rules before uninstalling."
+
+  : >"$STUB_LOG"
+  dry_rc=0
+  dry_out="$(run_unowned_root "$uo_case" "$fail_bin" "$uo_case/dry.err" --dry-run)" || dry_rc=$?
+  json_rc=0
+  json_out="$(run_unowned_root "$uo_case" "$fail_bin" "$uo_case/json.err" --dry-run --json)" || json_rc=$?
+  live_rc=0
+  live_out="$(run_unowned_root "$uo_case" "$fail_bin" "$uo_case/live.err")" || live_rc=$?
+
+  if [[ $dry_rc -ne 0 || "$(<"$uo_case/dry.err")" != *"Warning: $uo_expect Uninstall would stop before making changes."* ]] ||
+    [[ "$dry_out" == *"Skipping shared rollback"* || "$dry_out" == *"Would remove"* ||
+      "$dry_out" == *".bash_profile"* || "$dry_out" == *".zprofile"* || "$dry_out" == *"install-choices"* ]]; then
+    printf 'unowned-root prose preview failed: rc=%d err=[%s] out=[%s]\n' "$dry_rc" "$(<"$uo_case/dry.err")" "$dry_out"
+    return 1
+  fi
+  if [[ $json_rc -ne 0 || -s "$uo_case/json.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+expect = sys.argv[2]
+assert d["machine_owner_uid"] is None and d["needs_root"] is False, d
+assert d["polkit"]["status"] == "needs-review" and d["polkit"]["edited_backup"] is None, d["polkit"]
+assert d["pam"]["status"] == "kept" and d["pam"]["keep_backup"] is False, d["pam"]
+for key in ("gnome_session_type", "pam_keyring_state", "pam_login_base_state", "autologin", "display_managers"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["dotfiles"] == [] and d["shell_hooks"] == [] and d["actions"] == [], d
+assert d["state_files"]["status"] == "kept" and d["state_files"]["files"] == [], d["state_files"]
+assert any(expect in w and "Uninstall would stop before making changes." in w for w in d["warnings"]), d["warnings"]
+assert all("Skipping shared rollback" not in n for n in d["notes"]), d["notes"]
+' "$json_out" "$uo_expect"; then
+    printf 'unowned-root json preview failed: rc=%d err=[%s] out=[%s]\n' "$json_rc" "$(<"$uo_case/json.err")" "$json_out"
+    return 1
+  fi
+  if [[ $live_rc -eq 0 || "$(<"$uo_case/live.err")" != *"Error: $uo_expect"* || -s "$STUB_LOG" ]] ||
+    [[ "$live_out" == *"Home uninstall complete."* || "$live_out" == *"Removing"* ]] ||
+    [[ "$(sha256sum -- "$uo_case/home/.bash_profile" "$uo_case/home/.zprofile" "$uo_case/home/.local/state/lightxdm/install-choices" 2>/dev/null)" != "$uo_home_before" ]] ||
+    [[ "$(sha256sum -- "$uo_case/shared/49-nopasswd.rules" 2>/dev/null)" != "$uo_rule_before" ]]; then
+    printf 'unowned-root live failed: rc=%d log=[%s] err=[%s] out=[%s]\n' "$live_rc" "$(<"$STUB_LOG")" "$(<"$uo_case/live.err")" "$live_out"
+    return 1
+  fi
+
+  # 5) Non-root unowned run keeps the legacy Polkit probe scoped to root and still cleans up home files.
+  if [[ $EUID -ne 0 ]]; then
+    nr_case="$root/unowned_nonroot"
+    uod_setup_case "$nr_case"
+    cp -- "$POLKIT_RULE_SRC" "$nr_case/shared/49-nopasswd.rules"
+    uo_rule_before="$(sha256sum -- "$nr_case/shared/49-nopasswd.rules")"
+    nr_json_rc=0
+    nr_json="$(
+      env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$nr_case/home" TARGET_HOME="$nr_case/home" \
+        MACHINE_OWNER_FILE="$unowned_owner_file" \
+        PATH="$fail_bin:$STUB_BIN:$PATH" \
+        LOGIN_FILE="$nr_case/shared/login" \
+        GNOME_SESSION_TYPE_DEST="$nr_case/shared/gnome-session-type.conf" \
+        PAM_KEYRING_STATE="$nr_case/shared/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$nr_case/shared/pam-login-base" \
+        DM_STATE_FILE="$nr_case/shared/dm-state" \
+        DISPLAY_MANAGER_LINK="$nr_case/shared/no-link" \
+        OVERRIDE_DIR="$nr_case/shared/getty.d" \
+        POLKIT_RULE="$nr_case/shared/49-nopasswd.rules" \
+        bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$nr_case/json.err"
+    )" || nr_json_rc=$?
+    nr_live_rc=0
+    nr_live="$(
+      env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+        HOME="$nr_case/home" TARGET_HOME="$nr_case/home" \
+        MACHINE_OWNER_FILE="$unowned_owner_file" \
+        PATH="$fail_bin:$STUB_BIN:$PATH" \
+        LOGIN_FILE="$nr_case/shared/login" \
+        GNOME_SESSION_TYPE_DEST="$nr_case/shared/gnome-session-type.conf" \
+        PAM_KEYRING_STATE="$nr_case/shared/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$nr_case/shared/pam-login-base" \
+        DM_STATE_FILE="$nr_case/shared/dm-state" \
+        DISPLAY_MANAGER_LINK="$nr_case/shared/no-link" \
+        OVERRIDE_DIR="$nr_case/shared/getty.d" \
+        POLKIT_RULE="$nr_case/shared/49-nopasswd.rules" \
+        bash "$REPO_ROOT/uninstall.sh" 2>"$nr_case/live.err"
+    )" || nr_live_rc=$?
+    if [[ $nr_json_rc -ne 0 || -s "$nr_case/json.err" || $nr_live_rc -ne 0 ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["warnings"] == [] and d["polkit"]["status"] == "kept", d
+dots = {x["dotfile"]: x["action"] for x in d["dotfiles"]}
+assert dots[".bash_profile"] == "remove", dots
+assert d["state_files"]["status"] == "remove", d["state_files"]
+' "$nr_json" ||
+      [[ "$nr_live" != *"Home uninstall complete."* || -e "$nr_case/home/.bash_profile" ||
+        -e "$nr_case/home/.local/state/lightxdm/install-choices" ]] ||
+      [[ "$(sha256sum -- "$nr_case/shared/49-nopasswd.rules" 2>/dev/null)" != "$uo_rule_before" ]]; then
+      printf 'unowned-nonroot failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+        "$nr_json_rc" "$nr_live_rc" "$(<"$nr_case/live.err")" "$nr_live" "$nr_json"
+      return 1
+    fi
+  fi
+
+  # 6) Positive controls: confirmed legacy rules, foreign rules, backups, absent markers, symlinks,
+  #    and unowned foreign rules retain their preview and live behavior.
+  for ctrl_kind in confirmed-legacy foreign backup-edited absent-unmodified symlink-backup symlink-unmarked; do
+    ctrl_case="$root/ctrl_${ctrl_kind}"
+    dm_blk_setup_case "$ctrl_case"
+    ctrl_bin="$fail_bin"
+    ctrl_want_edited="False"
+    case "$ctrl_kind" in
+      confirmed-legacy)
+        ctrl_bin="$sudo_bin"
+        ctrl_want_status="remove"
+        ;;
+      foreign)
+        printf '// foreign administrator polkit rule\n' >"$ctrl_case/49-nopasswd.rules"
+        ctrl_want_status="keep"
+        ;;
+      backup-edited)
+        printf '// original administrator polkit rule\n' >"$ctrl_case/49-nopasswd.rules.lightxdm.bak"
+        printf '// administrator edit\n' >>"$ctrl_case/49-nopasswd.rules"
+        ctrl_want_status="restore-from-backup"
+        ctrl_want_edited="True"
+        ;;
+      absent-unmodified)
+        ctrl_bin="$sudo_bin"
+        : >"$ctrl_case/49-nopasswd.rules.lightxdm.absent"
+        ctrl_want_status="remove"
+        ;;
+      symlink-backup)
+        rm -f -- "$ctrl_case/49-nopasswd.rules"
+        ln -s "$POLKIT_RULE_SRC" "$ctrl_case/49-nopasswd.rules"
+        printf '// original symlink backup rule\n' >"$ctrl_case/49-nopasswd.rules.lightxdm.bak"
+        ctrl_want_status="restore-from-backup"
+        ctrl_want_edited="True"
+        ;;
+      symlink-unmarked)
+        rm -f -- "$ctrl_case/49-nopasswd.rules"
+        ln -s "$POLKIT_RULE_SRC" "$ctrl_case/49-nopasswd.rules"
+        ctrl_want_status="keep"
+        ;;
+    esac
+
+    json_rc=0
+    json_out="$(run_owner_case "$ctrl_case" "$ctrl_case/missing-dm" "$ctrl_bin" "$ctrl_case/json.err" --dry-run --json)" || json_rc=$?
+    live_rc=0
+    live_out="$(run_owner_case "$ctrl_case" "$ctrl_case/missing-dm" "$ctrl_bin" "$ctrl_case/live.err")" || live_rc=$?
+
+    if [[ $json_rc -ne 0 || -s "$ctrl_case/json.err" || $live_rc -ne 0 ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+want_status, want_edited = sys.argv[2], sys.argv[3] == "True"
+assert d["warnings"] == [] and d["needs_root"] is False, d
+assert d["polkit"]["status"] == want_status, d["polkit"]
+assert (d["polkit"]["edited_backup"] is not None) is want_edited, d["polkit"]
+assert any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$json_out" "$ctrl_want_status" "$ctrl_want_edited" ||
+      [[ -e "$ctrl_case/owner/owner-uid" ]] ||
+      ! cmp -s -- "$ctrl_case/login" "$ctrl_case/login.bak.before"; then
+      printf 'ctrl/%s failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+        "$ctrl_kind" "$json_rc" "$live_rc" "$(<"$ctrl_case/live.err")" "$live_out" "$json_out"
+      return 1
+    fi
+    case "$ctrl_kind" in
+      confirmed-legacy)
+        [[ ! -e "$ctrl_case/49-nopasswd.rules" && ! -L "$ctrl_case/49-nopasswd.rules" ]] || { printf 'ctrl/confirmed-legacy rule survived\n'; return 1; }
+        ;;
+      foreign)
+        [[ -f "$ctrl_case/49-nopasswd.rules" && "$(<"$ctrl_case/49-nopasswd.rules")" == "// foreign administrator polkit rule" ]] || { printf 'ctrl/foreign rule changed\n'; return 1; }
+        ;;
+      backup-edited)
+        [[ -f "$ctrl_case/49-nopasswd.rules" && "$(<"$ctrl_case/49-nopasswd.rules")" == "// original administrator polkit rule" &&
+          ! -e "$ctrl_case/49-nopasswd.rules.lightxdm.bak" && -f "$ctrl_case/49-nopasswd.rules.lightxdm-edited" ]] || { printf 'ctrl/backup-edited post-state mismatch\n'; return 1; }
+        ;;
+      absent-unmodified)
+        [[ ! -e "$ctrl_case/49-nopasswd.rules" && ! -e "$ctrl_case/49-nopasswd.rules.lightxdm.absent" ]] || { printf 'ctrl/absent-unmodified post-state mismatch\n'; return 1; }
+        ;;
+      symlink-backup)
+        [[ -f "$ctrl_case/49-nopasswd.rules" && ! -L "$ctrl_case/49-nopasswd.rules" &&
+          "$(<"$ctrl_case/49-nopasswd.rules")" == "// original symlink backup rule" &&
+          ! -e "$ctrl_case/49-nopasswd.rules.lightxdm.bak" && -L "$ctrl_case/49-nopasswd.rules.lightxdm-edited" &&
+          "$(readlink -- "$ctrl_case/49-nopasswd.rules.lightxdm-edited")" == "$POLKIT_RULE_SRC" ]] || { printf 'ctrl/symlink-backup post-state mismatch\n'; return 1; }
+        ;;
+      symlink-unmarked)
+        [[ -L "$ctrl_case/49-nopasswd.rules" && "$(readlink -- "$ctrl_case/49-nopasswd.rules")" == "$POLKIT_RULE_SRC" ]] || { printf 'ctrl/symlink-unmarked changed\n'; return 1; }
+        ;;
+    esac
+  done
+
+  # Unowned root control with foreign rule (failing stub targets only legacy rule): home cleanup still completes.
+  uo_foreign="$root/ctrl_unowned_foreign"
+  uod_setup_case "$uo_foreign"
+  printf '// foreign admin polkit rule\n' >"$uo_foreign/shared/49-nopasswd.rules"
+  live_rc=0
+  live_out="$(run_unowned_root "$uo_foreign" "$fail_bin" "$uo_foreign/live.err")" || live_rc=$?
+  if [[ $live_rc -ne 0 || "$live_out" != *"Home uninstall complete."* ||
+    -e "$uo_foreign/home/.bash_profile" || -e "$uo_foreign/home/.local/state/lightxdm/install-choices" ||
+    "$(<"$uo_foreign/shared/49-nopasswd.rules")" != "// foreign admin polkit rule" ]]; then
+    printf 'ctrl/unowned-foreign failed: rc=%d err=[%s] out=[%s]\n' "$live_rc" "$(<"$uo_foreign/live.err")" "$live_out"
+    return 1
+  fi
+)
+if polkit_cmp_out="$(polkit_comparison_failure_case 2>&1)"; then
+  pass "uninstall propagates legacy Polkit comparison failures across owner rollback, previews and unowned root probes while keeping normal rules and --keyring-only"
+else
+  fail "uninstall Polkit comparison failure handling: $polkit_cmp_out"
+fi
+rm -rf -- "$TMP_DIR/polkit_cmp_failure"
