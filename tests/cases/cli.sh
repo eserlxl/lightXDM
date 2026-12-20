@@ -8606,6 +8606,195 @@ else
 fi
 rm -rf "$TMP_DIR/exclusive_mode_verdicts"
 
+# --- Fail closed on unexpected run_install_mode dispatch results ---
+install_mode_dispatch_guard_case() (
+  local root="$TMP_DIR/install_mode_dispatch_guard"
+  local home="$root/home"
+  local state="$root/state"
+  local config="$root/config"
+  local bin="$root/bin"
+  local etc="$root/etc"
+  local sess="$root/sess"
+  local sentinel_log="$root/sentinels.log"
+  local sudo_log="$root/sudo.log"
+  local out_file="$root/stdout"
+  local err_file="$root/stderr"
+  local runner="$root/runner.sh"
+  local caller_uid="$EUID"
+  local rc=0 err_text="" err_lines=0 sentinel_text="" sudo_text="" out_text=""
+
+  rm -rf -- "$root"
+  mkdir -p "$home" "$state/lightxdm" "$config" "$bin" "$etc/pam.d" "$etc/lightxdm" \
+    "$etc/systemd/system" "$etc/getty@tty1.service.d" "$sess/usr/lib/security" "$sess/usr/bin" \
+    "$root/pacman_db/sync" "$root/pam-vendor" "$root/systemd-unit-path"
+  : >"$root/pacman_db/sync/core.db"
+  : >"$root/empty-cmdline"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
+  printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$DISPATCH_SUDO_LOG"
+exit 99
+EOF
+  cat >"$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >>"$DISPATCH_SENTINEL_LOG"
+exit 99
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"$DISPATCH_SENTINEL_LOG"
+exit 99
+EOF
+  cat >"$bin/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -un) echo "testuser" ;;
+  -gn) echo "users" ;;
+  -nG) echo "users wheel" ;;
+  *) echo "${DISPATCH_UID:-1000}" ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+printf 'testuser:x:%s:1000::%s:/bin/bash\n' "${DISPATCH_UID:-1000}" "$HOME"
+EOF
+  chmod +x "$bin/"{sudo,pacman,systemctl,id,getent}
+
+  cat >"$runner" <<'RUNNER'
+set -e
+source "$REPO_ROOT/install.sh"
+
+run_install_mode() {
+  if [[ -n "${DISPATCH_MODE_RC:-}" ]]; then
+    mode_rc="$DISPATCH_MODE_RC"
+  fi
+  if [[ "${DISPATCH_SET_MODE_CMD:-0}" == "1" ]]; then
+    mode_cmd=(dispatch_mode_cmd_probe)
+  fi
+  return "$DISPATCH_RC"
+}
+
+dispatch_mode_cmd_probe() {
+  false
+  printf 'survived-errexit\n'
+}
+
+sentinel_fail() {
+  printf '%s\n' "$1" >>"$DISPATCH_SENTINEL_LOG"
+  return 99
+}
+
+plan_install_owner() { sentinel_fail plan_install_owner; }
+claim_install_owner() { sentinel_fail claim_install_owner; }
+check_root() { sentinel_fail check_root; }
+authenticate_sudo() { sentinel_fail authenticate_sudo; }
+preview_install() { sentinel_fail preview_install; }
+preview_pam_only() { sentinel_fail preview_pam_only; }
+resolve_install_desktop() { sentinel_fail resolve_install_desktop; }
+apply_install() { sentinel_fail apply_install; }
+print_install_summary() { sentinel_fail print_install_summary; }
+
+main --de i3
+RUNNER
+
+  run_dispatch_case() {
+    local dispatch_rc="$1"
+    local dispatch_mode_rc="${2:-}"
+    local dispatch_set_mode_cmd="${3:-0}"
+    : >"$sentinel_log"
+    : >"$sudo_log"
+    : >"$out_file"
+    : >"$err_file"
+    rc=0
+    env -i \
+      HOME="$home" \
+      USER="testuser" \
+      PATH="$bin:/usr/bin:/bin" \
+      XDG_STATE_HOME="$state" \
+      XDG_CONFIG_HOME="$config" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+      SYSTEMD_UNIT_DIRS="$root/systemd-unit-path" \
+      AUTOLOGIN_DROPIN_DIR="$etc/getty@tty1.service.d" \
+      OVERRIDE_DIR="$etc/getty@tty1.service.d" \
+      POLKIT_RULE="$root/49-nopasswd.rules" \
+      SESSION_ROOT="$sess" \
+      PAM_VENDOR_DIR="$root/pam-vendor" \
+      PACMAN_DB_DIR="$root/pacman_db" \
+      PACMAN_LOG_FILE="$root/nonexistent-pacman.log" \
+      KERNEL_CMDLINE_FILE="$root/empty-cmdline" \
+      REPO_ROOT="$REPO_ROOT" \
+      DISPATCH_UID="$caller_uid" \
+      DISPATCH_SENTINEL_LOG="$sentinel_log" \
+      DISPATCH_SUDO_LOG="$sudo_log" \
+      DISPATCH_RC="$dispatch_rc" \
+      DISPATCH_MODE_RC="$dispatch_mode_rc" \
+      DISPATCH_SET_MODE_CMD="$dispatch_set_mode_cmd" \
+      bash "$runner" </dev/null >"$out_file" 2>"$err_file" || rc=$?
+    out_text="$(cat -- "$out_file")"
+    err_text="$(cat -- "$err_file")"
+    err_lines="$(wc -l <"$err_file")"
+    err_lines="${err_lines//[[:space:]]/}"
+    sentinel_text="$(cat -- "$sentinel_log")"
+    sudo_text="$(cat -- "$sudo_log")"
+  }
+
+  # 1) Unexpected dispatch result 23 fails closed with exit 23, one diagnostic, and zero install-side calls.
+  run_dispatch_case 23
+  if [[ $rc -ne 23 || -n "$out_text" || $err_lines -ne 1 ||
+    "$err_text" != *"ERROR: Unexpected install-mode dispatch result: 23"* ||
+    -n "$sentinel_text" || -n "$sudo_text" ]]; then
+    printf 'unexpected dispatch 23 failed: rc=%d lines=%d out=[%s] err=[%s] sentinels=[%s] sudo=[%s]\n' \
+      "$rc" "$err_lines" "$out_text" "$err_text" "$sentinel_text" "$sudo_text"
+    return 1
+  fi
+
+  # 2) Result 0 returns mode_rc cleanly, including arbitrary nonzero handled statuses (23) and 0.
+  run_dispatch_case 0 23
+  if [[ $rc -ne 23 || -n "$out_text" || -n "$err_text" || -n "$sentinel_text" || -n "$sudo_text" ]]; then
+    printf 'handled dispatch 0 (mode_rc=23) failed: rc=%d out=[%s] err=[%s] sentinels=[%s] sudo=[%s]\n' \
+      "$rc" "$out_text" "$err_text" "$sentinel_text" "$sudo_text"
+    return 1
+  fi
+  run_dispatch_case 0 0
+  if [[ $rc -ne 0 || -n "$out_text" || -n "$err_text" || -n "$sentinel_text" || -n "$sudo_text" ]]; then
+    printf 'handled dispatch 0 (mode_rc=0) failed: rc=%d out=[%s] err=[%s] sentinels=[%s] sudo=[%s]\n' \
+      "$rc" "$out_text" "$err_text" "$sentinel_text" "$sudo_text"
+    return 1
+  fi
+
+  # 3) Result 1 continues into installation (reaching plan_install_owner sentinel without a dispatch error).
+  run_dispatch_case 1
+  if [[ $rc -ne 1 || "$sentinel_text" != "plan_install_owner" ||
+    "$err_text" == *"Unexpected install-mode dispatch"* || -n "$sudo_text" ]]; then
+    printf 'continuation dispatch 1 failed: rc=%d out=[%s] err=[%s] sentinels=[%s] sudo=[%s]\n' \
+      "$rc" "$out_text" "$err_text" "$sentinel_text" "$sudo_text"
+    return 1
+  fi
+
+  # 4) Result 2 keeps mode_cmd in its bare-command errexit context without reaching installation helpers.
+  run_dispatch_case 2 "" 1
+  if [[ $rc -ne 1 || "$out_text" == *"survived-errexit"* || -n "$err_text" ||
+    -n "$sentinel_text" || -n "$sudo_text" ]]; then
+    printf 'handoff dispatch 2 failed: rc=%d out=[%s] err=[%s] sentinels=[%s] sudo=[%s]\n' \
+      "$rc" "$out_text" "$err_text" "$sentinel_text" "$sudo_text"
+    return 1
+  fi
+)
+if dispatch_guard_out="$(install_mode_dispatch_guard_case 2>&1)"; then
+  pass "install.sh fails closed on unexpected run_install_mode dispatch results while preserving 0, 1, and 2"
+else
+  fail "install.sh run_install_mode dispatch guard (output=$dispatch_guard_out)"
+fi
+rm -rf "$TMP_DIR/install_mode_dispatch_guard"
+
 # --- Write-error exit status for mode_cmd and JSON diagnostic modes (--status, --list-sessions, --check-keyring, --verify-session, --init-template) ---
 mode_cmd_write_error_case() (
   local root="$TMP_DIR/mode_cmd_write_errors"

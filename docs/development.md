@@ -2749,7 +2749,7 @@ Status: all six moves are complete — `lib/verify-session.sh` (see
 `resolve_install_desktop` (`install.sh:1143-1196`), `print_install_summary` (`install.sh:1200-1302`),
 `apply_install` (`install.sh:1306-1480`), the option-allowlist pre-move (`record_seen_opt`
 `:655-663`, `only_options_seen` `:666-682`, `seen_opts` at `:2110`, guards `:1487`..`:2012`), and
-`run_install_mode` (`install.sh:1485-2091`, dispatched in `install_main` at `:2187-2226`).
+`run_install_mode` (`install.sh:1485-2091`, dispatched in `install_main` at `:2187-2235`).
 Function ranges and line numbers below are from the 2,523-line `install.sh` (where
 `record_seen_opt` spans `:655-663`, `only_options_seen` spans `:666-682`, `parse_install_args`
 spans `:686-1139`, `resolve_install_desktop` spans `:1143-1196`, `print_install_summary` spans
@@ -2806,8 +2806,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `only_options_seen <allowed...>` in the same branch order with the same refusal messages
   (shrinking the mode block from 559 to 522 lines at the time of the move). (6) `run_install_mode`
   last (extracted, `:1485-2091`, 607 lines moved from pre-Move-6 `:1574-2212` [639 lines], 14
-  `$EUID` checks, 0/1/2 return-code protocol and recursive `--update`/`--guided` hand-off in
-  `install_main` at `:2187-2226`).
+  `$EUID` checks, 0/1/2 return-code protocol with fail-closed `*)` guard and recursive `--update`/`--guided` hand-off in
+  `install_main` at `:2187-2235`).
 - **Expected lint suppressions:**
   - `lib/verify-session.sh`: **one new** standalone suppression — `# shellcheck disable=SC2034` on
     `local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""`
@@ -2971,7 +2971,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/options-rollback.sh:6330,6336-6338,6343,6345,6350` (`--shell-snippet`,
       `--check-keyring`, `--verify-session`, `--guided`, `--list-packages`, `--set-owner`,
       `--json`).
-- **`run_install_mode` (extracted, `install.sh:1485-2091`; dispatched at `:2187-2226`, 607 lines from
+- **`run_install_mode` (extracted, `install.sh:1485-2091`; dispatched at `:2187-2235`, 607 lines from
   pre-Move-6 `:1574-2212` [639 lines]):** holds the exclusive/standalone modes and
   option-combination checks, keeping exact branch order (from `if [[ $status_only -eq 1 ]]` at
   `:1486` through the `if [[ $list_only -eq 1 ]]` block ending at `:2088`, then `return 1` at
@@ -2980,7 +2980,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   (`:2183-2185`) stay in `install_main` right before it.
   - **Return-code protocol for "mode handled":** `install_main` calls
     `run_install_mode || mode_dispatch=$?` (`:2187`) and dispatches on `mode_dispatch`
-    (`:2188-2226`):
+    (`:2188-2235`):
     - `0` (**mode handled**): `install_main` returns `"$mode_rc"` (`:2189-2191`). Each non-recursive
       exclusive or standalone mode handled directly inside `run_install_mode` (`--shell-snippet`
       `:1514-1522`, `--preflight` `:1524-1536`, `--doctor` `:1538-1550`, `--recover` `:1552-1575`,
@@ -2993,7 +2993,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `--list-packages` `:2051-2088`) keep `exit` unchanged. Using `mode_rc` instead of overloading
       `$?` with a magic sentinel avoids collisions with arbitrary mode exit codes (such as `2` from
       `--check-keyring` or `23` in `STUB_FAIL_STATUS` tests).
-    - `1` (**not handled; continue with install**): no exclusive or standalone mode ran;
+    - `1` (**not handled; continue with install**): matched explicitly by `1)` (`:2192-2193`), the
+      only dispatch result that continues into installation. No exclusive or standalone mode ran;
       option-combination checks (`:1724-1728`, `:1789-1829`, `:1919-1942`, `:1959-1963`,
       `:2026-2049`) passed and fall-through setup branches (`--pam-only` `:1831-1853` and
       `--install-session` `:1888-1917`) updated `install_main`'s locals (`de`, `de_specified`,
@@ -3013,8 +3014,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       - `init_xinitrc_template` (`--init-template`), which logs warnings (such as missing `uwsm` at
         `lib/sessions.sh:1031`) before writing the template file (`:1034`), so without `set -e` a
         failed stderr write creates the template before failing on the final `log`;
-      - recursive installs in both the bare `install_main "${saved_args[@]}"` (`:2202`) and the
-        `--update --dotfile-updates` errexit-restoring subshell (`:2210-2213`), as well as
+      - recursive installs in both the bare `install_main "${saved_args[@]}"` (`:2204`) and the
+        `--update --dotfile-updates` errexit-restoring subshell (`:2212-2215`), as well as
         `run_guided_wizard` → `main "${guided_args[@]}"` (`lib/guided.sh:514` preview, `:530` live,
         tested by `guided_pkg_fail` in `tests/cases/login.sh:339-362`), where `errexit` must stay
         active so a failing live step in `apply_install` aborts immediately into `apply_install`'s
@@ -3034,33 +3035,39 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `update_dotfile_action="$dotfile_updates"` (`:1668`) into `install_main`'s hand-off local,
       clears `dotfile_updates=""` (`:1669`), and returns `2` (`:1670`); `--guided` (`:1743-1750`)
       validates `argument_count` (`:1744-1748`) and returns `2` (`:1749`). In the `2)` branch of
-      `case "$mode_dispatch"` in `install_main` (`:2192-2225`, outside `||`, where `set -e` is
+      `case "$mode_dispatch"` in `install_main` (`:2194-2227`, outside `||`, where `set -e` is
       active):
-      - **`mode_cmd` hand-off (`:2193-2196`):** before `--guided`, when `[[ ${#mode_cmd[@]} -gt 0 ]]`
-        (`:2193`), runs `"${mode_cmd[@]}"` (`:2194`) as a bare command outside any `||` so `set -e`
+      - **`mode_cmd` hand-off (`:2195-2198`):** before `--guided`, when `[[ ${#mode_cmd[@]} -gt 0 ]]`
+        (`:2195`), runs `"${mode_cmd[@]}"` (`:2196`) as a bare command outside any `||` so `set -e`
         stops immediately on write errors (and before `--init-template` writes a template after a
-        failed log), then executes `return` (`:2195`, keeping the command's exit status so
+        failed log), then executes `return` (`:2197`, keeping the command's exit status so
         `--init-template` keeps exiting with `init_xinitrc_template`'s status).
-      - `--guided` (`guided -eq 1`, `:2197-2200`) runs `run_guided_wizard "$dry_run"` (`:2198`)
-        followed by `return` (`:2199`).
+      - `--guided` (`guided -eq 1`, `:2199-2202`) runs `run_guided_wizard "$dry_run"` (`:2200`)
+        followed by `return` (`:2201`).
       - `--update` runs both remaining paths outside `||`:
-        - **Bare `install_main` path (`:2201-2204`):** when `[[ -z "$update_dotfile_action" ]]`
-          (`:2201`), calls `install_main "${saved_args[@]}"` (`:2202`) followed by `return`
-          (`:2203`).
-        - **Subshell + `run_dotfile_updates` path (`:2205-2224`):** declares
-          `local update_status=0 update_had_errexit=0` (`:2205`), records whether `set -e` is
-          active via `if [[ $- == *e* ]]` (`:2206-2208`), disables `errexit` in the outer shell
-          with `set +e` (`:2209`), runs the errexit-restoring subshell
+        - **Bare `install_main` path (`:2203-2206`):** when `[[ -z "$update_dotfile_action" ]]`
+          (`:2203`), calls `install_main "${saved_args[@]}"` (`:2204`) followed by `return`
+          (`:2205`).
+        - **Subshell + `run_dotfile_updates` path (`:2207-2226`):** declares
+          `local update_status=0 update_had_errexit=0` (`:2207`), records whether `set -e` is
+          active via `if [[ $- == *e* ]]` (`:2208-2210`), disables `errexit` in the outer shell
+          with `set +e` (`:2211`), runs the errexit-restoring subshell
           `( [[ $update_had_errexit -eq 0 ]] || set -e; install_main "${saved_args[@]}" )`
-          (`:2210-2213`), captures `update_status=$?` (`:2214`), restores `set -e` (`:2215`),
-          returns `"$update_status"` if non-zero (`:2216-2218`) so `run_dotfile_updates` is skipped
+          (`:2212-2215`), captures `update_status=$?` (`:2216`), restores `set -e` (`:2217`),
+          returns `"$update_status"` if non-zero (`:2218-2220`) so `run_dotfile_updates` is skipped
           after a failed update, prints the dry-run dotfile-updates notice when `dry_run -eq 1`
-          (`:2219-2221`), declares `local dotfile_updates_status=0` (`:2222`), runs
+          (`:2221-2223`), declares `local dotfile_updates_status=0` (`:2224`), runs
           `run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?`
-          (`:2223`), and returns `"$dotfile_updates_status"` (`:2224`).
+          (`:2225`), and returns `"$dotfile_updates_status"` (`:2226`).
       - **Known limit (not changed):** `--update` still runs `authenticate_sudo` inside
         `run_install_mode` (`:1650`), so with stderr closed it continues past a failed `log` call
         in `authenticate_sudo` instead of aborting under `set -e`.
+    - `*` (**unexpected dispatch result; fail closed**): the final `*)` arm (`:2228-2234`) logs
+      `ERROR: Unexpected install-mode dispatch result: $mode_dispatch` (`:2229`) and returns
+      nonzero (`"$mode_dispatch"` when in `1..255`, otherwise `1`, `:2230-2233`) before any
+      installation-side validation, owner planning, elevation, preview, or apply step runs, so a
+      future dispatcher error cannot turn a standalone command into an ordinary install (pinned by
+      `install_mode_dispatch_guard_case` in `tests/cases/cli.sh`).
   - **Conversion rules inside `run_install_mode`:** because `set -e` is suppressed inside
     `run_install_mode`, bare commands that rely on `set -e` stopping mid-function on write errors
     (`show_install_status` `:1493,1495`, `list_desktop_sessions` `:1507,1509`,
@@ -3073,8 +3080,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     and `validate_setup_gpg` at `:1976` in standalone `--setup-gpg`) use `|| { mode_rc=1; return 0; }`
     so they are not misread as "not handled" (`1`). Finally, `--shell-snippet` captures status into
     `mode_rc` and returns `0` (`:1520-1521`), while the bare `return` statements (`mode_cmd`,
-    `--guided`, and `--update` bare path) live in `install_main`'s `2)` branch (`:2195`, `:2199`,
-    `:2203`).
+    `--guided`, and `--update` bare path) live in `install_main`'s `2)` branch (`:2197`, `:2201`,
+    `:2205`).
 - **`resolve_install_desktop` (extracted, `install.sh:1143-1196`; called at `:2355`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
@@ -3131,7 +3138,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   including `seen_opts` at `:2110`, shell-hook summary locals at `:2148`, and `run_install_mode`
   hand-off locals including `mode_cmd` at `:2149-2150`), `parse_install_args "$@"` (`:2152`),
   post-parse validation and `follow_home_link || true` (`:2154-2185`), `run_install_mode` dispatch
-  and `mode_cmd` / recursive `--guided` / `--update` hand-off (`:2187-2226`), custom `--de`
+  and `mode_cmd` / recursive `--guided` / `--update` hand-off (`:2187-2235`, failing closed on
+  unexpected dispatch results), custom `--de`
   validation / home checks / `plan_install_owner` / `dry_run` preview / pre-sudo checks /
   `claim_install_owner` / `sudo` elevation (`:2228-2353`, holding the fifteenth `$EUID` check at
   `:2350`), `resolve_install_desktop` (`:2355`, extracted), template & login-path checks + live
@@ -3207,7 +3215,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 | `print_install_summary` (`:1200-1302`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
 | `apply_install` (`:1306-1480`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
 | `run_install_mode` (`:1485-2091`) | Exclusive-mode dispatcher and option-combination validator (extracted); holds 14 `$EUID` checks and reads/writes `install_main`'s and `main`'s locals through dynamic scope |
-| `install_main` (`:2093-2516`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, `run_install_mode` dispatch (including `mode_cmd` and recursive `--guided`/`--update` outside `||`), preview, elevation (`$EUID` at `:2350`), pre-apply checks and the remaining named phases |
+| `install_main` (`:2093-2516`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, `run_install_mode` dispatch (explicit `1)` continuation, `mode_cmd` and recursive `--guided`/`--update` outside `||`, and fail-closed `*)` guard), preview, elevation (`$EUID` at `:2350`), pre-apply checks and the remaining named phases |
 
 #### Follow-up items
 

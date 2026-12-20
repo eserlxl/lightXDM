@@ -2189,6 +2189,8 @@ install_main() {
     0)
       return "$mode_rc"
       ;;
+    1)
+      ;;
     2)
       if [[ ${#mode_cmd[@]} -gt 0 ]]; then
         "${mode_cmd[@]}"
@@ -2222,6 +2224,13 @@ install_main() {
       local dotfile_updates_status=0
       run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?
       return "$dotfile_updates_status"
+      ;;
+    *)
+      log "ERROR: Unexpected install-mode dispatch result: $mode_dispatch"
+      if [[ "$mode_dispatch" =~ ^[1-9][0-9]*$ ]] && (( mode_dispatch < 256 )); then
+        return "$mode_dispatch"
+      fi
+      return 1
       ;;
   esac
 
