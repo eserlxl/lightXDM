@@ -43,6 +43,9 @@ preview_pam_needs_review() {
   local issue="$1"
   preview_stopped=1
   pam_status="needs-review"
+  gnome_hits=0
+  keyring_hits=0
+  pam_residual_warning=false
   [[ ! -f "$backup_file" || -L "$backup_file" ]] || pam_keep_backup=true
   pam_keyring_status=kept
   if [[ $keyring_only -eq 0 ]]; then
@@ -89,28 +92,95 @@ preview_shared_uninstall() {
   fi
 
   local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
-  if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
-    if ! plan_gnome_pam_removal "$backup_file"; then
+  local keyring_pam_sed=() keyring_pam_issue=""
+  local pam_plan="none" pam_residual_stream_cmd=() pam_residual_target="" has_residual_keyring=0
+  if [[ $pam_unknown -eq 0 ]]; then
+    if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file" 2>/dev/null; then
       preview_pam_needs_review "$gnome_pam_issue"
       return 0
     fi
-  fi
-  if [[ $pam_unknown -eq 0 && -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
-    if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
-      preview_pam_needs_review "$LOGIN_FILE is not a regular file."
-      return 0
+    if [[ -f "$backup_file" && ! -L "$backup_file" ]]; then
+      if [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]]; then
+        preview_pam_needs_review "$LOGIN_FILE is not a regular file."
+        return 0
+      elif [[ ! -e "$LOGIN_FILE" ]]; then
+        if ! validate_missing_login_pam_backup "$backup_file" 2>/dev/null; then
+          preview_pam_needs_review "$pam_backup_issue"
+          return 0
+        fi
+        pam_plan="restore-backup"
+        pam_residual_stream_cmd=(cat -- "$backup_file")
+        pam_residual_target="$backup_file"
+      elif [[ -f "$LOGIN_FILE" ]]; then
+        if ! plan_keyring_pam_removal "$backup_file"; then
+          preview_pam_needs_review "$keyring_pam_issue"
+          return 0
+        fi
+        local all_sed=("${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}")
+        local -a pam_stream_cmd=(cat -- "$LOGIN_FILE") pipe_status=()
+        if [[ ${#all_sed[@]} -gt 0 ]]; then
+          pam_stream_cmd=(sed "${all_sed[@]}" -- "$LOGIN_FILE")
+        fi
+        if "${pam_stream_cmd[@]}" 2>/dev/null | pam_matches_backup_stream "$backup_file" 2>/dev/null; then
+          pipe_status=("${PIPESTATUS[@]}")
+        else
+          pipe_status=("${PIPESTATUS[@]}")
+        fi
+        if [[ ${pipe_status[1]} -ne 0 && ${pipe_status[1]} -ne 1 ]]; then
+          preview_pam_needs_review "Cannot compare $LOGIN_FILE against $backup_file. Review $backup_file before uninstalling."
+          return 0
+        elif [[ ${pipe_status[0]} -ne 0 ]]; then
+          preview_pam_needs_review "Cannot read $LOGIN_FILE to compare against $backup_file. Review $LOGIN_FILE before uninstalling."
+          return 0
+        elif [[ ${pipe_status[1]} -eq 0 ]]; then
+          pam_plan="restore-backup"
+          pam_residual_stream_cmd=(cat -- "$backup_file")
+          pam_residual_target="$backup_file"
+        else
+          pam_plan="remove-lines-keep-backup"
+          pam_residual_stream_cmd=("${pam_stream_cmd[@]}")
+          pam_residual_target="$LOGIN_FILE"
+        fi
+      fi
+    else
+      pam_plan="skip-no-backup"
+      if [[ -f "$LOGIN_FILE" ]]; then
+        pam_residual_stream_cmd=(cat -- "$LOGIN_FILE")
+        pam_residual_target="$LOGIN_FILE"
+      fi
     fi
-    if [[ ! -e "$LOGIN_FILE" ]] && ! validate_missing_login_pam_backup "$backup_file"; then
-      preview_pam_needs_review "$pam_backup_issue"
-      return 0
+
+    if [[ $keyring_only -eq 1 && ${#pam_residual_stream_cmd[@]} -gt 0 ]]; then
+      local -a residual_status=()
+      if "${pam_residual_stream_cmd[@]}" 2>/dev/null | pam_has_keyring_rule 2>/dev/null; then
+        residual_status=("${PIPESTATUS[@]}")
+      else
+        residual_status=("${PIPESTATUS[@]}")
+      fi
+      if [[ ${residual_status[0]} -ne 0 || ( ${residual_status[1]} -ne 0 && ${residual_status[1]} -ne 1 ) ]]; then
+        preview_pam_needs_review "Cannot check $pam_residual_target for remaining PAM keyring rules. Review $pam_residual_target before uninstalling."
+        return 0
+      fi
+      if [[ ${residual_status[1]} -eq 0 ]]; then
+        has_residual_keyring=1
+      fi
     fi
   fi
+
   # An unreadable PAM stack may still reference the GNOME config after rollback.
   local pam_cleanup_issue=""
   if ! plan_pam_cleanup "$keyring_only" "$((pam_unknown || gnome_config_in_use))" 1; then
     preview_pam_needs_review "$pam_cleanup_issue"
     return 0
   fi
+
+  if [[ $pam_unknown -eq 0 && "$pam_plan" == restore-backup ]]; then
+    if ! restore_login_pam_backup "$backup_file" 1; then
+      preview_pam_needs_review "Cannot check $backup_file for the GNOME PAM marker. Review $backup_file before uninstalling."
+      return 0
+    fi
+  fi
+
   if [[ $pam_unknown -eq 0 && $keyring_only -eq 0 ]]; then
     # Each block adds one -e pair and removes four lines.
     gnome_hits=$(( ${#gnome_pam_sed[@]} * 4 / 2 ))
@@ -148,46 +218,21 @@ preview_shared_uninstall() {
   fi
 
   if [[ $pam_unknown -eq 0 ]]; then
-    if [[ -f "$backup_file" && ! -L "$backup_file" && -r "$backup_file" ]]; then
-      if [[ ! -e "$LOGIN_FILE" ]]; then
-        restore_login_pam_backup "$backup_file" 1
-      elif [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
-        local pam_sed=() pam_line pam_re hits
-        for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
-          pam_re="^${pam_line//./\\.}\$"
-          if [[ -z "$(sed -n "/${pam_re}/p" "$backup_file")" ]]; then
-            pam_sed+=(-e "/${pam_re}/d")
-            hits="$(grep -Ec -- "${pam_re}" "$LOGIN_FILE" || true)"
-            keyring_hits=$((keyring_hits + hits))
-          fi
-        done
-        local all_sed=("${gnome_pam_sed[@]}" "${pam_sed[@]}")
-        if (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) | pam_matches_backup_stream "$backup_file"; then
-          restore_login_pam_backup "$backup_file" 1
-        else
-          pam_status="remove-lines-keep-backup"
-          pam_keep_backup=true
-          if [[ $((gnome_hits + keyring_hits)) -eq 0 ]]; then
-            dry_action "No lightXDM PAM lines in $LOGIN_FILE to remove; backup would be kept for review ($backup_file)."
-          else
-            dry_action "Would remove $((gnome_hits + keyring_hits)) lightXDM PAM line(s) from $LOGIN_FILE; backup would be kept for review ($backup_file)."
-          fi
-        fi
-        if [[ $keyring_only -eq 1 ]] &&
-          (if [[ ${#all_sed[@]} -gt 0 ]]; then sed "${all_sed[@]}" "$LOGIN_FILE"; else cat -- "$LOGIN_FILE"; fi) |
-          pam_has_keyring_rule; then
-          pam_residual_warning=true
-          dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
-        fi
+    if [[ "$pam_plan" == remove-lines-keep-backup ]]; then
+      pam_status="remove-lines-keep-backup"
+      pam_keep_backup=true
+      if [[ $((gnome_hits + keyring_hits)) -eq 0 ]]; then
+        dry_action "No lightXDM PAM lines in $LOGIN_FILE to remove; backup would be kept for review ($backup_file)."
+      else
+        dry_action "Would remove $((gnome_hits + keyring_hits)) lightXDM PAM line(s) from $LOGIN_FILE; backup would be kept for review ($backup_file)."
       fi
-    else
+    elif [[ "$pam_plan" == skip-no-backup ]]; then
       pam_status="skip-no-backup"
       dry_action "No $backup_file found; would skip PAM restore."
-      if [[ $keyring_only -eq 1 && -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] &&
-        pam_has_keyring_rule <"$LOGIN_FILE"; then
-        pam_residual_warning=true
-        dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
-      fi
+    fi
+    if [[ $has_residual_keyring -eq 1 ]]; then
+      pam_residual_warning=true
+      dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
     fi
   fi
 

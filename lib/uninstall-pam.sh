@@ -82,6 +82,43 @@ plan_gnome_pam_removal() {
   done
 }
 
+# Set keyring_pam_sed to exact-line deletions and keyring_hits to matching lines in
+# LOGIN_FILE that the backup lacks. On a probe failure, set keyring_pam_issue and return 1.
+plan_keyring_pam_removal() {
+  local backup="$1" pam_line hits rc sed_args=() total_hits=0
+  keyring_pam_sed=()
+  # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
+  keyring_hits=0
+  keyring_pam_issue=""
+  if [[ ! -f "$backup" || -L "$backup" || ! -f "$LOGIN_FILE" ]]; then
+    return 0
+  fi
+  for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+    rc=0
+    hits="$(grep -Fxc -- "$pam_line" "$LOGIN_FILE" 2>/dev/null)" || rc=$?
+    if [[ $rc -eq 1 ]]; then
+      continue
+    elif [[ $rc -ne 0 || ! "$hits" =~ ^[1-9][0-9]*$ ]]; then
+      keyring_pam_issue="Cannot check $LOGIN_FILE for lightXDM keyring PAM lines. Review $LOGIN_FILE before uninstalling."
+      return 1
+    fi
+    rc=0
+    grep -Fxq -- "$pam_line" "$backup" 2>/dev/null || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      continue
+    elif [[ $rc -eq 1 ]]; then
+      sed_args+=(-e "/^${pam_line//./\\.}\$/d")
+      total_hits=$((total_hits + hits))
+    else
+      keyring_pam_issue="Cannot check $backup for lightXDM keyring PAM lines. Review $backup before uninstalling."
+      return 1
+    fi
+  done
+  keyring_pam_sed=("${sed_args[@]}")
+  # shellcheck disable=SC2034  # read by preview_uninstall in lib/uninstall-preview.sh
+  keyring_hits="$total_hits"
+}
+
 # Check that a backup restoring a missing or dangling LOGIN_FILE still has an active authentication
 # rule. Sets pam_backup_issue and returns 1 when the backup must be reviewed instead of restored.
 validate_missing_login_pam_backup() {
@@ -100,10 +137,16 @@ validate_missing_login_pam_backup() {
 # A retry or a full uninstall after --keyring-only still needs the original marker
 # as evidence that its block predates installation.
 restore_login_pam_backup() {
-  local backup="$1" preview="${2:-0}" keep=0
-  if grep -Fxq -- "$GNOME_PAM_MARKER" "$backup"; then
+  local backup="$1" preview="${2:-0}" keep=0 rc=0
+  if [[ $preview -eq 1 ]]; then
+    grep -Fxq -- "$GNOME_PAM_MARKER" "$backup" 2>/dev/null || rc=$?
+  else
+    grep -Fxq -- "$GNOME_PAM_MARKER" "$backup" || rc=$?
+  fi
+  if [[ $rc -eq 0 ]]; then
     keep=1
-  elif [[ $? -ne 1 ]]; then
+  elif [[ $rc -ne 1 ]]; then
+    [[ $preview -eq 1 ]] || echo "Error: Cannot check $backup for the GNOME PAM marker." >&2
     return 1
   fi
   if [[ $preview -eq 1 ]]; then
@@ -147,16 +190,9 @@ login_pam_backup() {
 restore_login_pam() (
   local backup_file="$1" have_backup=0 edited="$LOGIN_FILE"
   shift
-  local pam_sed=("$@") pam_line
+  local pam_sed=("$@")
   if [[ -f "$backup_file" && ! -L "$backup_file" ]]; then
     have_backup=1
-  fi
-  if [[ $have_backup -eq 1 && -f "$LOGIN_FILE" ]]; then
-    for pam_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
-      if grep -Fxq -- "$pam_line" "$LOGIN_FILE" && ! grep -Fxq -- "$pam_line" "$backup_file"; then
-        pam_sed+=(-e "/^${pam_line//./\\.}\$/d")
-      fi
-    done
   fi
   if [[ ${#pam_sed[@]} -gt 0 ]]; then
     edited="$(mktemp)" || return 1
@@ -181,6 +217,7 @@ restore_login_pam() (
       restore_login_pam_backup "$backup_file"
       return
     elif [[ $? -ne 1 ]]; then
+      echo "Error: Cannot compare $LOGIN_FILE against $backup_file." >&2
       return 1
     fi
   fi
@@ -224,16 +261,23 @@ plan_pam_cleanup() {
 
 uninstall_login_pam() {
   local keyring_only="$1" backup_file="$2" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
+  local keyring_pam_sed=() keyring_pam_issue=""
+  # shellcheck disable=SC2034  # scoped for plan_keyring_pam_removal (preview reads the count)
+  local keyring_hits=0
   local pam_cleanup_targets=() pam_cleanup_issue="" target
   if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file"; then
     echo "Error: $gnome_pam_issue" >&2
+    return 1
+  fi
+  if ! plan_keyring_pam_removal "$backup_file"; then
+    echo "Error: $keyring_pam_issue" >&2
     return 1
   fi
   if ! plan_pam_cleanup "$keyring_only" "$gnome_config_in_use"; then
     echo "Error: $pam_cleanup_issue" >&2
     return 1
   fi
-  restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" || return 1
+  restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}" || return 1
   for target in "${pam_cleanup_targets[@]}"; do
     rm -f -- "$target" || return 1
   done

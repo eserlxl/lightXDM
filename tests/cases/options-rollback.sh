@@ -6561,3 +6561,308 @@ if [[ $snip_guard_setup_ok -eq 1 ]]; then
   done
 fi
 rm -rf -- "$snip_guard_dir"
+
+# --- Shared checked PAM rollback plan: probe/comparison failures stop live uninstall and previews without mutating state ---
+pam_rollback_probe_failure_case() (
+  local root="$TMP_DIR/pam_probe_failure"
+  local runner_script="$REPO_ROOT/uninstall.sh"
+  local owner_uid=1000
+  local -a runner=()
+  local real_grep="" real_sed=""
+  local mode="" kind="" case_dir="" bin_dir="" fail_expect=""
+  local dry_out="" dry_rc=0 json_out="" json_rc=0 live_out="" live_rc=0
+  local ctrl_dir="" leg_dir="" leg_backup="" leg_json="" leg_json_rc=0 leg_live_out="" leg_live_rc=0
+  local -a mode_args=()
+
+  rm -rf -- "$root"
+  mkdir -p "$root"
+  real_grep="$(PATH="/usr/bin:/bin" command -v grep)"
+  real_sed="$(PATH="/usr/bin:/bin" command -v sed)"
+
+  if [[ $EUID -eq 0 ]]; then
+    runner=(bash)
+  elif [[ $can_unshare -eq 1 ]]; then
+    runner=(unshare -r bash)
+  else
+    mkdir -p "$root/fake-root"
+    # shellcheck disable=SC2016  # literal bash text matched in sed
+    sed -e 's/if \[\[ \$keyring_only -eq 1 || "\$MACHINE_OWNER_UID" == unknown \]\] || machine_owner_matches "\$EUID"; then/if false; then/' \
+      -e 's/if \[\[ \$EUID -ne 0 \]\]; then/if false; then/' \
+      "$REPO_ROOT/uninstall.sh" >"$root/fake-root/uninstall.sh"
+    ln -s "$REPO_ROOT/lib" "$root/fake-root/lib"
+    ln -s "$REPO_ROOT/dotfiles" "$root/fake-root/dotfiles"
+    ln -s "$REPO_ROOT/enable-autologin.sh" "$root/fake-root/enable-autologin.sh"
+    runner=(bash)
+    runner_script="$root/fake-root/uninstall.sh"
+    owner_uid="$EUID"
+  fi
+
+  setup_case() {
+    local d="$1" gnome_block=""
+    rm -rf -- "$d"
+    mkdir -p "$d/owner" "$d/home/.local/state/lightxdm" "$d/getty.d" "$d/bin"
+    chmod 755 "$d/owner"
+    printf '%s\n' "$owner_uid" >"$d/owner/owner-uid"
+    chmod 644 "$d/owner/owner-uid"
+    printf '%s\n' \
+      '#%PAM-1.0' \
+      'auth       include      system-local-login' \
+      "$PAM_KWALLET_AUTH" \
+      'session    include      system-local-login' >"$d/login.lightxdm.bak"
+    gnome_block="$(gnome_session_type_block testuser)"
+    printf '%s\n%s\n%s\n' \
+      "$(cat -- "$d/login.lightxdm.bak")" \
+      "$PAM_KWALLET_SESSION" \
+      "${gnome_block%"$GNOME_SESSION_TYPE_DEST"}$d/gnome-session-type.conf" >"$d/login"
+    cp -- "$d/login" "$d/login.before"
+    cp -- "$d/login.lightxdm.bak" "$d/login.bak.before"
+    printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$d/gnome-session-type.conf"
+    printf 'kwallet\n' >"$d/pam-keyring"
+    printf 'base-ok\n' >"$d/pam-login-base"
+    # shellcheck disable=SC2016  # $TERM is literal systemd syntax
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+      >"$d/getty.d/lightxdm-autologin.conf"
+    cp -- "$POLKIT_RULE_SRC" "$d/49-nopasswd.rules"
+    printf 'sddm.service\n' >"$d/dm-state"
+    cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$d/home/.bash_profile"
+    printf '# original user bash_profile\n' >"$d/home/.bash_profile.lightxdm.bak"
+    cp -- "$d/home/.bash_profile" "$d/bash_profile.before"
+    printf 'de=gnome\nno_packages=1\n' >"$d/home/.local/state/lightxdm/install-choices"
+    cat >"$d/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo should not be called" >&2
+exit 99
+EOF
+    chmod +x "$d/bin/sudo"
+  }
+
+  state_unchanged() {
+    local d="$1"
+    cmp -s -- "$d/login" "$d/login.before" &&
+      grep -Fxq -- "$PAM_KWALLET_AUTH" "$d/login" &&
+      cmp -s -- "$d/login.lightxdm.bak" "$d/login.bak.before" &&
+      [[ -f "$d/gnome-session-type.conf" && -f "$d/pam-keyring" && "$(<"$d/pam-keyring")" == "kwallet" &&
+        -f "$d/pam-login-base" && -f "$d/getty.d/lightxdm-autologin.conf" && -f "$d/49-nopasswd.rules" &&
+        -f "$d/dm-state" && "$(<"$d/dm-state")" == "sddm.service" ]] &&
+      cmp -s -- "$d/home/.bash_profile" "$d/bash_profile.before" &&
+      [[ -f "$d/home/.bash_profile.lightxdm.bak" && -f "$d/home/.local/state/lightxdm/install-choices" &&
+        -f "$d/owner/owner-uid" && "$(<"$d/owner/owner-uid")" == "$owner_uid" ]]
+  }
+
+  run_case() {
+    local d="$1" path_prefix="$2" err_file="$3"
+    shift 3
+    env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="$d/home" TARGET_HOME="$d/home" \
+      PATH="$path_prefix:$STUB_BIN:$PATH" \
+      MACHINE_OWNER_FILE="$d/owner/owner-uid" \
+      LOGIN_FILE="$d/login" \
+      GNOME_SESSION_TYPE_DEST="$d/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$d/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$d/pam-login-base" \
+      OVERRIDE_DIR="$d/getty.d" \
+      POLKIT_RULE="$d/49-nopasswd.rules" \
+      DM_STATE_FILE="$d/dm-state" \
+      DISPLAY_MANAGER_LINK="$d/no-dm-link" \
+      "${runner[@]}" "$runner_script" "$@" 2>"$err_file"
+  }
+
+  for kind in backup-grep login-grep sha256sum sed-producer; do
+    for mode in full keyring-only; do
+      case_dir="$root/${kind}_${mode}"
+      setup_case "$case_dir"
+      bin_dir="$case_dir/bin"
+      mode_args=()
+      [[ "$mode" == full ]] || mode_args=(--keyring-only)
+      case "$kind" in
+        backup-grep)
+          cat >"$bin_dir/grep" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "$case_dir/login.lightxdm.bak" ]]; then
+    exit 2
+  fi
+done
+exec "$real_grep" "\$@"
+EOF
+          chmod +x "$bin_dir/grep"
+          fail_expect="Cannot check $case_dir/login.lightxdm.bak for lightXDM keyring PAM lines"
+          ;;
+        login-grep)
+          cat >"$bin_dir/grep" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "$case_dir/login" ]]; then
+    exit 2
+  fi
+done
+exec "$real_grep" "\$@"
+EOF
+          chmod +x "$bin_dir/grep"
+          fail_expect="Cannot check $case_dir/login for lightXDM keyring PAM lines"
+          ;;
+        sha256sum)
+          cat >"$bin_dir/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+          chmod +x "$bin_dir/sha256sum"
+          fail_expect="Cannot compare $case_dir/login against $case_dir/login.lightxdm.bak"
+          ;;
+        sed-producer)
+          cat >"$bin_dir/sed" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "$case_dir/login" ]]; then
+    exit 1
+  fi
+done
+exec "$real_sed" "\$@"
+EOF
+          chmod +x "$bin_dir/sed"
+          fail_expect="Cannot read $case_dir/login to compare against $case_dir/login.lightxdm.bak"
+          ;;
+      esac
+
+      : >"$STUB_LOG"
+      dry_rc=0
+      dry_out="$(run_case "$case_dir" "$bin_dir" "$case_dir/dry.err" "${mode_args[@]}" --dry-run)" || dry_rc=$?
+      json_rc=0
+      json_out="$(run_case "$case_dir" "$bin_dir" "$case_dir/json.err" "${mode_args[@]}" --dry-run --json)" || json_rc=$?
+      live_rc=0
+      live_out="$(run_case "$case_dir" "$bin_dir" "$case_dir/live.err" "${mode_args[@]}")" || live_rc=$?
+
+      if [[ $dry_rc -ne 0 || "$(<"$case_dir/dry.err")" != *"Warning: $fail_expect"*"Review"* || "$dry_out" == *"Would "* ]]; then
+        printf '%s/%s prose preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$mode" "$dry_rc" "$(<"$case_dir/dry.err")" "$dry_out"
+        return 1
+      fi
+      if [[ $json_rc -ne 0 || -s "$case_dir/json.err" ]] ||
+        ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+expect = sys.argv[2]
+pam = d["pam"]
+assert pam["status"] == "needs-review", pam
+assert pam["keep_backup"] is True, pam
+assert pam["gnome_lines_to_remove"] == 0, pam
+assert pam["lightxdm_lines_to_remove"] == 0, pam
+assert pam["residual_keyring_warning"] is False, pam
+assert d["pam_keyring_state"]["status"] == "kept", d
+assert d["actions"] == [], d["actions"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [], d
+assert d["state_files"]["files"] == [], d["state_files"]
+assert any(expect in w and "Review" in w for w in d["warnings"]), d["warnings"]
+kept = "kept-keyring-only" if d["keyring_only"] else "kept"
+for key in ("gnome_session_type", "pam_login_base_state", "autologin", "polkit", "display_managers", "state_files"):
+    assert d[key]["status"] == kept, (key, d[key])
+' "$json_out" "$fail_expect"; then
+        printf '%s/%s json preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$mode" "$json_rc" "$(<"$case_dir/json.err")" "$json_out"
+        return 1
+      fi
+      if [[ $live_rc -eq 0 || -s "$STUB_LOG" ]] || ! state_unchanged "$case_dir"; then
+        printf '%s/%s live failed: rc=%d log=[%s] err=[%s] out=[%s]\n' "$kind" "$mode" "$live_rc" "$(<"$STUB_LOG")" "$(<"$case_dir/live.err")" "$live_out"
+        return 1
+      fi
+      if [[ "$kind" != sed-producer && "$(<"$case_dir/live.err")" != *"Error: $fail_expect"* ]]; then
+        printf '%s/%s live stderr missing diagnostic: err=[%s]\n' "$kind" "$mode" "$(<"$case_dir/live.err")"
+        return 1
+      fi
+    done
+  done
+
+  # A --keyring-only preview whose second read of the edited login stream (the residual keyring check) fails
+  # stops for review instead of dropping the residual warning.
+  case_dir="$root/residual-sed_keyring-only"
+  setup_case "$case_dir"
+  bin_dir="$case_dir/bin"
+  cat >"$bin_dir/sed" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "$case_dir/login" ]]; then
+    if [[ -e "$case_dir/sed.seen" ]]; then
+      exit 1
+    fi
+    : >"$case_dir/sed.seen"
+  fi
+done
+exec "$real_sed" "\$@"
+EOF
+  chmod +x "$bin_dir/sed"
+  fail_expect="Cannot check $case_dir/login for remaining PAM keyring rules"
+  rm -f -- "$case_dir/sed.seen"
+  dry_rc=0
+  dry_out="$(run_case "$case_dir" "$bin_dir" "$case_dir/dry.err" --keyring-only --dry-run)" || dry_rc=$?
+  rm -f -- "$case_dir/sed.seen"
+  json_rc=0
+  json_out="$(run_case "$case_dir" "$bin_dir" "$case_dir/json.err" --keyring-only --dry-run --json)" || json_rc=$?
+  if [[ $dry_rc -ne 0 || "$(<"$case_dir/dry.err")" != *"Warning: $fail_expect"*"Review"* || "$dry_out" == *"Would "* ]] ||
+    [[ $json_rc -ne 0 ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["status"] == "needs-review", d["pam"]
+assert any(sys.argv[2] in w for w in d["warnings"]), d["warnings"]
+' "$json_out" "$fail_expect" || ! state_unchanged "$case_dir"; then
+    printf 'residual-sed/keyring-only preview failed: rc=%d/%d err=[%s] out=[%s] json=[%s]\n' "$dry_rc" "$json_rc" \
+      "$(<"$case_dir/dry.err")" "$dry_out" "$json_out"
+    return 1
+  fi
+
+  # Normal control 1: full uninstall with GNOME + original kwallet auth rule preserves the original rule and finishes cleanly.
+  ctrl_dir="$root/ctrl_full"
+  setup_case "$ctrl_dir"
+  : >"$STUB_LOG"
+  live_rc=0
+  live_out="$(run_case "$ctrl_dir" "$ctrl_dir/bin" "$ctrl_dir/live.err")" || live_rc=$?
+  if [[ $live_rc -ne 0 ]] || ! cmp -s -- "$ctrl_dir/login" "$ctrl_dir/login.bak.before" ||
+    ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$ctrl_dir/login" ||
+    grep -Fq -- "$PAM_KWALLET_SESSION" "$ctrl_dir/login" ||
+    [[ -e "$ctrl_dir/login.lightxdm.bak" || -e "$ctrl_dir/gnome-session-type.conf" ||
+      -e "$ctrl_dir/pam-keyring" || -e "$ctrl_dir/pam-login-base" || -e "$ctrl_dir/owner/owner-uid" ]]; then
+    printf 'ctrl_full failed: rc=%d err=[%s] out=[%s]\n' "$live_rc" "$(<"$ctrl_dir/live.err")" "$live_out"
+    return 1
+  fi
+
+  # Normal control 2: --keyring-only with legacy backup missing final newline preserves original rule, restores backup and warns on residual keyring.
+  leg_dir="$root/ctrl_legacy_nonl"
+  setup_case "$leg_dir"
+  rm -f -- "$leg_dir/login.lightxdm.bak"
+  leg_backup="$leg_dir/login.lightxde.bak.1751000000"
+  printf '%s\n%s\n%s\n%s' \
+    '#%PAM-1.0' \
+    'auth       include      system-local-login' \
+    "$PAM_KWALLET_AUTH" \
+    'session    include      system-local-login' >"$leg_backup"
+  cp -- "$leg_backup" "$leg_dir/legacy.before"
+  printf '%s\n%s\n' "$(cat -- "$leg_backup")" "$PAM_KWALLET_SESSION" >"$leg_dir/login"
+  leg_json_rc=0
+  leg_json="$(run_case "$leg_dir" "$leg_dir/bin" "$leg_dir/json.err" --keyring-only --dry-run --json)" || leg_json_rc=$?
+  if [[ $leg_json_rc -ne 0 || -s "$leg_dir/json.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["status"] == "restore-from-backup", d
+assert d["pam"]["backup_file"] == sys.argv[2], d
+assert d["pam"]["keep_backup"] is False, d
+assert d["pam"]["lightxdm_lines_to_remove"] == 1, d
+assert d["pam"]["residual_keyring_warning"] is True, d
+assert d["pam_keyring_state"]["status"] == "remove", d
+' "$leg_json" "$leg_backup"; then
+    printf 'ctrl_legacy_nonl preview failed: rc=%d err=[%s] out=[%s]\n' "$leg_json_rc" "$(<"$leg_dir/json.err")" "$leg_json"
+    return 1
+  fi
+  leg_live_rc=0
+  leg_live_out="$(run_case "$leg_dir" "$leg_dir/bin" "$leg_dir/live.err" --keyring-only)" || leg_live_rc=$?
+  if [[ $leg_live_rc -ne 0 ]] || ! cmp -s -- "$leg_dir/login" "$leg_dir/legacy.before" ||
+    [[ -e "$leg_backup" || -e "$leg_dir/pam-keyring" || ! -f "$leg_dir/owner/owner-uid" ]] ||
+    [[ "$(<"$leg_dir/live.err")" != *"still configures PAM keyring unlock"* ]]; then
+    printf 'ctrl_legacy_nonl live failed: rc=%d err=[%s] out=[%s]\n' "$leg_live_rc" "$(<"$leg_dir/live.err")" "$leg_live_out"
+    return 1
+  fi
+)
+if pam_probe_out="$(pam_rollback_probe_failure_case 2>&1)"; then
+  pass "uninstall stops live rollback and previews on PAM exact-line probe, producer, and checksum failures while keeping normal rollback"
+else
+  fail "uninstall PAM probe/comparison failure handling: $pam_probe_out"
+fi
+rm -rf -- "$TMP_DIR/pam_probe_failure"

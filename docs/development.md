@@ -3344,7 +3344,8 @@ evidence lines).
 - **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
   `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`,
   `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE` and `PAM_KEYRING_STATE`. `plan_gnome_pam_removal` writes its caller's
-  `gnome_pam_sed`, `gnome_config_in_use` and `gnome_pam_issue`; `validate_missing_login_pam_backup`
+  `gnome_pam_sed`, `gnome_config_in_use` and `gnome_pam_issue`; `plan_keyring_pam_removal` writes
+  its caller's `keyring_pam_sed`, `keyring_hits` and `keyring_pam_issue`; `validate_missing_login_pam_backup`
   writes `pam_backup_issue`; `restore_login_pam_backup` (preview) writes `preview_uninstall`'s
   `pam_status` and `pam_keep_backup`. `enable-autologin.sh`'s `publish_autologin` calls
   `login_pam_backup`, `uninstall_login_pam` and `warn_remaining_keyring_pam` in the shell where
@@ -3365,7 +3366,8 @@ evidence lines).
   as `100644`, because `run_in_target_home` re-sources `uninstall.sh` as the target user); listed
   in `lint.sh` `scripts=()` and followed by `shellcheck -x -a` from `uninstall.sh`. Standalone
   ShellCheck wants `SC2034` on `pam_status` and `pam_keep_backup` in `restore_login_pam_backup`
-  (read by `preview_uninstall` in `lib/uninstall-preview.sh`).
+  and on `keyring_hits` in `plan_keyring_pam_removal` and `uninstall_login_pam` (read by
+  `preview_uninstall` in `lib/uninstall-preview.sh`).
 - **Fixtures:** `$unr_bak_sim`, `$upw_sim`, `$uos_sim`, `$uop_sim`, `$uod_sim`, `$bth_sim` and
   `$uopm_sim` (`tests/cases/options-rollback.sh`) symlink the module into their `lib/`. A symlink
   is enough: neither run holds a `$EUID` comparison, which Case 56b keeps true. `$dm_blk_sim`,
@@ -3378,12 +3380,13 @@ evidence lines).
 | --- | --- | --- |
 | `pam_matches_backup_stream` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | None (compares stdin with `$1`) |
 | `plan_gnome_pam_removal` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`; writes caller-local `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue` |
+| `plan_keyring_pam_removal` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; checks exact-line probes explicitly and writes caller-local `keyring_pam_sed`, `keyring_hits`, `keyring_pam_issue` |
 | `validate_missing_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; writes caller-local `pam_backup_issue`; calls `pam_auth_stack_problem` (`lib/common.sh`) |
 | `restore_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`; writes `preview_uninstall`'s `pam_status`, `pam_keep_backup` in preview; calls `dry_action` (`uninstall.sh`), `publish_login_pam_file` (`lib/common.sh`) |
 | `login_pam_backup` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/sessions.sh` | Reads `LOGIN_FILE` |
-| `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
+| `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
 | `plan_pam_cleanup` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$3=1`) | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`. Sets caller-local `pam_cleanup_issue` on failure and `pam_cleanup_targets` on live success. Calls `path_needs_sudo` in preview. |
-| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue` locally. Calls `plan_gnome_pam_removal`, `plan_pam_cleanup`, `restore_login_pam`. |
+| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `keyring_pam_sed`, `keyring_hits`, `keyring_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue` locally. Calls `plan_gnome_pam_removal`, `plan_keyring_pam_removal`, `plan_pam_cleanup`, `restore_login_pam`. |
 | `warn_remaining_keyring_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | Reads `LOGIN_FILE`; calls `pam_has_keyring_rule` (`lib/common.sh`) |
 
 ### `lib/uninstall-preview.sh` (extracted: dry-run preview collectors)
@@ -3394,7 +3397,7 @@ evidence lines).
   unchanged as the third and final step of
   [Uninstall wave 2 (complete)](#uninstall-wave-2-complete).
 - **Entry-script settings & caller-scoped variables:** reads `LOGIN_FILE`,
-  `LIGHTXDM_KEYRING_LINES`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`,
+  `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`,
   `PAM_KEYRING_STATE`, `POLKIT_RULE`, `OVERRIDE_DIR`, `DM_STATE_FILE`, `DISPLAY_MANAGER_LINK`,
   `SCRIPT_DIR`, `TARGET_HOME`, `MACHINE_OWNER_UID`, `OWNER_NOTE`, `DRY_RUN_JSON` and
   `DRY_LAST_EDITED_DEST`, and resets and reads the `DRY_*` globals that `uninstall.sh` declares
@@ -3427,9 +3430,9 @@ evidence lines).
 | `preview_keep_home_state` | `preview_owner_blocked`, `preview_dm_state_blocked`, `preview_pam_needs_review`, `preview_autologin_refused` | Reads `TARGET_HOME`; writes `DRY_STATE_DIR`, `DRY_STATE_DIR_STATUS`; scopes `state_dir`, `saved_state_home` (`SC2034` standalone) local for `resolve_uninstall_state_dir` (`lib/uninstall-home.sh`) |
 | `preview_owner_blocked` | `preview_uninstall` | Reads `MACHINE_OWNER_UID`, `keyring_only`; writes `preview_stopped`, the `*_status` locals and `DRY_NEEDS_ROOT`; calls `dry_warn_err` (`uninstall.sh`) |
 | `preview_dm_state_blocked` | `preview_shared_uninstall` | Reads `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
-| `preview_pam_needs_review` | `preview_shared_uninstall` | Reads `keyring_only`, `backup_file`; writes `preview_stopped`, the `*_status` locals and `pam_keep_backup`; calls `dry_warn_err` |
+| `preview_pam_needs_review` | `preview_shared_uninstall` | Reads `keyring_only`, `backup_file`; writes `preview_stopped`, the `*_status` locals, `pam_keep_backup`, `gnome_hits`, `keyring_hits` and `pam_residual_warning`; calls `dry_warn_err` |
 | `preview_autologin_refused` | `preview_shared_uninstall` | Writes `preview_stopped`, `autologin_status`, `polkit_status`, `dm_status`; calls `dry_warn_err` |
-| `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`. Writes `preview_uninstall`'s status locals. Calls `path_needs_sudo`, `autologin_hint_user` and the `dry_*` helpers (`uninstall.sh`), `save_edited_dotfile` (`lib/uninstall-home.sh`), the PAM and display-manager helpers (`lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh`), `is_lightxdm_polkit_rule`, `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`) |
+| `preview_shared_uninstall` | `preview_uninstall` | Reads `keyring_only`, `backup_file`, `override_dir`, the shared-state settings above and `DRY_LAST_EDITED_DEST`. Writes `preview_uninstall`'s status locals. Calls `path_needs_sudo`, `autologin_hint_user` and the `dry_*` helpers (`uninstall.sh`), `save_edited_dotfile` (`lib/uninstall-home.sh`), the PAM and display-manager helpers (`lib/uninstall-pam.sh`, including `plan_keyring_pam_removal`, and `lib/uninstall-display-managers.sh`), `is_lightxdm_polkit_rule`, `is_legacy_autologin_override` and `pam_has_keyring_rule` (`lib/common.sh`); checks the stream producer and `pam_matches_backup_stream` separately, routes failures through `preview_pam_needs_review` before emitting actions, and computes missing-login residual keyring state from the validated backup |
 | `preview_uninstall` | `main` (`uninstall.sh`, `--dry-run [--json]`) | Reads `DRY_RUN_JSON`, `OWNER_NOTE`, `OVERRIDE_DIR`, `MACHINE_OWNER_UID`, `main`'s `shared_login` (`SC2154` standalone); resets and reads the `DRY_*` globals; calls `preview_shared_uninstall`, `preview_owner_blocked`, `preview_home_dotfiles` (`lib/uninstall-home.sh`), `json_str`, `json_str_or_null`, `print_json_string_array` (`lib/common.sh`) |
 
 ### Uninstall wave 2 (complete)
