@@ -2270,6 +2270,11 @@ install_main() {
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1
   fi
+  if [[ "$install_login" == --autologin ]] && ! check_autologin_account "$real_user"; then
+    [[ $dry_run -eq 1 ]] || return 1
+    printf 'TTY1 autologin: cannot enable for %s (installation would stop)\n' "$real_user"
+    return 0
+  fi
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"

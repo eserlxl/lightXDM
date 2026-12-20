@@ -178,7 +178,7 @@ fi
 : >"$STUB_LOG"
 set +e
 output="$(USER=otheruser STUB_ID_USER=testuser STUB_RECORD_GNOME_STEP=1 \
-  run_main_with_stubs "$sudo_pw_dir" --de gnome --no-keyring --autologin 2>&1)"
+  run_main_with_stubs "$tty1_bin:$sudo_pw_dir" --de gnome --no-keyring --autologin 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
@@ -274,7 +274,7 @@ set +e
 output="$(
   exec 2>&1
   set -e
-  STUB_FAIL_STEP=enable_autologin STUB_FAIL_STATUS=23 run_main_with_stubs "$sudo_pw_dir" --de i3 --no-keyring --autologin
+  STUB_FAIL_STEP=enable_autologin STUB_FAIL_STATUS=23 run_main_with_stubs "$tty1_bin:$sudo_pw_dir" --de i3 --no-keyring --autologin
 )"
 status=$?
 set -e

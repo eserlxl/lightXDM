@@ -344,7 +344,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
 | `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
-| `autologin_account_problem` | `run_login_mode` (`lib/login-mode.sh`), `show_status` and `change_autologin` (`enable-autologin.sh`) | Writes caller variables named in `$2` and optional `$3` (`printf -v`) |
+| `autologin_account_problem` | `check_autologin_account` (`lib/login-mode.sh`), `show_status` and `change_autologin` (`enable-autologin.sh`) | Writes caller variables named in `$2` and optional `$3` (`printf -v`) |
 | `json_escape` | `json_str` | None |
 | `json_str` | `json_str_or_null`, `json_string_array`, `print_json_string_array` (`install.sh`), `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `status_print_json` and `show_install_status` (`lib/status.sh`), `print_diag_checks_json` and `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json`, `append_dry_shell_hook_json` and `append_dry_state_file_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_escape`) |
 | `json_str_or_null` | `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `status_print_json` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_str`) |
@@ -1935,6 +1935,16 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `install_uid`/`claim_owner`/`claim_pending`/`sudo_ready` (updated by `plan_install_owner` in
   `run_login_mode`).
 - **Preview outputs & privilege transition:**
+  - For `--autologin`, `install_main` checks the desktop account after the initial ownership check
+    and before previewing the install or requesting sudo. A full-install preview reports an
+    unusable account with status 0. `--login-mode autologin` uses the same account check and
+    retains status 1 on a failed lookup even in preview. The privileged writer still checks
+    the account, ownership and effective getty command independently.
+  - Every explicit password switch requires a login PAM authentication rule independent of
+    optional keyring hooks, even with `--no-keyring`. `check_install_login_paths` checks it before
+    the full install writes anything to the home or installs packages. `configure_password_login`
+    checks it before removing autologin on both paths. A preview reports an unusable stack
+    with status 0 and leaves unreadable PAM files as unknown until a live run can use sudo.
   - In preview (`preview == 1`), `run_login_mode` and `configure_password_login` never run `sudo`:
     they check drop-in/state paths read-only (`use_sudo=0`), run `uninstall.sh --keyring-only --dry-run`
     (filtered by `_login_mode_print_keyring_only_preview`) and `enable-autologin.sh --status`
@@ -1988,6 +1998,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `_login_mode_print_keyring_only_preview` | `run_login_mode`, `configure_password_login` | Reads `LOGIN_FILE`; calls `script_cmd` (`lib/common.sh`) |
 | `_login_mode_keyring_only` | `configure_password_login` | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script` |
 | `_login_mode_sudo_script` | `_login_mode_keyring_only`, `run_login_mode`, `configure_password_login`, `enable_autologin` (`lib/login-mode.sh`) (`tests/cases/login.sh` and `tests/cases/uninstall.sh` override after sourcing `install.sh`) | Reads `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `SYSTEMD_RUN_DIR`, and `main`'s `owner_lock_fd` (via `${owner_lock_fd:-0}`); calls `_login_mode_has_custom_env` |
+| `check_autologin_account` | `install_main` (`install.sh`), `run_login_mode` | None (calls `autologin_account_problem` and `log` in `lib/common.sh`) |
 | `enable_autologin` | `apply_install` (`install.sh`), `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script`, `log` (`lib/common.sh`) |
 | `_lm_test_path` | `check_install_directory`, `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `run_login_mode`, `check_install_pam_state_target` | None |
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |

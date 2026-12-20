@@ -3733,12 +3733,13 @@ nk_upd_choices="$nk_upd_home/.local/state/lightxdm/install-choices"
 nk_upd_login="$nk_upd_dir/login"
 nk_upd_record="$nk_upd_dir/pam-keyring"
 nk_upd_log="$nk_upd_dir/stub.log"
-mkdir -p "$nk_upd_home"
+mkdir -p "$nk_upd_home" "$nk_upd_dir/bin"
+cp "$tty1_bin/getent" "$nk_upd_dir/bin/"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$nk_upd_login"
 nk_upd_run() {
   : >"$nk_upd_log"
   # shellcheck disable=SC2016
-  env -u SHELLOPTS -u SUDO_USER HOME="$nk_upd_home" USER=tester PATH="$sudo_pw_dir:$STUB_BIN:$PATH" STUB_LOG="$nk_upd_log" \
+  env -u SHELLOPTS -u SUDO_USER HOME="$nk_upd_home" USER=tester PATH="$nk_upd_dir/bin:$sudo_pw_dir:$STUB_BIN:$PATH" STUB_LOG="$nk_upd_log" \
     LOGIN_FILE="$nk_upd_login" PAM_KEYRING_STATE="$nk_upd_record" PAM_LOGIN_BASE_STATE="$nk_upd_dir/pam-login-base" \
     GNOME_SESSION_TYPE_DEST="$nk_upd_dir/gnome-session-type.conf" DM_STATE_FILE="$nk_upd_dir/dm-state" \
     DISPLAY_MANAGER_LINK="$nk_upd_dir/display-manager.service" AUTOLOGIN_DROPIN_DIR="$nk_upd_dir/getty.d" \

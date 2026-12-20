@@ -5585,7 +5585,7 @@ fi
 
 : >"$STUB_LOG"
 set +e
-dr_skip_out="$(env HOME="$dr_preview_home" USER=otheruser STUB_ID_USER=testuser PATH="$dr_bin:$PATH" \
+dr_skip_out="$(env HOME="$dr_preview_home" USER=otheruser STUB_ID_USER=testuser PATH="$dr_bin:$tty1_bin:$PATH" \
   LOGIN_FILE="$dr_case/preview-system/login" DM_STATE_FILE="$dr_case/preview-system/dm-state" \
   DISPLAY_MANAGER_LINK="$dr_case/preview-system/display-manager.service" \
   GNOME_SESSION_TYPE_DEST="$dr_case/preview-system/gnome-session-type.conf" \
@@ -7725,9 +7725,7 @@ else
   fail "enable-autologin.sh numeric-UID, getent-failure, and owner/actor guards (output=$output)"
 fi
 
-# install.sh --login-mode autologin distinguishes non-2 getent failures from missing accounts
-# and keeps existing messages for rc 2, name mismatch, root (UID 0), and non-interactive shells,
-# without calling sudo.
+# Installs and mode switches must report unusable autologin accounts before sudo.
 login_mode_autologin_account_guards_case() (
   local root="$TMP_DIR/login_mode_autologin_account_guards"
   local bin="$root/bin" home_dir="$root/home" dropins="$root/getty.d"
@@ -7781,6 +7779,9 @@ if [[ "${1:-}" == "is-enabled" && "${2:-}" == "getty@tty1.service" ]]; then
   printf 'enabled\n'
   exit 0
 fi
+case "${1:-}" in
+  disable | enable | daemon-reload) printf 'systemctl %s\n' "$*" >>"$STUB_LOG" ;;
+esac
 exit 1
 EOF
   chmod +x "$bin/getent" "$bin/id" "$bin/sudo" "$bin/systemctl" || return 1
@@ -7806,6 +7807,7 @@ EOF
       LM_AG_USER="$user" \
       LM_AG_OWNER_UID="$owner_uid" \
       LM_AG_SUDO_LOG="$sudo_log" \
+      STUB_LOG="$root/changes.log" \
       MACHINE_OWNER_FILE="$owner_file" \
       LOGIN_FILE="$login_file" \
       PAM_KEYRING_STATE="$state_dir/pam-keyring" \
@@ -7813,6 +7815,7 @@ EOF
       GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
       AUTOLOGIN_DROPIN_DIR="$dropins" \
       DM_STATE_FILE="$state_dir/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$root/display-manager.service" \
       POLKIT_RULE="$root/etc/polkit-1/rules.d/49-nopasswd.rules" \
       SYSTEMD_RUN_DIR="$root/no-systemd" \
       bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
@@ -7821,7 +7824,26 @@ EOF
     sudo_lines="$(<"$sudo_log")"
   }
 
+  # Leave packages enabled so a late check cannot pass by skipping installation.
+  check_bad_install_account() {
+    local user="$1" problem="$2"
+    run_lm_ag "$user" --de xfce --no-keyring --autologin --dry-run
+    if [[ $rc -ne 0 || -n "$sudo_lines" || "$err" != *"$problem"* ||
+      "$out" != *"installation would stop"* || "$out" == *"TTY1 autologin: enable"* ]]; then
+      echo "install preview ($user): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+    run_lm_ag "$user" --de xfce --no-keyring --autologin --non-interactive
+    if [[ $rc -ne 1 || -n "$sudo_lines" || "$err" != *"$problem"* || -s "$root/changes.log" ||
+      -e "$home_dir/.bash_profile" || -e "$home_dir/.xinitrc" || -e "$home_dir/.local/state/lightxdm" ||
+      -e "$dropins/lightxdm-autologin.conf" ]]; then
+      echo "live install ($user): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  }
+
   # 1. getent exit 3 reports that the account could not be verified, with no sudo call.
+  check_bad_install_account nssfail "could not verify autologin account 'nssfail' (getent exited 3)" || return 1
   run_lm_ag nssfail --login-mode autologin --dry-run
   if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"does not exist"* ]] ||
     ! grep -Fxq -- "=> Refusing to switch to autologin: could not verify autologin account 'nssfail' (getent exited 3)." <<<"$err" ||
@@ -7841,6 +7863,7 @@ EOF
   fi
 
   # 2. getent exit 2 keeps the missing-account wording.
+  check_bad_install_account missinguser "User 'missinguser' does not exist." || return 1
   run_lm_ag missinguser --login-mode autologin --dry-run
   if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"could not verify"* ]] ||
     ! grep -Fxq -- "=> User 'missinguser' does not exist." <<<"$err"; then
@@ -7849,6 +7872,7 @@ EOF
   fi
 
   # 3. Name mismatch (numeric UID resolving to another passwd name) keeps the missing-account wording.
+  check_bad_install_account 1001 "User '1001' does not exist." || return 1
   run_lm_ag 1001 --login-mode autologin --dry-run
   if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" || "$err" == *"could not verify"* ]] ||
     ! grep -Fxq -- "=> User '1001' does not exist." <<<"$err"; then
@@ -7858,6 +7882,7 @@ EOF
 
   # 4. UID 0 keeps the root refusal wording.
   for root_name in root rootalias; do
+    check_bad_install_account "$root_name" "Refusing to enable autologin for root (UID 0)." || return 1
     run_lm_ag "$root_name" --login-mode autologin --dry-run
     if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" ]] ||
       ! grep -Fxq -- "=> Refusing to enable autologin for root (UID 0)." <<<"$err"; then
@@ -7868,6 +7893,7 @@ EOF
 
   # 5. Non-interactive shells keep their existing wording.
   while IFS=: read -r shell_user shell_path; do
+    check_bad_install_account "$shell_user" "User '$shell_user' has non-interactive shell '$shell_path'." || return 1
     run_lm_ag "$shell_user" --login-mode autologin --dry-run
     if [[ $rc -ne 1 || -n "$out" || -n "$sudo_lines" ]] ||
       ! grep -Fxq -- "=> User '$shell_user' has non-interactive shell '$shell_path'." <<<"$err"; then
@@ -7890,9 +7916,9 @@ EOF
   fi
 )
 if output="$(login_mode_autologin_account_guards_case 2>&1)"; then
-  pass "install.sh --login-mode autologin distinguishes getent lookup failures from missing accounts and keeps existing root, mismatch, and shell messages"
+  pass "autologin installs and switches check lookup failures, missing accounts, name mismatches, root and shells before sudo"
 else
-  fail "install.sh --login-mode autologin account guards (output=$output)"
+  fail "install.sh autologin account guards (output=$output)"
 fi
 
 # Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help, prompt_de_selection, and lib/guided.sh,

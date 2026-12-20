@@ -60,6 +60,30 @@ _login_mode_sudo_script() {
   fi
 }
 
+# The privileged writer independently verifies the account and its UID before writing the drop-in.
+check_autologin_account() {
+  local user="$1" account_problem="" account_rc=0
+  autologin_account_problem "$user" account_problem || account_rc=$?
+  if [[ $account_rc -eq 0 ]]; then
+    return 0
+  elif [[ $account_rc -eq 2 ]]; then
+    log "Refusing to switch to autologin: $account_problem"
+    return 1
+  fi
+  case "$account_problem" in
+    "is root (UID 0)")
+      log "Refusing to enable autologin for root (UID 0)."
+      ;;
+    "has non-interactive shell "*)
+      log "User '$user' $account_problem."
+      ;;
+    *)
+      log "User '$user' does not exist."
+      ;;
+  esac
+  return 1
+}
+
 enable_autologin() {
   log "Enabling TTY1 autologin for $1..."
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "$1"
@@ -222,28 +246,7 @@ run_login_mode() {
 
   if [[ "$target_mode" == "autologin" ]]; then
     check_tty1_getty || return 1
-    if command -v getent >/dev/null 2>&1; then
-      local account_problem="" account_rc=0
-      autologin_account_problem "$real_user" account_problem || account_rc=$?
-      if [[ $account_rc -ne 0 ]]; then
-        if [[ $account_rc -eq 2 ]]; then
-          log "Refusing to switch to autologin: $account_problem"
-          return 1
-        fi
-        case "$account_problem" in
-          "is root (UID 0)")
-            log "Refusing to enable autologin for root (UID 0)."
-            ;;
-          "has non-interactive shell "*)
-            log "User '$real_user' $account_problem."
-            ;;
-          *)
-            log "User '$real_user' does not exist."
-            ;;
-        esac
-        return 1
-      fi
-    fi
+    check_autologin_account "$real_user" || return 1
     if [[ ! -f "$SCRIPT_DIR/uninstall.sh" || ! -f "$SCRIPT_DIR/enable-autologin.sh" ]]; then
       log "ERROR: Missing uninstall.sh or enable-autologin.sh under $SCRIPT_DIR."
       return 1
@@ -405,8 +408,8 @@ check_install_login_paths() {
   esac
   if [[ $no_keyring -eq 0 || "$install_login" == --password-login ]]; then
     require_login_pam_file || return 1
+    check_login_pam_auth 0 || return 1
     if [[ $no_keyring -eq 0 ]]; then
-      check_login_pam_auth 0 || return 1
       check_install_pam_state_target "$PAM_KEYRING_STATE" || return 1
       # shellcheck disable=SC2034  # scoped for select_keyring_pam_rules and plan_keyring_pam_edits in lib/pam.sh
       local module auth_line session_line backend removals additions
@@ -487,6 +490,12 @@ configure_password_login() {
       elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
         log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
         return 1
+      elif [[ "$LOGIN_PATH_STATE" == "ok" ]]; then
+        local auth_preview=""
+        if ! auth_preview="$(check_login_pam_auth 1)"; then
+          printf 'PAM authentication: %s\n%s\n' "$LOGIN_FILE" "$auth_preview"
+          return 0
+        fi
       fi
       local ko_preview_out=""
       ko_preview_out="$(env \
@@ -507,9 +516,7 @@ configure_password_login() {
   fi
 
   require_login_pam_file || return 1
-  if [[ $no_keyring -eq 0 ]] || needs_gnome_session_type "$target_de"; then
-    check_login_pam_auth 0 || return 1
-  fi
+  check_login_pam_auth 0 || return 1
   if [[ $no_keyring -eq 0 ]]; then
     ensure_safe_state_dir "$PAM_KEYRING_STATE" 0 || return 1
   fi

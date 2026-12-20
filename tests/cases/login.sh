@@ -1460,22 +1460,47 @@ if [[ $lm_ni_fail_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" ||
   lm_report+=" [ni-fail rc=$lm_ni_fail_rc out=$lm_ni_fail_out]"
 fi
 
-# A password switch needs a login authentication stack before disabling autologin.
-mv "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.saved"
-for lm_stack in missing comments; do
-  lm_pam_error='is missing; lightXDM will not create it'
-  if [[ "$lm_stack" == comments ]]; then
-    printf '#%%PAM-1.0\n' >"$lm_case/etc/pam.d/login"
-    lm_pam_error='missing an active authentication rule'
+# Password login needs authentication even when neither keyring nor GNOME setup needs PAM.
+lm_login="$lm_case/etc/pam.d/login"
+lm_override="$lm_case/getty.d/lightxdm-autologin.conf"
+lm_choices="$lm_case/home/.local/state/lightxdm/install-choices"
+mv "$lm_login" "$lm_login.saved"
+mv "$lm_choices" "$lm_case/choices.saved"
+printf 'de=xfce\nno_packages=1\n' >"$lm_choices"
+cp "$lm_choices" "$lm_case/choices.before"
+cp "$lm_override" "$lm_case/override.before"
+for lm_stack in missing empty comments keyring-only; do
+  lm_pam_error='missing an active authentication rule'
+  case "$lm_stack" in
+    missing) lm_pam_error='missing; lightXDM will not create it' ;;
+    empty) : >"$lm_login"; lm_pam_error=empty ;;
+    comments) printf '#%%PAM-1.0\n# auth include system-local-login\n' >"$lm_login" ;;
+    keyring-only) printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_KWALLET_AUTH" >"$lm_login" ;;
+  esac
+  if [[ "$lm_stack" != missing ]]; then
+    : >"$lm_sudo_log"
+    if ! lm_preview_out="$(run_lm_cmd --login-mode password --no-keyring --dry-run 2>&1)" ||
+      [[ -s "$lm_sudo_log" || "$lm_preview_out" != *"$lm_login"*"$lm_pam_error (installation would stop)"* ]]; then
+      lm_ok=0
+      lm_report+=" [$lm_stack password preview out=$lm_preview_out]"
+    fi
   fi
-  lm_missing_pam_rc=0
-  lm_missing_pam_out="$(run_lm_cmd --login-mode password --non-interactive 2>&1)" || lm_missing_pam_rc=$?
-  if [[ $lm_missing_pam_rc -eq 0 || ! -f "$lm_case/getty.d/lightxdm-autologin.conf" || "$lm_missing_pam_out" != *"$lm_pam_error"* ]]; then
-    lm_ok=0
-    lm_report+=" [$lm_pam_error before disable rc=$lm_missing_pam_rc out=$lm_missing_pam_out]"
-  fi
+  for lm_unlock in keyring no-keyring; do
+    lm_pw_flags=()
+    [[ "$lm_unlock" != no-keyring ]] || lm_pw_flags+=(--no-keyring)
+    : >"$lm_sudo_log"
+    lm_missing_pam_rc=0
+    lm_missing_pam_out="$(run_lm_cmd --login-mode password "${lm_pw_flags[@]}" --non-interactive 2>&1)" || lm_missing_pam_rc=$?
+    if [[ $lm_missing_pam_rc -eq 0 || "$lm_missing_pam_out" != *"$lm_login is $lm_pam_error"* ]] ||
+      grep -Fq -- '--disable' "$lm_sudo_log" || ! cmp -s "$lm_override" "$lm_case/override.before" ||
+      ! cmp -s "$lm_choices" "$lm_case/choices.before"; then
+      lm_ok=0
+      lm_report+=" [$lm_stack before disable ($lm_unlock) rc=$lm_missing_pam_rc out=$lm_missing_pam_out]"
+    fi
+  done
 done
-mv "$lm_case/etc/pam.d/login.saved" "$lm_case/etc/pam.d/login"
+mv "$lm_login.saved" "$lm_login"
+mv "$lm_case/choices.saved" "$lm_choices"
 
 # Symlinked /etc/lightxdm aborts --login-mode password before disabling autologin
 mv "$lm_case/etc/lightxdm" "$lm_case/etc/lightxdm.real"

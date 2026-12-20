@@ -1616,10 +1616,12 @@ else
 fi
 
 # A live install must detect unusable system destinations before its first home write.
-for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state autologin password-login; do
+for isess_failure in missing-login invalid-auth gnome-import missing-session backup read-only-pam keyring-state \
+  autologin password-login password-empty password-comments password-keyring-only; do
   reset_isess_fixture
   printf 'original profile\n' >"$isess_home/.bash_profile"
   isess_bad_path="$isess_etc/pam.d/login"
+  isess_auth_problem=""
   isess_args=(--install-session "$isess_wl/sway.desktop")
   case "$isess_failure" in
     missing-login)
@@ -1650,13 +1652,35 @@ for isess_failure in missing-login invalid-auth gnome-import missing-session bac
       mkdir -- "$isess_bad_path"
       isess_args+=(--no-keyring "--$isess_failure")
       ;;
+    password-empty | password-comments | password-keyring-only)
+      isess_auth_problem='missing an active authentication rule'
+      case "$isess_failure" in
+        password-empty) : >"$isess_bad_path"; isess_auth_problem=empty ;;
+        password-comments) printf '#%%PAM-1.0\n' >"$isess_bad_path" ;;
+        password-keyring-only) printf '%s\n' "$PAM_KWALLET_AUTH" >"$isess_bad_path" ;;
+      esac
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' \
+        >"$isess_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+      mkdir -p "$isess_state/lightxdm"
+      printf 'de=xfce\nno_packages=1\n' >"$isess_state/lightxdm/install-choices"
+      isess_args+=(--no-keyring --password-login)
+      ;;
   esac
   cp -a -- "$isess_etc" "$isess_dir/before-$isess_failure"
+  cp -a -- "$isess_state" "$isess_dir/state-before-$isess_failure"
+  if [[ -n "$isess_auth_problem" ]]; then
+    if ! is_out="$(run_isess_cmd "${isess_args[@]}" --dry-run 2>&1)" ||
+      [[ -s "$isess_sudo_log" || "$is_out" != *"$isess_auth_problem (installation would stop)"* ]]; then
+      fail "password install preview ($isess_failure, output=$is_out)"
+    fi
+  fi
   is_rc=0
   is_out="$(run_isess_cmd "${isess_args[@]}" 2>&1)" || is_rc=$?
   if [[ $is_rc -ne 0 && "$is_out" == *"$isess_bad_path"* &&
-    "$(find "$isess_home" -mindepth 1 -printf '%P\n')" == .bash_profile &&
-    ! -e "$isess_state/lightxdm" ]] && cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') &&
+    "$is_out" == *"$isess_auth_problem"* &&
+    "$(find "$isess_home" -mindepth 1 -printf '%P\n')" == .bash_profile ]] &&
+    cmp -s "$isess_home/.bash_profile" <(printf 'original profile\n') &&
+    diff -qr --no-dereference -- "$isess_dir/state-before-$isess_failure" "$isess_state" >/dev/null &&
     diff -qr --no-dereference -- "$isess_dir/before-$isess_failure" "$isess_etc" >/dev/null; then
     pass "install detects $isess_failure before creating a template or changing the home"
   else
