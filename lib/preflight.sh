@@ -165,17 +165,14 @@ run_preflight_checks() {
       fi
     fi
 
-    local dm_issue="" dm_fix="" dm_unit_fix="" dm_bad_unit=""
+    local dm_issue="" dm_fix="" dm_unit_fix=""
     mapfile -t enabled_dms < <(detect_enabled_dms)
     if display_manager_unit_file dm_issue dm_unit_fix; then
       dm_fix="$dm_unit_fix"
     else
       display_manager_losses dm_issue "${enabled_dms[@]}"
-      if [[ -z "$dm_issue" && ${#enabled_dms[@]} -gt 0 && ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
-        -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]] &&
-        dm_bad_unit="$(first_invalid_dm_record_unit "$(<"$DM_STATE_FILE")")"; then
-        printf -v dm_issue '%s records the invalid unit name %q, so uninstall.sh refuses the file' "$DM_STATE_FILE" "$dm_bad_unit"
-        dm_fix="edit or remove that line with sudo"
+      if [[ -z "$dm_issue" && ${#enabled_dms[@]} -gt 0 ]]; then
+        dm_record_handover_issue dm_issue dm_fix || true
       fi
     fi
 

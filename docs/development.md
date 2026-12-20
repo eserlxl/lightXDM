@@ -1829,8 +1829,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `run_doctor` (`lib/doctor.sh`): `run_preflight_checks` resets `_DIAG_CHECKS=()`, appends triples
   through `diag_record_check`/`diag_tty1_getty`/`diag_system_locale`/`diag_kernel_modules`/`diag_nvidia_drm_modeset` (`lib/doctor.sh`), and passes
   `"${_DIAG_CHECKS[@]}"` to `print_diag_checks_json` (`lib/doctor.sh`). Reads `EUID`,
-  `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `HOME`,
-  `XDG_STATE_HOME` and check/DM-config env overrides via helpers in `install.sh`, `lib/paths.sh`,
+  `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME` (plus `HOME`,
+  `XDG_STATE_HOME`, `DM_STATE_FILE` and check/DM-config env overrides via helpers in `install.sh`, `lib/paths.sh`,
   `lib/sessions.sh`, `lib/checks.sh` and `lib/display-managers.sh`). `run_preflight_checks` populates its caller's `detected_des` and
   `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}` arrays plus `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`
   and `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}`
@@ -1875,7 +1875,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `run_preflight` | `run_install_mode` (`install.sh`, `--preflight [--json]`) | Scopes `detected_des`, `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS`, `_PREFLIGHT_DM_AUTOLOGIN_DM`, `_PREFLIGHT_DM_AUTOLOGIN_USER`, `_PREFLIGHT_DM_SESSION_DM`, `_PREFLIGHT_DM_SESSION_ID`, `_PREFLIGHT_DM_SESSION_ENTRY` local; delegates to `run_preflight_checks` |
-| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `DM_STATE_FILE`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`, `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`, run before the enabled-DM loop because `dm_default_session` reads its results) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone), `INSTALL_PENDING_*` (`STARTED` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `read_install_pending`, `install_de_command`, `saved_install_command`, `check_install_choices_path`), `lib/display-managers.sh` (`detect_enabled_dms`, `dm_autologin_user`, `dm_default_session`, `display_manager_losses`, `display_manager_unit_file`, `first_invalid_dm_record_unit`), `lib/owner.sh` (`desktop_user`, `plan_install_owner`), `lib/paths.sh` (`check_home_dir_safe`, `state_path_is_safe`) and `install.sh` (`print_json_string_array`) |
+| `run_preflight_checks` | `run_preflight`, `run_guided_wizard` (`lib/guided.sh`) | Resets and reads `_DIAG_CHECKS`; reads `EUID`, `PACMAN_DB_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `ZDOTDIR`, `XDG_CONFIG_HOME`; writes caller-local `detected_des`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`, `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}` and (via `collect_ready_custom_sessions` in `lib/sessions.sh`, run before the enabled-DM loop because `dm_default_session` reads its results) `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`; scopes `SAVED_CHOICES_*` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread, `SC2034` standalone), `INSTALL_PENDING_*` (`STARTED` unread, `SC2034` standalone) and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `lib/common.sh`, `lib/doctor.sh`, `lib/status.sh`, `lib/shell-hooks.sh`, `lib/sessions.sh`, `lib/checks.sh`, `lib/desktops.sh` (`pacman_sync_db_stale`, `detect_de`), `lib/pam.sh` (`check_active_autologin_dropin`, `keyring_unlock_removed`), `lib/choices.sh` (`install_choices_file`, `read_install_choices`, `read_install_pending`, `install_de_command`, `saved_install_command`, `check_install_choices_path`), `lib/display-managers.sh` (`detect_enabled_dms`, `dm_autologin_user`, `dm_default_session`, `display_manager_losses`, `display_manager_unit_file`, `dm_record_handover_issue`), `lib/owner.sh` (`desktop_user`, `plan_install_owner`), `lib/paths.sh` (`check_home_dir_safe`, `state_path_is_safe`) and `install.sh` (`print_json_string_array`) |
 
 ### `lib/guided.sh` (extracted: interactive guided onboarding wizard)
 
@@ -2436,7 +2436,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) |
 | `check_home_dir_safe` | `check_user_template_dirs`, `run_install_mode` and `install_main` (`install.sh`), `desktop_session_missing_reason` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_session_log` and `run_doctor` (`lib/doctor.sh`), `tests/cases/{cli,diagnostics}.sh` | Reads `HOME`; calls `follow_home_link`, `home_link_refusal`, `log` (`lib/common.sh`) |
 | `check_user_template_dirs` | `init_xinitrc_template`, `prepare_install_session`, `desktop_session_missing_reason` (`lib/sessions.sh`) | Reads `HOME`; calls `check_home_dir_safe`, `log` (`lib/common.sh`) |
-| `move_aside_cmd` (Run 2) | `display_manager_unit_file` (`lib/display-managers.sh`), `inspect_xauthority_locks`, `check_xauthority` (`lib/checks.sh`), `doctor_check_environment` and `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
+| `move_aside_cmd` (Run 2) | `dm_record_handover_issue` and `display_manager_unit_file` (`lib/display-managers.sh`), `inspect_xauthority_locks`, `check_xauthority` (`lib/checks.sh`), `doctor_check_environment` and `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`) | None |
 
 ### `lib/display-managers.sh` (extracted: display-manager handover and rollback records)
 
@@ -2465,13 +2465,13 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `disable_display_managers` writes `install_main`'s `display_manager_disabled` through dynamic
   scope (tests set it at top level before calling), and `dm_default_session` reads its caller's
   `_CUSTOM_SESSION_ENTRIES` through dynamic scope to match ready custom `.desktop` sessions.
-  `linked_unit_file`, `display_manager_losses`, `display_manager_unit_file`, `_dm_read_ini_keys`,
+  `linked_unit_file`, `dm_record_handover_issue`, `display_manager_losses`, `display_manager_unit_file`, `_dm_read_ini_keys`,
   `dm_autologin_user` and `dm_default_session` write caller variables named in their arguments
   (`printf -v`), and `_dm_config_files` populates the caller array named in `$2` via `local -n`.
   `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback and
   its copy of the `valid_dm_unit` check (the "keep in sync" comments name each other). The module is sourced by `install.sh` only.
 - **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
-  `first_invalid_dm_record_unit`, `check_dm_record_units`, `check_dm_record_handover`,
+  `first_invalid_dm_record_unit`, `check_dm_record_units`, `dm_record_handover_issue`, `check_dm_record_handover`,
   `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
   `check_display_manager_unit_file`, `detect_enabled_dms`, `_dm_config_files`,
   `_dm_read_ini_keys`, `dm_autologin_user` and `dm_default_session` never run `sudo`. When `preview == 1`,
@@ -2497,9 +2497,10 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `doctor_check_boot` (`lib/doctor.sh`), `tests/cases/packages.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
 | `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
-| `first_invalid_dm_record_unit` | `check_dm_record_units`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `show_install_status` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
-| `check_dm_record_units` | `check_dm_record_handover`, `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `check_dm_record_handover` and `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
-| `check_dm_record_handover` | `preview_install` and `install_main` (`install.sh`) | Reads `UPDATE_RUN`, `DM_STATE_FILE`; skips under `--update` and when no display manager is enabled, and refuses a readable, non-symlinked record with an invalid unit before sudo; calls `detect_enabled_dms`, `check_dm_record_units` |
+| `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `show_install_status` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
+| `check_dm_record_units` | `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
+| `dm_record_handover_issue` | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `DM_STATE_FILE`; writes caller variables named in `$1` and `$2` (`printf -v`) and returns 0 when the visible, non-symlinked `DM_STATE_FILE` (under a non-symlinked parent) is a real directory or a readable regular record holding a unit `uninstall.sh` refuses, returning 1 otherwise; calls `move_aside_cmd` (`lib/paths.sh`), `first_invalid_dm_record_unit` |
+| `check_dm_record_handover` | `preview_install` and `install_main` (`install.sh`) | Reads `UPDATE_RUN` (and `DM_STATE_FILE` via `dm_record_handover_issue`); skips under `--update` and when no display manager is enabled, and refuses a visible real directory or invalid-unit record before sudo; calls `dm_record_handover_issue`, `detect_enabled_dms`, `log` (`lib/common.sh`) |
 | `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
 | `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
 | `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`), `check_dm_record_units` |

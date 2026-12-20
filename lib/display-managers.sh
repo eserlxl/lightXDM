@@ -78,13 +78,41 @@ check_dm_record_units() {
   return 1
 }
 
-# Refuse a display-manager handover while DM_STATE_FILE holds a unit uninstall.sh refuses and an enabled display
-# manager would be disabled; --update disables no display manager.
+# Describe why the visible DM_STATE_FILE cannot be used for a display-manager handover: a real directory at the
+# destination (which mv -Tf cannot replace and uninstall.sh refuses) or a readable regular record holding a unit
+# uninstall.sh refuses. Writes the problem to $1 and the remedy to $2 when given, returning 0 when a blocker is found
+# and 1 otherwise. Symlinks at the parent or leaf are skipped so existing leaf-symlink replacement semantics stay intact.
+dm_record_handover_issue() {
+  local issue_var="${1:-}" fix_var="${2:-}" dm_dir="." bad_unit=""
+  [[ -z "$issue_var" ]] || printf -v "$issue_var" '%s' ""
+  [[ -z "$fix_var" ]] || printf -v "$fix_var" '%s' ""
+  if [[ "$DM_STATE_FILE" == */* ]]; then
+    dm_dir="${DM_STATE_FILE%/*}"
+    [[ -n "$dm_dir" ]] || dm_dir="/"
+  fi
+  [[ ! -L "$dm_dir" && ! -L "$DM_STATE_FILE" ]] || return 1
+  if [[ -d "$DM_STATE_FILE" ]]; then
+    [[ -z "$issue_var" ]] || printf -v "$issue_var" '%s is a directory, so lightXDM cannot save rollback records' "$DM_STATE_FILE"
+    [[ -z "$fix_var" ]] || printf -v "$fix_var" 'move it aside with: sudo %s' "$(move_aside_cmd "$DM_STATE_FILE" .lightxdm-moved)"
+    return 0
+  fi
+  if [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]] &&
+    bad_unit="$(first_invalid_dm_record_unit "$(<"$DM_STATE_FILE")")"; then
+    [[ -z "$issue_var" ]] || printf -v "$issue_var" '%s records the invalid unit name %q, so uninstall.sh refuses the file' "$DM_STATE_FILE" "$bad_unit"
+    [[ -z "$fix_var" ]] || printf -v "$fix_var" '%s' 'edit or remove that line with sudo'
+    return 0
+  fi
+  return 1
+}
+
+# Refuse a display-manager handover while DM_STATE_FILE is a real directory or holds a unit uninstall.sh refuses and an
+# enabled display manager would be disabled; --update disables no display manager.
 check_dm_record_handover() {
+  local dm_issue="" dm_fix=""
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
-  if [[ ! -L "${DM_STATE_FILE%/*}" && ! -L "$DM_STATE_FILE" &&
-    -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" && -n "$(detect_enabled_dms)" ]]; then
-    check_dm_record_units "$(<"$DM_STATE_FILE")" || return 1
+  if dm_record_handover_issue dm_issue dm_fix && [[ -n "$(detect_enabled_dms)" ]]; then
+    log "$dm_issue${dm_fix:+ — $dm_fix}"
+    return 1
   fi
 }
 
