@@ -3935,6 +3935,48 @@ if [[ $sg_rm_dry_rc -ne 0 || "$sg_rm_dry_out" != *"would remove managed lightXDM
   sg_report+=" [remove-dry rc=$sg_rm_dry_rc out=$sg_rm_dry_out]"
 fi
 
+# A failed remainder-content probe during remove fails both --dry-run and live without deleting,
+# reporting removal, changing mode, reloading gpg-agent, or leaking temporary files
+sg_grep_fail_bin="$sg_case/grep_fail_bin"
+sg_probe_tmp="$sg_case/probe_tmp"
+sg_real_grep="$(command -v grep)"
+mkdir -p "$sg_grep_fail_bin" "$sg_probe_tmp"
+cat >"$sg_grep_fail_bin/grep" <<SHIM
+#!/bin/bash
+for sg_arg in "\$@"; do
+  [[ "\$sg_arg" != '[^[:space:]]' ]] || exit 2
+done
+exec "$sg_real_grep" "\$@"
+SHIM
+chmod +x "$sg_grep_fail_bin/grep"
+chmod 640 "$sg_conf"
+sg_probe_sha="$(sha256sum <"$sg_conf")"
+sg_probe_reloads="$(wc -l <"$sg_case/gpgconf.log")"
+set +e
+sg_rm_probe_dry_out="$(TMPDIR="$sg_probe_tmp" PATH="$sg_grep_fail_bin:$PATH" run_sg_cmd --setup-gpg remove --dry-run 2>&1)"
+sg_rm_probe_dry_rc=$?
+set -e
+if [[ $sg_rm_probe_dry_rc -eq 0 || "$sg_rm_probe_dry_out" != *"Failed inspecting remaining GPG configuration in $sg_conf"* ||
+  "$sg_rm_probe_dry_out" == *"would remove"* || "$sg_rm_probe_dry_out" == *"Removed"* ||
+  ! -f "$sg_conf" || "$(sha256sum <"$sg_conf")" != "$sg_probe_sha" || "$(stat -c %a "$sg_conf")" != "640" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_probe_reloads" ||
+  -n "$(ls -A "$sg_probe_tmp")" || "$(ls -A "$sg_case/home/.gnupg")" != "gpg-agent.conf" ]]; then
+  sg_ok=0
+  sg_report+=" [remove-probe-fail-dry rc=$sg_rm_probe_dry_rc out=$sg_rm_probe_dry_out mode=$(stat -c %a "$sg_conf" 2>/dev/null || echo missing) reloads=$(wc -l <"$sg_case/gpgconf.log") tmp=$(ls -A "$sg_probe_tmp")]"
+fi
+set +e
+sg_rm_probe_out="$(TMPDIR="$sg_probe_tmp" PATH="$sg_grep_fail_bin:$PATH" run_sg_cmd --setup-gpg remove 2>&1)"
+sg_rm_probe_rc=$?
+set -e
+if [[ $sg_rm_probe_rc -eq 0 || "$sg_rm_probe_out" != *"Failed inspecting remaining GPG configuration in $sg_conf"* ||
+  "$sg_rm_probe_out" == *"would remove"* || "$sg_rm_probe_out" == *"Removed"* ||
+  ! -f "$sg_conf" || "$(sha256sum <"$sg_conf")" != "$sg_probe_sha" || "$(stat -c %a "$sg_conf")" != "640" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne "$sg_probe_reloads" ||
+  -n "$(ls -A "$sg_probe_tmp")" || "$(ls -A "$sg_case/home/.gnupg")" != "gpg-agent.conf" ]]; then
+  sg_ok=0
+  sg_report+=" [remove-probe-fail-live rc=$sg_rm_probe_rc out=$sg_rm_probe_out mode=$(stat -c %a "$sg_conf" 2>/dev/null || echo missing) reloads=$(wc -l <"$sg_case/gpgconf.log") tmp=$(ls -A "$sg_probe_tmp")]"
+fi
+
 set +e
 sg_rm_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
 sg_rm_rc=$?
@@ -3948,6 +3990,15 @@ fi
 
 rm -f "$sg_conf"
 run_sg_cmd --setup-gpg gnome >/dev/null 2>&1
+set +e
+sg_rm_full_dry_out="$(run_sg_cmd --setup-gpg remove --dry-run 2>&1)"
+sg_rm_full_dry_rc=$?
+set -e
+if [[ $sg_rm_full_dry_rc -ne 0 || "$sg_rm_full_dry_out" != *"would remove $sg_conf (only managed lightXDM block present)"* ||
+  ! -f "$sg_conf" || "$(wc -l <"$sg_case/gpgconf.log")" -ne 6 ]]; then
+  sg_ok=0
+  sg_report+=" [remove-full-dry rc=$sg_rm_full_dry_rc out=$sg_rm_full_dry_out]"
+fi
 set +e
 sg_rm_full_out="$(run_sg_cmd --setup-gpg remove 2>&1)"
 sg_rm_full_rc=$?

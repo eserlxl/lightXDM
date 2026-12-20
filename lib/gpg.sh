@@ -319,25 +319,36 @@ apply_gpg_setup() {
       fi
       return 0
     fi
-    local rm_tmp="" restored_tmp="" dest_tmp="" restore_src="$target" write_src="" restore_info="" restore_action="" restore_count=0
+    local rm_tmp="" restored_tmp="" dest_tmp="" restore_src="$target" write_src="" restore_info="" restore_action="" restore_count=0 remainder_rc=0
     if [[ $marker_rc -ne 0 ]]; then
       rm_tmp="$(mktemp)" || return 1
       if ! _write_managed_fenced_block "$target" "$GPG_CONF_BEGIN" "$GPG_CONF_END" "" "$rm_tmp"; then
         rm -f -- "$rm_tmp"
         return 1
       fi
-      if ! grep -Eq '[^[:space:]]' "$rm_tmp"; then
-        rm -f -- "$rm_tmp"
-        if [[ $preview -eq 1 ]]; then
-          printf 'GPG configuration: would remove %s (only managed lightXDM block present)\n' "$target"
+      remainder_rc=0
+      grep -Eq '[^[:space:]]' "$rm_tmp" || remainder_rc=$?
+      case "$remainder_rc" in
+        0)
+          restore_src="$rm_tmp"
+          ;;
+        1)
+          rm -f -- "$rm_tmp"
+          if [[ $preview -eq 1 ]]; then
+            printf 'GPG configuration: would remove %s (only managed lightXDM block present)\n' "$target"
+            return 0
+          fi
+          rm -f -- "$target" || return 1
+          _reload_gpg_agent
+          log "Removed lightXDM GPG configuration ($target removed cleanly)."
           return 0
-        fi
-        rm -f -- "$target" || return 1
-        _reload_gpg_agent
-        log "Removed lightXDM GPG configuration ($target removed cleanly)."
-        return 0
-      fi
-      restore_src="$rm_tmp"
+          ;;
+        *)
+          rm -f -- "$rm_tmp"
+          log "Failed inspecting remaining GPG configuration in $target."
+          return 1
+          ;;
+      esac
     fi
     restored_tmp="$(mktemp)" || {
       [[ -z "$rm_tmp" ]] || rm -f -- "$rm_tmp"
