@@ -57,7 +57,7 @@ preview_pam_needs_review() {
   dry_warn_err "Warning: $issue"
 }
 
-# Stop the dry-run preview before PAM actions when Polkit inspection cannot classify the rule.
+# Stop the dry-run preview before PAM actions when Polkit inspection or rollback planning needs review.
 preview_polkit_needs_review() {
   local issue="$1" check_backup="${2:-0}"
   preview_stopped=1

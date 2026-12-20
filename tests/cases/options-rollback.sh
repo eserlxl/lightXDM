@@ -7055,6 +7055,7 @@ polkit_comparison_failure_case() (
   local unowned_owner_file="$unowned_owner_dir/owner-uid"
   local kind="" case_dir="" fail_expect="" marker_path="" polkit_before=""
   local dry_out="" dry_rc=0 json_out="" json_rc=0 live_out="" live_rc=0
+  local dir_case="" dir_target="" pam_prec_case="" ko_dir_case="" inacc_case="" inacc_kind=""
   local lock_case="" lock_out="" lock_rc=0
   local ko_case="" ko_json="" ko_json_rc=0 ko_live="" ko_live_rc=0
   local uo_case="" uo_expect="" uo_home_before="" uo_rule_before=""
@@ -7190,6 +7191,285 @@ assert any(expect in w and "Uninstall would stop before making changes." in w fo
       return 1
     fi
   done
+
+  # 1b) A real directory at the selected Polkit backup or absence-marker path stops full owner rollback
+  #     (live, prose preview and JSON preview) before PAM/autologin mutation, including when the active
+  #     rule is missing, while preserving PAM error precedence, backup precedence, link semantics,
+  #     inaccessible-path handling and --keyring-only independence.
+  for kind in bak-present absent-present bak-missing absent-missing; do
+    dir_case="$root/owner_dir_${kind}"
+    dm_blk_setup_case "$dir_case"
+    printf 'sddm.service\n' >"$dir_case/dm-state"
+    case "$kind" in
+      bak-*)
+        marker_path="$dir_case/49-nopasswd.rules.lightxdm.bak"
+        ;;
+      absent-*)
+        marker_path="$dir_case/49-nopasswd.rules.lightxdm.absent"
+        ;;
+    esac
+    mkdir -- "$marker_path"
+    printf 'sentinel\n' >"$marker_path/keep"
+    if [[ "$kind" == *-missing ]]; then
+      rm -f -- "$dir_case/49-nopasswd.rules"
+      polkit_before=""
+    else
+      polkit_before="$(sha256sum -- "$dir_case/49-nopasswd.rules")"
+    fi
+    fail_expect="$marker_path is a directory. Review this path before uninstalling."
+
+    : >"$STUB_LOG"
+    dry_rc=0
+    dry_out="$(run_owner_case "$dir_case" "$dir_case/dm-state" "$sudo_bin" "$dir_case/dry.err" --dry-run)" || dry_rc=$?
+    json_rc=0
+    json_out="$(run_owner_case "$dir_case" "$dir_case/dm-state" "$sudo_bin" "$dir_case/json.err" --dry-run --json)" || json_rc=$?
+    live_rc=0
+    live_out="$(run_owner_case "$dir_case" "$dir_case/dm-state" "$sudo_bin" "$dir_case/live.err")" || live_rc=$?
+
+    if [[ $dry_rc -ne 0 || "$(<"$dir_case/dry.err")" != *"Warning: $fail_expect Uninstall would stop before making changes."* || "$dry_out" == *"Would "* ]]; then
+      printf 'owner-dir/%s prose preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$dry_rc" "$(<"$dir_case/dry.err")" "$dry_out"
+      return 1
+    fi
+    if [[ $json_rc -ne 0 || -s "$dir_case/json.err" ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+expect = sys.argv[2]
+assert d["needs_root"] is False, d
+assert d["polkit"]["status"] == "needs-review" and d["polkit"]["edited_backup"] is None, d["polkit"]
+pam = d["pam"]
+assert pam["status"] == "kept" and pam["keep_backup"] is True, pam
+assert pam["gnome_lines_to_remove"] == 0 and pam["lightxdm_lines_to_remove"] == 0 and pam["residual_keyring_warning"] is False, pam
+for key in ("gnome_session_type", "pam_keyring_state", "pam_login_base_state", "autologin", "display_managers", "state_files"):
+    assert d[key]["status"] == "kept", (key, d[key])
+assert d["actions"] == [], d["actions"]
+assert d["dotfiles"] == [] and d["shell_hooks"] == [] and d["state_files"]["files"] == [], d
+assert any(expect in w and "Uninstall would stop before making changes." in w for w in d["warnings"]), d["warnings"]
+' "$json_out" "$fail_expect"; then
+      printf 'owner-dir/%s json preview failed: rc=%d err=[%s] out=[%s]\n' "$kind" "$json_rc" "$(<"$dir_case/json.err")" "$json_out"
+      return 1
+    fi
+    if [[ $live_rc -eq 0 || "$(<"$dir_case/live.err")" != *"Error: $fail_expect"* || -s "$STUB_LOG" ]] ||
+      [[ "$(<"$dir_case/dm-state")" != "sddm.service" ]] ||
+      compgen -G "$dir_case/49-nopasswd.rules.lightxdm-edited*" >/dev/null ||
+      [[ ! -d "$marker_path" || -L "$marker_path" || "$(<"$marker_path/keep")" != "sentinel" ]]; then
+      printf 'owner-dir/%s live failed: rc=%d log=[%s] err=[%s] out=[%s]\n' "$kind" "$live_rc" "$(<"$STUB_LOG")" "$(<"$dir_case/live.err")" "$live_out"
+      return 1
+    fi
+    if [[ "$kind" == *-missing ]]; then
+      if [[ -e "$dir_case/49-nopasswd.rules" || -L "$dir_case/49-nopasswd.rules" ]] ||
+        ! cmp -s -- "$dir_case/login" "$dir_case/login.before" ||
+        ! cmp -s -- "$dir_case/login.lightxdm.bak" "$dir_case/login.bak.before" ||
+        [[ ! -f "$dir_case/gnome-session-type.conf" || ! -f "$dir_case/pam-keyring" || ! -f "$dir_case/pam-login-base" ||
+          ! -f "$dir_case/getty.d/lightxdm-autologin.conf" || ! -f "$dir_case/home/.bash_profile.lightxdm.bak" ||
+          ! -f "$dir_case/home/.local/state/lightxdm/install-choices" ||
+          ! -f "$dir_case/owner/owner-uid" || "$(<"$dir_case/owner/owner-uid")" != "$dm_blk_owner_uid" ]] ||
+        ! cmp -s -- "$dir_case/home/.bash_profile" "$dir_case/bash_profile.before"; then
+        printf 'owner-dir/%s missing-rule post-state changed: rc=%d err=[%s] out=[%s]\n' "$kind" "$live_rc" "$(<"$dir_case/live.err")" "$live_out"
+        return 1
+      fi
+    else
+      if ! dm_blk_unchanged "$dir_case" ||
+        [[ "$(sha256sum -- "$dir_case/49-nopasswd.rules" 2>/dev/null)" != "$polkit_before" ]]; then
+        printf 'owner-dir/%s present-rule post-state changed: rc=%d err=[%s] out=[%s]\n' "$kind" "$live_rc" "$(<"$dir_case/live.err")" "$live_out"
+        return 1
+      fi
+    fi
+  done
+
+  # PAM error precedence: an earlier PAM failure still reports before a Polkit metadata directory.
+  pam_prec_case="$root/owner_dir_pam_precedence"
+  dm_blk_setup_case "$pam_prec_case"
+  printf 'sddm.service\n' >"$pam_prec_case/dm-state"
+  rm -- "$pam_prec_case/pam-keyring"
+  mkdir -- "$pam_prec_case/pam-keyring" "$pam_prec_case/49-nopasswd.rules.lightxdm.bak"
+  : >"$STUB_LOG"
+  dry_rc=0
+  dry_out="$(run_owner_case "$pam_prec_case" "$pam_prec_case/dm-state" "$sudo_bin" "$pam_prec_case/dry.err" --dry-run)" || dry_rc=$?
+  json_rc=0
+  json_out="$(run_owner_case "$pam_prec_case" "$pam_prec_case/dm-state" "$sudo_bin" "$pam_prec_case/json.err" --dry-run --json)" || json_rc=$?
+  live_rc=0
+  live_out="$(run_owner_case "$pam_prec_case" "$pam_prec_case/dm-state" "$sudo_bin" "$pam_prec_case/live.err")" || live_rc=$?
+  if [[ $dry_rc -ne 0 || "$(<"$pam_prec_case/dry.err")" != *"Warning: $pam_prec_case/pam-keyring is a directory"* ||
+    "$(<"$pam_prec_case/dry.err")" == *"49-nopasswd.rules.lightxdm.bak"* || "$dry_out" == *"Would "* ]] ||
+    [[ $json_rc -ne 0 || -s "$pam_prec_case/json.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pam"]["status"] == "needs-review" and d["polkit"]["status"] == "kept", d
+assert d["actions"] == [], d["actions"]
+assert any(sys.argv[2] in w and "is a directory" in w for w in d["warnings"]), d["warnings"]
+assert all("49-nopasswd.rules.lightxdm.bak" not in w for w in d["warnings"]), d["warnings"]
+' "$json_out" "$pam_prec_case/pam-keyring" ||
+    [[ $live_rc -eq 0 || "$(<"$pam_prec_case/live.err")" != *"Error: $pam_prec_case/pam-keyring is a directory"* ||
+      "$(<"$pam_prec_case/live.err")" == *"49-nopasswd.rules.lightxdm.bak"* || -s "$STUB_LOG" ]] ||
+    ! dm_blk_unchanged "$pam_prec_case" pam-keyring ||
+    [[ ! -d "$pam_prec_case/49-nopasswd.rules.lightxdm.bak" || -L "$pam_prec_case/49-nopasswd.rules.lightxdm.bak" ]]; then
+    printf 'owner-dir/pam-precedence failed: dry_rc=%d json_rc=%d live_rc=%d err=[%s] json=[%s]\n' \
+      "$dry_rc" "$json_rc" "$live_rc" "$(<"$pam_prec_case/live.err")" "$json_out"
+    return 1
+  fi
+
+  # --keyring-only stays independent of a Polkit metadata directory.
+  ko_dir_case="$root/owner_dir_keyring_only"
+  dm_blk_setup_case "$ko_dir_case"
+  printf 'sddm.service\n' >"$ko_dir_case/dm-state"
+  mkdir -- "$ko_dir_case/49-nopasswd.rules.lightxdm.bak"
+  : >"$STUB_LOG"
+  ko_json_rc=0
+  ko_json="$(run_owner_case "$ko_dir_case" "$ko_dir_case/dm-state" "$sudo_bin" "$ko_dir_case/json.err" --keyring-only --dry-run --json)" || ko_json_rc=$?
+  ko_live_rc=0
+  ko_live="$(run_owner_case "$ko_dir_case" "$ko_dir_case/dm-state" "$sudo_bin" "$ko_dir_case/live.err" --keyring-only)" || ko_live_rc=$?
+  if [[ $ko_json_rc -ne 0 || -s "$ko_dir_case/json.err" ]] ||
+    ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["keyring_only"] is True and d["warnings"] == [], d
+assert d["pam"]["status"] == "restore-from-backup", d["pam"]
+assert d["polkit"]["status"] == "kept-keyring-only", d["polkit"]
+' "$ko_json" ||
+    [[ $ko_live_rc -ne 0 || -s "$STUB_LOG" || -e "$ko_dir_case/pam-keyring" ]] ||
+    ! cmp -s -- "$ko_dir_case/login" "$ko_dir_case/login.bak.before" ||
+    [[ ! -f "$ko_dir_case/49-nopasswd.rules" || ! -d "$ko_dir_case/49-nopasswd.rules.lightxdm.bak" ||
+      -L "$ko_dir_case/49-nopasswd.rules.lightxdm.bak" || ! -f "$ko_dir_case/getty.d/lightxdm-autologin.conf" ||
+      ! -f "$ko_dir_case/owner/owner-uid" || "$(<"$ko_dir_case/dm-state")" != "sddm.service" ]] ||
+    ! cmp -s -- "$ko_dir_case/home/.bash_profile" "$ko_dir_case/bash_profile.before"; then
+    printf 'owner-dir/keyring-only failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+      "$ko_json_rc" "$ko_live_rc" "$(<"$ko_dir_case/live.err")" "$ko_live" "$ko_json"
+    return 1
+  fi
+
+  # Backup precedence and symlink-to-directory link semantics stay intact.
+  for kind in bak-precedence symlink-dir-bak symlink-dir-absent; do
+    dir_case="$root/owner_dir_ctrl_${kind}"
+    dm_blk_setup_case "$dir_case"
+    dir_target="$dir_case/target-dir"
+    mkdir -- "$dir_target"
+    printf 'keep\n' >"$dir_target/sentinel"
+    case "$kind" in
+      bak-precedence)
+        printf '// backup wins over absent dir\n' >"$dir_case/49-nopasswd.rules.lightxdm.bak"
+        mkdir -- "$dir_case/49-nopasswd.rules.lightxdm.absent"
+        printf 'keep\n' >"$dir_case/49-nopasswd.rules.lightxdm.absent/sentinel"
+        ctrl_want_status="restore-from-backup"
+        ;;
+      symlink-dir-bak)
+        ln -s "$dir_target" "$dir_case/49-nopasswd.rules.lightxdm.bak"
+        ctrl_want_status="restore-from-backup"
+        ;;
+      symlink-dir-absent)
+        ln -s "$dir_target" "$dir_case/49-nopasswd.rules.lightxdm.absent"
+        ctrl_want_status="remove"
+        ;;
+    esac
+    json_rc=0
+    json_out="$(run_owner_case "$dir_case" "$dir_case/missing-dm" "$sudo_bin" "$dir_case/json.err" --dry-run --json)" || json_rc=$?
+    live_rc=0
+    live_out="$(run_owner_case "$dir_case" "$dir_case/missing-dm" "$sudo_bin" "$dir_case/live.err")" || live_rc=$?
+    if [[ $json_rc -ne 0 || -s "$dir_case/json.err" || $live_rc -ne 0 ]] ||
+      ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["warnings"] == [] and d["needs_root"] is False, d
+assert d["polkit"]["status"] == sys.argv[2] and d["polkit"]["edited_backup"] is None, d["polkit"]
+assert any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$json_out" "$ctrl_want_status" ||
+      [[ -e "$dir_case/owner/owner-uid" ]] ||
+      ! cmp -s -- "$dir_case/login" "$dir_case/login.bak.before" ||
+      [[ ! -d "$dir_target" || "$(<"$dir_target/sentinel")" != "keep" ]]; then
+      printf 'owner-dir-ctrl/%s failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+        "$kind" "$json_rc" "$live_rc" "$(<"$dir_case/live.err")" "$live_out" "$json_out"
+      return 1
+    fi
+    case "$kind" in
+      bak-precedence)
+        if [[ ! -f "$dir_case/49-nopasswd.rules" || -L "$dir_case/49-nopasswd.rules" ||
+          "$(<"$dir_case/49-nopasswd.rules")" != "// backup wins over absent dir" ||
+          -e "$dir_case/49-nopasswd.rules.lightxdm.bak" || -L "$dir_case/49-nopasswd.rules.lightxdm.bak" ||
+          ! -d "$dir_case/49-nopasswd.rules.lightxdm.absent" ||
+          "$(<"$dir_case/49-nopasswd.rules.lightxdm.absent/sentinel")" != "keep" ]]; then
+          printf 'owner-dir-ctrl/bak-precedence post-state mismatch\n'
+          return 1
+        fi
+        ;;
+      symlink-dir-bak)
+        if [[ ! -L "$dir_case/49-nopasswd.rules" || "$(readlink -- "$dir_case/49-nopasswd.rules")" != "$dir_target" ||
+          -e "$dir_case/49-nopasswd.rules.lightxdm.bak" || -L "$dir_case/49-nopasswd.rules.lightxdm.bak" ]]; then
+          printf 'owner-dir-ctrl/symlink-dir-bak post-state mismatch\n'
+          return 1
+        fi
+        ;;
+      symlink-dir-absent)
+        if [[ -e "$dir_case/49-nopasswd.rules" || -L "$dir_case/49-nopasswd.rules" ||
+          -e "$dir_case/49-nopasswd.rules.lightxdm.absent" || -L "$dir_case/49-nopasswd.rules.lightxdm.absent" ]]; then
+          printf 'owner-dir-ctrl/symlink-dir-absent post-state mismatch\n'
+          return 1
+        fi
+        ;;
+    esac
+  done
+
+  # Non-root dry-run preserves inaccessible-path handling (unknown-needs-root) for unreadable metadata directories.
+  if [[ $EUID -ne 0 ]]; then
+    for inacc_kind in bak absent; do
+      inacc_case="$root/owner_dir_inacc_${inacc_kind}"
+      dm_blk_setup_case "$inacc_case"
+      printf '%s\n' "$EUID" >"$inacc_case/owner/owner-uid"
+      marker_path="$inacc_case/49-nopasswd.rules.lightxdm.${inacc_kind}"
+      mkdir -- "$marker_path"
+      chmod 000 -- "$marker_path"
+      dry_rc=0
+      dry_out="$(
+        env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+          HOME="$inacc_case/home" TARGET_HOME="$inacc_case/home" \
+          PATH="$sudo_bin:$STUB_BIN:$PATH" \
+          MACHINE_OWNER_FILE="$inacc_case/owner/owner-uid" \
+          LOGIN_FILE="$inacc_case/login" \
+          GNOME_SESSION_TYPE_DEST="$inacc_case/gnome-session-type.conf" \
+          PAM_KEYRING_STATE="$inacc_case/pam-keyring" \
+          PAM_LOGIN_BASE_STATE="$inacc_case/pam-login-base" \
+          OVERRIDE_DIR="$inacc_case/getty.d" \
+          POLKIT_RULE="$inacc_case/49-nopasswd.rules" \
+          DM_STATE_FILE="$inacc_case/missing-dm" \
+          DISPLAY_MANAGER_LINK="$inacc_case/no-dm-link" \
+          SYSTEMD_UNIT_DIRS="$inacc_case/etc-units:$inacc_case/usr-units" \
+          bash "$REPO_ROOT/uninstall.sh" --dry-run 2>"$inacc_case/dry.err"
+      )" || dry_rc=$?
+      json_rc=0
+      json_out="$(
+        env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u STUB_HOME_UID \
+          HOME="$inacc_case/home" TARGET_HOME="$inacc_case/home" \
+          PATH="$sudo_bin:$STUB_BIN:$PATH" \
+          MACHINE_OWNER_FILE="$inacc_case/owner/owner-uid" \
+          LOGIN_FILE="$inacc_case/login" \
+          GNOME_SESSION_TYPE_DEST="$inacc_case/gnome-session-type.conf" \
+          PAM_KEYRING_STATE="$inacc_case/pam-keyring" \
+          PAM_LOGIN_BASE_STATE="$inacc_case/pam-login-base" \
+          OVERRIDE_DIR="$inacc_case/getty.d" \
+          POLKIT_RULE="$inacc_case/49-nopasswd.rules" \
+          DM_STATE_FILE="$inacc_case/missing-dm" \
+          DISPLAY_MANAGER_LINK="$inacc_case/no-dm-link" \
+          SYSTEMD_UNIT_DIRS="$inacc_case/etc-units:$inacc_case/usr-units" \
+          bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>"$inacc_case/json.err"
+      )" || json_rc=$?
+      chmod 700 -- "$marker_path"
+      if [[ $dry_rc -ne 0 || -s "$inacc_case/dry.err" ||
+        "$dry_out" != *"Polkit rule ($inacc_case/49-nopasswd.rules): unknown (needs root)."* ||
+        "$dry_out" == *"Would release machine login ownership"* ]] ||
+        [[ $json_rc -ne 0 || -s "$inacc_case/json.err" ]] ||
+        ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is True and d["warnings"] == [], d
+assert d["polkit"]["status"] == "unknown-needs-root", d["polkit"]
+assert not any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
+' "$json_out"; then
+        printf 'owner-dir/inaccessible-%s failed: dry_rc=%d json_rc=%d err=[%s] out=[%s] json=[%s]\n' \
+          "$inacc_kind" "$dry_rc" "$json_rc" "$(<"$inacc_case/dry.err")" "$dry_out" "$json_out"
+        return 1
+      fi
+    done
+  fi
 
   # 2) Classification happens under the owner lock, so a busy lock fails before Polkit comparison.
   lock_case="$root/owner_lock_order"
@@ -7452,8 +7732,8 @@ assert any("Would release machine login ownership" in a for a in d["actions"]), 
   fi
 )
 if polkit_cmp_out="$(polkit_comparison_failure_case 2>&1)"; then
-  pass "uninstall propagates legacy Polkit comparison failures across owner rollback, previews and unowned root probes while keeping normal rules and --keyring-only"
+  pass "uninstall stops on legacy Polkit comparison failures and metadata directories across owner rollback, previews and unowned root probes while keeping normal rules, symlinks and --keyring-only"
 else
-  fail "uninstall Polkit comparison failure handling: $polkit_cmp_out"
+  fail "uninstall Polkit comparison/metadata failure handling: $polkit_cmp_out"
 fi
 rm -rf -- "$TMP_DIR/polkit_cmp_failure"

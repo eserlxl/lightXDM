@@ -168,21 +168,27 @@ polkit_rule_match_status() {
 
 # Classify Polkit rollback into caller-local polkit_plan (and polkit_issue on failure).
 # Returns 0 when an action is determined (including preview-only unknown-needs-root /
-# restore-from-backup-unreadable), or 1 when a required legacy-rule comparison fails.
+# restore-from-backup-unreadable), or 1 when a selected metadata path is a real directory
+# or a required legacy-rule comparison fails.
 plan_polkit_rollback() {
   local preview="${1:-0}" polkit_rc=0
+  local bak_path="${POLKIT_RULE}.lightxdm.bak" absent_path="${POLKIT_RULE}.lightxdm.absent"
   polkit_plan=""
   polkit_issue=""
   if [[ $preview -eq 1 ]] && {
     path_needs_sudo "$POLKIT_RULE" ||
-      path_needs_sudo "${POLKIT_RULE}.lightxdm.bak" ||
-      path_needs_sudo "${POLKIT_RULE}.lightxdm.absent"
+      path_needs_sudo "$bak_path" ||
+      path_needs_sudo "$absent_path"
   }; then
     polkit_plan="unknown-needs-root"
     return 0
   fi
-  if [[ -e "${POLKIT_RULE}.lightxdm.bak" || -L "${POLKIT_RULE}.lightxdm.bak" ]]; then
-    if [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
+  if [[ -e "$bak_path" || -L "$bak_path" ]]; then
+    if [[ ! -L "$bak_path" && -d "$bak_path" ]]; then
+      polkit_plan="needs-review"
+      polkit_issue="$bak_path is a directory. Review this path before uninstalling."
+      return 1
+    elif [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
       polkit_plan="restore-from-backup"
     elif [[ -L "$POLKIT_RULE" ]]; then
       polkit_plan="save-edited-and-restore-from-backup"
@@ -200,8 +206,12 @@ plan_polkit_rollback() {
         return 1
       fi
     fi
-  elif [[ -e "${POLKIT_RULE}.lightxdm.absent" || -L "${POLKIT_RULE}.lightxdm.absent" ]]; then
-    if [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
+  elif [[ -e "$absent_path" || -L "$absent_path" ]]; then
+    if [[ ! -L "$absent_path" && -d "$absent_path" ]]; then
+      polkit_plan="needs-review"
+      polkit_issue="$absent_path is a directory. Review this path before uninstalling."
+      return 1
+    elif [[ ! -e "$POLKIT_RULE" && ! -L "$POLKIT_RULE" ]]; then
       polkit_plan="remove-absent-marker"
     elif [[ -L "$POLKIT_RULE" ]]; then
       polkit_plan="save-edited-and-remove-absent"
@@ -235,8 +245,8 @@ plan_polkit_rollback() {
   fi
 }
 
-# Check read-only PAM planning and comparison before reporting a Polkit comparison failure,
-# so a shared tool outage (e.g. broken sha256sum) still reports the earlier PAM error without mutating PAM.
+# Check read-only PAM planning and comparison before reporting a Polkit planning failure,
+# so earlier PAM errors or shared tool outages (e.g. broken sha256sum) still report first without mutating PAM.
 check_login_pam_before_polkit_error() {
   local backup_file="$1" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
   local keyring_pam_sed=() keyring_pam_issue=""
