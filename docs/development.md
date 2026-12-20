@@ -1985,14 +1985,16 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     - `autologin`: sources `uninstall.sh` and `enable-autologin.sh` in one privileged shell to call
       `change_autologin "$real_user" --remove-keyring`, then calls `update_install_choices_keyring`.
     - `password` (and combined `--password-login` installs via `configure_password_login`): verifies
-      PAM/GNOME/drop-in targets, runs `enable-autologin.sh --disable --require-password`, and either
-      removes keyring PAM lines (`_login_mode_keyring_only` when `--no-keyring`) or calls
-      `configure_pam` (plus `configure_gnome_session_type` and `update_install_choices_keyring` in
-      `run_login_mode`).
+      PAM/GNOME/drop-in targets (plus `backup_login_pam_file --check`, `select_keyring_pam_rules`,
+      `plan_keyring_pam_edits 0` and `check_login_pam_edit_dirs` when configuring keyring PAM),
+      runs `enable-autologin.sh --disable --require-password`, and either removes keyring PAM lines
+      (`_login_mode_keyring_only` when `--no-keyring`) or calls `configure_pam` (plus
+      `configure_gnome_session_type` and `update_install_choices_keyring` in `run_login_mode`).
   - `check_install_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs` and
-    `check_install_directory` run after `sudo` authentication during live installs (`install_main`
-    and `configure_gnome_session_type --check`), while `_login_mode_check_state_target` is also
-    called by `run_fix` (`lib/repair.sh`, `use_sudo=0` before `sudo` and `use_sudo=1` after).
+    `check_install_directory` run after `sudo` authentication during live installs and password
+    switches (`install_main`, `configure_password_login` and `configure_gnome_session_type --check`),
+    while `_login_mode_check_state_target` is also called by `run_fix` (`lib/repair.sh`,
+    `use_sudo=0` before `sudo` and `use_sudo=1` after).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/login-mode.sh`; listed in `lint.sh`
   `scripts=()`. Standalone ShellCheck requires four annotations:
   - `# shellcheck disable=SC2154` on `[[ $shared_login -eq 1 ]]` in `run_login_mode` (`shared_login`
@@ -2001,9 +2003,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     `read_install_choices` in `_resolve_password_keyring_backend` and `run_login_mode`
     (`SAVED_CHOICES_NO_PACKAGES` and `SAVED_CHOICES_PACKAGES` are unread in this module).
   - `# shellcheck disable=SC2034` on `local module auth_line session_line backend removals additions`
-    in `check_install_login_paths` (`module`, `auth_line`, `session_line`, `backend` are scoped for
-    `select_keyring_pam_rules`/`plan_keyring_pam_edits` in `lib/pam.sh`; only `removals` and
-    `additions` are read here).
+    in `check_install_login_paths` and `configure_password_login` (`module`, `auth_line`,
+    `session_line`, `backend` are scoped for `select_keyring_pam_rules`/`plan_keyring_pam_edits` in
+    `lib/pam.sh`; only `removals` and `additions` are read here).
   - `# shellcheck disable=SC2034` on
     `local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0` in
     `configure_password_login` (`GNOME_PAM_REQUIRED` is written by `inspect_gnome_pam_status` in
@@ -2028,7 +2030,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `enable_autologin` | `apply_install` (`install.sh`), `tests/cases/uninstall.sh` (`tests/run.sh` and `tests/cases/packages.sh` override it after sourcing `install.sh`) | Reads `SCRIPT_DIR`; calls `_login_mode_sudo_script`, `log` (`lib/common.sh`) |
 | `_lm_test_path` | `check_install_directory`, `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `run_login_mode`, `check_install_pam_state_target` | None |
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
-| `check_login_pam_edit_dirs` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
+| `check_login_pam_edit_dirs` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_password_login`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
 | `_login_mode_check_dropin_paths` | `preview_install` (`install.sh`), `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
 | `_login_mode_check_state_target` | `check_password_login_paths`, `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `_resolve_password_keyring_backend` | `run_login_mode` (`lib/login-mode.sh`), `install_main` (`install.sh`, `--pam-only` and live install) | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file`, `read_pam_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
@@ -2036,7 +2038,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `check_password_login_paths` | `run_login_mode`, `check_install_login_paths`, `configure_password_login` | Reads `SCRIPT_DIR`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`; calls `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `needs_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_login_paths` | `install_main` (`install.sh`), `tests/cases/packages.sh` | Reads `PAM_KEYRING_STATE`; scopes `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local for `select_keyring_pam_rules`/`plan_keyring_pam_edits`; calls `_login_mode_check_dropin_paths`, `check_password_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs`, and `require_login_pam_file`, `check_login_pam_auth`, `select_keyring_pam_rules`, `plan_keyring_pam_edits`, `backup_login_pam_file`, `configure_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_pam_state_target` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`, `check_install_directory`, `_lm_test_path`, `log`) |
-| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone) local; calls `is_legacy_autologin_override`, `log` (`lib/common.sh`), `autologin_note_needs_root`, `inspect_gnome_pam_status` (`lib/status.sh`), `check_password_login_paths`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file` (`lib/pam.sh`) |
+| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone), `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local; calls `is_legacy_autologin_override`, `log` (`lib/common.sh`), `autologin_note_needs_root`, `inspect_gnome_pam_status` (`lib/status.sh`), `check_password_login_paths`, `check_login_pam_edit_dirs`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file`, `backup_login_pam_file`, `select_keyring_pam_rules`, `plan_keyring_pam_edits` (`lib/pam.sh`) |
 
 ### `lib/desktops.sh` (extracted: desktop detection, selection menus and package management)
 
@@ -2281,7 +2283,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `pam_passwordless_auth_before_keyring` (with nested `_follow_pam_target`, `_walk_pam_auth`) | `configure_pam`, `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_VENDOR_DIR`, `SESSION_ROOT`; calls `read_pam_file` |
 | `read_pam_state_file` | `configure_pam`, `login_pacnew_takeover_check`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
 | `read_pam_backup_file` | `preview_pam_only` and `install_main` (`install.sh`), `backup_login_pam_file`, `pam_lines_to_remove`, `login_pacnew_takeover_check`, `login_file_replaced_by_package` (`lib/choices.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
-| `backup_login_pam_file` | `install_main` (`install.sh`), `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `pam_path_needs_sudo`, `read_pam_backup_file`, `log` (`lib/common.sh`) |
+| `backup_login_pam_file` | `install_main` (`install.sh`), `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `pam_path_needs_sudo`, `read_pam_backup_file`, `log` (`lib/common.sh`) |
 | `ensure_safe_state_dir` | `configure_pam`, `configure_gnome_session_type` (`lib/pam.sh`), `record_disabled_unit` and `disable_display_managers` (`lib/display-managers.sh`), `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `configure_password_login` (`lib/login-mode.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`) |
 | `legacy_pam_backup_candidate` | `backup_login_pam_file`, `adopt_legacy_pam_backup`, `pam_lines_to_remove`, `configure_pam`, `tests/cases/packages.sh` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; carries `SC2016`; calls `pam_path_needs_sudo`, `read_pam_file` |
 | `adopt_legacy_pam_backup` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `log` (`lib/common.sh`) |
@@ -2292,8 +2294,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `gnome_pam_restore_cmd` | `run_verify_session` (`lib/verify-session.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`) | Scopes `SAVED_CHOICES_*` local for `read_install_choices` (`NO_PACKAGES`, `PACKAGES`, `KEYRING` unread in module, `SC2034` standalone); calls `keyring_unlock_removed`, `read_install_choices` (`lib/choices.sh`) |
 | `pam_write_failed` | `install_main` (`install.sh`), `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `log` (`lib/common.sh`) |
 | `write_keyring_pam_lines` | `configure_pam` | Reads `LOGIN_FILE`; carries `SC2024`; calls `publish_login_pam_file` (`lib/common.sh`) |
-| `select_keyring_pam_rules` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`; writes caller-local `backend`, `module`, `auth_line`, `session_line`; calls `builtin_de_keyring_backend` |
-| `plan_keyring_pam_edits` | `configure_pam`, `check_install_login_paths` (`lib/login-mode.sh`) | Reads caller-local `module`, `auth_line`, `session_line`; writes caller-local `removals`, `additions`; calls `pam_lines_to_remove`, `pam_lines_to_add` |
+| `select_keyring_pam_rules` | `configure_pam`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `PAM_KWALLET_AUTH`, `PAM_KWALLET_SESSION`, `PAM_GNOME_KEYRING_AUTH`, `PAM_GNOME_KEYRING_SESSION`; writes caller-local `backend`, `module`, `auth_line`, `session_line`; calls `builtin_de_keyring_backend` |
+| `plan_keyring_pam_edits` | `configure_pam`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads caller-local `module`, `auth_line`, `session_line`; writes caller-local `removals`, `additions`; calls `pam_lines_to_remove`, `pam_lines_to_add` |
 | `configure_pam` | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/home-files.sh`, `tests/cases/options-rollback.sh`, `tests/cases/packages.sh`, `tests/cases/pam.sh`, `tests/cases/sessions.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,options-rollback,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `AUTOLOGIN_DROPIN_DIR`, `SESSION_ROOT`, `PREVIEW_INSTALLS_PACKAGES`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `module`, `auth_line`, `session_line`, `backend`, `removals`, `additions` local; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `dropin_enables_autologin`, `is_legacy_autologin_override`, `pam_has_keyring_rule`, `script_cmd`, `log` (`lib/common.sh`) |
 | `check_active_autologin_dropin` | `configure_pam`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE`, `SCRIPT_DIR`, `BASH`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `script_cmd` (`lib/common.sh`) |
 | `gnome_session_type_block` | `configure_gnome_session_type`, `inspect_gnome_pam_status` (`lib/status.sh`), `tests/cases/packages.sh` | Reads `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE` |

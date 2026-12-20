@@ -2950,6 +2950,156 @@ else
   fail "--login-mode password live (lib/pam.sh live passwordless_hit block): $lm_pwless_out"
 fi
 
+# A non-regular PAM backup (directory or FIFO) or an unwritable PAM directory stops a live
+# --login-mode password keyring switch before invoking --disable, reloading systemd, changing PAM
+# or updating choices; preview stays sudo-free, and legacy backup and --no-keyring cleanup keep working.
+lm_backup_blocker_case() (
+  local kind="$1" original="$lm_case" lm_case="$TMP_DIR/login-mode-backup-blocker-$1"
+  local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  local lm_sudo_log="$lm_case/sudo.log" sysctl_log="$lm_case/systemctl.log"
+  local out="" rc=0 dry_out="" dry_rc=0
+  mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "$lm_case/systemd_run"
+  trap 'chmod 755 -- "$pam" 2>/dev/null || true' EXIT
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin" "$lm_case/bin"
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$pam/login"
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$dropins/lightxdm-autologin.conf"
+  printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
+  cp -- "$pam/login" "$lm_case/login.before"
+  cp -- "$dropins/lightxdm-autologin.conf" "$lm_case/override.before"
+  cp -- "$choices" "$lm_case/choices.before"
+
+  case "$kind" in
+    dir)
+      mkdir "$pam/login.lightxdm.bak"
+      ;;
+    fifo)
+      mkfifo "$pam/login.lightxdm.bak"
+      ;;
+    readonly-pam-dir)
+      cp -- "$pam/login" "$pam/login.lightxdm.bak"
+      chmod 555 "$pam"
+      ;;
+    legacy)
+      printf 'de=plasma\nno_packages=1\nno_keyring=1\n' >"$choices"
+      cp -- "$pam/login" "$pam/login.lightxde.bak.1700000000"
+      printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam/login"
+      : >"$lm_sudo_log"
+      : >"$sysctl_log"
+      dry_out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --dry-run 2>&1)" || dry_rc=$?
+      if [[ $dry_rc -ne 0 || -s "$lm_sudo_log" || ! -f "$pam/login.lightxde.bak.1700000000" ||
+        -e "$pam/login.lightxdm.bak" || "$dry_out" != *"$PAM_KWALLET_AUTH"* ]]; then
+        echo "legacy preview failed (rc=$dry_rc sudo=$(cat "$lm_sudo_log") out=$dry_out)"
+        return 1
+      fi
+      : >"$lm_sudo_log"
+      : >"$sysctl_log"
+      out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || rc=$?
+      if [[ $rc -ne 0 || -e "$dropins/lightxdm-autologin.conf" || -e "$pam/login.lightxde.bak.1700000000" ||
+        ! -f "$pam/login.lightxdm.bak" || "$(cat "$record_dir/pam-keyring" 2>/dev/null || true)" != "kwallet" ||
+        "$(cat "$choices" 2>/dev/null || true)" != $'de=plasma\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ]] ||
+        ! cmp -s -- "$pam/login.lightxdm.bak" "$lm_case/login.before" ||
+        grep -Fq 'pam_gnome_keyring.so' "$pam/login" ||
+        ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$pam/login" ||
+        ! grep -Fxq -- "$PAM_KWALLET_SESSION" "$pam/login"; then
+        echo "legacy live failed (rc=$rc choices=$(cat "$choices" 2>&1) out=$out pam=$(cat "$pam/login"))"
+        return 1
+      fi
+      return 0
+      ;;
+    no-keyring-dir)
+      mkdir "$pam/login.lightxdm.bak"
+      printf 'gnome\n' >"$record_dir/pam-keyring"
+      : >"$lm_sudo_log"
+      : >"$sysctl_log"
+      dry_out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --no-keyring --dry-run 2>&1)" || dry_rc=$?
+      if [[ $dry_rc -ne 0 || -s "$lm_sudo_log" || ! -f "$dropins/lightxdm-autologin.conf" ||
+        "$dry_out" != *"PAM keyring: skipped (--no-keyring)"* ]]; then
+        echo "no-keyring preview failed (rc=$dry_rc sudo=$(cat "$lm_sudo_log") out=$dry_out)"
+        return 1
+      fi
+      : >"$lm_sudo_log"
+      : >"$sysctl_log"
+      out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --no-keyring --non-interactive 2>&1)" || rc=$?
+      if [[ $rc -ne 0 || -e "$dropins/lightxdm-autologin.conf" || -e "$record_dir/pam-keyring" ||
+        ! -d "$pam/login.lightxdm.bak" || "$out" != *"Login mode switched to password login without PAM keyring unlock (--no-keyring)"* ]] ||
+        ! cmp -s -- "$pam/login" "$lm_case/login.before" ||
+        ! cmp -s -- "$choices" "$lm_case/choices.before"; then
+        echo "no-keyring live failed (rc=$rc out=$out)"
+        return 1
+      fi
+      return 0
+      ;;
+  esac
+
+  : >"$lm_sudo_log"
+  : >"$sysctl_log"
+  dry_out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --dry-run 2>&1)" || dry_rc=$?
+  if [[ -s "$lm_sudo_log" ]] ||
+    grep -Fq -- 'daemon-reload' "$sysctl_log" ||
+    ! cmp -s -- "$dropins/lightxdm-autologin.conf" "$lm_case/override.before" ||
+    ! cmp -s -- "$pam/login" "$lm_case/login.before" ||
+    ! cmp -s -- "$choices" "$lm_case/choices.before"; then
+    echo "$kind preview touched state or sudo (rc=$dry_rc sudo=$(cat "$lm_sudo_log") sysctl=$(cat "$sysctl_log") out=$dry_out)"
+    return 1
+  fi
+  if [[ "$kind" == readonly-pam-dir ]]; then
+    if [[ $dry_rc -ne 0 ]]; then
+      echo "readonly-pam-dir preview failed (rc=$dry_rc out=$dry_out)"
+      return 1
+    fi
+  elif [[ $dry_rc -eq 0 || "$dry_out" != *"Could not read $pam/login.lightxdm.bak"* ]]; then
+    echo "$kind preview unexpected result (rc=$dry_rc out=$dry_out)"
+    return 1
+  fi
+
+  : >"$lm_sudo_log"
+  : >"$sysctl_log"
+  out="$(LM_SYSCTL_LOG="$sysctl_log" run_lm_sim_cmd --login-mode password --non-interactive 2>&1)" || rc=$?
+  chmod 755 -- "$pam" 2>/dev/null || true
+  if [[ $rc -eq 0 || "$out" == *"Login mode switched"* || "$out" == *"Autologin disabled."* ||
+    "$out" == *"Removing autologin drop-in"* || -e "$record_dir/pam-keyring" ]] ||
+    grep -Fq -- '--disable' "$lm_sudo_log" ||
+    grep -Fq -- 'enable-autologin.sh' "$lm_sudo_log" ||
+    grep -Eq -- 'daemon-reload|^systemctl show' "$sysctl_log" ||
+    ! cmp -s -- "$dropins/lightxdm-autologin.conf" "$lm_case/override.before" ||
+    ! cmp -s -- "$pam/login" "$lm_case/login.before" ||
+    ! cmp -s -- "$choices" "$lm_case/choices.before"; then
+    echo "$kind live mutated or ran disable (rc=$rc sudo=$(cat "$lm_sudo_log") sysctl=$(cat "$sysctl_log") out=$out)"
+    return 1
+  fi
+  case "$kind" in
+    dir)
+      [[ -d "$pam/login.lightxdm.bak" && "$out" == *"$pam/login.lightxdm.bak must be a readable regular file before changing $pam/login"* ]] || {
+        echo "dir unexpected output/state (out=$out)"
+        return 1
+      }
+      ;;
+    fifo)
+      [[ -p "$pam/login.lightxdm.bak" && "$out" == *"$pam/login.lightxdm.bak must be a readable regular file before changing $pam/login"* ]] || {
+        echo "fifo unexpected output/state (out=$out)"
+        return 1
+      }
+      ;;
+    readonly-pam-dir)
+      [[ "$out" == *"Cannot write to $pam"* ]] || {
+        echo "readonly-pam-dir unexpected output (out=$out)"
+        return 1
+      }
+      ;;
+  esac
+)
+lm_backup_kinds=(dir fifo legacy no-keyring-dir)
+[[ $EUID -eq 0 ]] || lm_backup_kinds+=(readonly-pam-dir)
+for lm_backup_kind in "${lm_backup_kinds[@]}"; do
+  if lm_backup_out="$(lm_backup_blocker_case "$lm_backup_kind" 2>&1)"; then
+    pass "--login-mode password PAM backup/edit-dir precheck ($lm_backup_kind)"
+  else
+    fail "--login-mode password PAM backup/edit-dir precheck ($lm_backup_kind): $lm_backup_out"
+  fi
+done
+
 # Apply each guided password choice with the real login-mode helpers in the fixture.
 cp "$REPO_ROOT/dotfiles"/{.bash_profile,.xinitrc-xfce,.xinitrc-i3,.gpg-agent-gnome,lightxdm-gpg-agent-tty.desktop} "$lm_case/sim/dotfiles/"
 lm_login="$lm_case/etc/pam.d/login"

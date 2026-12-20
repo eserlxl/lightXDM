@@ -556,6 +556,16 @@ configure_password_login() {
     fi
   fi
   check_password_login_paths "$target_de" "$no_keyring" 1 || return 1
+  if [[ $no_keyring -eq 0 ]]; then
+    backup_login_pam_file --check || return 1
+    # shellcheck disable=SC2034  # scoped for select_keyring_pam_rules and plan_keyring_pam_edits in lib/pam.sh
+    local module auth_line session_line backend removals additions
+    select_keyring_pam_rules "$target_de" "$keyring"
+    plan_keyring_pam_edits 0 || return 1
+    if [[ -n "$removals$additions" ]]; then
+      check_login_pam_edit_dirs || return 1
+    fi
+  fi
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable --require-password || return 1
   if [[ $no_keyring -eq 1 ]]; then
     _login_mode_keyring_only
