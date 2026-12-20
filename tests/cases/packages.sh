@@ -2779,36 +2779,61 @@ if [[ -z "$launcher_report" ]]; then
 else
   fail "package launchers:$launcher_report"
 fi
-# The pacman hook's note prints only while a login.pacnew and lightXDM's keyring record or GNOME session-type config exist.
+# The pacman hook's note prints only while a login.pacnew and lightXDM's keyring record or GNOME session-type config exist,
+# stays read-only and independent of user home directories, and qualifies --no-keyring takeover when a keyring record exists.
 note_dir="$TMP_DIR/pacnew_note"
-mkdir -p "$note_dir"
-: >"$note_dir/login"
+mkdir -p "$note_dir" "$note_dir/user_home/.local/state/lightxdm"
+printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$note_dir/user_home/.local/state/lightxdm/install-choices"
+printf 'login-body\n' >"$note_dir/login"
 note_report=""
-for note_case in "none|||" "pacnew-only|pacnew||" "record-only||record|" "gnome-only|||gnome" \
-  "both-keyring|pacnew|record|" "both-gnome|pacnew||gnome" "both-all|pacnew|record|gnome"; do
+for note_case in "none|||" "pacnew-only|pacnew||" "record-only||gnome|" "gnome-only|||gnome" \
+  "record-and-gnome||gnome|gnome" "both-keyring|pacnew|gnome|" "both-keyring-kwallet|pacnew|kwallet|" \
+  "both-gnome|pacnew||gnome" "both-all|pacnew|gnome|gnome"; do
   IFS='|' read -r note_name note_pacnew note_record note_gnome <<<"$note_case"
   rm -f -- "$note_dir/login.pacnew" "$note_dir/pam-keyring" "$note_dir/gnome-session-type.conf"
-  [[ -z "$note_pacnew" ]] || : >"$note_dir/login.pacnew"
-  [[ -z "$note_record" ]] || echo gnome >"$note_dir/pam-keyring"
-  [[ -z "$note_gnome" ]] || : >"$note_dir/gnome-session-type.conf"
+  [[ -z "$note_pacnew" ]] || printf 'pacnew-body\n' >"$note_dir/login.pacnew"
+  [[ -z "$note_record" ]] || printf '%s\n' "$note_record" >"$note_dir/pam-keyring"
+  [[ -z "$note_gnome" ]] || printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$note_dir/gnome-session-type.conf"
   set +e
-  note_out="$(env LOGIN_FILE="$note_dir/login" PAM_KEYRING_STATE="$note_dir/pam-keyring" \
+  note_out="$(env HOME="$note_dir/no-home" LOGIN_FILE="$note_dir/login" PAM_KEYRING_STATE="$note_dir/pam-keyring" \
     GNOME_SESSION_TYPE_DEST="$note_dir/gnome-session-type.conf" \
     sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)"
   status=$?
+  note_home_out="$(env HOME="$note_dir/user_home" LOGIN_FILE="$note_dir/login" PAM_KEYRING_STATE="$note_dir/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$note_dir/gnome-session-type.conf" \
+    sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)"
+  note_home_status=$?
   set -e
+  if [[ $note_home_status -ne $status || "$note_home_out" != "$note_out" || -e "$note_dir/no-home" ||
+    "$(cat -- "$note_dir/login")" != "login-body" ]]; then
+    note_report+=" [$note_name-home/ro: status=$status/$note_home_status, out=$note_out, home_out=$note_home_out]"
+  fi
+  if [[ -n "$note_pacnew" && "$(cat -- "$note_dir/login.pacnew")" != "pacnew-body" ]] ||
+    [[ -n "$note_record" && "$(cat -- "$note_dir/pam-keyring")" != "$note_record" ]] ||
+    [[ -n "$note_gnome" && "$(cat -- "$note_dir/gnome-session-type.conf")" != "XDG_SESSION_TYPE DEFAULT=wayland" ]]; then
+    note_report+=" [$note_name-mutated]"
+  fi
   case "$note_name" in
-    both-keyring)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"keyring unlocks at login again."*"with: lightxdm-install --pam-only --take-pacnew --dry-run" &&
-        "$note_out" != *"GNOME"* && "$note_out" != *"--no-keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
+    both-keyring | both-keyring-kwallet)
+      [[ $status -eq 0 &&
+        "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"restore your configured PAM settings (keyring unlock if enabled)."*"with: lightxdm-install --pam-only --take-pacnew --dry-run"* &&
+        "$note_out" == *"If you selected --no-keyring (including after a reinstall), keep --no-keyring for automatic takeover so keyring setup stays off; preview with: lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+        "$note_out" != *"GNOME"* && "$note_out" != *"keyring unlocks at login again."* ]] ||
+        note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-gnome)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"GNOME starts on Wayland on TTY1 again."*"with: lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
-        "$note_out" != *"keyring unlocks at login"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
+      [[ $status -eq 0 &&
+        "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"GNOME starts on Wayland on TTY1 again."*"with: lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+        "$note_out" != *"keyring unlocks at login"* &&
+        "$note_out" != *"--pam-only --take-pacnew --dry-run"* ]] ||
+        note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     both-all)
-      [[ $status -eq 0 && "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."*"with: lightxdm-install --pam-only --take-pacnew --dry-run" &&
-        "$note_out" != *"--no-keyring"* ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
+      [[ $status -eq 0 &&
+        "$note_out" == *"$note_dir/login.pacnew is waiting"*"run lightxdm-update as the machine login owner"*"restore your configured PAM settings (keyring unlock if enabled, and GNOME Wayland startup on TTY1)."*"with: lightxdm-install --pam-only --take-pacnew --dry-run"* &&
+        "$note_out" == *"If you selected --no-keyring (including after a reinstall), keep --no-keyring for automatic takeover so keyring setup stays off and GNOME's session-type block is restored; preview with: lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+        "$note_out" != *"keyring unlocks at login and GNOME starts on Wayland on TTY1 again."* ]] ||
+        note_report+=" [$note_name: status=$status, output=$note_out]"
       ;;
     *)
       [[ $status -eq 0 && -z "$note_out" ]] || note_report+=" [$note_name: status=$status, output=$note_out]"
@@ -2820,7 +2845,7 @@ if [[ "$note_exec" != "/usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh"
   note_report+=" [hook Exec: $note_exec]"
 fi
 if [[ -z "$note_report" ]]; then
-  pass "the login.pacnew hook note prints only while a .pacnew and the keyring record or GNOME session-type config exist"
+  pass "the login.pacnew hook note prints only while a .pacnew and the keyring record or GNOME session-type config exist, stays read-only and home-independent, and qualifies --no-keyring takeover"
 else
   fail "login.pacnew hook note:$note_report"
 fi
