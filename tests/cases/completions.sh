@@ -1791,7 +1791,10 @@ if comp_fish_path="$(command -v fish)"; then
       COMP_USESS_DIR="$comp_usess_dir" COMP_SESS_DIR="$comp_dir/sess" \
       PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
     unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
-    "$comp_fish_path" --no-config -c '
+    # fish creates its own config, cache and data dirs at startup even with --no-config; keep them out of the
+    # watched HOME. The script sets or erases XDG_DATA_HOME before every completion, so no completion sees this one.
+    XDG_CONFIG_HOME="$comp_usess_dir/fish_state/config" XDG_CACHE_HOME="$comp_usess_dir/fish_state/cache" \
+      XDG_DATA_HOME="$comp_usess_dir/fish_state/data" "$comp_fish_path" --no-config -c '
       set -p fish_complete_path "$COMP_FISH_DIR"
       set -gx XDG_DATA_HOME "$COMP_USESS_DIR/xdg"
       printf "===XDG_INST===\n"
@@ -2246,9 +2249,10 @@ if comp_zsh_path="$(command -v zsh)"; then
         done
         (( $# > 0 )) && printf "%s\n" "$@"
       }
+      # A fixed account list: ${(k)userdirs} depends on the host named-directory table and is empty under zsh -f.
       _users() {
         printf "USERS_CALLED\n"
-        compadd -- ${(k)userdirs}
+        compadd -- root
       }
       print "===UNINST==="
       words=(lightxdm-uninstall --); CURRENT=2; _lightxdm
