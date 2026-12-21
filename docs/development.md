@@ -400,7 +400,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `lock_machine_owner` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`lib/owner.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes caller-local `owner_lock_fd`; calls `root_controls_owner_path`, `inspect_machine_owner`, `log` |
 | `machine_owner_matches` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `claim_install_owner` (`lib/owner.sh`), `status_reproduce_args` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_UID` |
 | `require_machine_owner` | `change_autologin` (`enable-autologin.sh`) | Reads `OWNER_NOTE`; calls `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner`, `log` |
-| `tty1_getty_ready` | `check_tty1_getty`, `diag_tty1_getty` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`, home-only installs), `run_fix` (`lib/repair.sh`) | Writes caller variables named in `$1` and `$2` (`printf -v`) |
+| `tty1_getty_ready` | `check_tty1_getty`, `diag_tty1_getty` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`, home-only installs), `fix_inspect_systemd_state` and `run_fix` (`lib/repair.sh`) | Writes caller variables named in `$1` and `$2` (`printf -v`) |
 | `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
 | `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
@@ -1255,24 +1255,26 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `active_launcher_fails` | `run_resume_autostart`, `fix_inspect_launch_triggers` | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
 | `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`) | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local; never runs `sudo` |
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
-| `fix_collect_extra_dm_units` | `run_fix` | Reads `run_fix`'s `enabled_dms`; appends to its `extra_dm_units`; calls `recorded_dm_units` (`lib/display-managers.sh`) |
+| `fix_collect_extra_dm_units` | `fix_inspect_systemd_state`, `run_fix` | Reads `run_fix`'s `enabled_dms`; appends to its `extra_dm_units`; calls `recorded_dm_units` (`lib/display-managers.sh`) |
 | `fix_report_xauthority_advice` | `run_fix` | Reads `run_fix`'s `xauth_has_unrepairable`; calls `check_xauthority` (`lib/checks.sh`); always returns 0 |
 | `fix_inspect_xauthority` | `run_fix` | Reads `EUID` and `run_fix`'s `expected_mode`, `real_user`; writes its `xauth_*`, `need_xauth_fix` and `XAUTH_*`; calls `resolve_xauthority_file`, `inspect_xauthority_locks`, `xauthority_file_is_owned`, `xauthority_permissions_ok` and `xauthority_can_chown` (`lib/checks.sh`) |
 | `fix_inspect_home_paths` | `run_fix` | Reads `HOME`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_ADVICE`, `PERM_FIX`; writes `run_fix`'s `gpg_entry`; calls `gpg_autostart_file`, `dotfile_record_file` (`lib/dotfiles.sh`), `perm_fix`, `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_dir_writable` (`lib/paths.sh`), `symlinked_state_remedy` (`lib/choices.sh`) and `script_cmd` (`lib/common.sh`) |
 | `fix_inspect_launch_triggers` | `run_fix` | Reads `HOME` and `run_fix`'s `expected_mode`, `preview`; writes its `need_home_recover`, `need_shell_hook`; scopes `SHELL_HOOK_STATUS_*` local; calls `active_launcher_fails` (`lib/repair.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `shell_has_tty1_hook` and `validate_setup_shell` (`lib/shell-hooks.sh`) |
 | `fix_inspect_home_dotfiles` | `run_fix` | Reads `HOME`, `PERM_OWNER`, `PERM_FIX` and `run_fix`'s `target_de`, `expected_mode`, `gpg_entry`, `need_home_recover`; writes its `need_home_recover`, `missing_gpg`, `need_clear_attempts`; calls `gpg_helper_file`, `recent_launch_attempts_count` (`lib/dotfiles.sh`), `check_dotfile_copyable`, `perm_fix` (`lib/paths.sh`) and `check_pause_marker_removable` (`lib/repair.sh`) |
-| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `LOGIN_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and `inspect_fix_pam_state` |
+| `fix_inspect_systemd_state` | `run_fix` | Reads `DM_STATE_FILE`; writes `run_fix`'s `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms`, `extra_dm_units`; calls `tty1_getty_ready` (`lib/common.sh`), `detect_enabled_dms`, `check_dm_record_units`, `check_display_manager_losses` (`lib/display-managers.sh`), `_login_mode_check_state_target` (`lib/login-mode.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `fix_collect_extra_dm_units` (`lib/repair.sh`) |
+| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `LOGIN_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`, `fix_inspect_systemd_state` and `inspect_fix_pam_state` |
 
 #### `run_fix` phases (planned)
 
 Status: `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
-`fix_inspect_home_paths`, `fix_inspect_launch_triggers` and `fix_inspect_home_dotfiles`
-(`lib/repair.sh`, called in `run_fix`) are extracted (Moves 1–6); the rest (Moves 7–11) is planned.
-Line counts below are from `lib/repair.sh` before the split, when `run_fix` had 457 lines. After
-Move 6, `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed by
-`fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
-`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and the
-246-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
+`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and
+`fix_inspect_systemd_state` (`lib/repair.sh`, called in `run_fix`) are extracted (Moves 1–7); the rest
+(Moves 8–11) is planned. Line counts below are from `lib/repair.sh` before the split, when `run_fix`
+had 457 lines. After Move 7, `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed
+by `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
+`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`,
+`fix_inspect_systemd_state` and the
+220-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
 inserts a function above `run_fix` and shrinks `run_fix`).
 
 Splits `run_fix` into two deduplication helpers (`fix_collect_extra_dm_units` and
@@ -1333,7 +1335,7 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
     `dm_state_content` (declared in the systemd block, reused in the sudo re-probe),
     and `getty_state`/`getty_detail` (declared in the systemd block, reused in the system apply block). Move 6 (`fix_inspect_home_dotfiles`)
     added `local fix_dot=""` ahead of its reuse (moved into `fix_apply_home` in Move 8),
-    and Move 7 (`fix_inspect_systemd_state`) must add `local dm_state_content=""` in `run_fix`'s
+    and Move 7 (`fix_inspect_systemd_state`) added the four re-scoped locals: `local dm_state_content=""` in `run_fix`'s
     sudo re-probe (stays in `run_fix`), `local dm_unit=""` for its plan-printer reuse (moved into
     `fix_print_plan` in Move 11) and its system-apply reuse (moved into `fix_apply_system` in Move 10), and
     `local getty_state="" getty_detail=""` for their reuse (moved into `fix_apply_system` in Move 10).
@@ -1356,7 +1358,7 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
   apply phases, then `fix_print_plan` last (once every plan-producing local is already hoisted):
   1. `fix_collect_extra_dm_units` (**extracted**, 9-line body; originally an identical 8-line loop
      repeated in the systemd inspector and the sudo re-probe of pre-Move-1 `run_fix`; dedupe helper
-     for the recorded display-manager unit scan, called twice in `run_fix`, where
+     for the recorded display-manager unit scan, called in `fix_inspect_systemd_state` and `run_fix`, where
      each caller keeps its `-f && -r`/`cat` + `check_dm_record_units` or
      `sudo test -f`/`sudo cat || return 1` file read) — takes `dm_state_content` in `$1`,
      reads `enabled_dms`, appends to `extra_dm_units`, keeps `dm_unit`/`dm_short` local, hoists 0
@@ -1391,13 +1393,14 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
      private scratch locals (`wl`, `xi`, `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`,
      `fix_launchers`, `fix_recent_attempts`) and added `local fix_dot=""` in `run_fix` before its
      reuse.
-  7. `fix_inspect_systemd_state` (42 lines; ~35 after Move 1; `if [[ $shared_login -eq 1 ]]`
-     guard stays in `run_fix`) — reads 0 `run_fix` locals (uses `DM_STATE_FILE` and calls
+  7. `fix_inspect_systemd_state` (**extracted**, 34-line body; originally the 42-line systemd block
+     of `run_fix`, ~35 lines after Move 1; the `if [[ $shared_login -eq 1 ]]` guard stays in
+     `run_fix`) — reads 0 `run_fix` locals (uses `DM_STATE_FILE` and calls
      `fix_collect_extra_dm_units`); outputs and hoists 6 locals (`need_getty_unmask`,
      `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms`,
      `extra_dm_units`); keeps 3 private scratch locals (`dm_state_content`, `getty_state`,
-     `getty_detail`) and scopes `dm_state_content`, `dm_unit`, `getty_state`, `getty_detail` local
-     in `run_fix` where still used (plan printer, sudo re-probe and system apply blocks).
+     `getty_detail`) and re-scoped `dm_state_content`, `dm_unit`, `getty_state`, `getty_detail` as
+     locals in `run_fix` where still used (plan printer, sudo re-probe and system apply blocks).
   8. `fix_apply_home` (16 lines) — smallest apply phase (no `sudo`); reads `target_de`,
      `need_home_recover`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts` (and dynamic
      `UPDATE_RUN=0`); 0 downstream outputs, 0 hoisted locals; takes `fix_dot` private.
@@ -1425,14 +1428,14 @@ Xauthority advice blocks):
 
 | Block / function | Current location | Lines | Outputs written / locals hoisted | Disposition |
 | --- | --- | --- | --- | --- |
-| `fix_collect_extra_dm_units` | `fix_collect_extra_dm_units` (called in `run_fix`) | 9-line body | Appends enabled recorded units to `extra_dm_units`; hoists 0 | Move 1 (extracted; dedupe helper) |
+| `fix_collect_extra_dm_units` | `fix_collect_extra_dm_units` (called in `fix_inspect_systemd_state` and `run_fix`) | 9-line body | Appends enabled recorded units to `extra_dm_units`; hoists 0 | Move 1 (extracted; dedupe helper) |
 | `fix_report_xauthority_advice` | `fix_report_xauthority_advice` (called in `run_fix`) | 9-line body | None (prints or logs `check_xauthority` advice; explicit `return 0`); hoists 0 | Move 2 (extracted; dedupe helper) |
 | `run_fix` prelude | `run_fix` | 16 | Sets `LC_ALL`, `target_de`, `preview`, `non_interactive`, `UPDATE_RUN`, `display_manager_disabled`, `real_user`, `expected_mode` (carries `SC2034`, `SC2154`) | Stays |
 | `fix_inspect_launch_triggers` | `fix_inspect_launch_triggers` (called in `run_fix`) | 51-line body | Outputs & hoists `need_home_recover`, `need_shell_hook` | Move 5 (extracted; `\|\| return $?`) |
 | `fix_inspect_home_paths` | `fix_inspect_home_paths` (called in `run_fix`) | 51-line body | Outputs & hoists `gpg_entry` | Move 4 (extracted; `\|\| return $?`) |
 | `fix_inspect_home_dotfiles` | `fix_inspect_home_dotfiles` (called in `run_fix`) | 54-line body | Updates `need_home_recover`; outputs & hoists `missing_gpg` (array), `need_clear_attempts` | Move 6 (extracted; `\|\| return $?`) |
 | `run_fix` PAM probe | `run_fix` | 3 | Declares `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE`; calls `inspect_fix_pam_state 1` | Stays |
-| `fix_inspect_systemd_state` | `run_fix` | 42 (~35 post-M1) | Outputs & hoists `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms` (array), `extra_dm_units` (array) | Move 7 (guarded by `shared_login -eq 1`, `\|\| return $?`) |
+| `fix_inspect_systemd_state` | `fix_inspect_systemd_state` (called in `run_fix`) | 34-line body | Outputs & hoists `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms` (array), `extra_dm_units` (array) | Move 7 (extracted; guarded by `shared_login -eq 1`, `\|\| return $?`) |
 | `fix_inspect_xauthority` | `fix_inspect_xauthority` (called in `run_fix`) | 33-line body | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (extracted; `\|\| return $?`) |
 | `run_fix` `need_sudo` | `run_fix` | 6 | Declares and sets `need_sudo` | Stays |
 | `fix_print_plan` | `run_fix` | 66 (64-line body, ~58 post-M2) | None (dry-run stdout only; `if [[ $preview -eq 1 ]]` stays in `run_fix`); hoists 0 | Move 11 (`\|\| return $?`) |
@@ -1446,7 +1449,7 @@ Xauthority advice blocks):
 #### `run_fix` dynamic-scope contract
 
 Before the split, `run_fix` held 69 `local` declarations across 66 unique variable names
-(`dm_short` twice, `xauth_advice` three times). After Move 6 it holds 46 across 46.
+(`dm_short` twice, `xauth_advice` three times). After Move 7 it holds 47 across 46.
 Thirty-three of the original 66 names form the shared dynamic-scope contract (12 already declared in
 `run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
 hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
@@ -1488,12 +1491,12 @@ dynamically inherited `LC_ALL`, `UPDATE_RUN=0` and `display_manager_disabled=0`)
 | `FIX_PAM_BACKEND` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `fix_print_plan`, `fix_apply_system` |
 | `FIX_NEED_GNOME_PAM` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
 | `FIX_NEED_PAM_PROBE` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `need_sudo`, `fix_print_plan`, sudo re-probe |
-| `need_getty_unmask` | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state` | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
-| `need_getty_enable` | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state`, `fix_apply_system` | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
-| `need_disable_dms` | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state`, sudo re-probe | `fix_inspect_systemd_state`, `need_sudo`, `fix_print_plan`, `fix_apply_system` |
-| `need_dm_state_probe` | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state` | `need_sudo`, `fix_print_plan`, sudo re-probe |
-| `enabled_dms` (array) | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state` | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units`, `fix_print_plan`, `fix_apply_system` |
-| `extra_dm_units` (array) | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units` | `fix_inspect_systemd_state`, `fix_print_plan`, sudo re-probe, `fix_apply_system` |
+| `need_getty_unmask` | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state` | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
+| `need_getty_enable` | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state`, `fix_apply_system` | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
+| `need_disable_dms` | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state`, sudo re-probe | `fix_inspect_systemd_state`, `need_sudo`, `fix_print_plan`, `fix_apply_system` |
+| `need_dm_state_probe` | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state` | `need_sudo`, `fix_print_plan`, sudo re-probe |
+| `enabled_dms` (array) | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state` | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units`, `fix_print_plan`, `fix_apply_system` |
+| `extra_dm_units` (array) | `run_fix` (hoisted in Move 7) | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units` | `fix_inspect_systemd_state`, `fix_print_plan`, sudo re-probe, `fix_apply_system` |
 | `xauth_file` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
 | `xauth_rm_broken` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
 | `xauth_chmod` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
@@ -1596,7 +1599,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - Development: Re-check line numbers; hoist `local missing_gpg=() need_clear_attempts=0` into `run_fix`; move `local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"` (:424) and lib/repair.sh:530-582 into `fix_inspect_home_dotfiles` defined before `run_fix` (dropping `missing_gpg=()` from :530 and `need_clear_attempts=0` from :576 while keeping `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`, `fix_launchers` and `fix_recent_attempts` local); add `local fix_dot=""` in `run_fix` ahead of :811 so `fix_dot` never becomes global before Move 8; call `fix_inspect_home_dotfiles || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_home_dotfiles` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_inspect_home_dotfiles` on `gpg_helper_file` and `recent_launch_attempts_count` (`lib/dotfiles.sh`), `check_dotfile_copyable` and `perm_fix` (`lib/paths.sh`), and `check_pause_marker_removable` (`lib/repair.sh`), and mark this item done.
   - Acceptance: Missing GPG helper/autostart files, broken helper/`.bash_profile` symlinks, syntax-broken active/inactive helpers, Wayland ignoring `~/.xinitrc`, non-removable pause markers and recent/runtime launch-attempt detection in tests/cases/home-files.sh (:3757-4060) and tests/cases/diagnostics.sh (:8760-8915, :9391-9511) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract fix_inspect_systemd_state inside lib/repair.sh
+- [x] Extract fix_inspect_systemd_state inside lib/repair.sh
   - Mode: code
   - Rationale: Extracts the last read-only inspector (display-manager detection, `DM_STATE_FILE` pre-probe and `getty@tty1.service` inspection, ~35 lines post-Move-1) while keeping `shared_login` guarded in `run_fix` so standalone ShellCheck needs zero new `SC2154` suppressions.
   - Evidence: lib/repair.sh:588-629 (42 lines, ~35 after Move 1 replaces :598-605 with `fix_collect_extra_dm_units`) checks `shared_login -eq 1` and `systemctl`, outputs `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe` (:588), `enabled_dms` and `extra_dm_units` (:589), and keeps `dm_state_content`, `getty_state` and `getty_detail` private; :589's `dm_unit`/`dm_state_content` and :616's `getty_state`/`getty_detail` are also reused at :732, :763, :834 and :852.
@@ -2100,8 +2103,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - `check_install_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs` and
     `check_install_directory` run after `sudo` authentication during live installs and password
     switches (`install_main`, `configure_password_login` and `configure_gnome_session_type --check`),
-    while `_login_mode_check_state_target` is also called by `run_fix` (`lib/repair.sh`,
-    `use_sudo=0` before `sudo` and `use_sudo=1` after).
+    while `_login_mode_check_state_target` is also called by `fix_inspect_systemd_state`
+    (`lib/repair.sh`, `use_sudo=0` before `sudo`) and by `run_fix` (`use_sudo=1` after it).
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/login-mode.sh`; listed in `lint.sh`
   `scripts=()`. Standalone ShellCheck requires four annotations:
   - `# shellcheck disable=SC2154` on `[[ $shared_login -eq 1 ]]` in `run_login_mode` (`shared_login`
@@ -2139,7 +2142,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `check_install_directory` | `check_login_pam_edit_dirs`, `_login_mode_check_dropin_paths`, `check_install_pam_state_target` | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `check_login_pam_edit_dirs` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_password_login`, `configure_gnome_session_type` (`lib/pam.sh`) | Reads `LOGIN_FILE`; calls `_lm_test_path`, `check_install_directory` |
 | `_login_mode_check_dropin_paths` | `preview_install` (`install.sh`), `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
-| `_login_mode_check_state_target` | `check_password_login_paths`, `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
+| `_login_mode_check_state_target` | `check_password_login_paths`, `fix_inspect_systemd_state` and `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `_resolve_password_keyring_backend` | `run_login_mode` (`lib/login-mode.sh`), `install_main` (`install.sh`, `--pam-only` and live install) | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file`, `read_pam_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
 | `run_login_mode` | `run_install_mode` (`install.sh`, `--login-mode autologin\|password`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` and `MACHINE_OWNER_UID` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`, `builtin_de_ids`, `is_builtin_de_id`, `is_valid_de_id`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`), `lib/owner.sh` (`plan_install_owner`) and `install.sh` helpers (`authenticate_sudo`) |
 | `check_password_login_paths` | `run_login_mode`, `check_install_login_paths`, `configure_password_login` | Reads `SCRIPT_DIR`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`; calls `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `needs_gnome_session_type` (`lib/pam.sh`) |
@@ -2382,7 +2385,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status`, `status_collect_boot` and `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` and `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status`, `status_collect_boot` and `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` and `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `fix_inspect_systemd_state` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `login_pacnew_takeover_check`, `saved_install_args` (`lib/choices.sh`), `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `install_main` (`install.sh`), `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_PREVIEW_LOGIN_SRC`; calls `pam_path_needs_sudo` |
@@ -2626,17 +2629,17 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
 | `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `fix_collect_extra_dm_units` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
 | `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `status_collect_boot` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
-| `check_dm_record_units` | `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
+| `check_dm_record_units` | `record_disabled_unit`, `fix_inspect_systemd_state` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `dm_record_handover_issue` | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `DM_STATE_FILE`; writes caller variables named in `$1` and `$2` (`printf -v`) and returns 0 when the visible, non-symlinked `DM_STATE_FILE` (under a non-symlinked parent) is a real directory or a readable regular record holding a unit `uninstall.sh` refuses, returning 1 otherwise; calls `move_aside_cmd` (`lib/paths.sh`), `first_invalid_dm_record_unit` |
 | `check_dm_record_handover` | `preview_install` and `install_main` (`install.sh`) | Reads `UPDATE_RUN` (and `DM_STATE_FILE` via `dm_record_handover_issue`); skips under `--update` and when no display manager is enabled, and refuses a visible real directory or invalid-unit record before sudo; calls `dm_record_handover_issue`, `detect_enabled_dms`, `log` (`lib/common.sh`) |
 | `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
-| `check_display_manager_losses` | `check_display_manager_unit_file`, `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
+| `check_display_manager_losses` | `check_display_manager_unit_file`, `fix_inspect_systemd_state` and `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
 | `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`), `check_dm_record_units` |
 | `record_and_disable_unit` | `disable_display_managers`, `run_fix` (`lib/repair.sh`), `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
 | `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
 | `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
 | `disable_display_managers` | `preview_install` and `apply_install` (`install.sh`), `run_fix` (`lib/repair.sh`), `tests/cases/{cli,sessions,state-and-owner,uninstall}.sh` (`tests/run.sh` and `tests/cases/{install-options,login,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
-| `detect_enabled_dms` (Run 3) | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
+| `detect_enabled_dms` (Run 3) | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`), `fix_inspect_systemd_state` (`lib/repair.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK` |
 | `_dm_config_files` | `dm_autologin_user`, `dm_default_session` | Reads `SDDM_CONF_DIRS`, `SDDM_CONF`, `LIGHTDM_CONF_DIRS`, `LIGHTDM_CONF`, `GDM_CUSTOM_CONF`, `LXDM_CONF`; fills the caller array named in `$2` with the readable, regular, non-symlink config files of display manager `$1` |
 | `_dm_read_ini_keys` | `dm_autologin_user`, `dm_default_session` | Sets caller variables from `var=Section:key` specs read in order (last value wins) from the files after `--`, under `LC_ALL=C` |
 | `dm_default_session` | `run_preflight_checks` (`lib/preflight.sh`), `tests/cases/preflight.sh` | Reads `SDDM_CONF_DIRS`, `SDDM_CONF`, `LIGHTDM_CONF_DIRS`, `LIGHTDM_CONF` (via `_dm_config_files` for SDDM/LightDM), `HOME` (for a regular, non-symlink, user-owned `~/.dmrc` fallback), and the caller's `_CUSTOM_SESSION_ENTRIES` via dynamic scope; for LightDM, uses `autologin-session=` only when non-empty and `dm_autologin_user` resolves a valid `autologin-user=`, otherwise `user-session=`; maps the default or autologin session to a built-in or ready custom id and `.desktop` entry path; writes caller variables named in `$2` (`printf -v`, or stdout when omitted) and `$3` (`printf -v`, when given); calls `_dm_config_files`, `_dm_read_ini_keys`, `dm_autologin_user` and `suggest_custom_session_id` (`lib/sessions.sh`) |

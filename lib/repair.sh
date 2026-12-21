@@ -629,6 +629,43 @@ fix_inspect_home_dotfiles() {
   fi
 }
 
+fix_inspect_systemd_state() {
+  local dm_state_content=""
+  if command -v systemctl >/dev/null 2>&1; then
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      need_disable_dms=1
+    fi
+    _login_mode_check_state_target "$DM_STATE_FILE" 0 || return 1
+    if [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+      dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      fix_collect_extra_dm_units "$dm_state_content"
+      if [[ ${#enabled_dms[@]} -gt 0 || ${#extra_dm_units[@]} -gt 0 ]]; then
+        check_dm_record_units "$dm_state_content" || return 1
+      fi
+    elif { [[ ! -e "$DM_STATE_FILE" || -f "$DM_STATE_FILE" ]] && pam_path_needs_sudo "$DM_STATE_FILE" 1; }; then
+      need_dm_state_probe=1
+    fi
+    if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
+      check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
+      need_disable_dms=1
+    fi
+    local getty_state="" getty_detail=""
+    if ! tty1_getty_ready getty_state getty_detail; then
+      case "$getty_state" in
+        masked) need_getty_unmask=1 ;;
+        disabled) need_getty_enable=1 ;;
+        *)
+          if [[ $need_disable_dms -eq 1 ]]; then
+            log "getty@tty1.service: $getty_state — $getty_detail"
+            return 1
+          fi
+          ;;
+      esac
+    fi
+  fi
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -661,39 +698,9 @@ run_fix() {
   [[ $shared_login -eq 0 ]] || inspect_fix_pam_state 1 "$target_de" "$real_user" || return 1
 
   local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0
-  local enabled_dms=() extra_dm_units=() dm_unit dm_state_content
-  if [[ $shared_login -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
-    mapfile -t enabled_dms < <(detect_enabled_dms)
-    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
-      need_disable_dms=1
-    fi
-    _login_mode_check_state_target "$DM_STATE_FILE" 0 || return 1
-    if [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
-      dm_state_content="$(cat -- "$DM_STATE_FILE")"
-      fix_collect_extra_dm_units "$dm_state_content"
-      if [[ ${#enabled_dms[@]} -gt 0 || ${#extra_dm_units[@]} -gt 0 ]]; then
-        check_dm_record_units "$dm_state_content" || return 1
-      fi
-    elif { [[ ! -e "$DM_STATE_FILE" || -f "$DM_STATE_FILE" ]] && pam_path_needs_sudo "$DM_STATE_FILE" 1; }; then
-      need_dm_state_probe=1
-    fi
-    if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
-      check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
-      need_disable_dms=1
-    fi
-    local getty_state="" getty_detail=""
-    if ! tty1_getty_ready getty_state getty_detail; then
-      case "$getty_state" in
-        masked) need_getty_unmask=1 ;;
-        disabled) need_getty_enable=1 ;;
-        *)
-          if [[ $need_disable_dms -eq 1 ]]; then
-            log "getty@tty1.service: $getty_state — $getty_detail"
-            return 1
-          fi
-          ;;
-      esac
-    fi
+  local enabled_dms=() extra_dm_units=()
+  if [[ $shared_login -eq 1 ]]; then
+    fix_inspect_systemd_state || return $?
   fi
 
   local xauth_file=""
@@ -759,6 +766,7 @@ run_fix() {
       if [[ ${#enabled_dms[@]} -gt 0 ]]; then
         disable_display_managers 1 || return 1
       fi
+      local dm_unit=""
       for dm_unit in "${extra_dm_units[@]}"; do
         record_and_disable_unit "$dm_unit" 1 || return 1
       done
@@ -786,6 +794,7 @@ run_fix() {
     if [[ $need_dm_state_probe -eq 1 ]]; then
       _login_mode_check_state_target "$DM_STATE_FILE" 1 || return 1
       if sudo test -f "$DM_STATE_FILE"; then
+        local dm_state_content=""
         dm_state_content="$(sudo cat -- "$DM_STATE_FILE" 2>/dev/null)" || return 1
         fix_collect_extra_dm_units "$dm_state_content"
         if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
@@ -847,6 +856,7 @@ run_fix() {
   if [[ $need_getty_unmask -eq 1 ]]; then
     log "Unmasking getty@tty1.service..."
     sudo systemctl unmask getty@tty1.service || return 1
+    local getty_state="" getty_detail=""
     if ! tty1_getty_ready getty_state getty_detail; then
       if [[ "$getty_state" != disabled ]]; then
         log "getty@tty1.service: $getty_state — $getty_detail"
@@ -865,6 +875,7 @@ run_fix() {
     if [[ ${#enabled_dms[@]} -gt 0 ]]; then
       disable_display_managers 0 || return 1
     fi
+    local dm_unit=""
     for dm_unit in "${extra_dm_units[@]}"; do
       if [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
         record_and_disable_unit "$dm_unit" 0 || return 1
