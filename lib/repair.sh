@@ -666,6 +666,26 @@ fix_inspect_systemd_state() {
   fi
 }
 
+fix_apply_home() {
+  if [[ $need_home_recover -eq 1 ]]; then
+    run_recover "$target_de" 0 "$need_shell_hook" || return 1
+  else
+    local fix_dot=""
+    for fix_dot in "${missing_gpg[@]}"; do
+      if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
+        log "Restoring missing $fix_dot"
+        copy_gpg_dotfiles 0 "$fix_dot" || return 1
+      fi
+    done
+    if [[ $need_clear_attempts -eq 1 ]]; then
+      clear_launch_attempt_counters 0
+    fi
+    if [[ -n "$need_shell_hook" ]]; then
+      apply_shell_hook "$need_shell_hook" 0 || return 1
+    fi
+  fi
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -829,23 +849,7 @@ run_fix() {
   fi
   fix_report_xauthority_advice log
 
-  if [[ $need_home_recover -eq 1 ]]; then
-    run_recover "$target_de" 0 "$need_shell_hook" || return 1
-  else
-    local fix_dot=""
-    for fix_dot in "${missing_gpg[@]}"; do
-      if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
-        log "Restoring missing $fix_dot"
-        copy_gpg_dotfiles 0 "$fix_dot" || return 1
-      fi
-    done
-    if [[ $need_clear_attempts -eq 1 ]]; then
-      clear_launch_attempt_counters 0
-    fi
-    if [[ -n "$need_shell_hook" ]]; then
-      apply_shell_hook "$need_shell_hook" 0 || return 1
-    fi
-  fi
+  fix_apply_home || return $?
 
   if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
     configure_pam "$target_de" 0 "${FIX_PAM_BACKEND:-gnome}" || return 1

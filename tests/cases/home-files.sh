@@ -3322,6 +3322,7 @@ printf '%s\n' "$*" >>"${FIX_SUDO_LOG:?}"
 case "${1:-}:${FIX_XAUTH_UPDATE:-}" in
   -v:replace) mv -T -- "$HOME/next-lock" "$HOME/.Xauthority-l" || exit 1 ;;
   -v:refresh) touch -- "$HOME/.Xauthority-l" || exit 1 ;;
+  -v:lock-home) chmod 555 -- "$HOME" || exit 1 ;;
 esac
 has_n=0
 for a in "$@"; do
@@ -3499,6 +3500,21 @@ for fx_getty in not-found masked; do
     fix_report+=" [handover with getty $fx_getty: rc=$fx_rc, output=$fx_out]"
   fi
 done
+
+# 3a. A home repair that fails after the sudo prompt ends --fix before the system repairs
+if [[ $EUID -ne 0 ]]; then
+  reset_fix_fixture i3
+  rm -f "$fix_home/.gpg-agent-gnome"
+  printf 'disabled\n' >"$fix_getty_file"
+  fx_rc=0
+  fx_out="$(FIX_XAUTH_UPDATE=lock-home run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_home"
+  if [[ $fx_rc -ne 1 || -e "$fix_home/.gpg-agent-gnome" || "$(cat "$fix_getty_file")" != disabled ||
+    "$fx_out" != *"Restoring missing $fix_home/.gpg-agent-gnome"* || "$fx_out" == *"Doctor: "* ]]; then
+    fix_ok=0
+    fix_report+=" home-repair-fails rc=$fx_rc getty=$(cat "$fix_getty_file") out=[$fx_out];"
+  fi
+fi
 
 # 4. GNOME session-type PAM + file remediation alongside keyring restoration
 reset_fix_fixture gnome

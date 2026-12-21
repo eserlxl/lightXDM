@@ -1250,8 +1250,8 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `validate_repair_target_de` | `run_recover`, `run_resume_autostart`, `run_fix` | Reads `HOME`; scopes `INSTALL_PENDING_*` local (`SC2034` standalone) when no `--de` is passed and calls `read_install_pending`, `install_de_command` (`lib/choices.sh`) to log a note on a differing unfinished install; writes caller-local `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` |
 | `pause_marker_remedy` | `check_pause_marker_removable`, `doctor_check_autostart` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `HOME`, `PERM_FIX` (leaves `PERM_OWNER` via `perm_fix`); writes caller-local `PAUSE_RESUME`, `PAUSE_FIRST` (`PAUSE_FIRST` read outside `lib/repair.sh`, SC2034 standalone) |
 | `check_pause_marker_removable` | `run_recover`, `run_resume_autostart`, `fix_inspect_home_dotfiles` | Reads `HOME`; scopes `PAUSE_RESUME`, `PAUSE_FIRST` local |
-| `clear_launch_attempt_counters` | `run_recover`, `run_resume_autostart`, `run_fix` | Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
-| `run_recover` | `run_install_mode` (`install.sh`, `--recover`), `run_fix`, `tests/cases/diagnostics.sh` | Reads `HOME`, `PATH_ISSUE_AT`; scopes `UPDATE_RUN=0` (for `copy_dotfile`), `REPAIR_*`, `SHELL_HOOK_STATUS_*` local |
+| `clear_launch_attempt_counters` | `run_recover`, `run_resume_autostart`, `fix_apply_home`, `run_fix` | Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
+| `run_recover` | `run_install_mode` (`install.sh`, `--recover`), `fix_apply_home`, `run_fix`, `tests/cases/diagnostics.sh` | Reads `HOME`, `PATH_ISSUE_AT`; scopes `UPDATE_RUN=0` (for `copy_dotfile`), `REPAIR_*`, `SHELL_HOOK_STATUS_*` local |
 | `active_launcher_fails` | `run_resume_autostart`, `fix_inspect_launch_triggers` | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
 | `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`) | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local; never runs `sudo` |
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
@@ -1262,19 +1262,21 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `fix_inspect_launch_triggers` | `run_fix` | Reads `HOME` and `run_fix`'s `expected_mode`, `preview`; writes its `need_home_recover`, `need_shell_hook`; scopes `SHELL_HOOK_STATUS_*` local; calls `active_launcher_fails` (`lib/repair.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `shell_has_tty1_hook` and `validate_setup_shell` (`lib/shell-hooks.sh`) |
 | `fix_inspect_home_dotfiles` | `run_fix` | Reads `HOME`, `PERM_OWNER`, `PERM_FIX` and `run_fix`'s `target_de`, `expected_mode`, `gpg_entry`, `need_home_recover`; writes its `need_home_recover`, `missing_gpg`, `need_clear_attempts`; calls `gpg_helper_file`, `recent_launch_attempts_count` (`lib/dotfiles.sh`), `check_dotfile_copyable`, `perm_fix` (`lib/paths.sh`) and `check_pause_marker_removable` (`lib/repair.sh`) |
 | `fix_inspect_systemd_state` | `run_fix` | Reads `DM_STATE_FILE`; writes `run_fix`'s `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms`, `extra_dm_units`; calls `tty1_getty_ready` (`lib/common.sh`), `detect_enabled_dms`, `check_dm_record_units`, `check_display_manager_losses` (`lib/display-managers.sh`), `_login_mode_check_state_target` (`lib/login-mode.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `fix_collect_extra_dm_units` (`lib/repair.sh`) |
-| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `LOGIN_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`, `fix_inspect_systemd_state` and `inspect_fix_pam_state` |
+| `fix_apply_home` | `run_fix` | Reads `run_fix`'s `target_de`, `need_home_recover`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts`; calls `run_recover`, `clear_launch_attempt_counters` (`lib/repair.sh`), `copy_gpg_dotfiles` (`lib/dotfiles.sh`), `apply_shell_hook` (`lib/shell-hooks.sh`) and `log` (`lib/common.sh`); never runs `sudo` |
+| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `LOGIN_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`, `fix_inspect_systemd_state`, `fix_apply_home` and `inspect_fix_pam_state` |
 
 #### `run_fix` phases (planned)
 
 Status: `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
-`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and
-`fix_inspect_systemd_state` (`lib/repair.sh`, called in `run_fix`) are extracted (Moves 1–7); the rest
-(Moves 8–11) is planned. Line counts below are from `lib/repair.sh` before the split, when `run_fix`
-had 457 lines. After Move 7, `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed
+`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`,
+`fix_inspect_systemd_state` and `fix_apply_home` (`lib/repair.sh`, called in `run_fix`) are extracted
+(Moves 1–8); the rest (Moves 9–11) is planned. Line counts below are from `lib/repair.sh` before the
+split, when `run_fix` had 457 lines. After Move 8,
+`validate_repair_target_de`..`inspect_fix_pam_state` come first, followed
 by `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
 `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`,
-`fix_inspect_systemd_state` and the
-220-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
+`fix_inspect_systemd_state`, `fix_apply_home` and the
+204-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
 inserts a function above `run_fix` and shrinks `run_fix`).
 
 Splits `run_fix` into two deduplication helpers (`fix_collect_extra_dm_units` and
@@ -1401,7 +1403,8 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
      `extra_dm_units`); keeps 3 private scratch locals (`dm_state_content`, `getty_state`,
      `getty_detail`) and re-scoped `dm_state_content`, `dm_unit`, `getty_state`, `getty_detail` as
      locals in `run_fix` where still used (plan printer, sudo re-probe and system apply blocks).
-  8. `fix_apply_home` (16 lines) — smallest apply phase (no `sudo`); reads `target_de`,
+  8. `fix_apply_home` (**extracted**, 17-line body; originally the 16-line home apply block of
+     `run_fix`) — smallest apply phase (no `sudo`); reads `target_de`,
      `need_home_recover`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts` (and dynamic
      `UPDATE_RUN=0`); 0 downstream outputs, 0 hoisted locals; takes `fix_dot` private.
   9. `fix_apply_xauthority` (27 lines; ~23 after Move 2) — reads `need_xauth_fix`,
@@ -1442,14 +1445,14 @@ Xauthority advice blocks):
 | `run_fix` live no-op path | `run_fix` | 11 (~7 post-M2) | Calls `fix_report_xauthority_advice log` and `run_doctor "" "$target_de"`; returns `$healthy_status` | Stays |
 | `run_fix` sudo auth & re-probe | `run_fix` | 25 (~19 post-M1) | Runs `check_root`, `authenticate_sudo`, `inspect_fix_pam_state 0`, and `sudo` DM-state re-probe (calling `fix_collect_extra_dm_units`); updates `FIX_*`, `extra_dm_units`, `need_disable_dms` | Stays |
 | `fix_apply_xauthority` | `run_fix` | 27 (~23 post-M2) | None downstream (`clear_xauthority_locks` writes `run_fix`'s `XAUTH_*`; ends on `fix_report_xauthority_advice log`); hoists 0 | Move 9 (`\|\| return $?`) |
-| `fix_apply_home` | `run_fix` | 16 | None (`run_recover`, `copy_gpg_dotfiles`, `clear_launch_attempt_counters`, `apply_shell_hook`); hoists 0 | Move 8 (`\|\| return $?`) |
+| `fix_apply_home` | `fix_apply_home` (called in `run_fix`) | 17-line body | None (`run_recover`, `copy_gpg_dotfiles`, `clear_launch_attempt_counters`, `apply_shell_hook`); hoists 0 | Move 8 (extracted; `\|\| return $?`) |
 | `fix_apply_system` | `run_fix` | 33 | None downstream (updates `need_getty_enable` internally and `display_manager_disabled` via `disable_display_managers`); hoists 0 | Move 10 (`\|\| return $?`) |
 | `run_fix` final `run_doctor` | `run_fix` | 4 | Calls `run_doctor "" "$target_de"` and returns `$doctor_status` | Stays in `run_fix` |
 
 #### `run_fix` dynamic-scope contract
 
 Before the split, `run_fix` held 69 `local` declarations across 66 unique variable names
-(`dm_short` twice, `xauth_advice` three times). After Move 7 it holds 47 across 46.
+(`dm_short` twice, `xauth_advice` three times). After Move 8 it holds 46 across 45.
 Thirty-three of the original 66 names form the shared dynamic-scope contract (12 already declared in
 `run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
 hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
@@ -1608,7 +1611,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - Development: Re-check line numbers; hoist `local need_getty_unmask=0 need_getty_enable=0 need_disable_dms=0 need_dm_state_probe=0` and `local enabled_dms=() extra_dm_units=()` into `run_fix`; move the body inside `shared_login -eq 1` (lib/repair.sh:590-629 wrapped in `if command -v systemctl >/dev/null 2>&1; then ... fi`, keeping `dm_state_content`, `getty_state` and `getty_detail` local) into `fix_inspect_systemd_state` defined before `run_fix`; call `if [[ $shared_login -eq 1 ]]; then fix_inspect_systemd_state || return $?; fi` in `run_fix` (keeping `shared_login` strictly below :415's `SC2154`); add `local dm_state_content=""` in `run_fix`'s sudo re-probe (:763), `local dm_unit=""` for :732 (until Move 11) and :852 (until Move 10), and `local getty_state="" getty_detail=""` for :834 (until Move 10). In docs/development.md, add a `fix_inspect_systemd_state` row to the `lib/repair.sh` table (caller: `run_fix`), add `fix_inspect_systemd_state` alongside `run_fix` on `tty1_getty_ready` (`lib/common.sh`, still called at :834 until Move 10), `check_display_manager_losses` (`lib/display-managers.sh`, also called at :773), `_login_mode_check_state_target` (`lib/login-mode.sh`, also called at :761) and `fix_collect_extra_dm_units` (`lib/repair.sh`, also called at :764), replace `run_fix` with `fix_inspect_systemd_state` on `check_dm_record_units` and `detect_enabled_dms` (`lib/display-managers.sh`) and `pam_path_needs_sudo` (`lib/pam.sh`), and mark this item done.
   - Acceptance: Enabled display managers, invalid/unreadable/directory `DM_STATE_FILE` paths, `need_dm_state_probe`, masked/disabled/missing `getty@tty1.service` and non-owner (`shared_login == 0`) skips in tests/cases/home-files.sh (:3151-3189, :3254-3385), tests/cases/diagnostics.sh (:3359-3540) and tests/cases/packages.sh (:3796-4247) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract fix_apply_home inside lib/repair.sh
+- [x] Extract fix_apply_home inside lib/repair.sh
   - Mode: code
   - Rationale: Extracts the smallest live apply phase first (16 lines, no `sudo`, 0 hoisted locals, 0 downstream outputs) and moves Move 6's temporary `fix_dot` local out of `run_fix`.
   - Evidence: lib/repair.sh:808-823 (16 lines) reads `need_home_recover`, `target_de`, `need_shell_hook`, `missing_gpg`, `need_clear_attempts` (and dynamic `UPDATE_RUN=0`), runs `run_recover` or restores `missing_gpg`, clears launch-attempt counters and applies the shell hook, keeps `fix_dot` private, and ends on a `0`-status `if`/`else`/`fi`; zero directives.
@@ -1764,7 +1767,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `_write_managed_shell_hook_block` | `refresh_managed_shell_hooks_on_update`, `apply_shell_hook` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` (wraps `_write_managed_fenced_block` in `install.sh`) |
 | `_infer_managed_shell_hook_kind` | `refresh_managed_shell_hooks_on_update` | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
 | `refresh_managed_shell_hooks_on_update` (with nested `_add_update_hook_candidate`) | `preview_install`, `apply_install` (`install.sh`, `--update`) | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; calls `desktop_user` (`lib/owner.sh`), `state_path_is_safe` (`lib/paths.sh`), `symlinked_state_remedy` (`lib/choices.sh`) and `managed_shell_hook_is_current` (`lib/status.sh`) |
-| `apply_shell_hook` | `run_install_mode` (`install.sh`, standalone `--setup-shell`), `install_main` (`install.sh`, combined preview), `apply_install` (`install.sh`, combined live install), `run_recover` and `run_fix` (`lib/repair.sh`), `tests/cases/state-and-owner.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
+| `apply_shell_hook` | `run_install_mode` (`install.sh`, standalone `--setup-shell`), `install_main` (`install.sh`, combined preview), `apply_install` (`install.sh`, combined live install), `run_recover`, `fix_apply_home` and `run_fix` (`lib/repair.sh`), `tests/cases/state-and-owner.sh`, `tests/cases/login.sh` | Reads `HOME`, `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END`; scopes `_SHELL_HOOK_REMOVE_*` local; calls `shell_hook_file_state` (`lib/status.sh`) |
 
 ### `lib/gpg.sh` (extracted: GPG pinentry and agent configuration)
 
@@ -2298,7 +2301,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `gpg_autostart_file` | `dotfile_update_targets`, `copy_dotfiles`, `run_dotfile_updates`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` and `fix_inspect_home_paths` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`, `HOME`; calls `_normalize_abs_dir_path` (`install.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_targets` | `run_dotfile_updates`, `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`; writes caller array via nameref `result` (`$1`); calls `gpg_autostart_file`, and `home_target_parent_is_safe` (`lib/paths.sh`) |
 | `gpg_helper_file` | `copy_dotfiles`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `fix_inspect_home_dotfiles` (`lib/repair.sh`) | Reads `HOME` |
-| `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
+| `copy_gpg_dotfiles` | `copy_dotfiles`, `fix_apply_home` and `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/install-options.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/state-and-owner.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/update-and-pam-only.sh` (`tests/run.sh`, `tests/cases/{install-options,login,packages,sessions,templates-and-keyring,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_needs_preservation` | `preserve_pending_dotfile`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
 | `preserve_pending_dotfile` | `run_dotfile_updates` | None directly (calls `dotfile_update_needs_preservation`, `save_edited_dotfile_copy`, `home_target_parent_is_safe` and `check_dotfile_copyable` in `lib/paths.sh`, and `log` in `lib/common.sh`) |
