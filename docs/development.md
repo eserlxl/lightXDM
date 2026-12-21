@@ -12,6 +12,18 @@ bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker
 Both `tests/docker-arch.sh` and `tests/qemu-arch.sh` accept `--strict` (or
 `LIGHTXDM_STRICT_TESTS=1`) to exit 1 instead of 0 when a missing prerequisite causes a `SKIP`.
 
+**Zero-skip test host.** `bash tests/run.sh --strict` (or `LIGHTXDM_STRICT_TESTS=1`) exits 1 on
+any `SKIP`, and it passes with `SKIP=0` only on an Arch Linux host set up like this: run it as a
+regular non-root user from a full git clone (a shallow clone skips the template-history and clone
+checks; `git fetch --unshallow` fixes it); install `git`, `shellcheck`, `python`, `zsh`, `fish`,
+`bubblewrap` and `tzdata`; enable `tr_TR.UTF-8 UTF-8` in `/etc/locale.gen` and run `locale-gen`;
+allow unprivileged user namespaces (`unshare -r true` must succeed); keep `/dev/full`; and keep the
+standard Arch layout (`/` not writable by the user, `/bin` a symlink to `usr/bin` owned by root,
+`/root` not searchable and `/etc/shadow` not readable by the user). `lint.sh` runs `zsh -n` and
+`fish --no-execute` on the completions only when those shells are installed and checks
+`dotfiles/template-history.sha256` only in a full clone, so the same setup keeps those lint checks
+from being skipped too.
+
 **Memory-capped checks.** ShellCheck in `lint.sh` peaks at about 4.3 GB on the largest test file,
 and the peak moves with the checkout path, so run the gate in a capped scope and never run two at
 once: `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 bash lint.sh`. To measure each
