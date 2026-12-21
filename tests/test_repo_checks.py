@@ -95,6 +95,7 @@ VALID_MODULE_DOCS = """\
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh)
 ├── docs/
+│   ├── installation.md
 │   └── development.md
 ```
 
@@ -104,6 +105,32 @@ lightXDM/
 ### `lib/common.sh` (shared helpers)
 
 ### `lib/status.sh` (extracted: installer status inspection)
+"""
+# The install.sh lines check_install_option_docs reads, and the docs/installation.md bullets that match them.
+INSTALL_SH_OPTION_LINES = """\
+run_install_mode() {
+  if ! only_options_seen --update --dry-run; then
+    return 1
+  fi
+  if ! only_options_seen --pam-only --de --dry-run; then
+    log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin or --install-session."
+  fi
+  log "--set-owner takes only the account name and optional --dry-run."
+  log "--guided takes only optional --dry-run."
+  if [[ $argument_count -ne $((1 + json_output + sync_env + dry_run)) ]]; then
+    return 1
+  elif [[ -n "$install_session" ]]; then
+    return 0
+  fi
+}
+"""
+VALID_INSTALL_DOC = """\
+# Installation
+
+- Pass `--dry-run --de <id>` to preview. Standalone `--dry-run` requires `--de` (or pair `--dry-run` with \
+`--set-owner`, `--guided`, `--install-session`, `--update`, `--pam-only`, or `--verify-session --sync-env`).
+- Pass `--pam-only` to add only the login lines; `--pam-only` cannot be combined with `--autologin` or \
+`--install-session`.
 """
 # The fixture doc for tests that add docs/guide.md, so its docs/ tree stays complete.
 MODULE_DOCS_WITH_GUIDE = VALID_MODULE_DOCS.replace(
@@ -124,9 +151,10 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "install.sh").write_text(
         '#!/usr/bin/env bash\n'
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
-        '. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"\n',
+        '. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"\n' + INSTALL_SH_OPTION_LINES,
         encoding="utf-8",
     )
+    (root / "docs" / "installation.md").write_text(VALID_INSTALL_DOC, encoding="utf-8")
     (root / "enable-autologin.sh").write_text(
         '#!/usr/bin/env bash\n'
         'SCRIPT_DIR="$(CDPATH=\'\' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
@@ -1190,7 +1218,7 @@ class RepoIntegrityTests(unittest.TestCase):
                 "EOF\n"
                 "  show_status_view\n"
                 '  local fn=indirect_target; "$fn"\n'
-                "}\n",
+                "}\n" + INSTALL_SH_OPTION_LINES,
                 encoding="utf-8",
             )
             (root / "uninstall.sh").write_text(
@@ -1221,6 +1249,7 @@ class RepoIntegrityTests(unittest.TestCase):
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh)
 ├── docs/
+│   ├── installation.md
 │   └── development.md
 ```
 
@@ -1474,7 +1503,7 @@ lightXDM/
                     entry,
                     "│   ├── development.md\n│   └── ghost.md\n",
                 ),
-                "has no docs/ tree": ("├── docs/\n" + entry, ""),
+                "has no docs/ tree": ("├── docs/\n│   ├── installation.md\n" + entry, ""),
             }
             for expected, (old, new) in cases.items():
                 with self.subTest(expected=expected):
@@ -1483,6 +1512,54 @@ lightXDM/
                     proc = _run_integrity(root)
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(f"docs/development.md Project Structure {expected}", proc.stderr)
+
+    def _assert_install_option_cases(self, cases: dict[str, tuple[str, str, str]]) -> None:
+        """Apply each (file, old, new) edit to a fresh valid fixture and expect its error message."""
+        for expected, (rel, old, new) in cases.items():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                _create_valid_fixture(root)
+                path = root / rel
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(old, text, expected)
+                path.write_text(text.replace(old, new, 1), encoding="utf-8")
+                proc = _run_integrity(root)
+                self.assertNotEqual(proc.returncode, 0, expected)
+                self.assertIn(expected, proc.stderr)
+
+    def test_pam_only_doc_matches_refusal_message(self):
+        bullet = "--pam-only bullet"
+        refusal = "cannot be combined with --autologin or"
+        self._assert_install_option_cases(
+            {
+                f"docs/installation.md {bullet} does not name --autologin, which the install.sh --pam-only "
+                "refusal message names": ("docs/installation.md", "`--autologin` or ", ""),
+                f"docs/installation.md {bullet} names --gpg-ssh, which the install.sh --pam-only refusal "
+                "message does not": ("docs/installation.md", "`--autologin` or", "`--autologin`, `--gpg-ssh` or"),
+                "install.sh --pam-only refusal message names --de, which its only_options_seen --pam-only call "
+                "accepts": ("install.sh", refusal, "cannot be combined with --autologin, --de or"),
+            }
+        )
+
+    def test_dry_run_doc_lists_every_paired_mode(self):
+        self._assert_install_option_cases(
+            {
+                "docs/installation.md --dry-run bullet does not pair --guided, which install.sh accepts with "
+                "--dry-run": ("docs/installation.md", "`--guided`, ", ""),
+                "docs/installation.md --dry-run bullet pairs --doctor, which install.sh does not accept with "
+                "--dry-run": ("docs/installation.md", "`--update`, ", "`--update`, `--doctor`, "),
+                "docs/installation.md --dry-run bullet pairs --update, which install.sh does not accept with "
+                "--dry-run": ("install.sh", "only_options_seen --update --dry-run;", "only_options_seen --update;"),
+                "docs/installation.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
+                "--dry-run": (
+                    "install.sh",
+                    "run_install_mode() {\n",
+                    "run_install_mode() {\n  only_options_seen --newmode --dry-run\n",
+                ),
+                "install.sh has no `elif [[ -n \"$install_session\" ]]; then` line for the --install-session "
+                "--dry-run row": ("install.sh", 'elif [[ -n "$install_session" ]]; then', "else"),
+            }
+        )
 
     def test_doc_citations_use_function_anchors_outside_dated_records(self):
         dated = "<!-- dated-record: line numbers as of the commit that wrote it -->\n{}\n<!-- /dated-record -->\n"

@@ -107,6 +107,20 @@ INDIRECT_MARKER_RE = re.compile(r"\((?:[^()]*,\s*)?indirect(?:\b[^()]*)?\)")
 TABLE_SEP_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
 HOOK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+INSTALL_DOC_PATH = "docs/installation.md"
+ONLY_OPTIONS_CALL_RE = re.compile(r"\bonly_options_seen((?:[ \t]+--[A-Za-z0-9][A-Za-z0-9-]*)+)")
+LONG_OPTION_RE = re.compile(r"--[A-Za-z0-9][A-Za-z0-9-]*")
+COMBINE_CLAUSE = "cannot be combined with"
+PAM_ONLY_BULLET = "- Pass `--pam-only`"
+DRY_RUN_BULLET = "- Pass `--dry-run --de <id>`"
+DRY_RUN_PAIR_CLAUSE = "pair `--dry-run` with"
+# Modes that accept --dry-run without an only_options_seen call, each pinned by a line of install.sh.
+DRY_RUN_ANCHORED_MODES = {
+    "--set-owner": "--set-owner takes only the account name and optional --dry-run.",
+    "--guided": "--guided takes only optional --dry-run.",
+    "--verify-session --sync-env": "$((1 + json_output + sync_env + dry_run))",
+    "--install-session": 'elif [[ -n "$install_session" ]]; then',
+}
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -1449,6 +1463,114 @@ def check_docs_tree(root: Path, errors: list[str]) -> None:
         errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree names docs/{name}, which is not a tracked doc")
 
 
+def _doc_bullet(lines: list[str], prefix: str, errors: list[str]) -> str | None:
+    """Return the first docs/installation.md line starting with prefix, or record its absence."""
+    for line in lines:
+        if line.startswith(prefix):
+            return line
+    errors.append(f"{INSTALL_DOC_PATH} has no bullet starting {prefix}")
+    return None
+
+
+def check_install_option_docs(root: Path, errors: list[str]) -> None:
+    """Check docs/installation.md's --pam-only and --dry-run bullets against install.sh.
+
+    The --pam-only bullet must name exactly the options of install.sh's --pam-only refusal message,
+    and that message must name no option its only_options_seen --pam-only call accepts. The --dry-run
+    bullet must pair --dry-run with exactly the modes install.sh accepts it with: the first option of
+    each only_options_seen call that allows --dry-run, plus DRY_RUN_ANCHORED_MODES.
+    """
+    doc_path = root / INSTALL_DOC_PATH
+    script_path = root / "install.sh"
+    missing = False
+    for rel, path in ((INSTALL_DOC_PATH, doc_path), ("install.sh", script_path)):
+        if not path.is_file():
+            errors.append(f"{rel} is missing")
+            missing = True
+    if missing:
+        return
+    doc_lines = doc_path.read_text(encoding="utf-8").splitlines()
+    script = script_path.read_text(encoding="utf-8", errors="replace")
+    script_lines = script.splitlines()
+
+    calls: list[tuple[int, list[str]]] = []
+    for idx, line in enumerate(script_lines):
+        if line.lstrip().startswith("#"):
+            continue
+        match = ONLY_OPTIONS_CALL_RE.search(line)
+        if match:
+            calls.append((idx, match.group(1).split()))
+
+    # (a) --pam-only: doc list == refusal list, and no refused option is allowlisted.
+    pam_call = next(((idx, opts) for idx, opts in calls if opts[0] == "--pam-only"), None)
+    refusal: set[str] | None = None
+    if pam_call is None:
+        errors.append("install.sh has no only_options_seen --pam-only call")
+    else:
+        call_idx, allowlist = pam_call
+        log_line = next(
+            (line for line in script_lines[call_idx + 1 :] if line.lstrip().startswith('log "--pam-only')), None
+        )
+        if log_line is None:
+            errors.append(
+                'install.sh has no log "--pam-only ..." refusal line after its only_options_seen --pam-only call'
+            )
+        elif COMBINE_CLAUSE not in log_line:
+            errors.append(f'install.sh --pam-only refusal message has no "{COMBINE_CLAUSE}" clause')
+        else:
+            refusal = set(LONG_OPTION_RE.findall(log_line.split(COMBINE_CLAUSE, 1)[1]))
+            for opt in sorted(refusal & set(allowlist)):
+                errors.append(
+                    f"install.sh --pam-only refusal message names {opt}, "
+                    "which its only_options_seen --pam-only call accepts"
+                )
+    pam_bullet = _doc_bullet(doc_lines, PAM_ONLY_BULLET, errors)
+    if pam_bullet is not None:
+        if COMBINE_CLAUSE not in pam_bullet:
+            errors.append(f'{INSTALL_DOC_PATH} --pam-only bullet has no "{COMBINE_CLAUSE}" clause')
+        elif refusal is not None:
+            clause = pam_bullet.split(COMBINE_CLAUSE, 1)[1]
+            documented = {span for span in BACKTICK_SPAN_RE.findall(clause) if span.startswith("--")}
+            for opt in sorted(refusal - documented):
+                errors.append(
+                    f"{INSTALL_DOC_PATH} --pam-only bullet does not name {opt}, "
+                    "which the install.sh --pam-only refusal message names"
+                )
+            for opt in sorted(documented - refusal):
+                errors.append(
+                    f"{INSTALL_DOC_PATH} --pam-only bullet names {opt}, "
+                    "which the install.sh --pam-only refusal message does not"
+                )
+
+    # (b) --dry-run: the bullet's paired modes == the modes install.sh accepts with --dry-run.
+    paired = {opts[0] for _, opts in calls if "--dry-run" in opts[1:]}
+    for mode, anchor in DRY_RUN_ANCHORED_MODES.items():
+        if anchor not in script:
+            errors.append(f"install.sh has no `{anchor}` line for the {mode} --dry-run row")
+        paired.add(mode)
+    dry_bullet = _doc_bullet(doc_lines, DRY_RUN_BULLET, errors)
+    if dry_bullet is None:
+        return
+    start = dry_bullet.find(DRY_RUN_PAIR_CLAUSE)
+    end = dry_bullet.find(")", start)
+    if start < 0 or end < 0:
+        errors.append(f'{INSTALL_DOC_PATH} --dry-run bullet has no "{DRY_RUN_PAIR_CLAUSE} ...)" clause')
+        return
+    documented = {
+        span
+        for span in BACKTICK_SPAN_RE.findall(dry_bullet[start + len(DRY_RUN_PAIR_CLAUSE) : end])
+        if span.startswith("--")
+    }
+    for mode in sorted(paired - documented):
+        errors.append(
+            f"{INSTALL_DOC_PATH} --dry-run bullet does not pair {mode}, which install.sh accepts with --dry-run"
+        )
+    for mode in sorted(documented - paired):
+        errors.append(
+            f"{INSTALL_DOC_PATH} --dry-run bullet pairs {mode}, which install.sh does not accept with --dry-run"
+        )
+
+
 def check_doc_citations(root: Path, errors: list[str]) -> None:
     """Check docs/development.md cites code by `name` (`path`) anchors, not line numbers.
 
@@ -1522,6 +1644,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_no_bytecode_artifacts(root, errors)
     check_module_docs(root, errors)
     check_docs_tree(root, errors)
+    check_install_option_docs(root, errors)
     check_doc_citations(root, errors)
     return errors
 
