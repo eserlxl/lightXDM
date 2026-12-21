@@ -1788,9 +1788,19 @@ if [[ $doc_rc -ne 0 || "$doc_out" == *"systemd-homed"* ||
   doctor_report+=" autologin-non-homed rc=$doc_rc out=[$doc_out];"
 fi
 
+# enable-autologin.sh finds no keyring rule to warn about here, so the warning must come from the pam_expected
+# that doctor_check_pam shares with doctor_check_boot
+printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$doctor_etc/pam.d/login"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"Autologin: WARN (enabled for testuser while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $CMD_AUTOLOGIN --disable)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" autologin-recorded-keyring rc=$doc_rc out=[$doc_out];"
+fi
+
 # Autologin with no PAM keyring configured: OK for a plain account, WARN for a homed one
 rm -f "$doctor_etc/lightxdm/pam-keyring"
-printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$doctor_etc/pam.d/login"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 doc_homed_rc=0
