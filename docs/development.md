@@ -469,7 +469,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `status_collect_pam` | `show_install_status` | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*` and `show_install_status` locals (`real_user`, `de`); writes `show_install_status`'s `pam_record_kind`, `pam_record_raw`, `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`, `pacnew_waiting` and `pacnew_replaced`; scopes `LOGIN_PATH_*` and `GNOME_PAM_*` local; calls `inspect_gnome_pam_status`, `pam_has_keyring_rule` (`lib/common.sh`), `login_file_replaced_by_package` and `login_pacnew_logged` (`lib/choices.sh`), and `inspect_login_pam_path`, `pam_lines_to_add`, `pam_path_needs_sudo`, `read_pam_file` and `read_pam_state_file` (`lib/pam.sh`) |
 | `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*` local; declares the shared outputs the helpers write; calls `desktop_user` (`lib/owner.sh`), `inspect_shell_hook_status`, `inspect_gpg_setup_status`, `status_collect_choices`, `status_collect_template`, `status_collect_tty1`, `status_collect_dotfiles`, `status_collect_pam`, `status_collect_boot`, `status_reproduce_args`, `status_print_json` and `status_print_prose` |
 
-#### `show_install_status` split (planned)
+#### `show_install_status` split (complete)
 
 Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status`),
 `status_print_json` (`lib/status.sh`, called in `show_install_status`), `status_print_prose`
@@ -501,7 +501,7 @@ calls), the hoisted shared `local` declarations, the six bare collector calls pl
 lines.
 
 - **Why kept in `lib/status.sh`:** Follows the same dynamic-scope pattern as
-  [`run_doctor` check groups (planned)](#run_doctor-check-groups-planned) and the named
+  [`run_doctor` check groups (complete)](#run_doctor-check-groups-complete) and the named
   `install_main` phases in [Wave 6 (complete)](#wave-6-complete). Every collector populates shared
   locals declared in `show_install_status`, and `status_reproduce_args`, `status_print_json`, and
   `status_print_prose` read those locals without re-running probes or changing output. Keeping all
@@ -958,7 +958,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
 | `doctor_check_pam` | `run_doctor` | Reads `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `SESSION_ROOT`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `update_cmd`, `real_user`, `home_wait`, `dm_wait`, `de`, `saved_de`, `fix_de_arg`, `saved_keyring`, `choices_no_keyring`); updates `run_doctor`'s `issues`, `warnings`, `pam_expected`, `keyring_configured` and scratch `diag_msg`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `diag_record_check`, `keyring_predates_password_change`, `pam_has_keyring_rule` (`lib/common.sh`), `login_file_replaced_by_package` and `login_pacnew_logged` (`lib/choices.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), and `inspect_login_pam_path`, `read_pam_file`, `pam_passwordless_auth_before_keyring`, `read_pam_state_file`, `pam_path_needs_sudo`, `pam_lines_to_add`, `builtin_de_keyring_backend`, `pam_restore_hint`, `gnome_pam_restore_cmd` and `keyring_unlock_removed` (`lib/pam.sh`) |
 | `run_doctor` | `run_install_mode` (`install.sh`, `--doctor [--json]`), `run_fix` (`lib/repair.sh`, passes `"" "$target_de"` for repair's selected desktop), `tests/cases/diagnostics.sh`, `tests/cases/diagnostics-cases.sh` | Resets and reads `_DIAG_CHECKS`; reads `HOME` and `DM_STATE_FILE`; declares the locals the groups share; calls its prelude and summary helpers and `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` and `doctor_check_environment` (`doctor_check_choices` handles `Install choices` and `Install state`; `doctor_check_session` handles `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax` and `Session command`; `doctor_check_login_hooks` handles `Shell syntax` and `Login shell auto-start`; `doctor_check_autostart` handles `Auto-start pause` and `Auto-start status`; `doctor_check_dotfiles` handles `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record` and `GPG agent setup`; `doctor_check_pam` handles `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup` and `PAM login`; `doctor_check_boot` handles `getty@tty1.service`, `Display managers`, `systemd checks`, `Autologin` and `Return to shell`; `doctor_check_environment` handles the warn-only `Session wrapper`, `Auto-start delay`, `Crash window` and `lib/checks.sh` environment rows, checking wrapper and crash-window only below a real, searchable `~/.config/lightxdm` and also warning on a present `autostart-delay` under a symlinked `~/.config` or `~/.config/lightxdm`) |
 
-#### `run_doctor` check groups (planned)
+#### `run_doctor` check groups (complete)
 
 Status: `doctor_check_environment` (`lib/doctor.sh`, called in `run_doctor`),
 `doctor_check_autostart` (`lib/doctor.sh`, called in `run_doctor`), `doctor_check_boot`
@@ -1022,10 +1022,10 @@ resolution, `doctor_check_login_hooks`,
     0 existing directives.
 - **Move order:** Smallest, least-coupled groups first (all five zero-output, zero-hoist groups
   before the three state-producing groups); PAM last:
-  1. `doctor_check_environment` (**extracted**, 88-line body, originally 82 lines of
+  1. `doctor_check_environment` (**extracted**, 98-line body, originally 82 lines of
      pre-Move-1 `run_doctor`, called in `run_doctor`) — warn-only (never touches `issues`), 0 downstream
      outputs, 0 hoisted locals, 0 existing directives.
-  2. `doctor_check_autostart` (**extracted**, 72-line body, originally 75 lines of
+  2. `doctor_check_autostart` (**extracted**, 78-line body, originally 75 lines of
      pre-Move-2 `run_doctor`, called in `run_doctor`) — smallest group by line count, 0 downstream outputs,
      0 hoisted locals, reads 7 shared locals (`json_mode`, `install_cmd`, `home_wait`, `de`,
      `expected_mode`, `active_launcher`, `xi`), 3 existing directives.
@@ -1064,11 +1064,11 @@ Nine blank separator lines divide `run_doctor` into these 11 contiguous slots
 | `run_doctor` target resolution | `run_doctor` | 14 | None; sets `saved_de`, `de` (`${2:-$de}`), `fix_de_arg`, `recover_cmd`, `refresh_cmd` and declares `template`, `expected_mode`, `active_launcher`, `wl`, `xi` | Stays in `run_doctor` |
 | `doctor_check_session` | `doctor_check_session` (called in `run_doctor`) | 209-line body | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` | Move 7 (extracted) |
 | `doctor_check_login_hooks` | `doctor_check_login_hooks` (called in `run_doctor`) | 154-line body | `Shell syntax`, `Login shell auto-start` | Move 4 (extracted) |
-| `doctor_check_autostart` | `doctor_check_autostart` (called in `run_doctor`) | 72-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
+| `doctor_check_autostart` | `doctor_check_autostart` (called in `run_doctor`) | 78-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
 | `doctor_check_dotfiles` | `doctor_check_dotfiles` (called in `run_doctor`) | 220-line body | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` | Move 5 (extracted) |
 | `doctor_check_pam` | `doctor_check_pam` (called in `run_doctor`) | 372-line body | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup`, `PAM login` | Move 8 (extracted) |
 | `doctor_check_boot` | `doctor_check_boot` (called in `run_doctor`) | 146-line body (+ `return 0`) | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Autologin`, `Return to shell` | Move 3 (extracted) |
-| `doctor_check_environment` | `doctor_check_environment` (called in `run_doctor`) | 88-line body | `Session wrapper`, `Auto-start delay`, `Crash window`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
+| `doctor_check_environment` | `doctor_check_environment` (called in `run_doctor`) | 98-line body | `Session wrapper`, `Auto-start delay`, `Crash window`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
 | `run_doctor` summary | `run_doctor` | 43 | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` | Stays in `run_doctor` |
 
 #### `run_doctor` dynamic-scope contract
@@ -1269,14 +1269,14 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `fix_print_plan` | `run_fix` | Reads `LOGIN_FILE`, `DM_STATE_FILE` and 24 of `run_fix`'s locals (listed in the contract below); prints the plan, never runs `sudo`; calls `fix_report_xauthority_advice`, `run_recover`, `clear_launch_attempt_counters` (`lib/repair.sh`), `copy_gpg_dotfiles` (`lib/dotfiles.sh`), `apply_shell_hook` (`lib/shell-hooks.sh`), `configure_pam`, `configure_gnome_session_type` (`lib/pam.sh`), `disable_display_managers` and `record_and_disable_unit` (`lib/display-managers.sh`); returns 1 when the preview of the home recovery, the GPG dotfiles, the shell hook, either PAM edit, the enabled display managers or a recorded unit fails, and 0 otherwise (the status of `clear_launch_attempt_counters` is ignored) |
 | `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`, `fix_inspect_systemd_state`, `fix_apply_home`, `fix_apply_xauthority`, `fix_apply_system`, `fix_print_plan` and `inspect_fix_pam_state` |
 
-#### `run_fix` phases (planned)
+#### `run_fix` phases (complete)
 
 Status: `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
 `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`,
 `fix_inspect_systemd_state`, `fix_apply_home`, `fix_apply_xauthority`, `fix_apply_system` and
 `fix_print_plan` are in `lib/repair.sh`, called in `run_fix`.
-All 11 moves are extracted. Line counts below are from `lib/repair.sh` before the split, when
-`run_fix` had 457 lines. After Move 11,
+All 11 moves are extracted. Line counts below are from `lib/repair.sh` after Move 11
+(`run_fix` had 457 lines before the split), where
 `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed
 by `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
 `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles`,
@@ -1299,8 +1299,8 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
 91 lines.
 
 - **Why kept in `lib/repair.sh`:** Follows the same dynamic-scope pattern as
-  [`run_doctor` check groups (planned)](#run_doctor-check-groups-planned),
-  [`show_install_status` split (planned)](#show_install_status-split-planned) and the named
+  [`run_doctor` check groups (complete)](#run_doctor-check-groups-complete),
+  [`show_install_status` split (complete)](#show_install_status-split-complete) and the named
   `install_main` phases in [Wave 6 (complete)](#wave-6-complete). Every inspector populates shared
   locals declared in `run_fix`, and `need_sudo`, `fix_print_plan`, the live no-op and `sudo`
   re-probe blocks, and the three apply phases read those locals without re-running probes or
@@ -1448,8 +1448,8 @@ Xauthority advice blocks):
 | `fix_inspect_xauthority` | `fix_inspect_xauthority` (called in `run_fix`) | 33-line body | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (extracted; `\|\| return $?`) |
 | `run_fix` `need_sudo` | `run_fix` | 6 | Declares and sets `need_sudo` | Stays |
 | `fix_print_plan` | `fix_print_plan` (called in `run_fix`) | 59-line body | None (dry-run stdout only; `if [[ $preview -eq 1 ]]` stays in `run_fix`); hoists 0 | Move 11 (extracted; `\|\| return $?`) |
-| `run_fix` live no-op path | `run_fix` | 11 (~7 post-M2) | Calls `fix_report_xauthority_advice log` and `run_doctor "" "$target_de"`; returns `$healthy_status` | Stays |
-| `run_fix` sudo auth & re-probe | `run_fix` | 25 (~19 post-M1) | Runs `check_root`, `authenticate_sudo`, `inspect_fix_pam_state 0`, and `sudo` DM-state re-probe (calling `fix_collect_extra_dm_units`); updates `FIX_*`, `extra_dm_units`, `need_disable_dms` | Stays |
+| `run_fix` live no-op path | `run_fix` | 7 | Calls `fix_report_xauthority_advice log` and `run_doctor "" "$target_de"`; returns `$healthy_status` | Stays |
+| `run_fix` sudo auth & re-probe | `run_fix` | 19 | Runs `check_root`, `authenticate_sudo`, `inspect_fix_pam_state 0`, and `sudo` DM-state re-probe (calling `fix_collect_extra_dm_units`); updates `FIX_*`, `extra_dm_units`, `need_disable_dms` | Stays |
 | `fix_apply_xauthority` | `fix_apply_xauthority` (called in `run_fix`) | 23-line body | None downstream (`clear_xauthority_locks` writes `run_fix`'s `XAUTH_*`; ends on `fix_report_xauthority_advice log`); hoists 0 | Move 9 (extracted; `\|\| return $?`) |
 | `fix_apply_home` | `fix_apply_home` (called in `run_fix`) | 17-line body | None (`run_recover`, `copy_gpg_dotfiles`, `clear_launch_attempt_counters`, `apply_shell_hook`); hoists 0 | Move 8 (extracted; `\|\| return $?`) |
 | `fix_apply_system` | `fix_apply_system` (called in `run_fix`) | 35-line body | None downstream (updates `need_getty_enable` internally and `display_manager_disabled` via `disable_display_managers`); hoists 0 | Move 10 (extracted; `\|\| return $?`) |
