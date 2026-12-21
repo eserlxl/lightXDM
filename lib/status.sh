@@ -1073,6 +1073,30 @@ status_print_prose() {
   fi
 }
 
+# Collect the reported dotfiles and their sources into show_install_status's arrays through dynamic scope.
+status_collect_dotfiles() {
+  if [[ -n "$session_dotfile" ]]; then
+    dotfile_targets+=("$session_dotfile")
+    dotfile_sources+=("$session_source")
+  else
+    if [[ -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ]]; then
+      dotfile_targets+=("$HOME/.wayland-session")
+      dotfile_sources+=("")
+    fi
+    if [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" || ! ( -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ) ]]; then
+      dotfile_targets+=("$HOME/.xinitrc")
+      dotfile_sources+=("")
+    fi
+  fi
+  dotfile_targets+=("$(gpg_helper_file "$de")")
+  dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
+  local gpg_entry
+  if gpg_entry="$(gpg_autostart_file 2>/dev/null)"; then
+    dotfile_targets+=("$gpg_entry")
+    dotfile_sources+=("$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
+  fi
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1231,26 +1255,7 @@ show_install_status() {
 
   local dotfile_targets=("$HOME/.bash_profile")
   local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
-  if [[ -n "$session_dotfile" ]]; then
-    dotfile_targets+=("$session_dotfile")
-    dotfile_sources+=("$session_source")
-  else
-    if [[ -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ]]; then
-      dotfile_targets+=("$HOME/.wayland-session")
-      dotfile_sources+=("")
-    fi
-    if [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" || ! ( -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ) ]]; then
-      dotfile_targets+=("$HOME/.xinitrc")
-      dotfile_sources+=("")
-    fi
-  fi
-  dotfile_targets+=("$(gpg_helper_file "$de")")
-  dotfile_sources+=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
-  local gpg_entry
-  if gpg_entry="$(gpg_autostart_file 2>/dev/null)"; then
-    dotfile_targets+=("$gpg_entry")
-    dotfile_sources+=("$SCRIPT_DIR/dotfiles/lightxdm-gpg-agent-tty.desktop")
-  fi
+  status_collect_dotfiles
 
   local pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then

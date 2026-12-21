@@ -460,24 +460,26 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `status_reproduce_args` | `show_install_status` | Reads `HOME` and `show_install_status` locals (`real_user`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_STATE`, `GPG_SETUP_STATUS_STATE`, `GPG_SETUP_STATUS_SSH`, `GPG_SETUP_STATUS_BACKEND`, `choices_kind`, `de`, `session_journal`, `autostart_delay`, `crash_window_setting`, `pacnew_replaced`, `autologin_out`); writes `show_install_status`'s `reproduce_text` and `reproduce_args`; sets subshell `UPDATE_RESTORE_PAM` (carries `SC2034`) and `shared_login=0` for non-owners; calls `inspect_machine_owner`, `login_actor_uid` and `machine_owner_matches` (`lib/common.sh`) and `saved_install_args` (`lib/choices.sh`) |
 | `status_print_json` | `show_install_status` | Reads `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE` and 49 `show_install_status` locals (shell-hook, GPG, choices/pending, template, tty1, dotfiles, PAM, boot, and `reproduce_args`); scopes `DOTFILE_STATUS_*` local; calls `autologin_note_needs_root`, `inspect_dotfile_status`, and `json_str`/`json_str_or_null` (`lib/common.sh`) |
 | `status_print_prose` | `show_install_status` | Reads `HOME`, `PAM_KEYRING_STATE`, `LOGIN_FILE`, `DM_STATE_FILE` and 38 `show_install_status` locals (shell-hook, GPG, choices/pending, template, tty1, dotfiles, PAM, boot, and `reproduce_text`); calls `dotfile_status_line` and `script_cmd` (`lib/common.sh`) |
-| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`), `recorded_dm_units` and `first_invalid_dm_record_unit` (`lib/display-managers.sh`) |
+| `status_collect_dotfiles` | `show_install_status` | Reads `HOME`, `SCRIPT_DIR` and `show_install_status` locals (`de`, `session_dotfile`, `session_source`); writes `show_install_status`'s `dotfile_targets` and `dotfile_sources`; calls `gpg_helper_file` and `gpg_autostart_file` (`lib/dotfiles.sh`) |
+| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_dotfiles`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`), `recorded_dm_units` and `first_invalid_dm_record_unit` (`lib/display-managers.sh`) |
 
 #### `show_install_status` split (planned)
 
 Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status`),
-`status_print_json` (`lib/status.sh`, called in `show_install_status`) and `status_print_prose`
-(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–3); the
-remaining six helpers below remain planned. Line counts below are from `lib/status.sh` after
-Move 3 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
-`status_reproduce_args`, `status_print_json`, `status_print_prose`, and the 304-line
-`show_install_status`); re-check line counts before implementing
+`status_print_json` (`lib/status.sh`, called in `show_install_status`), `status_print_prose`
+(`lib/status.sh`, called in `show_install_status`) and `status_collect_dotfiles`
+(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–4); the
+remaining five helpers below remain planned. Line counts below are from `lib/status.sh` after
+Move 4 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
+`status_reproduce_args`, `status_print_json`, `status_print_prose`, `status_collect_dotfiles`, and
+the 285-line `show_install_status`); re-check line counts before implementing
 each remaining move (every extraction inserts a function above `show_install_status` and shrinks
 `show_install_status`).
 
 Splits `show_install_status` into nine named helper functions kept in `lib/status.sh` —
 the extracted `status_reproduce_args` (the Reproduce builder), `status_print_json` (the JSON
 printer) and `status_print_prose` (the prose printer), and six inline collectors (`status_collect_choices`,
-`status_collect_template`, `status_collect_tty1`, `status_collect_dotfiles`, `status_collect_pam`,
+`status_collect_template`, `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
 and `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
 defined right before `show_install_status` (after `crash_window_state`).
@@ -562,7 +564,7 @@ lines.
   - `status_collect_choices`: 2 (`SC2034` on `SAVED_CHOICES_*` and on
     `INSTALL_PENDING_*`).
   - `status_reproduce_args` (extracted): 1 (`SC2034` in `status_reproduce_args` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
-  - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles`,
+  - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles` (extracted),
     `status_collect_template`, `status_collect_boot`, `status_collect_tty1`, `status_collect_pam`:
     0 existing directives.
 - **Move order:** `status_reproduce_args` first, then the JSON printer, then the prose printer,
@@ -578,9 +580,10 @@ lines.
   3. `status_print_prose` (**extracted**, 109-line body, originally lines of
      pre-Move-3 `show_install_status`, called in `show_install_status`) — read-only prose printer; 0 hoisted locals;
      reads 38 shared locals; 3 private scratch locals; 0 directives.
-  4. `status_collect_dotfiles` (22 lines) — smallest inline collector; reads 3 shared
+  4. `status_collect_dotfiles` (**extracted**, 20-line body, originally 22 lines of
+     pre-Move-4 `show_install_status`, called in `show_install_status`) — smallest inline collector; reads 3 shared
      locals (`de`, `session_dotfile`, `session_source`); hoists 2 arrays (`dotfile_targets`,
-     `dotfile_sources`); 1 private scratch local (`gpg_entry`); 0 directives.
+     `dotfile_sources`) into `show_install_status`; 1 private scratch local (`gpg_entry`); 0 directives.
   5. `status_collect_template` (25 lines) — reads 1 shared local (`de`); hoists 5
      scalars (`template`, `template_source`, `template_text`, `session_dotfile`, `session_source`);
      0 private scratch locals; 0 directives; ends with explicit `return 0` for the `session_source` trap above.
@@ -606,7 +609,9 @@ lines.
 Eleven blank separator lines and the closing brace divide `show_install_status` into these 12
 contiguous slots (`status_reproduce_args` is now its own function, called in `show_install_status`
 after the hoisted `reproduce_text` and `reproduce_args`; `status_print_json` is now its own function,
-called inside the `json_mode` wrapper; `status_print_prose` is now its own function, called last):
+called inside the `json_mode` wrapper; `status_print_prose` is now its own function, called last;
+`status_collect_dotfiles` is now its own function, called after the hoisted `dotfile_targets` and
+`dotfile_sources`):
 
 | Block / function | Current location | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
@@ -616,7 +621,7 @@ called inside the `json_mode` wrapper; `status_print_prose` is now its own funct
 | Collector 3: `status_collect_choices` | `show_install_status` | 61 | `install-choices`: `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending`: `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034`) | Move 8 |
 | Collector 4: `status_collect_template` | `show_install_status` | 25 | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source` | Move 5 (+ explicit `return 0`) |
 | Collector 5: `status_collect_tty1` | `show_install_status` | 48 | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip` | Move 7 |
-| Collector 6: `status_collect_dotfiles` | `show_install_status` | 22 | `dotfile_targets` (array), `dotfile_sources` (array) | Move 4 |
+| Collector 6: `status_collect_dotfiles` | `status_collect_dotfiles` (called in `show_install_status`) | 20-line body | `dotfile_targets` (array), `dotfile_sources` (array); both hoisted in `show_install_status` | Move 4 (extracted) |
 | Collector 7: `status_collect_pam` | `show_install_status` | 75 | Keyring record: `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME: `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew`: `pacnew_waiting`, `pacnew_replaced` | Move 9 |
 | Collector 8: `status_collect_boot` | `show_install_status` | 38 | `getty@tty1.service`: `getty_state`; disabled DMs: `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin: `autologin_out` | Move 6 |
 | `status_reproduce_args` | `status_reproduce_args` (called in `show_install_status`) | 56-line body | `reproduce_text`, `reproduce_args` (array; hoisted in `show_install_status`) | Move 1 (extracted) |
@@ -625,12 +630,12 @@ called inside the `json_mode` wrapper; `status_print_prose` is now its own funct
 
 #### `show_install_status` dynamic-scope contract
 
-`show_install_status`, `status_reproduce_args`, `status_print_json`, and `status_print_prose`
-together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
+`show_install_status`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, and
+`status_collect_dotfiles` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
 once in `status_print_json` and once in `status_print_prose`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude,
-2 hoisted into `show_install_status` in Move 1, plus 52 remaining to
-hoist across Moves 4–9). Every shared local has a single owning collector/prelude/builder; none of the
+2 hoisted into `show_install_status` in Move 1 and 2 in Move 4, plus 50 remaining to
+hoist across Moves 5–9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
@@ -741,8 +746,8 @@ for all 71 shared locals below:
 | `recent_count_30s` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_collect_tty1`, `status_print_json` |
 | `recent_count` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
 | `kernel_skip` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `dotfile_targets` (array) | `show_install_status` (**hoist in Move 4**) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
-| `dotfile_sources` (array) | `show_install_status` (**hoist in Move 4**) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
+| `dotfile_targets` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
+| `dotfile_sources` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
 | `pam_record_kind` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
 | `pam_record_raw` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_json` |
 | `pam_record_state` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_prose` |
@@ -830,7 +835,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Development: Re-check line numbers; move lib/status.sh:1261-1369 unchanged into `status_print_prose` defined before `show_install_status` and call `status_print_prose` bare at the end of `show_install_status`. In docs/development.md, add a `status_print_prose` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_print_prose` on `dotfile_status_line` (`lib/status.sh`) and `script_cmd` (`lib/common.sh`), and mark this item done.
   - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` prose cases, pinned by tests/cases/cli.sh (:171-1172 full prose matrix including fresh, symlinked `~/.config`, active GNOME, `.pacnew` command wording, `--no-keyring`, GNOME other-user, unreadable PAM/state, shell hooks, GPG, session-journal; :1175-1378 `status_install_pending_case`; :3453-3569 marker/kernel-skip/invalid-DM prose; :3885-4001 runtime attempts prose; :7700-8119 `crash_window_cli_case`), tests/cases/diagnostics.sh (:5762, :5786, :6069 symlinked `HOME`/`XDG_STATE_HOME`; :6532-7066 state-path & bad-`de` prose; :8740-8957, :9753-10243 Reproduce prose), tests/cases/sessions.sh (:1476-1770 delay, return-to-shell, session-wrapper prose), tests/cases/home-files.sh (:245-302 shell hooks; :4649-4871 PAM prose), tests/cases/login.sh (:3687-4014 GPG prose), and tests/cases/packages.sh (:4050-4107 DM `not-found` prose; :4739-4778 launcher `--status`); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract status_collect_dotfiles inside lib/status.sh
+- [x] Extract status_collect_dotfiles inside lib/status.sh
   - Mode: code
   - Rationale: Extracts the smallest inline collector first (22 lines, 2 hoisted array locals, 0 directives).
   - Evidence: lib/status.sh:1227-1248 (22 lines) reads `de`, `session_dotfile`, `session_source`, `HOME` and `SCRIPT_DIR`, builds `dotfile_targets` (:1227..:1246) and `dotfile_sources` (:1228..:1247) read by `status_print_json` and `status_print_prose`, keeps `gpg_entry` (:1244) private, and ends on a `0`-status `if`/`fi` (:1245-1248); zero directives.
@@ -2244,9 +2249,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `dotfile_unchanged` | `update_dotfile`, `run_doctor` (`lib/doctor.sh`), `tests/cases/diagnostics-paths.sh` | None directly (calls `dotfile_match_state`, and `home_target_parent_is_safe` in `lib/paths.sh`) |
 | `update_dotfile` | `copy_dotfile` | None directly (calls `dotfile_installed_before`, `dotfile_unchanged`, `preserve_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` in `lib/paths.sh`, and `script_cmd`, `log` in `lib/common.sh`) |
 | `copy_dotfile` | `copy_gpg_dotfiles`, `copy_dotfiles`, `tests/cases/diagnostics-paths.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`; calls `update_dotfile`, `preserve_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
-| `gpg_autostart_file` | `dotfile_update_targets`, `copy_dotfiles`, `run_dotfile_updates`, `show_install_status` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`, `HOME`; calls `_normalize_abs_dir_path` (`install.sh`), `log` (`lib/common.sh`) |
+| `gpg_autostart_file` | `dotfile_update_targets`, `copy_dotfiles`, `run_dotfile_updates`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`, `HOME`; calls `_normalize_abs_dir_path` (`install.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_targets` | `run_dotfile_updates`, `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`; writes caller array via nameref `result` (`$1`); calls `gpg_autostart_file`, and `home_target_parent_is_safe` (`lib/paths.sh`) |
-| `gpg_helper_file` | `copy_dotfiles`, `show_install_status` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
+| `gpg_helper_file` | `copy_dotfiles`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
 | `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/install-options.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/state-and-owner.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/update-and-pam-only.sh` (`tests/run.sh`, `tests/cases/{install-options,login,packages,sessions,templates-and-keyring,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_needs_preservation` | `preserve_pending_dotfile`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
