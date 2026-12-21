@@ -3075,6 +3075,86 @@ else
 fi
 rm -rf "$TMP_DIR/mode_cmd_write_errors"
 
+# --- --update: a stderr write error aborts before sudo -v (install_main's errexit-sensitive hand-off) ---
+update_sudo_write_error_case() (
+  local root="$TMP_DIR/update_sudo_write_errors"
+  local state="$root/home/.local/state/lightxdm"
+  local label="" before="" rc=0
+  local -a labels=()
+
+  rm -rf -- "$root"
+  mkdir -p "$state" "$root/pam" "$root/bin"
+  printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$state/install-choices"
+  printf 'auth       include      system-local-login\n' >"$root/pam/login"
+  chmod 000 "$root/pam/login"
+  cat >"$root/bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$root/sudo.log"
+exit 1
+EOF
+  chmod +x "$root/bin/sudo"
+
+  update_run() {
+    env -u SHELLOPTS -u SUDO_USER HOME="$root/home" PATH="$root/bin:$PATH" LOGIN_FILE="$root/pam/login" \
+      PAM_KEYRING_STATE="$root/pam/missing-keyring" PAM_LOGIN_BASE_STATE="$root/pam/missing-login-base" \
+      bash "$REPO_ROOT/install.sh" --update </dev/null >/dev/null
+  }
+  fixture_snapshot() {
+    find "$root/home" "$root/pam" -printf "%P %m %s %T@\n" | LC_ALL=C sort
+  }
+
+  # a) Control: stderr writable, so the probe logs and calls the failing sudo -v stub.
+  : >"$root/sudo.log"
+  before="$(fixture_snapshot)"
+  rc=0
+  update_run 2>"$root/ok.err" || rc=$?
+  if [[ $rc -ne 1 ]] || ! grep -qx -- '-v' "$root/sudo.log" ||
+    ! grep -Fq "Requesting sudo credentials upfront (sudo -v)..." "$root/ok.err" ||
+    ! grep -Fq "Failed to authenticate with sudo" "$root/ok.err"; then
+    printf 'update control did not reach sudo -v: rc=%d sudo=[%s] err=[%s]\n' "$rc" "$(cat -- "$root/sudo.log")" "$(cat -- "$root/ok.err")"
+    return 1
+  fi
+  if [[ "$(fixture_snapshot)" != "$before" ]]; then
+    echo "--update changed the fixture with stderr writable"
+    return 1
+  fi
+
+  # b) stderr on /dev/full and c) stderr closed: the probe's first log line fails, so sudo -v never runs.
+  [[ ! -w /dev/full ]] || labels+=("on /dev/full")
+  labels+=("closed")
+  for label in "${labels[@]}"; do
+    : >"$root/sudo.log"
+    before="$(fixture_snapshot)"
+    rc=0
+    if [[ "$label" == closed ]]; then
+      update_run 2>&- || rc=$?
+    else
+      update_run 2>/dev/full || rc=$?
+    fi
+    if [[ $rc -eq 0 ]]; then
+      echo "--update exited 0 with stderr $label"
+      return 1
+    fi
+    if [[ -s "$root/sudo.log" ]]; then
+      echo "sudo -v ran with stderr $label"
+      return 1
+    fi
+    if [[ "$(fixture_snapshot)" != "$before" ]]; then
+      echo "--update changed the fixture with stderr $label"
+      return 1
+    fi
+  done
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "install.sh --update stderr write-error before sudo -v (needs a non-root user)"
+elif update_sudo_out="$(update_sudo_write_error_case 2>&1)"; then
+  pass "install.sh --update aborts before sudo -v when stderr is closed or on /dev/full and changes no fixture file"
+else
+  fail "install.sh --update stderr write-error before sudo -v (output=$update_sudo_out)"
+fi
+[[ ! -e "$TMP_DIR/update_sudo_write_errors/pam/login" ]] || chmod 600 "$TMP_DIR/update_sudo_write_errors/pam/login"
+rm -rf "$TMP_DIR/update_sudo_write_errors"
+
 # --- Uninstall preview: missing-login residual keyring warning, checked producer/comparison failures, and normal controls ---
 uninstall_pam_preview_checked_plan_case() (
   local root="$TMP_DIR/uninstall_pam_preview_checked"
