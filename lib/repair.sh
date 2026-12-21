@@ -414,6 +414,20 @@ fix_collect_extra_dm_units() {
   done < <(recorded_dm_units "$dm_state_content")
 }
 
+# The advice can be empty when the file changed since the inspection; that is no failure, so this always
+# returns 0.
+fix_report_xauthority_advice() {
+  local mode="${1:-log}" xauth_advice=""
+  [[ $xauth_has_unrepairable -eq 1 ]] || return 0
+  check_xauthority xauth_advice || true
+  if [[ "$mode" == print ]]; then
+    [[ -n "$xauth_advice" ]] && printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"
+  else
+    [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
+  fi
+  return 0
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -696,13 +710,7 @@ run_fix() {
       printf -v q_locks ' %q' "${XAUTH_STALE_LOCKS[@]}"
       printf 'Xauthority: recheck stale lock(s) before removal:%s\n' "$q_locks"
     fi
-    if [[ $xauth_has_unrepairable -eq 1 ]]; then
-      local xauth_advice=""
-      check_xauthority xauth_advice || true
-      if [[ -n "$xauth_advice" ]]; then
-        printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"
-      fi
-    fi
+    fix_report_xauthority_advice print
     if [[ $need_home_recover -eq 1 ]]; then
       run_recover "$target_de" 1 "$need_shell_hook" || return 1
     else
@@ -745,11 +753,7 @@ run_fix() {
   fi
 
   if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
-    if [[ $xauth_has_unrepairable -eq 1 ]]; then
-      local xauth_advice=""
-      check_xauthority xauth_advice || true
-      [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
-    fi
+    fix_report_xauthority_advice log
     log "Nothing to fix for $target_de; verifying with doctor..."
     local healthy_status=0
     run_doctor "" "$target_de" || healthy_status=$?
@@ -797,11 +801,7 @@ run_fix() {
       chmod -h 600 -- "$xauth_file" || return 1
     fi
   fi
-  if [[ $xauth_has_unrepairable -eq 1 ]]; then
-    local xauth_advice=""
-    check_xauthority xauth_advice || true
-    [[ -n "$xauth_advice" ]] && log "Xauthority: manual action needed — $xauth_advice"
-  fi
+  fix_report_xauthority_advice log
 
   if [[ $need_home_recover -eq 1 ]]; then
     run_recover "$target_de" 0 "$need_shell_hook" || return 1

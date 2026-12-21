@@ -4625,6 +4625,19 @@ EOF
     fix_report+=" xauth-chown-live rc=$fx_rc chown_log=[$(cat "$fix_xauth_chown_log")] out=[$fx_out];"
   fi
 
+  # The problem can be gone by the time check_xauthority looks again (a writer finished): with no advice left, the
+  # shared helper prints nothing and still returns 0, or its last test would fail the whole --fix run.
+  for fx_advice_mode in log print; do
+    fx_rc=0
+    # shellcheck disable=SC2016 # $1 and $2 expand inside the inner bash -c
+    fx_out="$(HOME="$fix_home" bash -c 'source "$1/install.sh"; check_xauthority() { return 1; }; xauth_has_unrepairable=1; fix_report_xauthority_advice "$2"; echo reached' \
+      _ "$REPO_ROOT" "$fx_advice_mode" 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || "$fx_out" != reached ]]; then
+      fix_ok=0
+      fix_report+=" xauth-advice-empty-$fx_advice_mode rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+
   # 11e. Directories, symlinks to other files, and non-regular/symlink lock files are left alone with check_xauthority's advice
   reset_fix_fixture i3
   mkdir -p "$fix_home/.Xauthority"
