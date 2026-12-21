@@ -3496,7 +3496,8 @@ for fx_getty in not-found masked; do
   printf '1\n' >"$fix_sddm_file"
   fx_rc=0
   fx_out="$(FIX_UNMASK_RESULT=not-found run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
-  if [[ $fx_rc -ne 1 || "$fx_out" != *"getty@tty1.service: not-found"* || "$(cat "$fix_sddm_file")" != 1 ]]; then
+  if [[ $fx_rc -ne 1 || "$fx_out" != *"getty@tty1.service: not-found"* || "$fx_out" == *"Doctor: "* ||
+    "$(cat "$fix_sddm_file")" != 1 ]]; then
     fix_ok=0
     fix_report+=" [handover with getty $fx_getty: rc=$fx_rc, output=$fx_out]"
   fi

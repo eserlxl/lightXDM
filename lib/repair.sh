@@ -712,6 +712,44 @@ fix_apply_xauthority() {
   fix_report_xauthority_advice log
 }
 
+fix_apply_system() {
+  if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
+    configure_pam "$target_de" 0 "${FIX_PAM_BACKEND:-gnome}" || return 1
+  fi
+  if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
+    configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
+  fi
+  if [[ $need_getty_unmask -eq 1 ]]; then
+    log "Unmasking getty@tty1.service..."
+    sudo systemctl unmask getty@tty1.service || return 1
+    local getty_state="" getty_detail=""
+    if ! tty1_getty_ready getty_state getty_detail; then
+      if [[ "$getty_state" != disabled ]]; then
+        log "getty@tty1.service: $getty_state — $getty_detail"
+        return 1
+      fi
+      need_getty_enable=1
+    fi
+  fi
+  if [[ $need_getty_enable -eq 1 ]]; then
+    log "Enabling getty@tty1.service..."
+    sudo systemctl enable getty@tty1.service || return 1
+  fi
+  if [[ $need_disable_dms -eq 1 ]]; then
+    # The repair or privileged state-file probe may have changed what the preview could verify.
+    check_tty1_getty || return 1
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      disable_display_managers 0 || return 1
+    fi
+    local dm_unit=""
+    for dm_unit in "${extra_dm_units[@]}"; do
+      if [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+        record_and_disable_unit "$dm_unit" 0 || return 1
+      fi
+    done
+  fi
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -855,41 +893,7 @@ run_fix() {
 
   fix_apply_home || return $?
 
-  if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
-    configure_pam "$target_de" 0 "${FIX_PAM_BACKEND:-gnome}" || return 1
-  fi
-  if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
-    configure_gnome_session_type "$target_de" "$real_user" 0 1 || return 1
-  fi
-  if [[ $need_getty_unmask -eq 1 ]]; then
-    log "Unmasking getty@tty1.service..."
-    sudo systemctl unmask getty@tty1.service || return 1
-    local getty_state="" getty_detail=""
-    if ! tty1_getty_ready getty_state getty_detail; then
-      if [[ "$getty_state" != disabled ]]; then
-        log "getty@tty1.service: $getty_state — $getty_detail"
-        return 1
-      fi
-      need_getty_enable=1
-    fi
-  fi
-  if [[ $need_getty_enable -eq 1 ]]; then
-    log "Enabling getty@tty1.service..."
-    sudo systemctl enable getty@tty1.service || return 1
-  fi
-  if [[ $need_disable_dms -eq 1 ]]; then
-    # The repair or privileged state-file probe may have changed what the preview could verify.
-    check_tty1_getty || return 1
-    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
-      disable_display_managers 0 || return 1
-    fi
-    local dm_unit=""
-    for dm_unit in "${extra_dm_units[@]}"; do
-      if [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
-        record_and_disable_unit "$dm_unit" 0 || return 1
-      fi
-    done
-  fi
+  fix_apply_system || return $?
 
   local doctor_status=0
   run_doctor "" "$target_de" || doctor_status=$?
