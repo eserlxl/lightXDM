@@ -190,7 +190,7 @@ authenticate_sudo() {
   if [[ $non_interactive -eq 1 ]]; then
     sudo() { command sudo -n "$@"; }
   fi
-  log "Requesting sudo credentials upfront (sudo -v)..."
+  log "Requesting sudo credentials upfront (sudo -v)..." || exit 1
   if ! sudo -v; then
     log "ERROR: Failed to authenticate with sudo. Exiting."
     if ! grep -qx wheel < <(id -nG "$real_user" | tr ' ' '\n'); then

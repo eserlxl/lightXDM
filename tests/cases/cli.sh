@@ -3155,6 +3155,69 @@ fi
 [[ ! -e "$TMP_DIR/update_sudo_write_errors/pam/login" ]] || chmod 600 "$TMP_DIR/update_sudo_write_errors/pam/login"
 rm -rf "$TMP_DIR/update_sudo_write_errors"
 
+# --- authenticate_sudo: a stderr write error stops before sudo -v even under || (run_fix, run_login_mode) ---
+auth_sudo_write_error_case() (
+  local root="$TMP_DIR/auth_sudo_write_errors"
+  local label="" n="" want="" rc=0
+  local -a labels=()
+
+  rm -rf -- "$root"
+  mkdir -p "$root/bin"
+  cat >"$root/bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$root/sudo.log"
+exit 1
+EOF
+  chmod +x "$root/bin/sudo"
+
+  # The call sits under || so errexit is off inside it, as in run_fix and run_login_mode; f gets the
+  # script arguments so its $2 and $3 are the fixture root and the non-interactive flag.
+  auth_run() {
+    env -u SHELLOPTS PATH="$root/bin:$PATH" bash -c \
+      'source "$1/install.sh"; f() { authenticate_sudo "$3" testuser; echo continued >>"$2/continued"; }; f "$@" || :' \
+      _ "$REPO_ROOT" "$root" "$1" </dev/null >/dev/null
+  }
+
+  [[ ! -w /dev/full ]] || labels+=("on /dev/full")
+  labels+=("closed")
+  for n in 0 1; do
+    want="-v"
+    [[ $n -eq 0 ]] || want="-n -v"
+    # a) Control: stderr writable, so the probe logs and calls the failing sudo -v stub.
+    : >"$root/sudo.log"
+    rm -f -- "$root/continued"
+    rc=0
+    auth_run "$n" 2>"$root/ok.err" || rc=$?
+    if [[ $rc -ne 1 ]] || ! grep -qxF -- "$want" "$root/sudo.log" || [[ -e "$root/continued" ]]; then
+      printf 'non_interactive=%s control did not stop at sudo %s: rc=%d sudo=[%s] err=[%s]\n' "$n" "$want" "$rc" "$(cat -- "$root/sudo.log")" "$(cat -- "$root/ok.err")"
+      return 1
+    fi
+    # b) stderr on /dev/full and c) stderr closed: the first log line fails, so sudo -v never runs.
+    for label in "${labels[@]}"; do
+      : >"$root/sudo.log"
+      rm -f -- "$root/continued"
+      rc=0
+      if [[ "$label" == closed ]]; then
+        auth_run "$n" 2>&- || rc=$?
+      else
+        auth_run "$n" 2>/dev/full || rc=$?
+      fi
+      if [[ $rc -eq 0 || -s "$root/sudo.log" || -e "$root/continued" ]]; then
+        printf 'non_interactive=%s stderr %s: rc=%d sudo=[%s] continued=%s\n' "$n" "$label" "$rc" "$(cat -- "$root/sudo.log")" "$([[ -e "$root/continued" ]] && echo yes || echo no)"
+        return 1
+      fi
+    done
+  done
+)
+if [[ $EUID -eq 0 ]]; then
+  skip "authenticate_sudo stderr write-error before sudo -v (needs a non-root user)"
+elif auth_sudo_out="$(auth_sudo_write_error_case 2>&1)"; then
+  pass "authenticate_sudo stops before sudo -v when stderr is closed or on /dev/full, even under ||"
+else
+  fail "authenticate_sudo stderr write-error before sudo -v: $auth_sudo_out"
+fi
+rm -rf "$TMP_DIR/auth_sudo_write_errors"
+
 # --- Uninstall preview: missing-login residual keyring warning, checked producer/comparison failures, and normal controls ---
 uninstall_pam_preview_checked_plan_case() (
   local root="$TMP_DIR/uninstall_pam_preview_checked"

@@ -185,6 +185,28 @@ Hand-kept places to check when adding an install option:
   guard that fits no row needs that function's table updated in the same commit. The `--dry-run`
   modifier list ("apply as usual") stays hand-maintained.
 
+## Privilege boundaries
+
+The rules the privilege audit checked, each with what pins it:
+
+- **Shell scripts under sudo:** `machine_login_is_fresh` (`lib/owner.sh`) and
+  `legacy_pam_backup_candidate` (`lib/pam.sh`) pass a single-quoted script to `sudo sh -c` and
+  hand every value in as a positional argument; there is no other `sudo sh -c`, `sudo bash -c` or
+  `eval` as root.
+- **`authenticate_sudo` (`install.sh`):** it uses `sudo -n` under `--non-interactive` and runs no
+  `sudo -v` after a failed stderr write, which covers `run_fix` (`lib/repair.sh`),
+  `run_login_mode` (`lib/login-mode.sh`) and `claim_install_owner` (`lib/owner.sh`) (pinned by
+  `auth_sudo_write_error_case` and `update_sudo_write_error_case` in `tests/cases/cli.sh`).
+- **Refusals run no sudo:** an exclusive-mode refusal stops before any sudo call (pinned by
+  `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`)).
+- **Repeated flags:** the six `argument_count` modes refuse a repeated flag on purpose (see
+  "Untouched guards" below).
+- **Root state files:** they are published by same-directory staging (`publish_pam_state_file`
+  (`lib/pam.sh`), `write_machine_owner` (`lib/owner.sh`), `record_disabled_unit`
+  (`lib/display-managers.sh`)).
+- **VM directory:** it stays private (`prepare_vm_dir` (`tests/qemu-arch.sh`)); `pkgcache` inside
+  it is 0777 by design (pinned by `test_qemu_image_cache` (`tests/cases/packages.sh`)).
+
 ## Project Structure
 ```
 lightXDM/
@@ -3218,11 +3240,12 @@ why the shared path and fenced-block helpers stay in `install.sh`.
           declares `local dotfile_updates_status=0`, runs
           `run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?`,
           and returns `"$dotfile_updates_status"`.
-      - **Known limit (not changed):** `--update` no longer has this gap, but `run_fix`
-        (`lib/repair.sh`) and `run_login_mode` (`lib/login-mode.sh`) still call
-        `authenticate_sudo` under `run_install_mode`'s `|| mode_rc=$?`, so with stderr closed they
-        continue past a failed `log` call instead of aborting under `set -e` (kept for the Phase 6
-        privilege audit).
+      - **Closed in `authenticate_sudo`:** `run_fix` (`lib/repair.sh`) and `run_login_mode`
+        (`lib/login-mode.sh`) call `authenticate_sudo` under `run_install_mode`'s
+        `|| mode_rc=$?`, where `set -e` is off; `authenticate_sudo` (`install.sh`) itself now
+        exits 1 when its first `log` line fails, so no caller reaches `sudo -v` after a failed
+        stderr write, whatever its errexit context (pinned by `auth_sudo_write_error_case` in
+        `tests/cases/cli.sh`).
     - `*` (**unexpected dispatch result; fail closed**): the final `*)` arm logs
       `ERROR: Unexpected install-mode dispatch result: $mode_dispatch` and returns
       nonzero (`"$mode_dispatch"` when in `1..255`, otherwise `1`) before any
