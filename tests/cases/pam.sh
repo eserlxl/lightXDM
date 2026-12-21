@@ -1913,3 +1913,88 @@ else
   fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
 fi
 rm -rf -- "$pam_tp_dir"
+
+# Root state files go through publish_pam_state_file: a failed write keeps the old file and leaves no staging file,
+# and a first write creates the directory 0755 and the file 0644 under any umask. The three state paths are readonly
+# once install.sh is sourced, so each call runs in its own child shell; each row has its own login file.
+pam_pub_dir="$TMP_DIR/pam_publish"
+pam_pub_bin="$pam_pub_dir/bin"
+mkdir -p "$pam_pub_bin"
+cat >"$pam_pub_bin/install" <<'STUB'
+#!/usr/bin/env bash
+# Truncate a target inside the row's state directory and fail, as a full disk would; run the real install otherwise.
+if [[ "${!#}" == "$PAM_PUB_FAIL_DIR"/* ]]; then
+  : >"${!#}"
+  exit 1
+fi
+exec "$PAM_PUB_REAL_INSTALL" "$@"
+STUB
+chmod +x "$pam_pub_bin/install"
+pam_pub_real_install="$(command -v install)"
+# Run "${@:3}" after sourcing install.sh, with row $1's state paths and $2 first in PATH.
+pam_pub_run() {
+  local row="$1" path_dir="$2"
+  shift 2
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env PAM_KEYRING_STATE="$row/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$row/lightxdm/pam-login-base" \
+    GNOME_SESSION_TYPE_DEST="$row/lightxdm/gnome-session-type.conf" LOGIN_FILE="$row/login" \
+    PAM_PUB_FAIL_DIR="$row/lightxdm" PAM_PUB_REAL_INSTALL="$pam_pub_real_install" PATH="$path_dir:$PATH" \
+    bash -c 'source "$1/install.sh" && "${@:2}"' _ "$REPO_ROOT" "$@"
+}
+
+# Row A: the install stub fails every write into the state directory after truncating its target.
+pam_pub_a="$pam_pub_dir/a"
+mkdir -p "$pam_pub_a/lightxdm"
+chmod 755 "$pam_pub_a/lightxdm"
+printf 'kwallet\n' >"$pam_pub_a/lightxdm/pam-keyring"
+printf 'old-sum\n' >"$pam_pub_a/lightxdm/pam-login-base"
+printf '# old session type\n' >"$pam_pub_a/lightxdm/gnome-session-type.conf"
+chmod 644 "$pam_pub_a/lightxdm/pam-keyring" "$pam_pub_a/lightxdm/pam-login-base" "$pam_pub_a/lightxdm/gnome-session-type.conf"
+pam_pub_a_rcs=""
+write_stock_login "$pam_pub_a/login"
+pam_pub_rc=0
+pam_pub_run "$pam_pub_a" "$pam_pub_bin" configure_pam gnome >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_a_rcs+=" pam=$pam_pub_rc"
+pam_pub_rc=0
+UPDATE_LOGIN_SUM=new-sum pam_pub_run "$pam_pub_a" "$pam_pub_bin" record_login_base >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_a_rcs+=" base=$pam_pub_rc"
+write_stock_login "$pam_pub_a/login"
+pam_pub_rc=0
+pam_pub_run "$pam_pub_a" "$pam_pub_bin" configure_gnome_session_type gnome testuser >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_a_rcs+=" gnome=$pam_pub_rc"
+pam_pub_a_left="$(find "$pam_pub_a/lightxdm" -name '.lightxdm-state.*')"
+if [[ "$pam_pub_a_rcs" != *=0* && -z "$pam_pub_a_left" ]] &&
+  cmp -s -- "$pam_pub_a/lightxdm/pam-keyring" <(printf 'kwallet\n') &&
+  cmp -s -- "$pam_pub_a/lightxdm/pam-login-base" <(printf 'old-sum\n') &&
+  cmp -s -- "$pam_pub_a/lightxdm/gnome-session-type.conf" <(printf '# old session type\n'); then
+  pass "root state files keep their old content and leave no staging file when the write fails"
+else
+  fail "root state files keep their old content: rc=$pam_pub_a_rcs left=$pam_pub_a_left keyring=$(cat -- "$pam_pub_a/lightxdm/pam-keyring") base=$(cat -- "$pam_pub_a/lightxdm/pam-login-base") gnome=$(cat -- "$pam_pub_a/lightxdm/gnome-session-type.conf")"
+fi
+
+# Row B: no state directory yet, umask 077 and the real install.
+pam_pub_b="$pam_pub_dir/b"
+mkdir -p "$pam_pub_b"
+pam_pub_b_rcs=""
+write_stock_login "$pam_pub_b/login"
+pam_pub_rc=0
+(umask 077 && pam_pub_run "$pam_pub_b" "$STUB_BIN" configure_pam gnome) >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_b_rcs+=" pam=$pam_pub_rc"
+pam_pub_rc=0
+(umask 077 && UPDATE_LOGIN_SUM=new-sum pam_pub_run "$pam_pub_b" "$STUB_BIN" record_login_base) >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_b_rcs+=" base=$pam_pub_rc"
+pam_pub_rc=0
+(umask 077 && pam_pub_run "$pam_pub_b" "$STUB_BIN" configure_gnome_session_type gnome testuser) >/dev/null 2>&1 || pam_pub_rc=$?
+pam_pub_b_rcs+=" gnome=$pam_pub_rc"
+pam_pub_b_modes="$(stat -c %a -- "$pam_pub_b/lightxdm" "$pam_pub_b/lightxdm/pam-keyring" "$pam_pub_b/lightxdm/pam-login-base" \
+  "$pam_pub_b/lightxdm/gnome-session-type.conf" 2>&1 | tr '\n' ' ')"
+pam_pub_b_left="$(find "$pam_pub_b/lightxdm" -name '.lightxdm-state.*' 2>&1)"
+if [[ "$pam_pub_b_rcs" == " pam=0 base=0 gnome=0" && "$pam_pub_b_modes" == "755 644 644 644 " && -z "$pam_pub_b_left" ]] &&
+  cmp -s -- "$pam_pub_b/lightxdm/pam-keyring" <(printf 'gnome\n') &&
+  cmp -s -- "$pam_pub_b/lightxdm/pam-login-base" <(printf 'new-sum\n') &&
+  cmp -s -- "$pam_pub_b/lightxdm/gnome-session-type.conf" "$REPO_ROOT/pam/gnome-session-type.conf"; then
+  pass "root state files are created 0644 with their 0755 directory under umask 077"
+else
+  fail "root state files are created 0644: rc=$pam_pub_b_rcs modes=$pam_pub_b_modes left=$pam_pub_b_left"
+fi
+rm -rf -- "$pam_pub_dir"

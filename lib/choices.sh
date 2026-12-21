@@ -317,7 +317,7 @@ record_login_base() {
   if [[ ! -f "$PAM_LOGIN_BASE_STATE" || -L "$PAM_LOGIN_BASE_STATE" || ! -r "$PAM_LOGIN_BASE_STATE" ||
     "$(stat -c %a -- "$PAM_LOGIN_BASE_STATE" 2>/dev/null)" != 644 ||
     "$(cat -- "$PAM_LOGIN_BASE_STATE" 2>/dev/null)" != "$UPDATE_LOGIN_SUM" ]]; then
-    printf '%s\n' "$UPDATE_LOGIN_SUM" | sudo install -TDm644 /dev/stdin "$PAM_LOGIN_BASE_STATE" || return 1
+    printf '%s\n' "$UPDATE_LOGIN_SUM" | publish_pam_state_file "$PAM_LOGIN_BASE_STATE" || return 1
   fi
 }
 # Print the remedy for state path $1, refused because PATH_ISSUE_AT on it is a symlink: make it a real directory,

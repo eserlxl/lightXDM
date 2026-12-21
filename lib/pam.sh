@@ -394,6 +394,18 @@ ensure_safe_state_dir() {
   fi
 }
 
+# Publish stdin as root-owned state file $1, mode 0644: create its directory when missing (as install -D did), stage beside it and rename over it, so a failed write never truncates $1.
+publish_pam_state_file() (
+  local dest="$1" dir staged
+  ensure_safe_state_dir "$dest" 1 || return 1
+  IFS= read -r -d '' dir < <(dirname -z -- "$dest") || return 1
+  staged="$(sudo mktemp -- "$dir/.lightxdm-state.XXXXXX")" || return 1
+  trap 'sudo rm -f -- "$staged"' EXIT
+  sudo install -Tm644 /dev/stdin "$staged" || return 1
+  sudo mv -Tf -- "$staged" "$dest" || return 1
+  trap - EXIT
+)
+
 # Installs before 2026-11-03 backed up to .lightxde.bak.<epoch>; adopt the oldest one as the
 # original so a re-install does not back up a login file that already holds old keyring lines.
 legacy_pam_backup_candidate() {
@@ -782,7 +794,7 @@ configure_pam() {
   if [[ ! -f "$PAM_KEYRING_STATE" || -L "$PAM_KEYRING_STATE" || ! -r "$PAM_KEYRING_STATE" ||
     "$(stat -c %a -- "$PAM_KEYRING_STATE" 2>/dev/null)" != 644 ||
     "$(cat -- "$PAM_KEYRING_STATE" 2>/dev/null)" != "$backend" ]]; then
-    printf '%s\n' "$backend" | sudo install -TDm644 /dev/stdin "$PAM_KEYRING_STATE" || return 1
+    printf '%s\n' "$backend" | publish_pam_state_file "$PAM_KEYRING_STATE" || return 1
   fi
 
   local passwordless_hit=""
@@ -1134,7 +1146,7 @@ configure_gnome_session_type() (
     local src="$SCRIPT_DIR/pam/gnome-session-type.conf"
     if [[ ! -f "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" || ! -r "$GNOME_SESSION_TYPE_DEST" ]] ||
       [[ "$(sha256sum < "$src")" != "$(sha256sum < "$GNOME_SESSION_TYPE_DEST")" || "$(stat -c %a "$GNOME_SESSION_TYPE_DEST")" != 644 ]]; then
-      sudo install -TDm644 "$src" "$GNOME_SESSION_TYPE_DEST" || return 1
+      publish_pam_state_file "$GNOME_SESSION_TYPE_DEST" <"$src" || return 1
     fi
   fi
   if [[ $changed -eq 1 ]]; then
