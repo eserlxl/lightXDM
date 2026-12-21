@@ -1215,6 +1215,82 @@ else
 fi
 rm -rf "$TMP_DIR/status_install_pending"
 
+# install.sh --status and --status --json report a missing session template for a saved custom desktop and still exit 0
+status_missing_template_case() (
+  local root="$TMP_DIR/status_missing_template"
+  local home="$root/home" state="$root/state" etc="$root/etc" bin="$root/bin"
+  local sudo_log="$root/sudo.log" template="$REPO_ROOT/dotfiles/.xinitrc-sway"
+  local rc=0 js_rc=0 txt="" js=""
+  if [[ -e "$template" || -e "$REPO_ROOT/dotfiles/.wayland-session-sway" ]]; then
+    echo "precondition failed: dotfiles/ ships a sway template"
+    return 1
+  fi
+  rm -rf -- "$root"
+  mkdir -p "$home" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$bin"
+  cat >"$bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf 'sudo %s\n' "\$*" >>"$sudo_log"
+exit 99
+EOF
+  cat >"$bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  is-enabled:getty@tty1.service)
+    echo enabled
+    exit 0
+    ;;
+  *)
+    echo disabled
+    exit 1
+    ;;
+esac
+EOF
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == passwd && "${2:-}" == statususer ]]; then
+  printf 'statususer:x:1000:1000::%s:/bin/bash\n' "$HOME"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$bin/sudo" "$bin/systemctl" "$bin/getent"
+  printf 'de=sway\nno_packages=1\n' >"$state/lightxdm/install-choices"
+
+  run_smt() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME -u XDG_RUNTIME_DIR \
+      TZ=UTC HOME="$home" XDG_STATE_HOME="$state" USER=statususer PATH="$bin:$STUB_BIN:$PATH" \
+      LOGIN_FILE="$etc/pam.d/login" \
+      PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+      MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" \
+      bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  : >"$sudo_log"
+  txt="$(run_smt --status 2>&1)" || rc=$?
+  js="$(run_smt --status --json 2>&1)" || js_rc=$?
+  if [[ $rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" ||
+    $'\n'"$txt"$'\n' != *$'\n'"Session template: missing ($template)"$'\n'* ]] ||
+    ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+t = json.loads(os.environ["JSON_OUT"])["session_template"]
+assert t["source"] == "missing" and t["path"].endswith("/dotfiles/.xinitrc-sway"), t
+PY
+  then
+    echo "missing template failed (rc=$rc/$js_rc): txt=[$txt] json=[$js]"
+    return 1
+  fi
+)
+if status_missing_tpl_out="$(status_missing_template_case 2>&1)"; then
+  pass "install.sh --status and --status --json report a missing session template for a saved custom desktop id and exit 0 without sudo"
+else
+  fail "install.sh --status missing template: $status_missing_tpl_out"
+fi
+rm -rf "$TMP_DIR/status_missing_template"
+
 # uninstall.sh --dry-run and --keyring-only --dry-run preview rollback without root or edits
 dry_un_dir="$TMP_DIR/uninstall_dry_run"
 rm -rf "$dry_un_dir"

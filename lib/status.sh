@@ -1097,6 +1097,35 @@ status_collect_dotfiles() {
   fi
 }
 
+# Resolve the saved desktop's session template into show_install_status's locals through dynamic scope.
+status_collect_template() {
+  if [[ -n "$de" ]]; then
+    if template="$(xinitrc_template "$de" 2>/dev/null)"; then
+      if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
+        template_source="user"
+        template_text="$template (user template)"
+      elif [[ -f "$template" ]]; then
+        template_source="bundled"
+        template_text="$template"
+      else
+        template_source="missing"
+        template_text="missing ($template)"
+      fi
+      if [[ "${template##*/}" == .wayland-session-* ]]; then
+        session_dotfile="$HOME/.wayland-session"
+      else
+        session_dotfile="$HOME/.xinitrc"
+      fi
+      [[ -f "$template" ]] && session_source="$template"
+    else
+      template=""
+      template_source="error"
+      template_text="error resolving template for $de (check ~/.config/lightxdm/)"
+    fi
+  fi
+  return 0
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1179,30 +1208,7 @@ show_install_status() {
   fi
 
   local template="" template_source="" template_text="" session_dotfile="" session_source=""
-  if [[ -n "$de" ]]; then
-    if template="$(xinitrc_template "$de" 2>/dev/null)"; then
-      if [[ "$template" == "$HOME/.config/lightxdm/"* ]]; then
-        template_source="user"
-        template_text="$template (user template)"
-      elif [[ -f "$template" ]]; then
-        template_source="bundled"
-        template_text="$template"
-      else
-        template_source="missing"
-        template_text="missing ($template)"
-      fi
-      if [[ "${template##*/}" == .wayland-session-* ]]; then
-        session_dotfile="$HOME/.wayland-session"
-      else
-        session_dotfile="$HOME/.xinitrc"
-      fi
-      [[ -f "$template" ]] && session_source="$template"
-    else
-      template=""
-      template_source="error"
-      template_text="error resolving template for $de (check ~/.config/lightxdm/)"
-    fi
-  fi
+  status_collect_template
 
   local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
   if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
