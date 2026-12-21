@@ -1203,93 +1203,9 @@ doctor_check_choices() {
   fi
 }
 
-# Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
-run_doctor() {
-  local json_mode=0
-  [[ "${1:-}" == "--json" ]] && json_mode=1
-  _DIAG_CHECKS=()
-
-  local LC_ALL=C issues=0 warnings=0 diag_msg=""
-  local install_cmd update_cmd recover_cmd
-  install_cmd="$(script_cmd install.sh)"
-  if command -v lightxdm-update >/dev/null 2>&1; then
-    update_cmd="lightxdm-update"
-  else
-    update_cmd="$install_cmd --update"
-  fi
-
-  local real_user
-  real_user="$(desktop_user)" || real_user=""
-  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
-  local home_reason="" home_wait=""
-  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
-    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
-    issues=$((issues + 1))
-    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed.
-    home_wait=" once the Home directory check passes"
-  fi
-  # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
-  # below fails on, or while an enabled display manager is blocked by an invalid DM_STATE_FILE line, so a remedy naming
-  # either applies once that check passes too; ${dm_wait:-$home_wait} words it. When that check's remedy unmasks a
-  # display manager masked for this boot only, they run once it is unmasked: the unit is then enabled, which they
-  # disable (and the check fails until they do).
-  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait="" dm_record_blocks=0
-  if command -v systemctl >/dev/null 2>&1; then
-    local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
-    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
-    mapfile -t enabled_dms < <(detect_enabled_dms)
-    if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
-      dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
-    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
-      dm_state_bad="$dm_state_dir is not a directory"
-    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
-      dm_state_bad="$DM_STATE_FILE is not a regular file"
-    elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
-      dm_state_content="$(cat -- "$DM_STATE_FILE")"
-      # uninstall.sh refuses the whole record on the first line whose unit fails valid_dm_unit.
-      if dm_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
-        printf -v dm_state_bad '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_unit"
-        dm_record_blocks=1
-      fi
-      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
-        [[ -n "$dm_unit" ]] || continue
-        local dm_short="${dm_unit%.service}"
-        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
-          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
-          enabled_dms+=("$dm_short")
-        fi
-      done < <(recorded_dm_units "$dm_state_content")
-      [[ ${#enabled_dms[@]} -gt 0 ]] || dm_record_blocks=0
-    elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
-      dm_state_unreadable=1
-    fi
-    if ! display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
-      display_manager_losses dm_unit_what "${enabled_dms[@]}"
-      dm_unit_fix="point the unit link directly at a regular file with the same unit name before retrying"
-    fi
-  fi
-  if [[ -n "$dm_unit_what" || $dm_record_blocks -eq 1 ]]; then
-    dm_wait=" once the Display managers check passes"
-    [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
-    [[ $dm_record_blocks -eq 1 || -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
-  fi
-
-  local de="" saved_keyring="" choices_no_keyring=0 installed_any=0
-  doctor_check_choices
-
-  local saved_de="$de"
-  # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
-  de="${2:-$de}"
-  local fix_de_arg="" refresh_cmd="$update_cmd$home_wait"
-  # --recover, --fix and --update target the saved desktop; without a matching one, name --de or fall back to a plain install.
-  recover_cmd="$install_cmd --recover"
-  if [[ -z "$saved_de" || "$de" != "$saved_de" ]]; then
-    fix_de_arg=" --de ${de:-<id>}"
-    recover_cmd+="$fix_de_arg"
-    refresh_cmd="$install_cmd --no-packages$fix_de_arg${dm_wait:-$home_wait}"
-  fi
-  recover_cmd+="$home_wait"
-  local template="" expected_mode="" active_launcher=""
+# Session template and launcher checks (template resolution, installed launcher, X11 starter, launcher
+# syntax and command, user template drift), updating run_doctor's locals through dynamic scope.
+doctor_check_session() {
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
       local init_wayland_flag=""
@@ -1311,7 +1227,6 @@ run_doctor() {
     fi
   fi
 
-  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
   if [[ "$expected_mode" == wayland ]]; then
     if [[ -L "$wl" ]]; then
       if [[ ! -e "$wl" ]]; then
@@ -1500,6 +1415,97 @@ run_doctor() {
       warnings=$((warnings + 1))
     fi
   fi
+}
+
+# Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.
+run_doctor() {
+  local json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+  _DIAG_CHECKS=()
+
+  local LC_ALL=C issues=0 warnings=0 diag_msg=""
+  local install_cmd update_cmd recover_cmd
+  install_cmd="$(script_cmd install.sh)"
+  if command -v lightxdm-update >/dev/null 2>&1; then
+    update_cmd="lightxdm-update"
+  else
+    update_cmd="$install_cmd --update"
+  fi
+
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
+  # The writers' verdict: an unset or non-directory HOME, or a home link root alone does not control.
+  local home_reason="" home_wait=""
+  if ! home_reason="$(check_home_dir_safe 2>&1)"; then
+    diag_record_check "$json_mode" "Home directory" "fail" "${home_reason#=> Refusing unsafe home directory: }"
+    issues=$((issues + 1))
+    # Every writer command refuses that same home, so a remedy naming one applies only after it is fixed.
+    home_wait=" once the Home directory check passes"
+  fi
+  # The install and --fix stop as well while display-manager.service is a unit file or link the Display managers check
+  # below fails on, or while an enabled display manager is blocked by an invalid DM_STATE_FILE line, so a remedy naming
+  # either applies once that check passes too; ${dm_wait:-$home_wait} words it. When that check's remedy unmasks a
+  # display manager masked for this boot only, they run once it is unmasked: the unit is then enabled, which they
+  # disable (and the check fails until they do).
+  local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait="" dm_record_blocks=0
+  if command -v systemctl >/dev/null 2>&1; then
+    local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
+    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
+    mapfile -t enabled_dms < <(detect_enabled_dms)
+    if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
+    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
+      dm_state_bad="$dm_state_dir is not a directory"
+    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
+      dm_state_bad="$DM_STATE_FILE is not a regular file"
+    elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+      dm_state_content="$(cat -- "$DM_STATE_FILE")"
+      # uninstall.sh refuses the whole record on the first line whose unit fails valid_dm_unit.
+      if dm_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
+        printf -v dm_state_bad '%s records the invalid unit name %q, so uninstall.sh refuses the file — edit or remove that line with sudo' "$DM_STATE_FILE" "$dm_unit"
+        dm_record_blocks=1
+      fi
+      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+        [[ -n "$dm_unit" ]] || continue
+        local dm_short="${dm_unit%.service}"
+        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+          enabled_dms+=("$dm_short")
+        fi
+      done < <(recorded_dm_units "$dm_state_content")
+      [[ ${#enabled_dms[@]} -gt 0 ]] || dm_record_blocks=0
+    elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
+      dm_state_unreadable=1
+    fi
+    if ! display_manager_unit_file dm_unit_what dm_unit_fix "" dm_unmask; then
+      display_manager_losses dm_unit_what "${enabled_dms[@]}"
+      dm_unit_fix="point the unit link directly at a regular file with the same unit name before retrying"
+    fi
+  fi
+  if [[ -n "$dm_unit_what" || $dm_record_blocks -eq 1 ]]; then
+    dm_wait=" once the Display managers check passes"
+    [[ -z "$home_wait" ]] || dm_wait=" once the Home directory and Display managers checks pass"
+    [[ $dm_record_blocks -eq 1 || -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
+  fi
+
+  local de="" saved_keyring="" choices_no_keyring=0 installed_any=0
+  doctor_check_choices
+
+  local saved_de="$de"
+  # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
+  de="${2:-$de}"
+  local fix_de_arg="" refresh_cmd="$update_cmd$home_wait"
+  # --recover, --fix and --update target the saved desktop; without a matching one, name --de or fall back to a plain install.
+  recover_cmd="$install_cmd --recover"
+  if [[ -z "$saved_de" || "$de" != "$saved_de" ]]; then
+    fix_de_arg=" --de ${de:-<id>}"
+    recover_cmd+="$fix_de_arg"
+    refresh_cmd="$install_cmd --no-packages$fix_de_arg${dm_wait:-$home_wait}"
+  fi
+  recover_cmd+="$home_wait"
+  local template="" expected_mode="" active_launcher=""
+  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+  doctor_check_session
 
   doctor_check_login_hooks
 
