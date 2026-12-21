@@ -1733,30 +1733,6 @@ run_install_mode() {
       exit 1
     fi
     check_install_choices_path "$(install_choices_file)" || exit 1
-    if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
-      pam_path_needs_sudo "$LOGIN_FILE" 0 ||
-        pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
-        pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 ||
-        pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1
-    }; then
-      authenticate_sudo "$non_interactive" "$DESKTOP_USER"
-      sudo_ready=1
-    fi
-    if [[ $shared_login -eq 1 ]]; then
-      start_update_run "$dry_run" || { mode_rc=$?; return 0; }
-    else
-      UPDATE_RUN=1
-    fi
-    local saved_output
-    saved_output="$(saved_install_args "$dry_run")" || exit 1
-    mapfile -t saved_args <<<"$saved_output"
-    if [[ $dry_run -eq 1 ]]; then
-      saved_args+=(--dry-run)
-    fi
-    if [[ $non_interactive -eq 1 ]]; then
-      saved_args+=(--non-interactive)
-    fi
-    log "Updating with the saved choices: ${saved_args[*]}"
     update_dotfile_action="$dotfile_updates"
     dotfile_updates=""
     return 2
@@ -2296,6 +2272,32 @@ install_main() {
       if [[ $guided -eq 1 ]]; then
         run_guided_wizard "$dry_run"
         return
+      fi
+      if [[ $update -eq 1 ]]; then
+        if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
+          pam_path_needs_sudo "$LOGIN_FILE" 0 ||
+            pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
+            pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 ||
+            pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1
+        }; then
+          authenticate_sudo "$non_interactive" "$DESKTOP_USER"
+          sudo_ready=1
+        fi
+        if [[ $shared_login -eq 1 ]]; then
+          start_update_run "$dry_run" || return $?
+        else
+          UPDATE_RUN=1
+        fi
+        local saved_output
+        saved_output="$(saved_install_args "$dry_run")" || exit 1
+        mapfile -t saved_args <<<"$saved_output"
+        if [[ $dry_run -eq 1 ]]; then
+          saved_args+=(--dry-run)
+        fi
+        if [[ $non_interactive -eq 1 ]]; then
+          saved_args+=(--non-interactive)
+        fi
+        log "Updating with the saved choices: ${saved_args[*]}"
       fi
       if [[ -z "$update_dotfile_action" ]]; then
         install_main "${saved_args[@]}"
