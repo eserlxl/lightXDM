@@ -2108,7 +2108,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   finishes before `main "$@"` runs.
 - **Entry-script settings & caller-scoped variables:** References no `install.sh` top-level
   `readonly` constants directly; reads env override `PACMAN_DB_DIR` (default `/var/lib/pacman`, in
-  `pacman_sync_db_stale`) and `UPDATE_RUN` (global set by `start_update_run` or `run_install_mode`,
+  `pacman_sync_db_stale`) and `UPDATE_RUN` (global set by `start_update_run` or `install_main`,
   read via `${UPDATE_RUN:-0}` in `install_packages`). Writes and reads global array
   `RECORDED_PACKAGES` (initialized in `apply_install`, populated by `install_packages` and
   `update_packages`, read in `update_packages` to preserve previously recorded keyring packages on
@@ -3106,12 +3106,9 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       with the exact bare command they ran before the move (`show_install_status [--json]`,
       `list_desktop_sessions [--json]`,
       `init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"`) and
-      `return 2`; the `--update` arm runs option/root validation, owner planning,
-      pending/choices checks, upfront `sudo`, `start_update_run`, populates `install_main`'s
-      `saved_args` array without declaring `saved_args` `local` (`local saved_output` in `run_install_mode`),
-      logs `"Updating with the saved choices: ${saved_args[*]}"`, saves
-      `update_dotfile_action="$dotfile_updates"` into `install_main`'s hand-off local,
-      clears `dotfile_updates=""`, and returns `2`; `--guided`
+      `return 2`; the `--update` arm runs option/root validation, owner planning and the
+      pending/choices checks, saves `update_dotfile_action="$dotfile_updates"` into
+      `install_main`'s hand-off local, clears `dotfile_updates=""`, and returns `2`; `--guided`
       validates `argument_count` and returns `2`. In the `2)` branch of
       `case "$mode_dispatch"` in `install_main` (outside `||`, where `set -e` is
       active):
@@ -3122,7 +3119,14 @@ why the shared path and fenced-block helpers stay in `install.sh`.
         `--init-template` keeps exiting with `init_xinitrc_template`'s status).
       - `--guided` (`guided -eq 1`) runs `run_guided_wizard "$dry_run"`
         followed by `return`.
-      - `--update` runs both remaining paths outside `||`:
+      - `--update` (`update -eq 1`) first runs the upfront `sudo` probe (`pam_path_needs_sudo` on
+        `LOGIN_FILE`, its `.lightxdm.bak`, `PAM_KEYRING_STATE` and `PAM_LOGIN_BASE_STATE`, then
+        `authenticate_sudo` and `sudo_ready=1`), `start_update_run "$dry_run" || return $?` (or
+        `UPDATE_RUN=1` without a shared login), populates `install_main`'s `saved_args` from
+        `saved_install_args` (`local saved_output` now in `install_main`) and logs
+        `"Updating with the saved choices: ${saved_args[*]}"`, all under live `set -e`, so a failed
+        stderr write aborts before `sudo -v` (pinned by `update_sudo_write_error_case` in
+        `tests/cases/cli.sh`). It then runs both remaining paths outside `||`:
         - **Bare `install_main` path:** when `[[ -z "$update_dotfile_action" ]]`,
           calls `install_main "${saved_args[@]}"` followed by `return`.
         - **Subshell + `run_dotfile_updates` path:** declares
@@ -3136,9 +3140,11 @@ why the shared path and fenced-block helpers stay in `install.sh`.
           declares `local dotfile_updates_status=0`, runs
           `run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?`,
           and returns `"$dotfile_updates_status"`.
-      - **Known limit (not changed):** `--update` still runs `authenticate_sudo` inside
-        `run_install_mode`, so with stderr closed it continues past a failed `log` call
-        in `authenticate_sudo` instead of aborting under `set -e`.
+      - **Known limit (not changed):** `--update` no longer has this gap, but `run_fix`
+        (`lib/repair.sh`) and `run_login_mode` (`lib/login-mode.sh`) still call
+        `authenticate_sudo` under `run_install_mode`'s `|| mode_rc=$?`, so with stderr closed they
+        continue past a failed `log` call instead of aborting under `set -e` (kept for the Phase 6
+        privilege audit).
     - `*` (**unexpected dispatch result; fail closed**): the final `*)` arm logs
       `ERROR: Unexpected install-mode dispatch result: $mode_dispatch` and returns
       nonzero (`"$mode_dispatch"` when in `1..255`, otherwise `1`) before any
@@ -3150,9 +3156,8 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     (`show_install_status`, `list_desktop_sessions`,
     `init_xinitrc_template`) hand off via `mode_cmd` and `return 2` so `install_main` runs
     them bare outside `||`. Every other bare command before `return`/`exit` inside
-    `run_install_mode` (`print_shell_snippet`, `start_update_run`, `list_packages`)
-    captures or propagates its non-zero status explicitly (`|| mode_rc=$?`,
-    `|| { mode_rc=$?; return 0; }`, or `|| exit $?`). Likewise, the three `|| return 1` error exits
+    `run_install_mode` (`print_shell_snippet`, `list_packages`)
+    captures or propagates its non-zero status explicitly (`|| mode_rc=$?` or `|| exit $?`). Likewise, the three `|| return 1` error exits
     (`plan_install_owner` in `--update`, `plan_install_owner` in `--pam-only`,
     and `validate_setup_gpg` in standalone `--setup-gpg`) use `|| { mode_rc=1; return 0; }`
     so they are not misread as "not handled" (`1`). Finally, `--shell-snippet` captures status into
