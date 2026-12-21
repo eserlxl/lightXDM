@@ -181,6 +181,7 @@ lightXDM/
 ├── polkit/
 │   └── 49-nopasswd.rules  # last rule older versions installed, pinned in lib/common.sh by LIGHTXDM_OLD_POLKIT_HASHES and used by the tests
 ├── docs/
+│   ├── cli-reference.md
 │   ├── development.md
 │   ├── features.md
 │   ├── gpg-agent.md
