@@ -49,6 +49,7 @@ scripts=(
   tests/cases/uninstall.sh
   tests/cases/options-rollback.sh
   tests/cases/sessions.sh
+  tests/cases/templates-and-keyring.sh
   tests/cases/verify-session.sh
   tests/cases/packages.sh
   tests/cases/update-and-pam-only.sh

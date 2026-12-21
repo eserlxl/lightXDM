@@ -154,6 +154,8 @@ source tests/cases/options-rollback.sh
 
 source tests/cases/sessions.sh
 
+source tests/cases/templates-and-keyring.sh
+
 source tests/cases/verify-session.sh
 
 source tests/cases/packages.sh

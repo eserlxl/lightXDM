@@ -126,7 +126,7 @@ Hand-kept places to check when adding an install option:
   `completions/fish/lightxdm-install.fish`) do not filter accounts. Pinned by the
   `"(d) User completion"` block in `tests/cases/completions.sh`.
 - **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
-  (`tests/cases/sessions.sh`): add standalone and `--dry-run` invocations of the new option so
+  (`tests/cases/templates-and-keyring.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
   `write_install_pending` in `apply_install`).
 - **User docs** — `docs/cli-reference.md` and `docs/installation.md`: add an option bullet in
@@ -295,15 +295,16 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
   caller outputs written only for outside readers (SC2034) and lowercase caller locals or unquoted
   associative-array nameref keys read across a module boundary (SC2154) must be preserved and
   annotated where standalone ShellCheck cannot see the caller. `tests/cases/sessions.sh` generates
-  its `lint_py_fixture` stubs from `scripts=()` and greps `install.sh` and `lib/*.sh` so every guide
-  reference keeps using `doc_path`.
+  its `lint_py_fixture` stubs from `scripts=()`, and `tests/cases/templates-and-keyring.sh` greps
+  `install.sh` and `lib/*.sh` so every guide reference keeps using `doc_path`.
 - **Copied-tree and symlinked-tree fixtures:** Every temporary-tree fixture that runs `install.sh`
   already copies or symlinks the whole `lib/` directory beside the scripts (so new `install.sh`
   modules are picked up automatically), while simulated-root `sed` fixtures for `uninstall.sh` and
   `enable-autologin.sh` patch or link only the `lib/` modules those scripts source (`lib/common.sh`,
   `lib/uninstall-home.sh`, `lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh` and
   `lib/uninstall-preview.sh`):
-  - `tests/cases/sessions.sh`: `$xinit_installer` (`install.sh` + `lib/`), `$spaced_root`
+  - `tests/cases/sessions.sh`: `$xinit_installer` (`install.sh` + `lib/`).
+  - `tests/cases/templates-and-keyring.sh`: `$spaced_root`
     (`install.sh`, `uninstall.sh`, `enable-autologin.sh`, `dotfiles/`, `pam/`, `lib/`),
     `autologin_require_password_case`'s `$root/sim` (`sed`-patched `enable-autologin.sh` + symlinked
     `lib/`), `autologin_identity_guards_case`'s `$root/sim` (`sed`-patched `enable-autologin.sh` and
@@ -2768,7 +2769,8 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   `local SAVED_CHOICES_*` in `run_verify_session` (scoped for `read_install_choices` in
   `lib/choices.sh`; `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES` and
   `SAVED_CHOICES_KEYRING` are unread inside the module). Whole-`lib/` copy/symlink fixtures
-  (`$xinit_installer`, `$spaced_root` in `tests/cases/sessions.sh`; `$doc_past_repo` in
+  (`$xinit_installer` in `tests/cases/sessions.sh`; `$spaced_root` in
+  `tests/cases/templates-and-keyring.sh`; `$doc_past_repo` in
   `tests/cases/diagnostics-paths.sh`; `$qemu_fixture` in `tests/cases/packages.sh`; `$past_repo` in
   `tests/cases/state-and-owner.sh`;
   `$lm_case/sim` in `tests/cases/login.sh`) auto-include `lib/verify-session.sh`.
@@ -2777,7 +2779,7 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   (neither function compares `$EUID`, and `--set-owner` never calls them). CLI tests in
   `tests/cases/verify-session.sh`, `tests/cases/sessions.sh`, `tests/cases/cli.sh` and
   `tests/qemu/vmtest.py` work unchanged, and
-  `tests/cases/sessions.sh`'s `doc_path` grep covers `lib/*.sh` automatically (`run_verify_session`
+  `tests/cases/templates-and-keyring.sh`'s `doc_path` grep covers `lib/*.sh` automatically (`run_verify_session`
   uses `doc_path polkit-support.md` and `doc_path gpg-agent.md`).
 
 | Function | Callers | Globals read / written |
@@ -2940,7 +2942,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `tests/cases/verify-session.sh` and
     the `--guided --guided` row (`tests/cases/login.sh`)). `--list-packages` (in `run_install_mode`) keeps its targeted guards
     so its per-option refusal messages stay verbatim and
-    `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh`) still reaches the
+    `--list-packages --no-packages --de dwm` (`tests/cases/templates-and-keyring.sh`) still reaches the
     built-in desktop check. Post-parse and mode prerequisite checks (`--json`, `--gpg-ssh`,
     `--gpg-replace-pinentry` in `install_main`; `--sync-env` and
     `--take-pacnew` in `run_install_mode`) and per-mode value checks (`--setup-shell remove`
@@ -2981,7 +2983,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `tests/cases/update-and-pam-only.sh`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
-      `tests/cases/sessions.sh`; `tests/cases/uninstall.sh`.
+      `tests/cases/templates-and-keyring.sh`; `tests/cases/uninstall.sh`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
       the `--setup-shell zsh --crash-window default`, `--crash-window default --setup-shell zsh` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (precedence over `--autostart-delay`,
@@ -3550,7 +3552,7 @@ The `uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` 
   - **Whole-`lib/` sims, no change:** `$dm_blk_sim` and `$hf_dir/unreadable_repo` (symlinked
     `lib/`, `tests/cases/options-rollback.sh`) and `$lm_case/sim` (`cp -R` of `lib/`,
     `tests/cases/login.sh`, `sed`-patched `uninstall.sh` for `--keyring-only`) pick up a new
-    module on their own, as do the copied trees `$spaced_root` (`tests/cases/sessions.sh`) and
+    module on their own, as do the copied trees `$spaced_root` (`tests/cases/templates-and-keyring.sh`) and
     `$past_repo` (`tests/cases/state-and-owner.sh`). No other test file builds an `uninstall.sh` tree
     with a partial `lib/`.
 - **Guard (Case 56b, added with `lib/uninstall-display-managers.sh`):** a host-independent check
