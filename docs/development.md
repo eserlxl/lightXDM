@@ -2601,7 +2601,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     variable once, so the other assignments in `plan_install_owner` and `claim_install_owner` need
     none).
   Whole-`lib/` copy/symlink fixtures auto-include `lib/owner.sh`. Tests that source `install.sh`
-  and call `desktop_user` (in `tests/cases/options-rollback.sh`) work unchanged.
+  and call `desktop_user` (in `tests/cases/install-options.sh`) work unchanged.
 - **`set_owner_cli_case` dependency (`tests/cases/state-and-owner.sh`):** the case needs a root runner. It
   uses real root, else `unshare -r`, else a `$root/sim` copy. On the `--set-owner` path,
   `install_main` returns at `set_machine_owner` before any other `$EUID` check.

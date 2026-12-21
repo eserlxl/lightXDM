@@ -47,6 +47,7 @@ scripts=(
   tests/fixtures.sh
   tests/cases/pam.sh
   tests/cases/uninstall.sh
+  tests/cases/install-options.sh
   tests/cases/options-rollback.sh
   tests/cases/rollback-guards.sh
   tests/cases/sessions.sh
