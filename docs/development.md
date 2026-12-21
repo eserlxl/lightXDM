@@ -142,15 +142,22 @@ Hand-kept places to check when adding an install option:
   `<seconds|...>`, so any new non-literal placeholder in `<placeholder|...>` must be filtered
   identically in all three `re_enum` blocks. Pinned by `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`) and `crash_window_cli_case` (`tests/cases/cli.sh`).
-- **Bash completion account filter** — `is_user_opt` / `is_user_pos` branch in `_lightxdm_complete`
-  (`completions/bash/lightxdm-install`): mirrors `autologin_account_problem` (`lib/common.sh`),
-  `change_autologin`'s username check (`enable-autologin.sh`), and `set_machine_owner`
-  (`lib/owner.sh`) — keeping only numeric non-zero UIDs for `--set-owner <user>` and
-  `lightxdm-autologin <username>`, and for `<username>` also dropping `*nologin`/`*false` shells and
-  names outside the spelled-out portable charset (with a `compgen -u` fallback minus `root`). Zsh
-  (`_lightxdm` in `completions/zsh/_lightxdm`) and fish (`__lightxdm_complete` in
-  `completions/fish/lightxdm-install.fish`) do not filter accounts. Pinned by the
-  `"(d) User completion"` block in `tests/cases/completions.sh`.
+- **Completion account filter** — `is_user_opt` / `is_user_pos` branch in `_lightxdm_complete`
+  (`completions/bash/lightxdm-install`), `_lightxdm` (`completions/zsh/_lightxdm`), and
+  `__lightxdm_complete` (`completions/fish/lightxdm-install.fish`): mirrors
+  `autologin_account_problem` (`lib/common.sh`), `change_autologin`'s username check
+  (`enable-autologin.sh`), and `set_machine_owner` (`lib/owner.sh`) — the first entry of a name
+  counts, only numeric non-zero UIDs stay for `--set-owner <user>` and
+  `lightxdm-autologin <username>`, and `<username>` also drops `*nologin`/`*false` shells and names
+  outside the spelled-out portable charset. All three run `getent passwd` only from an absolute path.
+  When it fails, bash uses `compgen -u` minus `root` (and minus names outside the charset for
+  `<username>`), while zsh and fish apply the full rules to `/etc/passwd`. Zsh's `_users` and fish's
+  `__fish_complete_users` are not used: both offer every account, and the fish helper runs `getent`
+  from a relative `PATH` entry; a zsh `users` style therefore has no effect here. An option that
+  `--help` lists with a `<user>` or `<username>` value joins `opt_user` on its own and gets only the
+  UID rule; one that also needs the shell and charset rules must be added to the `is_user_pos` test
+  in all three files. Pinned by the `"(d) User completion"`
+  and `"(f) Fish and zsh user completion"` blocks in `tests/cases/completions.sh`.
 - **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
   (`tests/cases/templates-and-keyring.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
