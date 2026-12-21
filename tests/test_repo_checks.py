@@ -117,12 +117,33 @@ lightXDM/
 ### `lib/status.sh` (extracted: installer status inspection)
 """
 )
-# The install.sh lines check_install_option_docs and check_cross_doc_option_lists read, and the docs bullets
-# that match them.
-INSTALL_SH_OPTION_LINES = """\
+# The fixture install_main holding its check_root_rules_doc anchor; tests with their own install_main drop it.
+FIXTURE_INSTALL_MAIN = """\
+install_main() {
+  if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then
+    check_root
+  fi
+}
+"""
+# The install.sh lines check_install_option_docs, check_cross_doc_option_lists and check_root_rules_doc read,
+# and the docs bullets that match them.
+INSTALL_SH_OPTION_LINES = (
+    """\
 run_install_mode() {
   if ! only_options_seen --update --dry-run; then
     return 1
+  fi
+  if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+    log "Do not run --recover as root or with sudo; run it as the user who logs in."
+  fi
+  if [[ -n "$dotfile_updates" && $EUID -eq 0 && $dry_run -eq 0 && "$dotfile_updates" != diff ]]; then
+    log "Do not run --dotfile-updates $dotfile_updates as root or with sudo; run it as the user who logs in."
+  fi
+  if [[ $dry_run -eq 0 && ( $EUID -eq 0 || $shared_login -eq 1 ) ]]; then
+    check_root || exit $?
+  fi
+  if [[ $EUID -eq 0 ]]; then
+    log "Do not run --session-log as root or with sudo; run it as the user who logs in."
   fi
   if ! only_options_seen --pam-only --de --dry-run; then
     log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin or --install-session."
@@ -143,7 +164,29 @@ usage() {
                     and prints a --dry-run preview
 EOF
 }
+run_login_mode() {
+  if [[ $preview -eq 0 ]]; then
+    check_root || return $?
+  fi
+}
+set_machine_owner() {
+  if [[ $EUID -ne 0 ]]; then
+    return 1
+  fi
+}
+run_preflight_checks() {
+  if [[ $EUID -eq 0 ]]; then
+    diag_record_check "$json_mode" "User/sudo" "fail" "running as root"
+  fi
+}
+run_guided_wizard() {
+  if ! run_preflight_checks; then
+    return 1
+  fi
+}
 """
+    + FIXTURE_INSTALL_MAIN
+)
 VALID_INSTALL_DOC = """\
 # Installation
 
@@ -161,6 +204,17 @@ VALID_CLI_DOC = """\
 - `--guided` (optional `--dry-run`): run `--preflight`, offer `--uwsm`, `--setup-shell`, `--setup-gpg` and \
 `--gpg-ssh`, and ask before applying changes
 - `--install-session <path>`: install a custom session (optional `--de <custom-id>`, `--wayland`)
+
+## Root and user rules
+
+Run as root, the script exits with an error (only `--set-owner <user>` requires root, while \
+`--set-owner <user> --dry-run`, `--help`, `--status`, `--list-sessions`, `--list-packages`, `--shell-snippet`, \
+`--update --dry-run`, `--pam-only --dry-run`, `--recover --dry-run`, `--login-mode <...> --dry-run`, \
+`--dotfile-updates diff`, `--dotfile-updates <...> --dry-run`, `--install-session <path> --dry-run` and \
+`--dry-run` work without the root check; `--session-log` refuses root; `--preflight` and `--doctor` must be run \
+as your regular user; `--guided` and `--guided --dry-run` stop at the preflight `User/sudo` blocker; also run \
+`--update`, `--pam-only`, `--recover`, `--login-mode`, `--dotfile-updates`, `--install-session` and `--dry-run` \
+as your regular user).
 """
 VALID_FEATURES_DOC = """\
 # Features
@@ -1250,13 +1304,16 @@ class RepoIntegrityTests(unittest.TestCase):
                 "  echo override\n"
                 "}\n"
                 "install_main() {\n"
+                "  if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then\n"
+                "    check_root\n"
+                "  fi\n"
                 "  # comment mentioning one_line_helper\n"
                 "  cat <<'EOF'\n"
                 "one_line_helper\n"
                 "EOF\n"
                 "  show_status_view\n"
                 '  local fn=indirect_target; "$fn"\n'
-                "}\n" + INSTALL_SH_OPTION_LINES,
+                "}\n" + INSTALL_SH_OPTION_LINES.replace(FIXTURE_INSTALL_MAIN, ""),
                 encoding="utf-8",
             )
             (root / "uninstall.sh").write_text(
@@ -1681,6 +1738,45 @@ lightXDM/
                     "install.sh",
                     "prints a --dry-run preview",
                     "prints a preview",
+                ),
+            }
+        )
+
+    def test_root_rules_doc_matches_root_guards(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            valid = _run_integrity(root)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+
+        rules = "docs/cli-reference.md Root and user rules"
+        self._assert_install_option_cases(
+            {
+                # The row-1 guard loses its --dry-run exemption, so the doc's `--recover --dry-run` is stale.
+                f"{rules} lists `--recover --dry-run` as root-exempt, which the root-refused rule of --recover "
+                "forbids": ("install.sh", "if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then", "if [[ $EUID -eq 0 ]]; then"),
+                f"{rules} does not name --newmode": (
+                    "install.sh",
+                    "run_install_mode() {\n",
+                    'run_install_mode() {\n  if [[ $EUID -eq 0 ]]; then\n    log "Do not run --newmode as root."\n  fi\n',
+                ),
+                "install.sh run_install_mode has a $EUID -eq 0 guard that matches no root rule: "
+                "if [[ $EUID -eq 0 && $x -eq 1 ]]; then": (
+                    "install.sh",
+                    "run_install_mode() {\n",
+                    "run_install_mode() {\n  if [[ $EUID -eq 0 && $x -eq 1 ]]; then\n    return 1\n  fi\n",
+                ),
+                "install.sh run_guided_wizard has no `if ! run_preflight_checks; then` root guard for --guided": (
+                    "install.sh",
+                    "if ! run_preflight_checks; then",
+                    "if ! true; then",
+                ),
+                f"{rules} does not name --list-packages": ("docs/cli-reference.md", "`--list-packages`, ", ""),
+                f"{rules} lists `--session-log` as root-exempt, which the root-refused rule of --session-log "
+                "forbids": (
+                    "docs/cli-reference.md",
+                    "work without the root check; `--session-log` refuses root;",
+                    "and `--session-log` work without the root check;",
                 ),
             }
         )

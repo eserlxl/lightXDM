@@ -126,6 +126,57 @@ FEATURES_DOC_PATH = "docs/features.md"
 # Options every --guided text must name; the install.sh help entry may leave out GUIDED_HELP_EXEMPT.
 GUIDED_KEY_OPTIONS = ("--preflight", "--uwsm", "--setup-shell", "--setup-gpg", "--gpg-ssh", "--dry-run")
 GUIDED_HELP_EXEMPT = "--setup-shell"
+ROOT_RULES_HEADING = "## Root and user rules"
+ROOT_CLAUSE_SPLIT_RE = re.compile(r";|, while ")
+ROOT_GUARD_LOG_RE = re.compile(r'^log "Do not run (--[A-Za-z0-9][A-Za-z0-9-]*)')
+ROOT_REQUIRED, ROOT_EXEMPT, ROOT_REFUSING = "root-required", "root-exempt", "root-refusing"
+# Per root rule: the doc forms (class, variant) it requires and the ones it forbids; variant "" is the
+# plain mode, None forbids every variant.
+ROOT_RULE_KINDS: dict[str, tuple[set[tuple[str, str]], set[tuple[str, str | None]]]] = {
+    "regular-user": ({(ROOT_REFUSING, ""), (ROOT_EXEMPT, "--dry-run")}, {(ROOT_REQUIRED, None), (ROOT_EXEMPT, "")}),
+    "root-refused": ({(ROOT_REFUSING, "")}, {(ROOT_REQUIRED, None), (ROOT_EXEMPT, None)}),
+    "dotfile-updates": (
+        {(ROOT_REFUSING, ""), (ROOT_EXEMPT, "diff"), (ROOT_EXEMPT, "--dry-run")},
+        {(ROOT_REQUIRED, None), (ROOT_EXEMPT, "")},
+    ),
+    "root-required": (
+        {(ROOT_REQUIRED, ""), (ROOT_EXEMPT, "--dry-run")},
+        {(ROOT_REFUSING, None), (ROOT_EXEMPT, ""), (ROOT_REQUIRED, "--dry-run")},
+    ),
+    "guided": ({(ROOT_REFUSING, ""), (ROOT_REFUSING, "--dry-run")}, {(ROOT_REQUIRED, None), (ROOT_EXEMPT, None)}),
+    "install": ({(ROOT_EXEMPT, "")}, {(ROOT_REQUIRED, None)}),
+    "no-check": (set(), {(ROOT_REQUIRED, None)}),
+}
+# run_install_mode guards whose next line is `log "Do not run --<mode>`, and the rule each sets for <mode>.
+ROOT_GUARD_PATTERNS = {
+    "if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then": "regular-user",
+    "if [[ $EUID -eq 0 ]]; then": "root-refused",
+    'if [[ -n "$dotfile_updates" && $EUID -eq 0 && $dry_run -eq 0 && "$dotfile_updates" != diff ]]; then': (
+        "dotfile-updates"
+    ),
+}
+# Rules pinned by an anchor: (function, consecutive guard line fragments in its body, {mode: rule}).
+ROOT_RULE_ANCHORS: tuple[tuple[str, tuple[str, ...], dict[str, str]], ...] = (
+    (
+        "run_install_mode",
+        ("if [[ $dry_run -eq 0 && ( $EUID -eq 0 || $shared_login -eq 1 ) ]]; then",),
+        {"--update": "regular-user"},
+    ),
+    ("run_login_mode", ("if [[ $preview -eq 0 ]]; then", "check_root"), {"--login-mode": "regular-user"}),
+    (
+        "install_main",
+        ("if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then",),
+        {"--pam-only": "regular-user", "--install-session": "regular-user", "--dry-run": "install"},
+    ),
+    ("set_machine_owner", ("if [[ $EUID -ne 0 ]]; then",), {"--set-owner": "root-required"}),
+    (
+        "run_preflight_checks",
+        ("if [[ $EUID -eq 0 ]]; then", '"User/sudo" "fail"'),
+        {"--preflight": "root-refused"},
+    ),
+    ("run_guided_wizard", ("if ! run_preflight_checks; then",), {"--guided": "guided"}),
+)
+ROOT_CHECK_FREE_MODES = ("--help", "--status", "--list-sessions", "--list-packages", "--shell-snippet", "--doctor")
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -1661,6 +1712,116 @@ def check_cross_doc_option_lists(root: Path, errors: list[str]) -> None:
                 errors.append(f"{label} does not name --guided key option {opt}")
 
 
+def _has_guard(body: list[str], guard: tuple[str, ...]) -> bool:
+    """Return True if consecutive body lines contain the guard fragments in order."""
+    lines = [line.strip() for line in body]
+    return any(
+        all(part in lines[idx + k] for k, part in enumerate(guard)) for idx in range(len(lines) - len(guard) + 1)
+    )
+
+
+def check_root_rules_doc(root: Path, errors: list[str]) -> None:
+    """Check the docs/cli-reference.md Root and user rules section against the root guards of each mode.
+
+    The rules come from the run_install_mode guards in ROOT_GUARD_PATTERNS, ROOT_RULE_ANCHORS and
+    ROOT_CHECK_FREE_MODES. The section is split into clauses at ";" and ", while "; a clause saying
+    "requires root" is root-required, one saying "without the root check" root-exempt, any other
+    root-refusing. Each backtick span starting with -- is a doc form of its first word, with the variant
+    --dry-run or diff when that follows. Every rule's forms must match ROOT_RULE_KINDS, every doc mode
+    must have a rule, and every root guard in run_install_mode must match a pattern or an anchor.
+    """
+    doc_path = root / CLI_DOC_PATH
+    missing = False
+    for rel, path in ((CLI_DOC_PATH, doc_path), ("install.sh", root / "install.sh")):
+        if not path.is_file():
+            errors.append(f"{rel} is missing, so the Root and user rules cannot be checked")
+            missing = True
+    if missing:
+        return
+    try:
+        package_files = _package_source_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        errors.append(f"Cannot list lib/*.sh for the Root and user rules: {exc}")
+        return
+    sources = ["install.sh"] + sorted(
+        str(path) for path in package_files if path.parent == Path("lib") and path.suffix == ".sh"
+    )
+    defs: dict[str, list[tuple[str, list[str]]]] = {}
+    for rel in sources:
+        lines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines):
+            match = FUNC_DEF_RE.match(line)
+            if match:
+                end = next((j for j in range(idx + 1, len(lines)) if lines[j].rstrip() == "}"), len(lines))
+                defs.setdefault(match.group(1), []).append((rel, lines[idx + 1 : end]))
+    bodies: dict[str, tuple[str, list[str]] | None] = {}
+    for name in dict.fromkeys(("run_install_mode", *(anchor[0] for anchor in ROOT_RULE_ANCHORS))):
+        found = defs.get(name, [])
+        bodies[name] = found[0] if len(found) == 1 else None
+        if len(found) != 1:
+            errors.append(
+                f"install.sh and lib/*.sh define {name} {len(found)} times, not once, so its root guard cannot be checked"
+            )
+
+    rules: dict[str, str] = dict.fromkeys(ROOT_CHECK_FREE_MODES, "no-check")
+    if bodies["run_install_mode"] is not None:
+        rel, lines = bodies["run_install_mode"]
+        anchored = {guard[0] for func, guard, _ in ROOT_RULE_ANCHORS if func == "run_install_mode"}
+        for idx, line in enumerate(lines):
+            text = line.strip()
+            if "$EUID -eq 0" not in text or text.startswith("#"):
+                continue
+            log_match = ROOT_GUARD_LOG_RE.match(lines[idx + 1].strip()) if idx + 1 < len(lines) else None
+            if text in ROOT_GUARD_PATTERNS and log_match:
+                rules[log_match.group(1)] = ROOT_GUARD_PATTERNS[text]
+            elif text not in anchored:
+                errors.append(f"{rel} run_install_mode has a $EUID -eq 0 guard that matches no root rule: {text}")
+    for func, guard, modes in ROOT_RULE_ANCHORS:
+        rules.update(modes)
+        if bodies[func] is not None and not _has_guard(bodies[func][1], guard):
+            errors.append(
+                f"{bodies[func][0]} {func} has no `{' ... '.join(guard)}` root guard for {', '.join(modes)}"
+            )
+
+    label = f"{CLI_DOC_PATH} Root and user rules"
+    doc_lines = doc_path.read_text(encoding="utf-8").splitlines()
+    if ROOT_RULES_HEADING not in doc_lines:
+        errors.append(f"{CLI_DOC_PATH} has no {ROOT_RULES_HEADING} section")
+        return
+    start = doc_lines.index(ROOT_RULES_HEADING) + 1
+    end = next((j for j in range(start, len(doc_lines)) if doc_lines[j].startswith("## ")), len(doc_lines))
+    forms: dict[str, set[tuple[str, str]]] = {}
+    for clause in ROOT_CLAUSE_SPLIT_RE.split(" ".join(doc_lines[start:end])):
+        if "requires root" in clause:
+            cls = ROOT_REQUIRED
+        elif "without the root check" in clause:
+            cls = ROOT_EXEMPT
+        else:
+            cls = ROOT_REFUSING
+        for span in BACKTICK_SPAN_RE.findall(clause):
+            if span.startswith("--"):
+                mode, *rest = span.split()
+                rest = [tok.strip("[]") for tok in rest]
+                variant = "--dry-run" if "--dry-run" in rest else "diff" if "diff" in rest else ""
+                forms.setdefault(mode, set()).add((cls, variant))
+
+    for mode, kind in sorted(rules.items()):
+        named = forms.get(mode, set())
+        required, forbidden = ROOT_RULE_KINDS[kind]
+        if not named:
+            errors.append(f"{label} does not name {mode}")
+            continue
+        for cls, variant in sorted(required - named):
+            errors.append(f"{label} does not list `{f'{mode} {variant}'.rstrip()}` as {cls} ({kind} rule)")
+        for cls, variant in sorted(named):
+            if (cls, None) in forbidden or (cls, variant) in forbidden:
+                errors.append(
+                    f"{label} lists `{f'{mode} {variant}'.rstrip()}` as {cls}, which the {kind} rule of {mode} forbids"
+                )
+    for mode in sorted(forms.keys() - rules.keys()):
+        errors.append(f"{label} names {mode}, which matches no root guard")
+
+
 def check_doc_citations(root: Path, errors: list[str]) -> None:
     """Check docs/development.md cites code by `name` (`path`) anchors, not line numbers.
 
@@ -1736,6 +1897,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_docs_tree(root, errors)
     check_install_option_docs(root, errors)
     check_cross_doc_option_lists(root, errors)
+    check_root_rules_doc(root, errors)
     check_doc_citations(root, errors)
     return errors
 
