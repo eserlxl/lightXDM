@@ -1155,6 +1155,7 @@ if [[ -f "$REPO_ROOT/completions/zsh/_lightxdm" ]]; then
     '_files' \
     '${commands[getent]:-}' \
     '[[ "$getent_path" == /* ]]' \
+    '[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]' \
     '${USER_XSESSIONS_DIR:-}' \
     '${USER_WAYLAND_SESSIONS_DIR:-}' \
     '[[ -z "${SESSION_ROOT:-}" && -z "${XSESSIONS_DIR:-}" && -z "${WAYLAND_SESSIONS_DIR:-}" ]]' \
@@ -1178,6 +1179,7 @@ if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
     'command -s -- "$cmd"' \
     "string match -q -- '/*' \"\$cmd_path\"" \
     "string match -q -- '/*' \"\$getent_path\"" \
+    "'^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+\$'" \
     'string match -r --' \
     '(__fish_complete_path "$cur")' \
     "complete -c lightxdm-install -f -a '(__lightxdm_complete)'" \
@@ -2526,3 +2528,108 @@ if comp_zsh_path="$(command -v zsh)"; then
 else
   skip "zsh completion tracks --help option removal and addition (zsh missing)"
 fi
+
+# (f) Fish and zsh user completion follow the bash account rules of block (d) on the same getent fixture. The
+# completion files are copied with /etc/passwd pointed at a fixture, so the fallback never reads the host's accounts.
+comp_acct_dir="$comp_dir/acct"
+rm -rf "$comp_acct_dir"
+mkdir -p "$comp_acct_dir/home" "$comp_acct_dir/fail_bin"
+cp -R -- "$REPO_ROOT/completions" "$comp_acct_dir/completions"
+# Fails after one line, with a message: neither may reach the user.
+printf '#!/bin/sh\necho "rpart:x:1000:1000::/home/rp:/bin/bash"\necho "getent: failed" >&2\nexit 2\n' >"$comp_acct_dir/fail_bin/getent"
+chmod 755 "$comp_acct_dir/fail_bin/getent"
+# No newline at the end: the last line must still be read.
+printf '%s\n%s\n%s\n%s\n%s\n%s' 'root:x:0:0::/root:/bin/bash' 'rtoor:x:00:0::/root:/bin/bash' \
+  'rsvc:x:990:990::/:/usr/bin/nologin' 'rbad@realm:x:1003:1003::/home/rb:/bin/bash' 'rshort:x' \
+  'rita:x:1000:1000:Rita, R:/home/rita:/bin/bash' >"$comp_acct_dir/passwd"
+sed -i "s#/etc/passwd#$comp_acct_dir/passwd#g" \
+  "$comp_acct_dir/completions/zsh/_lightxdm" "$comp_acct_dir/completions/fish/lightxdm-install.fish"
+comp_acct_expected=$'===AUTO===\na.b-c_d\naIdris\nalice\n===OWNER===\na.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
+comp_acct_expected+=$'\n===FAIL_AUTO===\nrita\n===FAIL_OWNER===\nrbad@realm\nrita\nrsvc'
+comp_acct_expected+=$'\n===REL_AUTO===\nrita\n===REL_OWNER===\nrbad@realm\nrita\nrsvc\n===STATE==='
+# shellcheck disable=SC2016  # expand inside child fish
+comp_acct_fish='
+  set -p fish_complete_path "$COMP_SRC/fish"
+  set -l base $PATH
+  set -l before
+  set -l after
+  set -l name
+  set before (set -n)
+  set -gx PATH $COMP_ACCT_BIN $base
+  printf "===AUTO===\n"; complete -C "lightxdm-autologin a" | sort
+  printf "===OWNER===\n"; complete -C "lightxdm-install --set-owner a" | sort
+  set -gx PATH $COMP_FAIL_BIN $base
+  printf "===FAIL_AUTO===\n"; complete -C "lightxdm-autologin r" | sort
+  printf "===FAIL_OWNER===\n"; complete -C "lightxdm-install --set-owner r" | sort
+  set -gx PATH . $COMP_FAIL_BIN $base
+  printf "===REL_AUTO===\n"; complete -C "lightxdm-autologin r" | sort
+  printf "===REL_OWNER===\n"; complete -C "lightxdm-install --set-owner r" | sort
+  printf "===STATE===\n"
+  set after (set -n)
+  for name in $after
+    contains -- $name $before; or string match -q "__lightxdm_help_cache_*" $name; or echo $name
+  end
+'
+# shellcheck disable=SC2016  # expand inside child zsh
+comp_acct_zsh='
+  fpath=("$COMP_SRC/zsh" $fpath)
+  autoload -Uz _lightxdm
+  # Like the real compadd: keep the words that start with PREFIX and fail when none is left.
+  compadd() { shift; set -- "${(M@)@:#${PREFIX:-}*}"; (( $# )) && print -rl -- "$@" }
+  base="$PATH"
+  typeset -a before after
+  words=(lightxdm-autologin a); CURRENT=2
+  : "${commands[sh]}" "${functions[compadd]}"
+  before=("${(f)$(typeset +m \*; setopt)}")
+  PATH="$COMP_ACCT_BIN:$base"
+  print "===AUTO==="; _lightxdm | sort
+  _lightxdm >/dev/null
+  words=(lightxdm-install --set-owner a); CURRENT=3
+  print "===OWNER==="; _lightxdm | sort
+  PATH="$COMP_FAIL_BIN:$base"
+  words=(lightxdm-autologin r); CURRENT=2
+  print "===FAIL_AUTO==="; _lightxdm | sort
+  words=(lightxdm-install --set-owner r); CURRENT=3
+  print "===FAIL_OWNER==="; _lightxdm | sort
+  # zsh resolves getent past a relative PATH entry by itself; the hash entry makes $commands name ./getent.
+  PATH=".:$COMP_FAIL_BIN:$base"; hash getent=./getent
+  words=(lightxdm-autologin r); CURRENT=2
+  print "===REL_AUTO==="; _lightxdm | sort
+  words=(lightxdm-install --set-owner r); CURRENT=3
+  print "===REL_OWNER==="; _lightxdm | sort
+  print "===STATE==="
+  after=("${(f)$(typeset +m \*; setopt)}")
+  after=("${(@)after:|before}")
+  print -rl -- "${(@)after:#*_LIGHTXDM_HELP_CACHE}"
+  # Status 0 without a match would stop zsh from trying its next completer.
+  words=(lightxdm-autologin zz); CURRENT=2; PREFIX=zz
+  if _lightxdm; then print "status 0 without a match"; fi
+'
+for comp_acct_sh in fish zsh; do
+  comp_acct_name="$comp_acct_sh completion offers the same accounts as bash for <username> and --set-owner, falls back without root, ignores relative getent, and leaves shell state alone"
+  if ! comp_acct_path="$(command -v "$comp_acct_sh")"; then
+    skip "$comp_acct_name ($comp_acct_sh missing)"
+    continue
+  fi
+  comp_acct_args=(-f -c "$comp_acct_zsh")
+  [[ "$comp_acct_sh" == zsh ]] || comp_acct_args=(--no-config -c "$comp_acct_fish")
+  rm -f "$comp_user_decoy_dir/decoy-ran"
+  set +e
+  comp_acct_out="$(
+    cd "$comp_user_decoy_dir" || exit 1
+    export HOME="$comp_acct_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_GETENT_LOG="$comp_acct_dir/getent.log" COMP_SRC="$comp_acct_dir/completions" \
+      COMP_ACCT_BIN="$comp_user_dir/bin" COMP_FAIL_BIN="$comp_acct_dir/fail_bin" LC_ALL=C \
+      XDG_CONFIG_HOME="$comp_acct_dir/state/config" XDG_CACHE_HOME="$comp_acct_dir/state/cache" \
+      XDG_DATA_HOME="$comp_acct_dir/state/data" PATH="$comp_acct_dir/fail_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_acct_path" "${comp_acct_args[@]}" 2>"$comp_acct_dir/err"
+  )"
+  comp_acct_rc=$?
+  set -e
+  if [[ $comp_acct_rc -eq 0 && "$comp_acct_out" == "$comp_acct_expected" && ! -s "$comp_acct_dir/err" &&
+    ! -e "$comp_user_decoy_dir/decoy-ran" && ! -s "$comp_sudo_log" && -z "$(ls -A "$comp_acct_dir/home")" ]]; then
+    pass "$comp_acct_name"
+  else
+    fail "$comp_acct_name (rc=$comp_acct_rc, decoy ran: $([[ -e "$comp_user_decoy_dir/decoy-ran" ]] && echo yes || echo no), sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_acct_dir/home"), err=$(<"$comp_acct_dir/err"), out=$comp_acct_out)"
+  fi
+done
