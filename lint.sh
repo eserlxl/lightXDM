@@ -51,6 +51,8 @@ scripts=(
   tests/cases/sessions.sh
   tests/cases/verify-session.sh
   tests/cases/packages.sh
+  tests/cases/update-and-pam-only.sh
+  tests/cases/state-and-owner.sh
   tests/cases/cli.sh
   tests/cases/status-and-previews.sh
   tests/cases/completions.sh

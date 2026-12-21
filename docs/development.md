@@ -310,7 +310,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
     `lib/common.sh`).
   - `tests/cases/diagnostics-paths.sh`: `$doc_past_repo` (`install.sh`, `enable-autologin.sh`,
     `dotfiles/`, `lib/`).
-  - `tests/cases/packages.sh`: `$qemu_fixture` (symlinks `install.sh` + `lib/`), `$past_repo`
+  - `tests/cases/packages.sh`: `$qemu_fixture` (symlinks `install.sh` + `lib/`).
+  - `tests/cases/state-and-owner.sh`: `$past_repo`
     (`install.sh`, `uninstall.sh`, `enable-autologin.sh`, `dotfiles/`, `polkit/`, `lib/`),
     `set_owner_cli_case`'s `$root/sim` (`sed`-patched `install.sh` and `lib/owner.sh` in a real
     `lib/` directory that symlinks every other `lib/*.sh`, patching `$EUID` only in those two files
@@ -1814,7 +1815,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `check_xauthority`, as well as externally by `run_fix` in `lib/repair.sh`). Whole-`lib/`
   copy/symlink fixtures auto-include `lib/checks.sh`; `tests/cases/home-files.sh` overrides
   `xauthority_file_is_owned` after sourcing `install.sh` (unaffected); `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
   for `--set-owner` and symlinks the other `lib/*.sh` (unaffected); `LIGHTXDM_KEYRING_LINES` stays
   in `install.sh`.
 
@@ -1889,7 +1890,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   (`_DIAG_CHECKS` is both assigned and read in `run_preflight_checks`, `detected_des` is scoped in
   `run_preflight` and assigned/read in `run_preflight_checks`, and `_CUSTOM_SESSION_*` and
   `_PREFLIGHT_DM_*` carry a leading `_`, so standalone ShellCheck does not flag them.) Whole-`lib/` copy/symlink fixtures
-  auto-include `lib/preflight.sh`; `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh`
+  auto-include `lib/preflight.sh`; `set_owner_cli_case`'s `$root/sim` in `tests/cases/state-and-owner.sh`
   patches `$EUID` only in `install.sh` and `lib/owner.sh` for `--set-owner` and symlinks the other
   `lib/*.sh` (unaffected);
   `LIGHTXDM_KEYRING_LINES` stays in `install.sh`.
@@ -1949,7 +1950,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - `SHELL_HOOK_STATUS_TEXT` (scoped for `inspect_shell_hook_status` in `lib/status.sh`).
   (`_CUSTOM_SESSION_LABELS` carries a leading `_` so standalone ShellCheck does not flag it.)
   Whole-`lib/` copy/symlink fixtures auto-include `lib/guided.sh`; `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
   for `--set-owner` and symlinks the other `lib/*.sh` (unaffected); `LIGHTXDM_KEYRING_LINES` stays
   in `install.sh`.
 
@@ -2035,11 +2036,11 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   (Keeps existing `# shellcheck disable=SC2016` on the privileged `bash -c` snippet in
   `run_login_mode`; `owner_lock_fd` uses `${owner_lock_fd:-0}` so standalone ShellCheck does not
   emit `SC2154`.) Whole-`lib/` copy/symlink fixtures (including `$lm_case/sim` in
-  `tests/cases/login.sh` and `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh`, which
+  `tests/cases/login.sh` and `set_owner_cli_case`'s `$root/sim` in `tests/cases/state-and-owner.sh`, which
   patches `$EUID` only in `install.sh` and `lib/owner.sh` for `--set-owner`) auto-include
   `lib/login-mode.sh`;
   `tests/cases/login.sh` and `tests/cases/uninstall.sh` override `_login_mode_sudo_script` and
-  `tests/cases/packages.sh` calls `check_install_login_paths` after sourcing `install.sh`
+  `tests/cases/state-and-owner.sh` calls `check_install_login_paths` after sourcing `install.sh`
   (unaffected); `LIGHTXDM_KEYRING_LINES` remains in `install.sh` (and `uninstall.sh`).
 
 | Function | Callers | Globals read / written |
@@ -2093,7 +2094,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   existing inline directives (`RECORDED_PACKAGES` is both written and read inside the module,
   `targets` is both read and modified via nameref, and `UPDATE_RUN`/`PACMAN_DB_DIR` use default
   expansions). Whole-`lib/` copy/symlink fixtures auto-include `lib/desktops.sh`;
-  `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in
+  `set_owner_cli_case`'s `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in
   `install.sh` and `lib/owner.sh` for `--set-owner` and symlinks the other `lib/*.sh`
   (unaffected); tests that source `install.sh` and call or override `detect_de`, `de_label`, `prompt_de_selection`,
   `prompt_detected_de_selection`, `list_packages`, `install_packages` and `update_package_plan`
@@ -2179,7 +2180,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   existing inline directives (`UPDATE_RUN` and `XDG_*` use default expansions; `result` in
   `dotfile_update_targets` is modified via nameref without triggering `SC2034`). Whole-`lib/`
   copy/symlink fixtures auto-include `lib/dotfiles.sh`; `set_owner_cli_case`'s `$root/sim` in
-  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` for
+  `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` for
   `--set-owner` and symlinks the other `lib/*.sh` (unaffected, because `--set-owner` never calls
   `run_dotfile_updates`); tests that source
   `install.sh` and call or override `user_state_file`, `recorded_dotfile_sum`, `record_dotfile`,
@@ -2283,7 +2284,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `installing_template`/`INSTALL_SESSION_GNOME_TEMPLATE`/`PREVIEW_INSTALLS_PACKAGES`/`UPDATE_*` use
   default expansions so standalone ShellCheck does not flag them.) Whole-`lib/` copy/symlink
   fixtures auto-include `lib/pam.sh`; `set_owner_cli_case`'s `$root/sim` in
-  `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` and symlinks
+  `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh` and symlinks
   the other `lib/*.sh` (unaffected);
   `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE` and
   `PAM_{KWALLET,GNOME_KEYRING}_{AUTH,SESSION}` stay `readonly` in `install.sh` (preserving
@@ -2392,7 +2393,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   (`UPDATE_RUN`, `UPDATE_RESTORE_PAM` and `UPDATE_LOGIN_SUM` are both written and read inside
   `lib/choices.sh`, and `shared_login` uses `${shared_login:-1}`, so standalone ShellCheck does not
   flag them.) Whole-`lib/` copy/symlink fixtures auto-include `lib/choices.sh`;
-  `set_owner_cli_case`'s `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in
+  `set_owner_cli_case`'s `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in
   `install.sh` and `lib/owner.sh` and symlinks the other `lib/*.sh` (unaffected); tests that source
   `install.sh` and call or override `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`,
   `login_file_replaced_by_package`, `login_pacnew_logged`, `start_update_run`, `record_login_base`
@@ -2458,7 +2459,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - `# shellcheck disable=SC2034` on the `HOME_LINK_SESSION_HOME`/`HOME_LINK_SESSION_GNUPGHOME`
     assignment in `follow_home_link` (read by `lib/gpg.sh` and `lib/verify-session.sh`).
   Whole-`lib/` copy/symlink fixtures auto-include `lib/paths.sh`. `set_owner_cli_case`'s
-  `$root/sim` in `tests/cases/packages.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
+  `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
   and symlinks the other `lib/*.sh`; it is unaffected: `--set-owner` returns before `install_main` calls `follow_home_link`, so
   `home_link_refusal`'s `$EUID -ne 0` never runs there (reaching it needs an untrusted home link,
   which that fixture does not build). Tests that source `install.sh` and call
@@ -2600,7 +2601,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
     none).
   Whole-`lib/` copy/symlink fixtures auto-include `lib/owner.sh`. Tests that source `install.sh`
   and call `desktop_user` (in `tests/cases/options-rollback.sh`) work unchanged.
-- **`set_owner_cli_case` dependency (`tests/cases/packages.sh`):** the case needs a root runner. It
+- **`set_owner_cli_case` dependency (`tests/cases/state-and-owner.sh`):** the case needs a root runner. It
   uses real root, else `unshare -r`, else a `$root/sim` copy. On the `--set-owner` path,
   `install_main` returns at `set_machine_owner` before any other `$EUID` check.
   `set_machine_owner` holds the only two comparisons the patch must reach (the root
@@ -2768,9 +2769,10 @@ Function ranges are named by first..last function as they stand in `install.sh` 
   `lib/choices.sh`; `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES` and
   `SAVED_CHOICES_KEYRING` are unread inside the module). Whole-`lib/` copy/symlink fixtures
   (`$xinit_installer`, `$spaced_root` in `tests/cases/sessions.sh`; `$doc_past_repo` in
-  `tests/cases/diagnostics-paths.sh`; `$qemu_fixture`, `$past_repo` in `tests/cases/packages.sh`;
+  `tests/cases/diagnostics-paths.sh`; `$qemu_fixture` in `tests/cases/packages.sh`; `$past_repo` in
+  `tests/cases/state-and-owner.sh`;
   `$lm_case/sim` in `tests/cases/login.sh`) auto-include `lib/verify-session.sh`.
-  `set_owner_cli_case`'s `$root/sim` (`tests/cases/packages.sh`) symlinks every `lib/*.sh` other
+  `set_owner_cli_case`'s `$root/sim` (`tests/cases/state-and-owner.sh`) symlinks every `lib/*.sh` other
   than `lib/owner.sh`, so it picks up `lib/verify-session.sh` automatically and is unaffected
   (neither function compares `$EUID`, and `--set-owner` never calls them). CLI tests in
   `tests/cases/verify-session.sh`, `tests/cases/sessions.sh`, `tests/cases/cli.sh` and
@@ -2826,7 +2828,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   (`lightxdm_config_file_path`..`apply_session_journal`), nor the
   `record_seen_opt`/`only_options_seen` helpers compare `$EUID`.
   Keeping the four `install_main` phases in `install.sh` keeps all fifteen comparisons in
-  `install.sh` so `set_owner_cli_case` (`tests/cases/packages.sh`) needs no fixture
+  `install.sh` so `set_owner_cli_case` (`tests/cases/state-and-owner.sh`) needs no fixture
   change.
 - **Order:** (1) `lib/verify-session.sh` first (extracted) — removes ~340 lines from `install.sh`
   with zero `$EUID` or dynamic-scope risk before touching `install_main`. (2)
@@ -2870,7 +2872,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 - **Why kept in `install.sh`:** (1) All fifteen `$EUID` comparisons remaining in `install.sh`
   sit inside `run_install_mode` (fourteen) and
   `install_main` (the fifteenth in the live elevation check).
-  `set_owner_cli_case` (`tests/cases/packages.sh`) patches `$EUID` by text only in
+  `set_owner_cli_case` (`tests/cases/state-and-owner.sh`) patches `$EUID` by text only in
   `install.sh` and `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the phases in
   `install.sh` keeps every installer `$EUID` check in the patched files with no fixture change. (2)
   Under the same dynamic-scope contract as `parse_install_args` (`install.sh`, see
@@ -2905,7 +2907,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     never reach it, every valid option arm is recorded automatically without per-arm boilerplate,
     and `record_seen_opt` deduplicates entries so repeated allowed flags (such as
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
-    `tests/cases/packages.sh`) keep passing. `record_seen_opt` and
+    `tests/cases/update-and-pam-only.sh`) keep passing. `record_seen_opt` and
     `only_options_seen` live outside `parse_install_args` (right before it in
     `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so the three `awk` scrapers
     for `parse_install_args()` in `tests/cases/cli.sh`, `tests/cases/completions.sh`,
@@ -2934,7 +2936,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `install_main`, `--shell-snippet`, `--check-keyring`, `--verify-session`,
     `--session-log`, `--guided` in `run_install_mode`) keep their `argument_count` guards — they
     already reject any new option automatically and reject duplicate allowed flags (pinned by
-    `set_owner_cli_case` (`tests/cases/packages.sh`), `tests/cases/sessions.sh`,
+    `set_owner_cli_case` (`tests/cases/state-and-owner.sh`), `tests/cases/sessions.sh`,
     `tests/cases/verify-session.sh` and
     the `--guided --guided` row (`tests/cases/login.sh`)). `--list-packages` (in `run_install_mode`) keeps its targeted guards
     so its per-option refusal messages stay verbatim and
@@ -2969,14 +2971,14 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
     - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
       the `--uwsm --update` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
-      the `--de xfce` row (`tests/cases/packages.sh`) (plus a run with repeated allowed flags).
+      the `--de xfce` row (`tests/cases/packages.sh`) (plus a run with repeated allowed flags in `tests/cases/update-and-pam-only.sh`).
     - `--login-mode` (`--login-mode takes only optional --dry-run, --non-interactive, and (with password) ...`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
     - `--dotfile-updates` (`--dotfile-updates takes only optional --dry-run.`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
     - `--pam-only` (`--pam-only changes only $LOGIN_FILE and cannot be combined with ...`):
       the `--install-session sway --uwsm --pam-only` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
-      `tests/cases/packages.sh`.
+      `tests/cases/update-and-pam-only.sh`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
       `tests/cases/sessions.sh`; `tests/cases/uninstall.sh`.
@@ -3549,7 +3551,7 @@ The `uninstall-` prefix keeps the names apart from the installer's `lib/pam.sh` 
     `lib/`, `tests/cases/options-rollback.sh`) and `$lm_case/sim` (`cp -R` of `lib/`,
     `tests/cases/login.sh`, `sed`-patched `uninstall.sh` for `--keyring-only`) pick up a new
     module on their own, as do the copied trees `$spaced_root` (`tests/cases/sessions.sh`) and
-    `$past_repo` (`tests/cases/packages.sh`). No other test file builds an `uninstall.sh` tree
+    `$past_repo` (`tests/cases/state-and-owner.sh`). No other test file builds an `uninstall.sh` tree
     with a partial `lib/`.
 - **Guard (Case 56b, added with `lib/uninstall-display-managers.sh`):** a host-independent check
   beside the sims in `tests/cases/options-rollback.sh` that fails unless (1) the modules `uninstall.sh`

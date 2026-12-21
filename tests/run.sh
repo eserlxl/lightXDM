@@ -158,6 +158,10 @@ source tests/cases/verify-session.sh
 
 source tests/cases/packages.sh
 
+source tests/cases/update-and-pam-only.sh
+
+source tests/cases/state-and-owner.sh
+
 source tests/cases/cli.sh
 
 source tests/cases/status-and-previews.sh
