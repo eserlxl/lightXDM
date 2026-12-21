@@ -414,7 +414,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `doc_path` | `run_verify_session` and `_verify_session_check_gpg` (`lib/verify-session.sh`), `print_install_summary` and `apply_install` (`install.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Reads `SCRIPT_DIR` |
 | `check_root` | `claim_install_owner` (`lib/owner.sh`), `run_install_mode` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
 | `pam_rules_awk` | `pam_has_keyring_rule`, `pam_auth_stack_problem`, `gnome_pam_precedes_registration` (`lib/status.sh`) | None |
-| `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `warn_remaining_keyring_pam` (`lib/uninstall-pam.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
+| `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `warn_remaining_keyring_pam` (`lib/uninstall-pam.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
 | `pam_auth_stack_problem` | `install_main` (`install.sh`), `check_login_pam_auth` and `login_pacnew_takeover_check` (`lib/pam.sh`), `validate_missing_login_pam_backup` (`lib/uninstall-pam.sh`) | None (calls `pam_rules_awk`) |
 | `publish_login_pam_file` | `install_main` (`install.sh`), `write_keyring_pam_lines` and `configure_gnome_session_type` (`lib/pam.sh`), `restore_login_pam_backup` and `restore_login_pam` (`lib/uninstall-pam.sh`) | Reads `LOGIN_FILE` |
 
@@ -447,7 +447,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `dotfile_status_line` | `status_print_prose`, `tests/cases/update-and-pam-only.sh` | Scopes `DOTFILE_STATUS_*` local |
 | `gnome_pam_precedes_registration` | `inspect_gnome_pam_status` | None (uses `pam_rules_awk` from `lib/common.sh`) |
 | `read_gnome_pam_session_type` | `inspect_gnome_pam_status` | Reads `GNOME_SESSION_TYPE_DEST` |
-| `inspect_gnome_pam_status` | `show_install_status`, `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`; writes caller-local `GNOME_PAM_REQUIRED`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG` |
+| `inspect_gnome_pam_status` | `status_collect_pam`, `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`; writes caller-local `GNOME_PAM_REQUIRED`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG` |
 | `autologin_note_needs_root` | `status_print_json`, `doctor_check_boot` (`lib/doctor.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `AUTOLOGIN_DROPIN_DIR` |
 | `shell_file_has_trigger` | `shell_hook_file_state`, `shell_has_tty1_hook` (`lib/shell-hooks.sh`) | Reads `SCRIPT_DIR` |
 | `shell_hook_file_state` | `inspect_shell_hook_status`, `validate_setup_shell` and `apply_shell_hook` (`lib/shell-hooks.sh`) | None |
@@ -465,7 +465,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `status_collect_boot` | `show_install_status` | Reads `DM_STATE_FILE`, `SCRIPT_DIR`, `AUTOLOGIN_DROPIN_DIR` and `LOGIN_FILE`; writes `show_install_status`'s `getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json` and `autologin_out`; calls `first_invalid_dm_record_unit` and `recorded_dm_units` (`lib/display-managers.sh`), `json_str` (`lib/common.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `enable-autologin.sh --status` |
 | `status_collect_tty1` | `show_install_status` | Reads `HOME` and `PATH_ISSUE_AT`; writes `show_install_status`'s `launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`, `recent_count_30s`, `recent_count` and `kernel_skip`; calls `session_wrapper_state`, `autostart_delay_state` and `crash_window_state`, `session_command_exists` (`lib/sessions.sh`), `home_target_parent_is_safe` (`lib/paths.sh`), `crash_window_seconds`, `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
 | `status_collect_choices` | `show_install_status` | Reads `HOME` and `PATH_ISSUE_AT`; writes `show_install_status`'s `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started` and `pending_started_text`; scopes `SAVED_CHOICES_*` and `INSTALL_PENDING_*` local (`SC2034`); calls `install_choices_file`, `read_install_choices`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`), and `state_path_is_safe` and `check_dotfile_dir_writable` (`lib/paths.sh`) |
-| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_choices`, `status_collect_template`, `status_collect_dotfiles`, `status_collect_tty1`, `status_collect_boot`, `status_reproduce_args`, `status_print_json` and `status_print_prose` |
+| `status_collect_pam` | `show_install_status` | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*` and `show_install_status` locals (`real_user`, `de`); writes `show_install_status`'s `pam_record_kind`, `pam_record_raw`, `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`, `pacnew_waiting` and `pacnew_replaced`; scopes `LOGIN_PATH_*` and `GNOME_PAM_*` local; calls `inspect_gnome_pam_status`, `pam_has_keyring_rule` (`lib/common.sh`), `login_file_replaced_by_package` and `login_pacnew_logged` (`lib/choices.sh`), and `inspect_login_pam_path`, `pam_lines_to_add`, `pam_path_needs_sudo`, `read_pam_file` and `read_pam_state_file` (`lib/pam.sh`) |
+| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*` local; declares the shared outputs the helpers write; calls `desktop_user` (`lib/owner.sh`), `inspect_shell_hook_status`, `inspect_gpg_setup_status`, `status_collect_choices`, `status_collect_template`, `status_collect_tty1`, `status_collect_dotfiles`, `status_collect_pam`, `status_collect_boot`, `status_reproduce_args`, `status_print_json` and `status_print_prose` |
 
 #### `show_install_status` split (planned)
 
@@ -475,19 +476,19 @@ Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status
 (`lib/status.sh`, called in `show_install_status`), `status_collect_template`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_boot`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_tty1`
-(`lib/status.sh`, called in `show_install_status`) and `status_collect_choices`
-(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–8); the
-remaining helper below (`status_collect_pam`) remains planned. Line counts below are from `lib/status.sh` after
-Move 8 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
+(`lib/status.sh`, called in `show_install_status`), `status_collect_choices`
+(`lib/status.sh`, called in `show_install_status`) and `status_collect_pam`
+(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–9), so all nine helpers
+are in place and the split is complete. Line counts below are from `lib/status.sh` after
+Move 9 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
 `status_reproduce_args`, `status_print_json`, `status_print_prose`, `status_collect_dotfiles`,
-`status_collect_template`, `status_collect_boot`, `status_collect_tty1`, `status_collect_choices`, and the 129-line `show_install_status`); re-check line counts before implementing
-each remaining move (every extraction inserts a function above `show_install_status` and shrinks
-`show_install_status`).
+`status_collect_template`, `status_collect_boot`, `status_collect_tty1`, `status_collect_choices`,
+`status_collect_pam`, and the 59-line `show_install_status`).
 
 Splits `show_install_status` into nine named helper functions kept in `lib/status.sh` —
 the extracted `status_reproduce_args` (the Reproduce builder), `status_print_json` (the JSON
 printer) and `status_print_prose` (the prose printer), and six inline collectors (the extracted `status_collect_choices`,
-the extracted `status_collect_template`, the extracted `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
+the extracted `status_collect_template`, the extracted `status_collect_tty1`, the extracted `status_collect_dotfiles`, the extracted `status_collect_pam`,
 and the extracted `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
 defined right before `show_install_status` (after `crash_window_state`).
@@ -495,7 +496,7 @@ defined right before `show_install_status` (after `crash_window_state`).
 `real_user`, and the already-extracted `inspect_shell_hook_status` and `inspect_gpg_setup_status`
 calls), the hoisted shared `local` declarations, the six bare collector calls plus
 `status_reproduce_args` in their existing order, and the `json_mode` dispatch to
-`status_print_json` / `status_print_prose`, shrinking `show_install_status` to ~55
+`status_print_json` / `status_print_prose`, shrinking `show_install_status` to 59
 lines.
 
 - **Why kept in `lib/status.sh`:** Follows the same dynamic-scope pattern as
@@ -573,7 +574,7 @@ lines.
     `INSTALL_PENDING_*`).
   - `status_reproduce_args` (extracted): 1 (`SC2034` in `status_reproduce_args` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
   - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles` (extracted),
-    `status_collect_template` (extracted), `status_collect_boot` (extracted), `status_collect_tty1` (extracted), `status_collect_pam`:
+    `status_collect_template` (extracted), `status_collect_boot` (extracted), `status_collect_tty1` (extracted), `status_collect_pam` (extracted):
     0 existing directives.
 - **Move order:** `status_reproduce_args` first, then the JSON printer, then the prose printer,
   then the six inline collectors (smallest and least-coupled collectors first; PAM last):
@@ -612,10 +613,11 @@ lines.
      (`choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`,
      `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text`)
      into `show_install_status`; 9 private scratch locals; carries both `SC2034` directives.
-  9. `status_collect_pam` (75 lines) — largest and most coupled collector; reads 2
+  9. `status_collect_pam` (**extracted**, 72-line body, originally 75 lines of
+     pre-Move-9 `show_install_status`, called in `show_install_status`) — largest and most coupled collector; reads 2
      shared locals (`real_user`, `de`); hoists 9 scalars (`pam_record_kind`, `pam_record_raw`,
      `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`,
-     `pacnew_waiting`, `pacnew_replaced`); keeps 11 private scratch locals (including
+     `pacnew_waiting`, `pacnew_replaced`) into `show_install_status`; keeps 11 private scratch locals (including
      `login_content`, `LOGIN_PATH_*` and `GNOME_PAM_*`); 0 directives.
 
 Eleven blank separator lines and the closing brace divide `show_install_status` into these 12
@@ -626,7 +628,8 @@ called inside the `json_mode` wrapper; `status_print_prose` is now its own funct
 `dotfile_sources`; `status_collect_template` is now its own function, called after its five hoisted
 scalars; `status_collect_boot` is now its own function, called after its nine hoisted locals;
 `status_collect_tty1` is now its own function, called after its sixteen hoisted scalars;
-`status_collect_choices` is now its own function, called after its eleven hoisted scalars):
+`status_collect_choices` is now its own function, called after its eleven hoisted scalars;
+`status_collect_pam` is now its own function, called after its nine hoisted scalars):
 
 | Block / function | Current location | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
@@ -637,7 +640,7 @@ scalars; `status_collect_boot` is now its own function, called after its nine ho
 | Collector 4: `status_collect_template` | `status_collect_template` (called in `show_install_status`) | 25-line body | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source`; all hoisted in `show_install_status` | Move 5 (extracted; explicit `return 0`) |
 | Collector 5: `status_collect_tty1` | `status_collect_tty1` (called in `show_install_status`) | 44-line body | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip`; all hoisted in `show_install_status` | Move 7 (extracted) |
 | Collector 6: `status_collect_dotfiles` | `status_collect_dotfiles` (called in `show_install_status`) | 20-line body | `dotfile_targets` (array), `dotfile_sources` (array); both hoisted in `show_install_status` | Move 4 (extracted) |
-| Collector 7: `status_collect_pam` | `show_install_status` | 75 | Keyring record: `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME: `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew`: `pacnew_waiting`, `pacnew_replaced` | Move 9 |
+| Collector 7: `status_collect_pam` | `status_collect_pam` (called in `show_install_status`) | 72-line body | Keyring record: `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME: `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew`: `pacnew_waiting`, `pacnew_replaced`; all hoisted in `show_install_status` | Move 9 (extracted) |
 | Collector 8: `status_collect_boot` | `status_collect_boot` (called in `show_install_status`) | 35-line body | `getty@tty1.service`: `getty_state`; disabled DMs: `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin: `autologin_out`; all hoisted in `show_install_status` | Move 6 (extracted) |
 | `status_reproduce_args` | `status_reproduce_args` (called in `show_install_status`) | 56-line body | `reproduce_text`, `reproduce_args` (array; hoisted in `show_install_status`) | Move 1 (extracted) |
 | `status_print_json` | `status_print_json` (called in `show_install_status`) | 180 (178-line body) | Emits `--json` stdout (`if [[ $json_mode -eq 1 ]]` and `return 0` stay in `show_install_status`) | Move 2 (extracted) |
@@ -646,11 +649,12 @@ scalars; `status_collect_boot` is now its own function, called after its nine ho
 #### `show_install_status` dynamic-scope contract
 
 `show_install_status`, `status_reproduce_args`, `status_print_json`, `status_print_prose`,
-`status_collect_dotfiles`, `status_collect_template`, `status_collect_boot`, `status_collect_tty1`, and `status_collect_choices` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
+`status_collect_dotfiles`, `status_collect_template`, `status_collect_boot`, `status_collect_tty1`,
+`status_collect_choices`, and `status_collect_pam` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
 once in `status_print_json` and once in `status_print_prose`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude,
-2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5, 9 in Move 6, 16 in Move 7 and 11 in Move 8, plus 9 remaining to
-hoist in Move 9). Every shared local has a single owning collector/prelude/builder; none of the
+2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5, 9 in Move 6, 16 in Move 7, 11 in Move 8 and
+9 in Move 9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
@@ -763,15 +767,15 @@ for all 71 shared locals below:
 | `kernel_skip` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
 | `dotfile_targets` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
 | `dotfile_sources` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
-| `pam_record_kind` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
-| `pam_record_raw` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_json` |
-| `pam_record_state` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_prose` |
-| `keyring_status_id` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
-| `keyring_status` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_prose` |
-| `gnome_status_id` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_json` |
-| `gnome_status` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_prose` |
-| `pacnew_waiting` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json`, `status_print_prose` |
-| `pacnew_replaced` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
+| `pam_record_kind` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
+| `pam_record_raw` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_print_json` |
+| `pam_record_state` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_print_prose` |
+| `keyring_status_id` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
+| `keyring_status` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_print_prose` |
+| `gnome_status_id` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_print_json` |
+| `gnome_status` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_print_prose` |
+| `pacnew_waiting` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_collect_pam`, `status_print_json`, `status_print_prose` |
+| `pacnew_replaced` | `show_install_status` (hoisted in Move 9) | `status_collect_pam` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
 | `getty_state` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_collect_boot`, `status_print_json`, `status_print_prose` |
 | `dm_mode` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_json`, `status_print_prose` |
 | `dm_units` (array) | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_collect_boot`, `status_print_json` |
@@ -895,7 +899,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Development: Re-check line numbers; hoist `local choices_file="" de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"` and `local pending_file="" pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""` into `show_install_status`; move lib/status.sh:1090-1150 into `status_collect_choices` defined before `show_install_status` (dropping the two hoisted lines while keeping `choices_parent_rc`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*` and `SC2034` at :1092 and :1135); call `status_collect_choices` bare in `show_install_status`. In docs/development.md, add a `status_collect_choices` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_collect_choices` on `install_choices_file`, `install_pending_file`, `read_install_choices` and `read_install_pending` (`lib/choices.sh`) and `check_dotfile_dir_writable` and `state_path_is_safe` (`lib/paths.sh`), and mark this item done.
   - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases covering readable, `--no-packages`, missing-desktop, symlinked, non-directory, unsearchable, unreadable and unwritable `install-choices` paths plus readable, `--update`, timestamped, corrupt and symlinked `install-pending` markers, pinned by tests/cases/cli.sh (:171-1172, :1175-1378 `status_install_pending_case`, :3165-3883) and tests/cases/diagnostics.sh (:5762, :5786, :6069, :6532-7066); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract status_collect_pam inside lib/status.sh
+- [x] Extract status_collect_pam inside lib/status.sh
   - Mode: code
   - Rationale: Extracts the largest and most coupled collector last (75 lines covering PAM keyring state record, login PAM keyring & GNOME session-type inspection, and `.pacnew` detection), finishing the `show_install_status` split while keeping `login_content`, `LOGIN_PATH_*` and `GNOME_PAM_*` private.
   - Evidence: lib/status.sh:1250-1324 (75 lines: keyring record :1250-1269, login PAM & GNOME :1271-1314, `.pacnew` :1316-1324) reads `real_user`, `de`, `PAM_KEYRING_STATE`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*` and `PAM_KWALLET_*`, writes `pam_record_kind`, `pam_record_raw`, `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`, `pacnew_waiting` and `pacnew_replaced`, and keeps 11 scratch locals (`pam_record`, `login_content`, `LOGIN_PATH_*`, `missing_*`, `has_*`, `GNOME_PAM_*`) private; zero directives.
@@ -2354,19 +2358,19 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status`, `status_collect_boot` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
-| `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `login_pacnew_takeover_check`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status`, `status_collect_boot` and `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `login_pacnew_takeover_check`, `saved_install_args` (`lib/choices.sh`), `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
-| `read_pam_file` | `install_main` (`install.sh`), `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_PREVIEW_LOGIN_SRC`; calls `pam_path_needs_sudo` |
+| `read_pam_file` | `install_main` (`install.sh`), `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_PREVIEW_LOGIN_SRC`; calls `pam_path_needs_sudo` |
 | `check_login_pam_auth` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_auth_stack_problem` and `log` (`lib/common.sh`) |
 | `pam_passwordless_auth_before_keyring` (with nested `_follow_pam_target`, `_walk_pam_auth`) | `configure_pam`, `run_doctor` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_VENDOR_DIR`, `SESSION_ROOT`; calls `read_pam_file` |
-| `read_pam_state_file` | `configure_pam`, `login_pacnew_takeover_check`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
+| `read_pam_state_file` | `configure_pam`, `login_pacnew_takeover_check`, `login_file_replaced_by_package` and `saved_install_args` (`lib/choices.sh`), `read_gnome_pam_session_type` and `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`) | None (calls `pam_path_needs_sudo`) |
 | `read_pam_backup_file` | `preview_pam_only` and `install_main` (`install.sh`), `backup_login_pam_file`, `pam_lines_to_remove`, `login_pacnew_takeover_check`, `login_file_replaced_by_package` (`lib/choices.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | None (calls `pam_path_needs_sudo`) |
 | `backup_login_pam_file` | `install_main` (`install.sh`), `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `pam_path_needs_sudo`, `read_pam_backup_file`, `log` (`lib/common.sh`) |
 | `ensure_safe_state_dir` | `configure_pam`, `configure_gnome_session_type` (`lib/pam.sh`), `record_disabled_unit` and `disable_display_managers` (`lib/display-managers.sh`), `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `configure_password_login` (`lib/login-mode.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`) |
 | `legacy_pam_backup_candidate` | `backup_login_pam_file`, `adopt_legacy_pam_backup`, `pam_lines_to_remove`, `configure_pam`, `tests/cases/state-and-owner.sh` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; carries `SC2016`; calls `pam_path_needs_sudo`, `read_pam_file`, `log` (`lib/common.sh`); passes `-e` patterns (no process substitution) to `grep -Fxq` and fails (logs and returns 1) on status >1 |
 | `adopt_legacy_pam_backup` | `configure_pam`, `configure_gnome_session_type` | Reads `LOGIN_FILE`; calls `legacy_pam_backup_candidate`, `log` (`lib/common.sh`) |
-| `pam_lines_to_add` | `plan_keyring_pam_edits`, `configure_pam`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_has_keyring_rule` and `log` (`lib/common.sh`); builds `-e` exclusion patterns in bash (no process substitution), distinguishes `grep -Fvx` and `pam_has_keyring_rule` statuses 0/1 from operational failure (>1, logging and returning 1 without emitting partial lines) |
+| `pam_lines_to_add` | `plan_keyring_pam_edits`, `configure_pam`, `saved_install_args` (`lib/choices.sh`), `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`) | Reads `LOGIN_FILE`; calls `read_pam_file`, `pam_has_keyring_rule` and `log` (`lib/common.sh`); builds `-e` exclusion patterns in bash (no process substitution), distinguishes `grep -Fvx` and `pam_has_keyring_rule` statuses 0/1 from operational failure (>1, logging and returning 1 without emitting partial lines) |
 | `pam_lines_to_remove` | `plan_keyring_pam_edits` | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`, `UPDATE_RUN`; calls `pam_path_needs_sudo`, `legacy_pam_backup_candidate`, `read_pam_backup_file`, `read_pam_file`, `log` (`lib/common.sh`); distinguishes `grep -Fxq` statuses 0/1 from operational failure (>1, logging and returning 1 without emitting partial removals) for both `$LOGIN_FILE` and backup comparisons |
 | `builtin_de_keyring_backend` | `pam_restore_hint`, `select_keyring_pam_rules` (`lib/pam.sh`), `apply_install` (`install.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `run_guided_wizard` (`lib/guided.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`) | None |
 | `pam_restore_hint` | `configure_pam` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `saved_install_args` (`lib/choices.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/install-options.sh` | Reads `GNOME_SESSION_TYPE_DEST`; calls `builtin_de_keyring_backend` |
@@ -2468,9 +2472,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `apply_install` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/state-and-owner.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
 | `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `apply_install` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
 | `update_install_choices_keyring` | `install_main` (`install.sh`, `--pam-only`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/update-and-pam-only.sh` | Scopes `SAVED_CHOICES_*` local; calls `install_choices_file`, `read_install_choices`, `save_install_choices`, `log` (`lib/common.sh`) |
-| `login_file_replaced_by_package` | `capture_replaced_login_sum`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/home-files.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file` (`lib/pam.sh`) |
+| `login_file_replaced_by_package` | `capture_replaced_login_sum`, `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/home-files.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file` (`lib/pam.sh`) |
 | `pacman_log_times` | `login_pacnew_logged` | None |
-| `login_pacnew_logged` | `start_update_run`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`, `PACMAN_LOG_FILE`; calls `pacman_log_times`, `pam_path_needs_sudo` (`lib/pam.sh`) |
+| `login_pacnew_logged` | `start_update_run`, `status_collect_pam` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`, `PACMAN_LOG_FILE`; calls `pacman_log_times`, `pam_path_needs_sudo` (`lib/pam.sh`) |
 | `capture_replaced_login_sum` | `start_update_run`, `prepare_login_base_record` | Reads `LOGIN_FILE`; writes `UPDATE_LOGIN_SUM`; calls `login_file_replaced_by_package`, `read_pam_file` (`lib/pam.sh`) |
 | `start_update_run` | `install_main` (`install.sh`, `--update`), `tests/cases/update-and-pam-only.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | Writes `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM` (reads `UPDATE_LOGIN_SUM`); calls `capture_replaced_login_sum`, `login_pacnew_logged` |
 | `prepare_login_base_record` | `configure_pam` and `configure_gnome_session_type` (`lib/pam.sh`) | Reads `UPDATE_RUN`, `UPDATE_LOGIN_SUM`, `PAM_LOGIN_BASE_STATE`; calls `capture_replaced_login_sum`, `ensure_safe_state_dir` (`lib/pam.sh`) |

@@ -1276,44 +1276,9 @@ status_collect_choices() {
   fi
 }
 
-# Report the current lightXDM installation state without modifying files or invoking sudo.
-show_install_status() {
-  local LC_ALL=C json_mode=0
-  [[ "${1:-}" == "--json" ]] && json_mode=1
-
-  local real_user
-  real_user="$(desktop_user)" || real_user=""
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
-  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status "$real_user"
-
-  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
-  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE/PIN_OUTSIDE_OK read by doctor)
-  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE_OK read by doctor)
-  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
-  inspect_gpg_setup_status
-
-  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
-  local pending_file pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""
-  status_collect_choices
-
-  local template="" template_source="" template_text="" session_dotfile="" session_source=""
-  status_collect_template
-
-  local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
-  local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_skipped_at=""
-  local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""
-  local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""
-  local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0
-  status_collect_tty1
-
-  local dotfile_targets=("$HOME/.bash_profile")
-  local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
-  status_collect_dotfiles
-
-  local pam_record="" pam_record_kind="none" pam_record_raw="" pam_record_state="none" login_content=""
+# Collect the PAM keyring record, login PAM, GNOME session-type and .pacnew state into show_install_status's locals through dynamic scope.
+status_collect_pam() {
+  local pam_record="" login_content=""
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
@@ -1334,8 +1299,6 @@ show_install_status() {
     pam_record_state="unknown (needs root)"
   fi
 
-  local keyring_status_id="none" keyring_status="none"
-  local gnome_status_id="not-configured" gnome_status="not configured"
   local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 1
   if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
@@ -1379,7 +1342,6 @@ show_install_status() {
     gnome_status="unknown (needs root)"
   fi
 
-  local pacnew_waiting=0 pacnew_replaced=0
   if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
     pacnew_waiting=1
   fi
@@ -1388,6 +1350,50 @@ show_install_status() {
     $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
     pacnew_replaced=1
   fi
+}
+
+# Report the current lightXDM installation state without modifying files or invoking sudo.
+show_install_status() {
+  local LC_ALL=C json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status "$real_user"
+
+  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
+  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE/PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  inspect_gpg_setup_status
+
+  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
+  local pending_file pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""
+  status_collect_choices
+
+  local template="" template_source="" template_text="" session_dotfile="" session_source=""
+  status_collect_template
+
+  local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
+  local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_skipped_at=""
+  local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""
+  local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""
+  local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0
+  status_collect_tty1
+
+  local dotfile_targets=("$HOME/.bash_profile")
+  local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
+  status_collect_dotfiles
+
+  local pam_record_kind="none" pam_record_raw="" pam_record_state="none"
+  local keyring_status_id="none" keyring_status="none"
+  local gnome_status_id="not-configured" gnome_status="not configured"
+  local pacnew_waiting=0 pacnew_replaced=0
+  status_collect_pam
 
   local getty_state
   local dm_mode="none" dm_units=() dm_unit_states=() dm_list=()
