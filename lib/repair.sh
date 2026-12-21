@@ -402,6 +402,18 @@ inspect_fix_pam_state() {
   return 0
 }
 
+fix_collect_extra_dm_units() {
+  local dm_state_content="$1" dm_unit="" dm_short=""
+  while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+    [[ -n "$dm_unit" ]] || continue
+    dm_short="${dm_unit%.service}"
+    if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
+      [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
+      extra_dm_units+=("$dm_unit")
+    fi
+  done < <(recorded_dm_units "$dm_state_content")
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -595,14 +607,7 @@ run_fix() {
     _login_mode_check_state_target "$DM_STATE_FILE" 0 || return 1
     if [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
       dm_state_content="$(cat -- "$DM_STATE_FILE")"
-      while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
-        [[ -n "$dm_unit" ]] || continue
-        local dm_short="${dm_unit%.service}"
-        if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
-          [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
-          extra_dm_units+=("$dm_unit")
-        fi
-      done < <(recorded_dm_units "$dm_state_content")
+      fix_collect_extra_dm_units "$dm_state_content"
       if [[ ${#enabled_dms[@]} -gt 0 || ${#extra_dm_units[@]} -gt 0 ]]; then
         check_dm_record_units "$dm_state_content" || return 1
       fi
@@ -761,14 +766,7 @@ run_fix() {
       _login_mode_check_state_target "$DM_STATE_FILE" 1 || return 1
       if sudo test -f "$DM_STATE_FILE"; then
         dm_state_content="$(sudo cat -- "$DM_STATE_FILE" 2>/dev/null)" || return 1
-        while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
-          [[ -n "$dm_unit" ]] || continue
-          local dm_short="${dm_unit%.service}"
-          if [[ " ${enabled_dms[*]} " != *" $dm_short "* ]] &&
-            [[ "$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)" == "enabled" ]]; then
-            extra_dm_units+=("$dm_unit")
-          fi
-        done < <(recorded_dm_units "$dm_state_content")
+        fix_collect_extra_dm_units "$dm_state_content"
         if [[ ${#extra_dm_units[@]} -gt 0 ]]; then
           check_display_manager_losses "${extra_dm_units[@]%.service}" || return 1
           need_disable_dms=1

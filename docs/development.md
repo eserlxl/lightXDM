@@ -1255,13 +1255,15 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `active_launcher_fails` | `run_resume_autostart`, `run_fix` | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
 | `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`) | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local; never runs `sudo` |
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
-| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local |
+| `fix_collect_extra_dm_units` | `run_fix` | Reads `run_fix`'s `enabled_dms`; appends to its `extra_dm_units`; calls `recorded_dm_units` (`lib/display-managers.sh`) |
+| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units` and `inspect_fix_pam_state` |
 
 #### `run_fix` phases (planned)
 
-Status: design only; nothing below is implemented. Line counts below are from `lib/repair.sh`
-(where `validate_repair_target_de`..`inspect_fix_pam_state` come first, ending with
-`inspect_fix_pam_state`, followed by the 457-line `run_fix`); re-check
+Status: `fix_collect_extra_dm_units` (`lib/repair.sh`, called in `run_fix`) is extracted (Move 1);
+the rest (Moves 2–11) is planned. Line counts below are from `lib/repair.sh` before the split,
+when `run_fix` had 457 lines. After Move 1, `validate_repair_target_de`..`inspect_fix_pam_state`
+come first, followed by `fix_collect_extra_dm_units` and the 443-line `run_fix`; re-check
 line counts with `rg -n` before implementing each move (every extraction inserts a function above
 `run_fix` and shrinks `run_fix`).
 
@@ -1344,8 +1346,9 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
 - **Move order:** The two deduplication helpers first, then the five read-only inspectors (least
   coupled first, with `fix_inspect_systemd_state` last among the inspectors), then the three live
   apply phases, then `fix_print_plan` last (once every plan-producing local is already hoisted):
-  1. `fix_collect_extra_dm_units` (dedupe helper for the recorded display-manager unit scan in
-     the systemd inspector and the sudo re-probe of `run_fix`, extracting the identical 8-line loop while
+  1. `fix_collect_extra_dm_units` (**extracted**, 9-line body; originally an identical 8-line loop
+     repeated in the systemd inspector and the sudo re-probe of pre-Move-1 `run_fix`; dedupe helper
+     for the recorded display-manager unit scan, called twice in `run_fix`, where
      each caller keeps its `-f && -r`/`cat` + `check_dm_record_units` or
      `sudo test -f`/`sudo cat || return 1` file read) — takes `dm_state_content` in `$1`,
      reads `enabled_dms`, appends to `extra_dm_units`, keeps `dm_unit`/`dm_short` local, hoists 0
@@ -1408,7 +1411,7 @@ Xauthority advice blocks):
 
 | Block / function | Current location | Lines | Outputs written / locals hoisted | Disposition |
 | --- | --- | --- | --- | --- |
-| `fix_collect_extra_dm_units` | `run_fix` (twice) | 8 (×2) | Appends enabled recorded units to `extra_dm_units`; hoists 0 | Move 1 (dedupe helper) |
+| `fix_collect_extra_dm_units` | `fix_collect_extra_dm_units` (called in `run_fix`) | 9-line body | Appends enabled recorded units to `extra_dm_units`; hoists 0 | Move 1 (extracted; dedupe helper) |
 | `fix_report_xauthority_advice` | `run_fix` | 7 / 5 / 5 | None (prints or logs `check_xauthority` advice; explicit `return 0`); hoists 0 | Move 2 (dedupe helper) |
 | `run_fix` prelude | `run_fix` | 16 | Sets `LC_ALL`, `target_de`, `preview`, `non_interactive`, `UPDATE_RUN`, `display_manager_disabled`, `real_user`, `expected_mode` (carries `SC2034`, `SC2154`) | Stays |
 | `fix_inspect_launch_triggers` | `run_fix` (excl. `wl`/`xi`) | 54 (53) | Outputs & hoists `need_home_recover`, `need_shell_hook` | Move 5 (`\|\| return $?`) |
@@ -1428,9 +1431,9 @@ Xauthority advice blocks):
 
 #### `run_fix` dynamic-scope contract
 
-`run_fix` currently holds 69 `local` declarations across 66 unique variable names (`dm_short` is
-declared twice; `xauth_advice` is declared three times).
-Thirty-three of those names form the shared dynamic-scope contract (12 already declared in
+Before the split, `run_fix` held 69 `local` declarations across 66 unique variable names
+(`dm_short` twice, `xauth_advice` three times). After Move 1 it holds 67 across 65.
+Thirty-three of the original 66 names form the shared dynamic-scope contract (12 already declared in
 `run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
 hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
 33 variables `local`; each declares only its own private scratch locals (covering the remaining 33
@@ -1525,7 +1528,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 `run_fix` and shrinks `run_fix`).
 
 ```text
-- [ ] Extract fix_collect_extra_dm_units helper inside lib/repair.sh
+- [x] Extract fix_collect_extra_dm_units helper inside lib/repair.sh
   - Mode: code
   - Rationale: Deduplicates the recorded display-manager unit scan loop repeated across `run_fix`'s read-only systemd inspection and post-sudo `DM_STATE_FILE` re-probe before extracting `fix_inspect_systemd_state`.
   - Evidence: lib/repair.sh:596-605 and :762-771 both read `DM_STATE_FILE` into `dm_state_content` and run the identical 8-line `while IFS= read -r dm_unit ... done < <(recorded_dm_units "$dm_state_content")` scan (:598-605 and :764-771) reading `enabled_dms` and appending enabled recorded units to `extra_dm_units`; `:596-597` also feeds `check_dm_record_units "$dm_state_content"` (:607) and pairs with `elif` (:609), while `:762-763` uses `sudo test -f` and `sudo cat || return 1`, so each caller keeps its file read and passes `"$dm_state_content"` as `$1`.
@@ -2606,7 +2609,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | --- | --- | --- |
 | `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `doctor_check_boot` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
-| `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
+| `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `fix_collect_extra_dm_units` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
 | `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `status_collect_boot` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
 | `check_dm_record_units` | `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `dm_record_handover_issue` | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `DM_STATE_FILE`; writes caller variables named in `$1` and `$2` (`printf -v`) and returns 0 when the visible, non-symlinked `DM_STATE_FILE` (under a non-symlinked parent) is a real directory or a readable regular record holding a unit `uninstall.sh` refuses, returning 1 otherwise; calls `move_aside_cmd` (`lib/paths.sh`), `first_invalid_dm_record_unit` |
