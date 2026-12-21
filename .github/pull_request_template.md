@@ -21,5 +21,5 @@ Fixes # (issue)
 - [ ] I have made corresponding changes to the documentation
 - [ ] My changes generate no new warnings
 - [ ] I have added tests that prove my fix is effective or that my feature works
-- [ ] New and existing unit tests pass locally with my changes
+- [ ] `bash lint.sh` and `bash tests/run.sh --strict` pass locally with my changes (there is no hosted CI)
 - [ ] Any dependent changes have been merged and published in downstream modules 

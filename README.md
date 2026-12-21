@@ -127,7 +127,7 @@ bash tests/docker-arch.sh  # package lists and real PAM checks in an Arch contai
 bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker and KVM; slow)
 ```
 
-`lint.sh` and `tests/run.sh` must pass for every change; run the Docker and QEMU tests too before a release. [docs/development.md](docs/development.md) describes the QEMU test and the release steps.
+`bash lint.sh` and `bash tests/run.sh --strict` must pass for every change. There is no hosted CI, so these local runs are the only gate; `lint.sh` is memory-heavy, so never run two at once. Run the Docker and QEMU tests too before a release. [docs/development.md](docs/development.md) describes the QEMU test and the release steps.
 
 ## License
 

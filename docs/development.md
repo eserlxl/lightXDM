@@ -9,6 +9,10 @@ bash tests/docker-arch.sh  # package lists and real PAM checks in an Arch contai
 bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker and KVM; slow)
 ```
 
+There is no hosted CI: `bash lint.sh` and `bash tests/run.sh --strict`, run on your own machine,
+are the only gate, and both must pass for every change. Run `lint.sh` in the memory-capped scope
+below and never run two at once; **Zero-skip test host.** lists what `--strict` needs.
+
 Both `tests/docker-arch.sh` and `tests/qemu-arch.sh` accept `--strict` (or
 `LIGHTXDM_STRICT_TESTS=1`) to exit 1 instead of 0 when a missing prerequisite causes a `SKIP`.
 
