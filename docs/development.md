@@ -100,15 +100,15 @@ Hand-kept places to check when adding an install option:
 - **`--status` Reproduce builder** — `reproduce_args` / `reproduce_text` builder in
   `status_reproduce_args` (`lib/status.sh`): starting from `saved_install_args` (`lib/choices.sh`),
   append the option when live state is valid or managed and omit it when absent, invalid, or
-  symlinked. Pinned by `status_autostart_delay_reproduce_case` (`tests/cases/diagnostics.sh`),
-  `status_session_journal_reproduce_case` (`tests/cases/diagnostics.sh`), and
+  symlinked. Pinned by `status_autostart_delay_reproduce_case` (`tests/cases/diagnostics-cases.sh`),
+  `status_session_journal_reproduce_case` (`tests/cases/diagnostics-cases.sh`), and
   `crash_window_cli_case` (`tests/cases/cli.sh`).
 - **`--doctor` ignored-file rows** — `doctor_check_environment` (`lib/doctor.sh`): if the login
   hooks ignore an invalid, unreadable, symlinked, or non-regular `~/.config/lightxdm` file, add a
   `diag_record_check` `"warn"` row with fix advice (using a state helper like
   `autostart_delay_state` or `crash_window_state` in `lib/status.sh`). Pinned by
   `doctor_autostart_delay_remedy_case` and `status_autostart_delay_reproduce_case`
-  (`tests/cases/diagnostics.sh`).
+  (`tests/cases/diagnostics-cases.sh`).
 - **Shell completion placeholder filter** — `re_enum` branch in `_lightxdm_complete`
   (`completions/bash/lightxdm-install`), `_lightxdm` (`completions/zsh/_lightxdm`), and
   `__lightxdm_complete` (`completions/fish/lightxdm-install.fish`): options and `<a|b>` values are
@@ -2964,7 +2964,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       the `--list-packages --resume-autostart`, `--setup-shell zsh --resume-autostart`, `--setup-gpg gnome --resume-autostart`, `--autostart-delay off --resume-autostart`, `--session-journal on --resume-autostart`, `--crash-window default --resume-autostart` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (the `--resume-autostart --recover` row pins
       `--recover` precedence; the `--resume-autostart --update` and `--resume-autostart --fix` rows pin
       precedence over `--update` and `--fix`); root-refusal checks in `resume_autostart_case`
-      (`tests/cases/diagnostics.sh`, including its live refusal).
+      (`tests/cases/diagnostics-paths.sh`, including its live refusal).
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
     - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
