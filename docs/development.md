@@ -464,7 +464,8 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `status_collect_template` | `show_install_status` | Reads `HOME` and `show_install_status`'s `de`; writes `show_install_status`'s `template`, `template_source`, `template_text`, `session_dotfile` and `session_source`; calls `xinitrc_template` (`lib/sessions.sh`); ends with `return 0` |
 | `status_collect_boot` | `show_install_status` | Reads `DM_STATE_FILE`, `SCRIPT_DIR`, `AUTOLOGIN_DROPIN_DIR` and `LOGIN_FILE`; writes `show_install_status`'s `getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json` and `autologin_out`; calls `first_invalid_dm_record_unit` and `recorded_dm_units` (`lib/display-managers.sh`), `json_str` (`lib/common.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `enable-autologin.sh --status` |
 | `status_collect_tty1` | `show_install_status` | Reads `HOME` and `PATH_ISSUE_AT`; writes `show_install_status`'s `launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`, `recent_count_30s`, `recent_count` and `kernel_skip`; calls `session_wrapper_state`, `autostart_delay_state` and `crash_window_state`, `session_command_exists` (`lib/sessions.sh`), `home_target_parent_is_safe` (`lib/paths.sh`), `crash_window_seconds`, `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
-| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_template`, `status_collect_dotfiles`, `status_collect_tty1`, `status_collect_boot`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`) |
+| `status_collect_choices` | `show_install_status` | Reads `HOME` and `PATH_ISSUE_AT`; writes `show_install_status`'s `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started` and `pending_started_text`; scopes `SAVED_CHOICES_*` and `INSTALL_PENDING_*` local (`SC2034`); calls `install_choices_file`, `read_install_choices`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`), and `state_path_is_safe` and `check_dotfile_dir_writable` (`lib/paths.sh`) |
+| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_choices`, `status_collect_template`, `status_collect_dotfiles`, `status_collect_tty1`, `status_collect_boot`, `status_reproduce_args`, `status_print_json` and `status_print_prose` |
 
 #### `show_install_status` split (planned)
 
@@ -473,18 +474,19 @@ Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status
 (`lib/status.sh`, called in `show_install_status`), `status_collect_dotfiles`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_template`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_boot`
-(`lib/status.sh`, called in `show_install_status`) and `status_collect_tty1`
-(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–7); the
-remaining two helpers below remain planned. Line counts below are from `lib/status.sh` after
-Move 7 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
+(`lib/status.sh`, called in `show_install_status`), `status_collect_tty1`
+(`lib/status.sh`, called in `show_install_status`) and `status_collect_choices`
+(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–8); the
+remaining helper below (`status_collect_pam`) remains planned. Line counts below are from `lib/status.sh` after
+Move 8 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
 `status_reproduce_args`, `status_print_json`, `status_print_prose`, `status_collect_dotfiles`,
-`status_collect_template`, `status_collect_boot`, `status_collect_tty1`, and the 187-line `show_install_status`); re-check line counts before implementing
+`status_collect_template`, `status_collect_boot`, `status_collect_tty1`, `status_collect_choices`, and the 129-line `show_install_status`); re-check line counts before implementing
 each remaining move (every extraction inserts a function above `show_install_status` and shrinks
 `show_install_status`).
 
 Splits `show_install_status` into nine named helper functions kept in `lib/status.sh` —
 the extracted `status_reproduce_args` (the Reproduce builder), `status_print_json` (the JSON
-printer) and `status_print_prose` (the prose printer), and six inline collectors (`status_collect_choices`,
+printer) and `status_print_prose` (the prose printer), and six inline collectors (the extracted `status_collect_choices`,
 the extracted `status_collect_template`, the extracted `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
 and the extracted `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
@@ -564,10 +566,10 @@ lines.
     fixture must be byte-identical.
 - **Expected lint suppressions:** **Zero new** standalone or `-x -a` suppressions while all nine
   functions stay in `lib/status.sh`. All five existing inline directives move intact with their lines (1 already moved with
-  `status_reproduce_args`, 4 remaining in `show_install_status`):
+  `status_reproduce_args` and 2 with `status_collect_choices`, 2 remaining in `show_install_status`):
   - `show_install_status` prelude (stays): 2 (`SC2034` on `GPG_SETUP_STATUS_*`
     doctor-only fields).
-  - `status_collect_choices`: 2 (`SC2034` on `SAVED_CHOICES_*` and on
+  - `status_collect_choices` (extracted): 2 (`SC2034` on `SAVED_CHOICES_*` and on
     `INSTALL_PENDING_*`).
   - `status_reproduce_args` (extracted): 1 (`SC2034` in `status_reproduce_args` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
   - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles` (extracted),
@@ -605,10 +607,11 @@ lines.
      `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`,
      `recent_count_30s`, `recent_count`, `kernel_skip`) into `show_install_status`; 1 private scratch local
      (`config_parent_rc`); 0 directives.
-  8. `status_collect_choices` (61 lines) — reads 0 shared locals; hoists 11 scalars
+  8. `status_collect_choices` (**extracted**, 59-line body, originally 61 lines of
+     pre-Move-8 `show_install_status`, called in `show_install_status`) — reads 0 shared locals; hoists 11 scalars
      (`choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`,
-     `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text`);
-     9 private scratch locals; carries both `SC2034` directives.
+     `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text`)
+     into `show_install_status`; 9 private scratch locals; carries both `SC2034` directives.
   9. `status_collect_pam` (75 lines) — largest and most coupled collector; reads 2
      shared locals (`real_user`, `de`); hoists 9 scalars (`pam_record_kind`, `pam_record_raw`,
      `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`,
@@ -622,14 +625,15 @@ called inside the `json_mode` wrapper; `status_print_prose` is now its own funct
 `status_collect_dotfiles` is now its own function, called after the hoisted `dotfile_targets` and
 `dotfile_sources`; `status_collect_template` is now its own function, called after its five hoisted
 scalars; `status_collect_boot` is now its own function, called after its nine hoisted locals;
-`status_collect_tty1` is now its own function, called after its sixteen hoisted scalars):
+`status_collect_tty1` is now its own function, called after its sixteen hoisted scalars;
+`status_collect_choices` is now its own function, called after its eleven hoisted scalars):
 
 | Block / function | Current location | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
 | `show_install_status` prelude | `show_install_status` | 3 | `LC_ALL`, `json_mode` | Stays |
 | Collector 1: Shell hook (`inspect_shell_hook_status`) | `show_install_status` | 5 | `real_user`, `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY,STATE,TEXT}` | Already extracted; call stays |
 | Collector 2: GPG setup (`inspect_gpg_setup_status`) | `show_install_status` | 7 | `GPG_SETUP_STATUS_{PATH,DISPLAY,STATE,PINENTRY,PINENTRY_OK,SSH,TEXT,BACKEND}` (plus 5 doctor-only scratch fields with `SC2034`) | Already extracted; call stays in `show_install_status` |
-| Collector 3: `status_collect_choices` | `show_install_status` | 61 | `install-choices`: `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending`: `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034`) | Move 8 |
+| Collector 3: `status_collect_choices` | `status_collect_choices` (called in `show_install_status`) | 59-line body | `install-choices`: `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending`: `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034`); all hoisted in `show_install_status` | Move 8 (extracted) |
 | Collector 4: `status_collect_template` | `status_collect_template` (called in `show_install_status`) | 25-line body | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source`; all hoisted in `show_install_status` | Move 5 (extracted; explicit `return 0`) |
 | Collector 5: `status_collect_tty1` | `status_collect_tty1` (called in `show_install_status`) | 44-line body | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip`; all hoisted in `show_install_status` | Move 7 (extracted) |
 | Collector 6: `status_collect_dotfiles` | `status_collect_dotfiles` (called in `show_install_status`) | 20-line body | `dotfile_targets` (array), `dotfile_sources` (array); both hoisted in `show_install_status` | Move 4 (extracted) |
@@ -642,11 +646,11 @@ scalars; `status_collect_boot` is now its own function, called after its nine ho
 #### `show_install_status` dynamic-scope contract
 
 `show_install_status`, `status_reproduce_args`, `status_print_json`, `status_print_prose`,
-`status_collect_dotfiles`, `status_collect_template`, `status_collect_boot`, and `status_collect_tty1` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
+`status_collect_dotfiles`, `status_collect_template`, `status_collect_boot`, `status_collect_tty1`, and `status_collect_choices` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
 once in `status_print_json` and once in `status_print_prose`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude,
-2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5, 9 in Move 6 and 16 in Move 7, plus 20 remaining to
-hoist across Moves 8–9). Every shared local has a single owning collector/prelude/builder; none of the
+2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5, 9 in Move 6, 16 in Move 7 and 11 in Move 8, plus 9 remaining to
+hoist in Move 9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
@@ -725,17 +729,17 @@ for all 71 shared locals below:
 | `GPG_SETUP_STATUS_SSH` | `show_install_status` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`) | `status_reproduce_args`, `status_print_json` |
 | `GPG_SETUP_STATUS_TEXT` | `show_install_status` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`) | `status_print_prose` |
 | `GPG_SETUP_STATUS_BACKEND` | `show_install_status` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`) | `status_reproduce_args` |
-| `choices_file` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_collect_choices`, `status_print_json`, `status_print_prose` |
-| `de` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_collect_choices`, `status_collect_template`, `status_collect_dotfiles`, `status_collect_pam`, `status_reproduce_args`, `status_print_json`, `status_print_prose` |
-| `no_packages` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_collect_choices`, `status_print_json` |
-| `choices_kind` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_reproduce_args`, `status_print_json` |
-| `choices_state` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_print_prose` |
-| `pending_file` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_collect_choices`, `status_print_prose` |
-| `pending_present` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
-| `pending_de` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
-| `pending_update` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
-| `pending_started` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_collect_choices`, `status_print_json` |
-| `pending_started_text` | `show_install_status` (**hoist in Move 8**) | `status_collect_choices` | `status_print_prose` |
+| `choices_file` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_collect_choices`, `status_print_json`, `status_print_prose` |
+| `de` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_collect_choices`, `status_collect_template`, `status_collect_dotfiles`, `status_collect_pam`, `status_reproduce_args`, `status_print_json`, `status_print_prose` |
+| `no_packages` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_collect_choices`, `status_print_json` |
+| `choices_kind` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_reproduce_args`, `status_print_json` |
+| `choices_state` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_print_prose` |
+| `pending_file` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_collect_choices`, `status_print_prose` |
+| `pending_present` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
+| `pending_de` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
+| `pending_update` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_print_json`, `status_print_prose` |
+| `pending_started` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_collect_choices`, `status_print_json` |
+| `pending_started_text` | `show_install_status` (hoisted in Move 8) | `status_collect_choices` | `status_print_prose` |
 | `template` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_collect_template`, `status_print_json` |
 | `template_source` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_print_json` |
 | `template_text` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_print_prose` |
@@ -882,7 +886,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Development: Re-check line numbers; hoist `local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"`, `local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_skipped_at=""`, `local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""`, `local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""` and `local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0` into `show_install_status`; move lib/status.sh:1178-1225 into `status_collect_tty1` defined before `show_install_status` (keeping `local config_parent_rc=0`); call `status_collect_tty1` bare in `show_install_status`. In docs/development.md, add a `status_collect_tty1` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_collect_tty1` on `autostart_delay_state`, `crash_window_state` and `session_wrapper_state` (`lib/status.sh`), `home_target_parent_is_safe` (`lib/paths.sh`), `crash_window_seconds`, `kernel_autostart_skipped` and `recent_launch_attempts_count` (`lib/dotfiles.sh`) and `session_command_exists` (`lib/sessions.sh`), and mark this item done.
   - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases covering Wayland/X11/none launchers, symlinked/non-dir `~/.config` and `~/.config/lightxdm`, `no-autostart`, `session-journal`, `return-to-shell`, `session-wrapper`, `autostart-delay`, `crash-window`, `lightxdm.autostart=0` and runtime launch attempts, pinned by tests/cases/cli.sh (:171-1172, :3165-4001, especially :247-275, :1052-1150, :3375-3512, :3885-4001; :7648-8067 `crash_window_cli_case`), tests/cases/sessions.sh (:1476-1770), and tests/cases/diagnostics.sh (:9753-10243); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract status_collect_choices inside lib/status.sh
+- [x] Extract status_collect_choices inside lib/status.sh
   - Mode: code
   - Rationale: Extracts the 61-line install-choices and unfinished-install pending collector (0 shared local inputs, 11 hoisted outputs, 2 existing `SC2034` directives), matching the `"install_choices"` JSON object.
   - Evidence: lib/status.sh:1090-1150 (61 lines: `install-choices` :1090-1132, `install-pending` :1134-1150) reads `HOME` and `PATH_ISSUE_AT`, writes `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started` and `pending_started_text`, keeps `choices_parent_rc` (:1091), `SAVED_CHOICES_*` (:1093) and `INSTALL_PENDING_*` (:1136) private, and carries `SC2034` at :1092 (on `SAVED_CHOICES_*`) and :1135 (on `INSTALL_PENDING_*`).
@@ -2454,14 +2458,14 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `preview_install`, `run_install_mode` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_choices` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
-| `install_pending_file` | `read_install_pending`, `write_install_pending` (`lib/choices.sh`), `apply_install` (`install.sh`), `show_install_status` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
+| `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `preview_install`, `run_install_mode` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `status_collect_choices` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_choices` (`lib/doctor.sh`), `run_login_mode` (`lib/login-mode.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
+| `install_pending_file` | `read_install_pending`, `write_install_pending` (`lib/choices.sh`), `apply_install` (`install.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
 | `install_choices_readable` | `read_install_pending`, `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
-| `read_install_pending` | `run_install_mode` (`install.sh`, `--update`), `show_install_status` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `INSTALL_PENDING_DE`, `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`SC2034` standalone on `read_install_pending`); calls `install_pending_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`) |
+| `read_install_pending` | `run_install_mode` (`install.sh`, `--update`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `INSTALL_PENDING_DE`, `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`SC2034` standalone on `read_install_pending`); calls `install_pending_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`) |
 | `install_de_command` | `saved_install_command` (`lib/choices.sh`), `run_install_mode` (`install.sh`, `--update`), `doctor_check_choices` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | None (prints `<cmd> --de <id>` for a built-in desktop or `<cmd> --no-packages --de <id>` otherwise; calls `is_builtin_de_id` in `lib/sessions.sh`) |
 | `saved_install_command` | `run_install_mode` (`install.sh`, `--update`), `doctor_check_choices` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | None directly (runs `shared_login=0 saved_install_args 1` in a subshell with stderr dropped, joins lines with `printf %q` after `<install_cmd>`, adds `--no-packages` for custom ids when absent via `is_builtin_de_id` in `lib/sessions.sh`, and falls back to `install_de_command`) |
 | `write_install_pending` | `apply_install` (`install.sh`) | Best-effort (logs `WARNING` and returns `0` on failure); calls `install_pending_file`, `state_path_is_safe` (`lib/paths.sh`), `ensure_user_state_dir` and `remember_state_home` (`lib/dotfiles.sh`), `log` (`lib/common.sh`) |
-| `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `apply_install` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `show_install_status` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/state-and-owner.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
+| `read_install_choices` | `update_install_choices_keyring`, `check_install_choices_path`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `run_verify_session` (`lib/verify-session.sh`), `apply_install` (`install.sh`), `gnome_pam_restore_cmd` and `needs_gnome_session_type` (`lib/pam.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_resolve_password_keyring_backend` and `run_login_mode` (`lib/login-mode.sh`), `tests/cases/state-and-owner.sh` | Writes caller-local `SAVED_CHOICES_DE`, `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`, `SAVED_CHOICES_NO_KEYRING`, `SAVED_CHOICES_GNOME_SESSION_TYPE` (`SAVED_CHOICES_GNOME_SESSION_TYPE` unread in module, `SC2034` standalone on `read_install_choices`); calls `install_choices_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`); a `de=` value outside the desktop-id character set reads as no saved desktop |
 | `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `apply_install` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
 | `update_install_choices_keyring` | `install_main` (`install.sh`, `--pam-only`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/update-and-pam-only.sh` | Scopes `SAVED_CHOICES_*` local; calls `install_choices_file`, `read_install_choices`, `save_install_choices`, `log` (`lib/common.sh`) |
 | `login_file_replaced_by_package` | `capture_replaced_login_sum`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `tests/cases/home-files.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file` (`lib/pam.sh`) |
@@ -2523,11 +2527,11 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | --- | --- | --- |
 | `_path_parent_issue` | `home_target_parent_is_safe`, `state_path_is_safe` | Reads `HOME`; writes `PATH_ISSUE_AT` |
 | `home_target_parent_is_safe` | `preserve_dotfile`, `preserve_pending_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `status_collect_tty1` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `run_fix` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
-| `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `write_install_pending`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `apply_install` (`install.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `run_fix` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
+| `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `write_install_pending`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `apply_install` (`install.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `status_collect_choices` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `run_fix` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
 | `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state`, `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `tests/cases/state-and-owner.sh` | Reads `HOME` |
 | `check_dotfile_copyable` | `preserve_dotfile`, `preserve_pending_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
 | `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_choices` and `run_doctor` (`lib/doctor.sh`), `pause_marker_remedy`, `run_fix` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`lib/owner.sh`) |
-| `check_dotfile_dir_writable` | `check_dotfile_copyable`, `update_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `check_install_choices_path` (`lib/choices.sh`), `record_shell_hook_or_warn`, `_collect_shell_hook_remove_candidates`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `check_pause_marker_removable`, `run_resume_autostart`, `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics-paths.sh` | Reads `XDG_STATE_HOME`, `PERM_FIX`; writes `PATH_ISSUE_AT`, `PERM_ADVICE`; calls `perm_fix`, `log` (`lib/common.sh`) |
+| `check_dotfile_dir_writable` | `check_dotfile_copyable`, `update_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `check_install_choices_path` (`lib/choices.sh`), `record_shell_hook_or_warn`, `_collect_shell_hook_remove_candidates`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `check_pause_marker_removable`, `run_resume_autostart`, `run_fix` (`lib/repair.sh`), `tests/cases/diagnostics-paths.sh` | Reads `XDG_STATE_HOME`, `PERM_FIX`; writes `PATH_ISSUE_AT`, `PERM_ADVICE`; calls `perm_fix`, `log` (`lib/common.sh`) |
 | `follow_home_link` | `check_home_dir_safe`, `install_main` (`install.sh`) | Reads `HOME`, `EUID`, `HOME_LINK_REAL`; writes `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME`; calls `home_link_is_trusted` (`lib/common.sh`) |
 | `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) |
 | `check_home_dir_safe` | `check_user_template_dirs`, `run_install_mode` and `install_main` (`install.sh`), `desktop_session_missing_reason` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_session_log` and `run_doctor` (`lib/doctor.sh`), `tests/cases/{cli,diagnostics}.sh` | Reads `HOME`; calls `follow_home_link`, `home_link_refusal`, `log` (`lib/common.sh`) |

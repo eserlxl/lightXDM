@@ -1213,26 +1213,8 @@ status_collect_tty1() {
   ! kernel_autostart_skipped || kernel_skip=1
 }
 
-# Report the current lightXDM installation state without modifying files or invoking sudo.
-show_install_status() {
-  local LC_ALL=C json_mode=0
-  [[ "${1:-}" == "--json" ]] && json_mode=1
-
-  local real_user
-  real_user="$(desktop_user)" || real_user=""
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
-  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
-  inspect_shell_hook_status "$real_user"
-
-  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
-  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE/PIN_OUTSIDE_OK read by doctor)
-  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
-  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE_OK read by doctor)
-  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
-  inspect_gpg_setup_status
-
-  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
+# Collect the saved install choices and the unfinished-install marker into show_install_status's locals through dynamic scope.
+status_collect_choices() {
   local choices_parent_rc=0
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
@@ -1276,7 +1258,6 @@ show_install_status() {
     choices_state="not recorded; $PATH_ISSUE_AT cannot be written"
   fi
 
-  local pending_file pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""
   # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
   local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
   pending_file="$(install_pending_file)"
@@ -1293,6 +1274,30 @@ show_install_status() {
       fi
     fi
   fi
+}
+
+# Report the current lightXDM installation state without modifying files or invoking sudo.
+show_install_status() {
+  local LC_ALL=C json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+
+  local real_user
+  real_user="$(desktop_user)" || real_user=""
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status "$real_user"
+
+  local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
+  local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE/PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
+  # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status (PIN_OUTSIDE_OK read by doctor)
+  local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  inspect_gpg_setup_status
+
+  local choices_file de="" no_packages="" choices_kind="not-recorded" choices_state="not recorded"
+  local pending_file pending_present=0 pending_de="" pending_update="" pending_started="" pending_started_text=""
+  status_collect_choices
 
   local template="" template_source="" template_text="" session_dotfile="" session_source=""
   status_collect_template
