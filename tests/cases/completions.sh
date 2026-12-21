@@ -1153,7 +1153,8 @@ if [[ -f "$REPO_ROOT/completions/zsh/_lightxdm" ]]; then
     '_LIGHTXDM_HELP_CACHE' \
     'compadd --' \
     '_files' \
-    '_users' \
+    '${commands[getent]:-}' \
+    '[[ "$getent_path" == /* ]]' \
     '${USER_XSESSIONS_DIR:-}' \
     '${USER_WAYLAND_SESSIONS_DIR:-}' \
     '[[ -z "${SESSION_ROOT:-}" && -z "${XSESSIONS_DIR:-}" && -z "${WAYLAND_SESSIONS_DIR:-}" ]]' \
@@ -1176,6 +1177,7 @@ if [[ -f "$REPO_ROOT/completions/fish/lightxdm-install.fish" ]]; then
     'case lightxdm-install lightxdm-update lightxdm-uninstall lightxdm-autologin' \
     'command -s -- "$cmd"' \
     "string match -q -- '/*' \"\$cmd_path\"" \
+    "string match -q -- '/*' \"\$getent_path\"" \
     'string match -r --' \
     '(__fish_complete_path "$cur")' \
     "complete -c lightxdm-install -f -a '(__lightxdm_complete)'" \
@@ -2142,13 +2144,14 @@ if comp_fish_path="$(command -v fish)"; then
   # shellcheck disable=SC2016  # expand inside child fish
   comp_fish_auto="$(
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
-      COMP_FISH_DIR="$REPO_ROOT/completions/fish" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+      COMP_GETENT_LOG="$comp_user_getent_log" COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
+      PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
     "$comp_fish_path" --no-config -c '
       set -p fish_complete_path "$COMP_FISH_DIR"
       printf "===OPTS===\n"
       complete -C "lightxdm-autologin --"
       printf "===USER===\n"
-      complete -C "lightxdm-autologin r"
+      complete -C "lightxdm-autologin a"
     '
   )"
   comp_fish_auto_rc=$?
@@ -2210,7 +2213,10 @@ if comp_fish_path="$(command -v fish)"; then
     for comp_opt in --disable --require-password --status --json --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_fish_auto_opts" || comp_fish_c_report+=" [autologin missing $comp_opt]"
     done
-    grep -Fxq -- "root" <<<"$comp_fish_auto_users" || comp_fish_c_report+=" [autologin <username> missing root in '$comp_fish_auto_users']"
+    # The stub getent of block (d): alice is eligible, aroot has UID 0.
+    if ! grep -Fxq -- "alice" <<<"$comp_fish_auto_users" || grep -Fxq -- "aroot" <<<"$comp_fish_auto_users"; then
+      comp_fish_c_report+=" [autologin <username> failed: $comp_fish_auto_users]"
+    fi
   fi
 
   if [[ $comp_fish_bare_rc -ne 0 || "$comp_fish_bare" != "undefined" || -e "$comp_fish_decoy_dir/decoy-ran" ]]; then
@@ -2235,7 +2241,8 @@ if comp_zsh_path="$(command -v zsh)"; then
   # shellcheck disable=SC2016  # expand inside child zsh
   comp_zsh_c_out="$(
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
-      COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+      COMP_GETENT_LOG="$comp_user_getent_log" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
+      PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
     "$comp_zsh_path" -f -c '
       fpath=("$COMP_ZSH_DIR" $fpath)
       autoload -Uz _lightxdm
@@ -2249,11 +2256,8 @@ if comp_zsh_path="$(command -v zsh)"; then
         done
         (( $# > 0 )) && printf "%s\n" "$@"
       }
-      # A fixed account list: ${(k)userdirs} depends on the host named-directory table and is empty under zsh -f.
-      _users() {
-        printf "USERS_CALLED\n"
-        compadd -- root
-      }
+      # Offers UID 0, like the real one: the rows below fail if _lightxdm calls it.
+      _users() { compadd -- aroot }
       print "===UNINST==="
       words=(lightxdm-uninstall --); CURRENT=2; _lightxdm
       print "===UPDATE==="
@@ -2261,9 +2265,9 @@ if comp_zsh_path="$(command -v zsh)"; then
       print "===AUTO==="
       words=(lightxdm-autologin --); CURRENT=2; _lightxdm
       print "===USER==="
-      words=(lightxdm-autologin r); CURRENT=2; _lightxdm
+      words=(lightxdm-autologin a); CURRENT=2; _lightxdm
       print "===OWNER==="
-      words=(lightxdm-install --set-owner ""); CURRENT=3; _lightxdm
+      words=(lightxdm-install --set-owner a); CURRENT=3; _lightxdm
     '
   )"
   comp_zsh_c_rc=$?
@@ -2319,10 +2323,10 @@ if comp_zsh_path="$(command -v zsh)"; then
       grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_auto" || comp_zsh_c_report+=" [autologin missing $comp_opt]"
     done
 
-    if ! grep -Fxq -- "USERS_CALLED" <<<"$comp_zsh_c_user" || ! grep -Fxq -- "root" <<<"$comp_zsh_c_user"; then
+    if ! grep -Fxq -- "alice" <<<"$comp_zsh_c_user" || grep -Fxq -- "aroot" <<<"$comp_zsh_c_user"; then
       comp_zsh_c_report+=" [autologin <username> failed: $comp_zsh_c_user]"
     fi
-    if ! grep -Fxq -- "USERS_CALLED" <<<"$comp_zsh_c_owner" || ! grep -Fxq -- "root" <<<"$comp_zsh_c_owner"; then
+    if ! grep -Fxq -- "alice" <<<"$comp_zsh_c_owner" || grep -Fxq -- "aroot" <<<"$comp_zsh_c_owner"; then
       comp_zsh_c_report+=" [--set-owner <user> failed: $comp_zsh_c_owner]"
     fi
   fi

@@ -252,19 +252,40 @@ function __lightxdm_complete
         end
     end
 
-    set -l want_user 0
+    set -l is_user_opt 0
+    set -l is_user_pos 0
     if test -n "$prev"; and contains -- "$prev" $opt_user
-        set want_user 1
+        set is_user_opt 1
     else if test $has_username_pos -eq 1; and test $cword -eq 1; and test -n "$cur"; and not string match -q -- '-*' "$cur"
-        set want_user 1
+        set is_user_pos 1
     end
-    if test $want_user -eq 1
-        if functions -q __fish_complete_users
-            __fish_complete_users
-        else if command -q getent
-            getent passwd 2>/dev/null | string replace -r ':.*$' ''
-        else if test -r /etc/passwd
-            string replace -r ':.*$' '' </etc/passwd
+    if test $is_user_opt -eq 1; or test $is_user_pos -eq 1
+        # Same account rules as _lightxdm_complete (completions/bash/lightxdm-install). __fish_complete_users is
+        # not called: it offers every account and runs getent from a relative PATH entry.
+        set -l -- getent_path (command -s -- getent 2>/dev/null)
+        set -l passwd_lines
+        if string match -q -- '/*' "$getent_path"
+            set -- passwd_lines (command $getent_path passwd 2>/dev/null)
+            or set -- passwd_lines
+        end
+        if test (count $passwd_lines) -eq 0; and test -r /etc/passwd
+            set -- passwd_lines (string match -- '*' </etc/passwd)
+        end
+        set -l user_seen
+        for line in $passwd_lines
+            set -l -- fields (string split ':' -- "$line")
+            test -n "$fields[1]"; and not contains -- "$fields[1]" $user_seen
+            or continue
+            set -a -- user_seen "$fields[1]"
+            string match -rq -- '^[0-9]+$' "$fields[3]"; and not string match -rq -- '^0+$' "$fields[3]"
+            or continue
+            if test $is_user_pos -eq 1
+                string match -rq -- '(nologin|false)$' "$fields[7]"
+                and continue
+                string match -rq -- '^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+$' "$fields[1]"
+                or continue
+            end
+            printf '%s\n' "$fields[1]"
         end
         return 0
     end

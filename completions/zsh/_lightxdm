@@ -37,7 +37,7 @@ _lightxdm() {
 
   local line opt rest vals raw_enum raw_val de_builtins=""
   local has_help=0 has_username_pos=0
-  local MATCH
+  local MATCH MBEGIN MEND
   local -a match mbegin mend
   local -a opts raw_vals
   local -A opt_seen opt_values opt_user
@@ -208,16 +208,37 @@ _lightxdm() {
     return 0
   fi
 
-  if [[ -n "$prev" && -n "${opt_user[$prev]+x}" ]] ||
-    [[ $has_username_pos -eq 1 && $cword -eq 2 && -n "$cur" && "$cur" != -* ]]; then
-    if (( $+functions[_users] )); then
-      _users
-    else
-      local -a users
-      users=(${(k)userdirs})
-      (( ${#users} )) && compadd -- "${users[@]}"
+  local is_user_opt=0 is_user_pos=0
+  if [[ -n "$prev" && -n "${opt_user[$prev]+x}" ]]; then
+    is_user_opt=1
+  elif [[ $has_username_pos -eq 1 && $cword -eq 2 && -n "$cur" && "$cur" != -* ]]; then
+    is_user_pos=1
+  fi
+  if (( is_user_opt || is_user_pos )); then
+    # Same account rules as _lightxdm_complete (completions/bash/lightxdm-install). _users is not called: it
+    # offers every account.
+    local getent_path="${commands[getent]:-}" passwd_text="" uname uid ushell
+    local -a users
+    local -A user_seen
+    if [[ "$getent_path" == /* ]]; then
+      passwd_text="$("$getent_path" passwd 2>/dev/null)" || passwd_text=""
     fi
-    return 0
+    if [[ -z "$passwd_text" && -r /etc/passwd ]]; then
+      passwd_text="$(</etc/passwd)"
+    fi
+    while IFS=: read -r uname _ uid _ _ _ ushell _; do
+      [[ -n "$uname" && -z "${user_seen[$uname]+x}" ]] || continue
+      user_seen[$uname]=1
+      [[ "$uid" =~ ^[0-9]+$ && ! "$uid" =~ ^0+$ ]] || continue
+      if (( is_user_pos )) &&
+        [[ "$ushell" == *nologin || "$ushell" == *false ||
+          "$uname" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
+        continue
+      fi
+      users+=("$uname")
+    done <<<"$passwd_text"
+    (( ${#users} )) && compadd -- "${users[@]}"
+    return
   fi
 
   (( ${#opts} )) && compadd -- "${opts[@]}"
