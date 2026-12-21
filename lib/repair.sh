@@ -518,27 +518,7 @@ fix_inspect_home_paths() {
   fi
 }
 
-# Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
-run_fix() {
-  local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
-  # shellcheck disable=SC2034  # UPDATE_RUN and display_manager_disabled are read by install.sh helpers
-  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
-  plan_install_owner 0 "$preview" || return 1
-  validate_repair_target_de "--fix" "$target_de" || return 1
-  target_de="$REPAIR_TARGET_DE"
-  local real_user="$DESKTOP_USER"
-  log "$OWNER_NOTE"
-  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
-  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
-
-  local template="$REPAIR_TEMPLATE" expected_mode="x11"
-  if [[ "${template##*/}" == .wayland-session-* ]]; then
-    expected_mode="wayland"
-  fi
-
-  local need_home_recover=0 need_shell_hook=""
-  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
-
+fix_inspect_launch_triggers() {
   active_launcher_fails "$expected_mode" && need_home_recover=1
 
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
@@ -590,6 +570,29 @@ run_fix() {
   if [[ -n "$need_shell_hook" ]]; then
     validate_setup_shell "$need_shell_hook" "$preview" || return 1
   fi
+}
+
+# Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
+run_fix() {
+  local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
+  # shellcheck disable=SC2034  # UPDATE_RUN and display_manager_disabled are read by install.sh helpers
+  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
+  plan_install_owner 0 "$preview" || return 1
+  validate_repair_target_de "--fix" "$target_de" || return 1
+  target_de="$REPAIR_TARGET_DE"
+  local real_user="$DESKTOP_USER"
+  log "$OWNER_NOTE"
+  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
+  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
+
+  local template="$REPAIR_TEMPLATE" expected_mode="x11"
+  if [[ "${template##*/}" == .wayland-session-* ]]; then
+    expected_mode="wayland"
+  fi
+
+  local need_home_recover=0 need_shell_hook=""
+  local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
+  fix_inspect_launch_triggers || return $?
 
   local gpg_entry=""
   fix_inspect_home_paths || return $?
