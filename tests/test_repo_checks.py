@@ -87,16 +87,26 @@ When = PostTransaction
 Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh
 """
 
-VALID_MODULE_DOCS = """\
+# The fixture docs/ tree; every fixture docs/development.md lists it.
+FIXTURE_DOCS_TREE = """\
+├── docs/
+│   ├── cli-reference.md
+│   ├── features.md
+│   ├── installation.md
+│   └── development.md
+"""
+
+VALID_MODULE_DOCS = (
+    """\
 # Development
 
 ## Project Structure
 ```
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh)
-├── docs/
-│   ├── installation.md
-│   └── development.md
+"""
+    + FIXTURE_DOCS_TREE
+    + """\
 ```
 
 - **Lint entries:** `lib/common.sh` and `lib/status.sh` are listed
@@ -106,7 +116,9 @@ lightXDM/
 
 ### `lib/status.sh` (extracted: installer status inspection)
 """
-# The install.sh lines check_install_option_docs reads, and the docs/installation.md bullets that match them.
+)
+# The install.sh lines check_install_option_docs and check_cross_doc_option_lists read, and the docs bullets
+# that match them.
 INSTALL_SH_OPTION_LINES = """\
 run_install_mode() {
   if ! only_options_seen --update --dry-run; then
@@ -123,6 +135,14 @@ run_install_mode() {
     return 0
   fi
 }
+usage() {
+  cat <<'EOF'
+  --install-session <path> validate a custom .desktop entry and run the custom install
+                    (optional --de <custom-id>, --wayland)
+  --guided          first-run wizard: runs --preflight, offers --uwsm, --setup-gpg and --gpg-ssh,
+                    and prints a --dry-run preview
+EOF
+}
 """
 VALID_INSTALL_DOC = """\
 # Installation
@@ -131,6 +151,22 @@ VALID_INSTALL_DOC = """\
 `--set-owner`, `--guided`, `--install-session`, `--update`, `--pam-only`, or `--verify-session --sync-env`).
 - Pass `--pam-only` to add only the login lines; `--pam-only` cannot be combined with `--autologin` or \
 `--install-session`.
+- Pass `--guided` for a first-run wizard: it runs `--preflight`, offers `--uwsm`, `--setup-shell <zsh|fish>`, \
+`--setup-gpg` and `--gpg-ssh`, and prints a `--dry-run` preview.
+- Pass `--install-session <path>` to install a custom session. Combines with `--de <custom-id>` and `--wayland`.
+"""
+VALID_CLI_DOC = """\
+# CLI Reference
+
+- `--guided` (optional `--dry-run`): run `--preflight`, offer `--uwsm`, `--setup-shell`, `--setup-gpg` and \
+`--gpg-ssh`, and ask before applying changes
+- `--install-session <path>`: install a custom session (optional `--de <custom-id>`, `--wayland`)
+"""
+VALID_FEATURES_DOC = """\
+# Features
+
+- **First-Run Wizard (`--guided`):** Runs `--preflight`, offers `--uwsm`, `--setup-shell`, `--setup-gpg` and \
+`--gpg-ssh`, and prints a `--dry-run` preview.
 """
 # The fixture doc for tests that add docs/guide.md, so its docs/ tree stays complete.
 MODULE_DOCS_WITH_GUIDE = VALID_MODULE_DOCS.replace(
@@ -155,6 +191,8 @@ def _create_valid_fixture(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "docs" / "installation.md").write_text(VALID_INSTALL_DOC, encoding="utf-8")
+    (root / "docs" / "cli-reference.md").write_text(VALID_CLI_DOC, encoding="utf-8")
+    (root / "docs" / "features.md").write_text(VALID_FEATURES_DOC, encoding="utf-8")
     (root / "enable-autologin.sh").write_text(
         '#!/usr/bin/env bash\n'
         'SCRIPT_DIR="$(CDPATH=\'\' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
@@ -1241,16 +1279,17 @@ class RepoIntegrityTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            valid_doc = """\
+            valid_doc = (
+                """\
 # Development
 
 ## Project Structure
 ```
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh)
-├── docs/
-│   ├── installation.md
-│   └── development.md
+"""
+                + FIXTURE_DOCS_TREE
+                + """\
 ```
 
 - **Lint entries:** `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
@@ -1280,6 +1319,7 @@ lightXDM/
 | `dup_helper` | `uninst_run` | None |
 | `uninst_run` | `main` (`uninstall.sh`) | None |
 """
+            )
             doc = root / "docs" / "development.md"
             doc.write_text(valid_doc, encoding="utf-8")
             ok = _run_integrity(root)
@@ -1503,7 +1543,7 @@ lightXDM/
                     entry,
                     "│   ├── development.md\n│   └── ghost.md\n",
                 ),
-                "has no docs/ tree": ("├── docs/\n│   ├── installation.md\n" + entry, ""),
+                "has no docs/ tree": (FIXTURE_DOCS_TREE, ""),
             }
             for expected, (old, new) in cases.items():
                 with self.subTest(expected=expected):
@@ -1558,6 +1598,90 @@ lightXDM/
                 ),
                 "install.sh has no `elif [[ -n \"$install_session\" ]]; then` line for the --install-session "
                 "--dry-run row": ("install.sh", 'elif [[ -n "$install_session" ]]; then', "else"),
+            }
+        )
+
+    def test_install_session_flags_match_across_texts(self):
+        help_entry = "the install.sh --install-session help entry"
+        cli = "the docs/cli-reference.md --install-session bullet"
+        install = "the docs/installation.md --install-session bullet"
+        self._assert_install_option_cases(
+            {
+                f"--install-session option --wayland is missing from {help_entry}": (
+                    "install.sh",
+                    "<custom-id>, --wayland)",
+                    "<custom-id>)",
+                ),
+                f"--install-session option --de is missing from {cli}": (
+                    "docs/cli-reference.md",
+                    "`--de <custom-id>`, ",
+                    "",
+                ),
+                f"--install-session option --wayland is missing from {install}": (
+                    "docs/installation.md",
+                    " and `--wayland`.",
+                    ".",
+                ),
+                f"--install-session option --uwsm is missing from {help_entry}, {cli}": (
+                    "docs/installation.md",
+                    " and `--wayland`.",
+                    ", `--wayland` and `--uwsm`.",
+                ),
+            }
+        )
+
+    def test_guided_key_options_match_across_texts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            # The valid fixture's help entry leaves out --setup-shell and still passes.
+            help_entry = INSTALL_SH_OPTION_LINES.split("  --guided", 1)[1].split("EOF", 1)[0]
+            self.assertNotIn("--setup-shell", help_entry)
+            valid = _run_integrity(root)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+
+        cli = "docs/cli-reference.md --guided bullet"
+        features = "docs/features.md First-Run Wizard bullet"
+        install = "docs/installation.md --guided bullet"
+        help_entry = "install.sh --guided help entry"
+        self._assert_install_option_cases(
+            {
+                f"{cli} does not name --guided key option --preflight": (
+                    "docs/cli-reference.md",
+                    "run `--preflight`, ",
+                    "",
+                ),
+                f"{features} does not name --guided key option --uwsm": ("docs/features.md", "`--uwsm`, ", ""),
+                f"{install} does not name --guided key option --setup-shell": (
+                    "docs/installation.md",
+                    "`--setup-shell <zsh|fish>`, ",
+                    "",
+                ),
+                # A longer option that starts with a key option does not name it.
+                f"{cli} does not name --guided key option --setup-gpg": (
+                    "docs/cli-reference.md",
+                    "`--setup-gpg` and",
+                    "`--setup-gpg-key` and",
+                ),
+                f"{features} does not name --guided key option --gpg-ssh": ("docs/features.md", " and `--gpg-ssh`", ""),
+                f"{install} does not name --guided key option --dry-run": (
+                    "docs/installation.md",
+                    ", and prints a `--dry-run` preview",
+                    "",
+                ),
+                f"{help_entry} does not name --guided key option --preflight": ("install.sh", "runs --preflight, ", ""),
+                f"{help_entry} does not name --guided key option --uwsm": ("install.sh", "offers --uwsm, ", "offers "),
+                f"{help_entry} does not name --guided key option --setup-gpg": (
+                    "install.sh",
+                    "--setup-gpg and --gpg-ssh",
+                    "--gpg-ssh",
+                ),
+                f"{help_entry} does not name --guided key option --gpg-ssh": ("install.sh", " and --gpg-ssh,", ","),
+                f"{help_entry} does not name --guided key option --dry-run": (
+                    "install.sh",
+                    "prints a --dry-run preview",
+                    "prints a preview",
+                ),
             }
         )
 

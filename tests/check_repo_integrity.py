@@ -121,6 +121,11 @@ DRY_RUN_ANCHORED_MODES = {
     "--verify-session --sync-env": "$((1 + json_output + sync_env + dry_run))",
     "--install-session": 'elif [[ -n "$install_session" ]]; then',
 }
+CLI_DOC_PATH = "docs/cli-reference.md"
+FEATURES_DOC_PATH = "docs/features.md"
+# Options every --guided text must name; the install.sh help entry may leave out GUIDED_HELP_EXEMPT.
+GUIDED_KEY_OPTIONS = ("--preflight", "--uwsm", "--setup-shell", "--setup-gpg", "--gpg-ssh", "--dry-run")
+GUIDED_HELP_EXEMPT = "--setup-shell"
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -1463,12 +1468,12 @@ def check_docs_tree(root: Path, errors: list[str]) -> None:
         errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree names docs/{name}, which is not a tracked doc")
 
 
-def _doc_bullet(lines: list[str], prefix: str, errors: list[str]) -> str | None:
-    """Return the first docs/installation.md line starting with prefix, or record its absence."""
+def _doc_bullet(lines: list[str], prefix: str, errors: list[str], rel: str = INSTALL_DOC_PATH) -> str | None:
+    """Return the first line of the doc rel starting with prefix, or record its absence."""
     for line in lines:
         if line.startswith(prefix):
             return line
-    errors.append(f"{INSTALL_DOC_PATH} has no bullet starting {prefix}")
+    errors.append(f"{rel} has no bullet starting {prefix}")
     return None
 
 
@@ -1571,6 +1576,91 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
         )
 
 
+def _help_entry(script_lines: list[str], head: str, errors: list[str]) -> str | None:
+    """Return the install.sh help entry whose first line starts with head, up to the next '  --' line."""
+    for idx, line in enumerate(script_lines):
+        if line.startswith(head) and line[len(head) : len(head) + 1] in ("", " "):
+            end = next(
+                (j for j in range(idx + 1, len(script_lines)) if script_lines[j].startswith("  --")),
+                len(script_lines),
+            )
+            return "\n".join(script_lines[idx:end])
+    errors.append(f'install.sh has no "{head}" help entry')
+    return None
+
+
+def _clause(text: str, start: str, stop: str, label: str, errors: list[str]) -> str | None:
+    """Return the text after the first start up to the next stop, or record its absence."""
+    begin = text.find(start)
+    end = text.find(stop, begin + len(start)) if begin >= 0 else -1
+    if end < 0:
+        errors.append(f'{label} has no "{start}...{stop}" clause')
+        return None
+    return text[begin + len(start) : end]
+
+
+def check_cross_doc_option_lists(root: Path, errors: list[str]) -> None:
+    """Check the --install-session and --guided option lists agree across install.sh and the docs.
+
+    The options the install.sh --install-session help entry lists after "optional ", the
+    docs/cli-reference.md bullet lists after "optional " and the docs/installation.md bullet lists
+    after "Combines with " must be the same set. Every --guided text must name each of
+    GUIDED_KEY_OPTIONS as a whole option, except GUIDED_HELP_EXEMPT in the install.sh help entry.
+    """
+    texts: dict[str, list[str]] = {}
+    for rel in ("install.sh", CLI_DOC_PATH, FEATURES_DOC_PATH, INSTALL_DOC_PATH):
+        path = root / rel
+        if path.is_file():
+            texts[rel] = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        else:
+            errors.append(f"{rel} is missing, so its --install-session and --guided option lists cannot be checked")
+    if len(texts) < 4:
+        return
+    script = texts["install.sh"]
+
+    session_sets: dict[str, set[str]] = {}
+    label = "the install.sh --install-session help entry"
+    entry = _help_entry(script, "  --install-session <path>", errors)
+    clause = None if entry is None else _clause(entry, "optional ", ")", label, errors)
+    if clause is not None:
+        session_sets[label] = set(LONG_OPTION_RE.findall(clause))
+    for rel, prefix, start, stop in (
+        (CLI_DOC_PATH, "- `--install-session", "optional ", ")"),
+        (INSTALL_DOC_PATH, "- Pass `--install-session", "Combines with ", "."),
+    ):
+        label = f"the {rel} --install-session bullet"
+        bullet = _doc_bullet(texts[rel], prefix, errors, rel)
+        clause = None if bullet is None else _clause(bullet, start, stop, label, errors)
+        if clause is not None:
+            firsts = (LONG_OPTION_RE.search(span) for span in BACKTICK_SPAN_RE.findall(clause))
+            session_sets[label] = {match.group(0) for match in firsts if match}
+    if len(session_sets) == 3:
+        for opt in sorted(set().union(*session_sets.values())):
+            lacking = [label for label, opts in session_sets.items() if opt not in opts]
+            if lacking:
+                errors.append(f"--install-session option {opt} is missing from {', '.join(lacking)}")
+
+    guided: list[tuple[str, str, tuple[str, ...]]] = []
+    for rel, prefix, label in (
+        (CLI_DOC_PATH, "- `--guided`", "--guided bullet"),
+        (FEATURES_DOC_PATH, "- **First-Run Wizard", "First-Run Wizard bullet"),
+        (INSTALL_DOC_PATH, "- Pass `--guided`", "--guided bullet"),
+    ):
+        bullet = _doc_bullet(texts[rel], prefix, errors, rel)
+        if bullet is not None:
+            guided.append((f"{rel} {label}", bullet, GUIDED_KEY_OPTIONS))
+    entry = _help_entry(script, "  --guided", errors)
+    if entry is not None:
+        help_keys = tuple(opt for opt in GUIDED_KEY_OPTIONS if opt != GUIDED_HELP_EXEMPT)
+        guided.append(("install.sh --guided help entry", entry, help_keys))
+    for label, text, required in guided:
+        # LONG_OPTION_RE is greedy, so --setup-gpg-x does not count as --setup-gpg.
+        named = set(LONG_OPTION_RE.findall(text))
+        for opt in required:
+            if opt not in named:
+                errors.append(f"{label} does not name --guided key option {opt}")
+
+
 def check_doc_citations(root: Path, errors: list[str]) -> None:
     """Check docs/development.md cites code by `name` (`path`) anchors, not line numbers.
 
@@ -1645,6 +1735,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_module_docs(root, errors)
     check_docs_tree(root, errors)
     check_install_option_docs(root, errors)
+    check_cross_doc_option_lists(root, errors)
     check_doc_citations(root, errors)
     return errors
 
