@@ -464,6 +464,60 @@ fix_inspect_xauthority() {
   fi
 }
 
+fix_inspect_home_paths() {
+  local fix_dir="" fix_msg=""
+  gpg_entry="$(gpg_autostart_file)" || return 1
+  for fix_dir in "$HOME/.config" "$HOME/.config/lightxdm"; do
+    if [[ -L "$fix_dir" || ( -e "$fix_dir" && ! -d "$fix_dir" ) ]]; then
+      log "ERROR: $fix_dir is not a real directory; lightXDM skips symlinks there."
+      return 1
+    elif [[ -d "$fix_dir" && ! -x "$fix_dir" ]]; then
+      # The remedy --doctor gives for the same directory (Auto-start pause).
+      perm_fix u+rx "$fix_dir"
+      log "ERROR: $fix_dir is unsearchable$PERM_OWNER — $PERM_ADVICE, then re-run --fix."
+      return 1
+    fi
+  done
+  if ! home_target_parent_is_safe "$gpg_entry"; then
+    log "ERROR: $PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there."
+    return 1
+  elif ! fix_msg="$(check_dotfile_dir_writable "$gpg_entry" search 2>&1)"; then
+    log "ERROR: ${fix_msg#=> }"
+    return 1
+  fi
+
+  local fix_record="" fix_record_dir="" fix_record_parent_rc=0
+  fix_record="$(dotfile_record_file)"
+  fix_record_dir="${fix_record%/*}"
+  state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
+  # Name the path at fault as --doctor does: ~/.local, ~/.local/state, $XDG_STATE_HOME or the lightxdm directory can
+  # be it. A symlink or a non-directory there, and a directory lightXDM cannot search, get the remedy --update and a
+  # bare --fix give.
+  if [[ $fix_record_parent_rc -eq 1 ]]; then
+    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$fix_record"), then re-run."
+    return 1
+  elif [[ -L "$fix_record" ]]; then
+    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
+    printf -v fix_msg 'ERROR: %s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix.' \
+      "$fix_record" "$fix_record" "$(script_cmd install.sh)"
+    log "$fix_msg"
+    return 1
+  elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
+    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
+    return 1
+  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" search 2>&1)"; then
+    log "ERROR: ${fix_msg#=> }"
+    return 1
+  elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then
+    log "ERROR: $fix_record is not a regular file."
+    return 1
+  elif [[ -f "$fix_record" && ! -r "$fix_record" ]]; then
+    perm_fix u+r "$fix_record"
+    log "ERROR: $fix_record is unreadable$PERM_OWNER; fix permissions on $fix_record${PERM_FIX:+ ($PERM_FIX)} before running --fix."
+    return 1
+  fi
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -537,57 +591,8 @@ run_fix() {
     validate_setup_shell "$need_shell_hook" "$preview" || return 1
   fi
 
-  local fix_dir="" gpg_entry fix_msg=""
-  gpg_entry="$(gpg_autostart_file)" || return 1
-  for fix_dir in "$HOME/.config" "$HOME/.config/lightxdm"; do
-    if [[ -L "$fix_dir" || ( -e "$fix_dir" && ! -d "$fix_dir" ) ]]; then
-      log "ERROR: $fix_dir is not a real directory; lightXDM skips symlinks there."
-      return 1
-    elif [[ -d "$fix_dir" && ! -x "$fix_dir" ]]; then
-      # The remedy --doctor gives for the same directory (Auto-start pause).
-      perm_fix u+rx "$fix_dir"
-      log "ERROR: $fix_dir is unsearchable$PERM_OWNER — $PERM_ADVICE, then re-run --fix."
-      return 1
-    fi
-  done
-  if ! home_target_parent_is_safe "$gpg_entry"; then
-    log "ERROR: $PATH_ISSUE_AT is not a real directory; lightXDM skips symlinks there."
-    return 1
-  elif ! fix_msg="$(check_dotfile_dir_writable "$gpg_entry" search 2>&1)"; then
-    log "ERROR: ${fix_msg#=> }"
-    return 1
-  fi
-
-  local fix_record="" fix_record_dir="" fix_record_parent_rc=0
-  fix_record="$(dotfile_record_file)"
-  fix_record_dir="${fix_record%/*}"
-  state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
-  # Name the path at fault as --doctor does: ~/.local, ~/.local/state, $XDG_STATE_HOME or the lightxdm directory can
-  # be it. A symlink or a non-directory there, and a directory lightXDM cannot search, get the remedy --update and a
-  # bare --fix give.
-  if [[ $fix_record_parent_rc -eq 1 ]]; then
-    log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$fix_record"), then re-run."
-    return 1
-  elif [[ -L "$fix_record" ]]; then
-    # read_record_lines never reads through the link and record_dotfile replaces it, so removing it loses nothing.
-    printf -v fix_msg 'ERROR: %s is a symlink; lightXDM ignores symlinks — remove it (rm -- %q), then re-run %s --fix.' \
-      "$fix_record" "$fix_record" "$(script_cmd install.sh)"
-    log "$fix_msg"
-    return 1
-  elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
-    log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
-    return 1
-  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" search 2>&1)"; then
-    log "ERROR: ${fix_msg#=> }"
-    return 1
-  elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then
-    log "ERROR: $fix_record is not a regular file."
-    return 1
-  elif [[ -f "$fix_record" && ! -r "$fix_record" ]]; then
-    perm_fix u+r "$fix_record"
-    log "ERROR: $fix_record is unreadable$PERM_OWNER; fix permissions on $fix_record${PERM_FIX:+ ($PERM_FIX)} before running --fix."
-    return 1
-  fi
+  local gpg_entry=""
+  fix_inspect_home_paths || return $?
 
   local active_gpg_helper inactive_gpg_helper="$HOME/.gpg-agent-kwallet" missing_gpg=()
   active_gpg_helper="$(gpg_helper_file "$target_de")"
