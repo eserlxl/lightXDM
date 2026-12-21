@@ -70,13 +70,13 @@ Hand-kept places to check when adding an install option:
   hand-listed disallowed options in its `log` refusal message aligned with its `only_options_seen`
   allowlist. Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`),
   `autostart_delay_cli_case` (`tests/cases/home-files.sh`), and
-  `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+  `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
 - **`--list-packages` guards** — `list_only` block in `run_install_mode` (`install.sh`):
   `--list-packages` is not guarded by `only_options_seen`, so add an explicit refusal guard for
   any option that cannot combine with `--list-packages --de <id>` (alongside the `autostart_delay`,
   `crash_window`, and `session_journal` guards). Pinned by `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`), `session_journal_exclusive_refusal_case`
-  (`tests/cases/options-rollback.sh`), and `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`).
+  (`tests/cases/rollback-guards.sh`), and `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`).
 - **`apply_install` steps and `install_step` names** — `apply_install` (`install.sh`): set
   `install_step` (used by its `EXIT` trap on failure), call the live `apply_*` helper (as with
   `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`), and append
@@ -96,7 +96,7 @@ Hand-kept places to check when adding an install option:
   Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`), `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`), `crash_window_cli_case` (`tests/cases/cli.sh`),
   `session_journal_cli_case` (`tests/cases/cli.sh`), and `session_journal_exclusive_refusal_case`
-  (`tests/cases/options-rollback.sh`).
+  (`tests/cases/rollback-guards.sh`).
 - **`--status` Reproduce builder** — `reproduce_args` / `reproduce_text` builder in
   `status_reproduce_args` (`lib/status.sh`): starting from `saved_install_args` (`lib/choices.sh`),
   append the option when live state is valid or managed and omit it when absent, invalid, or
@@ -2951,49 +2951,49 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     verbatim `log` strings preserves every test-pinned message and multi-mode precedence rule:
     - `--status` (`--status cannot be combined with any other option.`): `tests/cases/cli.sh`, `tests/cases/status-and-previews.sh`
        (including precedence over later modes);
-      the `--uwsm --status` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      the `--uwsm --status` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       `tests/cases/verify-session.sh`.
     - `--list-sessions` (`--list-sessions cannot be combined with any other option (except --json).`):
       `tests/cases/cli.sh` (including precedence);
-      the `--uwsm --list-sessions` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      the `--uwsm --list-sessions` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--preflight` (`--preflight cannot be combined with any other option (except --json).`):
       `tests/cases/cli.sh` (including precedence);
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--doctor` (`--doctor cannot be combined with any other option (except --json).`):
       `tests/cases/cli.sh`; the `--uwsm --doctor` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`;
-      `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`); `tests/cases/verify-session.sh`.
+      `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`); `tests/cases/verify-session.sh`.
     - `--recover` (`--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--resume-autostart` (`--resume-autostart takes only optional --dry-run.`):
       the `--list-packages --resume-autostart`, `--setup-shell zsh --resume-autostart`, `--setup-gpg gnome --resume-autostart`, `--autostart-delay off --resume-autostart`, `--session-journal on --resume-autostart`, `--crash-window default --resume-autostart` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (the `--resume-autostart --recover` row pins
       `--recover` precedence; the `--resume-autostart --update` and `--resume-autostart --fix` rows pin
       precedence over `--update` and `--fix`); root-refusal checks in `resume_autostart_case`
       (`tests/cases/diagnostics-paths.sh`, including its live refusal).
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
-      the `--uwsm --update` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      the `--uwsm --update` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       the `--de xfce` row (`tests/cases/packages.sh`) (plus a run with repeated allowed flags in `tests/cases/update-and-pam-only.sh`).
     - `--login-mode` (`--login-mode takes only optional --dry-run, --non-interactive, and (with password) ...`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--dotfile-updates` (`--dotfile-updates takes only optional --dry-run.`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`).
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
     - `--pam-only` (`--pam-only changes only $LOGIN_FILE and cannot be combined with ...`):
-      the `--install-session sway --uwsm --pam-only` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      the `--install-session sway --uwsm --pam-only` row (`tests/cases/home-files.sh`), `autostart_delay_cli_case`; `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       `tests/cases/update-and-pam-only.sh`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       `tests/cases/templates-and-keyring.sh`; `tests/cases/uninstall.sh`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       the `--setup-shell zsh --crash-window default`, `--crash-window default --setup-shell zsh` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (precedence over `--autostart-delay`,
       `--crash-window` and `--session-journal`).
     - standalone `--setup-gpg` (`Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run ...`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       the `--setup-gpg gnome --crash-window default`, `--crash-window default --setup-gpg gnome` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (precedence over `--autostart-delay`,
       `--crash-window` and `--session-journal`).
     - standalone `--autostart-delay` (`Standalone --autostart-delay takes only optional --dry-run ...`):
-      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`);
+      `autostart_delay_cli_case` (`tests/cases/home-files.sh`); `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`);
       the `--autostart-delay off --crash-window default`, `--crash-window default --autostart-delay off` rows (`tests/cases/cli-exclusive-mode-verdicts.tsv`) (precedence over `--crash-window` and
       `--session-journal`).
     - standalone `--crash-window` (`Standalone --crash-window takes only optional --dry-run ...`):
@@ -3003,7 +3003,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       and root-refusal checks in `crash_window_cli_case` (`tests/cases/cli.sh`, including the root
       refusal).
     - standalone `--session-journal` (`Standalone --session-journal takes only optional --dry-run ...`):
-      `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`) (its `--list-packages --session-journal on` row pins precedence over `--list-packages`
+      `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`) (its `--list-packages --session-journal on` row pins precedence over `--list-packages`
       without `--de`, while its `--list-packages --de i3 --session-journal on` row pins the `--de` case).
     - All-pairs and adjacent untouched-mode rows that also exercise branch precedence:
       `tests/cases/cli.sh` (all `parse_install_args` pairs for `--status`,
@@ -3011,7 +3011,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       `--gpg-replace-pinentry` and `--shell-snippet`),
       `tests/cases/cli.sh` (`--list-packages` login flags),
       `autostart_delay_cli_case` (`tests/cases/home-files.sh`) (`--list-packages` + `--autostart-delay`), and
-      `session_journal_exclusive_refusal_case` (`tests/cases/options-rollback.sh`) (`--shell-snippet`,
+      `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`) (`--shell-snippet`,
       `--check-keyring`, `--verify-session`, `--guided`, `--list-packages`, `--set-owner`,
       `--json`).
 - **`run_install_mode` (`install.sh`; extracted, dispatched in `install_main`, 607 lines from

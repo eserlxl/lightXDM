@@ -152,6 +152,8 @@ source tests/cases/uninstall.sh
 
 source tests/cases/options-rollback.sh
 
+source tests/cases/rollback-guards.sh
+
 source tests/cases/sessions.sh
 
 source tests/cases/templates-and-keyring.sh
