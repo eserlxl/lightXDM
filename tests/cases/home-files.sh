@@ -3223,6 +3223,128 @@ else
   fi
 fi
 
+# A writer killed mid-template leaves neither a partial template nor a staging file, and a rerun creates it.
+# The cp and cat stubs write one line into a file under ~/.config/lightxdm, then kill their parent shell.
+iw_bin="$isess_dir/interrupted-writer-bin"
+mkdir -p "$iw_bin"
+cat >"$iw_bin/cp" <<'EOF'
+#!/usr/bin/env bash
+out="$(readlink -f -- "${!#}" 2>/dev/null)" || out=""
+dir="$(readlink -f -- "$HOME/.config/lightxdm" 2>/dev/null)" || dir=""
+if [[ "${ISESS_KILL:-0}" == 1 && $# -ge 2 && -n "$dir" && "$out" == "$dir"/* ]]; then
+  IFS= read -r line <"${@: -2:1}"
+  printf '%s\n' "$line" >"${!#}"
+  kill -TERM "$PPID"
+  exit 143
+fi
+PATH="${PATH#*:}" exec cp "$@"
+EOF
+cat >"$iw_bin/cat" <<'EOF'
+#!/usr/bin/env bash
+out="$(readlink -f -- "/proc/$$/fd/1" 2>/dev/null)" || out=""
+dir="$(readlink -f -- "$HOME/.config/lightxdm" 2>/dev/null)" || dir=""
+if [[ "${ISESS_KILL:-0}" == 1 && -n "$dir" && "$out" == "$dir"/* ]]; then
+  src=-
+  for arg in "$@"; do
+    [[ "$arg" == -- ]] || src="$arg"
+  done
+  if [[ "$src" == - ]]; then
+    IFS= read -r line
+  else
+    IFS= read -r line <"$src"
+  fi
+  printf '%s\n' "$line"
+  kill -TERM "$PPID"
+  exit 143
+fi
+PATH="${PATH#*:}" exec cat "$@"
+EOF
+chmod +x "$iw_bin/cp" "$iw_bin/cat"
+iw_ok=1
+iw_report=""
+reset_isess_fixture
+for iw_id in xfce dwm sway; do
+  iw_args=(--init-template --de "$iw_id")
+  iw_file="$isess_home/.config/lightxdm/.xinitrc-$iw_id"
+  if [[ "$iw_id" == sway ]]; then
+    iw_args=(--init-template --wayland --de sway)
+    iw_file="$isess_home/.config/lightxdm/.wayland-session-sway"
+  fi
+  iw_cmd="${iw_args[*]}"
+  iw_rc=0
+  iw_out="$(ISESS_KILL=1 ISESS_PATH="$iw_bin:$isess_bin:/usr/bin:/bin" run_isess_cmd "${iw_args[@]}" 2>&1)" || iw_rc=$?
+  iw_staged="$(find "$isess_home/.config/lightxdm" -maxdepth 1 -name '.lightxdm-template.*' 2>/dev/null)"
+  if [[ $iw_rc -eq 0 || -e "$iw_file" || -L "$iw_file" || -n "$iw_staged" ]]; then
+    iw_ok=0
+    iw_report+=" killed($iw_cmd) rc=$iw_rc exists=$([[ -e "$iw_file" ]] && echo 1 || echo 0) staged=[$iw_staged] out=[$iw_out];"
+    rm -f -- "$iw_file"
+  fi
+  iw_rc=0
+  iw_out="$(ISESS_PATH="$iw_bin:$isess_bin:/usr/bin:/bin" run_isess_cmd "${iw_args[@]}" 2>&1)" || iw_rc=$?
+  iw_mode="$(stat -c '%a' -- "$iw_file" 2>/dev/null || true)"
+  iw_last="$(tail -n 1 -- "$iw_file" 2>/dev/null || true)"
+  iw_complete=0
+  case "$iw_id" in
+    xfce) cmp -s -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$iw_file" && iw_complete=1 ;;
+    dwm) [[ "$iw_last" == "exec dwm" ]] && iw_complete=1 ;;
+    *) [[ "$iw_last" == "exec sway" ]] && iw_complete=1 ;;
+  esac
+  iw_staged="$(find "$isess_home/.config/lightxdm" -maxdepth 1 -name '.lightxdm-template.*' 2>/dev/null)"
+  if [[ $iw_rc -ne 0 || "$iw_mode" != 755 || $iw_complete -ne 1 || -n "$iw_staged" ]]; then
+    iw_ok=0
+    iw_report+=" rerun($iw_cmd) rc=$iw_rc mode=$iw_mode last=[$iw_last] staged=[$iw_staged] out=[$iw_out];"
+  fi
+done
+reset_isess_fixture
+if [[ $iw_ok -eq 1 ]]; then
+  pass "install.sh --init-template leaves no partial template or staging file when its writer is killed, and a rerun creates it"
+else
+  fail "install.sh --init-template interrupted writer:$iw_report"
+fi
+
+# write_user_template publishes with mv -n, so a template another writer created first stays as it was.
+wut_dir="$TMP_DIR/write_user_template_test"
+mkdir -p "$wut_dir/home"
+printf 'old\n' >"$wut_dir/home/.xinitrc-old"
+wut_rc=0
+wut_out="$(HOME="$wut_dir/home" bash -c 'source "$1/install.sh" && write_user_template "$2" printf "new\n"' \
+  _ "$REPO_ROOT" "$wut_dir/home/.xinitrc-old" 2>&1)" || wut_rc=$?
+wut_new_rc=0
+wut_new_out="$(HOME="$wut_dir/home" bash -c 'source "$1/install.sh" && write_user_template "$2" printf "new\n"' \
+  _ "$REPO_ROOT" "$wut_dir/home/.xinitrc-new" 2>&1)" || wut_new_rc=$?
+wut_staged="$(find "$wut_dir/home" -maxdepth 1 -name '.lightxdm-template.*')"
+if [[ $wut_rc -ne 0 && "$(<"$wut_dir/home/.xinitrc-old")" == old && -z "$wut_staged" &&
+  $wut_new_rc -eq 0 && "$(cat -- "$wut_dir/home/.xinitrc-new" 2>/dev/null)" == new &&
+  "$(stat -c '%a' -- "$wut_dir/home/.xinitrc-new" 2>/dev/null)" == 755 ]]; then
+  pass "write_user_template never replaces a template another writer published first"
+else
+  fail "write_user_template existing destination: rc=$wut_rc old=[$(cat -- "$wut_dir/home/.xinitrc-old")] staged=[$wut_staged] out=[$wut_out] new_rc=$wut_new_rc new_out=[$wut_new_out]"
+fi
+
+# ~/.lightxdm-state-home keeps mktemp's 0600 whatever the umask.
+sth_ok=1
+sth_report=""
+for sth_umask in 022 077; do
+  sth_home="$TMP_DIR/state_home_record_mode/$sth_umask/home"
+  sth_root="$TMP_DIR/state_home_record_mode/$sth_umask/custom-state"
+  mkdir -p "$sth_home"
+  sth_rc=0
+  sth_out="$(HOME="$sth_home" bash -c 'source "$1/install.sh" && umask "$2" && remember_state_home "$3"' \
+    _ "$REPO_ROOT" "$sth_umask" "$sth_root/lightxdm" 2>&1)" || sth_rc=$?
+  sth_mode="$(stat -c '%a' -- "$sth_home/.lightxdm-state-home" 2>/dev/null || true)"
+  sth_content="$(cat -- "$sth_home/.lightxdm-state-home" 2>/dev/null || true)"
+  if [[ $sth_rc -ne 0 || "$sth_mode" != 600 || "$sth_content" != "$sth_root" ]]; then
+    sth_ok=0
+    sth_report+=" umask=$sth_umask rc=$sth_rc mode=$sth_mode content=[$sth_content] out=[$sth_out];"
+  fi
+done
+# shellcheck disable=SC2088 # the literal tilde is part of the row name
+if [[ $sth_ok -eq 1 ]]; then
+  pass "~/.lightxdm-state-home is written mode 0600 under umask 022 and 077"
+else
+  fail "~/.lightxdm-state-home mode:$sth_report"
+fi
+
 # --- install.sh --fix ---
 fix_dir="$TMP_DIR/fix_test"
 fix_home="$fix_dir/home"

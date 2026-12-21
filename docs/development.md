@@ -1845,6 +1845,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 - **Preview outputs & privileges:** Read-only and never runs `sudo`, except `init_xinitrc_template`,
   which creates a mode-`0755` template in `~/.config/lightxdm/` (or a temporary `$dest_override`
   during `--install-session --dry-run`; `run_install_mode` refuses `EUID -eq 0` on `--init-template`).
+  `write_user_template` stages the template as `.lightxdm-template.XXXXXX` beside it and publishes it
+  with `mv -Tn`, so a killed writer leaves no partial template and an existing one is never replaced.
   `list_desktop_sessions` prints prose or a `--json` report (`mode`, `count`, `ready_count`,
   `directories`, `sessions`, `warnings`) using `json_str`/`json_str_or_null` (`lib/common.sh`) and
   `print_json_string_array` (`install.sh`).
@@ -1879,6 +1881,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `desktop_session_missing_reason` | `list_desktop_sessions`, `collect_ready_custom_sessions` | Reads caller-local `SESSION_ENTRY_TRY_EXEC`, `SESSION_ENTRY_EXEC_CMD`, `SESSION_ENTRY_EXEC_LINE`; scopes `_UWSM_WRAPPED_*` local; writes caller-local `_SESSION_MISSING_CMD`, `_SESSION_MISSING_REASON`, `_SESSION_REUSE_WARNING`; calls `check_home_dir_safe`, `check_user_template_dirs` (`lib/paths.sh`) |
 | `list_desktop_sessions` | `run_install_mode` (`install.sh`, `--list-sessions [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `HOME` (plus session-dir overrides); scopes `_SESSION_*`, `SESSION_ENTRY_*` local; uses `script_cmd`, `json_str`, `json_str_or_null` (`lib/common.sh`) and `print_json_string_array` (`install.sh`) |
 | `session_entry_source` | `init_xinitrc_template`, `check_session_template_source` | None |
+| `write_user_template` | `init_xinitrc_template` | Calls `log` (`lib/common.sh`) |
 | `init_xinitrc_template` | `run_install_mode` (`install.sh`, `--init-template` via `mode_cmd`), `install_main` (`install.sh`, `--install-session` preview and live, plus `--init-template` via `mode_cmd`) | Reads `HOME`, `SCRIPT_DIR`, `SESSION_SOURCE_PREFIX`; scopes `SESSION_ENTRY_*` local; calls `check_user_template_dirs` (`lib/paths.sh`) and `render_xinitrc` (`lib/x11-startup.sh`) |
 | `session_entry_is_wayland` | `init_xinitrc_template`, `prepare_install_session`, `run_install_mode` (`install.sh`, `--init-template --from-session`) | Reads `SESSION_ROOT`, `WAYLAND_SESSIONS_DIR`, `USER_WAYLAND_SESSIONS_DIR`, `XSESSIONS_DIR` (and `XDG_DATA_HOME`/`HOME`) |
 | `check_session_template_source` | `check_reused_session_template` | Reads `SESSION_SOURCE_PREFIX` |
@@ -2274,7 +2277,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   saving previous copies through `save_edited_dotfile_copy`. Live runs back up pre-existing files to
   `*.lightxdm.bak` / `*.lightxdm.absent` or post-install edits to `*.lightxdm-edited*`, install
   files with explicit modes (`install -TDm...` or `mktemp` + `mv -Tf`), record hashes in
-  `installed-dotfiles` (calling `remember_state_home` for custom `XDG_STATE_HOME`), write pending
+  `installed-dotfiles` (calling `remember_state_home` for custom `XDG_STATE_HOME`; its
+  `~/.lightxdm-state-home` stays `0600` as `mktemp` creates it), write pending
   `--update` copies to `*.lightxdm-new`, and validate template/Bash syntax before adopting updates.
 - **Package, lint & fixtures:** `/usr/share/lightxdm/lib/dotfiles.sh` (`0644`, auto-packaged by
   `aur/aurgen.install.yaml`'s `lib:` section and verified by `check_launcher_paths`, since it is

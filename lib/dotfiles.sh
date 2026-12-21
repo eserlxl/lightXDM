@@ -177,6 +177,7 @@ remember_state_home() {
   elif [[ ! -L "$record" && -f "$record" && -r "$record" ]] && mapfile -t -n 2 saved_root <"$record" &&
     [[ ${#saved_root[@]} -eq 1 && "${saved_root[0]}" == "$root" ]]; then
     return 0
+  # The record stays 0600 as mktemp creates it, private like the 0700 state directory; no mode change.
   elif ! { tmp="$(mktemp -- "$record.XXXXXX")" &&
     printf '%s\n' "$root" >"$tmp" && mv -Tf -- "$tmp" "$record"; }; then
     [[ -z "$tmp" ]] || rm -f -- "$tmp"

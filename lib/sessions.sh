@@ -919,6 +919,18 @@ session_entry_source() {
   printf '%q\n' "$path"
 }
 
+# Write the output of "${@:2}" to a temp file beside $1, make it 0755 and publish it without replacing an existing $1, so a failed or interrupted write never leaves a partial template at $1.
+write_user_template() (
+  local dest="$1" staged
+  shift
+  staged="$(mktemp -- "${dest%/*}/.lightxdm-template.XXXXXX")" || return 1
+  trap 'rm -f -- "$staged"' EXIT
+  "$@" >"$staged" && chmod 755 -- "$staged" && mv -Tn -- "$staged" "$dest" || return 1
+  # mv -n can report success when another writer has already claimed the name.
+  [[ ! -e "$staged" ]] || { log "$dest already exists; edit it, or remove it to start over."; return 1; }
+  trap - EXIT
+)
+
 # Copy a built-in template or generate a custom X11 or Wayland launcher to edit.
 init_xinitrc_template() {
   local id="$1" wayland="${2:-0}" dest
@@ -1002,13 +1014,11 @@ init_xinitrc_template() {
   fi
   case "$id" in
     plasma | gnome | budgie)
-      cp -- "$SCRIPT_DIR/dotfiles/.wayland-session-$id" "$dest" || { rm -f -- "$dest"; return 1; }
-      chmod 755 "$dest" || { rm -f -- "$dest"; return 1; }
+      write_user_template "$dest" cat -- "$SCRIPT_DIR/dotfiles/.wayland-session-$id" || return 1
       [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $(script_cmd install.sh) --de $id"
       ;;
     xfce | lxqt | lxde | mate | cinnamon | i3)
-      cp -- "$SCRIPT_DIR/dotfiles/.xinitrc-$id" "$dest" || { rm -f -- "$dest"; return 1; }
-      chmod 755 "$dest" || { rm -f -- "$dest"; return 1; }
+      write_user_template "$dest" cat -- "$SCRIPT_DIR/dotfiles/.xinitrc-$id" || return 1
       [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $(script_cmd install.sh) --de $id"
       ;;
     *)
@@ -1031,7 +1041,7 @@ init_xinitrc_template() {
               log "Warning: uwsm is not on PATH; install it (package uwsm) before logging in to $id."
             fi
           fi
-          cat >"$dest" <<EOF || { rm -f -- "$dest"; return 1; }
+          write_user_template "$dest" cat <<EOF || return 1
 #!/bin/bash
 ${source_comment}# Wayland session for lightXDM: start $id
 
@@ -1046,7 +1056,7 @@ fi
 $exec_line
 EOF
         else
-          cat >"$dest" <<EOF || { rm -f -- "$dest"; return 1; }
+          write_user_template "$dest" cat <<EOF || return 1
 #!/bin/bash
 ${source_comment}# Wayland session for lightXDM: start $id
 
@@ -1084,9 +1094,8 @@ $exec_line
 EOF
         fi
       else
-        render_xinitrc "$id" "$current_desktop" "$exec_line" "$source_comment" >"$dest" || { rm -f -- "$dest"; return 1; }
+        write_user_template "$dest" render_xinitrc "$id" "$current_desktop" "$exec_line" "$source_comment" || return 1
       fi
-      chmod 755 "$dest" || { rm -f -- "$dest"; return 1; }
       [[ $quiet -eq 1 ]] || log "Created $dest for $id. Check its exec line, then run: $(script_cmd install.sh) --no-packages --de $id"
       ;;
   esac
