@@ -428,6 +428,42 @@ fix_report_xauthority_advice() {
   return 0
 }
 
+fix_inspect_xauthority() {
+  if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
+    resolve_xauthority_file xauth_file
+    inspect_xauthority_locks "$xauth_file"
+    if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
+      xauth_has_unrepairable=1
+    elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+      xauth_rm_broken=1
+    elif [[ -L "$xauth_file" ]]; then
+      # Inspect the link target for diagnostics. Its owner handles repairs manually.
+      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" || ! xauthority_permissions_ok "$xauth_file"; then
+        xauth_has_unrepairable=1
+      fi
+    elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
+      # Directory, FIFO, socket, or device: never touch it; print check_xauthority's advice.
+      xauth_has_unrepairable=1
+    elif [[ -f "$xauth_file" ]]; then
+      if xauthority_file_is_owned "$xauth_file"; then
+        if ! xauthority_permissions_ok "$xauth_file"; then
+          xauth_chmod=1
+        fi
+      elif [[ -n "$real_user" ]] && xauthority_can_chown "$xauth_file"; then
+        xauth_chown=1
+      else
+        xauth_has_unrepairable=1
+      fi
+    fi
+
+    [[ -z "$XAUTH_LOCK_ADVICE" ]] || xauth_has_unrepairable=1
+
+    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
+      need_xauth_fix=1
+    fi
+  fi
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -650,39 +686,7 @@ run_fix() {
   local xauth_file=""
   local xauth_rm_broken=0 xauth_chmod=0 xauth_chown=0 xauth_has_unrepairable=0 need_xauth_fix=0
   local XAUTH_LOCK_STAMPS=() XAUTH_LOCK_ADVICE="" XAUTH_LOCK_BUSY=0 XAUTH_STALE_LOCKS=()
-  if [[ "$expected_mode" == x11 && $EUID -ne 0 ]]; then
-    resolve_xauthority_file xauth_file
-    inspect_xauthority_locks "$xauth_file"
-    if [[ $XAUTH_LOCK_BUSY -eq 1 ]]; then
-      xauth_has_unrepairable=1
-    elif [[ -L "$xauth_file" && ! -e "$xauth_file" ]]; then
-      xauth_rm_broken=1
-    elif [[ -L "$xauth_file" ]]; then
-      # Inspect the link target for diagnostics. Its owner handles repairs manually.
-      if [[ ! -f "$xauth_file" ]] || ! xauthority_file_is_owned "$xauth_file" || ! xauthority_permissions_ok "$xauth_file"; then
-        xauth_has_unrepairable=1
-      fi
-    elif [[ -e "$xauth_file" && ! -f "$xauth_file" ]]; then
-      # Directory, FIFO, socket, or device: never touch it; print check_xauthority's advice.
-      xauth_has_unrepairable=1
-    elif [[ -f "$xauth_file" ]]; then
-      if xauthority_file_is_owned "$xauth_file"; then
-        if ! xauthority_permissions_ok "$xauth_file"; then
-          xauth_chmod=1
-        fi
-      elif [[ -n "$real_user" ]] && xauthority_can_chown "$xauth_file"; then
-        xauth_chown=1
-      else
-        xauth_has_unrepairable=1
-      fi
-    fi
-
-    [[ -z "$XAUTH_LOCK_ADVICE" ]] || xauth_has_unrepairable=1
-
-    if [[ $xauth_rm_broken -eq 1 || $xauth_chmod -eq 1 || $xauth_chown -eq 1 || ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
-      need_xauth_fix=1
-    fi
-  fi
+  fix_inspect_xauthority || return $?
 
   local need_sudo=0
   if [[ $FIX_NEED_PAM_KEYRING -eq 1 || $FIX_NEED_GNOME_PAM -eq 1 || $FIX_NEED_PAM_PROBE -eq 1 ||

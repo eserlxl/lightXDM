@@ -1257,17 +1257,18 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `inspect_fix_pam_state` | `run_fix` (`$1=1` read-only probe, `$1=0` `sudo` re-probe) | Reads `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; writes caller-local `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE` |
 | `fix_collect_extra_dm_units` | `run_fix` | Reads `run_fix`'s `enabled_dms`; appends to its `extra_dm_units`; calls `recorded_dm_units` (`lib/display-managers.sh`) |
 | `fix_report_xauthority_advice` | `run_fix` | Reads `run_fix`'s `xauth_has_unrepairable`; calls `check_xauthority` (`lib/checks.sh`); always returns 0 |
-| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice` and `inspect_fix_pam_state` |
+| `fix_inspect_xauthority` | `run_fix` | Reads `EUID` and `run_fix`'s `expected_mode`, `real_user`; writes its `xauth_*`, `need_xauth_fix` and `XAUTH_*`; calls `resolve_xauthority_file`, `inspect_xauthority_locks`, `xauthority_file_is_owned`, `xauthority_permissions_ok` and `xauthority_can_chown` (`lib/checks.sh`) |
+| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `SHELL_HOOK_STATUS_*`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority` and `inspect_fix_pam_state` |
 
 #### `run_fix` phases (planned)
 
-Status: `fix_collect_extra_dm_units` and `fix_report_xauthority_advice` (`lib/repair.sh`, called in
-`run_fix`) are extracted (Moves 1–2); the rest (Moves 3–11) is planned. Line counts below are from
-`lib/repair.sh` before the split, when `run_fix` had 457 lines. After Move 2,
-`validate_repair_target_de`..`inspect_fix_pam_state` come first, followed by
-`fix_collect_extra_dm_units`, `fix_report_xauthority_advice` and the 429-line `run_fix`; re-check
-line counts with `rg -n` before implementing each move (every extraction inserts a function above
-`run_fix` and shrinks `run_fix`).
+Status: `fix_collect_extra_dm_units`, `fix_report_xauthority_advice` and `fix_inspect_xauthority`
+(`lib/repair.sh`, called in `run_fix`) are extracted (Moves 1–3); the rest (Moves 4–11) is planned.
+Line counts below are from `lib/repair.sh` before the split, when `run_fix` had 457 lines. After
+Move 3, `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed by
+`fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority` and the
+397-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
+inserts a function above `run_fix` and shrinks `run_fix`).
 
 Splits `run_fix` into two deduplication helpers (`fix_collect_extra_dm_units` and
 `fix_report_xauthority_advice`) and nine named phase functions — five read-only inspectors
@@ -1361,7 +1362,8 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
      `log` in `$1` (default `log`), reads `xauth_has_unrepairable`,
      calls `check_xauthority xauth_advice || true`, emits via `printf` or `log`, keeps
      `mode`/`xauth_advice` local, hoists 0 locals, and ends with an explicit `return 0`.
-  3. `fix_inspect_xauthority` (36 lines) — smallest, never-failing inspector; reads
+  3. `fix_inspect_xauthority` (**extracted**, 33-line body; originally the 36-line Xauthority block
+     of `run_fix`, whose three `local` lines stay there) — smallest, never-failing inspector; reads
      `expected_mode`, `real_user` and `EUID`; outputs and hoists 10 locals (`xauth_file`,
      `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`,
      `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` — all four
@@ -1422,7 +1424,7 @@ Xauthority advice blocks):
 | `fix_inspect_home_dotfiles` | `run_fix` (plus `wl`/`xi`) | 53 (54) | Updates `need_home_recover`; outputs & hoists `missing_gpg` (array), `need_clear_attempts` | Move 6 (`\|\| return $?`) |
 | `run_fix` PAM probe | `run_fix` | 3 | Declares `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE`; calls `inspect_fix_pam_state 1` | Stays |
 | `fix_inspect_systemd_state` | `run_fix` | 42 (~35 post-M1) | Outputs & hoists `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms` (array), `extra_dm_units` (array) | Move 7 (guarded by `shared_login -eq 1`, `\|\| return $?`) |
-| `fix_inspect_xauthority` | `run_fix` | 36 | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (`\|\| return $?`) |
+| `fix_inspect_xauthority` | `fix_inspect_xauthority` (called in `run_fix`) | 33-line body | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (extracted; `\|\| return $?`) |
 | `run_fix` `need_sudo` | `run_fix` | 6 | Declares and sets `need_sudo` | Stays |
 | `fix_print_plan` | `run_fix` | 66 (64-line body, ~58 post-M2) | None (dry-run stdout only; `if [[ $preview -eq 1 ]]` stays in `run_fix`); hoists 0 | Move 11 (`\|\| return $?`) |
 | `run_fix` live no-op path | `run_fix` | 11 (~7 post-M2) | Calls `fix_report_xauthority_advice log` and `run_doctor "" "$target_de"`; returns `$healthy_status` | Stays |
@@ -1435,7 +1437,7 @@ Xauthority advice blocks):
 #### `run_fix` dynamic-scope contract
 
 Before the split, `run_fix` held 69 `local` declarations across 66 unique variable names
-(`dm_short` twice, `xauth_advice` three times). After Move 2 it holds 64 across 64.
+(`dm_short` twice, `xauth_advice` three times). After Move 3 it holds 64 across 64.
 Thirty-three of the original 66 names form the shared dynamic-scope contract (12 already declared in
 `run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
 hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
@@ -1483,16 +1485,16 @@ dynamically inherited `LC_ALL`, `UPDATE_RUN=0` and `display_manager_disabled=0`)
 | `need_dm_state_probe` | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state` | `need_sudo`, `fix_print_plan`, sudo re-probe |
 | `enabled_dms` (array) | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state` | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units`, `fix_print_plan`, `fix_apply_system` |
 | `extra_dm_units` (array) | `run_fix` (**hoist in Move 7**) | `fix_inspect_systemd_state`, `fix_collect_extra_dm_units` | `fix_inspect_systemd_state`, `fix_print_plan`, sudo re-probe, `fix_apply_system` |
-| `xauth_file` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
-| `xauth_rm_broken` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
-| `xauth_chmod` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
-| `xauth_chown` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `need_sudo`, `fix_print_plan`, `fix_apply_xauthority` |
-| `xauth_has_unrepairable` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_print_plan`, `fix_report_xauthority_advice` |
-| `need_xauth_fix` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` | `fix_print_plan`, no-op, `fix_apply_xauthority` |
-| `XAUTH_LOCK_STAMPS` (array) | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_apply_xauthority` |
-| `XAUTH_LOCK_ADVICE` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority` (stays hoisted in `run_fix` so `clear_xauthority_locks` never leaks a global) |
-| `XAUTH_LOCK_BUSY` | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority` (stays hoisted in `run_fix` so `clear_xauthority_locks` never leaks a global) |
-| `XAUTH_STALE_LOCKS` (array) | `run_fix` (**hoist in Move 3**) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority`, `fix_print_plan` |
+| `xauth_file` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
+| `xauth_rm_broken` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
+| `xauth_chmod` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `fix_print_plan`, `fix_apply_xauthority` |
+| `xauth_chown` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_inspect_xauthority`, `need_sudo`, `fix_print_plan`, `fix_apply_xauthority` |
+| `xauth_has_unrepairable` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_print_plan`, `fix_report_xauthority_advice` |
+| `need_xauth_fix` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` | `fix_print_plan`, no-op, `fix_apply_xauthority` |
+| `XAUTH_LOCK_STAMPS` (array) | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_apply_xauthority` |
+| `XAUTH_LOCK_ADVICE` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority` (stays hoisted in `run_fix` so `clear_xauthority_locks` never leaks a global) |
+| `XAUTH_LOCK_BUSY` | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority` (stays hoisted in `run_fix` so `clear_xauthority_locks` never leaks a global) |
+| `XAUTH_STALE_LOCKS` (array) | `run_fix` (hoisted in Move 3) | `fix_inspect_xauthority` (`inspect_xauthority_locks`), `fix_apply_xauthority` (`clear_xauthority_locks`) | `fix_inspect_xauthority`, `fix_print_plan` |
 | `need_sudo` | `run_fix` (stays) | `run_fix` `need_sudo` | `fix_print_plan`, no-op, sudo re-probe |
 
 - **Single-phase / private scratch locals not hoisted to `run_fix` (33 unique names across 36
@@ -1549,7 +1551,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - Development: Re-check line numbers; define `fix_report_xauthority_advice` before `run_fix` taking `local mode="${1:-log}" xauth_advice=""`, returning `0` early unless `xauth_has_unrepairable -eq 1`, running `check_xauthority xauth_advice || true`, emitting `printf 'Xauthority: manual action needed — %s\n' "$xauth_advice"` when `mode == print` or `log "Xauthority: manual action needed — $xauth_advice"` otherwise when `-n "$xauth_advice"`, and ending with an explicit `return 0` (0 hoisted locals); replace :694-700 with `fix_report_xauthority_advice print` and :743-747 and :802-806 with `fix_report_xauthority_advice log`. In docs/development.md, add a `fix_report_xauthority_advice` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_report_xauthority_advice` on `check_xauthority` (`lib/checks.sh`), and mark this item done.
   - Acceptance: All unrepairable Xauthority advice paths (preview `printf`, live no-op `log` and live repair `log`, including spaces, lock directories, directories, foreign-owner custom paths and symlinks) in tests/cases/home-files.sh (:4315-4489) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract fix_inspect_xauthority inside lib/repair.sh
+- [x] Extract fix_inspect_xauthority inside lib/repair.sh
   - Mode: code
   - Rationale: Extracts the smallest, never-failing read-only inspector first (36 lines, 0 private scratch locals, 0 directives, no reused-name local traps).
   - Evidence: lib/repair.sh:631-666 (36 lines) reads `expected_mode`, `real_user` and `EUID`, writes 10 shared locals (`xauth_file` :631, `xauth_rm_broken`/`xauth_chmod`/`xauth_chown`/`xauth_has_unrepairable`/`need_xauth_fix` :632, and `XAUTH_LOCK_STAMPS`/`XAUTH_LOCK_ADVICE`/`XAUTH_LOCK_BUSY`/`XAUTH_STALE_LOCKS` :633 — all four `XAUTH_*` must stay hoisted in `run_fix` because `clear_xauthority_locks` at :782 overwrites them via `inspect_xauthority_locks`), and ends on a `0`-status `if`/`fi` (:634-666); zero directives.
@@ -1884,9 +1886,10 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `check_xauthority` for the literal `'$USER'` fallback; all four `XAUTH_LOCK_STAMPS`,
   `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` variables written by
   `inspect_xauthority_locks` are read inside the module by `clear_xauthority_locks` and
-  `check_xauthority`, as well as externally by `run_fix` in `lib/repair.sh`). Whole-`lib/`
-  copy/symlink fixtures auto-include `lib/checks.sh`; `tests/cases/home-files.sh` overrides
-  `xauthority_file_is_owned` after sourcing `install.sh` (unaffected); `set_owner_cli_case`'s
+  `check_xauthority`, as well as externally by `fix_inspect_xauthority` and `run_fix` in
+  `lib/repair.sh`). Whole-`lib/` copy/symlink fixtures auto-include `lib/checks.sh`;
+  `tests/cases/home-files.sh` overrides `xauthority_file_is_owned` after sourcing
+  `install.sh` (unaffected); `set_owner_cli_case`'s
   `$root/sim` in `tests/cases/state-and-owner.sh` patches `$EUID` only in `install.sh` and `lib/owner.sh`
   for `--set-owner` and symlinks the other `lib/*.sh` (unaffected); `LIGHTXDM_KEYRING_LINES` stays
   in `install.sh`.
@@ -1904,12 +1907,12 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `light_locker_note` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `print_install_summary` (`install.sh`) | Reads `LIGHT_LOCKER_BIN`; writes caller variable named in `$1` (`printf -v`); calls `doc_path` (`lib/common.sh`) |
 | `check_kernel_modules` | `diag_kernel_modules` (`lib/doctor.sh`) | Reads `KERNEL_MODULES_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout |
 | `nvidia_drm_modeset_is_off` | `diag_nvidia_drm_modeset` (`lib/doctor.sh`) | Reads `NVIDIA_DRM_MODESET` |
-| `resolve_xauthority_file` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`; writes caller variable named in `$1` (`printf -v`) |
-| `xauthority_file_is_owned` | `check_xauthority`, `run_fix` (`lib/repair.sh`) (`tests/cases/home-files.sh` overrides after sourcing `install.sh`) | None |
-| `xauthority_permissions_ok` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | None |
-| `xauthority_can_chown` | `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `HOME` |
+| `resolve_xauthority_file` | `check_xauthority`, `fix_inspect_xauthority` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`; writes caller variable named in `$1` (`printf -v`) |
+| `xauthority_file_is_owned` | `check_xauthority`, `fix_inspect_xauthority`, `run_fix` (`lib/repair.sh`) (`tests/cases/home-files.sh` overrides after sourcing `install.sh`) | None |
+| `xauthority_permissions_ok` | `check_xauthority`, `fix_inspect_xauthority`, `run_fix` (`lib/repair.sh`) | None |
+| `xauthority_can_chown` | `check_xauthority`, `fix_inspect_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `HOME` |
 | `xauthority_lock_stat` | `inspect_xauthority_locks`, `clear_xauthority_locks` | None |
-| `inspect_xauthority_locks` | `clear_xauthority_locks`, `check_xauthority`, `run_fix` (`lib/repair.sh`) | Reads `EPOCHSECONDS`; writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS`; calls `xauthority_lock_stat` (`lib/checks.sh`), `move_aside_cmd` (`lib/paths.sh`) |
+| `inspect_xauthority_locks` | `clear_xauthority_locks`, `check_xauthority`, `fix_inspect_xauthority` (`lib/repair.sh`) | Reads `EPOCHSECONDS`; writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS`; calls `xauthority_lock_stat` (`lib/checks.sh`), `move_aside_cmd` (`lib/paths.sh`) |
 | `clear_xauthority_locks` | `run_fix` (`lib/repair.sh`) | Reads and writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` via `inspect_xauthority_locks`; calls `xauthority_lock_stat` |
 | `check_xauthority` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`), `fix_report_xauthority_advice` (`lib/repair.sh`) | Reads `EUID`, `HOME` (plus `XAUTHORITY_FILE`/`XAUTHORITY` via `resolve_xauthority_file`); scopes `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` local; writes caller variable named in `$1` (`printf -v`) or stdout; calls `desktop_user` (`lib/owner.sh`), `move_aside_cmd` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`); carries `SC2016` |
 
