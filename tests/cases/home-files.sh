@@ -4626,7 +4626,8 @@ EOF
   fi
 
   # The problem can be gone by the time check_xauthority looks again (a writer finished): with no advice left, the
-  # shared helper prints nothing and still returns 0, or its last test would fail the whole --fix run.
+  # shared helper prints nothing and still returns 0, or a caller that ends on it would report a failure. The rows
+  # call the helper directly: errexit is off inside --fix, so run_fix itself does not stop on its status.
   for fx_advice_mode in log print; do
     fx_rc=0
     # shellcheck disable=SC2016 # $1 and $2 expand inside the inner bash -c
