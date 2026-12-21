@@ -686,6 +686,32 @@ fix_apply_home() {
   fi
 }
 
+fix_apply_xauthority() {
+  local xauth_lock_rc=0
+  if [[ $need_xauth_fix -eq 1 ]]; then
+    clear_xauthority_locks "$xauth_file" "${XAUTH_LOCK_STAMPS[@]}" || xauth_lock_rc=$?
+  fi
+  if [[ $xauth_lock_rc -eq 2 ]]; then
+    log "Xauthority: $xauth_file is busy or its locks changed — retry after the writer finishes"
+  elif [[ $xauth_lock_rc -ne 0 ]]; then
+    return "$xauth_lock_rc"
+  elif [[ $xauth_rm_broken -eq 1 && -L "$xauth_file" && ! -e "$xauth_file" ]]; then
+    log "Removing broken Xauthority symlink $xauth_file..."
+    rm -f -- "$xauth_file" || return 1
+  elif [[ $xauth_chmod -eq 1 || $xauth_chown -eq 1 ]]; then
+    # Recheck after a possible sudo prompt and lock cleanup, including ownership after chown.
+    if [[ $xauth_chown -eq 1 ]] && xauthority_can_chown "$xauth_file" && ! xauthority_file_is_owned "$xauth_file"; then
+      log "Fixing ownership of $xauth_file..."
+      sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
+    fi
+    if [[ -f "$xauth_file" && ! -L "$xauth_file" ]] && xauthority_file_is_owned "$xauth_file" && ! xauthority_permissions_ok "$xauth_file"; then
+      log "Fixing permissions on $xauth_file..."
+      chmod -h 600 -- "$xauth_file" || return 1
+    fi
+  fi
+  fix_report_xauthority_advice log
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -825,29 +851,7 @@ run_fix() {
     fi
   fi
 
-  local xauth_lock_rc=0
-  if [[ $need_xauth_fix -eq 1 ]]; then
-    clear_xauthority_locks "$xauth_file" "${XAUTH_LOCK_STAMPS[@]}" || xauth_lock_rc=$?
-  fi
-  if [[ $xauth_lock_rc -eq 2 ]]; then
-    log "Xauthority: $xauth_file is busy or its locks changed — retry after the writer finishes"
-  elif [[ $xauth_lock_rc -ne 0 ]]; then
-    return "$xauth_lock_rc"
-  elif [[ $xauth_rm_broken -eq 1 && -L "$xauth_file" && ! -e "$xauth_file" ]]; then
-    log "Removing broken Xauthority symlink $xauth_file..."
-    rm -f -- "$xauth_file" || return 1
-  elif [[ $xauth_chmod -eq 1 || $xauth_chown -eq 1 ]]; then
-    # Recheck after a possible sudo prompt and lock cleanup, including ownership after chown.
-    if [[ $xauth_chown -eq 1 ]] && xauthority_can_chown "$xauth_file" && ! xauthority_file_is_owned "$xauth_file"; then
-      log "Fixing ownership of $xauth_file..."
-      sudo chown -h -- "${real_user}:" "$xauth_file" || return 1
-    fi
-    if [[ -f "$xauth_file" && ! -L "$xauth_file" ]] && xauthority_file_is_owned "$xauth_file" && ! xauthority_permissions_ok "$xauth_file"; then
-      log "Fixing permissions on $xauth_file..."
-      chmod -h 600 -- "$xauth_file" || return 1
-    fi
-  fi
-  fix_report_xauthority_advice log
+  fix_apply_xauthority || return $?
 
   fix_apply_home || return $?
 

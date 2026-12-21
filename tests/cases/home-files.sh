@@ -3322,6 +3322,7 @@ printf '%s\n' "$*" >>"${FIX_SUDO_LOG:?}"
 case "${1:-}:${FIX_XAUTH_UPDATE:-}" in
   -v:replace) mv -T -- "$HOME/next-lock" "$HOME/.Xauthority-l" || exit 1 ;;
   -v:refresh) touch -- "$HOME/.Xauthority-l" || exit 1 ;;
+  -v:release) rm -f -- "$HOME/.Xauthority-c" || exit 1 ;;
   -v:lock-home) chmod 555 -- "$HOME" || exit 1 ;;
 esac
 has_n=0
@@ -4642,8 +4643,8 @@ EOF
   fi
 
   # The problem can be gone by the time check_xauthority looks again (a writer finished): with no advice left, the
-  # shared helper prints nothing and still returns 0, or a caller that ends on it would report a failure. The rows
-  # call the helper directly: errexit is off inside --fix, so run_fix itself does not stop on its status.
+  # shared helper prints nothing and still returns 0, or a caller that ends on it would report a failure.
+  # fix_apply_xauthority ends on it, so any other status would stop --fix before the repairs that follow.
   for fx_advice_mode in log print; do
     fx_rc=0
     # shellcheck disable=SC2016 # $1 and $2 expand inside the inner bash -c
@@ -4654,6 +4655,37 @@ EOF
       fix_report+=" xauth-advice-empty-$fx_advice_mode rc=$fx_rc out=[$fx_out];"
     fi
   done
+
+  # A stale lock that cannot be deleted ends --fix with the cleanup's status, before the home and system repairs.
+  reset_fix_fixture i3
+  fix_xauth_ro="$fix_dir/xauth_ro"
+  mkdir -p "$fix_xauth_ro"
+  age_xauthority_lock "$fix_xauth_ro/.Xauthority-l"
+  chmod 555 "$fix_xauth_ro"
+  rm -f "$fix_home/.gpg-agent-gnome"
+  printf 'disabled\n' >"$fix_getty_file"
+  fx_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_xauth_ro/.Xauthority" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  chmod 755 "$fix_xauth_ro"
+  if [[ $fx_rc -ne 1 || ! -f "$fix_xauth_ro/.Xauthority-l" || -e "$fix_home/.gpg-agent-gnome" ||
+    "$(cat "$fix_getty_file")" != disabled || "$fx_out" == *"Doctor: "* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-lock-undeletable rc=$fx_rc getty=$(cat "$fix_getty_file") out=[$fx_out];"
+  fi
+
+  # A writer that finishes while --fix asks for sudo leaves no advice to print: the repairs after it still run.
+  reset_fix_fixture i3
+  printf 'disabled\n' >"$fix_getty_file"
+  : >"$fix_home/.Xauthority"
+  chmod 600 "$fix_home/.Xauthority"
+  : >"$fix_home/.Xauthority-c"
+  fx_rc=0
+  fx_out="$(FIX_XAUTH_UPDATE=release run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -e "$fix_home/.Xauthority-c" || "$(cat "$fix_getty_file")" != enabled ||
+    "$fx_out" == *"manual action needed"* || "$fx_out" != *"Doctor: PASS"* ]]; then
+    fix_ok=0
+    fix_report+=" xauth-writer-finished rc=$fx_rc getty=$(cat "$fix_getty_file") out=[$fx_out];"
+  fi
 
   # 11e. Directories, symlinks to other files, and non-regular/symlink lock files are left alone with check_xauthority's advice
   reset_fix_fixture i3
