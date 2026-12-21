@@ -1444,6 +1444,52 @@ lightXDM/
                         proc = _run_integrity(root)
                         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_doc_citations_use_function_anchors_outside_dated_records(self):
+        dated = "<!-- dated-record: line numbers as of the commit that wrote it -->\n{}\n<!-- /dated-record -->\n"
+        cases = {
+            "valid anchors": ("`helper_a` (`install.sh`) and `HELPER_SETTING` (`install.sh`).", None),
+            "missing function": (
+                "`gone_helper` (`install.sh`).",
+                "anchor `gone_helper` (`install.sh`) names no function",
+            ),
+            "function in another file": (
+                "`helper_a` (`uninstall.sh`).",
+                "anchor `helper_a` (`uninstall.sh`) names no function",
+            ),
+            "file moved away": (
+                "`helper_a` (`lib/moved.sh`).",
+                "anchor `helper_a` (`lib/moved.sh`) names an untracked file",
+            ),
+            "stray path citation": (
+                "See `lib/common.sh:5`.",
+                "line-number citation `lib/common.sh:5` outside a dated record",
+            ),
+            "stray bare citation": ("See `:5-7`.", "line-number citation `:5-7` outside a dated record"),
+            "citations inside a dated record": (dated.format("See `lib/common.sh:5` and `:6`."), None),
+            "unclosed dated record": (
+                "<!-- dated-record: line numbers as of the commit that wrote it -->\nSee `:5`.",
+                "dated record is never closed",
+            ),
+        }
+        for label, (snippet, expected) in cases.items():
+            with self.subTest(label):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _create_valid_fixture(root)
+                    install = root / "install.sh"
+                    install.write_text(
+                        install.read_text(encoding="utf-8") + "HELPER_SETTING=1\nhelper_a() {\n  :\n}\n",
+                        encoding="utf-8",
+                    )
+                    doc = root / "docs" / "development.md"
+                    doc.write_text(doc.read_text(encoding="utf-8") + f"\n{snippet}\n", encoding="utf-8")
+                    proc = _run_integrity(root)
+                    if expected is None:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    else:
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(expected, proc.stderr)
+
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

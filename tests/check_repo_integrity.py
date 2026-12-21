@@ -84,6 +84,16 @@ MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
 PROD_ENTRY_SCRIPTS = ("install.sh", "uninstall.sh", "enable-autologin.sh")
 PROD_MODULE_PATH_RE = re.compile(r"^(?:lib/[A-Za-z0-9_-][A-Za-z0-9_./-]*\.sh|bin/[A-Za-z0-9_-][A-Za-z0-9_./-]*)$")
 ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
+DOC_DATED_OPEN_RE = re.compile(r"^<!-- dated-record\b.*-->$")
+DOC_DATED_CLOSE = "<!-- /dated-record -->"
+DOC_LINE_CITATION_RE = re.compile(
+    r"`[A-Za-z0-9_./-]*:\d+(?:-\d+)?(?:,:?\d+(?:-\d+)?)*`"
+    r"|(?<![\w/.-])(?:[\w.-]+/)*[\w.-]+\.(?:sh|py|md|tsv|fish):\d+"
+)
+DOC_ANCHOR_RE = re.compile(r"`([A-Za-z_][A-Za-z0-9_-]*)`\s+\(`([A-Za-z0-9_./-]+)`[),;]")
+DOC_ANCHOR_DEF_RE = re.compile(
+    r"^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\(\)[ \t]*[{(]|^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=", re.MULTILINE
+)
 FUNC_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*[{(](.*)$")
 NESTED_FUNC_DEF_RE = re.compile(r"^[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*[{(](.*)$")
 SHELL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1389,6 +1399,69 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
     _check_module_function_tables(root, package_files, modules, headings, module_tables, errors)
 
 
+def check_doc_citations(root: Path, errors: list[str]) -> None:
+    """Check docs/development.md cites code by `name` (`path`) anchors, not line numbers.
+
+    Text between DOC_DATED_OPEN_RE and DOC_DATED_CLOSE lines is a dated record that keeps its
+    line numbers. Everywhere else a `path:N` or bare `:N` citation is an error, and so is a
+    `name` (`path`) anchor whose .sh path is untracked or neither defines a function `name` nor
+    assigns `name=` at the start of a line (indented nested test helpers and caller-scoped outputs
+    included).
+    """
+    doc_path = root / MODULE_DOCS_PATH
+    if not doc_path.is_file():
+        return
+    try:
+        tracked = {str(path) for path in _package_source_files(root)}
+    except (OSError, subprocess.CalledProcessError) as exc:
+        errors.append(f"Cannot list tracked files: {exc}")
+        return
+
+    live: list[str] = []
+    dated_start: int | None = None
+    for line_no, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), start=1):
+        if DOC_DATED_OPEN_RE.match(line):
+            if dated_start is not None:
+                errors.append(f"{MODULE_DOCS_PATH}:{line_no}: dated record opened inside the one at line {dated_start}")
+            dated_start = line_no
+            live.append("")
+            continue
+        if line.strip() == DOC_DATED_CLOSE:
+            if dated_start is None:
+                errors.append(f"{MODULE_DOCS_PATH}:{line_no}: {DOC_DATED_CLOSE} without an open dated record")
+            dated_start = None
+            live.append("")
+            continue
+        live.append("" if dated_start is not None else line)
+        if dated_start is None:
+            for match in DOC_LINE_CITATION_RE.finditer(line):
+                errors.append(
+                    f"{MODULE_DOCS_PATH}:{line_no}: line-number citation {match.group(0)} outside a dated "
+                    "record; cite `name` (`path`) instead"
+                )
+    if dated_start is not None:
+        errors.append(f"{MODULE_DOCS_PATH}:{dated_start}: dated record is never closed with {DOC_DATED_CLOSE}")
+
+    text = "\n".join(live)
+    defined: dict[str, set[str]] = {}
+    for match in DOC_ANCHOR_RE.finditer(text):
+        name, rel = match.groups()
+        if not rel.endswith(".sh"):
+            continue
+        line_no = text.count("\n", 0, match.start()) + 1
+        if rel not in tracked:
+            errors.append(f"{MODULE_DOCS_PATH}:{line_no}: anchor `{name}` (`{rel}`) names an untracked file")
+            continue
+        if rel not in defined:
+            source = (root / rel).read_text(encoding="utf-8", errors="replace")
+            defined[rel] = {m.group(1) or m.group(2) for m in DOC_ANCHOR_DEF_RE.finditer(source)}
+        if name not in defined[rel]:
+            errors.append(
+                f"{MODULE_DOCS_PATH}:{line_no}: anchor `{name}` (`{rel}`) names no function or "
+                f"assigned variable in {rel}"
+            )
+
+
 def check_repo_integrity(root: Path) -> list[str]:
     """Run all repository integrity checks against root and return a list of error strings."""
     errors: list[str] = []
@@ -1398,6 +1471,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_python_invocations(root, errors)
     check_no_bytecode_artifacts(root, errors)
     check_module_docs(root, errors)
+    check_doc_citations(root, errors)
     return errors
 
 
@@ -1406,7 +1480,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify aurgen manifest, ALPM hook path, frozen SHA-256 checksums, -B Python hygiene, "
-            "and the lib/ module docs in docs/development.md."
+            "and the lib/ module docs and code citations in docs/development.md."
         )
     )
     parser.add_argument(
