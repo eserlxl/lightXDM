@@ -3518,6 +3518,33 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
+# 3b. The dry-run plan names the getty and display-manager repairs, runs no sudo and changes nothing
+reset_fix_fixture i3
+printf 'masked\n' >"$fix_getty_file"
+printf '1\n' >"$fix_sddm_file"
+printf 'custom-dm.service\n' >"$fix_etc/lightxdm/disabled-display-managers"
+fix_plan_bin="$fix_dir/plan_bin"
+mkdir -p "$fix_plan_bin"
+cat >"$fix_plan_bin/systemctl" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}:\${2:-}" == is-enabled:custom-dm.service ]]; then
+  printf 'enabled\n'
+  exit 0
+fi
+exec "$fix_bin/systemctl" "\$@"
+EOF
+chmod +x "$fix_plan_bin/systemctl"
+fx_rc=0
+fx_out="$(FIX_PATH_PREFIX="$fix_plan_bin" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
+  "$fx_out" != *$'\nSystemd: sudo systemctl unmask getty@tty1.service\nSystemd: ensure getty@tty1.service is enabled (sudo systemctl enable getty@tty1.service)\nDisplay manager: sddm.service\n'* ||
+  "$fx_out" != *$'\nDisplay manager: custom-dm.service' ||
+  "$(cat "$fix_getty_file")" != masked || "$(cat "$fix_sddm_file")" != 1 ||
+  "$(cat "$fix_etc/lightxdm/disabled-display-managers")" != custom-dm.service ]]; then
+  fix_ok=0
+  fix_report+=" system-plan-dry rc=$fx_rc out=[$fx_out];"
+fi
+
 # 4. GNOME session-type PAM + file remediation alongside keyring restoration
 reset_fix_fixture gnome
 printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$fix_etc/pam.d/login"

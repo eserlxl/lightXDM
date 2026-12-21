@@ -750,6 +750,68 @@ fix_apply_system() {
   fi
 }
 
+fix_print_plan() {
+  if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
+    $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
+    printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
+    return 0
+  fi
+  printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
+  if [[ $xauth_rm_broken -eq 1 ]]; then
+    printf 'Xauthority: remove broken symlink (rm -f %q)\n' "$xauth_file"
+  elif [[ $xauth_chmod -eq 1 ]]; then
+    printf 'Xauthority: fix permissions (chmod 600 %q)\n' "$xauth_file"
+  elif [[ $xauth_chown -eq 1 ]]; then
+    printf 'Xauthority: fix ownership (sudo chown %s: %q)\n' "$real_user" "$xauth_file"
+  fi
+  if [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
+    local q_locks=""
+    printf -v q_locks ' %q' "${XAUTH_STALE_LOCKS[@]}"
+    printf 'Xauthority: recheck stale lock(s) before removal:%s\n' "$q_locks"
+  fi
+  fix_report_xauthority_advice print
+  if [[ $need_home_recover -eq 1 ]]; then
+    run_recover "$target_de" 1 "$need_shell_hook" || return 1
+  else
+    copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
+    if [[ $need_clear_attempts -eq 1 ]]; then
+      clear_launch_attempt_counters 1
+    fi
+    if [[ -n "$need_shell_hook" ]]; then
+      apply_shell_hook "$need_shell_hook" 1 || return 1
+    fi
+  fi
+  if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
+    printf 'PAM probe: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$LOGIN_FILE"
+  else
+    if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
+      configure_pam "$target_de" 1 "${FIX_PAM_BACKEND:-gnome}" || return 1
+    fi
+    if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
+      configure_gnome_session_type "$target_de" "$real_user" 1 1 || return 1
+    fi
+  fi
+  if [[ $need_getty_unmask -eq 1 ]]; then
+    printf 'Systemd: sudo systemctl unmask getty@tty1.service\n'
+  fi
+  if [[ $need_getty_unmask -eq 1 || $need_getty_enable -eq 1 ]]; then
+    printf 'Systemd: ensure getty@tty1.service is enabled (sudo systemctl enable getty@tty1.service)\n'
+  fi
+  if [[ $need_disable_dms -eq 1 ]]; then
+    if [[ ${#enabled_dms[@]} -gt 0 ]]; then
+      disable_display_managers 1 || return 1
+    fi
+    local dm_unit=""
+    for dm_unit in "${extra_dm_units[@]}"; do
+      record_and_disable_unit "$dm_unit" 1 || return 1
+    done
+  fi
+  if [[ $need_dm_state_probe -eq 1 ]]; then
+    printf 'Display-manager state: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$DM_STATE_FILE"
+  fi
+  return 0
+}
+
 # Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
 run_fix() {
   local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
@@ -800,64 +862,7 @@ run_fix() {
   fi
 
   if [[ $preview -eq 1 ]]; then
-    if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
-      $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
-      printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
-      return 0
-    fi
-    printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
-    if [[ $xauth_rm_broken -eq 1 ]]; then
-      printf 'Xauthority: remove broken symlink (rm -f %q)\n' "$xauth_file"
-    elif [[ $xauth_chmod -eq 1 ]]; then
-      printf 'Xauthority: fix permissions (chmod 600 %q)\n' "$xauth_file"
-    elif [[ $xauth_chown -eq 1 ]]; then
-      printf 'Xauthority: fix ownership (sudo chown %s: %q)\n' "$real_user" "$xauth_file"
-    fi
-    if [[ ${#XAUTH_STALE_LOCKS[@]} -gt 0 ]]; then
-      local q_locks=""
-      printf -v q_locks ' %q' "${XAUTH_STALE_LOCKS[@]}"
-      printf 'Xauthority: recheck stale lock(s) before removal:%s\n' "$q_locks"
-    fi
-    fix_report_xauthority_advice print
-    if [[ $need_home_recover -eq 1 ]]; then
-      run_recover "$target_de" 1 "$need_shell_hook" || return 1
-    else
-      copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
-      if [[ $need_clear_attempts -eq 1 ]]; then
-        clear_launch_attempt_counters 1
-      fi
-      if [[ -n "$need_shell_hook" ]]; then
-        apply_shell_hook "$need_shell_hook" 1 || return 1
-      fi
-    fi
-    if [[ $FIX_NEED_PAM_PROBE -eq 1 ]]; then
-      printf 'PAM probe: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$LOGIN_FILE"
-    else
-      if [[ $FIX_NEED_PAM_KEYRING -eq 1 ]]; then
-        configure_pam "$target_de" 1 "${FIX_PAM_BACKEND:-gnome}" || return 1
-      fi
-      if [[ $FIX_NEED_GNOME_PAM -eq 1 ]]; then
-        configure_gnome_session_type "$target_de" "$real_user" 1 1 || return 1
-      fi
-    fi
-    if [[ $need_getty_unmask -eq 1 ]]; then
-      printf 'Systemd: sudo systemctl unmask getty@tty1.service\n'
-    fi
-    if [[ $need_getty_unmask -eq 1 || $need_getty_enable -eq 1 ]]; then
-      printf 'Systemd: ensure getty@tty1.service is enabled (sudo systemctl enable getty@tty1.service)\n'
-    fi
-    if [[ $need_disable_dms -eq 1 ]]; then
-      if [[ ${#enabled_dms[@]} -gt 0 ]]; then
-        disable_display_managers 1 || return 1
-      fi
-      local dm_unit=""
-      for dm_unit in "${extra_dm_units[@]}"; do
-        record_and_disable_unit "$dm_unit" 1 || return 1
-      done
-    fi
-    if [[ $need_dm_state_probe -eq 1 ]]; then
-      printf 'Display-manager state: unknown (needs root — sudo required during live --fix to inspect %s)\n' "$DM_STATE_FILE"
-    fi
+    fix_print_plan || return $?
     return 0
   fi
 
