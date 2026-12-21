@@ -426,14 +426,14 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 
 #### `show_install_status` split (planned)
 
-Status: `status_reproduce_args` (`lib/status.sh:717-774`, called at `:1367`),
-`status_print_json` (`lib/status.sh:777-956`, called at `:1370`) and `status_print_prose`
-(`lib/status.sh:959-1069`, called at `:1374`) are extracted (Moves 1–3); the
+Status: `status_reproduce_args` (`lib/status.sh:722-779`, called at `:1372`),
+`status_print_json` (`lib/status.sh:782-961`, called at `:1375`) and `status_print_prose`
+(`lib/status.sh:964-1074`, called at `:1379`) are extracted (Moves 1–3); the
 remaining six helpers below remain planned. Line numbers and counts below are from the
 1,375-line `lib/status.sh` after Move 3 (where
-`inspect_dotfile_status`..`crash_window_state` span `:7-713`, `status_reproduce_args` spans
-`:717-774`, `status_print_json` spans `:777-956`, `status_print_prose` spans `:959-1069`, and
-`show_install_status` spans `:1072-1375`, 304 lines); re-check line numbers before implementing
+`inspect_dotfile_status`..`crash_window_state` span `:7-718`, `status_reproduce_args` spans
+`:722-779`, `status_print_json` spans `:782-961`, `status_print_prose` spans `:964-1074`, and
+`show_install_status` spans `:1077-1380`, 304 lines); re-check line numbers before implementing
 each remaining move (every extraction inserts a function above `show_install_status` and shrinks
 `show_install_status`).
 
@@ -443,12 +443,12 @@ printer) and `status_print_prose` (the prose printer), and six inline collectors
 `status_collect_template`, `status_collect_tty1`, `status_collect_dotfiles`, `status_collect_pam`,
 and `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
-defined right before `show_install_status` (after `crash_window_state` at `:713`).
-`show_install_status` keeps its prelude (`:1072-1088`, 17 lines covering `LC_ALL=C`, `json_mode`,
+defined right before `show_install_status` (after `crash_window_state` at `:718`).
+`show_install_status` keeps its prelude (`:1077-1093`, 17 lines covering `LC_ALL=C`, `json_mode`,
 `real_user`, and the already-extracted `inspect_shell_hook_status` and `inspect_gpg_setup_status`
 calls), the hoisted shared `local` declarations, the six bare collector calls plus
-`status_reproduce_args` (at `:1367`) in their existing order, and the `json_mode` dispatch to
-`status_print_json` (at `:1370`) / `status_print_prose` (at `:1374`), shrinking `show_install_status` to ~55
+`status_reproduce_args` (at `:1372`) in their existing order, and the `json_mode` dispatch to
+`status_print_json` (at `:1375`) / `status_print_prose` (at `:1379`), shrinking `show_install_status` to ~55
 lines.
 
 - **Why kept in `lib/status.sh`:** Follows the same dynamic-scope pattern as
@@ -463,32 +463,32 @@ lines.
   (`lib/status.sh` holds zero `$EUID` comparisons and never runs `sudo`).
 - **Why eight collector groups (two already extracted + six inline):** `show_install_status`
   collects eight status areas before building `reproduce_args` and printing:
-  1. Shell hook (`:1076-1080`, already extracted as `inspect_shell_hook_status` — stays in prelude).
-  2. GPG agent setup (`:1082-1088`, already extracted as `inspect_gpg_setup_status` — stays in prelude).
-  3. Install choices & unfinished-install pending marker (`:1090-1150`, 61 lines ->
-     `status_collect_choices`; folds the 17-line `install-pending` block `:1134-1150` into
-     `status_collect_choices` alongside `install-choices` `:1090-1132` rather than adding a tenth
+  1. Shell hook (`:1081-1085`, already extracted as `inspect_shell_hook_status` — stays in prelude).
+  2. GPG agent setup (`:1087-1093`, already extracted as `inspect_gpg_setup_status` — stays in prelude).
+  3. Install choices & unfinished-install pending marker (`:1095-1155`, 61 lines ->
+     `status_collect_choices`; folds the 17-line `install-pending` block `:1139-1155` into
+     `status_collect_choices` alongside `install-choices` `:1095-1137` rather than adding a tenth
      `status_collect_pending` helper because `"pending"` is a field inside the `"install_choices"`
-     JSON object `:824-853`, both sub-blocks read user state files via `lib/choices.sh`
+     JSON object `:829-858`, both sub-blocks read user state files via `lib/choices.sh`
      (`install_choices_file`/`read_install_choices` and
      `install_pending_file`/`read_install_pending`) with zero shared-local inputs, and keeping them
      together mirrors `status_collect_tty1`, `status_collect_pam`, and `status_collect_boot` while
      avoiding a tiny 17-line collector).
-  4. Session template (`:1152-1176`, 25 lines -> `status_collect_template`).
-  5. TTY1 launcher, config markers & launch attempts (`:1178-1225`, 48 lines -> `status_collect_tty1`;
-     combines launcher `:1178-1187`, `~/.config/lightxdm/` markers/wrapper/delay/crash-window
-     `:1189-1214`, and crash-window/recent launch attempts & kernel command-line skip `:1216-1225`,
-     matching the `"tty1"` JSON object `:862-874`).
-  6. Dotfile targets & sources (`:1227-1248`, 22 lines -> `status_collect_dotfiles`).
-  7. PAM keyring, GNOME session type & `.pacnew` (`:1250-1324`, 75 lines -> `status_collect_pam`;
-     combines keyring record `:1250-1269`, login PAM keyring & GNOME session type `:1271-1314`, and
-     `.pacnew` `:1316-1324`, keeping `login_content` `:1250`/`:1275-1296` private and keeping the
-     `.pacnew` dependency on `pam_record_kind` and `keyring_status_id` `:1321` inside one collector,
-     matching the `"pam"` JSON object `:899-913`).
-  8. Boot: `getty@tty1.service`, disabled display managers & autologin (`:1326-1363`, 38 lines ->
-     `status_collect_boot`; combines the 3-line `getty@tty1.service` probe `:1326-1328`, the 31-line
-     disabled display-manager probe `:1330-1360`, and the 2-line `enable-autologin.sh --status` probe
-     `:1362-1363`, mirroring `doctor_check_boot` in `lib/doctor.sh` rather than splitting out two
+  4. Session template (`:1157-1181`, 25 lines -> `status_collect_template`).
+  5. TTY1 launcher, config markers & launch attempts (`:1183-1230`, 48 lines -> `status_collect_tty1`;
+     combines launcher `:1183-1192`, `~/.config/lightxdm/` markers/wrapper/delay/crash-window
+     `:1194-1219`, and crash-window/recent launch attempts & kernel command-line skip `:1221-1230`,
+     matching the `"tty1"` JSON object `:867-879`).
+  6. Dotfile targets & sources (`:1232-1253`, 22 lines -> `status_collect_dotfiles`).
+  7. PAM keyring, GNOME session type & `.pacnew` (`:1255-1329`, 75 lines -> `status_collect_pam`;
+     combines keyring record `:1255-1274`, login PAM keyring & GNOME session type `:1276-1319`, and
+     `.pacnew` `:1321-1329`, keeping `login_content` `:1255`/`:1280-1301` private and keeping the
+     `.pacnew` dependency on `pam_record_kind` and `keyring_status_id` `:1326` inside one collector,
+     matching the `"pam"` JSON object `:904-918`).
+  8. Boot: `getty@tty1.service`, disabled display managers & autologin (`:1331-1368`, 38 lines ->
+     `status_collect_boot`; combines the 3-line `getty@tty1.service` probe `:1331-1333`, the 31-line
+     disabled display-manager probe `:1335-1365`, and the 2-line `enable-autologin.sh --status` probe
+     `:1367-1368`, mirroring `doctor_check_boot` in `lib/doctor.sh` rather than splitting out two
      2–3 line wrapper functions).
 - **Per move (`check_module_docs`, `set -e` & byte-identity):** Define the extracted helper
   immediately before `show_install_status` (moving the block unchanged except for dropping `local`
@@ -500,16 +500,16 @@ lines.
   - **`set -e` audit:** None of the collectors, `status_reproduce_args`, or `status_print_prose`
     uses early `return` or `exit`. Five of the six inline collectors, `status_reproduce_args`, and
     `status_print_prose` end on a `0`-status `if`/assignment/`||` guard. One trap requires an
-    explicit `return 0`: in `status_collect_template`, `:1170`
+    explicit `return 0`: in `status_collect_template`, `:1175`
     (`[[ -f "$template" ]] && session_source="$template"`) is the last command inside the
-    `if template="$(xinitrc_template "$de" 2>/dev/null)"` branch (`:1154-1170`), so when `$template`
-    is missing (`template_source="missing"` at `:1161-1164`), `:1170` exits `1`; Move 5 must end
+    `if template="$(xinitrc_template "$de" 2>/dev/null)"` branch (`:1159-1175`), so when `$template`
+    is missing (`template_source="missing"` at `:1166-1169`), `:1175` exits `1`; Move 5 must end
     `status_collect_template` with explicit `return 0` (matching `doctor_check_boot` in
-    `lib/doctor.sh:617`) so a bare call does not abort under `set -e`. In Move 2 (extracted), the
-    `if [[ $json_mode -eq 1 ]]; then ... return 0; fi` wrapper (`:1369-1372`) stays in
-    `show_install_status`, calling `status_print_json` (`:777-956`, body `:778-955`, ending on
-    `printf '}\n'`). In Move 3 (extracted), `status_print_prose` (`:959-1069`, body `:960-1068`,
-    ending on `if`/`else`/`fi` at `:1064-1068`) is called bare at `:1374`.
+    `lib/doctor.sh:633`) so a bare call does not abort under `set -e`. In Move 2 (extracted), the
+    `if [[ $json_mode -eq 1 ]]; then ... return 0; fi` wrapper (`:1374-1377`) stays in
+    `show_install_status`, calling `status_print_json` (`:782-961`, body `:783-960`, ending on
+    `printf '}\n'`). In Move 3 (extracted), `status_print_prose` (`:964-1074`, body `:965-1073`,
+    ending on `if`/`else`/`fi` at `:1069-1073`) is called bare at `:1379`.
   - **`check_module_docs` (`tests/check_repo_integrity.py`):** Every move must add a row for the
     new function to the `lib/status.sh` table above (caller: `show_install_status`) and update the
     Callers column in `lib/status.sh` and every other `lib/*.sh` table whose helper moves out of
@@ -520,136 +520,136 @@ lines.
 - **Expected lint suppressions:** **Zero new** standalone or `-x -a` suppressions while all nine
   functions stay in `lib/status.sh`. All five existing inline directives move intact with their lines (1 already moved with
   `status_reproduce_args`, 4 remaining in `show_install_status`):
-  - `show_install_status` prelude (stays): 2 (`SC2034` at `:1084`, `:1086` on `GPG_SETUP_STATUS_*`
+  - `show_install_status` prelude (stays): 2 (`SC2034` at `:1089`, `:1091` on `GPG_SETUP_STATUS_*`
     doctor-only fields).
-  - `status_collect_choices`: 2 (`SC2034` at `:1092` on `SAVED_CHOICES_*` and `:1135` on
+  - `status_collect_choices`: 2 (`SC2034` at `:1097` on `SAVED_CHOICES_*` and `:1140` on
     `INSTALL_PENDING_*`).
-  - `status_reproduce_args` (extracted): 1 (`SC2034` at `:732` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
+  - `status_reproduce_args` (extracted): 1 (`SC2034` at `:737` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
   - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles`,
     `status_collect_template`, `status_collect_boot`, `status_collect_tty1`, `status_collect_pam`:
     0 existing directives.
 - **Move order:** `status_reproduce_args` first, then the JSON printer, then the prose printer,
   then the six inline collectors (smallest and least-coupled collectors first; PAM last):
-  1. `status_reproduce_args` (**extracted**, `:717-774`, 56-line body, originally 57 lines from
-     pre-Move-1 `:1009-1065`, called at `:1367`) — self-contained Reproduce builder; reads 13
+  1. `status_reproduce_args` (**extracted**, `:722-779`, 56-line body, originally 57 lines from
+     pre-Move-1 `:1009-1065`, called at `:1372`) — self-contained Reproduce builder; reads 13
      external locals; hoists 2 locals (`reproduce_text`, `reproduce_args`) into
-     `show_install_status` (`:1365-1366`); 5 private scratch locals; carries `SC2034` at `:732`.
-  2. `status_print_json` (**extracted**, `:777-956`, 178-line body `:778-955`, originally
-     pre-Move-2 `:1075-1252`, called at `:1370`) — read-only JSON printer; 0 hoisted locals
-     (`json_mode` dispatch and `return 0` stay in `show_install_status` at `:1369-1372`); reads
+     `show_install_status` (`:1370-1371`); 5 private scratch locals; carries `SC2034` at `:737`.
+  2. `status_print_json` (**extracted**, `:782-961`, 178-line body `:783-960`, originally
+     pre-Move-2 `:1075-1252`, called at `:1375`) — read-only JSON printer; 0 hoisted locals
+     (`json_mode` dispatch and `return 0` stay in `show_install_status` at `:1374-1377`); reads
      49 shared locals; 24 private scratch locals; 0 directives.
-  3. `status_print_prose` (**extracted**, `:959-1069`, 109-line body `:960-1068`, originally
-     pre-Move-3 `:1261-1369`, called at `:1374`) — read-only prose printer; 0 hoisted locals;
+  3. `status_print_prose` (**extracted**, `:964-1074`, 109-line body `:965-1073`, originally
+     pre-Move-3 `:1261-1369`, called at `:1379`) — read-only prose printer; 0 hoisted locals;
      reads 38 shared locals; 3 private scratch locals; 0 directives.
-  4. `status_collect_dotfiles` (`:1227-1248`, 22 lines) — smallest inline collector; reads 3 shared
+  4. `status_collect_dotfiles` (`:1232-1253`, 22 lines) — smallest inline collector; reads 3 shared
      locals (`de`, `session_dotfile`, `session_source`); hoists 2 arrays (`dotfile_targets`,
      `dotfile_sources`); 1 private scratch local (`gpg_entry`); 0 directives.
-  5. `status_collect_template` (`:1152-1176`, 25 lines) — reads 1 shared local (`de`); hoists 5
+  5. `status_collect_template` (`:1157-1181`, 25 lines) — reads 1 shared local (`de`); hoists 5
      scalars (`template`, `template_source`, `template_text`, `session_dotfile`, `session_source`);
-     0 private scratch locals; 0 directives; ends with explicit `return 0` for `:1170`.
-  6. `status_collect_boot` (`:1326-1363`, 38 lines) — reads 0 shared locals; hoists 9 locals
+     0 private scratch locals; 0 directives; ends with explicit `return 0` for `:1175`.
+  6. `status_collect_boot` (`:1331-1368`, 38 lines) — reads 0 shared locals; hoists 9 locals
      (`getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`,
      `dm_invalid_note`, `dm_invalid_json`, `autologin_out`); 3 private scratch locals; 0 directives.
-  7. `status_collect_tty1` (`:1178-1225`, 48 lines) — reads 0 shared locals; hoists 16 scalars
+  7. `status_collect_tty1` (`:1183-1230`, 48 lines) — reads 0 shared locals; hoists 16 scalars
      (`launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`,
      `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`,
      `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`,
      `recent_count_30s`, `recent_count`, `kernel_skip`); 1 private scratch local
      (`config_parent_rc`); 0 directives.
-  8. `status_collect_choices` (`:1090-1150`, 61 lines) — reads 0 shared locals; hoists 11 scalars
+  8. `status_collect_choices` (`:1095-1155`, 61 lines) — reads 0 shared locals; hoists 11 scalars
      (`choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`,
      `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text`);
-     9 private scratch locals; carries `SC2034` at `:1092` and `:1135`.
-  9. `status_collect_pam` (`:1250-1324`, 75 lines) — largest and most coupled collector; reads 2
+     9 private scratch locals; carries `SC2034` at `:1097` and `:1140`.
+  9. `status_collect_pam` (`:1255-1329`, 75 lines) — largest and most coupled collector; reads 2
      shared locals (`real_user`, `de`); hoists 9 scalars (`pam_record_kind`, `pam_record_raw`,
      `pam_record_state`, `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`,
      `pacnew_waiting`, `pacnew_replaced`); keeps 11 private scratch locals (including
-     `login_content` `:1250`/`:1275-1296`, `LOGIN_PATH_*` and `GNOME_PAM_*`); 0 directives.
+     `login_content` `:1255`/`:1280-1301`, `LOGIN_PATH_*` and `GNOME_PAM_*`); 0 directives.
 
-Eleven blank separator lines (`:1075`, `:1081`, `:1089`, `:1151`, `:1177`, `:1226`, `:1249`, `:1325`,
-`:1364`, `:1368`, `:1373`) and the closing brace (`:1375`) divide `show_install_status`
-(`:1072-1375`) into these 12 contiguous slots (`status_reproduce_args` now lives at `:717-774`
-and is called at `:1367` with hoisted `reproduce_text` and `reproduce_args` at `:1365-1366`;
-`status_print_json` now lives at `:777-956` and is called at `:1370` inside the `:1369-1372`
-wrapper; `status_print_prose` now lives at `:959-1069` and is called at `:1374`):
+Eleven blank separator lines (`:1080`, `:1086`, `:1094`, `:1156`, `:1182`, `:1231`, `:1254`, `:1330`,
+`:1369`, `:1373`, `:1378`) and the closing brace (`:1380`) divide `show_install_status`
+(`:1077-1380`) into these 12 contiguous slots (`status_reproduce_args` now lives at `:722-779`
+and is called at `:1372` with hoisted `reproduce_text` and `reproduce_args` at `:1370-1371`;
+`status_print_json` now lives at `:782-961` and is called at `:1375` inside the `:1374-1377`
+wrapper; `status_print_prose` now lives at `:964-1074` and is called at `:1379`):
 
 | Block / function | Current range | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
-| `show_install_status` prelude | `:1072-1074` | 3 | `LC_ALL`, `json_mode` | Stays in `show_install_status` |
-| Collector 1: Shell hook (`inspect_shell_hook_status`) | `:1076-1080` | 5 | `real_user`, `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY,STATE,TEXT}` | Already extracted; call stays in `show_install_status` |
-| Collector 2: GPG setup (`inspect_gpg_setup_status`) | `:1082-1088` | 7 | `GPG_SETUP_STATUS_{PATH,DISPLAY,STATE,PINENTRY,PINENTRY_OK,SSH,TEXT,BACKEND}` (plus 5 doctor-only scratch fields with `SC2034` at `:1084,:1086`) | Already extracted; call stays in `show_install_status` |
-| Collector 3: `status_collect_choices` | `:1090-1150` | 61 | `install-choices` (`:1090-1132`): `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending` (`:1134-1150`): `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034` at `:1092,:1135`) | Move 8 |
-| Collector 4: `status_collect_template` | `:1152-1176` | 25 | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source` | Move 5 (+ explicit `return 0`) |
-| Collector 5: `status_collect_tty1` | `:1178-1225` | 48 | Launcher (`:1178-1187`): `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window (`:1189-1214`): `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip (`:1216-1225`): `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip` | Move 7 |
-| Collector 6: `status_collect_dotfiles` | `:1227-1248` | 22 | `dotfile_targets` (array), `dotfile_sources` (array) | Move 4 |
-| Collector 7: `status_collect_pam` | `:1250-1324` | 75 | Keyring record (`:1250-1269`): `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME (`:1271-1314`): `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew` (`:1316-1324`): `pacnew_waiting`, `pacnew_replaced` | Move 9 |
-| Collector 8: `status_collect_boot` | `:1326-1363` | 38 | `getty@tty1.service` (`:1326-1328`): `getty_state`; disabled DMs (`:1330-1360`): `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin (`:1362-1363`): `autologin_out` | Move 6 |
-| `status_reproduce_args` | `:717-774` (called at `:1367`) | 56-line body | `reproduce_text`, `reproduce_args` (array; hoisted at `:1365-1366`) | Move 1 (extracted) |
-| `status_print_json` | `:777-956` (body `:778-955`; called at `:1370`) | 180 (178-line body) | Emits `--json` stdout (`if [[ $json_mode -eq 1 ]]` `:1369` and `return 0` `:1371` stay in `show_install_status`) | Move 2 (extracted) |
-| `status_print_prose` | `:959-1069` (body `:960-1068`; called at `:1374`) | 111 (109-line body) | Emits prose stdout | Move 3 (extracted) |
+| `show_install_status` prelude | `:1077-1079` | 3 | `LC_ALL`, `json_mode` | Stays in `show_install_status` |
+| Collector 1: Shell hook (`inspect_shell_hook_status`) | `:1081-1085` | 5 | `real_user`, `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY,STATE,TEXT}` | Already extracted; call stays in `show_install_status` |
+| Collector 2: GPG setup (`inspect_gpg_setup_status`) | `:1087-1093` | 7 | `GPG_SETUP_STATUS_{PATH,DISPLAY,STATE,PINENTRY,PINENTRY_OK,SSH,TEXT,BACKEND}` (plus 5 doctor-only scratch fields with `SC2034` at `:1089,:1091`) | Already extracted; call stays in `show_install_status` |
+| Collector 3: `status_collect_choices` | `:1095-1155` | 61 | `install-choices` (`:1095-1137`): `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending` (`:1139-1155`): `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034` at `:1097,:1140`) | Move 8 |
+| Collector 4: `status_collect_template` | `:1157-1181` | 25 | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source` | Move 5 (+ explicit `return 0`) |
+| Collector 5: `status_collect_tty1` | `:1183-1230` | 48 | Launcher (`:1183-1192`): `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window (`:1194-1219`): `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip (`:1221-1230`): `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip` | Move 7 |
+| Collector 6: `status_collect_dotfiles` | `:1232-1253` | 22 | `dotfile_targets` (array), `dotfile_sources` (array) | Move 4 |
+| Collector 7: `status_collect_pam` | `:1255-1329` | 75 | Keyring record (`:1255-1274`): `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME (`:1276-1319`): `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew` (`:1321-1329`): `pacnew_waiting`, `pacnew_replaced` | Move 9 |
+| Collector 8: `status_collect_boot` | `:1331-1368` | 38 | `getty@tty1.service` (`:1331-1333`): `getty_state`; disabled DMs (`:1335-1365`): `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin (`:1367-1368`): `autologin_out` | Move 6 |
+| `status_reproduce_args` | `:722-779` (called at `:1372`) | 56-line body | `reproduce_text`, `reproduce_args` (array; hoisted at `:1370-1371`) | Move 1 (extracted) |
+| `status_print_json` | `:782-961` (body `:783-960`; called at `:1375`) | 180 (178-line body) | Emits `--json` stdout (`if [[ $json_mode -eq 1 ]]` `:1374` and `return 0` `:1376` stay in `show_install_status`) | Move 2 (extracted) |
+| `status_print_prose` | `:964-1074` (body `:965-1073`; called at `:1379`) | 111 (109-line body) | Emits prose stdout | Move 3 (extracted) |
 
 #### `show_install_status` dynamic-scope contract
 
 `show_install_status`, `status_reproduce_args`, `status_print_json`, and `status_print_prose`
 together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
-once in `status_print_json` at `:885` and once in `status_print_prose` at `:1024`). Seventy-one of
+once in `status_print_json` at `:890` and once in `status_print_prose` at `:1029`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude at
-`:1073-1085`, 2 hoisted into `show_install_status` in Move 1 at `:1365-1366`, plus 52 remaining to
+`:1078-1090`, 2 hoisted into `show_install_status` in Move 1 at `:1370-1371`, plus 52 remaining to
 hoist across Moves 4–9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
 **Printer and Reproduce read sets (grouped by the collector or builder that sets them):**
 
-- **`status_print_json` (`:777-956`, body `:778-955`) reads 49 shared locals** (plus entry-script globals `HOME`,
+- **`status_print_json` (`:782-961`, body `:783-960`) reads 49 shared locals** (plus entry-script globals `HOME`,
   `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE`):
-  - Collector 1 (`inspect_shell_hook_status`, `:1076-1080`, 5): `SHELL_HOOK_STATUS_LOGIN_SHELL`,
+  - Collector 1 (`inspect_shell_hook_status`, `:1081-1085`, 5): `SHELL_HOOK_STATUS_LOGIN_SHELL`,
     `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`,
     `SHELL_HOOK_STATUS_STATE`.
-  - Collector 2 (`inspect_gpg_setup_status`, `:1082-1088`, 6): `GPG_SETUP_STATUS_PATH`,
+  - Collector 2 (`inspect_gpg_setup_status`, `:1087-1093`, 6): `GPG_SETUP_STATUS_PATH`,
     `GPG_SETUP_STATUS_DISPLAY`, `GPG_SETUP_STATUS_STATE`, `GPG_SETUP_STATUS_PINENTRY`,
     `GPG_SETUP_STATUS_PINENTRY_OK`, `GPG_SETUP_STATUS_SSH`.
-  - Collector 3 (`status_collect_choices`, `:1090-1150`, 8): `choices_file`, `de`, `no_packages`,
+  - Collector 3 (`status_collect_choices`, `:1095-1155`, 8): `choices_file`, `de`, `no_packages`,
     `choices_kind`, `pending_present`, `pending_de`, `pending_update`, `pending_started`.
-  - Collector 4 (`status_collect_template`, `:1152-1176`, 3): `template`, `template_source`,
+  - Collector 4 (`status_collect_template`, `:1157-1181`, 3): `template`, `template_source`,
     `session_dotfile`.
-  - Collector 5 (`status_collect_tty1`, `:1178-1225`, 12): `launcher_type`, `launcher_path`,
+  - Collector 5 (`status_collect_tty1`, `:1183-1230`, 12): `launcher_type`, `launcher_path`,
     `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`,
     `config_skipped_at`, `autostart_delay`, `crash_window`, `recent_count_30s`, `recent_count`,
     `kernel_skip`.
-  - Collector 6 (`status_collect_dotfiles`, `:1227-1248`, 2): `dotfile_targets`, `dotfile_sources`.
-  - Collector 7 (`status_collect_pam`, `:1250-1324`, 6): `pam_record_kind`, `pam_record_raw`,
+  - Collector 6 (`status_collect_dotfiles`, `:1232-1253`, 2): `dotfile_targets`, `dotfile_sources`.
+  - Collector 7 (`status_collect_pam`, `:1255-1329`, 6): `pam_record_kind`, `pam_record_raw`,
     `keyring_status_id`, `gnome_status_id`, `pacnew_waiting`, `pacnew_replaced`.
-  - Collector 8 (`status_collect_boot`, `:1326-1363`, 6): `getty_state`, `dm_mode`, `dm_units`,
+  - Collector 8 (`status_collect_boot`, `:1331-1368`, 6): `getty_state`, `dm_mode`, `dm_units`,
     `dm_unit_states`, `dm_invalid_json`, `autologin_out`.
-  - `status_reproduce_args` (`:717-774`, 1): `reproduce_args`.
-- **`status_print_prose` (`:959-1069`, body `:960-1068`) reads 38 shared locals** (plus entry-script globals `HOME`,
+  - `status_reproduce_args` (`:722-779`, 1): `reproduce_args`.
+- **`status_print_prose` (`:964-1074`, body `:965-1073`) reads 38 shared locals** (plus entry-script globals `HOME`,
   `PAM_KEYRING_STATE`, `LOGIN_FILE`, `DM_STATE_FILE`, and `SCRIPT_DIR` via `script_cmd`):
-  - Collector 1 (`inspect_shell_hook_status`, `:1076-1080`, 1): `SHELL_HOOK_STATUS_TEXT`.
-  - Collector 2 (`inspect_gpg_setup_status`, `:1082-1088`, 1): `GPG_SETUP_STATUS_TEXT`.
-  - Collector 3 (`status_collect_choices`, `:1090-1150`, 8): `choices_file`, `de`, `choices_state`,
+  - Collector 1 (`inspect_shell_hook_status`, `:1081-1085`, 1): `SHELL_HOOK_STATUS_TEXT`.
+  - Collector 2 (`inspect_gpg_setup_status`, `:1087-1093`, 1): `GPG_SETUP_STATUS_TEXT`.
+  - Collector 3 (`status_collect_choices`, `:1095-1155`, 8): `choices_file`, `de`, `choices_state`,
     `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started_text`.
-  - Collector 4 (`status_collect_template`, `:1152-1176`, 1): `template_text`.
-  - Collector 5 (`status_collect_tty1`, `:1178-1225`, 13): `launcher`, `autostart_paused`,
+  - Collector 4 (`status_collect_template`, `:1157-1181`, 1): `template_text`.
+  - Collector 5 (`status_collect_tty1`, `:1183-1230`, 13): `launcher`, `autostart_paused`,
     `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`,
     `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`,
     `crash_window`, `recent_count`, `kernel_skip`.
-  - Collector 6 (`status_collect_dotfiles`, `:1227-1248`, 2): `dotfile_targets`, `dotfile_sources`.
-  - Collector 7 (`status_collect_pam`, `:1250-1324`, 5): `pam_record_state`, `keyring_status`,
+  - Collector 6 (`status_collect_dotfiles`, `:1232-1253`, 2): `dotfile_targets`, `dotfile_sources`.
+  - Collector 7 (`status_collect_pam`, `:1255-1329`, 5): `pam_record_state`, `keyring_status`,
     `gnome_status`, `pacnew_waiting`, `pacnew_replaced`.
-  - Collector 8 (`status_collect_boot`, `:1326-1363`, 6): `getty_state`, `dm_mode`, `dm_list`,
+  - Collector 8 (`status_collect_boot`, `:1331-1368`, 6): `getty_state`, `dm_mode`, `dm_list`,
     `dm_invalid_unit`, `dm_invalid_note`, `autologin_out`.
-  - `status_reproduce_args` (`:717-774`, 1): `reproduce_text`.
-- **`status_reproduce_args` (`:717-774`) reads 13 external shared locals** (plus `HOME` at `:769`,
-  and sets subshell `UPDATE_RESTORE_PAM` at `:733` and `shared_login=0` at `:738`):
-  - Collector 1 (`:1076-1080`, 3): `real_user`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_STATE`.
-  - Collector 2 (`:1082-1088`, 3): `GPG_SETUP_STATUS_STATE`, `GPG_SETUP_STATUS_SSH`,
+  - `status_reproduce_args` (`:722-779`, 1): `reproduce_text`.
+- **`status_reproduce_args` (`:722-779`) reads 13 external shared locals** (plus `HOME` at `:774`,
+  and sets subshell `UPDATE_RESTORE_PAM` at `:738` and `shared_login=0` at `:743`):
+  - Collector 1 (`:1081-1085`, 3): `real_user`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_STATE`.
+  - Collector 2 (`:1087-1093`, 3): `GPG_SETUP_STATUS_STATE`, `GPG_SETUP_STATUS_SSH`,
     `GPG_SETUP_STATUS_BACKEND`.
-  - Collector 3 (`status_collect_choices`, `:1090-1150`, 2): `de`, `choices_kind`.
-  - Collector 5 (`status_collect_tty1`, `:1178-1225`, 3): `session_journal`, `autostart_delay`,
+  - Collector 3 (`status_collect_choices`, `:1095-1155`, 2): `de`, `choices_kind`.
+  - Collector 5 (`status_collect_tty1`, `:1183-1230`, 3): `session_journal`, `autostart_delay`,
     `crash_window_setting`.
-  - Collector 7 (`status_collect_pam`, `:1250-1324`, 1): `pacnew_replaced`.
-  - Collector 8 (`status_collect_boot`, `:1326-1363`, 1): `autologin_out`.
+  - Collector 7 (`status_collect_pam`, `:1255-1329`, 1): `pacnew_replaced`.
+  - Collector 8 (`status_collect_boot`, `:1331-1368`, 1): `autologin_out`.
 
 The union of both printers' read sets is 66 locals; together with the 5 non-printer shared locals
 (`LC_ALL`, `json_mode`, `real_user`, `GPG_SETUP_STATUS_BACKEND`, `session_source`), they account
@@ -657,106 +657,106 @@ for all 71 shared locals below:
 
 | Local | Current decl | Collector / writer | Reader(s) |
 | --- | --- | --- | --- |
-| `LC_ALL` | `:1073` (`LC_ALL=C`, stays) | `show_install_status` prelude (`:1073`) | Inherited via dynamic scope by all collectors, `status_reproduce_args`, both printers and helpers |
-| `json_mode` | `:1073` (stays) | `show_install_status` prelude (`:1073,:1074`) | `show_install_status` dispatch (`:1369`; stays outside `status_print_json`) |
-| `real_user` | `:1076` (stays) | `show_install_status` prelude (`:1077`) | `show_install_status` prelude (`:1080`), `status_collect_pam` (`:1296`), `status_reproduce_args` (`:748`) |
-| `SHELL_HOOK_STATUS_LOGIN_SHELL` | `:1078` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1078,:1080`) | `status_print_json` (`:877`) |
-| `SHELL_HOOK_STATUS_KIND` | `:1078` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1078,:1080`) | `status_reproduce_args` (`:754,:755`), `status_print_json` (`:878`) |
-| `SHELL_HOOK_STATUS_PATH` | `:1078` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1078,:1080`) | `status_print_json` (`:879`) |
-| `SHELL_HOOK_STATUS_DISPLAY` | `:1079` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1079,:1080`) | `status_print_json` (`:880`) |
-| `SHELL_HOOK_STATUS_STATE` | `:1079` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1079,:1080`) | `status_reproduce_args` (`:754`), `status_print_json` (`:881`) |
-| `SHELL_HOOK_STATUS_TEXT` | `:1079` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1079,:1080`) | `status_print_prose` (`:1021`) |
-| `GPG_SETUP_STATUS_PATH` | `:1082` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1082,:1088`) | `status_print_json` (`:948`) |
-| `GPG_SETUP_STATUS_DISPLAY` | `:1082` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1082,:1088`) | `status_print_json` (`:949`) |
-| `GPG_SETUP_STATUS_STATE` | `:1082` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1082,:1088`) | `status_reproduce_args` (`:757`), `status_print_json` (`:950`) |
-| `GPG_SETUP_STATUS_PINENTRY` | `:1083` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1083,:1088`) | `status_print_json` (`:951`) |
-| `GPG_SETUP_STATUS_PINENTRY_OK` | `:1083` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1083,:1088`) | `status_print_json` (`:952`) |
-| `GPG_SETUP_STATUS_SSH` | `:1083` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1083,:1088`) | `status_reproduce_args` (`:759`), `status_print_json` (`:953`) |
-| `GPG_SETUP_STATUS_TEXT` | `:1085` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1085,:1088`) | `status_print_prose` (`:1022`) |
-| `GPG_SETUP_STATUS_BACKEND` | `:1085` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1085,:1088`) | `status_reproduce_args` (`:757,:758`) |
-| `choices_file` | `:1090` (**hoist in Move 8**) | `status_collect_choices` (`:1094`) | `status_collect_choices` (`:1095,:1096,:1110,:1112,:1117,:1122,:1125,:1128`), `status_print_json` (`:825`), `status_print_prose` (`:960`) |
-| `de` | `:1090` (**hoist in Move 8**) | `status_collect_choices` (`:1090,:1098`) | `status_collect_choices` (`:1100,:1101`), `status_collect_template` (`:1153,:1154,:1174`), `status_collect_dotfiles` (`:1242`), `status_collect_pam` (`:1296`), `status_reproduce_args` (`:728`), `status_print_json` (`:827,:856`), `status_print_prose` (`:972`) |
-| `no_packages` | `:1090` (**hoist in Move 8**) | `status_collect_choices` (`:1090,:1099`) | `status_collect_choices` (`:1102,:1104`), `status_print_json` (`:780,:781`) |
-| `choices_kind` | `:1090` (**hoist in Move 8**) | `status_collect_choices` (`:1090,:1097,:1113,:1120,:1123`) | `status_reproduce_args` (`:728`), `status_print_json` (`:826`) |
-| `choices_state` | `:1090` (**hoist in Move 8**) | `status_collect_choices` (`:1090,:1101,:1103,:1105,:1108,:1110,:1116,:1118,:1121,:1124,:1126,:1127,:1131`) | `status_print_prose` (`:960`) |
-| `pending_file` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1137`) | `status_collect_choices` (`:1138`), `status_print_prose` (`:969`) |
-| `pending_present` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1134,:1139`) | `status_print_json` (`:840`), `status_print_prose` (`:961`) |
-| `pending_de` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1134,:1140`) | `status_print_json` (`:849`), `status_print_prose` (`:962`) |
-| `pending_update` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1134,:1141`) | `status_print_json` (`:842,:844`), `status_print_prose` (`:963`) |
-| `pending_started` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1134,:1143,:1144,:1146`) | `status_collect_choices` (`:1144,:1145`), `status_print_json` (`:847`) |
-| `pending_started_text` | `:1134` (**hoist in Move 8**) | `status_collect_choices` (`:1134,:1145,:1147`) | `status_print_prose` (`:966,:967`) |
-| `template` | `:1152` (**hoist in Move 5**) | `status_collect_template` (`:1152,:1154,:1172`) | `status_collect_template` (`:1155,:1157,:1158,:1160,:1163,:1165,:1170`), `status_print_json` (`:858`) |
-| `template_source` | `:1152` (**hoist in Move 5**) | `status_collect_template` (`:1152,:1156,:1159,:1162,:1173`) | `status_print_json` (`:857`) |
-| `template_text` | `:1152` (**hoist in Move 5**) | `status_collect_template` (`:1152,:1157,:1160,:1163,:1174`) | `status_print_prose` (`:972`) |
-| `session_dotfile` | `:1152` (**hoist in Move 5**) | `status_collect_template` (`:1152,:1166,:1168`) | `status_collect_dotfiles` (`:1229,:1230`), `status_print_json` (`:859`) |
-| `session_source` | `:1152` (**hoist in Move 5**) | `status_collect_template` (`:1152,:1170`) | `status_collect_dotfiles` (`:1231`) |
-| `launcher_type` | `:1178` (**hoist in Move 7**) | `status_collect_tty1` (`:1178,:1180,:1184`) | `status_print_json` (`:863`) |
-| `launcher_path` | `:1178` (**hoist in Move 7**) | `status_collect_tty1` (`:1178,:1181,:1185`) | `status_print_json` (`:864`) |
-| `launcher` | `:1178` (**hoist in Move 7**) | `status_collect_tty1` (`:1178,:1182,:1186`) | `status_print_prose` (`:973`) |
-| `autostart_paused` | `:1191` (**hoist in Move 7**) | `status_collect_tty1` (`:1191,:1200`) | `status_print_json` (`:782`), `status_print_prose` (`:974`) |
-| `session_journal` | `:1191` (**hoist in Move 7**) | `status_collect_tty1` (`:1191,:1203`) | `status_reproduce_args` (`:769`), `status_print_json` (`:785`), `status_print_prose` (`:983`) |
-| `return_to_shell` | `:1191` (**hoist in Move 7**) | `status_collect_tty1` (`:1191,:1206`) | `status_print_json` (`:786`), `status_print_prose` (`:990`) |
-| `session_wrapper` | `:1191` (**hoist in Move 7**) | `status_collect_tty1` (`:1191,:1208`) | `status_print_json` (`:788,:789`), `status_print_prose` (`:997,:999`) |
-| `config_skipped_at` | `:1191` (**hoist in Move 7**) | `status_collect_tty1` (`:1191,:1196`) | `status_print_json` (`:793`), `status_print_prose` (`:978,:979,:985,:986,:992,:993,:995,:996,:1004,:1005,:1011,:1012`) |
-| `autostart_delay_file` | `:1192` (**hoist in Move 7**) | `status_collect_tty1` (`:1192`) | `status_print_prose` (`:1007,:1009`) |
-| `autostart_delay` | `:1192` (**hoist in Move 7**) | `status_collect_tty1` (`:1192,:1210,:1211`) | `status_collect_tty1` (`:1211`), `status_reproduce_args` (`:763,:764`), `status_print_json` (`:791`), `status_print_prose` (`:1006,:1008,:1009`) |
-| `crash_window_file` | `:1193` (**hoist in Move 7**) | `status_collect_tty1` (`:1193`) | `status_print_prose` (`:1014,:1016`) |
-| `crash_window_setting` | `:1193` (**hoist in Move 7**) | `status_collect_tty1` (`:1193,:1212,:1213`) | `status_collect_tty1` (`:1213`), `status_reproduce_args` (`:766,:767`), `status_print_prose` (`:1013,:1015,:1016`) |
-| `crash_window` | `:1216` (**hoist in Move 7**) | `status_collect_tty1` (`:1216,:1217`) | `status_collect_tty1` (`:1219,:1222`), `status_print_json` (`:872`), `status_print_prose` (`:1019`) |
-| `recent_count_30s` | `:1216` (**hoist in Move 7**) | `status_collect_tty1` (`:1216,:1218`) | `status_collect_tty1` (`:1220`), `status_print_json` (`:871`) |
-| `recent_count` | `:1216` (**hoist in Move 7**) | `status_collect_tty1` (`:1216,:1220,:1222`) | `status_print_json` (`:873`), `status_print_prose` (`:1018,:1019`) |
-| `kernel_skip` | `:1216` (**hoist in Move 7**) | `status_collect_tty1` (`:1216,:1225`) | `status_print_json` (`:784`), `status_print_prose` (`:976`) |
-| `dotfile_targets` (array) | `:1227` (**hoist in Move 4**) | `status_collect_dotfiles` (`:1227,:1230,:1234,:1238,:1242,:1246`) | `status_print_json` (`:886,:887,:890`), `status_print_prose` (`:1025,:1026`) |
-| `dotfile_sources` (array) | `:1228` (**hoist in Move 4**) | `status_collect_dotfiles` (`:1228,:1231,:1235,:1239,:1243,:1247`) | `status_print_json` (`:887`), `status_print_prose` (`:1026`) |
-| `pam_record_kind` | `:1250` (**hoist in Move 9**) | `status_collect_pam` (`:1250,:1254,:1258,:1264,:1267`) | `status_collect_pam` (`:1321`), `status_print_json` (`:902,:903`) |
-| `pam_record_raw` | `:1250` (**hoist in Move 9**) | `status_collect_pam` (`:1250,:1259`) | `status_print_json` (`:904`) |
-| `pam_record_state` | `:1250` (**hoist in Move 9**) | `status_collect_pam` (`:1250,:1255,:1260,:1265,:1268`) | `status_print_prose` (`:1028`) |
-| `keyring_status_id` | `:1271` (**hoist in Move 9**) | `status_collect_pam` (`:1271,:1282,:1285,:1288,:1291,:1300,:1305,:1310`) | `status_collect_pam` (`:1321`), `status_print_json` (`:908`) |
-| `keyring_status` | `:1271` (**hoist in Move 9**) | `status_collect_pam` (`:1271,:1283,:1286,:1289,:1292,:1301,:1306,:1311`) | `status_print_prose` (`:1029`) |
-| `gnome_status_id` | `:1272` (**hoist in Move 9**) | `status_collect_pam` (`:1272,:1297,:1302,:1307,:1312`) | `status_print_json` (`:910`) |
-| `gnome_status` | `:1272` (**hoist in Move 9**) | `status_collect_pam` (`:1272,:1298,:1303,:1308,:1313`) | `status_print_prose` (`:1030`) |
-| `pacnew_waiting` | `:1316` (**hoist in Move 9**) | `status_collect_pam` (`:1316,:1318`) | `status_collect_pam` (`:1322`), `status_print_json` (`:794`), `status_print_prose` (`:1031,:1039`) |
-| `pacnew_replaced` | `:1316` (**hoist in Move 9**) | `status_collect_pam` (`:1316,:1323`) | `status_reproduce_args` (`:733`), `status_print_json` (`:795`), `status_print_prose` (`:1031,:1039,:1041`) |
-| `getty_state` | `:1326` (**hoist in Move 6**) | `status_collect_boot` (`:1327,:1328`) | `status_collect_boot` (`:1328`), `status_print_json` (`:915`), `status_print_prose` (`:1047,:1050`) |
-| `dm_mode` | `:1330` (**hoist in Move 6**) | `status_collect_boot` (`:1330,:1333,:1356,:1359`) | `status_print_json` (`:919`), `status_print_prose` (`:1052`) |
-| `dm_units` (array) | `:1330` (**hoist in Move 6**) | `status_collect_boot` (`:1330,:1345`) | `status_collect_boot` (`:1355`), `status_print_json` (`:921,:923`) |
-| `dm_unit_states` (array) | `:1330` (**hoist in Move 6**) | `status_collect_boot` (`:1330,:1346`) | `status_print_json` (`:923`) |
-| `dm_list` (array) | `:1330` (**hoist in Move 6**) | `status_collect_boot` (`:1330,:1348,:1350,:1352`) | `status_print_prose` (`:1054`) |
-| `dm_invalid_unit` | `:1331` (**hoist in Move 6**) | `status_collect_boot` (`:1338`) | `status_collect_boot` (`:1339,:1340`), `status_print_prose` (`:1058`) |
-| `dm_invalid_note` | `:1331` (**hoist in Move 6**) | `status_collect_boot` (`:1331,:1339`) | `status_print_prose` (`:1054,:1057`) |
-| `dm_invalid_json` | `:1331` (**hoist in Move 6**) | `status_collect_boot` (`:1331,:1340`) | `status_print_json` (`:926`) |
-| `autologin_out` | `:1362` (**hoist in Move 6**) | `status_collect_boot` (`:1363`) | `status_reproduce_args` (`:752`), `status_print_json` (`:812`), `status_print_prose` (`:1064,:1065`) |
-| `reproduce_text` | `:1365` (hoisted in Move 1) | `show_install_status` (`:1365`), `status_reproduce_args` (`:772`) | `status_print_prose` (`:971`) |
-| `reproduce_args` (array) | `:1366` (hoisted in Move 1) | `show_install_status` (`:1366`), `status_reproduce_args` (`:742,:749,:755,:758,:760,:764,:767,:770`) | `status_reproduce_args` (`:743,:772`), `status_print_json` (`:829,:832,:834`) |
+| `LC_ALL` | `:1078` (`LC_ALL=C`, stays) | `show_install_status` prelude (`:1078`) | Inherited via dynamic scope by all collectors, `status_reproduce_args`, both printers and helpers |
+| `json_mode` | `:1078` (stays) | `show_install_status` prelude (`:1078,:1079`) | `show_install_status` dispatch (`:1374`; stays outside `status_print_json`) |
+| `real_user` | `:1081` (stays) | `show_install_status` prelude (`:1082`) | `show_install_status` prelude (`:1085`), `status_collect_pam` (`:1301`), `status_reproduce_args` (`:753`) |
+| `SHELL_HOOK_STATUS_LOGIN_SHELL` | `:1083` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1083,:1085`) | `status_print_json` (`:882`) |
+| `SHELL_HOOK_STATUS_KIND` | `:1083` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1083,:1085`) | `status_reproduce_args` (`:759,:760`), `status_print_json` (`:883`) |
+| `SHELL_HOOK_STATUS_PATH` | `:1083` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1083,:1085`) | `status_print_json` (`:884`) |
+| `SHELL_HOOK_STATUS_DISPLAY` | `:1084` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1084,:1085`) | `status_print_json` (`:885`) |
+| `SHELL_HOOK_STATUS_STATE` | `:1084` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1084,:1085`) | `status_reproduce_args` (`:759`), `status_print_json` (`:886`) |
+| `SHELL_HOOK_STATUS_TEXT` | `:1084` (stays) | `show_install_status` prelude (`inspect_shell_hook_status`, `:1084,:1085`) | `status_print_prose` (`:1026`) |
+| `GPG_SETUP_STATUS_PATH` | `:1087` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1087,:1093`) | `status_print_json` (`:953`) |
+| `GPG_SETUP_STATUS_DISPLAY` | `:1087` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1087,:1093`) | `status_print_json` (`:954`) |
+| `GPG_SETUP_STATUS_STATE` | `:1087` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1087,:1093`) | `status_reproduce_args` (`:762`), `status_print_json` (`:955`) |
+| `GPG_SETUP_STATUS_PINENTRY` | `:1088` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1088,:1093`) | `status_print_json` (`:956`) |
+| `GPG_SETUP_STATUS_PINENTRY_OK` | `:1088` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1088,:1093`) | `status_print_json` (`:957`) |
+| `GPG_SETUP_STATUS_SSH` | `:1088` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1088,:1093`) | `status_reproduce_args` (`:764`), `status_print_json` (`:958`) |
+| `GPG_SETUP_STATUS_TEXT` | `:1090` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1090,:1093`) | `status_print_prose` (`:1027`) |
+| `GPG_SETUP_STATUS_BACKEND` | `:1090` (stays) | `show_install_status` prelude (`inspect_gpg_setup_status`, `:1090,:1093`) | `status_reproduce_args` (`:762,:763`) |
+| `choices_file` | `:1095` (**hoist in Move 8**) | `status_collect_choices` (`:1099`) | `status_collect_choices` (`:1100,:1101,:1115,:1117,:1122,:1127,:1130,:1133`), `status_print_json` (`:830`), `status_print_prose` (`:965`) |
+| `de` | `:1095` (**hoist in Move 8**) | `status_collect_choices` (`:1095,:1103`) | `status_collect_choices` (`:1105,:1106`), `status_collect_template` (`:1158,:1159,:1179`), `status_collect_dotfiles` (`:1247`), `status_collect_pam` (`:1301`), `status_reproduce_args` (`:733`), `status_print_json` (`:832,:861`), `status_print_prose` (`:977`) |
+| `no_packages` | `:1095` (**hoist in Move 8**) | `status_collect_choices` (`:1095,:1104`) | `status_collect_choices` (`:1107,:1109`), `status_print_json` (`:785,:786`) |
+| `choices_kind` | `:1095` (**hoist in Move 8**) | `status_collect_choices` (`:1095,:1102,:1118,:1125,:1128`) | `status_reproduce_args` (`:733`), `status_print_json` (`:831`) |
+| `choices_state` | `:1095` (**hoist in Move 8**) | `status_collect_choices` (`:1095,:1106,:1108,:1110,:1113,:1115,:1121,:1123,:1126,:1129,:1131,:1132,:1136`) | `status_print_prose` (`:965`) |
+| `pending_file` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1142`) | `status_collect_choices` (`:1143`), `status_print_prose` (`:974`) |
+| `pending_present` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1139,:1144`) | `status_print_json` (`:845`), `status_print_prose` (`:966`) |
+| `pending_de` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1139,:1145`) | `status_print_json` (`:854`), `status_print_prose` (`:967`) |
+| `pending_update` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1139,:1146`) | `status_print_json` (`:847,:849`), `status_print_prose` (`:968`) |
+| `pending_started` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1139,:1148,:1149,:1151`) | `status_collect_choices` (`:1149,:1150`), `status_print_json` (`:852`) |
+| `pending_started_text` | `:1139` (**hoist in Move 8**) | `status_collect_choices` (`:1139,:1150,:1152`) | `status_print_prose` (`:971,:972`) |
+| `template` | `:1157` (**hoist in Move 5**) | `status_collect_template` (`:1157,:1159,:1177`) | `status_collect_template` (`:1160,:1162,:1163,:1165,:1168,:1170,:1175`), `status_print_json` (`:863`) |
+| `template_source` | `:1157` (**hoist in Move 5**) | `status_collect_template` (`:1157,:1161,:1164,:1167,:1178`) | `status_print_json` (`:862`) |
+| `template_text` | `:1157` (**hoist in Move 5**) | `status_collect_template` (`:1157,:1162,:1165,:1168,:1179`) | `status_print_prose` (`:977`) |
+| `session_dotfile` | `:1157` (**hoist in Move 5**) | `status_collect_template` (`:1157,:1171,:1173`) | `status_collect_dotfiles` (`:1234,:1235`), `status_print_json` (`:864`) |
+| `session_source` | `:1157` (**hoist in Move 5**) | `status_collect_template` (`:1157,:1175`) | `status_collect_dotfiles` (`:1236`) |
+| `launcher_type` | `:1183` (**hoist in Move 7**) | `status_collect_tty1` (`:1183,:1185,:1189`) | `status_print_json` (`:868`) |
+| `launcher_path` | `:1183` (**hoist in Move 7**) | `status_collect_tty1` (`:1183,:1186,:1190`) | `status_print_json` (`:869`) |
+| `launcher` | `:1183` (**hoist in Move 7**) | `status_collect_tty1` (`:1183,:1187,:1191`) | `status_print_prose` (`:978`) |
+| `autostart_paused` | `:1196` (**hoist in Move 7**) | `status_collect_tty1` (`:1196,:1205`) | `status_print_json` (`:787`), `status_print_prose` (`:979`) |
+| `session_journal` | `:1196` (**hoist in Move 7**) | `status_collect_tty1` (`:1196,:1208`) | `status_reproduce_args` (`:774`), `status_print_json` (`:790`), `status_print_prose` (`:988`) |
+| `return_to_shell` | `:1196` (**hoist in Move 7**) | `status_collect_tty1` (`:1196,:1211`) | `status_print_json` (`:791`), `status_print_prose` (`:995`) |
+| `session_wrapper` | `:1196` (**hoist in Move 7**) | `status_collect_tty1` (`:1196,:1213`) | `status_print_json` (`:793,:794`), `status_print_prose` (`:1002,:1004`) |
+| `config_skipped_at` | `:1196` (**hoist in Move 7**) | `status_collect_tty1` (`:1196,:1201`) | `status_print_json` (`:798`), `status_print_prose` (`:983,:984,:990,:991,:997,:998,:1000,:1001,:1009,:1010,:1016,:1017`) |
+| `autostart_delay_file` | `:1197` (**hoist in Move 7**) | `status_collect_tty1` (`:1197`) | `status_print_prose` (`:1012,:1014`) |
+| `autostart_delay` | `:1197` (**hoist in Move 7**) | `status_collect_tty1` (`:1197,:1215,:1216`) | `status_collect_tty1` (`:1216`), `status_reproduce_args` (`:768,:769`), `status_print_json` (`:796`), `status_print_prose` (`:1011,:1013,:1014`) |
+| `crash_window_file` | `:1198` (**hoist in Move 7**) | `status_collect_tty1` (`:1198`) | `status_print_prose` (`:1019,:1021`) |
+| `crash_window_setting` | `:1198` (**hoist in Move 7**) | `status_collect_tty1` (`:1198,:1217,:1218`) | `status_collect_tty1` (`:1218`), `status_reproduce_args` (`:771,:772`), `status_print_prose` (`:1018,:1020,:1021`) |
+| `crash_window` | `:1221` (**hoist in Move 7**) | `status_collect_tty1` (`:1221,:1222`) | `status_collect_tty1` (`:1224,:1227`), `status_print_json` (`:877`), `status_print_prose` (`:1024`) |
+| `recent_count_30s` | `:1221` (**hoist in Move 7**) | `status_collect_tty1` (`:1221,:1223`) | `status_collect_tty1` (`:1225`), `status_print_json` (`:876`) |
+| `recent_count` | `:1221` (**hoist in Move 7**) | `status_collect_tty1` (`:1221,:1225,:1227`) | `status_print_json` (`:878`), `status_print_prose` (`:1023,:1024`) |
+| `kernel_skip` | `:1221` (**hoist in Move 7**) | `status_collect_tty1` (`:1221,:1230`) | `status_print_json` (`:789`), `status_print_prose` (`:981`) |
+| `dotfile_targets` (array) | `:1232` (**hoist in Move 4**) | `status_collect_dotfiles` (`:1232,:1235,:1239,:1243,:1247,:1251`) | `status_print_json` (`:891,:892,:895`), `status_print_prose` (`:1030,:1031`) |
+| `dotfile_sources` (array) | `:1233` (**hoist in Move 4**) | `status_collect_dotfiles` (`:1233,:1236,:1240,:1244,:1248,:1252`) | `status_print_json` (`:892`), `status_print_prose` (`:1031`) |
+| `pam_record_kind` | `:1255` (**hoist in Move 9**) | `status_collect_pam` (`:1255,:1259,:1263,:1269,:1272`) | `status_collect_pam` (`:1326`), `status_print_json` (`:907,:908`) |
+| `pam_record_raw` | `:1255` (**hoist in Move 9**) | `status_collect_pam` (`:1255,:1264`) | `status_print_json` (`:909`) |
+| `pam_record_state` | `:1255` (**hoist in Move 9**) | `status_collect_pam` (`:1255,:1260,:1265,:1270,:1273`) | `status_print_prose` (`:1033`) |
+| `keyring_status_id` | `:1276` (**hoist in Move 9**) | `status_collect_pam` (`:1276,:1287,:1290,:1293,:1296,:1305,:1310,:1315`) | `status_collect_pam` (`:1326`), `status_print_json` (`:913`) |
+| `keyring_status` | `:1276` (**hoist in Move 9**) | `status_collect_pam` (`:1276,:1288,:1291,:1294,:1297,:1306,:1311,:1316`) | `status_print_prose` (`:1034`) |
+| `gnome_status_id` | `:1277` (**hoist in Move 9**) | `status_collect_pam` (`:1277,:1302,:1307,:1312,:1317`) | `status_print_json` (`:915`) |
+| `gnome_status` | `:1277` (**hoist in Move 9**) | `status_collect_pam` (`:1277,:1303,:1308,:1313,:1318`) | `status_print_prose` (`:1035`) |
+| `pacnew_waiting` | `:1321` (**hoist in Move 9**) | `status_collect_pam` (`:1321,:1323`) | `status_collect_pam` (`:1327`), `status_print_json` (`:799`), `status_print_prose` (`:1036,:1044`) |
+| `pacnew_replaced` | `:1321` (**hoist in Move 9**) | `status_collect_pam` (`:1321,:1328`) | `status_reproduce_args` (`:738`), `status_print_json` (`:800`), `status_print_prose` (`:1036,:1044,:1046`) |
+| `getty_state` | `:1331` (**hoist in Move 6**) | `status_collect_boot` (`:1332,:1333`) | `status_collect_boot` (`:1333`), `status_print_json` (`:920`), `status_print_prose` (`:1052,:1055`) |
+| `dm_mode` | `:1335` (**hoist in Move 6**) | `status_collect_boot` (`:1335,:1338,:1361,:1364`) | `status_print_json` (`:924`), `status_print_prose` (`:1057`) |
+| `dm_units` (array) | `:1335` (**hoist in Move 6**) | `status_collect_boot` (`:1335,:1350`) | `status_collect_boot` (`:1360`), `status_print_json` (`:926,:928`) |
+| `dm_unit_states` (array) | `:1335` (**hoist in Move 6**) | `status_collect_boot` (`:1335,:1351`) | `status_print_json` (`:928`) |
+| `dm_list` (array) | `:1335` (**hoist in Move 6**) | `status_collect_boot` (`:1335,:1353,:1355,:1357`) | `status_print_prose` (`:1059`) |
+| `dm_invalid_unit` | `:1336` (**hoist in Move 6**) | `status_collect_boot` (`:1343`) | `status_collect_boot` (`:1344,:1345`), `status_print_prose` (`:1063`) |
+| `dm_invalid_note` | `:1336` (**hoist in Move 6**) | `status_collect_boot` (`:1336,:1344`) | `status_print_prose` (`:1059,:1062`) |
+| `dm_invalid_json` | `:1336` (**hoist in Move 6**) | `status_collect_boot` (`:1336,:1345`) | `status_print_json` (`:931`) |
+| `autologin_out` | `:1367` (**hoist in Move 6**) | `status_collect_boot` (`:1368`) | `status_reproduce_args` (`:757`), `status_print_json` (`:817`), `status_print_prose` (`:1069,:1070`) |
+| `reproduce_text` | `:1370` (hoisted in Move 1) | `show_install_status` (`:1370`), `status_reproduce_args` (`:777`) | `status_print_prose` (`:976`) |
+| `reproduce_args` (array) | `:1371` (hoisted in Move 1) | `show_install_status` (`:1371`), `status_reproduce_args` (`:747,:754,:760,:763,:765,:769,:772,:775`) | `status_reproduce_args` (`:748,:777`), `status_print_json` (`:834,:837,:839`) |
 
 - **Single-block scratch locals not hoisted to `show_install_status` (62 declarations):**
   - `show_install_status` prelude (5, staying in prelude for `inspect_gpg_setup_status`):
-    `GPG_SETUP_STATUS_PIN_OUTSIDE`, `GPG_SETUP_STATUS_PIN_OVERRIDDEN` (`:1085`),
+    `GPG_SETUP_STATUS_PIN_OUTSIDE`, `GPG_SETUP_STATUS_PIN_OVERRIDDEN` (`:1090`),
     `GPG_SETUP_STATUS_PIN_BARE`, `GPG_SETUP_STATUS_PIN_OUTSIDE_OK`, `GPG_SETUP_STATUS_SSH_BAD`
-    (`:1087`, with `SC2034` at `:1084`, `:1086`).
-  - `status_collect_choices` (9): `choices_parent_rc` (`:1091`), `SAVED_CHOICES_DE`,
+    (`:1092`, with `SC2034` at `:1089`, `:1091`).
+  - `status_collect_choices` (9): `choices_parent_rc` (`:1096`), `SAVED_CHOICES_DE`,
     `SAVED_CHOICES_NO_PACKAGES`, `SAVED_CHOICES_PACKAGES`, `SAVED_CHOICES_KEYRING`,
-    `SAVED_CHOICES_NO_KEYRING` (`:1093`, with `SC2034` at `:1092`), `INSTALL_PENDING_DE`,
-    `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`:1136`, with `SC2034` at `:1135`).
-  - `status_collect_tty1` (1): `config_parent_rc` (`:1191`).
-  - `status_collect_dotfiles` (1): `gpg_entry` (`:1244`).
-  - `status_collect_pam` (11): `pam_record`, `login_content` (`:1250`; written at `:1275` and read
-    only at `:1279,:1280,:1296`), `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` (`:1273`), `missing_gnome`,
-    `missing_kwallet`, `has_gnome_line`, `has_kwallet_line` (`:1276`), `GNOME_PAM_STATUS_ID`,
-    `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`:1295`).
-  - `status_collect_boot` (3): `dm_state_content`, `dm_unit`, `dm_state` (`:1330`).
+    `SAVED_CHOICES_NO_KEYRING` (`:1098`, with `SC2034` at `:1097`), `INSTALL_PENDING_DE`,
+    `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`:1141`, with `SC2034` at `:1140`).
+  - `status_collect_tty1` (1): `config_parent_rc` (`:1196`).
+  - `status_collect_dotfiles` (1): `gpg_entry` (`:1249`).
+  - `status_collect_pam` (11): `pam_record`, `login_content` (`:1255`; written at `:1280` and read
+    only at `:1284,:1285,:1301`), `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` (`:1278`), `missing_gnome`,
+    `missing_kwallet`, `has_gnome_line`, `has_kwallet_line` (`:1281`), `GNOME_PAM_STATUS_ID`,
+    `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`:1300`).
+  - `status_collect_boot` (3): `dm_state_content`, `dm_unit`, `dm_state` (`:1335`).
   - `status_reproduce_args` (5): `reproduce_output`, `reproduce_arg`, `reproduce_line`,
-    `reproduce_no_keyring` (`:727`), `status_actor_uid` (`:731`, inside subshell).
+    `reproduce_no_keyring` (`:732`), `status_actor_uid` (`:736`, inside subshell).
   - `status_print_json` (24): `no_pkg_json`, `autostart_json`, `journal_json`,
-    `return_shell_json` (`:778`), `pacnew_json`, `pacnew_replaced_json` (`:779`),
-    `kernel_skip_json` (`:783`), `wrapper_json` (`:787`), `delay_json` (`:790`), `auto_state`,
-    `auto_user`, `auto_file`, `auto_line` (`:797`), `auto_warnings`, `auto_notes` (`:798`),
-    `note_item` (`:814`), `reproduce_idx` (`:831`), `pending_update_json`,
-    `pending_started_json` (`:841`), `idx`, `DOTFILE_STATUS_STATE`,
+    `return_shell_json` (`:783`), `pacnew_json`, `pacnew_replaced_json` (`:784`),
+    `kernel_skip_json` (`:788`), `wrapper_json` (`:792`), `delay_json` (`:795`), `auto_state`,
+    `auto_user`, `auto_file`, `auto_line` (`:802`), `auto_warnings`, `auto_notes` (`:803`),
+    `note_item` (`:819`), `reproduce_idx` (`:836`), `pending_update_json`,
+    `pending_started_json` (`:846`), `idx`, `DOTFILE_STATUS_STATE`,
     `DOTFILE_STATUS_SYMLINK_TARGET`, `DOTFILE_STATUS_PENDING_UPDATE`, `DOTFILE_STATUS_BACKUP`
-    (`:885`).
-  - `status_print_prose` (3): `pending_text` (`:962`), `idx` (`:1024`),
-    `pacnew_update_cmd` (`:1033`).
+    (`:890`).
+  - `status_print_prose` (3): `pending_text` (`:967`), `idx` (`:1029`),
+    `pacnew_update_cmd` (`:1038`).
 
 #### `show_install_status` follow-up items
 
@@ -894,31 +894,31 @@ lines); re-check them before each later move (every earlier extraction inserts a
 
 #### `run_doctor` check groups (planned)
 
-Status: `doctor_check_environment` (`lib/doctor.sh:87-176`, called at `:1869`),
-`doctor_check_autostart` (`lib/doctor.sh:393-466`, called at `:1490`), `doctor_check_boot`
-(`lib/doctor.sh:470-618`, called at `:1867`), `doctor_check_login_hooks`
-(`lib/doctor.sh:689-844`, called at `:1488`), `doctor_check_dotfiles`
-(`lib/doctor.sh:848-1069`, called at `:1492`) and `doctor_check_choices`
-(`lib/doctor.sh:1073-1188`, called at `:1262`) are extracted (Moves 1–6); the remaining two check
+Status: `doctor_check_environment` (`lib/doctor.sh:87-186`, called at `:1885`),
+`doctor_check_autostart` (`lib/doctor.sh:403-482`, called at `:1506`), `doctor_check_boot`
+(`lib/doctor.sh:486-634`, called at `:1883`), `doctor_check_login_hooks`
+(`lib/doctor.sh:705-860`, called at `:1504`), `doctor_check_dotfiles`
+(`lib/doctor.sh:864-1085`, called at `:1508`) and `doctor_check_choices`
+(`lib/doctor.sh:1089-1204`, called at `:1278`) are extracted (Moves 1–6); the remaining two check
 groups below remain planned. Line numbers and counts below are from the 1,910-line `lib/doctor.sh`
 after Move 6 (where `diag_record_check`..`print_diag_checks_json` span `:7-83`,
-`doctor_check_environment` spans `:87-176`, `session_log_source` (`:182-222`) and
-`run_session_log` (`:227-389`) sit before `doctor_check_autostart`, `doctor_check_autostart` spans
-`:393-466`, `doctor_check_boot` spans `:470-618`, `keyring_predates_password_change` spans
-`:622-685`, `doctor_check_login_hooks` spans `:689-844`, `doctor_check_dotfiles` spans
-`:848-1069`, `doctor_check_choices` spans `:1073-1188`, and `run_doctor` spans `:1191-1910`, 720
+`doctor_check_environment` spans `:87-186`, `session_log_source` (`:192-232`) and
+`run_session_log` (`:237-399`) sit before `doctor_check_autostart`, `doctor_check_autostart` spans
+`:403-482`, `doctor_check_boot` spans `:486-634`, `keyring_predates_password_change` spans
+`:638-701`, `doctor_check_login_hooks` spans `:705-860`, `doctor_check_dotfiles` spans
+`:864-1085`, `doctor_check_choices` spans `:1089-1204`, and `run_doctor` spans `:1207-1929`, 720
 lines); re-check line numbers before implementing each remaining move.
 
 Splits `run_doctor` into eight named check-group functions kept in `lib/doctor.sh`
 (`doctor_check_session`, `doctor_check_pam`, and the extracted `doctor_check_environment`,
 `doctor_check_autostart`, `doctor_check_boot`, `doctor_check_login_hooks`, `doctor_check_dotfiles`
 and `doctor_check_choices`), defined right before `run_doctor` (after `print_diag_checks_json` at
-`:83`). `run_doctor` keeps its prelude/home check/display-manager wait (`:1191-1259`, 69 lines),
-target resolution (`:1264-1276`, 13 lines), the eight bare group calls in their existing order
-(`doctor_check_choices` at `:1262` after its hoisted locals at `:1261`, `doctor_check_login_hooks`
-at `:1488`, `doctor_check_autostart` at `:1490`, `doctor_check_dotfiles` at `:1492`,
-`doctor_check_boot` at `:1867`, `doctor_check_environment` at `:1869`), and the prose/JSON summary
-(`:1871-1910`, 40 lines), shrinking `run_doctor` to ~135 lines.
+`:83`). `run_doctor` keeps its prelude/home check/display-manager wait (`:1207-1275`, 69 lines),
+target resolution (`:1280-1292`, 13 lines), the eight bare group calls in their existing order
+(`doctor_check_choices` at `:1278` after its hoisted locals at `:1277`, `doctor_check_login_hooks`
+at `:1504`, `doctor_check_autostart` at `:1506`, `doctor_check_dotfiles` at `:1508`,
+`doctor_check_boot` at `:1883`, `doctor_check_environment` at `:1885`), and the prose/JSON summary
+(`:1887-1929`, 40 lines), shrinking `run_doctor` to ~135 lines.
 
 - **Why kept in `lib/doctor.sh`:** Follows the same dynamic-scope pattern as the named
   `install_main` phases in [Wave 6 (complete)](#wave-6-complete). Every check group reads and updates
@@ -946,65 +946,65 @@ at `:1488`, `doctor_check_autostart` at `:1490`, `doctor_check_dotfiles` at `:14
   lines (all 14 already moved with `doctor_check_autostart`, `doctor_check_boot`,
   `doctor_check_login_hooks`, `doctor_check_dotfiles` and `doctor_check_choices`, 0 remaining in
   `run_doctor`):
-  - `doctor_check_choices` (extracted): 2 (`SC2034` at `:1075` on `SAVED_CHOICES_*` and `:1137` on
+  - `doctor_check_choices` (extracted): 2 (`SC2034` at `:1091` on `SAVED_CHOICES_*` and `:1153` on
     `INSTALL_PENDING_*`).
-  - `doctor_check_login_hooks` (extracted): 3 (`SC2088` at `:734`, `:826`, `:829`).
-  - `doctor_check_autostart` (extracted): 3 (`SC2034` at `:394` on `SESSION_LOG_*`; `SC2088` at `:421`, `:440`).
-  - `doctor_check_dotfiles` (extracted): 5 (`SC2034` at `:874`, `:876` on `DOTFILE_STATUS_*`;
-    `:1014`, `:1016`, `:1018` on `GPG_SETUP_STATUS_*`).
-  - `doctor_check_boot` (extracted): 1 (`SC2088` at `:613`).
+  - `doctor_check_login_hooks` (extracted): 3 (`SC2088` at `:750`, `:842`, `:845`).
+  - `doctor_check_autostart` (extracted): 3 (`SC2034` at `:404` on `SESSION_LOG_*`; `SC2088` at `:413`, `:436`).
+  - `doctor_check_dotfiles` (extracted): 5 (`SC2034` at `:890`, `:892` on `DOTFILE_STATUS_*`;
+    `:1030`, `:1032`, `:1034` on `GPG_SETUP_STATUS_*`).
+  - `doctor_check_boot` (extracted): 1 (`SC2088` at `:629`).
   - `doctor_check_environment` (extracted), `doctor_check_session`, `doctor_check_pam`: 0 existing
     directives.
 - **Move order:** Smallest, least-coupled groups first (all five zero-output, zero-hoist groups
   before the three state-producing groups); PAM last:
-  1. `doctor_check_environment` (**extracted**, `:87-176`, 88-line body, originally 82 lines from
-     pre-Move-1 `:1396-1477`, called at `:1869`) — warn-only (never touches `issues`), 0 downstream
+  1. `doctor_check_environment` (**extracted**, `:87-186`, 88-line body, originally 82 lines from
+     pre-Move-1 `:1396-1477`, called at `:1885`) — warn-only (never touches `issues`), 0 downstream
      outputs, 0 hoisted locals, 0 existing directives.
-  2. `doctor_check_autostart` (**extracted**, `:393-466`, 72-line body, originally 75 lines from
-     pre-Move-2 `:684-758`, called at `:1490`) — smallest group by line count, 0 downstream outputs,
+  2. `doctor_check_autostart` (**extracted**, `:403-482`, 72-line body, originally 75 lines from
+     pre-Move-2 `:684-758`, called at `:1506`) — smallest group by line count, 0 downstream outputs,
      0 hoisted locals, reads 7 shared locals (`json_mode`, `install_cmd`, `home_wait`, `de`,
      `expected_mode`, `active_launcher`, `xi`), 3 existing directives.
-  3. `doctor_check_boot` (**extracted**, `:470-618`, 146-line body plus explicit `return 0`,
-     originally 138 lines from pre-Move-3 `:1347-1484`, called at `:1867`) — 0 downstream outputs,
+  3. `doctor_check_boot` (**extracted**, `:486-634`, 146-line body plus explicit `return 0`,
+     originally 138 lines from pre-Move-3 `:1347-1484`, called at `:1883`) — 0 downstream outputs,
      0 hoisted locals, 1 directive (`auto_state` and `auto_needs_root` stay local inside it).
-  4. `doctor_check_login_hooks` (**extracted**, `:689-844`, 154-line body from pre-Move-4
-     `:889-1042`, called at `:1488`) — 0 downstream outputs, 0 hoisted locals, 3 directives.
-  5. `doctor_check_dotfiles` (**extracted**, `:848-1069`, 220-line body from pre-Move-5
-     `:1258-1477`, called at `:1492`) — largest zero-output group, 0 hoisted locals, 5 `SC2034`
+  4. `doctor_check_login_hooks` (**extracted**, `:705-860`, 154-line body from pre-Move-4
+     `:889-1042`, called at `:1504`) — 0 downstream outputs, 0 hoisted locals, 3 directives.
+  5. `doctor_check_dotfiles` (**extracted**, `:864-1085`, 220-line body from pre-Move-5
+     `:1258-1477`, called at `:1508`) — largest zero-output group, 0 hoisted locals, 5 `SC2034`
      inspector directives.
-  6. `doctor_check_choices` (**extracted**, `:1073-1188`, 114-line body from pre-Move-6
-     `:1142-1256`, called at `:1262`) — first state-producing group; hoists 4 locals
-     (`de`, `saved_keyring`, `choices_no_keyring`, `installed_any` at `:1261`) into `run_doctor`, 2
+  6. `doctor_check_choices` (**extracted**, `:1089-1204`, 114-line body from pre-Move-6
+     `:1142-1256`, called at `:1278`) — first state-producing group; hoists 4 locals
+     (`de`, `saved_keyring`, `choices_no_keyring`, `installed_any` at `:1277`) into `run_doctor`, 2
      directives.
-  7. `doctor_check_session` (`:1277-1486`, 210 lines) — writes `template`, `expected_mode`,
-     `active_launcher` (already declared at `:1276`) and hoists `wl`, `xi` (`:1298`) into
+  7. `doctor_check_session` (`:1293-1502`, 210 lines) — writes `template`, `expected_mode`,
+     `active_launcher` (already declared at `:1292`) and hoists `wl`, `xi` (`:1314`) into
      `run_doctor`, 0 directives.
-  8. `doctor_check_pam` (`:1494-1865`, 372 lines) — largest and most coupled group (11 check names,
-     reads 11 shared locals, hoists `pam_expected` and `keyring_configured` from `:1494` into
+  8. `doctor_check_pam` (`:1510-1881`, 372 lines) — largest and most coupled group (11 check names,
+     reads 11 shared locals, hoists `pam_expected` and `keyring_configured` from `:1510` into
      `run_doctor`), 0 directives.
 
-Nine blank separator lines (`:1260`, `:1263`, `:1487`, `:1489`, `:1491`, `:1493`, `:1866`, `:1868`,
-`:1870`) divide `run_doctor` (`:1191-1910`) into these 11 contiguous slots (`doctor_check_environment`
-now lives at `:87-176` and is called at `:1869`; `session_log_source` at `:182-222` and
-`run_session_log` at `:227-389` form the new block before `doctor_check_autostart`, which now lives
-at `:393-466` and is called at `:1490`; `doctor_check_boot` now lives at `:470-618` and is called
-at `:1867`; `doctor_check_login_hooks` now lives at `:689-844` and is called at `:1488`;
-`doctor_check_dotfiles` now lives at `:848-1069` and is called at `:1492`; `doctor_check_choices`
-now lives at `:1073-1188` and is called at `:1262` after its hoisted locals at `:1261`):
+Nine blank separator lines (`:1276`, `:1279`, `:1503`, `:1505`, `:1507`, `:1509`, `:1882`, `:1884`,
+`:1886`) divide `run_doctor` (`:1207-1929`) into these 11 contiguous slots (`doctor_check_environment`
+now lives at `:87-186` and is called at `:1885`; `session_log_source` at `:192-232` and
+`run_session_log` at `:237-399` form the new block before `doctor_check_autostart`, which now lives
+at `:403-482` and is called at `:1506`; `doctor_check_boot` now lives at `:486-634` and is called
+at `:1883`; `doctor_check_login_hooks` now lives at `:705-860` and is called at `:1504`;
+`doctor_check_dotfiles` now lives at `:864-1085` and is called at `:1508`; `doctor_check_choices`
+now lives at `:1089-1204` and is called at `:1278` after its hoisted locals at `:1277`):
 
 | Block / function | Current range | Lines | Check rows emitted | Disposition |
 | --- | --- | --- | --- | --- |
-| `run_doctor` prelude | `:1191-1259` | 69 | `Home directory` (`:1210`); pre-probes DM wait/state for `doctor_check_boot` | Stays in `run_doctor` |
-| `doctor_check_choices` | `:1073-1188` (called at `:1262`) | 114-line body | `Install choices`, `Install state` | Move 6 (extracted) |
-| `run_doctor` target resolution | `:1264-1276` | 13 | None; sets `saved_de`, `de` (`${2:-$de}`), `fix_de_arg`, `recover_cmd`, `refresh_cmd` and declares `template`, `expected_mode`, `active_launcher` | Stays in `run_doctor` |
-| `doctor_check_session` | `:1277-1486` | 210 | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` | Move 7 |
-| `doctor_check_login_hooks` | `:689-844` (called at `:1488`) | 154-line body | `Shell syntax`, `Login shell auto-start` | Move 4 (extracted) |
-| `doctor_check_autostart` | `:393-466` (called at `:1490`) | 72-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
-| `doctor_check_dotfiles` | `:848-1069` (called at `:1492`) | 220-line body | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` | Move 5 (extracted) |
-| `doctor_check_pam` | `:1494-1865` | 372 | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup`, `PAM login` | Move 8 |
-| `doctor_check_boot` | `:470-618` (called at `:1867`) | 146-line body (+ `return 0`) | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Autologin`, `Return to shell` | Move 3 (extracted) |
-| `doctor_check_environment` | `:87-176` (called at `:1869`) | 88-line body | `Session wrapper`, `Auto-start delay`, `Crash window`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
-| `run_doctor` summary | `:1871-1910` | 40 | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` (`:1909`) | Stays in `run_doctor` |
+| `run_doctor` prelude | `:1207-1275` | 69 | `Home directory` (`:1226`); pre-probes DM wait/state for `doctor_check_boot` | Stays in `run_doctor` |
+| `doctor_check_choices` | `:1089-1204` (called at `:1278`) | 114-line body | `Install choices`, `Install state` | Move 6 (extracted) |
+| `run_doctor` target resolution | `:1280-1292` | 13 | None; sets `saved_de`, `de` (`${2:-$de}`), `fix_de_arg`, `recover_cmd`, `refresh_cmd` and declares `template`, `expected_mode`, `active_launcher` | Stays in `run_doctor` |
+| `doctor_check_session` | `:1293-1502` | 210 | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` | Move 7 |
+| `doctor_check_login_hooks` | `:705-860` (called at `:1504`) | 154-line body | `Shell syntax`, `Login shell auto-start` | Move 4 (extracted) |
+| `doctor_check_autostart` | `:403-482` (called at `:1506`) | 72-line body | `Auto-start pause`, `Auto-start status` | Move 2 (extracted) |
+| `doctor_check_dotfiles` | `:864-1085` (called at `:1508`) | 220-line body | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` | Move 5 (extracted) |
+| `doctor_check_pam` | `:1510-1881` | 372 | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup`, `PAM login` | Move 8 |
+| `doctor_check_boot` | `:486-634` (called at `:1883`) | 146-line body (+ `return 0`) | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Autologin`, `Return to shell` | Move 3 (extracted) |
+| `doctor_check_environment` | `:87-186` (called at `:1885`) | 88-line body | `Session wrapper`, `Auto-start delay`, `Crash window`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority` | Move 1 (extracted) |
+| `run_doctor` summary | `:1887-1929` | 40 | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` (`:1928`) | Stays in `run_doctor` |
 
 #### `run_doctor` dynamic-scope contract
 
@@ -1017,43 +1017,43 @@ only its own scratch locals (including the inspector output locals `SAVED_CHOICE
 
 | Local | Current decl | Writer(s) | Reader(s) |
 | --- | --- | --- | --- |
-| `json_mode` | `:1192` (stays) | `run_doctor` prelude (`:1192-1193`) | `run_doctor` prelude (`:1210`), all 8 check groups, `run_doctor` summary (`:1882`) |
-| `LC_ALL` | `:1196` (`LC_ALL=C`, stays) | `run_doctor` prelude (`:1196`) | Inherited via dynamic scope by all 8 check groups and helpers (`doctor_check_login_hooks` also prefixes `LC_ALL=C` at `:693`) |
-| `issues` | `:1196` (stays) | `run_doctor` prelude (`:1196,:1211`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (all groups except warn-only `doctor_check_environment`) | Same writers (`issues=$((issues + 1))`), `run_doctor` summary (`:1872-1909`) |
-| `warnings` | `:1196` (stays) | `run_doctor` prelude (`:1196`), all 8 check groups | All 8 check groups (`warnings=$((warnings + 1))`), `run_doctor` summary (`:1872-1897`) |
-| `diag_msg` | `:1196` (stays; scratch buffer) | `run_doctor` prelude (`:1196`), all 8 check groups | All 8 check groups (consumed immediately by `diag_record_check`; never passed across groups) |
-| `install_cmd` | `:1197` (stays) | `run_doctor` prelude (`:1198`) | `run_doctor` prelude (`:1202`), `run_doctor` target resolution (`:1269,:1273`), all 8 check groups (`doctor_check_choices` at `:1097,:1100,:1106,:1113,:1116,:1132,:1150,:1163,:1176,:1178,:1183`; `doctor_check_login_hooks` at `:781,:784,:796,:802,:810,:813,:817`; `doctor_check_autostart` at `:401,:435,:445,:448,:459`; `doctor_check_dotfiles` at `:859,:936,:983,:1039,:1044,:1046,:1056`; `doctor_check_boot` at `:498,:558`) |
-| `update_cmd` | `:1197` (stays) | `run_doctor` prelude (`:1200,:1202`) | `doctor_check_choices` (`:1095,:1173`), `run_doctor` target resolution (`:1267`), `doctor_check_pam` (`:1547`) |
-| `recover_cmd` | `:1197` (stays) | `run_doctor` target resolution (`:1269,:1272,:1275`) | `doctor_check_session`, `doctor_check_login_hooks` (`:701,:735,:741,:754`), `doctor_check_dotfiles` (`:893,:960,:963`) |
-| `real_user` | `:1205` (stays) | `run_doctor` prelude (`:1206`) | `doctor_check_pam` (`:1688,:1735,:1744`) |
-| `home_wait` | `:1208` (stays) | `run_doctor` prelude (`:1208,:1213`) | `run_doctor` prelude (`:1257-1258`), `run_doctor` target resolution (`:1267,:1273,:1275`), all 8 check groups (`doctor_check_choices` at `:1095,:1097,:1100,:1106,:1113,:1116,:1132,:1163,:1173,:1181,:1183`; `doctor_check_login_hooks` at `:714`; `doctor_check_autostart` at `:401,:435,:445,:448,:459`; `doctor_check_dotfiles` at `:859,:903,:933,:983,:1039,:1044,:1046,:1056`; `doctor_check_boot` at `:498,:558`) |
-| `dm_wait` | `:1220` (stays) | `run_doctor` prelude (`:1220,:1256-1258`) | `run_doctor` target resolution (`:1273`), `doctor_check_choices` (`:1097,:1100,:1106,:1113,:1116,:1132,:1163,:1181,:1183`), `doctor_check_session`, `doctor_check_login_hooks` (`:781,:810`), `doctor_check_dotfiles` (`:936,:983`), `doctor_check_pam`, `doctor_check_environment` |
-| `dm_unit_what` | `:1220` (stays) | `run_doctor` prelude (`:1220,:1250-1251`) | `run_doctor` prelude (`:1255`), `doctor_check_boot` (`:482,:484`) |
-| `dm_unit_fix` | `:1220` (stays) | `run_doctor` prelude (`:1220,:1250,:1252`) | `doctor_check_boot` (`:484`) |
-| `enabled_dms` | `:1222` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1222,:1224,:1243`) | `run_doctor` prelude (`:1241,:1246,:1251`), `doctor_check_boot` (`:475-500`) |
-| `dm_state_unreadable` | `:1222` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1222,:1248`) | `doctor_check_boot` (`:504`) |
-| `dm_state_bad` | `:1222` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1222,:1226,:1228,:1230,:1235`) | `doctor_check_boot` (`:474,:476,:478`) |
-| `de` | `:1261` (hoisted in Move 6) | `run_doctor` (`:1261`), `doctor_check_choices` (`:1081`), `run_doctor` target resolution (`:1266`, `${2:-$de}`) | `doctor_check_choices` (`:1153-1157,:1177-1179`), `run_doctor` target resolution (`:1264,:1266,:1270-1271`), `doctor_check_session`, `doctor_check_login_hooks` (`:779,:808`), `doctor_check_autostart` (`:396`), `doctor_check_dotfiles` (`:865,:934`), `doctor_check_pam`, `doctor_check_boot` (`:497`), `doctor_check_environment`, `run_doctor` summary (`:1898`) |
-| `saved_keyring` | `:1261` (hoisted in Move 6) | `run_doctor` (`:1261`), `doctor_check_choices` (`:1083`) | `doctor_check_pam` (`:1648,:1661`) |
-| `choices_no_keyring` | `:1261` (hoisted in Move 6) | `run_doctor` (`:1261`), `doctor_check_choices` (`:1084`) | `doctor_check_pam` (`:1643,:1660`) |
-| `installed_any` | `:1261` (hoisted in Move 6) | `run_doctor` (`:1261`), `doctor_check_choices` (`:1147`) | `doctor_check_choices` (`:1149`), `doctor_check_session` (`:1379`), `doctor_check_login_hooks` (`:710`), `doctor_check_dotfiles` (`:894,:933`) |
-| `saved_de` | `:1264` (stays) | `run_doctor` target resolution (`:1264`) | `run_doctor` target resolution (`:1270`), `doctor_check_pam` (`:1545`) |
-| `fix_de_arg` | `:1267` (stays) | `run_doctor` target resolution (`:1267,:1271`) | `run_doctor` target resolution (`:1272-1273`), `doctor_check_login_hooks` (`:781,:810`), `doctor_check_dotfiles` (`:936,:983`), `doctor_check_pam`, `doctor_check_boot` (`:498,:558`), `doctor_check_environment` |
-| `refresh_cmd` | `:1267` (stays) | `run_doctor` target resolution (`:1267,:1273`) | `doctor_check_session` (`:1482`), `doctor_check_dotfiles` (`:887`) |
-| `template` | `:1276` (stays) | `run_doctor` target resolution (`:1276`), `doctor_check_session` (`:1278`) | `doctor_check_session`, `doctor_check_dotfiles` (`:868,:870`) |
-| `expected_mode` | `:1276` (stays) | `run_doctor` target resolution (`:1276`), `doctor_check_session` (`:1281,:1284`) | `doctor_check_session` (`:1299,:1336`), `doctor_check_autostart` (`:396,:439`), `doctor_check_environment` (`:140,:162`) |
-| `active_launcher` | `:1276` (stays) | `run_doctor` target resolution (`:1276`), `doctor_check_session` (`:1317,:1334,:1359,:1370,:1401,:1431`) | `doctor_check_session`, `doctor_check_autostart` (`:396,:439`), `doctor_check_dotfiles` (`:868-869`), `doctor_check_environment` (`:152,:162`) |
-| `wl` | `:1298` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:1276` as `$HOME/.wayland-session`) | `doctor_check_session`, `doctor_check_environment` (`:152`) |
-| `xi` | `:1298` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:1276` as `$HOME/.xinitrc`) | `doctor_check_session`, `doctor_check_autostart` (`:439`), `doctor_check_environment` (`:162`) |
-| `pam_expected` | `:1494` (**hoist in Move 8**) | `doctor_check_pam` (`:1505,:1507`) | `doctor_check_pam`, `doctor_check_boot` (`:561,:573`) |
-| `keyring_configured` | `:1494` (**hoist in Move 8**) | `doctor_check_pam` (`:1620,:1626`) | `doctor_check_pam` (`:1640,:1643`), `doctor_check_boot` (`:561,:573`) |
+| `json_mode` | `:1208` (stays) | `run_doctor` prelude (`:1208-1209`) | `run_doctor` prelude (`:1226`), all 8 check groups, `run_doctor` summary (`:1898`) |
+| `LC_ALL` | `:1212` (`LC_ALL=C`, stays) | `run_doctor` prelude (`:1212`) | Inherited via dynamic scope by all 8 check groups and helpers (`doctor_check_login_hooks` also prefixes `LC_ALL=C` at `:709`) |
+| `issues` | `:1212` (stays) | `run_doctor` prelude (`:1212,:1227`), `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` (all groups except warn-only `doctor_check_environment`) | Same writers (`issues=$((issues + 1))`), `run_doctor` summary (`:1888-1928`) |
+| `warnings` | `:1212` (stays) | `run_doctor` prelude (`:1212`), all 8 check groups | All 8 check groups (`warnings=$((warnings + 1))`), `run_doctor` summary (`:1888-1914`) |
+| `diag_msg` | `:1212` (stays; scratch buffer) | `run_doctor` prelude (`:1212`), all 8 check groups | All 8 check groups (consumed immediately by `diag_record_check`; never passed across groups) |
+| `install_cmd` | `:1213` (stays) | `run_doctor` prelude (`:1214`) | `run_doctor` prelude (`:1218`), `run_doctor` target resolution (`:1285,:1289`), all 8 check groups (`doctor_check_choices` at `:1113,:1116,:1122,:1129,:1132,:1148,:1166,:1179,:1192,:1194,:1199`; `doctor_check_login_hooks` at `:797,:800,:812,:818,:826,:829,:833`; `doctor_check_autostart` at `:411,:450,:455,:458,:472,:474`; `doctor_check_dotfiles` at `:875,:952,:999,:1055,:1060,:1062,:1072`; `doctor_check_boot` at `:514,:574`) |
+| `update_cmd` | `:1213` (stays) | `run_doctor` prelude (`:1216,:1218`) | `doctor_check_choices` (`:1111,:1189`), `run_doctor` target resolution (`:1283`), `doctor_check_pam` (`:1563`) |
+| `recover_cmd` | `:1213` (stays) | `run_doctor` target resolution (`:1285,:1288,:1291`) | `doctor_check_session`, `doctor_check_login_hooks` (`:717,:751,:757,:770`), `doctor_check_dotfiles` (`:909,:976,:979`) |
+| `real_user` | `:1221` (stays) | `run_doctor` prelude (`:1222`) | `doctor_check_pam` (`:1704,:1751,:1760`) |
+| `home_wait` | `:1224` (stays) | `run_doctor` prelude (`:1224,:1229`) | `run_doctor` prelude (`:1273-1274`), `run_doctor` target resolution (`:1283,:1289,:1291`), all 8 check groups (`doctor_check_choices` at `:1111,:1113,:1116,:1122,:1129,:1132,:1148,:1179,:1189,:1197,:1199`; `doctor_check_login_hooks` at `:730`; `doctor_check_autostart` at `:411,:450,:455,:458,:472,:474`; `doctor_check_dotfiles` at `:875,:919,:949,:999,:1055,:1060,:1062,:1072`; `doctor_check_boot` at `:514,:574`) |
+| `dm_wait` | `:1236` (stays) | `run_doctor` prelude (`:1236,:1272-1274`) | `run_doctor` target resolution (`:1289`), `doctor_check_choices` (`:1113,:1116,:1122,:1129,:1132,:1148,:1179,:1197,:1199`), `doctor_check_session`, `doctor_check_login_hooks` (`:797,:826`), `doctor_check_dotfiles` (`:952,:999`), `doctor_check_pam`, `doctor_check_environment` |
+| `dm_unit_what` | `:1236` (stays) | `run_doctor` prelude (`:1236,:1266-1267`) | `run_doctor` prelude (`:1271`), `doctor_check_boot` (`:498,:500`) |
+| `dm_unit_fix` | `:1236` (stays) | `run_doctor` prelude (`:1236,:1266,:1268`) | `doctor_check_boot` (`:500`) |
+| `enabled_dms` | `:1238` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1238,:1240,:1259`) | `run_doctor` prelude (`:1257,:1262,:1267`), `doctor_check_boot` (`:491-516`) |
+| `dm_state_unreadable` | `:1238` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1238,:1264`) | `doctor_check_boot` (`:520`) |
+| `dm_state_bad` | `:1238` (stays, under `command -v systemctl`) | `run_doctor` prelude (`:1238,:1242,:1244,:1246,:1251`) | `doctor_check_boot` (`:490,:492,:494`) |
+| `de` | `:1277` (hoisted in Move 6) | `run_doctor` (`:1277`), `doctor_check_choices` (`:1097`), `run_doctor` target resolution (`:1282`, `${2:-$de}`) | `doctor_check_choices` (`:1169-1173,:1193-1195`), `run_doctor` target resolution (`:1280,:1282,:1286-1287`), `doctor_check_session`, `doctor_check_login_hooks` (`:795,:824`), `doctor_check_autostart` (`:406`), `doctor_check_dotfiles` (`:881,:950`), `doctor_check_pam`, `doctor_check_boot` (`:513`), `doctor_check_environment`, `run_doctor` summary (`:1915`) |
+| `saved_keyring` | `:1277` (hoisted in Move 6) | `run_doctor` (`:1277`), `doctor_check_choices` (`:1099`) | `doctor_check_pam` (`:1664,:1677`) |
+| `choices_no_keyring` | `:1277` (hoisted in Move 6) | `run_doctor` (`:1277`), `doctor_check_choices` (`:1100`) | `doctor_check_pam` (`:1659,:1676`) |
+| `installed_any` | `:1277` (hoisted in Move 6) | `run_doctor` (`:1277`), `doctor_check_choices` (`:1163`) | `doctor_check_choices` (`:1165`), `doctor_check_session` (`:1395`), `doctor_check_login_hooks` (`:726`), `doctor_check_dotfiles` (`:910,:949`) |
+| `saved_de` | `:1280` (stays) | `run_doctor` target resolution (`:1280`) | `run_doctor` target resolution (`:1286`), `doctor_check_pam` (`:1561`) |
+| `fix_de_arg` | `:1283` (stays) | `run_doctor` target resolution (`:1283,:1287`) | `run_doctor` target resolution (`:1288-1289`), `doctor_check_login_hooks` (`:797,:826`), `doctor_check_dotfiles` (`:952,:999`), `doctor_check_pam`, `doctor_check_boot` (`:514,:574`), `doctor_check_environment` |
+| `refresh_cmd` | `:1283` (stays) | `run_doctor` target resolution (`:1283,:1289`) | `doctor_check_session` (`:1498`), `doctor_check_dotfiles` (`:903`) |
+| `template` | `:1292` (stays) | `run_doctor` target resolution (`:1292`), `doctor_check_session` (`:1294`) | `doctor_check_session`, `doctor_check_dotfiles` (`:884,:886`) |
+| `expected_mode` | `:1292` (stays) | `run_doctor` target resolution (`:1292`), `doctor_check_session` (`:1297,:1300`) | `doctor_check_session` (`:1315,:1352`), `doctor_check_autostart` (`:406,:454`), `doctor_check_environment` (`:150,:172`) |
+| `active_launcher` | `:1292` (stays) | `run_doctor` target resolution (`:1292`), `doctor_check_session` (`:1333,:1350,:1375,:1386,:1417,:1447`) | `doctor_check_session`, `doctor_check_autostart` (`:406,:454`), `doctor_check_dotfiles` (`:884-885`), `doctor_check_environment` (`:162,:172`) |
+| `wl` | `:1314` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:1292` as `$HOME/.wayland-session`) | `doctor_check_session`, `doctor_check_environment` (`:162`) |
+| `xi` | `:1314` (**hoist in Move 7**) | `run_doctor` target resolution (hoisted beside `:1292` as `$HOME/.xinitrc`) | `doctor_check_session`, `doctor_check_autostart` (`:454`), `doctor_check_environment` (`:172`) |
+| `pam_expected` | `:1510` (**hoist in Move 8**) | `doctor_check_pam` (`:1521,:1523`) | `doctor_check_pam`, `doctor_check_boot` (`:577,:589`) |
+| `keyring_configured` | `:1510` (**hoist in Move 8**) | `doctor_check_pam` (`:1636,:1642`) | `doctor_check_pam` (`:1656,:1659`), `doctor_check_boot` (`:577,:589`) |
 
 - **Single-group locals not hoisted to `run_doctor`:**
-  - `builtin_backend` (`:1494`) is written at `:1495` and read only inside `doctor_check_pam`
-    (`:1499-1661`), so it stays `local` inside `doctor_check_pam`.
-  - `auto_state` (`:516`) and `auto_needs_root` (`:517`) are written in the `Autologin` block
-    (`:516-566`) and read only inside `doctor_check_boot` (`:553-612`, including
-    `Return to shell` at `:612`), so both stay `local` inside `doctor_check_boot` (hoist them
+  - `builtin_backend` (`:1510`) is written at `:1511` and read only inside `doctor_check_pam`
+    (`:1515-1677`), so it stays `local` inside `doctor_check_pam`.
+  - `auto_state` (`:532`) and `auto_needs_root` (`:533`) are written in the `Autologin` block
+    (`:532-582`) and read only inside `doctor_check_boot` (`:569-628`, including
+    `Return to shell` at `:628`), so both stay `local` inside `doctor_check_boot` (hoist them
     only if `Return to shell` is later split out of `doctor_check_boot`).
   - Prelude scratch locals (`home_reason`, `dm_unmask`, `dm_record_blocks`, `dm_unit`,
     `dm_state_content`, `dm_state_dir`, `dm_short`) and summary scratch locals (`summary_msg`,
@@ -1159,7 +1159,7 @@ re-check them before each later move (every earlier extraction inserts a functio
     (`$2 == 1`), it prints the dry-run header, `copy_dotfiles ... 1`, pending `.lightxdm-new`
     removals, pause-marker removal, attempt-counter clearing and `apply_shell_hook ... 1`.
   - `run_resume_autostart` never runs `sudo` (`run_install_mode` refuses `EUID -eq 0` on live runs,
-    `install.sh:1583-1586`). In preview (`$1 == 1`), it prints `TTY1 auto-start is not paused (...)`
+    `install.sh:1674-1677`). In preview (`$1 == 1`), it prints `TTY1 auto-start is not paused (...)`
     (`lib/repair.sh:239`) when no pause marker exists, or `Remove auto-start pause marker:`
     (`lib/repair.sh:255`) and the `Clear crash-loop attempt counter:` lines (`lib/repair.sh:91`,
     `:98`) from `clear_launch_attempt_counters 1` (`lib/repair.sh:261`); it changes no dotfile.
@@ -1226,7 +1226,7 @@ the final `run_doctor` verification (`:859-862`, 4 lines), shrinking `run_fix` f
   or phase immediately before `run_fix` (moving the block unchanged except for dropping `local` on
   shared outputs hoisted into `run_fix`), hoist its shared outputs into `run_fix` with their exact
   current initializers, and call every phase as `phase || return $?`.
-  - **`|| return $?` and `set -e` contract:** In production (`install.sh:1608`), `run_install_mode`
+  - **`|| return $?` and `set -e` contract:** In production (`install.sh:1699`), `run_install_mode`
     invokes `run_fix "$de" "$dry_run" "$non_interactive" || mode_rc=$?`. Being on the left-hand side
     of `||` disables `set -e` for the entire dynamic extent of `run_fix` and every function it calls,
     so a bare phase call that returns non-zero would silently fall through into `sudo` or live
@@ -1234,7 +1234,7 @@ the final `run_doctor` verification (`:859-862`, 4 lines), shrinking `run_fix` f
     failure immediately (preserving `xauth_lock_rc` from `fix_apply_xauthority` at `:787` as well as
     `return 1` exits), and also keeps `set -e` uniformly off inside every phase when direct-source
     tests call `run_fix` under `install.sh:7`'s `set -e` (`run_fix_unowned_cmd` in
-    `tests/cases/home-files.sh:4278`). Wrap `fix_print_plan` in
+    `tests/cases/home-files.sh:4591`). Wrap `fix_print_plan` in
     `if [[ $preview -eq 1 ]]; then fix_print_plan || return $?; return 0; fi` (matching
     `status_print_json`) and keep `if [[ $shared_login -eq 1 ]]; then fix_inspect_systemd_state || return $?; fi`
     in `run_fix` (see lint suppressions below).
@@ -1245,7 +1245,7 @@ the final `run_doctor` verification (`:859-862`, 4 lines), shrinking `run_fix` f
     `[[ -n "$xauth_advice" ]] && log ...` (`:746`, `:805`), which exits `1` whenever
     `xauth_has_unrepairable=1` and `check_xauthority` leaves `xauth_advice` empty — and `:802-806`
     is the final statement of `fix_apply_xauthority`. Ending `fix_report_xauthority_advice` with an
-    explicit `return 0` (matching `doctor_check_boot` in `lib/doctor.sh:617`) guarantees a `0` exit
+    explicit `return 0` (matching `doctor_check_boot` in `lib/doctor.sh:633`) guarantees a `0` exit
     on empty advice or `xauth_has_unrepairable=0` at all three call sites and on
     `fix_apply_xauthority`'s fall-through tail.
   - **Reused-name scratch locals:** Five non-shared scratch variables declared in one inspector are
@@ -2681,10 +2681,10 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 #### `install_main` option parsing (extracted)
 
-- **Layout:** `install_main` opens with 56 `local` lines (`install.sh:2094-2150`, declaring 64
+- **Layout:** `install_main` opens with 56 `local` lines (`install.sh:2185-2241`, declaring 64
   variables): the 37 option variables `parse_install_args` sets directly, `seen_opts` (populated
   through `record_seen_opt`), `usage`, `argument_count=$#`, mode/install state, the five
-  hoisted shell-hook summary locals, and the `run_install_mode` hand-off locals (`:2149-2150`, including `mode_cmd`). It then calls `parse_install_args "$@"` (`install.sh:686-1139`),
+  hoisted shell-hook summary locals, and the `run_install_mode` hand-off locals (`:2240-2241`, including `mode_cmd`). It then calls `parse_install_args "$@"` (`install.sh:708-1161`),
   which holds the `while [[ $# -gt 0 ]]; case "$1"` loop of 452 lines (including the `--help`
   heredoc) and calls `record_seen_opt "$opt"` after `esac`. Post-parse validation follows
   (`--set-owner` argument count, `--json` and `--gpg-ssh` pairings). After the parse,
@@ -2786,15 +2786,15 @@ Function ranges are named by first..last function as they stand in `install.sh` 
 
 Status: all six moves are complete — `lib/verify-session.sh` (see
 [`lib/verify-session.sh`](#libverify-sessionsh-extracted-session-and-keyring-verification) above),
-`resolve_install_desktop` (`install.sh:1143-1196`), `print_install_summary` (`install.sh:1200-1302`),
-`apply_install` (`install.sh:1306-1480`), the option-allowlist pre-move (`record_seen_opt`
-`:655-663`, `only_options_seen` `:666-682`, `seen_opts` at `:2110`, guards `:1487`..`:2012`), and
-`run_install_mode` (`install.sh:1485-2091`, dispatched in `install_main` at `:2187-2235`).
+`resolve_install_desktop` (`install.sh:1165-1218`), `print_install_summary` (`install.sh:1222-1393`),
+`apply_install` (`install.sh:1397-1571`), the option-allowlist pre-move (`record_seen_opt`
+`:677-685`, `only_options_seen` `:688-704`, `seen_opts` at `:2201`, guards `:1578`..`:2103`), and
+`run_install_mode` (`install.sh:1576-2182`, dispatched in `install_main` at `:2278-2326`).
 Function ranges and line numbers below are from the 2,523-line `install.sh` (where
-`record_seen_opt` spans `:655-663`, `only_options_seen` spans `:666-682`, `parse_install_args`
-spans `:686-1139`, `resolve_install_desktop` spans `:1143-1196`, `print_install_summary` spans
-`:1200-1302`, `apply_install` spans `:1306-1480`, `run_install_mode` spans `:1485-2091`, and
-`install_main` spans `:2093-2516`).
+`record_seen_opt` spans `:677-685`, `only_options_seen` spans `:688-704`, `parse_install_args`
+spans `:708-1161`, `resolve_install_desktop` spans `:1165-1218`, `print_install_summary` spans
+`:1222-1393`, `apply_install` spans `:1397-1571`, `run_install_mode` spans `:1576-2182`, and
+`install_main` spans `:2184-2630`).
 
 Wave 6 extracts the session-verification seam that Wave 5 marked as a later candidate into
 `lib/verify-session.sh` (extracted above), splits the originally 1,061-line `install_main` into
@@ -2805,7 +2805,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 - **Rules carried from Waves 1–5:** each `lib/` module holds functions only, moved unchanged, and
   its `. "$(dirname "${BASH_SOURCE[0]}")/lib/<area>.sh"` line goes where its first run stood.
   Top-level constants and state (including `DESKTOP_USER=""` with its comment at `install.sh:46-47`,
-  `SHELL_HOOK_{BEGIN,END}` at `:258-259`, `GPG_CONF_{BEGIN,END}` at `:383-384`,
+  `SHELL_HOOK_{BEGIN,END}` at `:280-281`, `GPG_CONF_{BEGIN,END}` at `:405-406`,
   `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, and `GNOME_PAM_ENV_LINE`)
   stay in `install.sh`. All top-level sourcing
   still finishes before `main "$@"` runs.
@@ -2818,36 +2818,36 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   `### lib/` heading for an untracked module and fails once the file is tracked if any of those
   lists miss it.
 - **Whole-file `$EUID` check:** every remaining `$EUID` comparison in `install.sh` lies inside
-  `run_install_mode` (`:1568`, `:1583`, `:1603`, `:1622`, `:1627`, `:1677`, `:1708`, `:1734`,
-  `:1867`, `:1950`, `:1971`, `:1987`, `:2002`, `:2017`) and `install_main` (`:2350`). Neither
+  `run_install_mode` (`:1659`, `:1674`, `:1694`, `:1713`, `:1718`, `:1768`, `:1799`, `:1825`,
+  `:1958`, `:2041`, `:2062`, `:2078`, `:2093`, `:2108`) and `install_main` (`:2461`). Neither
   `lib/verify-session.sh`'s range, `resolve_install_desktop`, `print_install_summary`,
   `apply_install`, the fenced-block helpers, the `~/.config/lightxdm/` config helpers
-  (`lightxdm_config_file_path`..`apply_session_journal`, `:390-642`), nor the
-  `record_seen_opt`/`only_options_seen` helpers (`:655-682`) compare `$EUID`.
+  (`lightxdm_config_file_path`..`apply_session_journal`, `:412-664`), nor the
+  `record_seen_opt`/`only_options_seen` helpers (`:677-704`) compare `$EUID`.
   Keeping the four `install_main` phases in `install.sh` keeps all fifteen comparisons in
-  `install.sh` so `set_owner_cli_case` (`tests/cases/packages.sh:6748,6794`) needs no fixture
+  `install.sh` so `set_owner_cli_case` (`tests/cases/packages.sh:7192,7247`) needs no fixture
   change.
 - **Order:** (1) `lib/verify-session.sh` first (extracted) — removes ~340 lines from `install.sh`
   with zero `$EUID` or dynamic-scope risk before touching `install_main`. (2)
-  `resolve_install_desktop` (extracted, `:1143-1196`) — smallest `install_main` phase (52-line body
+  `resolve_install_desktop` (extracted, `:1165-1218`) — smallest `install_main` phase (52-line body
   moved unchanged from pre-Move-2 `:1458-1509`, one caller-scoped variable `de`). (3)
-  `print_install_summary` (extracted, `:1200-1302`) — read-only tail phase (originally 76-line body
+  `print_install_summary` (extracted, `:1222-1393`) — read-only tail phase (originally 76-line body
   moved unchanged from pre-Move-3 `:1709-1725` and `:1745-1803`, now 101 lines after adding
   `autostart_delay` summary output), leaving the live-apply block contiguous for step 4. (4)
-  `apply_install` (extracted, `:1306-1480`) — contiguous live-apply and `EXIT`-trap block
+  `apply_install` (extracted, `:1397-1571`) — contiguous live-apply and `EXIT`-trap block
   (originally 153-line body moved from pre-Move-4 `:1655-1807`, now 173 lines after adding
   `write_install_pending`, `apply_autostart_delay`, `apply_crash_window` and `apply_session_journal`,
-  with the five shell-hook summary locals hoisted into `install_main` at `:2148`). (5)
-  **Option-allowlist pre-move** (done, `record_seen_opt` `:655-663`, `only_options_seen` `:666-682`)
-  — records each seen option once in `install_main`'s `seen_opts` array (`:2110`) inside
-  `parse_install_args` (`:686-1139`, `local opt="$1"` at `:688`, `record_seen_opt "$opt"` at
-  `:1137`) and replaced the 15 hand-kept exclusion lists (now 17 guards across `:1487`..`:2012`
-  with `--resume-autostart` at `:1578` and `--crash-window` at `:1997`) with
+  with the five shell-hook summary locals hoisted into `install_main` at `:2239`). (5)
+  **Option-allowlist pre-move** (done, `record_seen_opt` `:677-685`, `only_options_seen` `:688-704`)
+  — records each seen option once in `install_main`'s `seen_opts` array (`:2201`) inside
+  `parse_install_args` (`:708-1161`, `local opt="$1"` at `:710`, `record_seen_opt "$opt"` at
+  `:1159`) and replaced the 15 hand-kept exclusion lists (now 17 guards across `:1578`..`:2103`
+  with `--resume-autostart` at `:1669` and `--crash-window` at `:2088`) with
   `only_options_seen <allowed...>` in the same branch order with the same refusal messages
   (shrinking the mode block from 559 to 522 lines at the time of the move). (6) `run_install_mode`
-  last (extracted, `:1485-2091`, 607 lines moved from pre-Move-6 `:1574-2212` [639 lines], 14
+  last (extracted, `:1576-2182`, 607 lines moved from pre-Move-6 `:1574-2212` [639 lines], 14
   `$EUID` checks, 0/1/2 return-code protocol with fail-closed `*)` guard and recursive `--update`/`--guided` hand-off in
-  `install_main` at `:2187-2235`).
+  `install_main` at `:2278-2326`).
 - **Expected lint suppressions:**
   - `lib/verify-session.sh`: **one new** standalone suppression — `# shellcheck disable=SC2034` on
     `local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""`
@@ -2858,186 +2858,186 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   - Named phases and allowlist helpers in `install.sh`: **zero new** suppressions, because
     `shellcheck -x -a install.sh` sees `main`, `install_main`, the allowlist helpers and all five
     phase functions in one file. The five existing inline directives in `install_main`,
-    `run_install_mode` and `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:2125`,
-    stays in `install_main`), `SC2034` on `local INSTALL_PENDING_*` (`:1633`, moved with
-    `run_install_mode`), `SC2088` on `manual_start="~/.wayland-session"` (`:2501`, stays in
-    `install_main`), `SC2154` on the `EXIT` trap (`:1310`, in `apply_install`), and `SC2088` on
-    `shell_profile="~/.profile"` (`:1423`, in `apply_install`).
+    `run_install_mode` and `apply_install` stay intact: `SC2034` on `local -A gpg_edit` (`:2216`,
+    stays in `install_main`), `SC2034` on `local INSTALL_PENDING_*` (`:1724`, moved with
+    `run_install_mode`), `SC2088` on `manual_start="~/.wayland-session"` (`:2615`, stays in
+    `install_main`), `SC2154` on the `EXIT` trap (`:1401`, in `apply_install`), and `SC2088` on
+    `shell_profile="~/.profile"` (`:1514`, in `apply_install`).
 
 #### Named `install_main` phases (kept in `install.sh`)
 
 - **Why kept in `install.sh`:** (1) All fifteen `$EUID` comparisons remaining in `install.sh`
-  (`:1568`, `:1583`, `:1603`, `:1622`, `:1627`, `:1677`, `:1708`, `:1734`, `:1867`, `:1950`,
-  `:1971`, `:1987`, `:2002`, `:2017`, `:2350`) sit inside `run_install_mode` (fourteen) and
-  `install_main` (the fifteenth at `:2350` in the live elevation check).
-  `set_owner_cli_case` (`tests/cases/packages.sh:6748,6794`) patches `$EUID` by text only in
+  (`:1659`, `:1674`, `:1694`, `:1713`, `:1718`, `:1768`, `:1799`, `:1825`, `:1958`, `:2041`,
+  `:2062`, `:2078`, `:2093`, `:2108`, `:2461`) sit inside `run_install_mode` (fourteen) and
+  `install_main` (the fifteenth at `:2461` in the live elevation check).
+  `set_owner_cli_case` (`tests/cases/packages.sh:7192,7247`) patches `$EUID` by text only in
   `install.sh` and `lib/owner.sh` and symlinks every other `lib/*.sh`; keeping the phases in
   `install.sh` keeps every installer `$EUID` check in the patched files with no fixture change. (2)
-  Under the same dynamic-scope contract as `parse_install_args` (`install.sh:686-1139`, see
+  Under the same dynamic-scope contract as `parse_install_args` (`install.sh:708-1161`, see
   [Wave 5 (complete)](#wave-5-complete)), all four phases and the allowlist helpers read and write
-  `install_main`'s locals (`:2094-2150`, `:2268`, `:2496`) and `main`'s locals (`:647`:
+  `install_main`'s locals (`:2185-2241`, `:2368`, `:2610`) and `main`'s locals (`:669`:
   `install_uid`, `shared_login`, `claim_owner`, `claim_pending`, `sudo_ready`). Keeping them in
   `install.sh` lets `shellcheck -x -a install.sh` see declarations and uses in one file with zero
   new suppressions, instead of dozens of standalone `SC2154`/`SC2034` directives in a `lib/`
   module. The allowlist helpers sit right before `parse_install_args` (`record_seen_opt` at
-  `:655-663`, `only_options_seen` at `:666-682`) and the phases sit right after `parse_install_args`
-  and before `install_main` (`resolve_install_desktop` at `:1143-1196`, `print_install_summary` at
-  `:1200-1302`, `apply_install` at `:1306-1480`, and `run_install_mode` at `:1485-2091`).
-- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:2094-2147`,
-  including `local -a seen_opts=()` at `:2110`), `real_user` (`:2268`),
-  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2496`), plus the phase hand-off
+  `:677-685`, `only_options_seen` at `:688-704`) and the phases sit right after `parse_install_args`
+  and before `install_main` (`resolve_install_desktop` at `:1165-1218`, `print_install_summary` at
+  `:1222-1393`, `apply_install` at `:1397-1571`, and `run_install_mode` at `:1576-2182`).
+- **Dynamic-scope contract:** `install_main` keeps declaring the option/mode locals (`:2185-2238`,
+  including `local -a seen_opts=()` at `:2201`), `real_user` (`:2368`),
+  `template`/`is_wayland`/`session_dotfile`/`manual_start` (`:2610`), plus the phase hand-off
   locals: `login_shell=""`, `shell_profile=""`, `shell_hint=""`, `SHELL_HOOK_STATUS_STATE=""`,
-  `SHELL_HOOK_STATUS_TEXT=""` (at `:2148`, hoisted from pre-Move-4 `:1708-1710` so `apply_install`'s
+  `SHELL_HOOK_STATUS_TEXT=""` (at `:2239`, hoisted from pre-Move-4 `:1708-1710` so `apply_install`'s
   writes survive to `print_install_summary`), `mode_rc=0`, `mode_dispatch=0`, `saved_args=()`,
-  `update_dotfile_action=""` (at `:2149`), and `mode_cmd=()` (at `:2150`, for `run_install_mode`). None of the phase or allowlist
+  `update_dotfile_action=""` (at `:2240`), and `mode_cmd=()` (at `:2241`, for `run_install_mode`). None of the phase or allowlist
   functions declares any of those shared variables `local`; each declares only its own scratch
   locals.
 - **Option allowlists pre-move (done, before `run_install_mode`):** seventeen mode guards now in
-  `run_install_mode` (`:1487`, `:1501`, `:1525`, `:1539`, `:1553`, `:1578`, `:1593`, `:1613`,
-  `:1753`, `:1779`, `:1832`, `:1856`, `:1945`, `:1966`, `:1982`, `:1997`, `:2012`; pre-Move-5
-  `:1392`..`:1877`, plus `--resume-autostart` at `:1578` and `--crash-window` at `:1997`) previously
+  `run_install_mode` (`:1578`, `:1592`, `:1616`, `:1630`, `:1644`, `:1669`, `:1684`, `:1704`,
+  `:1844`, `:1870`, `:1923`, `:1947`, `:2036`, `:2057`, `:2073`, `:2088`, `:2103`; pre-Move-5
+  `:1392`..`:1877`, plus `--resume-autostart` at `:1669` and `--crash-window` at `:2088`) previously
   repeated hand-kept exclusion lists of 10–32 variables, so every new option (most recently
   `-n "$autostart_delay" || -n "$session_journal"`) had to be pasted into all 15 lists by hand.
   Those 17 guards are now per-mode allowlists:
-  - **Recording & helper contract:** `install_main` declares `local -a seen_opts=()` (`:2110`,
+  - **Recording & helper contract:** `install_main` declares `local -a seen_opts=()` (`:2201`,
     keeping it local so recursive `install_main "${saved_args[@]}"` in `--update` starts with an
-    empty array). `parse_install_args` (`:686-1139`) captures `local opt="$1"` (`:688`) before
-    `case "$1" in` and calls `record_seen_opt "$opt"` (`:1137`) once right after `esac` — early-exit
+    empty array). `parse_install_args` (`:708-1161`) captures `local opt="$1"` (`:710`) before
+    `case "$1" in` and calls `record_seen_opt "$opt"` (`:1159`) once right after `esac` — early-exit
     arms (`-h | --help`, `*`, missing or invalid option values, `--autologin`+`--password-login`)
     never reach it, every valid option arm is recorded automatically without per-arm boilerplate,
-    and `record_seen_opt` (`:655-663`) deduplicates entries so repeated allowed flags (such as
+    and `record_seen_opt` (`:677-685`) deduplicates entries so repeated allowed flags (such as
     `--update --update --dry-run --dry-run --non-interactive --non-interactive` in
-    `tests/cases/packages.sh:2835`) keep passing. `record_seen_opt` (`:654-662`) and
-    `only_options_seen` (`:665-681`) live outside `parse_install_args` (right before it in
+    `tests/cases/packages.sh:3249`) keep passing. `record_seen_opt` (`:677-685`) and
+    `only_options_seen` (`:688-704`) live outside `parse_install_args` (right before it in
     `install.sh`, zero `$EUID` checks, zero new ShellCheck suppressions) so the three `awk` scrapers
-    for `parse_install_args()` in `tests/cases/cli.sh:6867-6932`, `tests/cases/completions.sh:49-82`,
-    and `tests/cases/cli.sh:8162-8231` (`exclusive_mode_verdicts_case`) see the same `case_depth`
+    for `parse_install_args()` in `tests/cases/cli.sh:6754-6819`, `tests/cases/completions.sh:49-82`,
+    and `tests/cases/cli.sh:8049-8118` (`exclusive_mode_verdicts_case`) see the same `case_depth`
     and option arms. `only_options_seen <allowed...>` returns `0` iff every element of `seen_opts`
     matches one of its arguments.
   - **Allowlists (exact same branch order, exact same refusal messages):**
-    - `--status` (`:1487`): `! only_options_seen --status --json`
-    - `--list-sessions` (`:1501`): `! only_options_seen --list-sessions --json`
-    - `--preflight` (`:1525`): `! only_options_seen --preflight --json`
-    - `--doctor` (`:1539`): `! only_options_seen --doctor --json`
-    - `--recover` (`:1553`): `! only_options_seen --recover --dry-run --de --setup-shell`
-    - `--resume-autostart` (`:1578`): `! only_options_seen --resume-autostart --dry-run`
-    - `--fix` (`:1593`): `! only_options_seen --fix --dry-run --non-interactive --de`
-    - `--update` (`:1613`): `! only_options_seen --update --dry-run --non-interactive --dotfile-updates`
-    - `--login-mode` (`:1753`): `! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring`
-    - `--dotfile-updates` (`:1779`): `! only_options_seen --dotfile-updates --dry-run`
-    - `--pam-only` (`:1832`): `! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule`
-    - `--init-template` (`:1856`): `! only_options_seen --init-template --de --wayland --uwsm --from-session`
-    - standalone `--setup-shell` (`:1945`, `de_specified == 0`): `! only_options_seen --setup-shell --dry-run`
-    - standalone `--setup-gpg` (`:1966`, `de_specified == 0`): `! only_options_seen --setup-gpg --gpg-ssh --gpg-replace-pinentry --dry-run`
-    - standalone `--autostart-delay` (`:1982`, `de_specified == 0`): `! only_options_seen --autostart-delay --dry-run`
-    - standalone `--crash-window` (`:1997`, `de_specified == 0`): `! only_options_seen --crash-window --dry-run`
-    - standalone `--session-journal` (`:2012`, `de_specified == 0`): `! only_options_seen --session-journal --dry-run`
-  - **Untouched guards:** the six `argument_count`-checked modes (`--set-owner` `:2155` in
-    `install_main`, `--shell-snippet` `:1515`, `--check-keyring` `:1673`, `--verify-session`
-    `:1704`, `--session-log` `:1730`, `--guided` `:1744`) keep their `argument_count` guards — they
+    - `--status` (`:1578`): `! only_options_seen --status --json`
+    - `--list-sessions` (`:1592`): `! only_options_seen --list-sessions --json`
+    - `--preflight` (`:1616`): `! only_options_seen --preflight --json`
+    - `--doctor` (`:1630`): `! only_options_seen --doctor --json`
+    - `--recover` (`:1644`): `! only_options_seen --recover --dry-run --de --setup-shell`
+    - `--resume-autostart` (`:1669`): `! only_options_seen --resume-autostart --dry-run`
+    - `--fix` (`:1684`): `! only_options_seen --fix --dry-run --non-interactive --de`
+    - `--update` (`:1704`): `! only_options_seen --update --dry-run --non-interactive --dotfile-updates`
+    - `--login-mode` (`:1844`): `! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring`
+    - `--dotfile-updates` (`:1870`): `! only_options_seen --dotfile-updates --dry-run`
+    - `--pam-only` (`:1923`): `! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule`
+    - `--init-template` (`:1947`): `! only_options_seen --init-template --de --wayland --uwsm --from-session`
+    - standalone `--setup-shell` (`:2036`, `de_specified == 0`): `! only_options_seen --setup-shell --dry-run`
+    - standalone `--setup-gpg` (`:2057`, `de_specified == 0`): `! only_options_seen --setup-gpg --gpg-ssh --gpg-replace-pinentry --dry-run`
+    - standalone `--autostart-delay` (`:2073`, `de_specified == 0`): `! only_options_seen --autostart-delay --dry-run`
+    - standalone `--crash-window` (`:2088`, `de_specified == 0`): `! only_options_seen --crash-window --dry-run`
+    - standalone `--session-journal` (`:2103`, `de_specified == 0`): `! only_options_seen --session-journal --dry-run`
+  - **Untouched guards:** the six `argument_count`-checked modes (`--set-owner` `:2246` in
+    `install_main`, `--shell-snippet` `:1606`, `--check-keyring` `:1764`, `--verify-session`
+    `:1795`, `--session-log` `:1821`, `--guided` `:1835`) keep their `argument_count` guards — they
     already reject any new option automatically and reject duplicate allowed flags (pinned by
-    `tests/cases/packages.sh:6835,6840`, `tests/cases/sessions.sh:4888-4889`,
+    `tests/cases/packages.sh:7290,7293`, `tests/cases/sessions.sh:5426-5427`,
     `tests/cases/verify-session.sh:1271-1272` and
-    `tests/cases/login.sh:97`). `--list-packages` (`:2051-2088`) keeps its targeted guards
-    (`:2052`, `:2057`, `:2062`, `:2067`) so its per-option refusal messages stay verbatim and
-    `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh:4529,4551`) still reaches the
-    built-in desktop check. Post-parse and mode prerequisite checks (`--json` `:2163`, `--gpg-ssh`
-    `:2169`, `--gpg-replace-pinentry` `:2175` in `install_main`; `--sync-env` `:1724`,
-    `--take-pacnew` `:1825` in `run_install_mode`) and per-mode value checks (`--setup-shell remove`
-    in `--recover` `:1558`, `--login-mode autologin` `:1758`, etc.) stay in place.
+    `tests/cases/login.sh:101`). `--list-packages` (`:2142-2179`) keeps its targeted guards
+    (`:2143`, `:2148`, `:2153`, `:2158`) so its per-option refusal messages stay verbatim and
+    `--list-packages --no-packages --de dwm` (`tests/cases/sessions.sh:5110,5121`) still reaches the
+    built-in desktop check. Post-parse and mode prerequisite checks (`--json` `:2254`, `--gpg-ssh`
+    `:2260`, `--gpg-replace-pinentry` `:2266` in `install_main`; `--sync-env` `:1815`,
+    `--take-pacnew` `:1916` in `run_install_mode`) and per-mode value checks (`--setup-shell remove`
+    in `--recover` `:1649`, `--login-mode autologin` `:1849`, etc.) stay in place.
   - **Preserved-message contract (pinning refusal rows):** keeping the exact branch order and
     verbatim `log` strings preserves every test-pinned message and multi-mode precedence rule:
     - `--status` (`--status cannot be combined with any other option.`): `tests/cases/cli.sh:1159`,
-      `:3874`, `:6945`, `:6984` (precedence over later modes at `:6983-6985`);
-      `tests/cases/home-files.sh:2350`, `:5971`; `tests/cases/options-rollback.sh:6302,6351`;
+      `:3874`, `:6832`, `:6871` (precedence over later modes at `:6870-6872`);
+      `tests/cases/home-files.sh:2663`, `:6284`; `tests/cases/options-rollback.sh:6611,6634`;
       `tests/cases/verify-session.sh:1274`.
     - `--list-sessions` (`--list-sessions cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:2833`, `:3874`, `:6946`, `:6987` (precedence at `:6986-6988`);
-      `tests/cases/home-files.sh:2351`, `:5972`; `tests/cases/options-rollback.sh:6303`.
+      `tests/cases/cli.sh:2833`, `:3874`, `:6833`, `:6874` (precedence at `:6873-6875`);
+      `tests/cases/home-files.sh:2664`, `:6285`; `tests/cases/options-rollback.sh:6612`.
     - `--preflight` (`--preflight cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:6947`, `:6993` (precedence at `:6992-6994`);
-      `tests/cases/home-files.sh:5973`; `tests/cases/options-rollback.sh:6305`.
+      `tests/cases/cli.sh:6834`, `:6880` (precedence at `:6879-6881`);
+      `tests/cases/home-files.sh:6286`; `tests/cases/options-rollback.sh:6614`.
     - `--doctor` (`--doctor cannot be combined with any other option (except --json).`):
-      `tests/cases/cli.sh:6948`; `tests/cases/home-files.sh:2352`, `:5974`;
-      `tests/cases/options-rollback.sh:6306`; `tests/cases/verify-session.sh:1275`.
+      `tests/cases/cli.sh:6835`; `tests/cases/home-files.sh:2665`, `:6287`;
+      `tests/cases/options-rollback.sh:6615`; `tests/cases/verify-session.sh:1275`.
     - `--recover` (`--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>.`):
-      `tests/cases/home-files.sh:5976`; `tests/cases/options-rollback.sh:6308`.
+      `tests/cases/home-files.sh:6289`; `tests/cases/options-rollback.sh:6617`.
     - `--resume-autostart` (`--resume-autostart takes only optional --dry-run.`):
-      `tests/cases/cli-exclusive-mode-verdicts.tsv:25,319,361,403,445,949,968-1009` (`:971` pins
-      `--recover` precedence; `:970,997` pin precedence over `--update` and `--fix`); root-refusal
-      checks in `tests/cases/diagnostics.sh:5617-5661` (live refusal at `:5636`).
+      `tests/cases/cli-exclusive-mode-verdicts.tsv:25,319,361,403,445,949,968-1009` (`:996` pins
+      `--recover` precedence; `:995,997` pin precedence over `--update` and `--fix`); root-refusal
+      checks in `tests/cases/diagnostics.sh:5812-5856` (live refusal at `:5831`).
     - `--fix` (`--fix takes only optional --dry-run, --non-interactive, and --de <id>.`):
-      `tests/cases/home-files.sh:5977`; `tests/cases/options-rollback.sh:6309`.
+      `tests/cases/home-files.sh:6290`; `tests/cases/options-rollback.sh:6618`.
     - `--update` (`--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; ...`):
-      `tests/cases/home-files.sh:2353`, `:5975`; `tests/cases/options-rollback.sh:6307`;
-      `tests/cases/packages.sh:2666,2829,2875` (repeated allowed flags at `:2835`).
+      `tests/cases/home-files.sh:2666`, `:6288`; `tests/cases/options-rollback.sh:6616`;
+      `tests/cases/packages.sh:2745,3242,3288` (repeated allowed flags at `:3249`).
     - `--login-mode` (`--login-mode takes only optional --dry-run, --non-interactive, and (with password) ...`):
-      `tests/cases/home-files.sh:5978`; `tests/cases/options-rollback.sh:6313`.
+      `tests/cases/home-files.sh:6291`; `tests/cases/options-rollback.sh:6622`.
     - `--dotfile-updates` (`--dotfile-updates takes only optional --dry-run.`):
-      `tests/cases/home-files.sh:5979`; `tests/cases/options-rollback.sh:6314`.
+      `tests/cases/home-files.sh:6292`; `tests/cases/options-rollback.sh:6623`.
     - `--pam-only` (`--pam-only changes only $LOGIN_FILE and cannot be combined with ...`):
-      `tests/cases/home-files.sh:2349`, `:5980`; `tests/cases/options-rollback.sh:6315`;
-      `tests/cases/packages.sh:4329`.
+      `tests/cases/home-files.sh:2662`, `:6293`; `tests/cases/options-rollback.sh:6624`;
+      `tests/cases/packages.sh:4788`.
     - `--init-template` (`--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> ...`):
-      `tests/cases/home-files.sh:5981`; `tests/cases/options-rollback.sh:6316`;
-      `tests/cases/sessions.sh:4613,5241,5662,5851`; `tests/cases/uninstall.sh:116`.
+      `tests/cases/home-files.sh:6294`; `tests/cases/options-rollback.sh:6625`;
+      `tests/cases/sessions.sh:5166,5764,6185,6374`; `tests/cases/uninstall.sh:120`.
     - standalone `--setup-shell` (`Standalone --setup-shell takes only optional --dry-run ...`):
-      `tests/cases/home-files.sh:5984`; `tests/cases/options-rollback.sh:6321`;
+      `tests/cases/home-files.sh:6297`; `tests/cases/options-rollback.sh:6630`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:308,933` (precedence over `--autostart-delay`,
       `--crash-window` and `--session-journal`).
     - standalone `--setup-gpg` (`Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run ...`):
-      `tests/cases/home-files.sh:5985`; `tests/cases/options-rollback.sh:6322`;
+      `tests/cases/home-files.sh:6298`; `tests/cases/options-rollback.sh:6631`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:350,934` (precedence over `--autostart-delay`,
       `--crash-window` and `--session-journal`).
     - standalone `--autostart-delay` (`Standalone --autostart-delay takes only optional --dry-run ...`):
-      `tests/cases/home-files.sh:5983`; `tests/cases/options-rollback.sh:6323`;
+      `tests/cases/home-files.sh:6296`; `tests/cases/options-rollback.sh:6632`;
       `tests/cases/cli-exclusive-mode-verdicts.tsv:392,937` (precedence over `--crash-window` and
       `--session-journal`).
     - standalone `--crash-window` (`Standalone --crash-window takes only optional --dry-run ...`):
       `tests/cases/cli-exclusive-mode-verdicts.tsv:14,434,926,939,942-943,950,952` (`:14,926` pin
-      precedence over `--list-packages` without `--de`, `:430,939` pin precedence over
-      `--session-journal`, within the `:901-942` `--crash-window` matrix block); standalone CLI
-      and root-refusal checks in `tests/cases/cli.sh:7648-8062` (`crash_window_cli_case`, root
-      refusal at `:7909,7969`).
+      precedence over `--list-packages` without `--de`, `:434,939` pin precedence over
+      `--session-journal`, within the `:926-967` `--crash-window` matrix block); standalone CLI
+      and root-refusal checks in `tests/cases/cli.sh:7535-7949` (`crash_window_cli_case`, root
+      refusal at `:7796,7804`).
     - standalone `--session-journal` (`Standalone --session-journal takes only optional --dry-run ...`):
-      `tests/cases/options-rollback.sh:6318,6346` (`:6318` pins precedence over `--list-packages`
-      without `--de`, while `:6317` pins `--list-packages --de i3 --session-journal on`).
+      `tests/cases/options-rollback.sh:6627,6629` (`:6627` pins precedence over `--list-packages`
+      without `--de`, while `:6626` pins `--list-packages --de i3 --session-journal on`).
     - All-pairs and adjacent untouched-mode rows that also exercise branch precedence:
-      `tests/cases/cli.sh:6935-7033` (all `parse_install_args` pairs for `--status`,
-      `--list-sessions`, `--preflight`, `--doctor`, including `--gpg-ssh` at `:6978`,
-      `--gpg-replace-pinentry` at `:6981` and `--shell-snippet` at `:6990`),
-      `tests/cases/cli.sh:6775-6782` (`--list-packages` login flags),
-      `tests/cases/home-files.sh:5982` (`--list-packages` + `--autostart-delay`), and
-      `tests/cases/options-rollback.sh:6304,6336-6338,6343,6345,6350` (`--shell-snippet`,
+      `tests/cases/cli.sh:6822-6920` (all `parse_install_args` pairs for `--status`,
+      `--list-sessions`, `--preflight`, `--doctor`, including `--gpg-ssh` at `:6865`,
+      `--gpg-replace-pinentry` at `:6868` and `--shell-snippet` at `:6877`),
+      `tests/cases/cli.sh:6662-6669` (`--list-packages` login flags),
+      `tests/cases/home-files.sh:6295` (`--list-packages` + `--autostart-delay`), and
+      `tests/cases/options-rollback.sh:6613,6619-6621,6626,6628,6633` (`--shell-snippet`,
       `--check-keyring`, `--verify-session`, `--guided`, `--list-packages`, `--set-owner`,
       `--json`).
-- **`run_install_mode` (extracted, `install.sh:1485-2091`; dispatched at `:2187-2235`, 607 lines from
+- **`run_install_mode` (extracted, `install.sh:1576-2182`; dispatched at `:2278-2326`, 607 lines from
   pre-Move-6 `:1574-2212` [639 lines]):** holds the exclusive/standalone modes and
   option-combination checks, keeping exact branch order (from `if [[ $status_only -eq 1 ]]` at
-  `:1486` through the `if [[ $list_only -eq 1 ]]` block ending at `:2088`, then `return 1` at
-  `:2090`). Post-parse `--set-owner` (`:2154-2161`), `--json` (`:2163-2167`), `--gpg-ssh`
-  (`:2169-2173`), `--gpg-replace-pinentry` (`:2175-2179`) and `follow_home_link || true`
-  (`:2183-2185`) stay in `install_main` right before it.
+  `:1577` through the `if [[ $list_only -eq 1 ]]` block ending at `:2179`, then `return 1` at
+  `:2181`). Post-parse `--set-owner` (`:2245-2252`), `--json` (`:2254-2258`), `--gpg-ssh`
+  (`:2260-2264`), `--gpg-replace-pinentry` (`:2266-2270`) and `follow_home_link || true`
+  (`:2274-2276`) stay in `install_main` right before it.
   - **Return-code protocol for "mode handled":** `install_main` calls
-    `run_install_mode || mode_dispatch=$?` (`:2187`) and dispatches on `mode_dispatch`
-    (`:2188-2235`):
-    - `0` (**mode handled**): `install_main` returns `"$mode_rc"` (`:2189-2191`). Each non-recursive
+    `run_install_mode || mode_dispatch=$?` (`:2278`) and dispatches on `mode_dispatch`
+    (`:2279-2326`):
+    - `0` (**mode handled**): `install_main` returns `"$mode_rc"` (`:2280-2282`). Each non-recursive
       exclusive or standalone mode handled directly inside `run_install_mode` (`--shell-snippet`
-      `:1514-1522`, `--preflight` `:1524-1536`, `--doctor` `:1538-1550`, `--recover` `:1552-1575`,
-      `--resume-autostart` `:1577-1590`, `--fix` `:1592-1610`, `--login-mode` `:1752-1776`,
-      `--dotfile-updates` `:1778-1787`, standalone `--setup-shell` `:1944-1957`, standalone
-      `--setup-gpg` `:1965-1979`, standalone `--autostart-delay` `:1981-1994`, standalone
-      `--crash-window` `:1996-2009`, standalone `--session-journal` `:2011-2024`) records its exit
+      `:1605-1613`, `--preflight` `:1615-1627`, `--doctor` `:1629-1641`, `--recover` `:1643-1666`,
+      `--resume-autostart` `:1668-1681`, `--fix` `:1683-1701`, `--login-mode` `:1843-1867`,
+      `--dotfile-updates` `:1869-1878`, standalone `--setup-shell` `:2035-2048`, standalone
+      `--setup-gpg` `:2056-2070`, standalone `--autostart-delay` `:2072-2085`, standalone
+      `--crash-window` `:2087-2100`, standalone `--session-journal` `:2102-2115`) records its exit
       code in `mode_rc` and returns `0`. Modes that already `exit` directly (usage errors,
-      `--check-keyring` `:1672-1694`, `--verify-session` `:1695-1723`, `--session-log` `:1729-1741`,
-      `--list-packages` `:2051-2088`) keep `exit` unchanged. Using `mode_rc` instead of overloading
+      `--check-keyring` `:1763-1785`, `--verify-session` `:1786-1814`, `--session-log` `:1820-1832`,
+      `--list-packages` `:2142-2179`) keep `exit` unchanged. Using `mode_rc` instead of overloading
       `$?` with a magic sentinel avoids collisions with arbitrary mode exit codes (such as `2` from
       `--check-keyring` or `23` in `STUB_FAIL_STATUS` tests).
-    - `1` (**not handled; continue with install**): matched explicitly by `1)` (`:2192-2193`), the
+    - `1` (**not handled; continue with install**): matched explicitly by `1)` (`:2283-2284`), the
       only dispatch result that continues into installation. No exclusive or standalone mode ran;
-      option-combination checks (`:1724-1728`, `:1789-1829`, `:1919-1942`, `:1959-1963`,
-      `:2026-2049`) passed and fall-through setup branches (`--pam-only` `:1831-1853` and
-      `--install-session` `:1888-1917`) updated `install_main`'s locals (`de`, `de_specified`,
+      option-combination checks (`:1815-1819`, `:1880-1920`, `:2010-2033`, `:2050-2054`,
+      `:2117-2140`) passed and fall-through setup branches (`--pam-only` `:1922-1944` and
+      `--install-session` `:1979-2008`) updated `install_main`'s locals (`de`, `de_specified`,
       `pam_only_saved`, `no_packages`, `install_session*`, `INSTALL_SESSION_GNOME_TEMPLATE`).
     - `2` (**errexit-sensitive dispatch hand-off for `mode_cmd`, `--guided`, and `--update`**):
       running `run_install_mode || mode_dispatch=$?` suppresses `set -e` across the entire dynamic
@@ -3046,7 +3046,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       even if that subshell calls `set -e` explicitly (and even though `$-` still contains `e`).
       Keeping these modes inside `run_install_mode` would therefore silently drop `set -e` on:
       - `show_install_status [--json]` (`--status`), whose JSON path ends with
-        `status_print_json; return 0` (`lib/status.sh:1370-1371`), and
+        `status_print_json; return 0` (`lib/status.sh:1375-1376`), and
         `list_desktop_sessions [--json]` (`--list-sessions`), which ends with `return 0` in JSON
         mode (`lib/sessions.sh:889`) or finishes `if [[ $found -eq 0 ]]` with status `0` when
         entries exist (`:892`), causing failed stdout writes (e.g. `/dev/full`) to exit `0` with
@@ -3054,107 +3054,107 @@ why the shared path and fenced-block helpers stay in `install.sh`.
       - `init_xinitrc_template` (`--init-template`), which logs warnings (such as missing `uwsm` at
         `lib/sessions.sh:1031`) before writing the template file (`:1034`), so without `set -e` a
         failed stderr write creates the template before failing on the final `log`;
-      - recursive installs in both the bare `install_main "${saved_args[@]}"` (`:2204`) and the
-        `--update --dotfile-updates` errexit-restoring subshell (`:2212-2215`), as well as
+      - recursive installs in both the bare `install_main "${saved_args[@]}"` (`:2295`) and the
+        `--update --dotfile-updates` errexit-restoring subshell (`:2303-2306`), as well as
         `run_guided_wizard` → `main "${guided_args[@]}"` (`lib/guided.sh:528` preview, `:544` live,
-        tested by `guided_pkg_fail` in `tests/cases/login.sh:339-362`), where `errexit` must stay
+        tested by `guided_pkg_fail` in `tests/cases/login.sh:343-366`), where `errexit` must stay
         active so a failing live step in `apply_install` aborts immediately into `apply_install`'s
         `EXIT` trap instead of continuing past the failure, disarming the trap, reporting success,
         and (with `--dotfile-updates`) proceeding to `run_dotfile_updates` on a broken update.
 
-      Instead, `install_main` declares `local -a mode_cmd=()` (`:2150`) beside its other hand-off
-      locals (`:2149`). After option and argument checks, `--status` (`:1486-1498`),
-      `--list-sessions` (`:1500-1512`), and `--init-template` (`:1855-1886`) populate `mode_cmd`
+      Instead, `install_main` declares `local -a mode_cmd=()` (`:2241`) beside its other hand-off
+      locals (`:2240`). After option and argument checks, `--status` (`:1577-1589`),
+      `--list-sessions` (`:1591-1603`), and `--init-template` (`:1946-1977`) populate `mode_cmd`
       with the exact bare command they ran before the move (`show_install_status [--json]` at
-      `:1493,1495`, `list_desktop_sessions [--json]` at `:1507,1509`,
-      `init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"` at `:1884`) and
-      `return 2`; the `--update` arm (`:1612-1671`) runs option/root validation, owner planning,
+      `:1584,1586`, `list_desktop_sessions [--json]` at `:1598,1600`,
+      `init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm"` at `:1975`) and
+      `return 2`; the `--update` arm (`:1703-1762`) runs option/root validation, owner planning,
       pending/choices checks, upfront `sudo`, `start_update_run`, populates `install_main`'s
-      `saved_args` array without declaring `saved_args` `local` (`local saved_output` at `:1658`),
-      logs `"Updating with the saved choices: ${saved_args[*]}"` (`:1667`), saves
-      `update_dotfile_action="$dotfile_updates"` (`:1668`) into `install_main`'s hand-off local,
-      clears `dotfile_updates=""` (`:1669`), and returns `2` (`:1670`); `--guided` (`:1743-1750`)
-      validates `argument_count` (`:1744-1748`) and returns `2` (`:1749`). In the `2)` branch of
-      `case "$mode_dispatch"` in `install_main` (`:2194-2227`, outside `||`, where `set -e` is
+      `saved_args` array without declaring `saved_args` `local` (`local saved_output` at `:1749`),
+      logs `"Updating with the saved choices: ${saved_args[*]}"` (`:1758`), saves
+      `update_dotfile_action="$dotfile_updates"` (`:1759`) into `install_main`'s hand-off local,
+      clears `dotfile_updates=""` (`:1760`), and returns `2` (`:1761`); `--guided` (`:1834-1841`)
+      validates `argument_count` (`:1835-1839`) and returns `2` (`:1840`). In the `2)` branch of
+      `case "$mode_dispatch"` in `install_main` (`:2285-2318`, outside `||`, where `set -e` is
       active):
-      - **`mode_cmd` hand-off (`:2195-2198`):** before `--guided`, when `[[ ${#mode_cmd[@]} -gt 0 ]]`
-        (`:2195`), runs `"${mode_cmd[@]}"` (`:2196`) as a bare command outside any `||` so `set -e`
+      - **`mode_cmd` hand-off (`:2286-2289`):** before `--guided`, when `[[ ${#mode_cmd[@]} -gt 0 ]]`
+        (`:2286`), runs `"${mode_cmd[@]}"` (`:2287`) as a bare command outside any `||` so `set -e`
         stops immediately on write errors (and before `--init-template` writes a template after a
-        failed log), then executes `return` (`:2197`, keeping the command's exit status so
+        failed log), then executes `return` (`:2288`, keeping the command's exit status so
         `--init-template` keeps exiting with `init_xinitrc_template`'s status).
-      - `--guided` (`guided -eq 1`, `:2199-2202`) runs `run_guided_wizard "$dry_run"` (`:2200`)
-        followed by `return` (`:2201`).
+      - `--guided` (`guided -eq 1`, `:2290-2293`) runs `run_guided_wizard "$dry_run"` (`:2291`)
+        followed by `return` (`:2292`).
       - `--update` runs both remaining paths outside `||`:
-        - **Bare `install_main` path (`:2203-2206`):** when `[[ -z "$update_dotfile_action" ]]`
-          (`:2203`), calls `install_main "${saved_args[@]}"` (`:2204`) followed by `return`
-          (`:2205`).
-        - **Subshell + `run_dotfile_updates` path (`:2207-2226`):** declares
-          `local update_status=0 update_had_errexit=0` (`:2207`), records whether `set -e` is
-          active via `if [[ $- == *e* ]]` (`:2208-2210`), disables `errexit` in the outer shell
-          with `set +e` (`:2211`), runs the errexit-restoring subshell
+        - **Bare `install_main` path (`:2294-2297`):** when `[[ -z "$update_dotfile_action" ]]`
+          (`:2294`), calls `install_main "${saved_args[@]}"` (`:2295`) followed by `return`
+          (`:2296`).
+        - **Subshell + `run_dotfile_updates` path (`:2298-2317`):** declares
+          `local update_status=0 update_had_errexit=0` (`:2298`), records whether `set -e` is
+          active via `if [[ $- == *e* ]]` (`:2299-2301`), disables `errexit` in the outer shell
+          with `set +e` (`:2302`), runs the errexit-restoring subshell
           `( [[ $update_had_errexit -eq 0 ]] || set -e; install_main "${saved_args[@]}" )`
-          (`:2212-2215`), captures `update_status=$?` (`:2216`), restores `set -e` (`:2217`),
-          returns `"$update_status"` if non-zero (`:2218-2220`) so `run_dotfile_updates` is skipped
+          (`:2303-2306`), captures `update_status=$?` (`:2307`), restores `set -e` (`:2308`),
+          returns `"$update_status"` if non-zero (`:2309-2311`) so `run_dotfile_updates` is skipped
           after a failed update, prints the dry-run dotfile-updates notice when `dry_run -eq 1`
-          (`:2221-2223`), declares `local dotfile_updates_status=0` (`:2224`), runs
+          (`:2312-2314`), declares `local dotfile_updates_status=0` (`:2315`), runs
           `run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?`
-          (`:2225`), and returns `"$dotfile_updates_status"` (`:2226`).
+          (`:2316`), and returns `"$dotfile_updates_status"` (`:2317`).
       - **Known limit (not changed):** `--update` still runs `authenticate_sudo` inside
-        `run_install_mode` (`:1650`), so with stderr closed it continues past a failed `log` call
+        `run_install_mode` (`:1741`), so with stderr closed it continues past a failed `log` call
         in `authenticate_sudo` instead of aborting under `set -e`.
-    - `*` (**unexpected dispatch result; fail closed**): the final `*)` arm (`:2228-2234`) logs
-      `ERROR: Unexpected install-mode dispatch result: $mode_dispatch` (`:2229`) and returns
-      nonzero (`"$mode_dispatch"` when in `1..255`, otherwise `1`, `:2230-2233`) before any
+    - `*` (**unexpected dispatch result; fail closed**): the final `*)` arm (`:2319-2325`) logs
+      `ERROR: Unexpected install-mode dispatch result: $mode_dispatch` (`:2320`) and returns
+      nonzero (`"$mode_dispatch"` when in `1..255`, otherwise `1`, `:2321-2324`) before any
       installation-side validation, owner planning, elevation, preview, or apply step runs, so a
       future dispatcher error cannot turn a standalone command into an ordinary install (pinned by
       `install_mode_dispatch_guard_case` in `tests/cases/cli.sh`).
   - **Conversion rules inside `run_install_mode`:** because `set -e` is suppressed inside
     `run_install_mode`, bare commands that rely on `set -e` stopping mid-function on write errors
-    (`show_install_status` `:1493,1495`, `list_desktop_sessions` `:1507,1509`,
-    `init_xinitrc_template` `:1884`) hand off via `mode_cmd` and `return 2` so `install_main` runs
+    (`show_install_status` `:1584,1586`, `list_desktop_sessions` `:1598,1600`,
+    `init_xinitrc_template` `:1975`) hand off via `mode_cmd` and `return 2` so `install_main` runs
     them bare outside `||`. Every other bare command before `return`/`exit` inside
-    `run_install_mode` (`print_shell_snippet` `:1520`, `start_update_run` `:1654`, `list_packages`
-    `:2079,2081`) captures or propagates its non-zero status explicitly (`|| mode_rc=$?`,
+    `run_install_mode` (`print_shell_snippet` `:1611`, `start_update_run` `:1745`, `list_packages`
+    `:2170,2172`) captures or propagates its non-zero status explicitly (`|| mode_rc=$?`,
     `|| { mode_rc=$?; return 0; }`, or `|| exit $?`). Likewise, the three `|| return 1` error exits
-    (`plan_install_owner` at `:1626` in `--update`, `plan_install_owner` at `:1841` in `--pam-only`,
-    and `validate_setup_gpg` at `:1976` in standalone `--setup-gpg`) use `|| { mode_rc=1; return 0; }`
+    (`plan_install_owner` at `:1717` in `--update`, `plan_install_owner` at `:1932` in `--pam-only`,
+    and `validate_setup_gpg` at `:2067` in standalone `--setup-gpg`) use `|| { mode_rc=1; return 0; }`
     so they are not misread as "not handled" (`1`). Finally, `--shell-snippet` captures status into
-    `mode_rc` and returns `0` (`:1520-1521`), while the bare `return` statements (`mode_cmd`,
-    `--guided`, and `--update` bare path) live in `install_main`'s `2)` branch (`:2197`, `:2201`,
-    `:2205`).
-- **`resolve_install_desktop` (extracted, `install.sh:1143-1196`; called at `:2355`):** holds the
+    `mode_rc` and returns `0` (`:1611-1612`), while the bare `return` statements (`mode_cmd`,
+    `--guided`, and `--update` bare path) live in `install_main`'s `2)` branch (`:2288`, `:2292`,
+    `:2296`).
+- **`resolve_install_desktop` (extracted, `install.sh:1165-1218`; called at `:2466`):** holds the
   `if [[ -z "$de" ]]` auto-detection and interactive-menu block (`detect_de`, `prompt_de_selection`,
   `prompt_detected_de_selection`), moved unchanged (52-line body from pre-Move-2 `:1458-1509` /
   pre-Move-1 `:1795-1846`), reading and writing `install_main`'s `local de` through dynamic scope
   with only its own scratch locals (`detected_output`, `detected_des`, `candidate`,
   `supported_des`, `menu_rc`). Keeps `exit 0` on menu Quit (`menu_rc == 2`) and `exit 1` on
-  EOF/error; called as a bare command under `set -e` at `:2355`. Holds no `$EUID` comparison and
+  EOF/error; called as a bare command under `set -e` at `:2466`. Holds no `$EUID` comparison and
   adds zero ShellCheck suppressions.
-- **`apply_install` (extracted, `install.sh:1306-1480`; called at `:2514`):** owns the complete
+- **`apply_install` (extracted, `install.sh:1397-1571`; called at `:2628`):** owns the complete
   live-apply and `EXIT`-trap lifecycle, holding the originally 153-line body moved from pre-Move-4
-  `:1655-1807` (now 173 lines, `:1307-1479`, after adding `write_install_pending` at `:1320` and
-  pending cleanup at `:1476-1478`, `apply_autostart_delay` at `:1362-1366`, `apply_crash_window` at
-  `:1367-1371`, and `apply_session_journal` at `:1372-1376`) with only the five shell-hook summary
+  `:1655-1807` (now 173 lines, `:1398-1570`, after adding `write_install_pending` at `:1411` and
+  pending cleanup at `:1567-1569`, `apply_autostart_delay` at `:1453-1457`, `apply_crash_window` at
+  `:1458-1462`, and `apply_session_journal` at `:1463-1467`) with only the five shell-hook summary
   locals (`login_shell`, `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_STATE`,
-  `SHELL_HOOK_STATUS_TEXT`) hoisted into `install_main` at `:2148` (leaving `resolved_setup_shell`,
+  `SHELL_HOOK_STATUS_TEXT`) hoisted into `install_main` at `:2239` (leaving `resolved_setup_shell`,
   `shell_hook_configured`, `SHELL_HOOK_STATUS_{LOGIN_SHELL,KIND,PATH,DISPLAY}`, `main_*`, `saved_*`,
   `SAVED_CHOICES_*` and `pending_file` as `apply_install` scratch locals). Sets the globals
   `install_step=""`, `completed_steps=()` and `RECORDED_PACKAGES=()` (kept global, not `local`,
   because the `EXIT` trap runs after function locals are gone), arms `trap '...' EXIT`
-  (`:1311-1318`, carrying `SC2154` at `:1310`), runs every live step (pending marker, owner write,
+  (`:1402-1409`, carrying `SC2154` at `:1401`), runs every live step (pending marker, owner write,
   `install_packages`, `check_session_commands`, `copy_dotfiles`,
   `refresh_managed_shell_hooks_on_update`, `apply_shell_hook`, `apply_gpg_setup`,
   `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`,
-  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1423`, the
-  `shared_login == 1` PAM/GNOME/DM/autologin steps, `save_install_choices` at `:1459-1475` and
-  pending-file cleanup at `:1476-1478`), and disarms the trap with `trap - EXIT` (`:1479`). Called
-  as a bare command under `set -e` at `:2514` right before `print_install_summary` so every failing
-  step aborts with its exact status into the `EXIT` trap (`tests/cases/uninstall.sh:247,329,352`,
-  `tests/cases/login.sh:339-362`); holds no `$EUID` comparison and adds zero ShellCheck
-  suppressions. Pre-trap template checks (`:2496-2512`, declaring `template`, `is_wayland`,
-  `session_dotfile`, `manual_start` with `SC2088` at `:2501`) stay in `install_main` right before
+  `inspect_shell_hook_status` and non-bash login-shell warnings carrying `SC2088` at `:1514`, the
+  `shared_login == 1` PAM/GNOME/DM/autologin steps, `save_install_choices` at `:1550-1566` and
+  pending-file cleanup at `:1567-1569`), and disarms the trap with `trap - EXIT` (`:1570`). Called
+  as a bare command under `set -e` at `:2628` right before `print_install_summary` so every failing
+  step aborts with its exact status into the `EXIT` trap (`tests/cases/uninstall.sh:251,302,325`,
+  `tests/cases/login.sh:343-366`); holds no `$EUID` comparison and adds zero ShellCheck
+  suppressions. Pre-trap template checks (`:2610-2626`, declaring `template`, `is_wayland`,
+  `session_dotfile`, `manual_start` with `SC2088` at `:2615`) stay in `install_main` right before
   `apply_install`.
-- **`print_install_summary` (extracted, `install.sh:1222-1401`; called at `:2637`):** pure
+- **`print_install_summary` (extracted, `install.sh:1222-1393`; called at `:2629`):** pure
   output-only final phase of `install_main`, holding the originally 76-line body moved unchanged
   from pre-Move-3 `:1709-1725` and `:1745-1803` (now 172 lines, `:1222-1393`, after adding the
   `autostart_delay` summary block at `:1241-1251`, `:1255-1258` and `:1379-1385` and the
@@ -3185,25 +3185,25 @@ why the shared path and fenced-block helpers stay in `install.sh`.
   the update phase (before any subsequent `--dotfile-updates` review), while custom/non-bash hooks
   and healthy or explicit runs retain their existing Wayland/X11 wording; finishes with the
   auto-start delay note (`:1379-1385`) and GNOME / `light-locker` screen-lock warnings
-  (`:1387-1392`). Called as a bare command under `set -e` right after `apply_install` at `:2628`;
+  (`:1387-1392`). Called as a bare command under `set -e` right after `apply_install` at `:2629`;
   holds no `$EUID` comparison and adds zero ShellCheck suppressions.
-- **What stays in `install_main` (`:2093-2516`, 424 lines):** local declarations (`:2094-2150`,
-  including `seen_opts` at `:2110`, shell-hook summary locals at `:2148`, and `run_install_mode`
-  hand-off locals including `mode_cmd` at `:2149-2150`), `parse_install_args "$@"` (`:2152`),
-  post-parse validation and `follow_home_link || true` (`:2154-2185`), `run_install_mode` dispatch
-  and `mode_cmd` / recursive `--guided` / `--update` hand-off (`:2187-2235`, failing closed on
+- **What stays in `install_main` (`:2184-2630`, 424 lines):** local declarations (`:2185-2241`,
+  including `seen_opts` at `:2201`, shell-hook summary locals at `:2239`, and `run_install_mode`
+  hand-off locals including `mode_cmd` at `:2240-2241`), `parse_install_args "$@"` (`:2243`),
+  post-parse validation and `follow_home_link || true` (`:2245-2276`), `run_install_mode` dispatch
+  and `mode_cmd` / recursive `--guided` / `--update` hand-off (`:2278-2326`, failing closed on
   unexpected dispatch results), custom `--de`
   validation / home checks / `plan_install_owner` / `dry_run` preview / pre-sudo checks /
-  `claim_install_owner` / `sudo` elevation (`:2228-2353`, holding the fifteenth `$EUID` check at
-  `:2350`), `resolve_install_desktop` (`:2355`, extracted), template & login-path checks + live
+  `claim_install_owner` / `sudo` elevation (`:2328-2464`, holding the fifteenth `$EUID` check at
+  `:2461`), `resolve_install_desktop` (`:2466`, extracted), template & login-path checks + live
   `--pam-only` + live `--install-session` template creation + template syntax/self checks
-  (`:2357-2512`), `apply_install` (`:2514`, extracted), and `print_install_summary` (`:2515`,
+  (`:2468-2626`), `apply_install` (`:2628`, extracted), and `print_install_summary` (`:2629`,
   extracted).
 
 #### Fenced-block helpers (stay in `install.sh`)
 
 - **Current ranges & interleaving:** five internal `_`-prefixed helpers totaling 170 lines sit in
-  two runs interleaved with module source lines and constants in `install.sh:200-387`:
+  two runs interleaved with module source lines and constants in `install.sh:216-409`:
   - **Run 1 (`install.sh:216-272`, 57 lines):** `_normalize_abs_dir_path`..`_resolve_env_shell_hook_relpath`
     (leading comments at `:216` and `:231`). `_normalize_abs_dir_path` rejects relative paths,
     embedded newlines (before `IFS=/ read`), and `..` segments without resolving symlinks;
@@ -3212,20 +3212,20 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `..` vs. outside `$HOME`), and stays quiet when `strict=0`. Callers: `gpg_autostart_file`
     (`lib/dotfiles.sh:386`), `shell_hook_relpath` (`lib/shell-hooks.sh:10-11`) and `_gpg_conf_relpath`
     (`lib/gpg.sh:12`).
-  - **Interleaved (`install.sh:252-259`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
-    (`:252-256`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:258-259`).
-  - **Run 2 (`install.sh:261-379`, 119 lines):** `_check_home_relpath_safe`..`_write_managed_fenced_block`
-    (leading comment for `_write_managed_fenced_block` at `:349`). Callers:
+  - **Interleaved (`install.sh:274-281`):** `. ".../lib/{checks,preflight,guided,doctor,repair}.sh"`
+    (`:274-278`) and `SHELL_HOOK_BEGIN`/`SHELL_HOOK_END` (`:280-281`).
+  - **Run 2 (`install.sh:283-401`, 119 lines):** `_check_home_relpath_safe`..`_write_managed_fenced_block`
+    (leading comment for `_write_managed_fenced_block` at `:371`). Callers:
     `check_shell_hook_path_safe`, `check_shell_hook_markers` and `_write_managed_shell_hook_block`
     (`lib/shell-hooks.sh:303,308,467`), `validate_setup_gpg` and `apply_gpg_setup`
-    (`lib/gpg.sh:217,223,303,325,461,494`), and `inspect_gpg_setup_status` (`lib/status.sh:571`).
-  - **Followed by (`install.sh:381-387`):** `. ".../lib/shell-hooks.sh"` (`:381`),
-    `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:383-384`), and `. ".../lib/{gpg,login-mode}.sh"`
-    (`:386-387`).
+    (`lib/gpg.sh:217,223,303,325,472,505`), and `inspect_gpg_setup_status` (`lib/status.sh:571`).
+  - **Followed by (`install.sh:403-409`):** `. ".../lib/shell-hooks.sh"` (`:403`),
+    `GPG_CONF_BEGIN`/`GPG_CONF_END` (`:405-406`), and `. ".../lib/{gpg,login-mode}.sh"`
+    (`:408-409`).
 - **Decision: stay in `install.sh`.**
   - **Too small and split in purpose for a new module:** adding a 25th `lib/` module (with
     `lint.sh`, `docs/development.md` and `check_module_docs` bookkeeping) for 54 lines of marker
-    helpers (`_check_fenced_block_markers`..`_write_managed_fenced_block`, `:326-379`), 119 lines
+    helpers (`_check_fenced_block_markers`..`_write_managed_fenced_block`, `:348-401`), 119 lines
     of Run 2, or 170 lines mixing `lib/dotfiles.sh`'s path normalizer (`_normalize_abs_dir_path`)
     into a fenced-block module buys little cohesion while `SHELL_HOOK_{BEGIN,END}` and
     `GPG_CONF_{BEGIN,END}` must stay in `install.sh` regardless.
@@ -3239,7 +3239,7 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     `uninstall.sh` and `enable-autologin.sh` (`lib/uninstall-home.sh:414,461` uses its own `awk`
     marker logic).
   - **Harmless interleaving & future trigger:** because all top-level sourcing finishes before
-    `main "$@"` runs, interleaving with `:252-259` and `:381-387` has no runtime cost, and none of
+    `main "$@"` runs, interleaving with `:274-281` and `:403-409` has no runtime cost, and none of
     the five helpers compares `$EUID` or needs a ShellCheck suppression. Revisit only if a third
     installer feature later manages fenced blocks; both runs already accept markers as arguments
     and would move cleanly with zero new standalone suppressions.
@@ -3251,30 +3251,30 @@ why the shared path and fenced-block helpers stay in `install.sh`.
 | `check_pacnew_rollback_copy` | Shared `--take-pacnew` rollback-copy symlink/type check called by `preview_pam_only` (read-only) and `install_main` (with `sudo` probes) |
 | `preview_pam_only` | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
 | `preview_install` | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |
-| `authenticate_sudo` (`:171-186`) | Entry-script privilege helper whose `sudo()` wrapper applies globally (see `lib/choices.sh` above) |
-| `print_json_string_array` (`:189-194`) | Installer override of the `lib/common.sh` printer; must stay defined after `lib/common.sh` is sourced |
-| `_normalize_abs_dir_path` (`:201-213`) | Shared path normalizer kept in `install.sh` (see Fenced-block helpers above; callers: `_resolve_env_shell_hook_relpath`, `gpg_autostart_file` in `lib/dotfiles.sh`) |
-| `_resolve_env_shell_hook_relpath` (`:216-250`) | Shared env-override path helper kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `_check_home_relpath_safe` (`:261-324`) | Shared home-relative path guard kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `_check_fenced_block_markers` (`:326-347`) | Shared fenced-block marker validator kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/status.sh`) |
-| `_write_managed_fenced_block` (`:350-379`) | Shared fenced-block writer kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
-| `lightxdm_config_file_path` (`:390-396`) | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
-| `_check_lightxdm_config_file_path` (`:399-462`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_crash_window_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
-| `_write_lightxdm_config_file` (`:466-492`) | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
-| `check_autostart_delay_path` (`:495-506`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_crash_window_path` (`:509-520`) | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_session_journal_path` (`:523-534`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `apply_autostart_delay` (`:537-570`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
-| `apply_crash_window` (`:573-606`) | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
-| `apply_session_journal` (`:609-642`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
-| `main` (`:646-652`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
-| `record_seen_opt` (`:655-663`) / `only_options_seen` (`:666-682`) | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array (`:2110`); kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
-| `parse_install_args` (`:686-1139`) | Option parser called only by `install_main`; sets its option locals and records `seen_opts` through dynamic scope |
-| `resolve_install_desktop` (`:1143-1196`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
-| `print_install_summary` (`:1200-1302`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
-| `apply_install` (`:1306-1480`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
-| `run_install_mode` (`:1485-2091`) | Exclusive-mode dispatcher and option-combination validator (extracted); holds 14 `$EUID` checks and reads/writes `install_main`'s and `main`'s locals through dynamic scope |
-| `install_main` (`:2093-2516`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, `run_install_mode` dispatch (explicit `1)` continuation, `mode_cmd` and recursive `--guided`/`--update` outside `||`, and fail-closed `*)` guard), preview, elevation (`$EUID` at `:2350`), pre-apply checks and the remaining named phases |
+| `authenticate_sudo` (`:187-202`) | Entry-script privilege helper whose `sudo()` wrapper applies globally (see `lib/choices.sh` above) |
+| `print_json_string_array` (`:205-210`) | Installer override of the `lib/common.sh` printer; must stay defined after `lib/common.sh` is sourced |
+| `_normalize_abs_dir_path` (`:217-229`) | Shared path normalizer kept in `install.sh` (see Fenced-block helpers above; callers: `_resolve_env_shell_hook_relpath`, `gpg_autostart_file` in `lib/dotfiles.sh`) |
+| `_resolve_env_shell_hook_relpath` (`:232-272`) | Shared env-override path helper kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `_check_home_relpath_safe` (`:283-346`) | Shared home-relative path guard kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `_check_fenced_block_markers` (`:348-369`) | Shared fenced-block marker validator kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`, `lib/status.sh`) |
+| `_write_managed_fenced_block` (`:372-401`) | Shared fenced-block writer kept in `install.sh` (callers: `lib/shell-hooks.sh`, `lib/gpg.sh`) |
+| `lightxdm_config_file_path` (`:412-418`) | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
+| `_check_lightxdm_config_file_path` (`:421-484`) | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_crash_window_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
+| `_write_lightxdm_config_file` (`:488-514`) | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
+| `check_autostart_delay_path` (`:517-528`) | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_crash_window_path` (`:531-542`) | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_session_journal_path` (`:545-556`) | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `apply_autostart_delay` (`:559-592`) | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
+| `apply_crash_window` (`:595-628`) | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
+| `apply_session_journal` (`:631-664`) | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
+| `main` (`:668-674`) | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
+| `record_seen_opt` (`:677-685`) / `only_options_seen` (`:688-704`) | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array (`:2201`); kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
+| `parse_install_args` (`:708-1161`) | Option parser called only by `install_main`; sets its option locals and records `seen_opts` through dynamic scope |
+| `resolve_install_desktop` (`:1165-1218`) | Desktop detection and menu phase (extracted); reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
+| `print_install_summary` (`:1222-1393`) | Read-only completion summary and screen-lock warning phase (extracted); reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
+| `apply_install` (`:1397-1571`) | Live-apply phase (extracted) owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
+| `run_install_mode` (`:1576-2182`) | Exclusive-mode dispatcher and option-combination validator (extracted); holds 14 `$EUID` checks and reads/writes `install_main`'s and `main`'s locals through dynamic scope |
+| `install_main` (`:2184-2630`) | Entry-point orchestrator; declares the shared locals, runs post-parse checks, `run_install_mode` dispatch (explicit `1)` continuation, `mode_cmd` and recursive `--guided`/`--update` outside `||`, and fail-closed `*)` guard), preview, elevation (`$EUID` at `:2461`), pre-apply checks and the remaining named phases |
 
 #### Follow-up items
 
@@ -3606,17 +3606,17 @@ the end of this section, with no install-time flag in the first cut.
 
 - **User-facing mode:** `bash install.sh --login-mode preset-user`, the third value next to
   `password | autologin`. It runs the password branch of `run_login_mode`
-  (`lib/login-mode.sh:206`; the autologin branch starts at `:222`), so the PAM keyring lines are
+  (`lib/login-mode.sh:239`; the autologin branch starts at `:255`), so the PAM keyring lines are
   installed or kept and `--de`, `--keyring` and `--no-keyring` keep their password-mode meaning.
   The user is always the desktop account `plan_install_owner` resolves (`DESKTOP_USER`), like
   autologin; there is no way to preset another account.
 - **Privileged writer:** `sudo bash enable-autologin.sh --preset-user <username>`, mirroring
   `enable-autologin.sh <username>` for autologin. The drop-in write, owner checks and rollback
-  already live in `change_autologin` (`enable-autologin.sh:511`) and `publish_autologin`
-  (`enable-autologin.sh:401`); a second writer in `lib/login-mode.sh` would duplicate the
-  staged-file and rollback logic in `finish_autologin_switch` (`enable-autologin.sh:375`).
+  already live in `change_autologin` (`enable-autologin.sh:529`) and `publish_autologin`
+  (`enable-autologin.sh:419`); a second writer in `lib/login-mode.sh` would duplicate the
+  staged-file and rollback logic in `finish_autologin_switch` (`enable-autologin.sh:393`).
 - **Rejected:** a `--login-mode` value only (it would need its own writer), and an install-time
-  `--preset-user` next to `--autologin | --password-login` (`install.sh:1007`). A fresh install
+  `--preset-user` next to `--autologin | --password-login` (`install.sh:1047`). A fresh install
   is a password install; `--login-mode preset-user` after it is one command, and the install flag
   can follow once the mode has shipped.
 
@@ -3630,10 +3630,10 @@ ExecStart=
 ExecStart=-/usr/bin/agetty --skip-login -o '-p -- <user>' --noclear %I $TERM
 ```
 
-next to today's autologin line (`enable-autologin.sh:414`). `<user>` passes the same checks as
-autologin in `change_autologin`: the portable passwd-name set (`enable-autologin.sh:520`), an
-existing passwd entry, not UID 0 (`:560`), an interactive shell, and `require_machine_owner`
-(`:570`). The systemd-homed warning (`:573`) is skipped for presets, because the password unlocks
+next to today's autologin line (`enable-autologin.sh:432`). `<user>` passes the same checks as
+autologin in `change_autologin`: the portable passwd-name set (`enable-autologin.sh:538`), an
+existing passwd entry, not UID 0 (`:562`), an interactive shell, and `require_machine_owner`
+(`:582`). The systemd-homed warning (`:585`) is skipped for presets, because the password unlocks
 the home.
 
 The file is lightXDM's existing drop-in, `$OVERRIDE_DIR/lightxdm-autologin.conf`
@@ -3641,17 +3641,17 @@ The file is lightXDM's existing drop-in, `$OVERRIDE_DIR/lightxdm-autologin.conf`
 gains:
 
 - the modes exclude each other by construction: switching is one atomic rename of the staged file
-  (`enable-autologin.sh:449`), with no second lightXDM drop-in whose sort order could override the
+  (`enable-autologin.sh:467`), with no second lightXDM drop-in whose sort order could override the
   first;
-- `disable_autologin` (`enable-autologin.sh:302`) already removes that file whatever it holds
-  (`:307-311`), so `--disable`, `--login-mode password` (through `configure_password_login`,
-  `lib/login-mode.sh:533`) and the full uninstall (`uninstall.sh:444`, `disable_autologin 0`)
+- `disable_autologin` (`enable-autologin.sh:320`) already removes that file whatever it holds
+  (`:325-329`), so `--disable`, `--login-mode password` (through `configure_password_login`,
+  `lib/login-mode.sh:569`) and the full uninstall (`uninstall.sh:607`, `disable_autologin 0`)
   remove a preset with no change; the dry-run line in `preview_shared_uninstall`
-  (`lib/uninstall-preview.sh:232`) says "Would disable TTY1 autologin" and needs only a wording branch;
-- `validate_override_paths` (`enable-autologin.sh:281`), `_login_mode_check_dropin_paths`
-  (`lib/login-mode.sh:115`) and the legacy `override.conf` cleanup apply unchanged.
+  (`lib/uninstall-preview.sh:315`) says "Would disable TTY1 autologin" and needs only a wording branch;
+- `validate_override_paths` (`enable-autologin.sh:299`), `_login_mode_check_dropin_paths`
+  (`lib/login-mode.sh:148`) and the legacy `override.conf` cleanup apply unchanged.
 
-The preset writer never takes `--remove-keyring` (`enable-autologin.sh:455`): the keyring lines
+The preset writer never takes `--remove-keyring` (`enable-autologin.sh:473`): the keyring lines
 stay installed, unlike the autologin switch and `uninstall.sh --keyring-only`.
 
 ### Verifier rules
@@ -3669,10 +3669,10 @@ The preset shape adds:
   short `--skip-login`), `\u`, `-f` anywhere in `-o`, `--login-program` and `--autologin`, so
   nothing passwordless or non-standard can pass as a preset.
 - A third call form, `verify_tty1_login --preset <user>`, used by `publish_autologin` in place of
-  `verify_tty1_login "$user"` (`enable-autologin.sh:464`). It passes only on `preset_args_re` with
+  `verify_tty1_login "$user"` (`enable-autologin.sh:482`). It passes only on `preset_args_re` with
   `<name> == <user>`. Its errors name the found state: "still enables autologin for X", "presets X
   instead of Y", or "requests a password without presetting Y".
-- The password form (no argument, from `--disable --require-password`, `enable-autologin.sh:327`)
+- The password form (no argument, from `--disable --require-password`, `enable-autologin.sh:345`)
   also accepts `preset_args_re`, with a stderr note naming the preset user. The check exists to
   prove TTY1 is not passwordless before PAM keyring lines go in; a preset prompt still hands the
   password to PAM. Today a user's own Arch Wiki preset drop-in makes `--login-mode password` fail
@@ -3680,12 +3680,12 @@ The preset shape adds:
 - The autologin form (`<user>`) is unchanged and still rejects a preset line ("still requests a
   password").
 
-`AUTOLOGIN_EXEC_RE` (`lib/common.sh:286`) stays as it is. A preset line has no `--autologin` or
+`AUTOLOGIN_EXEC_RE` (`lib/common.sh:311`) stays as it is. A preset line has no `--autologin` or
 `-a`, so it fails that regex, and every consumer that asks "is TTY1 passwordless?" keeps treating
-it as password login, which is correct: `dropin_enables_autologin` (`lib/common.sh:289`), the
-keyring warning in `configure_pam` (`lib/pam.sh:549`), `check_active_autologin_dropin`
-(`lib/pam.sh:567`), the foreign-drop-in warnings in `show_status` (`enable-autologin.sh:228`) and
-`disable_autologin` (`:332`). A sibling constant `PRESET_USER_EXEC_RE` goes beside it in
+it as password login, which is correct: `dropin_enables_autologin` (`lib/common.sh:314`), the
+keyring warning in `configure_pam` (`lib/pam.sh:802`), `check_active_autologin_dropin`
+(`lib/pam.sh:820`), the foreign-drop-in warnings in `show_status` (`enable-autologin.sh:246`) and
+`disable_autologin` (`:350`). A sibling constant `PRESET_USER_EXEC_RE` goes beside it in
 `lib/common.sh` for the file form, quotes included (`--skip-login` plus
 `-o[[:space:]]+'-p -- (name)'`), and only `show_status` reads it. No third return state is added to
 `dropin_enables_autologin`.
@@ -3695,23 +3695,23 @@ keyring warning in `configure_pam` (`lib/pam.sh:549`), `check_active_autologin_d
 - `show_status` (`enable-autologin.sh:168`): its per-file loop (`:181-206`) also tracks a
   `PRESET_USER_EXEC_RE` line in `lightxdm-autologin.conf` (a later plain `ExecStart=` resets it,
   as for autologin). The first text line stays `enabled for <user> (<file>)` or `disabled`, which
-  these parsers read: `lib/status.sh:970` and `:1010`, `lib/doctor.sh:1292`,
-  `lib/login-mode.sh:447`, `lib/pam.sh:574`, `lib/uninstall-preview.sh:201` and `uninstall.sh:431`. A preset adds a second line
+  these parsers read: `lib/status.sh:753` and `:806`, `lib/doctor.sh:537`,
+  `lib/login-mode.sh:467`, `lib/pam.sh:827`, `lib/uninstall-preview.sh:284` and `uninstall.sh:594`. A preset adds a second line
   `preset user <user> (<file>)`; autologin and preset never show together because they share the
-  file. `--status --json` (`:251-278`) keeps `"state"` as the autologin answer and adds
+  file. `--status --json` (`:269-296`) keeps `"state"` as the autologin answer and adds
   `"preset_user": "<user>" | null`. Foreign preset drop-ins are not reported (they request a
   password).
-- `install.sh --status` (`lib/status.sh:1227` text, `:1121` JSON): the `TTY1 autologin:` row
+- `install.sh --status` (`lib/status.sh:1070` text, `:934` JSON): the `TTY1 autologin:` row
   prints the second line through its existing indent; the JSON `"autologin"` object adds
-  `"preset_user"`. The reproduce args (`lib/status.sh:971`) stay the password install command,
+  `"preset_user"`. The reproduce args (`lib/status.sh:754`) stay the password install command,
   which a preset install is, and a preset adds a separate hint line
   `bash install.sh --login-mode preset-user` (no install-time flag exists to append).
-- `--doctor` (`lib/doctor.sh:1287-1365` in `run_doctor`): the `Autologin` row stays `ok`, reading
+- `--doctor` (`lib/doctor.sh:532-618` in `doctor_check_boot`): the `Autologin` row stays `ok`, reading
   `disabled (preset user <user>; password required)`. `auto_state` stays `disabled`, so the
-  `Return to shell` warning (`lib/doctor.sh:1375`) still fires, which is right because a preset
-  shell is authenticated. The systemd-homed autologin hint (`lib/doctor.sh:1326`) can name
+  `Return to shell` warning (`lib/doctor.sh:628`) still fires, which is right because a preset
+  shell is authenticated. The systemd-homed autologin hint (`lib/doctor.sh:574`) can name
   `--login-mode preset-user` beside `--login-mode password`.
-- `configure_password_login` preview (`lib/login-mode.sh:447`): with a preset on disk it prints
+- `configure_password_login` preview (`lib/login-mode.sh:484-494`): with a preset on disk it prints
   `TTY1 preset user: remove (<file>)` for `--login-mode password`, not "already disabled".
 
 ### Risks to prove on a real VM
