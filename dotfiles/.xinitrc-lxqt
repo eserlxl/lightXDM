@@ -6,16 +6,18 @@
 # and cookie file stay, lightXDM's session exports below win, and ~/.xprofile can override them.
 if [ -x "${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}" ]; then
   unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
+  _lightxdm_ifs="$IFS"
   if [ -n "${DISPLAY+x}" ]; then _lightxdm_display="$DISPLAY"; fi
   if [ -n "${XAUTHORITY+x}" ]; then _lightxdm_xauthority="$XAUTHORITY"; fi
   if [ -n "${WAYLAND_DISPLAY+x}" ]; then _lightxdm_wayland_display="$WAYLAND_DISPLAY"; fi
   set -a
   eval "$("${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}")"
   set +a
+  IFS="$_lightxdm_ifs"
   if [ -n "${_lightxdm_display+x}" ]; then export DISPLAY="$_lightxdm_display"; else unset DISPLAY; fi
   if [ -n "${_lightxdm_xauthority+x}" ]; then export XAUTHORITY="$_lightxdm_xauthority"; else unset XAUTHORITY; fi
   if [ -n "${_lightxdm_wayland_display+x}" ]; then export WAYLAND_DISPLAY="$_lightxdm_wayland_display"; else unset WAYLAND_DISPLAY; fi
-  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display
+  unset _lightxdm_display _lightxdm_xauthority _lightxdm_wayland_display _lightxdm_ifs
 fi
 
 export DESKTOP_SESSION=lxqt

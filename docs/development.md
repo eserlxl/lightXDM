@@ -1850,6 +1850,12 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `list_desktop_sessions` prints prose or a `--json` report (`mode`, `count`, `ready_count`,
   `directories`, `sessions`, `warnings`) using `json_str`/`json_str_or_null` (`lib/common.sh`) and
   `print_json_string_array` (`install.sh`).
+- **environment.d boundary:** the launchers rendered by `render_xinitrc` (`lib/x11-startup.sh`) and
+  the custom Wayland template save `IFS` in `_lightxdm_ifs` before the generator's `eval` and restore
+  it right after `set +a`, so an `IFS` from environment.d never splits the launcher's own expansions.
+  `ENVIRONMENT_D_GENERATOR` stays an overridable user-side seam: the launcher runs as the user, so the
+  override grants nothing the user's environment does not already have, and the tests point it at
+  stub generators.
 - **Package & lint:** `/usr/share/lightxdm/lib/sessions.sh`; listed in `lint.sh` `scripts=()`.
   Standalone ShellCheck requires `SC2034` annotations on cross-module outputs read only in
   `install.sh`: `SAVED_CHOICES_{NO_PACKAGES,PACKAGES,KEYRING,NO_KEYRING}` in `xinitrc_template`,

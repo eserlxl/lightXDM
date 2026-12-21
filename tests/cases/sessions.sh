@@ -557,7 +557,7 @@ if [[ -n "${LIGHTXDM_ENVD_ORDER+set}" ]]; then
 fi
 EOF
 
-# Run launcher $2 from the environment.d home with generator $1 and no other startup inputs.
+# Run launcher $2 from the environment.d home (or home $4) with generator $1 and no other startup inputs.
 run_xinit_envd() {
   : >"$xinit_log"
   : >"$xinit_err"
@@ -566,7 +566,7 @@ run_xinit_envd() {
   (
     exec 2>"$xinit_err"
     echo "$BASHPID" >"$xinit_pid_file"
-    export HOME="$xinit_envd_home"
+    export HOME="${4:-$xinit_envd_home}"
     export PATH="$xinit_bin:$PATH"
     export SYS_XRESOURCES="$xinit_test_dir/missing_Xresources"
     export SYS_XMODMAP="$xinit_test_dir/missing_Xmodmap"
@@ -900,6 +900,77 @@ if [[ $envd_state_ok -eq 1 ]]; then
   pass ".xinitrc environment.d keeps empty and unset DISPLAY/XAUTHORITY/WAYLAND_DISPLAY distinct"
 else
   fail ".xinitrc environment.d empty/unset state:$envd_state_report"
+fi
+
+# An IFS set in environment.d must not reach the launcher's own commands: ~/.xprofile sees the default IFS
+# and ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK} stays one activation argument.
+xinit_ifs_home="$xinit_test_dir/envd_ifs_home"
+xinit_ifs_envgen="$xinit_test_dir/envgen_ifs"
+mkdir -p "$xinit_ifs_home"
+cat >"$xinit_ifs_envgen" <<'EOF'
+#!/bin/bash
+printf '%s\n' 'IFS=_' 'SSH_AUTH_SOCK=/tmp/lightxdm-envd-ifs.sock'
+EOF
+chmod +x "$xinit_ifs_envgen"
+cat >"$xinit_ifs_home/.xprofile" <<'EOF'
+printf "xprofile-ifs:%q\n" "$IFS" >>"$XINITRC_LOG"
+EOF
+for spec in "${xinit_specs[@]}"; do
+  IFS='|' read -r de _ _ _ _ exp_dbus _ _ <<<"$spec"
+  tmpl="$(HOME="$xinit_home" xinitrc_template "$de")"
+  run_xinit_envd "$xinit_ifs_envgen" "$tmpl" "" "$xinit_ifs_home"
+  ifs_ok=1
+  if [[ $xinit_envd_status -ne 0 || -n "$xinit_envd_err" ]] ||
+    ! grep -Fxq "xprofile-ifs:\$' \\t\\n'" <<<"$xinit_envd_log"; then
+    ifs_ok=0
+  fi
+  if [[ "$exp_dbus" -eq 1 && "$xinit_envd_log" != *"XDG_SESSION_TYPE SSH_AUTH_SOCK|"* ]]; then
+    ifs_ok=0
+  fi
+  if [[ $ifs_ok -eq 1 ]]; then
+    pass ".xinitrc-$de restores its own IFS after environment.d sets IFS"
+  else
+    fail ".xinitrc-$de IFS after environment.d: status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log"
+  fi
+done
+
+wl_ifs_dir="$xinit_test_dir/wayland_ifs"
+wl_ifs_home="$wl_ifs_dir/home"
+wl_ifs_bin="$wl_ifs_dir/bin"
+wl_ifs_out="$wl_ifs_dir/activation.out"
+wl_ifs_err="$wl_ifs_dir/stderr.log"
+mkdir -p "$wl_ifs_home" "$wl_ifs_bin"
+cat >"$wl_ifs_bin/dbus-update-activation-environment" <<EOF
+#!/bin/bash
+printf '%s\n' "\$#:\$*" >"$wl_ifs_out"
+EOF
+printf '%s\n' '#!/bin/bash' 'exit 0' >"$wl_ifs_bin/mywm"
+chmod +x "$wl_ifs_bin/dbus-update-activation-environment" "$wl_ifs_bin/mywm"
+ln -sf "$(command -v bash)" "$wl_ifs_bin/bash"
+ln -sf "$(command -v env)" "$wl_ifs_bin/env"
+: >"$wl_ifs_out"
+: >"$wl_ifs_err"
+set +e
+wl_ifs_init_out="$(HOME="$wl_ifs_home" PATH="$sudo_pw_dir:$PATH" bash "$REPO_ROOT/install.sh" --init-template --wayland --de mywm 2>&1)"
+wl_ifs_init_status=$?
+(
+  exec 2>"$wl_ifs_err"
+  exec env -i \
+    HOME="$wl_ifs_home" \
+    XDG_CONFIG_HOME="$wl_ifs_home/.config" \
+    PATH="$wl_ifs_bin" \
+    ENVIRONMENT_D_GENERATOR="$xinit_ifs_envgen" \
+    "$wl_ifs_bin/bash" "$wl_ifs_home/.config/lightxdm/.wayland-session-mywm"
+)
+wl_ifs_status=$?
+set -e
+wl_ifs_activation="$(cat "$wl_ifs_out")"
+wl_ifs_stderr="$(cat "$wl_ifs_err")"
+if [[ $wl_ifs_init_status -eq 0 && $wl_ifs_status -eq 0 && -z "$wl_ifs_stderr" &&
+  "$wl_ifs_activation" == "5:--systemd XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE SSH_AUTH_SOCK" ]]; then
+  pass "custom Wayland template restores its own IFS after environment.d sets IFS"
+else
+  fail "custom Wayland template IFS after environment.d: init=$wl_ifs_init_status:$wl_ifs_init_out, status=$wl_ifs_status, err=$wl_ifs_stderr, activation=$wl_ifs_activation"
 fi
 
 # Case 57b: dotfiles/.wayland-session-plasma sets Plasma Wayland env, sources ~/.gpg-agent-kwallet when present, and execs plasma-dbus-run-session-if-needed startplasma-wayland
