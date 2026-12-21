@@ -163,11 +163,20 @@ Hand-kept places to check when adding an install option:
   `docs/installation.md` ("What the installer does"); the `--dry-run` list under "What the
   installer does" in `docs/installation.md`; the `--pam-only` list under "What the installer does"
   in `docs/installation.md` against the `pam_only` refusal text in `run_install_mode`
-  (`install.sh`); and the "Root and user rules" section of `docs/cli-reference.md`. Only the
-  presence of an option's bullet in `docs/cli-reference.md` is pinned (by the
-  `docs/cli-reference.md` option-coverage block in `tests/cases/cli.sh`); no test pins
-  `docs/installation.md`, the hand-copied `--install-session` (including `install.sh --help`),
-  `--dry-run`, or `--pam-only` doc lists, or "Root and user rules".
+  (`install.sh`); and the "Root and user rules" section of `docs/cli-reference.md`. The presence of
+  an option's bullet in `docs/cli-reference.md` is pinned by the option-coverage block in
+  `tests/cases/cli.sh`. `check_docs_tree` (`tests/check_repo_integrity.py`) pins the Project
+  Structure `docs/` tree to the tracked `docs/*.md`. `check_install_option_docs`
+  (`tests/check_repo_integrity.py`) pins the `--pam-only` list to the refusal message and allowlist
+  in `run_install_mode` (`install.sh`), and the `--dry-run` paired-mode list to the
+  `only_options_seen` calls that take `--dry-run` plus its table of other `--dry-run` modes.
+  `check_cross_doc_option_lists` (`tests/check_repo_integrity.py`) keeps the `--install-session`
+  optional flags equal across `install.sh --help`, `docs/cli-reference.md` and
+  `docs/installation.md`, and the `--guided` key options present in `--help`, `docs/features.md`,
+  `docs/cli-reference.md` and `docs/installation.md`. `check_root_rules_doc`
+  (`tests/check_repo_integrity.py`) pins "Root and user rules" to the root guards; a new mode or
+  guard that fits no row needs that function's table updated in the same commit. The `--dry-run`
+  modifier list ("apply as usual") stays hand-maintained.
 
 ## Project Structure
 ```
