@@ -1165,6 +1165,54 @@ status_collect_boot() {
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
 }
 
+# Collect the tty1 launcher, ~/.config/lightxdm markers and recent launch attempts into show_install_status's locals through dynamic scope.
+status_collect_tty1() {
+  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
+    launcher_type="wayland"
+    launcher_path="$HOME/.wayland-session"
+    launcher="$HOME/.wayland-session (Wayland)"
+  elif session_command_exists startx; then
+    launcher_type="x11"
+    launcher_path="$HOME/.xinitrc"
+    launcher="startx ($HOME/.xinitrc)"
+  fi
+
+  # The markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
+  # state is unknown; a non-directory parent (rc 2) means no marker can exist.
+  local config_parent_rc=0
+  home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
+  if [[ $config_parent_rc -eq 1 ]]; then
+    config_skipped_at="$PATH_ISSUE_AT"
+  elif [[ $config_parent_rc -eq 0 ]]; then
+    # -e, as the shipped login gates test: a dangling or looping marker link pauses nothing and enables no journal.
+    if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+      autostart_paused=1
+    fi
+    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
+      session_journal=1
+    fi
+    if [[ -e "$HOME/.config/lightxdm/return-to-shell" ]]; then
+      return_to_shell=1
+    fi
+    session_wrapper="$(session_wrapper_state)"
+    # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
+    autostart_delay="$(autostart_delay_state)"
+    [[ "$autostart_delay" != none ]] || autostart_delay=""
+    crash_window_setting="$(crash_window_state)"
+    [[ "$crash_window_setting" != none ]] || crash_window_setting=""
+  fi
+
+  crash_window="$(crash_window_seconds)"
+  recent_count_30s="$(recent_launch_attempts_count 30)"
+  if [[ "$crash_window" == 30 ]]; then
+    recent_count="$recent_count_30s"
+  else
+    recent_count="$(recent_launch_attempts_count "$crash_window")"
+  fi
+  # The login hooks skip every launch while this boot's kernel command line holds lightxdm.autostart=0.
+  ! kernel_autostart_skipped || kernel_skip=1
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1250,53 +1298,11 @@ show_install_status() {
   status_collect_template
 
   local launcher_type="none" launcher_path="" launcher="none (~/.wayland-session not executable and startx not on PATH)"
-  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
-    launcher_type="wayland"
-    launcher_path="$HOME/.wayland-session"
-    launcher="$HOME/.wayland-session (Wayland)"
-  elif session_command_exists startx; then
-    launcher_type="x11"
-    launcher_path="$HOME/.xinitrc"
-    launcher="startx ($HOME/.xinitrc)"
-  fi
-
-  # The markers share the ~/.config/lightxdm parents. A symlinked parent (rc 1) is skipped, so their
-  # state is unknown; a non-directory parent (rc 2) means no marker can exist.
-  local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_parent_rc=0 config_skipped_at=""
+  local autostart_paused=0 session_journal=0 return_to_shell=0 session_wrapper=none config_skipped_at=""
   local autostart_delay_file="$HOME/.config/lightxdm/autostart-delay" autostart_delay=""
   local crash_window_file="$HOME/.config/lightxdm/crash-window" crash_window_setting=""
-  home_target_parent_is_safe "$HOME/.config/lightxdm/no-autostart" || config_parent_rc=$?
-  if [[ $config_parent_rc -eq 1 ]]; then
-    config_skipped_at="$PATH_ISSUE_AT"
-  elif [[ $config_parent_rc -eq 0 ]]; then
-    # -e, as the shipped login gates test: a dangling or looping marker link pauses nothing and enables no journal.
-    if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
-      autostart_paused=1
-    fi
-    if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
-      session_journal=1
-    fi
-    if [[ -e "$HOME/.config/lightxdm/return-to-shell" ]]; then
-      return_to_shell=1
-    fi
-    session_wrapper="$(session_wrapper_state)"
-    # The login guard waits this many seconds for a key only for a regular, non-symlink file whose first line is 1-30.
-    autostart_delay="$(autostart_delay_state)"
-    [[ "$autostart_delay" != none ]] || autostart_delay=""
-    crash_window_setting="$(crash_window_state)"
-    [[ "$crash_window_setting" != none ]] || crash_window_setting=""
-  fi
-
   local crash_window=30 recent_count_30s=0 recent_count=0 kernel_skip=0
-  crash_window="$(crash_window_seconds)"
-  recent_count_30s="$(recent_launch_attempts_count 30)"
-  if [[ "$crash_window" == 30 ]]; then
-    recent_count="$recent_count_30s"
-  else
-    recent_count="$(recent_launch_attempts_count "$crash_window")"
-  fi
-  # The login hooks skip every launch while this boot's kernel command line holds lightxdm.autostart=0.
-  ! kernel_autostart_skipped || kernel_skip=1
+  status_collect_tty1
 
   local dotfile_targets=("$HOME/.bash_profile")
   local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")

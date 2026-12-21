@@ -454,16 +454,17 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `inspect_shell_hook_status` | `show_install_status`, `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `apply_install` (`install.sh`) | Reads `HOME` (plus `ZDOTDIR`, `XDG_CONFIG_HOME` via path helpers); writes caller-local `SHELL_HOOK_STATUS_LOGIN_SHELL`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT` |
 | `managed_shell_hook_is_current` | `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `run_recover` and `run_fix` (`lib/repair.sh`), `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `apply_install` (`install.sh`) | Reads `SHELL_HOOK_BEGIN`, `SHELL_HOOK_END` |
 | `inspect_gpg_setup_status` | `show_install_status`, `doctor_check_dotfiles` (`lib/doctor.sh`) | Reads `HOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`, `PINENTRY_GNOME_BIN`, `PINENTRY_QT_BIN`; writes caller-local `GPG_SETUP_STATUS_*` (`PIN_OUTSIDE` and `PIN_OUTSIDE_OK` are read only by `doctor_check_dotfiles`, SC2034 standalone) |
-| `session_wrapper_state` | `show_install_status`, `doctor_check_environment` and `doctor_check_autostart` (`lib/doctor.sh`), `run_resume_autostart` (`lib/repair.sh`) | Reads `HOME` |
-| `autostart_delay_state` | `show_install_status` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
-| `crash_window_state` | `show_install_status` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
+| `session_wrapper_state` | `status_collect_tty1`, `doctor_check_environment` and `doctor_check_autostart` (`lib/doctor.sh`), `run_resume_autostart` (`lib/repair.sh`) | Reads `HOME` |
+| `autostart_delay_state` | `status_collect_tty1` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
+| `crash_window_state` | `status_collect_tty1` (maps `none` to its empty "unset"), `doctor_check_environment` (`lib/doctor.sh`) | Reads `HOME` |
 | `status_reproduce_args` | `show_install_status` | Reads `HOME` and `show_install_status` locals (`real_user`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_STATE`, `GPG_SETUP_STATUS_STATE`, `GPG_SETUP_STATUS_SSH`, `GPG_SETUP_STATUS_BACKEND`, `choices_kind`, `de`, `session_journal`, `autostart_delay`, `crash_window_setting`, `pacnew_replaced`, `autologin_out`); writes `show_install_status`'s `reproduce_text` and `reproduce_args`; sets subshell `UPDATE_RESTORE_PAM` (carries `SC2034`) and `shared_login=0` for non-owners; calls `inspect_machine_owner`, `login_actor_uid` and `machine_owner_matches` (`lib/common.sh`) and `saved_install_args` (`lib/choices.sh`) |
 | `status_print_json` | `show_install_status` | Reads `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `DM_STATE_FILE` and 49 `show_install_status` locals (shell-hook, GPG, choices/pending, template, tty1, dotfiles, PAM, boot, and `reproduce_args`); scopes `DOTFILE_STATUS_*` local; calls `autologin_note_needs_root`, `inspect_dotfile_status`, and `json_str`/`json_str_or_null` (`lib/common.sh`) |
 | `status_print_prose` | `show_install_status` | Reads `HOME`, `PAM_KEYRING_STATE`, `LOGIN_FILE`, `DM_STATE_FILE` and 38 `show_install_status` locals (shell-hook, GPG, choices/pending, template, tty1, dotfiles, PAM, boot, and `reproduce_text`); calls `dotfile_status_line` and `script_cmd` (`lib/common.sh`) |
 | `status_collect_dotfiles` | `show_install_status` | Reads `HOME`, `SCRIPT_DIR` and `show_install_status` locals (`de`, `session_dotfile`, `session_source`); writes `show_install_status`'s `dotfile_targets` and `dotfile_sources`; calls `gpg_helper_file` and `gpg_autostart_file` (`lib/dotfiles.sh`) |
 | `status_collect_template` | `show_install_status` | Reads `HOME` and `show_install_status`'s `de`; writes `show_install_status`'s `template`, `template_source`, `template_text`, `session_dotfile` and `session_source`; calls `xinitrc_template` (`lib/sessions.sh`); ends with `return 0` |
 | `status_collect_boot` | `show_install_status` | Reads `DM_STATE_FILE`, `SCRIPT_DIR`, `AUTOLOGIN_DROPIN_DIR` and `LOGIN_FILE`; writes `show_install_status`'s `getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json` and `autologin_out`; calls `first_invalid_dm_record_unit` and `recorded_dm_units` (`lib/display-managers.sh`), `json_str` (`lib/common.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `enable-autologin.sh --status` |
-| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_template`, `status_collect_dotfiles`, `status_collect_boot`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`) |
+| `status_collect_tty1` | `show_install_status` | Reads `HOME` and `PATH_ISSUE_AT`; writes `show_install_status`'s `launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`, `recent_count_30s`, `recent_count` and `kernel_skip`; calls `session_wrapper_state`, `autostart_delay_state` and `crash_window_state`, `session_command_exists` (`lib/sessions.sh`), `home_target_parent_is_safe` (`lib/paths.sh`), `crash_window_seconds`, `recent_launch_attempts_count` and `kernel_autostart_skipped` (`lib/dotfiles.sh`) |
+| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_template`, `status_collect_dotfiles`, `status_collect_tty1`, `status_collect_boot`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`) |
 
 #### `show_install_status` split (planned)
 
@@ -471,19 +472,20 @@ Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status
 `status_print_json` (`lib/status.sh`, called in `show_install_status`), `status_print_prose`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_dotfiles`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_template`
-(`lib/status.sh`, called in `show_install_status`) and `status_collect_boot`
-(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–6); the
-remaining three helpers below remain planned. Line counts below are from `lib/status.sh` after
-Move 6 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
+(`lib/status.sh`, called in `show_install_status`), `status_collect_boot`
+(`lib/status.sh`, called in `show_install_status`) and `status_collect_tty1`
+(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–7); the
+remaining two helpers below remain planned. Line counts below are from `lib/status.sh` after
+Move 7 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
 `status_reproduce_args`, `status_print_json`, `status_print_prose`, `status_collect_dotfiles`,
-`status_collect_template`, `status_collect_boot`, and the 229-line `show_install_status`); re-check line counts before implementing
+`status_collect_template`, `status_collect_boot`, `status_collect_tty1`, and the 187-line `show_install_status`); re-check line counts before implementing
 each remaining move (every extraction inserts a function above `show_install_status` and shrinks
 `show_install_status`).
 
 Splits `show_install_status` into nine named helper functions kept in `lib/status.sh` —
 the extracted `status_reproduce_args` (the Reproduce builder), `status_print_json` (the JSON
 printer) and `status_print_prose` (the prose printer), and six inline collectors (`status_collect_choices`,
-the extracted `status_collect_template`, `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
+the extracted `status_collect_template`, the extracted `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
 and the extracted `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
 defined right before `show_install_status` (after `crash_window_state`).
@@ -569,7 +571,7 @@ lines.
     `INSTALL_PENDING_*`).
   - `status_reproduce_args` (extracted): 1 (`SC2034` in `status_reproduce_args` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
   - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles` (extracted),
-    `status_collect_template` (extracted), `status_collect_boot` (extracted), `status_collect_tty1`, `status_collect_pam`:
+    `status_collect_template` (extracted), `status_collect_boot` (extracted), `status_collect_tty1` (extracted), `status_collect_pam`:
     0 existing directives.
 - **Move order:** `status_reproduce_args` first, then the JSON printer, then the prose printer,
   then the six inline collectors (smallest and least-coupled collectors first; PAM last):
@@ -596,11 +598,12 @@ lines.
      pre-Move-6 `show_install_status`, called in `show_install_status`) — reads 0 shared locals; hoists 9 locals
      (`getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`,
      `dm_invalid_note`, `dm_invalid_json`, `autologin_out`) into `show_install_status`; 3 private scratch locals; 0 directives.
-  7. `status_collect_tty1` (48 lines) — reads 0 shared locals; hoists 16 scalars
+  7. `status_collect_tty1` (**extracted**, 44-line body, originally 48 lines of
+     pre-Move-7 `show_install_status`, called in `show_install_status`) — reads 0 shared locals; hoists 16 scalars
      (`launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`,
      `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`,
      `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`,
-     `recent_count_30s`, `recent_count`, `kernel_skip`); 1 private scratch local
+     `recent_count_30s`, `recent_count`, `kernel_skip`) into `show_install_status`; 1 private scratch local
      (`config_parent_rc`); 0 directives.
   8. `status_collect_choices` (61 lines) — reads 0 shared locals; hoists 11 scalars
      (`choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`, `pending_file`,
@@ -618,7 +621,8 @@ after the hoisted `reproduce_text` and `reproduce_args`; `status_print_json` is 
 called inside the `json_mode` wrapper; `status_print_prose` is now its own function, called last;
 `status_collect_dotfiles` is now its own function, called after the hoisted `dotfile_targets` and
 `dotfile_sources`; `status_collect_template` is now its own function, called after its five hoisted
-scalars; `status_collect_boot` is now its own function, called after its nine hoisted locals):
+scalars; `status_collect_boot` is now its own function, called after its nine hoisted locals;
+`status_collect_tty1` is now its own function, called after its sixteen hoisted scalars):
 
 | Block / function | Current location | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
@@ -627,7 +631,7 @@ scalars; `status_collect_boot` is now its own function, called after its nine ho
 | Collector 2: GPG setup (`inspect_gpg_setup_status`) | `show_install_status` | 7 | `GPG_SETUP_STATUS_{PATH,DISPLAY,STATE,PINENTRY,PINENTRY_OK,SSH,TEXT,BACKEND}` (plus 5 doctor-only scratch fields with `SC2034`) | Already extracted; call stays in `show_install_status` |
 | Collector 3: `status_collect_choices` | `show_install_status` | 61 | `install-choices`: `choices_file`, `de`, `no_packages`, `choices_kind`, `choices_state`; `install-pending`: `pending_file`, `pending_present`, `pending_de`, `pending_update`, `pending_started`, `pending_started_text` (with `SC2034`) | Move 8 |
 | Collector 4: `status_collect_template` | `status_collect_template` (called in `show_install_status`) | 25-line body | `template`, `template_source`, `template_text`, `session_dotfile`, `session_source`; all hoisted in `show_install_status` | Move 5 (extracted; explicit `return 0`) |
-| Collector 5: `status_collect_tty1` | `show_install_status` | 48 | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip` | Move 7 |
+| Collector 5: `status_collect_tty1` | `status_collect_tty1` (called in `show_install_status`) | 44-line body | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip`; all hoisted in `show_install_status` | Move 7 (extracted) |
 | Collector 6: `status_collect_dotfiles` | `status_collect_dotfiles` (called in `show_install_status`) | 20-line body | `dotfile_targets` (array), `dotfile_sources` (array); both hoisted in `show_install_status` | Move 4 (extracted) |
 | Collector 7: `status_collect_pam` | `show_install_status` | 75 | Keyring record: `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME: `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew`: `pacnew_waiting`, `pacnew_replaced` | Move 9 |
 | Collector 8: `status_collect_boot` | `status_collect_boot` (called in `show_install_status`) | 35-line body | `getty@tty1.service`: `getty_state`; disabled DMs: `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin: `autologin_out`; all hoisted in `show_install_status` | Move 6 (extracted) |
@@ -638,11 +642,11 @@ scalars; `status_collect_boot` is now its own function, called after its nine ho
 #### `show_install_status` dynamic-scope contract
 
 `show_install_status`, `status_reproduce_args`, `status_print_json`, `status_print_prose`,
-`status_collect_dotfiles`, `status_collect_template`, and `status_collect_boot` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
+`status_collect_dotfiles`, `status_collect_template`, `status_collect_boot`, and `status_collect_tty1` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
 once in `status_print_json` and once in `status_print_prose`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude,
-2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5 and 9 in Move 6, plus 36 remaining to
-hoist across Moves 7–9). Every shared local has a single owning collector/prelude/builder; none of the
+2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5, 9 in Move 6 and 16 in Move 7, plus 20 remaining to
+hoist across Moves 8–9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
@@ -737,22 +741,22 @@ for all 71 shared locals below:
 | `template_text` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_print_prose` |
 | `session_dotfile` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_collect_dotfiles`, `status_print_json` |
 | `session_source` | `show_install_status` (hoisted in Move 5) | `status_collect_template` | `status_collect_dotfiles` |
-| `launcher_type` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json` |
-| `launcher_path` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json` |
-| `launcher` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_prose` |
-| `autostart_paused` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `session_journal` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
-| `return_to_shell` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `session_wrapper` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `config_skipped_at` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `autostart_delay_file` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_prose` |
-| `autostart_delay` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_collect_tty1`, `status_reproduce_args`, `status_print_json`, `status_print_prose` |
-| `crash_window_file` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_prose` |
-| `crash_window_setting` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_collect_tty1`, `status_reproduce_args`, `status_print_prose` |
-| `crash_window` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_collect_tty1`, `status_print_json`, `status_print_prose` |
-| `recent_count_30s` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_collect_tty1`, `status_print_json` |
-| `recent_count` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
-| `kernel_skip` | `show_install_status` (**hoist in Move 7**) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `launcher_type` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json` |
+| `launcher_path` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json` |
+| `launcher` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_prose` |
+| `autostart_paused` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `session_journal` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
+| `return_to_shell` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `session_wrapper` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `config_skipped_at` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `autostart_delay_file` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_prose` |
+| `autostart_delay` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_collect_tty1`, `status_reproduce_args`, `status_print_json`, `status_print_prose` |
+| `crash_window_file` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_prose` |
+| `crash_window_setting` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_collect_tty1`, `status_reproduce_args`, `status_print_prose` |
+| `crash_window` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_collect_tty1`, `status_print_json`, `status_print_prose` |
+| `recent_count_30s` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_collect_tty1`, `status_print_json` |
+| `recent_count` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
+| `kernel_skip` | `show_install_status` (hoisted in Move 7) | `status_collect_tty1` | `status_print_json`, `status_print_prose` |
 | `dotfile_targets` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
 | `dotfile_sources` (array) | `show_install_status` (hoisted in Move 4) | `status_collect_dotfiles` | `status_print_json`, `status_print_prose` |
 | `pam_record_kind` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json` |
@@ -869,7 +873,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Development: Re-check line numbers; hoist `local getty_state=""`, `local dm_mode="none" dm_units=() dm_unit_states=() dm_list=()`, `local dm_invalid_unit="" dm_invalid_note="" dm_invalid_json="null"` and `local autologin_out=""` into `show_install_status`; move lib/status.sh:1326-1363 into `status_collect_boot` defined before `show_install_status` (keeping `dm_state_content`, `dm_unit` and `dm_state` local); call `status_collect_boot` bare in `show_install_status`. In docs/development.md, add a `status_collect_boot` row to the `lib/status.sh` table (caller: `show_install_status`), add `status_collect_boot` alongside `show_install_status` on `pam_path_needs_sudo` (`lib/pam.sh`, still called in `show_install_status` for `PAM_KEYRING_STATE` until Move 9), replace `show_install_status` with `status_collect_boot` on `json_str` (`lib/common.sh`) and `first_invalid_dm_record_unit` and `recorded_dm_units` (`lib/display-managers.sh`), and mark this item done.
   - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases covering `getty@tty1.service` (enabled, masked, unknown), disabled display managers (none, recorded, re-enabled, symlink-ignored, unreadable, invalid record line) and autologin (enabled, disabled, warnings, unreadable drop-in/dir), pinned by tests/cases/cli.sh (:171-1172, :3165-3883, especially :3513-3569 invalid DM record and :3570-3711 unreadable root drop-ins) and tests/cases/packages.sh (:4050-4107 `not-found` DM unit); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract status_collect_tty1 inside lib/status.sh
+- [x] Extract status_collect_tty1 inside lib/status.sh
   - Mode: code
   - Rationale: Extracts the 48-line TTY1 launcher, `~/.config/lightxdm/` markers/wrapper/delay/crash-window and launch-attempts/kernel-skip collector (0 shared local inputs, 16 hoisted outputs, 0 directives), matching the `"tty1"` JSON object.
   - Evidence: lib/status.sh:1178-1225 (48 lines: launcher :1178-1187, markers/wrapper/delay/crash-window :1189-1214, crash-window/recent attempts & kernel skip :1216-1225) reads `HOME` and `PATH_ISSUE_AT`, writes `launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`, `crash_window`, `recent_count_30s`, `recent_count` and `kernel_skip`, and keeps `config_parent_rc` (:1191) private; zero directives.
@@ -1808,7 +1812,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `xinitrc_template` | `run_verify_session` (`lib/verify-session.sh`), `copy_dotfiles`, `needs_gnome_session_type` (`lib/pam.sh`), `preview_install`, `is_wayland_target` and `is_x11_target` (`lib/checks.sh`), `run_login_mode` (`lib/login-mode.sh`), `install_main`, `status_collect_template` (`lib/status.sh`), `run_session_log` and `run_doctor` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/diagnostics-paths.sh` | Reads `SESSION_PREVIEW_TEMPLATE`, `HOME`, `SCRIPT_DIR`; scopes `SAVED_CHOICES_*` local for `read_install_choices` (four unread in module, SC2034 standalone) |
 | `desktop_action_group_declared` | `parse_desktop_session_entry` | None (carries `SC1003`) |
 | `parse_desktop_session_entry` | `unwrap_uwsm_start_exec`, `list_desktop_sessions`, `init_xinitrc_template`, `prepare_install_session`, `collect_ready_custom_sessions`, `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `SESSION_ENTRY_NAME`, `SESSION_ENTRY_EXEC_LINE`, `SESSION_ENTRY_EXEC_CMD`, `SESSION_ENTRY_DESKTOP`, `SESSION_ENTRY_TRY_EXEC`, `SESSION_ENTRY_HIDDEN`, `SESSION_ENTRY_NO_DISPLAY`, `SESSION_ENTRY_ERROR` |
-| `session_command_exists` | `missing_session_program`, `desktop_session_missing_reason`, `init_xinitrc_template`, `prepare_install_session`, `check_session_commands`, `run_guided_wizard` (`lib/guided.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `SESSION_ROOT`, `HOME`, `PATH` |
+| `session_command_exists` | `missing_session_program`, `desktop_session_missing_reason`, `init_xinitrc_template`, `prepare_install_session`, `check_session_commands`, `run_guided_wizard` (`lib/guided.sh`), `status_collect_tty1` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `SESSION_ROOT`, `HOME`, `PATH` |
 | `read_session_program` | `missing_session_program`, `unwrap_uwsm_start_exec`, `check_session_commands` | Writes caller variables via namerefs `program_word` (`$2`) and `program_args` (`$3`, carries `SC2034`, `SC2162`) |
 | `missing_session_program` | `unwrap_uwsm_start_exec`, `desktop_session_missing_reason`, `prepare_install_session`, `check_session_commands` | None (via `read_session_program`, `session_command_exists`) |
 | `lowercase_ascii` | `suggest_custom_session_id`, `tests/cases/uninstall.sh` | None |
@@ -2242,9 +2246,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `preserve_dotfile` | `update_dotfile`, `copy_dotfile`, `copy_dotfiles` | None directly (calls `save_edited_dotfile_copy`, `recorded_dotfile_sum`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template`, `log` in `lib/common.sh`) |
 | `user_state_file` | `recent_launch_attempts_count`, `dotfile_record_file`, `install_choices_file`, `install_pending_file` (`lib/choices.sh`), `clear_launch_attempt_counters` (`lib/repair.sh`), `shell_hook_record_file` (`lib/shell-hooks.sh`), `tests/cases/home-files.sh` | Reads `XDG_STATE_HOME`, `HOME` |
 | `runtime_attempts_file` | `recent_launch_attempts_count`, `clear_launch_attempt_counters` (`lib/repair.sh`) | Reads `XDG_RUNTIME_DIR`, `HOME` |
-| `crash_window_seconds` | `recent_launch_attempts_count`, `show_install_status` (`lib/status.sh`), `run_session_log` and `doctor_check_autostart` (`lib/doctor.sh`) | Reads `HOME`; calls `home_target_parent_is_safe` (`lib/paths.sh`) |
-| `recent_launch_attempts_count` | `show_install_status` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None directly (calls `crash_window_seconds`, `user_state_file`, `runtime_attempts_file`, and `state_path_is_safe` (`lib/paths.sh`)) |
-| `kernel_autostart_skipped` | `show_install_status` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_resume_autostart` (`lib/repair.sh`) | Reads `KERNEL_CMDLINE_FILE` (default `/proc/cmdline`) |
+| `crash_window_seconds` | `recent_launch_attempts_count`, `status_collect_tty1` (`lib/status.sh`), `run_session_log` and `doctor_check_autostart` (`lib/doctor.sh`) | Reads `HOME`; calls `home_target_parent_is_safe` (`lib/paths.sh`) |
+| `recent_launch_attempts_count` | `status_collect_tty1` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None directly (calls `crash_window_seconds`, `user_state_file`, `runtime_attempts_file`, and `state_path_is_safe` (`lib/paths.sh`)) |
+| `kernel_autostart_skipped` | `status_collect_tty1` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_resume_autostart` (`lib/repair.sh`) | Reads `KERNEL_CMDLINE_FILE` (default `/proc/cmdline`) |
 | `remember_state_home` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | Reads `HOME`; calls `log` (`lib/common.sh`) |
 | `ensure_user_state_dir` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | None |
 | `dotfile_record_file` | `recorded_dotfile_sum`, `record_dotfile`, `update_dotfile`, `copy_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `preview_install` (`install.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (wraps `user_state_file`) |
@@ -2518,7 +2522,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `_path_parent_issue` | `home_target_parent_is_safe`, `state_path_is_safe` | Reads `HOME`; writes `PATH_ISSUE_AT` |
-| `home_target_parent_is_safe` | `preserve_dotfile`, `preserve_pending_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `show_install_status` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `run_fix` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
+| `home_target_parent_is_safe` | `preserve_dotfile`, `preserve_pending_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `status_collect_tty1` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `run_fix` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
 | `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `write_install_pending`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `apply_install` (`install.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `show_install_status` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `run_fix` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
 | `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state`, `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `tests/cases/state-and-owner.sh` | Reads `HOME` |
 | `check_dotfile_copyable` | `preserve_dotfile`, `preserve_pending_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
