@@ -37,12 +37,6 @@ linked_unit_file() {
     -f "$target" && -s "$target" && ! -L "$target" ]] || return 2
 }
 
-# Only service names from the record are passed to systemctl. Keep this check in sync with load_dm_state_records in lib/uninstall-display-managers.sh.
-valid_dm_unit() {
-  local LC_ALL=C
-  [[ "$1" == ?*.service && "$1" != -* && "$1" != *[!a-zA-Z0-9:_.@\\-]* ]]
-}
-
 recorded_dm_units() {
   local record unit
   while IFS= read -r record; do

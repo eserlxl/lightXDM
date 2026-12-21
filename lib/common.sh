@@ -530,3 +530,10 @@ publish_login_pam_file() (
   "${elevate[@]}" mv -Tf -- "$staged" "$target" || return 1
   trap - EXIT
 )
+
+# Only service names from the display-manager record are passed to systemctl: lib/display-managers.sh and
+# load_dm_state_records (lib/uninstall-display-managers.sh) both judge them here.
+valid_dm_unit() {
+  local LC_ALL=C
+  [[ "$1" == ?*.service && "$1" != -* && "$1" != *[!a-zA-Z0-9:_.@\\-]* ]]
+}

@@ -2435,22 +2435,28 @@ if [[ $doc_rc -ne 1 ||
 fi
 rm -rf "$dm_rec_file" "$doctor_dir/dm_rec_real_dir" "$doctor_dir/sudo.log"
 
-# --doctor judges records with valid_dm_unit, uninstall.sh with load_dm_state_records: both must accept the same lines
+# --doctor judges records with valid_dm_unit, uninstall.sh with load_dm_state_records, which calls it: both must accept
+# the lines before -- and refuse the ones after it
 dm_rule_rec="$(mktemp "$doctor_dir/dm_rule_rec.XXXXXX")"
 dm_rule_mismatch="$(DM_STATE_FILE="$dm_rule_rec" bash -c '
-  source "$1/lib/display-managers.sh" && source "$1/lib/uninstall-display-managers.sh" || exit 1
+  source "$1/lib/common.sh" && source "$1/lib/display-managers.sh" &&
+    source "$1/lib/uninstall-display-managers.sh" || exit 1
   shift
   printf -v tab "\t"
+  want=1
   for line in "$@"; do
+    if [[ "$line" == -- ]]; then want=0; continue; fi
     printf "%s\n" "$line" >"$DM_STATE_FILE"
     unit="${line%%"$tab"*}"
     un_ok=0
     if load_dm_state_records && [[ ${#dm_units[@]} -eq 1 && "${dm_units[0]}" == "$unit" ]]; then un_ok=1; fi
     dm_ok=0
     if valid_dm_unit "$unit"; then dm_ok=1; fi
-    [[ $un_ok -eq $dm_ok ]] || printf " %q:doctor=%s,uninstall=%s" "$line" "$dm_ok" "$un_ok"
+    [[ $un_ok -eq $want && $dm_ok -eq $want ]] ||
+      printf " %q:want=%s,doctor=%s,uninstall=%s" "$line" "$want" "$dm_ok" "$un_ok"
   done
-' _ "$REPO_ROOT" sddm.service ly@tty1.service a:b_c-d.e.service 'a\b.service' $'sddm.service\t/x/sddm.service' \
+' _ "$REPO_ROOT" sddm.service ly@tty1.service Ii.service a:b_c-d.e.service 'a\b.service' \
+  $'sddm.service\t/x/sddm.service' -- \
   .service -x.service x.socket x.service.bak 'a b.service' x/y.service ä.service $'x\r.service' 2>&1)" ||
   dm_rule_mismatch+=" rc=$?"
 rm -f "$dm_rule_rec"

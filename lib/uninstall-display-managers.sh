@@ -29,8 +29,7 @@ load_dm_state_records() {
   while IFS= read -r record || [[ -n "$record" ]]; do
     [[ -n "$record" ]] || continue
     unit="${record%%$'\t'*}"
-    # Same service-name check as valid_dm_unit in lib/display-managers.sh.
-    if [[ "$unit" != ?*.service || "$unit" == -* || "$unit" == *[!a-zA-Z0-9:_.@\\-]* ]]; then
+    if ! valid_dm_unit "$unit"; then
       dm_units=()
       dm_records=()
       dm_state_issue="Invalid display manager unit name in $DM_STATE_FILE."

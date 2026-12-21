@@ -417,6 +417,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `pam_has_keyring_rule` | `saved_install_args` (`lib/choices.sh`), `pam_lines_to_add`, `configure_pam` and `keyring_unlock_removed` (`lib/pam.sh`), `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `_resolve_password_keyring_backend` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `warn_remaining_keyring_pam` (`lib/uninstall-pam.sh`), `inspect_login_keyring` (`enable-autologin.sh`) | None (calls `pam_rules_awk`) |
 | `pam_auth_stack_problem` | `install_main` (`install.sh`), `check_login_pam_auth` and `login_pacnew_takeover_check` (`lib/pam.sh`), `validate_missing_login_pam_backup` (`lib/uninstall-pam.sh`) | None (calls `pam_rules_awk`) |
 | `publish_login_pam_file` | `install_main` (`install.sh`), `write_keyring_pam_lines` and `configure_gnome_session_type` (`lib/pam.sh`), `restore_login_pam_backup` and `restore_login_pam` (`lib/uninstall-pam.sh`) | Reads `LOGIN_FILE` |
+| `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit` and `record_and_disable_unit` (`lib/display-managers.sh`), `load_dm_state_records` (`lib/uninstall-display-managers.sh`) | None |
 
 ### `lib/status.sh` (extracted: installer status inspection)
 
@@ -2584,6 +2585,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   and right before `preview_pam_only`. The module holds three extracted runs in their original
   order, followed by the display-manager config readers:
   - **Run 1:** `linked_unit_file`..`record_and_disable_unit` (with their leading comments).
+    `valid_dm_unit` has since moved to `lib/common.sh`.
   - **Run 2:** `display_manager_unit_file`..`disable_display_managers` (with their leading
     comments). `move_aside_cmd` had already moved to `lib/paths.sh`.
   - **Run 3:** `detect_enabled_dms` (with its leading comment), moved up from after
@@ -2607,9 +2609,9 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   `linked_unit_file`, `dm_record_handover_issue`, `display_manager_losses`, `display_manager_unit_file`, `_dm_read_ini_keys`,
   `dm_autologin_user` and `dm_default_session` write caller variables named in their arguments
   (`printf -v`), and `_dm_config_files` populates the caller array named in `$2` via `local -n`.
-  `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback and
-  its copy of the `valid_dm_unit` check (the "keep in sync" comments name each other). The module is sourced by `install.sh` only.
-- **Preview outputs & privileges:** `linked_unit_file`, `valid_dm_unit`, `recorded_dm_units`,
+  `lib/uninstall-display-managers.sh`, sourced only by `uninstall.sh`, holds uninstall's display-manager rollback;
+  both modules judge record units with `valid_dm_unit` (`lib/common.sh`). The module is sourced by `install.sh` only.
+- **Preview outputs & privileges:** `linked_unit_file`, `recorded_dm_units`,
   `first_invalid_dm_record_unit`, `check_dm_record_units`, `dm_record_handover_issue`, `check_dm_record_handover`,
   `display_manager_losses`, `check_display_manager_losses`, `display_manager_unit_file`,
   `check_display_manager_unit_file`, `detect_enabled_dms`, `_dm_config_files`,
@@ -2634,8 +2636,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `doctor_check_boot` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
-| `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
-| `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `fix_collect_extra_dm_units` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
+| `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `fix_collect_extra_dm_units` (`lib/repair.sh`) | None (calls `valid_dm_unit` (`lib/common.sh`)) |
 | `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `status_collect_boot` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
 | `check_dm_record_units` | `record_disabled_unit`, `fix_inspect_systemd_state` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `dm_record_handover_issue` | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `DM_STATE_FILE`; writes caller variables named in `$1` and `$2` (`printf -v`) and returns 0 when the visible, non-symlinked `DM_STATE_FILE` (under a non-symlinked parent) is a real directory or a readable regular record holding a unit `uninstall.sh` refuses, returning 1 otherwise; calls `move_aside_cmd` (`lib/paths.sh`), `first_invalid_dm_record_unit` |
@@ -2643,7 +2644,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `display_manager_losses` | `check_display_manager_losses`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Writes the caller variable named in `$1` (`printf -v`); calls `linked_unit_file` |
 | `check_display_manager_losses` | `check_display_manager_unit_file`, `fix_inspect_systemd_state` and `run_fix` (`lib/repair.sh`) | None (calls `display_manager_losses`, `log` in `lib/common.sh`) |
 | `record_disabled_unit` (subshell) | `record_and_disable_unit` | Reads `DM_STATE_FILE`; calls `ensure_safe_state_dir` (`lib/pam.sh`), `check_dm_record_units` |
-| `record_and_disable_unit` | `disable_display_managers`, `fix_apply_system` and `fix_print_plan` (`lib/repair.sh`), `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit`, `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
+| `record_and_disable_unit` | `disable_display_managers`, `fix_apply_system` and `fix_print_plan` (`lib/repair.sh`), `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`, `DM_STATE_FILE`; calls `valid_dm_unit` (`lib/common.sh`), `linked_unit_file`, `display_manager_unit_file`, `record_disabled_unit`, `script_cmd` and `log` (`lib/common.sh`) |
 | `display_manager_unit_file` | `check_display_manager_unit_file`, `record_and_disable_unit`, `run_preflight_checks` (`lib/preflight.sh`), `run_doctor` (`lib/doctor.sh`) | Reads `DISPLAY_MANAGER_LINK`, `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$1`..`$4` (`printf -v`); calls `linked_unit_file`, `move_aside_cmd` (`lib/paths.sh`) |
 | `check_display_manager_unit_file` | `preview_install` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `DM_LIST`; calls `display_manager_unit_file`, `check_display_manager_losses`, `log` (`lib/common.sh`) |
 | `disable_display_managers` | `preview_install` and `apply_install` (`install.sh`), `fix_apply_system` and `fix_print_plan` (`lib/repair.sh`), `tests/cases/{cli,sessions,state-and-owner,uninstall}.sh` (`tests/run.sh` and `tests/cases/{install-options,login,packages,sessions}.sh` also override it after sourcing `install.sh`) | Reads `DM_LIST`, `DISPLAY_MANAGER_LINK`, `DM_STATE_FILE`, `UPDATE_RUN`; writes `install_main`'s `display_manager_disabled`; calls `record_and_disable_unit`, `recorded_dm_units`, `ensure_safe_state_dir` and `pam_path_needs_sudo` (`lib/pam.sh`), `log` (`lib/common.sh`) |
@@ -3444,9 +3445,9 @@ evidence lines).
   `lib/uninstall-pam.sh` (`restore_login_pam_backup`) and before `lib/uninstall-preview.sh`. The module holds
   `load_dm_state_records`..`moved_display_manager_hint` with their leading comments, moved
   unchanged as the first step of [Uninstall wave 2 (complete)](#uninstall-wave-2-complete), plus
-  `reenable_recorded_display_managers` (moved from `uninstall.sh` `main`). The
-  inline service-name check in `load_dm_state_records` ("Same service-name check as
-  `valid_dm_unit` in lib/display-managers.sh") moved with it; `lib/display-managers.sh` stays installer-only.
+  `reenable_recorded_display_managers` (moved from `uninstall.sh` `main`).
+  `load_dm_state_records` judges each record unit with `valid_dm_unit` (`lib/common.sh`);
+  `lib/display-managers.sh` stays installer-only.
 - **Entry-script settings & caller-scoped variables:** reads `DM_STATE_FILE`,
   `DISPLAY_MANAGER_LINK` and the env override `SYSTEMD_UNIT_DIRS`. `load_dm_state_records` writes
   its caller's `dm_units`, `dm_records` and `dm_state_issue` (locals of `main` and
@@ -3472,7 +3473,7 @@ evidence lines).
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `load_dm_state_records` | `read_dm_records`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `DM_STATE_FILE`; writes caller-local `dm_units`, `dm_records`, `dm_state_issue` |
+| `load_dm_state_records` | `read_dm_records`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `DM_STATE_FILE`; writes caller-local `dm_units`, `dm_records`, `dm_state_issue`; calls `valid_dm_unit` (`lib/common.sh`) |
 | `read_dm_records` | `main` (`uninstall.sh`) | Scopes `dm_state_issue` local; fills `main`'s `dm_units`, `dm_records` through `load_dm_state_records` |
 | `valid_dm_link_target` | `restore_dm_link` | None |
 | `restore_dm_link` | `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`), `reenable_recorded_display_managers` (`$2=0`) | Reads `SYSTEMD_UNIT_DIRS`; calls `valid_dm_link_target`, `dry_action` and `dry_warn_out` (`uninstall.sh`) |
