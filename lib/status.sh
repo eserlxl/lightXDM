@@ -1126,6 +1126,45 @@ status_collect_template() {
   return 0
 }
 
+# Collect tty1 getty, disabled display-manager and autologin state into show_install_status's locals through dynamic scope.
+status_collect_boot() {
+  getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
+  [[ -n "$getty_state" ]] || getty_state="unknown"
+
+  local dm_state_content="" dm_unit dm_state
+  if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
+    dm_mode="symlink-ignored"
+  elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
+    dm_state_content="$(cat -- "$DM_STATE_FILE")"
+    # A line uninstall.sh refuses (the whole record with it) is named, as --doctor does, next to the valid units. The
+    # unit can be empty (a line starting with a tab), so the helper's status decides, not the name.
+    if dm_invalid_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
+      printf -v dm_invalid_note 'invalid record line %q: uninstall.sh refuses the file (edit or remove that line with sudo)' "$dm_invalid_unit"
+      dm_invalid_json="$(json_str "$dm_invalid_unit")"
+    fi
+    while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
+      [[ -n "$dm_unit" ]] || continue
+      dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
+      dm_units+=("$dm_unit")
+      dm_unit_states+=("${dm_state:-unknown}")
+      if [[ "$dm_state" == enabled ]]; then
+        dm_list+=("$dm_unit (re-enabled)")
+      elif [[ -n "$dm_state" ]]; then
+        dm_list+=("$dm_unit ($dm_state)")
+      else
+        dm_list+=("$dm_unit")
+      fi
+    done < <(recorded_dm_units "$dm_state_content")
+    if [[ ${#dm_units[@]} -gt 0 ]]; then
+      dm_mode="recorded"
+    fi
+  elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
+    dm_mode="unknown-needs-root"
+  fi
+
+  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+}
+
 # Report the current lightXDM installation state without modifying files or invoking sudo.
 show_install_status() {
   local LC_ALL=C json_mode=0
@@ -1340,43 +1379,10 @@ show_install_status() {
   fi
 
   local getty_state
-  getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
-  [[ -n "$getty_state" ]] || getty_state="unknown"
-
-  local dm_mode="none" dm_state_content="" dm_unit dm_state dm_units=() dm_unit_states=() dm_list=()
+  local dm_mode="none" dm_units=() dm_unit_states=() dm_list=()
   local dm_invalid_unit dm_invalid_note="" dm_invalid_json="null"
-  if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
-    dm_mode="symlink-ignored"
-  elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
-    dm_state_content="$(cat -- "$DM_STATE_FILE")"
-    # A line uninstall.sh refuses (the whole record with it) is named, as --doctor does, next to the valid units. The
-    # unit can be empty (a line starting with a tab), so the helper's status decides, not the name.
-    if dm_invalid_unit="$(first_invalid_dm_record_unit "$dm_state_content")"; then
-      printf -v dm_invalid_note 'invalid record line %q: uninstall.sh refuses the file (edit or remove that line with sudo)' "$dm_invalid_unit"
-      dm_invalid_json="$(json_str "$dm_invalid_unit")"
-    fi
-    while IFS= read -r dm_unit || [[ -n "$dm_unit" ]]; do
-      [[ -n "$dm_unit" ]] || continue
-      dm_state="$(systemctl is-enabled "$dm_unit" 2>/dev/null || true)"
-      dm_units+=("$dm_unit")
-      dm_unit_states+=("${dm_state:-unknown}")
-      if [[ "$dm_state" == enabled ]]; then
-        dm_list+=("$dm_unit (re-enabled)")
-      elif [[ -n "$dm_state" ]]; then
-        dm_list+=("$dm_unit ($dm_state)")
-      else
-        dm_list+=("$dm_unit")
-      fi
-    done < <(recorded_dm_units "$dm_state_content")
-    if [[ ${#dm_units[@]} -gt 0 ]]; then
-      dm_mode="recorded"
-    fi
-  elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
-    dm_mode="unknown-needs-root"
-  fi
-
   local autologin_out
-  autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+  status_collect_boot
 
   local reproduce_text=""
   local reproduce_args=()

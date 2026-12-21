@@ -406,7 +406,7 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
 | `autologin_account_problem` | `check_autologin_account` (`lib/login-mode.sh`), `show_status` and `change_autologin` (`enable-autologin.sh`) | Writes caller variables named in `$2` and optional `$3` (`printf -v`) |
 | `json_escape` | `json_str` | None |
-| `json_str` | `json_str_or_null`, `json_string_array`, `print_json_string_array` (`install.sh`), `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `status_print_json` and `show_install_status` (`lib/status.sh`), `print_diag_checks_json` and `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json`, `append_dry_shell_hook_json` and `append_dry_state_file_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_escape`) |
+| `json_str` | `json_str_or_null`, `json_string_array`, `print_json_string_array` (`install.sh`), `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `status_print_json` and `status_collect_boot` (`lib/status.sh`), `print_diag_checks_json` and `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json`, `append_dry_shell_hook_json` and `append_dry_state_file_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_escape`) |
 | `json_str_or_null` | `check_keyring_unlocked` and `run_verify_session` (`lib/verify-session.sh`), `status_print_json` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `list_desktop_sessions` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `append_dry_dotfile_json` (`uninstall.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) | None (calls `json_str`) |
 | `json_string_array` | `print_json_string_array`, `print_json_string_array` override (`install.sh`) | None (calls `json_str`) |
 | `print_json_string_array` | `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) (`install.sh` overrides it with a keyed property printer) | None (calls `json_string_array`) |
@@ -462,19 +462,21 @@ collectors (`lib/uninstall-preview.sh`) are already extracted.
 | `status_print_prose` | `show_install_status` | Reads `HOME`, `PAM_KEYRING_STATE`, `LOGIN_FILE`, `DM_STATE_FILE` and 38 `show_install_status` locals (shell-hook, GPG, choices/pending, template, tty1, dotfiles, PAM, boot, and `reproduce_text`); calls `dotfile_status_line` and `script_cmd` (`lib/common.sh`) |
 | `status_collect_dotfiles` | `show_install_status` | Reads `HOME`, `SCRIPT_DIR` and `show_install_status` locals (`de`, `session_dotfile`, `session_source`); writes `show_install_status`'s `dotfile_targets` and `dotfile_sources`; calls `gpg_helper_file` and `gpg_autostart_file` (`lib/dotfiles.sh`) |
 | `status_collect_template` | `show_install_status` | Reads `HOME` and `show_install_status`'s `de`; writes `show_install_status`'s `template`, `template_source`, `template_text`, `session_dotfile` and `session_source`; calls `xinitrc_template` (`lib/sessions.sh`); ends with `return 0` |
-| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_template`, `status_collect_dotfiles`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`), `recorded_dm_units` and `first_invalid_dm_record_unit` (`lib/display-managers.sh`) |
+| `status_collect_boot` | `show_install_status` | Reads `DM_STATE_FILE`, `SCRIPT_DIR`, `AUTOLOGIN_DROPIN_DIR` and `LOGIN_FILE`; writes `show_install_status`'s `getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json` and `autologin_out`; calls `first_invalid_dm_record_unit` and `recorded_dm_units` (`lib/display-managers.sh`), `json_str` (`lib/common.sh`), `pam_path_needs_sudo` (`lib/pam.sh`) and `enable-autologin.sh --status` |
+| `show_install_status` | `run_install_mode` (`install.sh`, `--status [--json]` via `mode_cmd`), `install_main` (`install.sh`, indirect via `mode_cmd`) | Reads `SCRIPT_DIR`, `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `PATH_ISSUE_AT`; scopes `SHELL_HOOK_STATUS_*`, `GPG_SETUP_STATUS_*`, `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `LOGIN_PATH_*`, `GNOME_PAM_*` local; calls `status_collect_template`, `status_collect_dotfiles`, `status_collect_boot`, `status_reproduce_args`, `status_print_json`, `status_print_prose`, `install_pending_file` and `read_install_pending` (`lib/choices.sh`) |
 
 #### `show_install_status` split (planned)
 
 Status: `status_reproduce_args` (`lib/status.sh`, called in `show_install_status`),
 `status_print_json` (`lib/status.sh`, called in `show_install_status`), `status_print_prose`
 (`lib/status.sh`, called in `show_install_status`), `status_collect_dotfiles`
-(`lib/status.sh`, called in `show_install_status`) and `status_collect_template`
-(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–5); the
-remaining four helpers below remain planned. Line counts below are from `lib/status.sh` after
-Move 5 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
+(`lib/status.sh`, called in `show_install_status`), `status_collect_template`
+(`lib/status.sh`, called in `show_install_status`) and `status_collect_boot`
+(`lib/status.sh`, called in `show_install_status`) are extracted (Moves 1–6); the
+remaining three helpers below remain planned. Line counts below are from `lib/status.sh` after
+Move 6 (where `inspect_dotfile_status`..`crash_window_state` come first, followed by
 `status_reproduce_args`, `status_print_json`, `status_print_prose`, `status_collect_dotfiles`,
-`status_collect_template`, and the 262-line `show_install_status`); re-check line counts before implementing
+`status_collect_template`, `status_collect_boot`, and the 229-line `show_install_status`); re-check line counts before implementing
 each remaining move (every extraction inserts a function above `show_install_status` and shrinks
 `show_install_status`).
 
@@ -482,7 +484,7 @@ Splits `show_install_status` into nine named helper functions kept in `lib/statu
 the extracted `status_reproduce_args` (the Reproduce builder), `status_print_json` (the JSON
 printer) and `status_print_prose` (the prose printer), and six inline collectors (`status_collect_choices`,
 the extracted `status_collect_template`, `status_collect_tty1`, the extracted `status_collect_dotfiles`, `status_collect_pam`,
-and `status_collect_boot`, joining the two already-extracted prelude inspectors
+and the extracted `status_collect_boot`, joining the two already-extracted prelude inspectors
 `inspect_shell_hook_status` and `inspect_gpg_setup_status` for eight collector groups in total) —
 defined right before `show_install_status` (after `crash_window_state`).
 `show_install_status` keeps its prelude (17 lines covering `LC_ALL=C`, `json_mode`,
@@ -567,7 +569,7 @@ lines.
     `INSTALL_PENDING_*`).
   - `status_reproduce_args` (extracted): 1 (`SC2034` in `status_reproduce_args` on subshell `UPDATE_RESTORE_PAM="$pacnew_replaced"`).
   - `status_print_json` (extracted), `status_print_prose` (extracted), `status_collect_dotfiles` (extracted),
-    `status_collect_template` (extracted), `status_collect_boot`, `status_collect_tty1`, `status_collect_pam`:
+    `status_collect_template` (extracted), `status_collect_boot` (extracted), `status_collect_tty1`, `status_collect_pam`:
     0 existing directives.
 - **Move order:** `status_reproduce_args` first, then the JSON printer, then the prose printer,
   then the six inline collectors (smallest and least-coupled collectors first; PAM last):
@@ -590,9 +592,10 @@ lines.
      pre-Move-5 `show_install_status`, called in `show_install_status`) — reads 1 shared local (`de`); hoists 5
      scalars (`template`, `template_source`, `template_text`, `session_dotfile`, `session_source`)
      into `show_install_status`; 0 private scratch locals; 0 directives; ends with explicit `return 0` for the `session_source` trap above.
-  6. `status_collect_boot` (38 lines) — reads 0 shared locals; hoists 9 locals
+  6. `status_collect_boot` (**extracted**, 35-line body, originally 38 lines of
+     pre-Move-6 `show_install_status`, called in `show_install_status`) — reads 0 shared locals; hoists 9 locals
      (`getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`,
-     `dm_invalid_note`, `dm_invalid_json`, `autologin_out`); 3 private scratch locals; 0 directives.
+     `dm_invalid_note`, `dm_invalid_json`, `autologin_out`) into `show_install_status`; 3 private scratch locals; 0 directives.
   7. `status_collect_tty1` (48 lines) — reads 0 shared locals; hoists 16 scalars
      (`launcher_type`, `launcher_path`, `launcher`, `autostart_paused`, `session_journal`,
      `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`,
@@ -615,7 +618,7 @@ after the hoisted `reproduce_text` and `reproduce_args`; `status_print_json` is 
 called inside the `json_mode` wrapper; `status_print_prose` is now its own function, called last;
 `status_collect_dotfiles` is now its own function, called after the hoisted `dotfile_targets` and
 `dotfile_sources`; `status_collect_template` is now its own function, called after its five hoisted
-scalars):
+scalars; `status_collect_boot` is now its own function, called after its nine hoisted locals):
 
 | Block / function | Current location | Lines | Shared locals set / role | Disposition |
 | --- | --- | --- | --- | --- |
@@ -627,7 +630,7 @@ scalars):
 | Collector 5: `status_collect_tty1` | `show_install_status` | 48 | Launcher: `launcher_type`, `launcher_path`, `launcher`; `~/.config/lightxdm/` markers/wrapper/delay/crash-window: `autostart_paused`, `session_journal`, `return_to_shell`, `session_wrapper`, `config_skipped_at`, `autostart_delay_file`, `autostart_delay`, `crash_window_file`, `crash_window_setting`; crash window, attempts & kernel skip: `crash_window`, `recent_count_30s`, `recent_count`, `kernel_skip` | Move 7 |
 | Collector 6: `status_collect_dotfiles` | `status_collect_dotfiles` (called in `show_install_status`) | 20-line body | `dotfile_targets` (array), `dotfile_sources` (array); both hoisted in `show_install_status` | Move 4 (extracted) |
 | Collector 7: `status_collect_pam` | `show_install_status` | 75 | Keyring record: `pam_record_kind`, `pam_record_raw`, `pam_record_state`; login PAM & GNOME: `keyring_status_id`, `keyring_status`, `gnome_status_id`, `gnome_status`; `.pacnew`: `pacnew_waiting`, `pacnew_replaced` | Move 9 |
-| Collector 8: `status_collect_boot` | `show_install_status` | 38 | `getty@tty1.service`: `getty_state`; disabled DMs: `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin: `autologin_out` | Move 6 |
+| Collector 8: `status_collect_boot` | `status_collect_boot` (called in `show_install_status`) | 35-line body | `getty@tty1.service`: `getty_state`; disabled DMs: `dm_mode`, `dm_units` (array), `dm_unit_states` (array), `dm_list` (array), `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json`; autologin: `autologin_out`; all hoisted in `show_install_status` | Move 6 (extracted) |
 | `status_reproduce_args` | `status_reproduce_args` (called in `show_install_status`) | 56-line body | `reproduce_text`, `reproduce_args` (array; hoisted in `show_install_status`) | Move 1 (extracted) |
 | `status_print_json` | `status_print_json` (called in `show_install_status`) | 180 (178-line body) | Emits `--json` stdout (`if [[ $json_mode -eq 1 ]]` and `return 0` stay in `show_install_status`) | Move 2 (extracted) |
 | `status_print_prose` | `status_print_prose` (called in `show_install_status`) | 111 (109-line body) | Emits prose stdout | Move 3 (extracted) |
@@ -635,11 +638,11 @@ scalars):
 #### `show_install_status` dynamic-scope contract
 
 `show_install_status`, `status_reproduce_args`, `status_print_json`, `status_print_prose`,
-`status_collect_dotfiles`, and `status_collect_template` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
+`status_collect_dotfiles`, `status_collect_template`, and `status_collect_boot` together hold 133 `local` declarations across 132 unique variable names (`idx` is declared twice,
 once in `status_print_json` and once in `status_print_prose`). Seventy-one of
 those locals form the shared dynamic-scope contract (17 in `show_install_status`'s prelude,
-2 hoisted into `show_install_status` in Move 1, 2 in Move 4 and 5 in Move 5, plus 45 remaining to
-hoist across Moves 6–9). Every shared local has a single owning collector/prelude/builder; none of the
+2 hoisted into `show_install_status` in Move 1, 2 in Move 4, 5 in Move 5 and 9 in Move 6, plus 36 remaining to
+hoist across Moves 7–9). Every shared local has a single owning collector/prelude/builder; none of the
 nine extracted functions declares any of these 71 variables `local`, and each declares only its own
 private scratch locals (the remaining 62 declarations).
 
@@ -761,15 +764,15 @@ for all 71 shared locals below:
 | `gnome_status` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_print_prose` |
 | `pacnew_waiting` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_collect_pam`, `status_print_json`, `status_print_prose` |
 | `pacnew_replaced` | `show_install_status` (**hoist in Move 9**) | `status_collect_pam` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
-| `getty_state` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_collect_boot`, `status_print_json`, `status_print_prose` |
-| `dm_mode` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_print_json`, `status_print_prose` |
-| `dm_units` (array) | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_collect_boot`, `status_print_json` |
-| `dm_unit_states` (array) | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_print_json` |
-| `dm_list` (array) | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_print_prose` |
-| `dm_invalid_unit` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_collect_boot`, `status_print_prose` |
-| `dm_invalid_note` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_print_prose` |
-| `dm_invalid_json` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_print_json` |
-| `autologin_out` | `show_install_status` (**hoist in Move 6**) | `status_collect_boot` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
+| `getty_state` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_collect_boot`, `status_print_json`, `status_print_prose` |
+| `dm_mode` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_json`, `status_print_prose` |
+| `dm_units` (array) | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_collect_boot`, `status_print_json` |
+| `dm_unit_states` (array) | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_json` |
+| `dm_list` (array) | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_prose` |
+| `dm_invalid_unit` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_collect_boot`, `status_print_prose` |
+| `dm_invalid_note` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_prose` |
+| `dm_invalid_json` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_print_json` |
+| `autologin_out` | `show_install_status` (hoisted in Move 6) | `status_collect_boot` | `status_reproduce_args`, `status_print_json`, `status_print_prose` |
 | `reproduce_text` | `show_install_status` (hoisted in Move 1) | `show_install_status`, `status_reproduce_args` | `status_print_prose` |
 | `reproduce_args` (array) | `show_install_status` (hoisted in Move 1) | `show_install_status`, `status_reproduce_args` | `status_reproduce_args`, `status_print_json` |
 
@@ -857,7 +860,7 @@ lines); re-check them before each later move (every earlier extraction inserts a
   - Development: Re-check line numbers; hoist `local template="" template_source="" template_text="" session_dotfile="" session_source=""` into `show_install_status`; move lib/status.sh:1152-1176 (minus the hoisted `local` line) into `status_collect_template` defined before `show_install_status` and end `status_collect_template` with explicit `return 0` so a missing template at :1170 never aborts under `set -e`; call `status_collect_template` bare in `show_install_status`. In docs/development.md, add a `status_collect_template` row to the `lib/status.sh` table (caller: `show_install_status`), replace `show_install_status` with `status_collect_template` on `xinitrc_template` (`lib/sessions.sh`), and mark this item done.
   - Acceptance: Byte-identical stdout, stderr and exit code 0 across all existing `--status` and `--status --json` cases (user, bundled, missing, error and no-`de` templates), pinned by tests/cases/cli.sh (:171-1172, :3165-3883) and tests/cases/diagnostics.sh (:7023-7066 invalid saved `de=` omits `Session template:`); zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract status_collect_boot inside lib/status.sh
+- [x] Extract status_collect_boot inside lib/status.sh
   - Mode: code
   - Rationale: Extracts the 38-line boot/systemd/display-manager/autologin collector (0 shared local inputs, 9 hoisted outputs, 0 directives), mirroring `doctor_check_boot`.
   - Evidence: lib/status.sh:1326-1363 (38 lines: `getty@tty1.service` :1326-1328, disabled display managers :1330-1360, autologin probe :1362-1363) reads `DM_STATE_FILE`, `AUTOLOGIN_DROPIN_DIR`, `LOGIN_FILE` and `SCRIPT_DIR`, writes `getty_state`, `dm_mode`, `dm_units`, `dm_unit_states`, `dm_list`, `dm_invalid_unit`, `dm_invalid_note`, `dm_invalid_json` and `autologin_out`, and keeps `dm_state_content`, `dm_unit` and `dm_state` private; zero directives.
@@ -2343,7 +2346,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `pam_resolve_probe_dir` | `pam_path_needs_sudo`, `inspect_login_pam_path`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`) | None |
-| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
+| `pam_path_needs_sudo` | `require_login_pam_file`, `read_pam_file`, `read_pam_state_file`, `read_pam_backup_file`, `backup_login_pam_file`, `legacy_pam_backup_candidate`, `pam_lines_to_remove`, `configure_gnome_session_type`, `keyring_unlock_removed`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `check_pacnew_rollback_copy` and `install_main` (`install.sh`), `disable_display_managers` (`lib/display-managers.sh`), `login_pacnew_logged` and `saved_install_args` (`lib/choices.sh`), `inspect_gnome_pam_status`, `status_collect_boot` and `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` and `run_fix` (`lib/repair.sh`) | None (calls `pam_resolve_probe_dir`) |
 | `inspect_login_pam_path` | `require_login_pam_file`, `configure_pam`, `configure_gnome_session_type`, `login_pacnew_takeover_check`, `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; writes caller-local `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`; calls `pam_resolve_probe_dir` |
 | `require_login_pam_file` | `configure_pam`, `configure_gnome_session_type`, `check_install_login_paths` and `configure_password_login` (`lib/login-mode.sh`) | Reads `LOGIN_FILE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `inspect_login_pam_path`, `pam_path_needs_sudo`, `log` (`lib/common.sh`) |
 | `read_pam_file` | `install_main` (`install.sh`), `check_login_pam_auth`, `pam_passwordless_auth_before_keyring`, `legacy_pam_backup_candidate`, `pam_lines_to_add`, `pam_lines_to_remove`, `configure_pam`, `login_pacnew_takeover_check` (`lib/pam.sh`), `machine_login_is_fresh` (`lib/owner.sh`), `login_file_replaced_by_package`, `capture_replaced_login_sum` and `saved_install_args` (`lib/choices.sh`), `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_resolve_password_keyring_backend` and `configure_password_login` (`lib/login-mode.sh`) (`tests/cases/pam.sh` overrides after sourcing `install.sh`) | Reads `LOGIN_FILE`, `PAM_PREVIEW_LOGIN_SRC`; calls `pam_path_needs_sudo` |
@@ -2585,8 +2588,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | --- | --- | --- |
 | `linked_unit_file` | `display_manager_losses`, `record_and_disable_unit`, `display_manager_unit_file`, `doctor_check_boot` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `SYSTEMD_UNIT_DIRS`, `SYSTEMD_DEFAULT_UNIT_DIRS`; writes caller variables named in `$2` and `$3` (`printf -v`) |
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit`, `record_and_disable_unit` | None |
-| `recorded_dm_units` | `disable_display_managers`, `show_install_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
-| `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `show_install_status` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
+| `recorded_dm_units` | `disable_display_managers`, `status_collect_boot` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None (calls `valid_dm_unit`) |
+| `first_invalid_dm_record_unit` | `check_dm_record_units`, `dm_record_handover_issue`, `run_doctor` (`lib/doctor.sh`), `status_collect_boot` (`lib/status.sh`) | None; prints the first record unit that fails `valid_dm_unit` (on which `uninstall.sh` refuses the whole record) and returns 1 when there is none |
 | `check_dm_record_units` | `record_disabled_unit`, `run_fix` (`lib/repair.sh`) | Reads `DM_STATE_FILE`; logs the doctor's invalid-unit remedy and returns 1, before any disable (and before sudo for `run_fix`), when the record content in `$1` holds such a unit; calls `first_invalid_dm_record_unit`, `log` (`lib/common.sh`) |
 | `dm_record_handover_issue` | `check_dm_record_handover`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `DM_STATE_FILE`; writes caller variables named in `$1` and `$2` (`printf -v`) and returns 0 when the visible, non-symlinked `DM_STATE_FILE` (under a non-symlinked parent) is a real directory or a readable regular record holding a unit `uninstall.sh` refuses, returning 1 otherwise; calls `move_aside_cmd` (`lib/paths.sh`), `first_invalid_dm_record_unit` |
 | `check_dm_record_handover` | `preview_install` and `install_main` (`install.sh`) | Reads `UPDATE_RUN` (and `DM_STATE_FILE` via `dm_record_handover_issue`); skips under `--update` and when no display manager is enabled, and refuses a visible real directory or invalid-unit record before sudo; calls `dm_record_handover_issue`, `detect_enabled_dms`, `log` (`lib/common.sh`) |
