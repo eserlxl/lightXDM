@@ -95,6 +95,7 @@ VALID_MODULE_DOCS = """\
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh)
 ├── docs/
+│   └── development.md
 ```
 
 - **Lint entries:** `lib/common.sh` and `lib/status.sh` are listed
@@ -104,6 +105,10 @@ lightXDM/
 
 ### `lib/status.sh` (extracted: installer status inspection)
 """
+# The fixture doc for tests that add docs/guide.md, so its docs/ tree stays complete.
+MODULE_DOCS_WITH_GUIDE = VALID_MODULE_DOCS.replace(
+    "│   └── development.md\n", "│   ├── development.md\n│   └── guide.md\n"
+)
 
 
 def _create_valid_fixture(root: Path) -> None:
@@ -576,6 +581,7 @@ class RepoIntegrityTests(unittest.TestCase):
             (root / "docs" / "guide.md").write_text(
                 "Read [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
             )
+            (root / "docs" / "development.md").write_text(MODULE_DOCS_WITH_GUIDE, encoding="utf-8")
             proc_ok = _run_integrity(root)
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
 
@@ -611,6 +617,7 @@ class RepoIntegrityTests(unittest.TestCase):
             (root / ".gitignore").write_text("/docs/drafts/\n", encoding="utf-8")
             guide = root / "docs" / "guide.md"
             guide.write_text("See [the README](../README.md).\n", encoding="utf-8")
+            (root / "docs" / "development.md").write_text(MODULE_DOCS_WITH_GUIDE, encoding="utf-8")
             _init_fixture_git(root)
 
             drafts = root / "docs" / "drafts"
@@ -1214,6 +1221,7 @@ class RepoIntegrityTests(unittest.TestCase):
 lightXDM/
 ├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh)
 ├── docs/
+│   └── development.md
 ```
 
 - **Lint entries:** `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
@@ -1443,6 +1451,38 @@ lightXDM/
                         doc.write_text(valid_doc.replace(old, new), encoding="utf-8")
                         proc = _run_integrity(root)
                         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_docs_tree_lists_every_tracked_doc(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            valid = _run_integrity(root)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+
+            extra = root / "docs" / "extra.md"
+            extra.write_text("# Extra\n", encoding="utf-8")
+            unlisted = _run_integrity(root)
+            self.assertNotEqual(unlisted.returncode, 0)
+            self.assertIn("docs/development.md Project Structure docs/ tree does not list docs/extra.md", unlisted.stderr)
+            extra.unlink()
+
+            entry = "│   └── development.md\n"
+            doc = root / "docs" / "development.md"
+            cases = {
+                "docs/ tree does not list docs/development.md": (entry, ""),
+                "docs/ tree names docs/ghost.md, which is not a tracked doc": (
+                    entry,
+                    "│   ├── development.md\n│   └── ghost.md\n",
+                ),
+                "has no docs/ tree": ("├── docs/\n" + entry, ""),
+            }
+            for expected, (old, new) in cases.items():
+                with self.subTest(expected=expected):
+                    self.assertIn(old, VALID_MODULE_DOCS)
+                    doc.write_text(VALID_MODULE_DOCS.replace(old, new), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(f"docs/development.md Project Structure {expected}", proc.stderr)
 
     def test_doc_citations_use_function_anchors_outside_dated_records(self):
         dated = "<!-- dated-record: line numbers as of the commit that wrote it -->\n{}\n<!-- /dated-record -->\n"

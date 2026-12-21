@@ -79,6 +79,9 @@ MODULE_DOCS_PATH = "docs/development.md"
 MODULE_DOCS_NO_HEADING = {"x11-startup.sh"}
 STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
+DOCS_TREE_LINE_RE = re.compile(r"^[│ ]*[├└]── docs/(?:\s+#.*)?$")
+DOCS_TREE_ENTRY_RE = re.compile(r"^│   [├└]── (.+?)(?:\s+#.*)?$")
+TREE_PREFIX_RE = re.compile(r"^[│├└─ ]*")
 LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
 MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
 PROD_ENTRY_SCRIPTS = ("install.sh", "uninstall.sh", "enable-autologin.sh")
@@ -1399,6 +1402,53 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
     _check_module_function_tables(root, package_files, modules, headings, module_tables, errors)
 
 
+def check_docs_tree(root: Path, errors: list[str]) -> None:
+    """Check the docs/development.md Project Structure docs/ tree lists exactly the tracked docs/*.md."""
+    doc_path = root / MODULE_DOCS_PATH
+    if not doc_path.is_file():
+        return
+    try:
+        package_files = _package_source_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        errors.append(f"Cannot list docs: {exc}")
+        return
+    tracked = {path.name for path in package_files if path.parent == Path("docs") and path.suffix == ".md"}
+
+    listed: set[str] | None = None
+    docs_level: int | None = None
+    in_section = in_fence = False
+    for line in doc_path.read_text(encoding="utf-8").splitlines():
+        if not in_section:
+            in_section = line.rstrip() == "## Project Structure"
+            continue
+        if line.lstrip().startswith(("```", "~~~")):
+            if in_fence:
+                break
+            in_fence = True
+            continue
+        if not in_fence:
+            continue
+        if docs_level is None:
+            if DOCS_TREE_LINE_RE.match(line):
+                docs_level = TREE_PREFIX_RE.match(line).end()
+                listed = set()
+            continue
+        # A line at the docs/ level or above ends the subtree; deeper levels are not docs/ entries.
+        if TREE_PREFIX_RE.match(line).end() <= docs_level:
+            break
+        match = DOCS_TREE_ENTRY_RE.match(line)
+        if match:
+            listed.add(match.group(1))
+
+    if listed is None:
+        errors.append(f"{MODULE_DOCS_PATH} Project Structure has no docs/ tree")
+        return
+    for name in sorted(tracked - listed):
+        errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree does not list docs/{name}")
+    for name in sorted(listed - tracked):
+        errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree names docs/{name}, which is not a tracked doc")
+
+
 def check_doc_citations(root: Path, errors: list[str]) -> None:
     """Check docs/development.md cites code by `name` (`path`) anchors, not line numbers.
 
@@ -1471,6 +1521,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_python_invocations(root, errors)
     check_no_bytecode_artifacts(root, errors)
     check_module_docs(root, errors)
+    check_docs_tree(root, errors)
     check_doc_citations(root, errors)
     return errors
 
