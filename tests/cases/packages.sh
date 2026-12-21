@@ -1880,13 +1880,19 @@ cp "$TMP_DIR/gnome-original" "$LOGIN_FILE"
 rm -f -- "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST" "$PAM_LOGIN_BASE_STATE"
 
 # An early VM driver crash must not reuse a previous run's successful result.
-if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-  qemu_stale_bin="$TMP_DIR/qemu_stale/bin"
-  qemu_stale_vm="$TMP_DIR/qemu_stale/vm"
-  mkdir -p "$qemu_stale_bin" "$qemu_stale_vm/run-plasma"
-  printf '%s\n' 'PASS: plasma: stale' 'DONE pass=1 fail=0' >"$qemu_stale_vm/run-plasma/result"
+qemu_stale_repo="$TMP_DIR/qemu_stale/repo"
+mkdir -p "$qemu_stale_repo/tests"
+touch "$qemu_stale_repo/kvm"
+# shellcheck disable=SC2016  # The fixture script expands its own $REPO_ROOT.
+sed 's|/dev/kvm|$REPO_ROOT/kvm|g' "$REPO_ROOT/tests/qemu-arch.sh" >"$qemu_stale_repo/tests/qemu-arch.sh"
+ln -s "$REPO_ROOT/install.sh" "$REPO_ROOT/lib" "$qemu_stale_repo/"
+ln -s "$REPO_ROOT/tests/qemu" "$qemu_stale_repo/tests/"
+qemu_stale_bin="$TMP_DIR/qemu_stale/bin"
+qemu_stale_vm="$TMP_DIR/qemu_stale/vm"
+mkdir -p "$qemu_stale_bin" "$qemu_stale_vm/run-plasma"
+printf '%s\n' 'PASS: plasma: stale' 'DONE pass=1 fail=0' >"$qemu_stale_vm/run-plasma/result"
 
-  cat >"$qemu_stale_bin/docker" <<'EOF'
+cat >"$qemu_stale_bin/docker" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == info ]]; then
   exit 0
@@ -1896,13 +1902,13 @@ elif [[ "$1" == run ]]; then
 fi
 exit 1
 EOF
-  for qemu_stale_tool in qemu-system-x86_64 ssh; do
-    cat >"$qemu_stale_bin/$qemu_stale_tool" <<'EOF'
+for qemu_stale_tool in qemu-system-x86_64 ssh; do
+  cat >"$qemu_stale_bin/$qemu_stale_tool" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-  done
-  cat >"$qemu_stale_bin/ssh-keygen" <<'EOF'
+done
+cat >"$qemu_stale_bin/ssh-keygen" <<'EOF'
 #!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
@@ -1914,36 +1920,35 @@ while [[ $# -gt 0 ]]; do
 done
 exit 0
 EOF
-  cat >"$qemu_stale_bin/python3" <<'EOF'
+cat >"$qemu_stale_bin/python3" <<'EOF'
 #!/usr/bin/env bash
 exit 1
 EOF
-  chmod +x "$qemu_stale_bin/docker" "$qemu_stale_bin/qemu-system-x86_64" \
-    "$qemu_stale_bin/ssh" "$qemu_stale_bin/ssh-keygen" "$qemu_stale_bin/python3"
+chmod +x "$qemu_stale_bin/docker" "$qemu_stale_bin/qemu-system-x86_64" \
+  "$qemu_stale_bin/ssh" "$qemu_stale_bin/ssh-keygen" "$qemu_stale_bin/python3"
 
-  set +e
-  output="$(
-    export PATH="$qemu_stale_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_stale_vm"
-    bash "$REPO_ROOT/tests/qemu-arch.sh" plasma 2>&1
-  )"
-  status=$?
-  set -e
-  if [[ $status -eq 1 && "$output" == *"FAIL: plasma: the VM test did not finish"* &&
-    "$output" != *"PASS: plasma: stale"* ]]; then
-    pass "qemu-arch.sh rejects a stale result when the VM driver exits before writing a result"
-  else
-    fail "qemu-arch.sh stale result after early driver exit (status=$status, output=$output)"
-  fi
+set +e
+output="$(
+  export PATH="$qemu_stale_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_stale_vm"
+  bash "$qemu_stale_repo/tests/qemu-arch.sh" plasma 2>&1
+)"
+status=$?
+set -e
+if [[ $status -eq 1 && "$output" == *"FAIL: plasma: the VM test did not finish"* &&
+  "$output" != *"PASS: plasma: stale"* ]]; then
+  pass "qemu-arch.sh rejects a stale result when the VM driver exits before writing a result"
 else
-  skip "qemu-arch.sh stale result after early driver exit (/dev/kvm is not accessible)"
+  fail "qemu-arch.sh stale result after early driver exit (status=$status, output=$output)"
 fi
 # A +package lane builds the package in a temporary clone that carries the staged and unstaged
 # changes, hands it to the VM directory, and leaves the checkout's aur/ untouched.
-if [[ -r /dev/kvm && -w /dev/kvm && -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   qemu_pkg="$TMP_DIR/qemu_pkg"
   mkdir -p "$qemu_pkg/bin" "$qemu_pkg/vm" "$qemu_pkg/tmp"
   git clone --quiet "$REPO_ROOT" "$qemu_pkg/repo"
-  cp -- "$REPO_ROOT/tests/qemu-arch.sh" "$qemu_pkg/repo/tests/qemu-arch.sh"
+  # shellcheck disable=SC2016  # The fixture script expands its own $REPO_ROOT.
+  sed 's|/dev/kvm|$REPO_ROOT/kvm|g' "$REPO_ROOT/tests/qemu-arch.sh" >"$qemu_pkg/repo/tests/qemu-arch.sh"
+  touch "$qemu_pkg/repo/kvm"
   echo "<!-- unstaged marker -->" >>"$qemu_pkg/repo/README.md"
   echo "staged marker" >"$qemu_pkg/repo/staged-new-file"
   git -C "$qemu_pkg/repo" add -- staged-new-file
@@ -2003,10 +2008,8 @@ EOF
   else
     fail "qemu-arch.sh +package build (status=$status, aurgen=$qemu_pkg_log, output=$output)"
   fi
-elif [[ -r /dev/kvm && -w /dev/kvm ]]; then
-  skip "qemu-arch.sh +package build (not a git checkout)"
 else
-  skip "qemu-arch.sh +package build (/dev/kvm is not accessible)"
+  skip "qemu-arch.sh +package build (not a git checkout)"
 fi
 
 # Exercise the wrapper on hosts without KVM. The copied wrapper checks a fixture device and all guests are stubs.
