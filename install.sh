@@ -2161,6 +2161,11 @@ run_install_mode() {
       echo "$usage" >&2
       exit 1
     fi
+    if ! only_options_seen --list-packages --de --no-keyring --no-packages --no-polkit-rule --non-interactive; then
+      log "--list-packages takes only --de <id>, --no-keyring, --no-packages, --no-polkit-rule and --non-interactive."
+      echo "$usage" >&2
+      exit 1
+    fi
     if [[ $de_specified -eq 0 ]]; then
       log "--list-packages requires --de <id> (valid ids: $(builtin_de_ids))"
       echo "$usage" >&2

@@ -946,7 +946,8 @@ for lp_flag_case in \
   "--list-packages --de i3 --autologin|--autologin requires --no-keyring" \
   "--list-packages --de i3 --password-login|$lp_flag_err_msg" \
   "--list-packages --de i3 --no-keyring --password-login|$lp_flag_err_msg" \
-  "--password-login --list-packages --de i3|$lp_flag_err_msg"; do
+  "--password-login --list-packages --de i3|$lp_flag_err_msg" \
+  "--list-packages --de dwm --keyring gnome|--list-packages takes only --de <id>, --no-keyring, --no-packages, --no-polkit-rule and --non-interactive."; do
   IFS='|' read -r lp_flag_args_str lp_flag_expect_err <<<"$lp_flag_case"
   read -r -a lp_flag_argv <<<"$lp_flag_args_str"
   : >"$lp_flag_log"
@@ -969,7 +970,9 @@ done
 
 for lp_flag_plain_case in \
   "--list-packages --de i3|i3" \
-  "--list-packages --de i3 --no-keyring|i3 --no-keyring"; do
+  "--list-packages --de i3 --no-keyring|i3 --no-keyring" \
+  "--list-packages --de i3 --no-packages|i3" \
+  "--list-packages --de i3 --non-interactive|i3"; do
   IFS='|' read -r lp_flag_args_str lp_flag_fn_args_str <<<"$lp_flag_plain_case"
   read -r -a lp_flag_argv <<<"$lp_flag_args_str"
   read -r -a lp_flag_fn_argv <<<"$lp_flag_fn_args_str"
@@ -989,6 +992,23 @@ for lp_flag_plain_case in \
     lp_flag_report+=" [plain($lp_flag_args_str): rc=$lp_flag_rc, out=$lp_flag_out, err=$(<"$lp_flag_err"), log=$(<"$lp_flag_log")]"
   fi
 done
+
+# --no-polkit-rule is an accepted no-op: same package list, only its notice on stderr.
+lp_flag_expected="$(list_packages i3)"
+: >"$lp_flag_log"
+: >"$lp_flag_err"
+set +e
+lp_flag_out="$(
+  HOME="$lp_flag_home" STUB_LOG="$lp_flag_log" PATH="$lp_flag_bin:$STUB_BIN:$PATH" \
+    bash "$REPO_ROOT/install.sh" --list-packages --de i3 --no-polkit-rule 2>"$lp_flag_err"
+)"
+lp_flag_rc=$?
+set -e
+lp_flag_err_text="$(<"$lp_flag_err")"
+if [[ $lp_flag_rc -ne 0 || "$lp_flag_out" != "$lp_flag_expected" || -z "$lp_flag_expected" || -s "$lp_flag_log" ||
+  "$lp_flag_err_text" != "=> --no-polkit-rule is no longer needed: lightXDM does not install a Polkit rule." ]]; then
+  lp_flag_report+=" [no-polkit-rule: rc=$lp_flag_rc, out=$lp_flag_out, err=$lp_flag_err_text, log=$(<"$lp_flag_log")]"
+fi
 
 if [[ -z "$lp_flag_report" ]]; then
   pass "install.sh --list-packages rejects --autologin and --password-login with usage on stderr and leaves plain calls unchanged"

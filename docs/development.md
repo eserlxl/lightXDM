@@ -96,11 +96,13 @@ Hand-kept places to check when adding an install option:
   `autostart_delay_cli_case` (`tests/cases/home-files.sh`), and
   `session_journal_exclusive_refusal_case` (`tests/cases/rollback-guards.sh`).
 - **`--list-packages` guards** — `list_only` block in `run_install_mode` (`install.sh`):
-  `--list-packages` is not guarded by `only_options_seen`, so add an explicit refusal guard for
-  any option that cannot combine with `--list-packages --de <id>` (alongside the `autostart_delay`,
-  `crash_window`, and `session_journal` guards). Pinned by `autostart_delay_cli_case`
+  the block ends its targeted guards with a catch-all
+  `only_options_seen --list-packages --de --no-keyring --no-packages --no-polkit-rule --non-interactive`
+  check, so a new option is refused automatically. Add a targeted guard before the catch-all only
+  when the option needs its own verbatim message. Pinned by `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`), `session_journal_exclusive_refusal_case`
-  (`tests/cases/rollback-guards.sh`), and `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`).
+  (`tests/cases/rollback-guards.sh`), `exclusive_mode_verdicts_case` and the `--list-packages` rows
+  beside `lp_flag_err_msg` (`tests/cases/cli.sh`).
 - **`apply_install` steps and `install_step` names** — `apply_install` (`install.sh`): set
   `install_step` (used by its `EXIT` trap on failure), call the live `apply_*` helper (as with
   `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`), and append
@@ -2967,7 +2969,9 @@ why the shared path and fenced-block helpers stay in `install.sh`.
     the `--guided --guided` row (`tests/cases/login.sh`)). `--list-packages` (in `run_install_mode`) keeps its targeted guards
     so its per-option refusal messages stay verbatim and
     `--list-packages --no-packages --de dwm` (`tests/cases/templates-and-keyring.sh`) still reaches the
-    built-in desktop check. Post-parse and mode prerequisite checks (`--json`, `--gpg-ssh`,
+    built-in desktop check. A catch-all `only_options_seen` check after those targeted guards refuses
+    every other option before the `--de` requirement, with `--no-packages`, `--no-polkit-rule` and
+    `--non-interactive` accepted as no-ops. Post-parse and mode prerequisite checks (`--json`, `--gpg-ssh`,
     `--gpg-replace-pinentry` in `install_main`; `--sync-env` and
     `--take-pacnew` in `run_install_mode`) and per-mode value checks (`--setup-shell remove`
     in `--recover`, `--login-mode autologin` in `run_install_mode`, etc.) stay in place.
