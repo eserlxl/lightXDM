@@ -52,6 +52,7 @@ scripts=(
   tests/cases/verify-session.sh
   tests/cases/packages.sh
   tests/cases/cli.sh
+  tests/cases/status-and-previews.sh
   tests/cases/completions.sh
   tests/cases/preflight.sh
   tests/cases/diagnostics.sh

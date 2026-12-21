@@ -160,6 +160,8 @@ source tests/cases/packages.sh
 
 source tests/cases/cli.sh
 
+source tests/cases/status-and-previews.sh
+
 source tests/cases/completions.sh
 
 source tests/cases/preflight.sh
