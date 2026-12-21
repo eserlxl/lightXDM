@@ -821,7 +821,8 @@ Options:
                     then suggest the next command (use alone, or with --json)
   --guided          interactive first-run onboarding wizard: runs --preflight first, helps pick a detected or custom
                     .desktop session or built-in desktop, keyring/autologin mode, --uwsm for a custom Wayland session,
-                    and zsh/fish shell hook, prints the
+                    and zsh/fish shell hook, offers GPG pinentry setup with --setup-gpg and --gpg-ssh (skipped when
+                    gpg-agent.conf already sets its own pinentry-program), prints the
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify the home directory (an unset, missing or non-directory $HOME, or a symlinked one root alone
                     does not control, fails, as the installer refuses it),
