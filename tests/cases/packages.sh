@@ -1891,6 +1891,8 @@ qemu_stale_bin="$TMP_DIR/qemu_stale/bin"
 qemu_stale_vm="$TMP_DIR/qemu_stale/vm"
 mkdir -p "$qemu_stale_bin" "$qemu_stale_vm/run-plasma"
 printf '%s\n' 'PASS: plasma: stale' 'DONE pass=1 fail=0' >"$qemu_stale_vm/run-plasma/result"
+# The earlier run that left this result also left its lock file, so the wrapper accepts the directory.
+touch "$qemu_stale_vm/.run.lock"
 
 cat >"$qemu_stale_bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -2137,6 +2139,7 @@ EOF
     PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR=relative-vm \
       bash "$qemu_fixture/tests/qemu-arch.sh" xfce >/dev/null 2>&1
   )
+  local qemu_relative_status=$?
   relative_mounts_ok=0
   if [[ -f "$qemu_rebuild_log" && -f "$TMP_DIR/qemu_rebuild/relative-vm/build-image.sh" ]] &&
     grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log" &&
@@ -2183,6 +2186,147 @@ EOF
   else
     fail "qemu-arch.sh contention during result collection (output=$output)"
   fi
+
+  # LIGHTXDM_VM_DIR rows. Every VM directory, stand-in HOME, mount-point stand-in and stub lies below
+  # $qemu_vmdirs, inside this case's TMP_DIR: a wrapper without the checks writes into each directory it gets.
+  local qemu_vmdirs="$TMP_DIR/qemu_rebuild/vmdirs" qemu_vm_out="" qemu_vm_status=0 qemu_vm_mode
+  local qemu_vm_home="$TMP_DIR/qemu_rebuild/vmdirs/home" qemu_vm_h="$TMP_DIR/qemu_rebuild/vmdirs/home-parent/home"
+  local qemu_vm_foreign="$TMP_DIR/qemu_rebuild/vmdirs/foreign" qemu_vm_sticky="$TMP_DIR/qemu_rebuild/vmdirs/sticky"
+  mkdir -p "$qemu_vm_home" "$qemu_vmdirs/mountpoint-bin"
+  # Runs the fixture wrapper: <HOME, or - to unset it> <LIGHTXDM_VM_DIR> [PATH prefix].
+  qemu_vm_run() {
+    local -a vm_env=(env HOME="$1")
+    [[ "$1" != - ]] || vm_env=(env -u HOME)
+    set +e
+    qemu_vm_out="$("${vm_env[@]}" PATH="${3:-}$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$2" \
+      bash "$qemu_fixture/tests/qemu-arch.sh" xfce 2>&1)"
+    qemu_vm_status=$?
+    set -e
+  }
+  qemu_vm_snapshot() {
+    find "$1" -printf '%P %y %s %m\n' | LC_ALL=C sort
+    find "$1" -type f -exec cksum {} + | LC_ALL=C sort
+  }
+  # <case> <directory whose mode ends as <mode>> <mode> <HOME or -> <LIGHTXDM_VM_DIR> [mode line the output holds;
+  # without it the output holds none].
+  qemu_vm_accepted() {
+    local mode_ok=0
+    qemu_vm_run "$4" "$5"
+    qemu_vm_mode="$(stat -c %a -- "$2" 2>/dev/null || true)"
+    if [[ -n "${6:-}" ]]; then
+      [[ "$qemu_vm_out" != *"$6"* ]] || mode_ok=1
+    else
+      [[ "$qemu_vm_out" == *"made it 700"* ]] || mode_ok=1
+    fi
+    if [[ $qemu_vm_status -eq 0 && "$qemu_vm_mode" == "$3" && $mode_ok -eq 1 ]]; then
+      pass "qemu VM directory accepted: $1"
+    else
+      fail "qemu VM directory accepted: $1 (status=$qemu_vm_status, mode=$qemu_vm_mode, output=$qemu_vm_out)"
+    fi
+  }
+  # <case> <reason> <directory that must stay unchanged> <HOME> <LIGHTXDM_VM_DIR> [PATH prefix]. A .run.lock the
+  # row did not create must not appear.
+  qemu_vm_refused() {
+    local before after had_lock=0
+    [[ ! -e "$3/.run.lock" && ! -L "$3/.run.lock" ]] || had_lock=1
+    before="$(qemu_vm_snapshot "$3")"
+    qemu_vm_run "$4" "$5" "${6:-}"
+    after="$(qemu_vm_snapshot "$3")"
+    if [[ $qemu_vm_status -eq 1 && "$qemu_vm_out" == *"$2"* && "$after" == "$before" ]] &&
+      [[ $had_lock -eq 1 || (! -e "$3/.run.lock" && ! -L "$3/.run.lock") ]]; then
+      pass "qemu VM directory refused: $1"
+    else
+      fail "qemu VM directory refused: $1 (status=$qemu_vm_status, output=$qemu_vm_out)"
+    fi
+  }
+
+  qemu_vm_mode="$(stat -c %a -- "$TMP_DIR/qemu_rebuild/relative-vm" 2>/dev/null || true)"
+  if [[ $qemu_relative_status -eq 0 && "$qemu_vm_mode" == 700 ]]; then
+    pass "qemu VM directory accepted: missing relative path"
+  else
+    fail "qemu VM directory accepted: missing relative path (status=$qemu_relative_status, mode=$qemu_vm_mode)"
+  fi
+  if [[ "$(stat -c %a -- "$qemu_rebuild_vm")" == 700 && "$(stat -c %a -- "$qemu_rebuild_vm/pkgcache")" == 777 ]]; then
+    pass "qemu VM directory accepted: rebuild fixture after its runs"
+  else
+    fail "qemu VM directory accepted: rebuild fixture after its runs ($(stat -c '%a %n' -- "$qemu_rebuild_vm" "$qemu_rebuild_vm/pkgcache"))"
+  fi
+  mkdir -m 0755 "$qemu_vmdirs/parent755"
+  qemu_vm_accepted "missing path below a 0755 parent" "$qemu_vmdirs/parent755/vm" 700 "$qemu_vm_home" \
+    "$qemu_vmdirs/parent755/vm"
+  mkdir -m 0755 "$qemu_vmdirs/empty755"
+  qemu_vm_accepted "empty 0755 directory" "$qemu_vmdirs/empty755" 700 "$qemu_vm_home" "$qemu_vmdirs/empty755" \
+    "was mode 755; made it 700"
+  mkdir -m 0755 "$qemu_vmdirs/earlier755"
+  touch "$qemu_vmdirs/earlier755/.run.lock" "$qemu_vmdirs/earlier755/root.img"
+  qemu_vm_accepted "0755 directory with .run.lock and root.img" "$qemu_vmdirs/earlier755" 700 "$qemu_vm_home" \
+    "$qemu_vmdirs/earlier755" "was mode 755; made it 700"
+  mkdir "$qemu_vmdirs/setgid"
+  chmod 2775 "$qemu_vmdirs/setgid"
+  touch "$qemu_vmdirs/setgid/.run.lock"
+  qemu_vm_accepted "2775 directory with .run.lock" "$qemu_vmdirs/setgid" 2700 "$qemu_vm_home" "$qemu_vmdirs/setgid" \
+    "was mode 2775; made it 700"
+  mkdir -m 0700 "$qemu_vmdirs/empty700"
+  qemu_vm_accepted "empty 0700 directory" "$qemu_vmdirs/empty700" 700 "$qemu_vm_home" "$qemu_vmdirs/empty700"
+  mkdir -m 0755 "$qemu_vmdirs/nohome755"
+  qemu_vm_accepted "HOME unset with an empty 0755 directory" "$qemu_vmdirs/nohome755" 700 - \
+    "$qemu_vmdirs/nohome755" "was mode 755; made it 700"
+  mkdir -m 0755 "$qemu_vmdirs/linked755"
+  ln -s "$qemu_vmdirs/linked755" "$qemu_vmdirs/linked755-link"
+  qemu_vm_accepted "symlink to an empty 0755 directory" "$qemu_vmdirs/linked755" 700 "$qemu_vm_home" \
+    "$qemu_vmdirs/linked755-link" "was mode 755; made it 700"
+
+  # Names this harness writes, none from an earlier run of it: no .run.lock.
+  mkdir -m 0700 "$qemu_vm_foreign"
+  local qemu_vm_name
+  for qemu_vm_name in id_vm id_vm.pub root.img BUILD_DONE image.stamp; do
+    printf 'foreign %s\n' "$qemu_vm_name" >"$qemu_vm_foreign/$qemu_vm_name"
+  done
+  qemu_vm_refused "foreign 0700 directory with harness file names" "not empty and holds no .run.lock" \
+    "$qemu_vm_foreign" "$qemu_vm_home" "$qemu_vm_foreign"
+  mkdir -m 0755 "$qemu_vmdirs/unmarked"
+  printf 'notes\n' >"$qemu_vmdirs/unmarked/notes.txt"
+  qemu_vm_refused "unmarked 0755 directory with a file" "not empty and holds no .run.lock" \
+    "$qemu_vmdirs/unmarked" "$qemu_vm_home" "$qemu_vmdirs/unmarked"
+  mkdir -m 0755 "$qemu_vmdirs/locklink"
+  : >"$qemu_vmdirs/locklink-target"
+  ln -s "$qemu_vmdirs/locklink-target" "$qemu_vmdirs/locklink/.run.lock"
+  qemu_vm_refused "0755 directory whose .run.lock is a symlink" "not empty and holds no .run.lock" \
+    "$qemu_vmdirs/locklink" "$qemu_vm_home" "$qemu_vmdirs/locklink"
+  printf 'plain\n' >"$qemu_vmdirs/plain-file"
+  qemu_vm_refused "regular file" "not a directory you own" "$qemu_vmdirs/plain-file" "$qemu_vm_home" \
+    "$qemu_vmdirs/plain-file"
+  mkdir -p -- "${qemu_vm_h%/*}"
+  mkdir -m 0700 -- "$qemu_vm_h"
+  touch "$qemu_vm_h/.run.lock" "$qemu_vm_h/../.run.lock"
+  # shellcheck disable=SC2016  # The wrapper prints the literal text $HOME.
+  qemu_vm_refused "stand-in HOME" 'is $HOME or holds it' "$qemu_vm_h" "$qemu_vm_h" "$qemu_vm_h"
+  # shellcheck disable=SC2016  # The wrapper prints the literal text $HOME.
+  qemu_vm_refused "parent of the stand-in HOME" 'is $HOME or holds it' "${qemu_vm_h%/*}" "$qemu_vm_h" \
+    "${qemu_vm_h%/*}"
+  touch "$TMP_DIR/qemu_rebuild/.run.lock"
+  qemu_vm_refused "parent of the fixture checkout" "holds the checkout" "$TMP_DIR/qemu_rebuild" "$qemu_vm_home" \
+    "$TMP_DIR/qemu_rebuild"
+  mkdir "$qemu_vm_sticky"
+  chmod 1777 "$qemu_vm_sticky"
+  touch "$qemu_vm_sticky/.run.lock"
+  qemu_vm_refused "sticky 1777 directory" "sticky bit" "$qemu_vm_sticky" "$qemu_vm_home" "$qemu_vm_sticky"
+  # A stub mountpoint reports this one fixture directory as a mount point; nothing is mounted.
+  mkdir -m 0700 "$qemu_vmdirs/mounted"
+  touch "$qemu_vmdirs/mounted/.run.lock"
+  cat >"$qemu_vmdirs/mountpoint-bin/mountpoint" <<EOF
+#!/usr/bin/env bash
+[[ "\${!#}" == "$qemu_vmdirs/mounted" ]]
+EOF
+  chmod +x "$qemu_vmdirs/mountpoint-bin/mountpoint"
+  qemu_vm_refused "stub mount point" "is a mount point" "$qemu_vmdirs/mounted" "$qemu_vm_home" \
+    "$qemu_vmdirs/mounted" "$qemu_vmdirs/mountpoint-bin:"
+  ln -s "$qemu_vm_foreign" "$qemu_vmdirs/foreign-link"
+  qemu_vm_refused "symlink to the foreign 0700 directory" "not empty and holds no .run.lock" "$qemu_vm_foreign" \
+    "$qemu_vm_home" "$qemu_vmdirs/foreign-link"
+  ln -s "$qemu_vm_sticky" "$qemu_vmdirs/sticky-link"
+  qemu_vm_refused "symlink to the sticky directory" "sticky bit" "$qemu_vm_sticky" "$qemu_vm_home" \
+    "$qemu_vmdirs/sticky-link"
 }
 test_qemu_image_cache
 

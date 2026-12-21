@@ -30,7 +30,9 @@ Prints one PASS/FAIL line per check; exits 1 if any check fails, 0 with SKIP if 
 --rebuild-image rebuilds the VM image even when the package set is unchanged, to test current Arch packages.
 
 Environment:
-  LIGHTXDM_VM_DIR   image, cache and logs (default: \${XDG_CACHE_HOME:-~/.cache}/lightxdm-vm)
+  LIGHTXDM_VM_DIR   image, cache and logs (default: \${XDG_CACHE_HOME:-~/.cache}/lightxdm-vm), created 0700 when missing;
+                    an existing directory is used only when it is yours and empty or holds .run.lock from an earlier run,
+                    and is then made 0700; \$HOME, sticky directories such as /tmp, mount points and ancestors of the checkout are refused
   LIGHTXDM_VM_JOBS  VMs run at once, 4 GiB of memory each (default: 2)
   LIGHTXDM_VM_KEEP  set to 1 to leave each VM running after its first login, for debugging
 EOF
@@ -63,6 +65,44 @@ cached_boot_files_ready() {
   for file in "$VM_DIR"/{root.img,vmlinuz,initramfs.img,host_key.pub}; do
     [[ -f "$file" && -r "$file" && -s "$file" ]] || return 1
   done
+}
+
+# Decide whether VM_DIR may hold this run before anything is written to it or deleted from it: the run writes
+# .run.lock, keys and images there and removes fixed names, so only a new or empty directory of the user's, or
+# one an earlier run left (.run.lock), is used, and it is made private.
+prepare_vm_dir() {
+  local home="" reason="" first="" status=0 mode
+  [[ -z "${HOME:-}" ]] || home="$(realpath -m -- "$HOME")"
+  if [[ "$REPO_ROOT/" == "${VM_DIR%/}/"* ]]; then
+    reason="it holds the checkout"
+  elif [[ -n "$home" && "$home/" == "${VM_DIR%/}/"* ]]; then
+    reason="it is \$HOME or holds it"
+  elif [[ -k "$VM_DIR" ]]; then
+    reason="it has the sticky bit"
+  elif mountpoint -q -- "$VM_DIR"; then
+    reason="it is a mount point"
+  else
+    # shellcheck disable=SC2174  # Only VM_DIR itself is made private; missing parents keep the default mode.
+    [[ -e "$VM_DIR" ]] || mkdir -p -m 0700 -- "$VM_DIR"
+    if [[ ! -d "$VM_DIR" || ! -O "$VM_DIR" ]]; then
+      reason="it is not a directory you own"
+    elif [[ ! -f "$VM_DIR/.run.lock" || -L "$VM_DIR/.run.lock" || ! -O "$VM_DIR/.run.lock" ]]; then
+      # A find error (an unreadable directory) counts as not empty.
+      first="$(find "$VM_DIR" -mindepth 1 -maxdepth 1 -print -quit)" || status=$?
+      [[ $status -eq 0 && -z "$first" ]] || reason="it is not empty and holds no .run.lock of an earlier run"
+    fi
+  fi
+  if [[ -n "$reason" ]]; then
+    printf 'FAIL: LIGHTXDM_VM_DIR %q: %s; pick an empty or new directory for LIGHTXDM_VM_DIR\n' "$VM_DIR" "$reason" >&2
+    exit 1
+  fi
+  mode="$(stat -c %a -- "$VM_DIR")"
+  # A directory made below a setgid parent is 2700, and chmod 0700 keeps a directory's setgid bit.
+  if (((8#$mode & 8#777) != 8#700)); then
+    chmod 0700 -- "$VM_DIR"
+    printf 'VM directory %q was mode %s; made it 700\n' "$VM_DIR" "$mode"
+  fi
+  return 0
 }
 
 strict=0
@@ -139,7 +179,7 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   exit "$strict"
 fi
 
-mkdir -p -- "$VM_DIR"
+prepare_vm_dir
 # Keep the lock through the last result read. All wrappers for this directory open the same inode.
 exec {vm_lock}>>"$VM_DIR/.run.lock"
 if ! flock -n "$vm_lock"; then
