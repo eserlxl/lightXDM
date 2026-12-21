@@ -572,32 +572,9 @@ fix_inspect_launch_triggers() {
   fi
 }
 
-# Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
-run_fix() {
-  local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
-  # shellcheck disable=SC2034  # UPDATE_RUN and display_manager_disabled are read by install.sh helpers
-  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
-  plan_install_owner 0 "$preview" || return 1
-  validate_repair_target_de "--fix" "$target_de" || return 1
-  target_de="$REPAIR_TARGET_DE"
-  local real_user="$DESKTOP_USER"
-  log "$OWNER_NOTE"
-  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
-  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
-
-  local template="$REPAIR_TEMPLATE" expected_mode="x11"
-  if [[ "${template##*/}" == .wayland-session-* ]]; then
-    expected_mode="wayland"
-  fi
-
-  local need_home_recover=0 need_shell_hook=""
+fix_inspect_home_dotfiles() {
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
-  fix_inspect_launch_triggers || return $?
-
-  local gpg_entry=""
-  fix_inspect_home_paths || return $?
-
-  local active_gpg_helper inactive_gpg_helper="$HOME/.gpg-agent-kwallet" missing_gpg=()
+  local active_gpg_helper inactive_gpg_helper="$HOME/.gpg-agent-kwallet"
   active_gpg_helper="$(gpg_helper_file "$target_de")"
   if [[ "$target_de" == plasma ]]; then
     inactive_gpg_helper="$HOME/.gpg-agent-gnome"
@@ -643,13 +620,41 @@ run_fix() {
   if [[ $need_home_recover -eq 1 ]]; then
     check_pause_marker_removable || return 1
   fi
-  local need_clear_attempts=0 fix_recent_attempts=0
+  local fix_recent_attempts=0
   if [[ $need_home_recover -eq 0 ]]; then
     fix_recent_attempts="$(recent_launch_attempts_count)"
     if [[ $fix_recent_attempts -gt 0 ]]; then
       need_clear_attempts=1
     fi
   fi
+}
+
+# Diagnose and automatically repair home dotfiles, non-bash shell hooks, PAM rules, and systemd/DM state.
+run_fix() {
+  local LC_ALL=C target_de="$1" preview="${2:-0}" non_interactive="${3:-0}"
+  # shellcheck disable=SC2034  # UPDATE_RUN and display_manager_disabled are read by install.sh helpers
+  local REPAIR_TARGET_DE="" REPAIR_TEMPLATE="" UPDATE_RUN=0 display_manager_disabled=0
+  plan_install_owner 0 "$preview" || return 1
+  validate_repair_target_de "--fix" "$target_de" || return 1
+  target_de="$REPAIR_TARGET_DE"
+  local real_user="$DESKTOP_USER"
+  log "$OWNER_NOTE"
+  # shellcheck disable=SC2154  # shared_login is scoped in main and updated by plan_install_owner
+  [[ $shared_login -eq 0 ]] || check_display_manager_unit_file || return 1
+
+  local template="$REPAIR_TEMPLATE" expected_mode="x11"
+  if [[ "${template##*/}" == .wayland-session-* ]]; then
+    expected_mode="wayland"
+  fi
+
+  local need_home_recover=0 need_shell_hook=""
+  fix_inspect_launch_triggers || return $?
+
+  local gpg_entry=""
+  fix_inspect_home_paths || return $?
+
+  local missing_gpg=() need_clear_attempts=0
+  fix_inspect_home_dotfiles || return $?
 
   local FIX_NEED_PAM_KEYRING=0 FIX_PAM_BACKEND="" FIX_NEED_GNOME_PAM=0
   local FIX_NEED_PAM_PROBE=0
@@ -818,6 +823,7 @@ run_fix() {
   if [[ $need_home_recover -eq 1 ]]; then
     run_recover "$target_de" 0 "$need_shell_hook" || return 1
   else
+    local fix_dot=""
     for fix_dot in "${missing_gpg[@]}"; do
       if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
         log "Restoring missing $fix_dot"

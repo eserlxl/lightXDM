@@ -1249,7 +1249,7 @@ re-check them before each later move (every earlier extraction inserts a functio
 | --- | --- | --- |
 | `validate_repair_target_de` | `run_recover`, `run_resume_autostart`, `run_fix` | Reads `HOME`; scopes `INSTALL_PENDING_*` local (`SC2034` standalone) when no `--de` is passed and calls `read_install_pending`, `install_de_command` (`lib/choices.sh`) to log a note on a differing unfinished install; writes caller-local `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` |
 | `pause_marker_remedy` | `check_pause_marker_removable`, `doctor_check_autostart` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `HOME`, `PERM_FIX` (leaves `PERM_OWNER` via `perm_fix`); writes caller-local `PAUSE_RESUME`, `PAUSE_FIRST` (`PAUSE_FIRST` read outside `lib/repair.sh`, SC2034 standalone) |
-| `check_pause_marker_removable` | `run_recover`, `run_resume_autostart`, `run_fix` | Reads `HOME`; scopes `PAUSE_RESUME`, `PAUSE_FIRST` local |
+| `check_pause_marker_removable` | `run_recover`, `run_resume_autostart`, `fix_inspect_home_dotfiles` | Reads `HOME`; scopes `PAUSE_RESUME`, `PAUSE_FIRST` local |
 | `clear_launch_attempt_counters` | `run_recover`, `run_resume_autostart`, `run_fix` | Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
 | `run_recover` | `run_install_mode` (`install.sh`, `--recover`), `run_fix`, `tests/cases/diagnostics.sh` | Reads `HOME`, `PATH_ISSUE_AT`; scopes `UPDATE_RUN=0` (for `copy_dotfile`), `REPAIR_*`, `SHELL_HOOK_STATUS_*` local |
 | `active_launcher_fails` | `run_resume_autostart`, `fix_inspect_launch_triggers` | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
@@ -1260,19 +1260,20 @@ re-check them before each later move (every earlier extraction inserts a functio
 | `fix_inspect_xauthority` | `run_fix` | Reads `EUID` and `run_fix`'s `expected_mode`, `real_user`; writes its `xauth_*`, `need_xauth_fix` and `XAUTH_*`; calls `resolve_xauthority_file`, `inspect_xauthority_locks`, `xauthority_file_is_owned`, `xauthority_permissions_ok` and `xauthority_can_chown` (`lib/checks.sh`) |
 | `fix_inspect_home_paths` | `run_fix` | Reads `HOME`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_ADVICE`, `PERM_FIX`; writes `run_fix`'s `gpg_entry`; calls `gpg_autostart_file`, `dotfile_record_file` (`lib/dotfiles.sh`), `perm_fix`, `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_dir_writable` (`lib/paths.sh`), `symlinked_state_remedy` (`lib/choices.sh`) and `script_cmd` (`lib/common.sh`) |
 | `fix_inspect_launch_triggers` | `run_fix` | Reads `HOME` and `run_fix`'s `expected_mode`, `preview`; writes its `need_home_recover`, `need_shell_hook`; scopes `SHELL_HOOK_STATUS_*` local; calls `active_launcher_fails` (`lib/repair.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `shell_has_tty1_hook` and `validate_setup_shell` (`lib/shell-hooks.sh`) |
-| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `HOME`, `DM_STATE_FILE`, `LOGIN_FILE`, `PERM_OWNER`, `PERM_FIX`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers` and `inspect_fix_pam_state` |
+| `fix_inspect_home_dotfiles` | `run_fix` | Reads `HOME`, `PERM_OWNER`, `PERM_FIX` and `run_fix`'s `target_de`, `expected_mode`, `gpg_entry`, `need_home_recover`; writes its `need_home_recover`, `missing_gpg`, `need_clear_attempts`; calls `gpg_helper_file`, `recent_launch_attempts_count` (`lib/dotfiles.sh`), `check_dotfile_copyable`, `perm_fix` (`lib/paths.sh`) and `check_pause_marker_removable` (`lib/repair.sh`) |
+| `run_fix` | `run_install_mode` (`install.sh`, `--fix`) | Reads `DM_STATE_FILE`, `LOGIN_FILE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (plus `plan_install_owner` locals); scopes `REPAIR_*`, `UPDATE_RUN=0`, `display_manager_disabled=0`, `FIX_*`, `XAUTH_*` local; calls `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`, `fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and `inspect_fix_pam_state` |
 
 #### `run_fix` phases (planned)
 
 Status: `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
-`fix_inspect_home_paths` and `fix_inspect_launch_triggers` (`lib/repair.sh`, called in `run_fix`) are
-extracted (Moves 1–5); the rest (Moves 6–11) is planned. Line counts below are from `lib/repair.sh`
-before the split, when `run_fix` had 457 lines. After Move 5,
-`validate_repair_target_de`..`inspect_fix_pam_state` come first, followed by
+`fix_inspect_home_paths`, `fix_inspect_launch_triggers` and `fix_inspect_home_dotfiles`
+(`lib/repair.sh`, called in `run_fix`) are extracted (Moves 1–6); the rest (Moves 7–11) is planned.
+Line counts below are from `lib/repair.sh` before the split, when `run_fix` had 457 lines. After
+Move 6, `validate_repair_target_de`..`inspect_fix_pam_state` come first, followed by
 `fix_collect_extra_dm_units`, `fix_report_xauthority_advice`, `fix_inspect_xauthority`,
-`fix_inspect_home_paths`, `fix_inspect_launch_triggers` and the 297-line `run_fix`; re-check line
-counts with `rg -n` before implementing each move (every extraction inserts a function above
-`run_fix` and shrinks `run_fix`).
+`fix_inspect_home_paths`, `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` and the
+246-line `run_fix`; re-check line counts with `rg -n` before implementing each move (every extraction
+inserts a function above `run_fix` and shrinks `run_fix`).
 
 Splits `run_fix` into two deduplication helpers (`fix_collect_extra_dm_units` and
 `fix_report_xauthority_advice`) and nine named phase functions — five read-only inspectors
@@ -1326,18 +1327,18 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
     final `return 0` in `doctor_check_boot` (`lib/doctor.sh`)) guarantees a `0` exit
     on empty advice or `xauth_has_unrepairable=0` at all three call sites and on
     `fix_apply_xauthority`'s fall-through tail.
-  - **Reused-name scratch locals:** Five non-shared scratch variables declared in one inspector are
-    reused later in `run_fix` without a second `local`: `fix_dot` (declared in the home-dotfiles block, reused in the home apply block),
+  - **Reused-name scratch locals:** Five non-shared scratch variables declared in one inspector were
+    reused later in pre-split `run_fix` without a second `local`: `fix_dot` (declared in the home-dotfiles block, reused in the home apply block),
     `dm_unit` (declared in the systemd block, reused in the plan printer and the system apply block),
     `dm_state_content` (declared in the systemd block, reused in the sudo re-probe),
     and `getty_state`/`getty_detail` (declared in the systemd block, reused in the system apply block). Move 6 (`fix_inspect_home_dotfiles`)
-    must add `local fix_dot=""` ahead of its reuse (moved into `fix_apply_home` in Move 8),
+    added `local fix_dot=""` ahead of its reuse (moved into `fix_apply_home` in Move 8),
     and Move 7 (`fix_inspect_systemd_state`) must add `local dm_state_content=""` in `run_fix`'s
     sudo re-probe (stays in `run_fix`), `local dm_unit=""` for its plan-printer reuse (moved into
     `fix_print_plan` in Move 11) and its system-apply reuse (moved into `fix_apply_system` in Move 10), and
     `local getty_state="" getty_detail=""` for their reuse (moved into `fix_apply_system` in Move 10).
     Likewise, `wl` and `xi` are read only by `fix_inspect_home_dotfiles`, so
-    Move 5 leaves their declaration in `run_fix` and Move 6 pulls it into `fix_inspect_home_dotfiles` as
+    Move 5 left their declaration in `run_fix` and Move 6 took it into `fix_inspect_home_dotfiles` as
     private scratch locals.
   - **`check_module_docs` (`tests/check_repo_integrity.py`):** Every move must add a row for the new
     helper or phase to the `lib/repair.sh` table above (caller: `run_fix`, plus later phase callers
@@ -1383,11 +1384,13 @@ the final `run_doctor` verification (4 lines), shrinking `run_fix` from 457 line
      Move 6) — reads `expected_mode` and `preview`; outputs and hoists 2 locals
      (`need_home_recover`, `need_shell_hook`); keeps 7 private scratch locals
      (`SHELL_HOOK_STATUS_*` and `trigger_rc`).
-  6. `fix_inspect_home_dotfiles` (53 lines, plus `wl`/`xi`) — reads `target_de`,
+  6. `fix_inspect_home_dotfiles` (**extracted**, 54-line body; originally the 53-line home-dotfiles
+     block of `run_fix`, plus the `wl`/`xi` line Move 5 left there) — reads `target_de`,
      `expected_mode`, `gpg_entry` and `need_home_recover`; updates `need_home_recover` (already
      hoisted in Move 5) and outputs/hoists 2 locals (`missing_gpg`, `need_clear_attempts`); keeps 7
      private scratch locals (`wl`, `xi`, `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`,
-     `fix_launchers`, `fix_recent_attempts`) and adds `local fix_dot=""` in `run_fix` before its reuse.
+     `fix_launchers`, `fix_recent_attempts`) and added `local fix_dot=""` in `run_fix` before its
+     reuse.
   7. `fix_inspect_systemd_state` (42 lines; ~35 after Move 1; `if [[ $shared_login -eq 1 ]]`
      guard stays in `run_fix`) — reads 0 `run_fix` locals (uses `DM_STATE_FILE` and calls
      `fix_collect_extra_dm_units`); outputs and hoists 6 locals (`need_getty_unmask`,
@@ -1427,7 +1430,7 @@ Xauthority advice blocks):
 | `run_fix` prelude | `run_fix` | 16 | Sets `LC_ALL`, `target_de`, `preview`, `non_interactive`, `UPDATE_RUN`, `display_manager_disabled`, `real_user`, `expected_mode` (carries `SC2034`, `SC2154`) | Stays |
 | `fix_inspect_launch_triggers` | `fix_inspect_launch_triggers` (called in `run_fix`) | 51-line body | Outputs & hoists `need_home_recover`, `need_shell_hook` | Move 5 (extracted; `\|\| return $?`) |
 | `fix_inspect_home_paths` | `fix_inspect_home_paths` (called in `run_fix`) | 51-line body | Outputs & hoists `gpg_entry` | Move 4 (extracted; `\|\| return $?`) |
-| `fix_inspect_home_dotfiles` | `run_fix` (plus `wl`/`xi`) | 53 (54) | Updates `need_home_recover`; outputs & hoists `missing_gpg` (array), `need_clear_attempts` | Move 6 (`\|\| return $?`) |
+| `fix_inspect_home_dotfiles` | `fix_inspect_home_dotfiles` (called in `run_fix`) | 54-line body | Updates `need_home_recover`; outputs & hoists `missing_gpg` (array), `need_clear_attempts` | Move 6 (extracted; `\|\| return $?`) |
 | `run_fix` PAM probe | `run_fix` | 3 | Declares `FIX_NEED_PAM_KEYRING`, `FIX_PAM_BACKEND`, `FIX_NEED_GNOME_PAM`, `FIX_NEED_PAM_PROBE`; calls `inspect_fix_pam_state 1` | Stays |
 | `fix_inspect_systemd_state` | `run_fix` | 42 (~35 post-M1) | Outputs & hoists `need_getty_unmask`, `need_getty_enable`, `need_disable_dms`, `need_dm_state_probe`, `enabled_dms` (array), `extra_dm_units` (array) | Move 7 (guarded by `shared_login -eq 1`, `\|\| return $?`) |
 | `fix_inspect_xauthority` | `fix_inspect_xauthority` (called in `run_fix`) | 33-line body | Outputs & hoists `xauth_file`, `xauth_rm_broken`, `xauth_chmod`, `xauth_chown`, `xauth_has_unrepairable`, `need_xauth_fix`, `XAUTH_LOCK_STAMPS` (array), `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` (array) | Move 3 (extracted; `\|\| return $?`) |
@@ -1443,7 +1446,7 @@ Xauthority advice blocks):
 #### `run_fix` dynamic-scope contract
 
 Before the split, `run_fix` held 69 `local` declarations across 66 unique variable names
-(`dm_short` twice, `xauth_advice` three times). After Move 5 it holds 52 across 52.
+(`dm_short` twice, `xauth_advice` three times). After Move 6 it holds 46 across 46.
 Thirty-three of the original 66 names form the shared dynamic-scope contract (12 already declared in
 `run_fix`'s staying blocks — 7 in the prelude, 4 in the PAM probe, 1 in `need_sudo` — plus 21
 hoisted into `run_fix` across Moves 3–7). None of the 11 extracted functions declares any of these
@@ -1479,8 +1482,8 @@ dynamically inherited `LC_ALL`, `UPDATE_RUN=0` and `display_manager_disabled=0`)
 | `need_home_recover` | `run_fix` (hoisted in Move 5) | `fix_inspect_launch_triggers`, `fix_inspect_home_dotfiles` | `fix_inspect_home_dotfiles`, `fix_print_plan`, no-op, `fix_apply_home` |
 | `need_shell_hook` | `run_fix` (hoisted in Move 5) | `fix_inspect_launch_triggers` | `fix_inspect_launch_triggers`, `fix_print_plan`, no-op, `fix_apply_home` |
 | `gpg_entry` | `run_fix` (hoisted in Move 4) | `fix_inspect_home_paths` | `fix_inspect_home_paths`, `fix_inspect_home_dotfiles` |
-| `missing_gpg` (array) | `run_fix` (**hoist in Move 6**) | `fix_inspect_home_dotfiles` | `fix_print_plan`, no-op, `fix_apply_home` |
-| `need_clear_attempts` | `run_fix` (**hoist in Move 6**) | `fix_inspect_home_dotfiles` | `fix_print_plan`, no-op, `fix_apply_home` |
+| `missing_gpg` (array) | `run_fix` (hoisted in Move 6) | `fix_inspect_home_dotfiles` | `fix_print_plan`, no-op, `fix_apply_home` |
+| `need_clear_attempts` | `run_fix` (hoisted in Move 6) | `fix_inspect_home_dotfiles` | `fix_print_plan`, no-op, `fix_apply_home` |
 | `FIX_NEED_PAM_KEYRING` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
 | `FIX_PAM_BACKEND` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `fix_print_plan`, `fix_apply_system` |
 | `FIX_NEED_GNOME_PAM` | `run_fix` (stays) | PAM probe (`inspect_fix_pam_state 1`), sudo re-probe (`inspect_fix_pam_state 0`) | `need_sudo`, `fix_print_plan`, `fix_apply_system` |
@@ -1584,7 +1587,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
   - Development: Re-check line numbers; hoist `local need_home_recover=0 need_shell_hook=""` into `run_fix` (leaving `local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"` from :424 in `run_fix` until Move 6); move lib/repair.sh:426-476 into `fix_inspect_launch_triggers` defined before `run_fix` (keeping `SHELL_HOOK_STATUS_*` and `trigger_rc` local); call `fix_inspect_launch_triggers || return $?` in `run_fix`. In docs/development.md, add a `fix_inspect_launch_triggers` row to the `lib/repair.sh` table (caller: `run_fix`), replace `run_fix` with `fix_inspect_launch_triggers` on `active_launcher_fails` (`lib/repair.sh`), `shell_has_tty1_hook` and `validate_setup_shell` (`lib/shell-hooks.sh`), and `inspect_shell_hook_status` and `managed_shell_hook_is_current` (`lib/status.sh`), and mark this item done.
   - Acceptance: Active launcher, bash/unknown/zsh/fish shell-hook detection (healthy, outdated, malformed, symlinked, outside-home, ambiguous), dangling vs active `no-autostart` pause marker and pre-sudo refusals in tests/cases/home-files.sh (:3075-3150, :3690-3756) and tests/cases/diagnostics.sh (:1772-1875) pass unchanged; zero new ShellCheck suppressions; lint.sh and check_repo_integrity.py pass.
   - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Extract fix_inspect_home_dotfiles inside lib/repair.sh
+- [x] Extract fix_inspect_home_dotfiles inside lib/repair.sh
   - Mode: code
   - Rationale: Extracts dotfile readability/syntax/missing-GPG inspection, pause-marker removability pre-check and launch-attempt counting (53 lines plus `:424` `wl`/`xi`), pulling `wl`/`xi` private out of `run_fix` and hoisting only `missing_gpg` and `need_clear_attempts`.
   - Evidence: lib/repair.sh:530-582 (53 lines) plus :424 (`wl`, `xi`, read only at :536-537) reads `target_de`, `expected_mode`, `gpg_entry` and `need_home_recover`, updates `need_home_recover` (:560,:569), outputs `missing_gpg` (:530,:563) and `need_clear_attempts` (:576,:580), keeps `wl`, `xi`, `active_gpg_helper`, `inactive_gpg_helper`, `fix_dot`, `fix_launchers` and `fix_recent_attempts` private, and ends on a `0`-status `if`/`fi` (:577-582); `fix_dot` from :536 is also reused as a loop variable at :811.
@@ -2276,7 +2279,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `user_state_file` | `recent_launch_attempts_count`, `dotfile_record_file`, `install_choices_file`, `install_pending_file` (`lib/choices.sh`), `clear_launch_attempt_counters` (`lib/repair.sh`), `shell_hook_record_file` (`lib/shell-hooks.sh`), `tests/cases/home-files.sh` | Reads `XDG_STATE_HOME`, `HOME` |
 | `runtime_attempts_file` | `recent_launch_attempts_count`, `clear_launch_attempt_counters` (`lib/repair.sh`) | Reads `XDG_RUNTIME_DIR`, `HOME` |
 | `crash_window_seconds` | `recent_launch_attempts_count`, `status_collect_tty1` (`lib/status.sh`), `run_session_log` and `doctor_check_autostart` (`lib/doctor.sh`) | Reads `HOME`; calls `home_target_parent_is_safe` (`lib/paths.sh`) |
-| `recent_launch_attempts_count` | `status_collect_tty1` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | None directly (calls `crash_window_seconds`, `user_state_file`, `runtime_attempts_file`, and `state_path_is_safe` (`lib/paths.sh`)) |
+| `recent_launch_attempts_count` | `status_collect_tty1` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `fix_inspect_home_dotfiles` (`lib/repair.sh`) | None directly (calls `crash_window_seconds`, `user_state_file`, `runtime_attempts_file`, and `state_path_is_safe` (`lib/paths.sh`)) |
 | `kernel_autostart_skipped` | `status_collect_tty1` (`lib/status.sh`), `doctor_check_autostart` (`lib/doctor.sh`), `run_resume_autostart` (`lib/repair.sh`) | Reads `KERNEL_CMDLINE_FILE` (default `/proc/cmdline`) |
 | `remember_state_home` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | Reads `HOME`; calls `log` (`lib/common.sh`) |
 | `ensure_user_state_dir` | `record_dotfile`, `save_install_choices`, `write_install_pending` (`lib/choices.sh`), `record_shell_hook` (`lib/shell-hooks.sh`) | None |
@@ -2291,7 +2294,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `copy_dotfile` | `copy_gpg_dotfiles`, `copy_dotfiles`, `tests/cases/diagnostics-paths.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`; calls `update_dotfile`, `preserve_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `gpg_autostart_file` | `dotfile_update_targets`, `copy_dotfiles`, `run_dotfile_updates`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` and `fix_inspect_home_paths` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`, `HOME`; calls `_normalize_abs_dir_path` (`install.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_targets` | `run_dotfile_updates`, `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`; writes caller array via nameref `result` (`$1`); calls `gpg_autostart_file`, and `home_target_parent_is_safe` (`lib/paths.sh`) |
-| `gpg_helper_file` | `copy_dotfiles`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`) | Reads `HOME` |
+| `gpg_helper_file` | `copy_dotfiles`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `fix_inspect_home_dotfiles` (`lib/repair.sh`) | Reads `HOME` |
 | `copy_gpg_dotfiles` | `copy_dotfiles`, `run_fix` (`lib/repair.sh`) | Reads `SCRIPT_DIR`; calls `copy_dotfile` |
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/install-options.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/state-and-owner.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/update-and-pam-only.sh` (`tests/run.sh`, `tests/cases/{install-options,login,packages,sessions,templates-and-keyring,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_needs_preservation` | `preserve_pending_dotfile`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
@@ -2554,8 +2557,8 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `home_target_parent_is_safe` | `preserve_dotfile`, `preserve_pending_dotfile`, `crash_window_seconds`, `dotfile_installed_before`, `dotfile_unchanged`, `update_dotfile`, `copy_dotfile`, `dotfile_update_targets`, `run_dotfile_updates` (`lib/dotfiles.sh`), `inspect_dotfile_status`, `status_collect_tty1` (`lib/status.sh`), `session_log_source`, `run_session_log` and `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover`, `fix_inspect_home_paths` (`lib/repair.sh`), `tests/cases/home-files.sh` | Reads `HOME` (scopes `HOME=/` for an absolute XDG autostart path outside `HOME`); calls `_path_parent_issue` |
 | `state_path_is_safe` | `recent_launch_attempts_count`, `recorded_dotfile_sum`, `record_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `install_choices_readable`, `write_install_pending`, `save_install_choices`, `check_install_choices_path` (`lib/choices.sh`), `apply_install` (`install.sh`), `record_shell_hook`, `unrecord_shell_hooks`, `_collect_shell_hook_remove_candidates`, `refresh_managed_shell_hooks_on_update` (`lib/shell-hooks.sh`), `status_collect_choices` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `clear_launch_attempt_counters`, `fix_inspect_home_paths` (`lib/repair.sh`), `tests/cases/{diagnostics,home-files}.sh` | Reads `HOME` (scopes `HOME=/` for an absolute state path outside `HOME`); calls `_path_parent_issue` |
 | `_home_relpath` | `preserve_dotfile`, `recorded_dotfile_sum`, `record_dotfile`, `dotfile_match_state`, `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `tests/cases/state-and-owner.sh` | Reads `HOME` |
-| `check_dotfile_copyable` | `preserve_dotfile`, `preserve_pending_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `run_fix` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
-| `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_choices` and `doctor_check_session` (`lib/doctor.sh`), `pause_marker_remedy`, `fix_inspect_home_paths`, `run_fix` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`lib/owner.sh`) |
+| `check_dotfile_copyable` | `preserve_dotfile`, `preserve_pending_dotfile`, `update_dotfile`, `copy_dotfile`, `copy_dotfiles`, `run_dotfile_updates` (`lib/dotfiles.sh`), `fix_inspect_home_dotfiles` (`lib/repair.sh`) | Reads `PERM_OWNER`, `PERM_FIX`; calls `perm_fix`, `check_dotfile_dir_writable`, `log` (`lib/common.sh`) |
+| `perm_fix` | `check_dotfile_copyable`, `check_dotfile_dir_writable`, `check_install_choices_path` (`lib/choices.sh`), `doctor_check_environment`, `doctor_check_autostart`, `doctor_check_login_hooks`, `doctor_check_dotfiles`, `doctor_check_choices` and `doctor_check_session` (`lib/doctor.sh`), `pause_marker_remedy`, `fix_inspect_home_paths`, `fix_inspect_home_dotfiles` (`lib/repair.sh`) | Reads `HOME`; writes `PERM_FIX`, `PERM_OWNER`, `PERM_ADVICE`; calls `desktop_user` (`lib/owner.sh`) |
 | `check_dotfile_dir_writable` | `check_dotfile_copyable`, `update_dotfile`, `run_dotfile_updates` (`lib/dotfiles.sh`), `check_install_choices_path` (`lib/choices.sh`), `record_shell_hook_or_warn`, `_collect_shell_hook_remove_candidates`, `_validate_shell_hook_remove_candidates` (`lib/shell-hooks.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_dotfiles` and `doctor_check_choices` (`lib/doctor.sh`), `check_pause_marker_removable`, `run_resume_autostart`, `fix_inspect_home_paths` (`lib/repair.sh`), `tests/cases/diagnostics-paths.sh` | Reads `XDG_STATE_HOME`, `PERM_FIX`; writes `PATH_ISSUE_AT`, `PERM_ADVICE`; calls `perm_fix`, `log` (`lib/common.sh`) |
 | `follow_home_link` | `check_home_dir_safe`, `install_main` (`install.sh`) | Reads `HOME`, `EUID`, `HOME_LINK_REAL`; writes `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `GNUPGHOME`, `HOME_LINK_SESSION_HOME`, `HOME_LINK_SESSION_GNUPGHOME`; calls `home_link_is_trusted` (`lib/common.sh`) |
 | `home_link_refusal` | `check_home_dir_safe` | Reads `HOME`, `EUID`, `HOME_LINK_REAL`, `HOME_LINK_ISSUE`; calls `home_link_is_trusted` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) |
