@@ -53,6 +53,7 @@ scripts=(
   tests/cases/packages.sh
   tests/cases/cli.sh
   tests/cases/completions.sh
+  tests/cases/preflight.sh
   tests/cases/diagnostics.sh
   tests/cases/home-files.sh
   tests/cases/login.sh

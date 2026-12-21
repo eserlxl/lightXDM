@@ -162,6 +162,8 @@ source tests/cases/cli.sh
 
 source tests/cases/completions.sh
 
+source tests/cases/preflight.sh
+
 source tests/cases/diagnostics.sh
 
 source tests/cases/home-files.sh
