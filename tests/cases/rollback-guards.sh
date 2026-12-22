@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Dry-run home-state stream, session-journal refusal, PAM and Polkit rollback probe failures, and multiline path resolvers (sourced right after options-rollback.sh).
+# Dry-run home-state stream, session-journal refusal, PAM and Polkit rollback probe failures, multiline path resolvers,
+# and installs and uninstalls stopped at a later seam (apply_install_seam_case, uninstall_seam_case) that keep their
+# rollback records and converge on a rerun (sourced right after options-rollback.sh).
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
@@ -1529,3 +1531,199 @@ else
   fail "multiline path resolver and cleanup checks: $ml_res_out"
 fi
 rm -rf -- "$TMP_DIR/multiline_path_resolvers"
+
+# Phase 6.2 seams. seam_paths ROOT points every path variable of tests/fixtures.sh into ROOT (in seam_env);
+# seam_root ROOT seeds the shared parts: home, etc/pam.d/login stock, an owner-uid record as reset_pam_tp_fixture
+# writes it, an sddm.service unit behind display-manager.service, a getty drop-in directory and a Polkit path.
+seam_paths() {
+  local r="$1"
+  seam_env=(HOME="$r/home" XDG_STATE_HOME="$r/home/.local/state" LOGIN_FILE="$r/etc/pam.d/login"
+    MACHINE_OWNER_FILE="$r/etc/lightxdm/owner-uid" DM_STATE_FILE="$r/etc/lightxdm/disabled-display-managers"
+    PAM_KEYRING_STATE="$r/etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$r/etc/lightxdm/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$r/etc/lightxdm/gnome-session-type.conf" SYSTEMD_UNIT_DIRS="$r/etc/systemd/system"
+    DISPLAY_MANAGER_LINK="$r/etc/systemd/system/display-manager.service" SYSTEMD_RUN_DIR="$r/run"
+    AUTOLOGIN_DROPIN_DIR="$r/etc/getty.d" OVERRIDE_DIR="$r/etc/getty.d" STUB_LOG="$r/stub.log"
+    POLKIT_RULE="$r/etc/polkit-1/rules.d/49-nopasswd.rules")
+}
+seam_root() {
+  local r="$1"
+  rm -rf -- "$r" "$r.copy"
+  mkdir -p "$r/home/.local/state" "$r/bin" "$r/run" "$r/etc/pam.d" "$r/etc/lightxdm" "$r/etc/systemd/system" \
+    "$r/etc/getty.d" "$r/etc/polkit-1/rules.d" || return 1
+  chmod 755 "$r/etc/lightxdm"
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$r/etc/lightxdm/owner-uid"
+  chmod 644 "$r/etc/lightxdm/owner-uid"
+  write_stock_login "$r/stock"
+  cp -- "$r/stock" "$r/etc/pam.d/login"
+  printf '[Unit]\nDescription=SDDM\n[Install]\nAlias=display-manager.service\n' >"$r/etc/systemd/system/sddm.service"
+  ln -s sddm.service "$r/etc/systemd/system/display-manager.service"
+  : >"$r/stub.log"
+}
+seam_keyring_once() {
+  [[ "$(grep -Fxc -- "$PAM_GNOME_KEYRING_AUTH" "$1")" == 1 && "$(grep -Fxc -- "$PAM_GNOME_KEYRING_SESSION" "$1")" == 1 ]]
+}
+
+# (a) apply_install stopped at a later shared-login seam keeps install-pending and its finished steps' rollback
+# records; a rerun completes, and uninstall.sh on a copy of the stopped state rolls everything back.
+apply_install_seam_case() (
+  local seam="$1" root="$TMP_DIR/apply-seam-$1" extra="" done_steps="copy_dotfiles configure_pam" out rc seam_env=()
+  local etc="$root/etc" pending="$root/home/.local/state/lightxdm/install-pending" record
+  record="$etc/lightxdm/disabled-display-managers"
+  seam_root "$root" || return 1
+  # Like the dm_stub_dir stub: sddm.service is enabled whenever asked.
+  cat >"$root/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$STUB_LOG"
+case "$1" in
+  list-unit-files) echo "sddm.service enabled" ;;
+  is-enabled)
+    case "${3:-$2}" in
+      sddm.service | getty@tty1.service) echo enabled ;;
+      *) echo disabled; exit 1 ;;
+    esac
+    ;;
+  is-active) exit 3 ;;
+esac
+exit 0
+EOF
+  chmod +x "$root/bin/systemctl"
+  # --autologin requires --no-keyring, so that seam runs no configure_pam and leaves the login file alone. Its account
+  # check resolves testuser to the owner UID.
+  if [[ "$seam" == enable_autologin ]]; then
+    extra="--autologin --no-keyring" done_steps=copy_dotfiles
+    cat >"$root/bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" != "passwd testuser" ]] || { echo "testuser:x:$((EUID == 0 ? 1000 : EUID)):1001::\$HOME:/bin/bash"; exit 0; }
+exec "$STUB_BIN/getent" "\$@"
+EOF
+    chmod +x "$root/bin/getent"
+  fi
+  [[ "$seam" == configure_gnome_session_type ]] || done_steps+=" configure_gnome_session_type disable_display_managers"
+  seam_install() {
+    seam_paths "$root"
+    env -u SHELLOPTS -u SUDO_USER "${seam_env[@]}" USER=testuser PATH="$sudo_pw_dir:$root/bin:$STUB_BIN:$PATH" bash -c '
+      source "$1/install.sh"; check_root() { :; }; check_tty1_getty() { :; }; copy_dotfiles() { :; }; eval "$2"
+      main --de i3 --no-packages $3' _ "$REPO_ROOT" "$1" "$extra" 2>&1
+  }
+  seam_records() {
+    if [[ "$seam" == enable_autologin ]]; then
+      cmp -s -- "$root/stock" "$etc/pam.d/login" && [[ ! -e "$etc/pam.d/login.lightxdm.bak" ]]
+    else
+      cmp -s -- "$root/stock" "$etc/pam.d/login.lightxdm.bak" && seam_keyring_once "$etc/pam.d/login"
+    fi && { [[ "$1" == configure_gnome_session_type ]] || [[ "$(<"$record")" == sddm.service ]]; }
+  }
+  local fault="$seam() { return 1; }"
+  # The pre-flight check (check_install_login_paths) calls configure_gnome_session_type with --check first.
+  [[ "$seam" != configure_gnome_session_type ]] || fault="$seam() { [[ \"\${5:-}\" == --check ]]; }"
+  rc=0
+  out="$(seam_install "$fault")" || rc=$?
+  if [[ $rc -eq 0 ]] || ! grep -Fxq "=> Install stopped during $seam; already done: $done_steps" <<<"$out" ||
+    ! grep -Fxq de=i3 "$pending" 2>/dev/null || ! seam_records "$seam" ||
+    { [[ "$seam" != configure_gnome_session_type ]] && [[ "$(grep -Fxc 'systemctl disable sddm.service' "$root/stub.log")" != 1 ]]; }; then
+    echo "stopped run: rc=$rc out=$out"
+    return 1
+  fi
+  cp -a -- "$root" "$root.copy" || return 1
+  fault=""
+  [[ "$seam" != enable_autologin ]] || fault="enable_autologin() { :; }"
+  rc=0
+  out="$(seam_install "$fault")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"lightXDM install complete!"* || -e "$pending" ]] || ! seam_records rerun; then
+    echo "rerun: rc=$rc out=$out"
+    return 1
+  fi
+  etc="$root.copy/etc" pending="$root.copy${pending#"$root"}" record="$root.copy${record#"$root"}" root="$root.copy"
+  seam_paths "$root"
+  rc=0
+  out="$(env "${seam_env[@]}" TARGET_HOME="$root/home" "${uninstall_runner[@]}" 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Uninstall complete"* || -e "$etc/pam.d/login.lightxdm.bak" || -e "$etc/lightxdm/pam-keyring" ||
+    -e "$etc/lightxdm/owner-uid" || -e "$pending" || -e "$record" ]] || ! cmp -s -- "$root/stock" "$etc/pam.d/login" ||
+    { [[ "$seam" != configure_gnome_session_type ]] && ! grep -Fxq 'systemctl enable sddm.service' "$root/stub.log"; }; then
+    echo "uninstall of the stopped copy: rc=$rc out=$out"
+    return 1
+  fi
+)
+for seam in configure_gnome_session_type enable_autologin save_install_choices; do
+  if [[ $can_unshare -eq 0 ]]; then
+    skip "apply_install stopped at $seam keeps install-pending and its finished steps' rollback records (unshare -r unavailable)"
+  elif out="$(apply_install_seam_case "$seam" 2>&1)"; then
+    pass "apply_install stopped at $seam keeps install-pending and its finished steps' rollback records, and both a rerun and uninstall.sh converge"
+  else
+    fail "apply_install stopped at $seam ($out)"
+  fi
+  rm -rf -- "$TMP_DIR/apply-seam-$seam" "$TMP_DIR/apply-seam-$seam.copy"
+done
+
+# (b) uninstall.sh stopped by a failed autologin reload, Polkit restore or home cleanup keeps owner-uid and the records
+# it still needs, and a second run completes.
+uninstall_seam_case() (
+  local seam="$1" root="$TMP_DIR/uninstall-seam-$1" fault="" out rc seam_env=() runner=(unshare -r)
+  local etc="$root/etc" record="$root/etc/lightxdm/disabled-display-managers"
+  local rule="$root/etc/polkit-1/rules.d/49-nopasswd.rules" dropin="$root/etc/getty.d/lightxdm-autologin.conf"
+  [[ $EUID -ne 0 ]] || runner=()
+  seam_root "$root" || return 1
+  cp -- "$root/stock" "$etc/pam.d/login.lightxdm.bak"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$etc/pam.d/login"
+  printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+  printf 'sddm.service\n' >"$record"
+  cat >"$dropin" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM
+EOF
+  cp -- "$POLKIT_RULE_SRC" "$rule"
+  printf '// administrator rule\n' >"$rule.lightxdm.bak"
+  mkdir -p "$root/home/.local/state/lightxdm"
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$root/home/.xinitrc"
+  printf '%s  .xinitrc\n' "$(sha256sum <"$root/home/.xinitrc" | cut -d' ' -f1)" >"$root/home/.local/state/lightxdm/installed-dotfiles"
+  case "$seam" in
+    autologin-reload)
+      # One-shot: fails the first daemon-reload only.
+      cat >"$root/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == daemon-reload && ! -e "$root/reload-failed" ]]; then touch "$root/reload-failed"; exit 1; fi
+exec "$STUB_BIN/systemctl" "\$@"
+EOF
+      chmod +x "$root/bin/systemctl"
+      ;;
+    polkit) fault="mv() { [[ \"\${!#}\" != \"\$POLKIT_RULE\" ]] || return 1; command mv \"\$@\"; }" ;;
+    home) fault='uninstall_home() { return 1; }' ;;
+  esac
+  seam_paths "$root"
+  seam_uninstall() {
+    env "${seam_env[@]}" TARGET_HOME="$root/home" PATH="$root/bin:$PATH" "${runner[@]}" bash -c '
+      source "$1/uninstall.sh"; eval "$2"; main' _ "$REPO_ROOT" "$1" 2>&1
+  }
+  rc=0
+  out="$(seam_uninstall "$fault")" || rc=$?
+  if [[ $rc -eq 0 || ! -e "$etc/lightxdm/owner-uid" ]] || ! cmp -s -- "$root/stock" "$etc/pam.d/login"; then
+    echo "stopped run: rc=$rc out=$out"
+    return 1
+  fi
+  if [[ "$seam" == home ]]; then
+    if [[ "$out" != *"Home cleanup did not finish"* || -e "$record" ]] || ! grep -Fxq 'systemctl enable sddm.service' "$root/stub.log"; then
+      echo "stopped home cleanup: out=$out"
+      return 1
+    fi
+  elif [[ "$(<"$record")" != sddm.service ]] || grep -q '^systemctl enable' "$root/stub.log"; then
+    echo "stopped $seam: record=$(<"$record") out=$out"
+    return 1
+  fi
+  rc=0
+  out="$(seam_uninstall "")" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Uninstall complete"* || -e "$etc/lightxdm/owner-uid" || -e "$record" || -e "$dropin" ||
+    "$(<"$rule")" != "// administrator rule" || -e "$rule.lightxdm.bak" ]] || ! cmp -s -- "$root/stock" "$etc/pam.d/login"; then
+    echo "second run: rc=$rc out=$out"
+    return 1
+  fi
+)
+for seam in "autologin-reload|autologin reload" "polkit|Polkit restore" "home|home cleanup"; do
+  if [[ $can_unshare -eq 0 && $EUID -ne 0 ]]; then
+    skip "uninstall.sh stopped by a failed ${seam#*|} keeps owner-uid and the records it still needs (unshare -r unavailable)"
+  elif out="$(uninstall_seam_case "${seam%|*}" 2>&1)"; then
+    pass "uninstall.sh stopped by a failed ${seam#*|} keeps owner-uid and the records it still needs, and a second run completes"
+  else
+    fail "uninstall.sh stopped by a failed ${seam#*|} ($out)"
+  fi
+  rm -rf -- "$TMP_DIR/uninstall-seam-${seam%|*}"
+done
