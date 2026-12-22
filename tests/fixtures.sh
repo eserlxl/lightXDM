@@ -101,8 +101,8 @@ unset XAUTHORITY XAUTHORITY_FILE
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
 # Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
+unset "${!GIT_@}"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 
 STUB_BIN="$TMP_DIR/bin"
 mkdir -p "$STUB_BIN"
@@ -303,6 +303,35 @@ cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/startplasma-wayland"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/gnome-session"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/startbudgielabwc"
+# A temporary HOME still maps to the host's default gpg-agent socket, so the real gpgconf --kill and
+# gpg-connect-agent would stop or retarget the user's agent. Default stubs log to GPG_STUB_LOG instead:
+# agent-changing calls succeed without effect, read-only gpgconf listings go to the host binary.
+export GPG_STUB_LOG="$TMP_DIR/gpg-stub.log"
+if HOST_GPGCONF="$(command -v gpgconf)"; then
+  export HOST_GPGCONF
+  cat >"$STUB_BIN/gpgconf" <<'EOF_GPGCONF'
+#!/usr/bin/env bash
+printf 'gpgconf %s\n' "$*" >>"$GPG_STUB_LOG"
+case "${1-}" in
+  --list-components | --list-dirs | --version) exec "$HOST_GPGCONF" "$@" ;;
+  *) exit 0 ;;
+esac
+EOF_GPGCONF
+  chmod +x "$STUB_BIN/gpgconf"
+fi
+if command -v gpg-connect-agent >/dev/null 2>&1; then
+  cat >"$STUB_BIN/gpg-connect-agent" <<'EOF_GCA'
+#!/usr/bin/env bash
+printf 'gpg-connect-agent %s\n' "$*" >>"$GPG_STUB_LOG"
+echo OK
+EOF_GCA
+  chmod +x "$STUB_BIN/gpg-connect-agent"
+fi
+# A case whose PATH skips $STUB_BIN but reaches /usr/bin links these into its own bin before running
+# anything that may reload gpg-agent (--setup-gpg, uninstall).
+link_gpg_stubs() {
+  ln -sf -- "$STUB_BIN/gpgconf" "$STUB_BIN/gpg-connect-agent" "$1/"
+}
 export PATH="$STUB_BIN:$PATH"
 export STUB_LOG="$TMP_DIR/stub.log"
 export LOGIN_FILE="$TMP_DIR/login"

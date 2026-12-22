@@ -1048,6 +1048,7 @@ status_autostart_delay_reproduce_case() (
   install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
   printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
 
+  link_gpg_stubs "$bin"
   ln -sf "$STUB_BIN/stat" "$bin/stat"
   cat >"$bin/id" <<'EOF'
 #!/usr/bin/env bash
@@ -1318,6 +1319,7 @@ status_session_journal_reproduce_case() (
   install -Dm644 "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
   printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' >"$etc/pam.d/login"
 
+  link_gpg_stubs "$bin"
   ln -sf "$STUB_BIN/stat" "$bin/stat"
   cat >"$bin/id" <<'EOF'
 #!/usr/bin/env bash

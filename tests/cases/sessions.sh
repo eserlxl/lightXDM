@@ -429,6 +429,7 @@ git_env_out="$(
     GIT_INDEX_FILE="$git_env_canary_dir/index" \
     GIT_COMMON_DIR="$git_env_canary_dir/common-dir" \
     GIT_OBJECT_DIRECTORY="$git_env_canary_dir/objects" \
+    GIT_NAMESPACE=canary \
     LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
     bash -c '
       set -euo pipefail
@@ -443,24 +444,69 @@ git_env_out="$(
           git_probe_repo=1
         fi
       fi
-      printf "%s|%s|%s|%s|%s|%s|%s|%s" \
+      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" \
         "${GIT_DIR-unset}" \
         "${GIT_WORK_TREE-unset}" \
         "${GIT_INDEX_FILE-unset}" \
         "${GIT_COMMON_DIR-unset}" \
         "${GIT_OBJECT_DIRECTORY-unset}" \
+        "${GIT_NAMESPACE-unset}" \
         "${GIT_CONFIG_NOSYSTEM-unset}" \
         "${GIT_CONFIG_GLOBAL-unset}" \
         "$git_probe_repo"
     ' 2>&1
 )" || git_env_rc=$?
-if [[ $git_env_rc -eq 0 && "$git_env_out" == "unset|unset|unset|unset|unset|1|/dev/null|$git_env_expect_repo" &&
+if [[ $git_env_rc -eq 0 && "$git_env_out" == "unset|unset|unset|unset|unset|unset|1|/dev/null|$git_env_expect_repo" &&
   ! -e "$git_env_canary_dir/index" && ! -e "$git_env_canary_dir/objects" &&
   ! -e "$git_env_canary_dir/common-dir" && ! -e "$git_env_canary_dir/git-dir" &&
   ! -e "$git_env_canary_dir/work-tree" ]]; then
   pass "tests/fixtures.sh unsets inherited Git repository and storage overrides"
 else
   fail "tests/fixtures.sh unsets inherited Git repository and storage overrides (rc=$git_env_rc out=$git_env_out)"
+fi
+
+# tests/fixtures.sh stubs gpgconf and gpg-connect-agent: a temporary HOME still maps to the host's default
+# gpg-agent socket, so the host binaries would stop or retarget the user's agent. The stub is only run once
+# it is the one PATH resolves, so a broken fixture never reaches the host agent from here.
+# shellcheck disable=SC2016 # variables expand inside the child shell after sourcing fixtures.sh
+gpg_stub_out="$(
+  env LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" bash -c '
+    set -euo pipefail
+    source "$LIGHTXDM_FIXTURES"
+    for tool in gpgconf gpg-connect-agent; do
+      if PATH="${PATH#"$STUB_BIN:"}" command -v "$tool" >/dev/null 2>&1 &&
+        [[ "$(command -v "$tool")" != "$STUB_BIN/$tool" ]]; then
+        printf "host:%s=%s\n" "$tool" "$(command -v "$tool")"
+        exit 0
+      fi
+    done
+    if [[ "$(command -v gpgconf || true)" == "$STUB_BIN/gpgconf" ]]; then
+      gpgconf --kill gpg-agent
+      gpg-connect-agent updatestartuptty /bye >/dev/null
+      printf "log:%s\n" "$(tr "\n" ";" <"$GPG_STUB_LOG")"
+    fi
+  ' 2>&1
+)" || true
+gpg_stub_ok=0
+if ! PATH="${PATH#"$STUB_BIN:"}" command -v gpgconf >/dev/null 2>&1 || [[ "$gpg_stub_out" == "log:gpgconf --kill gpg-agent;gpg-connect-agent updatestartuptty /bye;" ]]; then
+  gpg_stub_ok=1
+fi
+gpg_stub_detail="$gpg_stub_out"
+if [[ $gpg_stub_ok -eq 1 ]]; then
+  pass "tests/fixtures.sh stubs gpgconf and gpg-connect-agent so cases never reach the host gpg-agent"
+else
+  fail "tests/fixtures.sh stubs gpgconf and gpg-connect-agent so cases never reach the host gpg-agent ($gpg_stub_detail)"
+fi
+
+# tests/qemu-arch.sh runs on its own (a hook or git rebase --exec can start it): it must drop every
+# inherited GIT_* variable before its first git command, or the package-build clone writes to the caller's repo.
+# shellcheck disable=SC2016 # the literal line text, not an expansion
+qemu_git_unset_line="$(grep -nFx -- 'unset "${!GIT_@}"' "$REPO_ROOT/tests/qemu-arch.sh" | head -n 1 | cut -d: -f1 || true)"
+qemu_first_git_line="$(grep -nE '(^|[^[:alnum:]_-])git ' "$REPO_ROOT/tests/qemu-arch.sh" | grep -vE '^[0-9]+:[[:space:]]*#' | head -n 1 | cut -d: -f1 || true)"
+if [[ -n "$qemu_git_unset_line" && -n "$qemu_first_git_line" && $qemu_git_unset_line -lt $qemu_first_git_line ]]; then
+  pass "tests/qemu-arch.sh drops inherited GIT_* variables before its first git command"
+else
+  fail "tests/qemu-arch.sh drops inherited GIT_* variables before its first git command (unset=$qemu_git_unset_line first_git=$qemu_first_git_line)"
 fi
 
 # Case 57: .xinitrc-* templates load environment.d, merge X resources/keymaps, export session vars, source xinitrc.d before gpg-agent, manage activation/polkit per DE, and exec the session command
