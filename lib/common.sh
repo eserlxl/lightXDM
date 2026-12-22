@@ -507,6 +507,36 @@ pam_auth_stack_problem() {
   '
 }
 
+# State of the rollback copy --pam-only --take-pacnew keeps at ${LOGIN_FILE}.lightxdm-pre-pacnew, read without sudo:
+# absent, regular, symlink, not-regular, or unknown-needs-root when the directory cannot be searched.
+pacnew_rollback_copy_state() {
+  local copy="${LOGIN_FILE}.lightxdm-pre-pacnew" dir
+  local state=absent
+  dir="${LOGIN_FILE%/*}"
+  [[ "$LOGIN_FILE" == */* ]] || dir=.
+  if [[ -L "$copy" ]]; then
+    state=symlink
+  elif [[ -f "$copy" ]]; then
+    state=regular
+  elif [[ -e "$copy" ]]; then
+    state=not-regular
+  elif [[ -e "$dir" && ! -x "$dir" ]]; then
+    state=unknown-needs-root
+  fi
+  printf '%s\n' "$state"
+}
+
+# Earlier rollback copies a failed --take-pacnew restore left beside LOGIN_FILE, one path per line.
+pacnew_rollback_prev_copies() {
+  local dir="${LOGIN_FILE%/*}" path
+  [[ "$LOGIN_FILE" == */* ]] || dir=.
+  for path in "$dir"/.lightxdm-pre-pacnew-prev.*; do
+    if [[ -e "$path" || -L "$path" ]]; then
+      printf '%s\n' "$path"
+    fi
+  done
+}
+
 # Publish a complete edit or restore a backup at LOGIN_FILE. The installer passes sudo for
 # access to the PAM directory. Uninstall also restores missing files and replaces dangling links.
 publish_login_pam_file() (

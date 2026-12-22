@@ -914,7 +914,9 @@ status_print_json() {
   printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
   printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
   printf '    "pacnew_waiting": %s,\n' "$pacnew_json"
-  printf '    "pacnew_package_replaced": %s\n' "$pacnew_replaced_json"
+  printf '    "pacnew_package_replaced": %s,\n' "$pacnew_replaced_json"
+  printf '    "pre_pacnew_backup": {"path": %s, "state": %s, "kept_previous": %s}\n' \
+    "$(json_str "${LOGIN_FILE}.lightxdm-pre-pacnew")" "$(json_str "$pam_rollback_state")" "$(json_string_array "${pam_rollback_prev[@]}")"
   printf '  },\n'
 
   printf '  "getty_tty1_state": %s,\n' "$(json_str "$getty_state")"
@@ -928,7 +930,8 @@ status_print_json() {
     printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
   done
   printf '],\n'
-  printf '    "invalid_unit": %s\n' "$dm_invalid_json"
+  printf '    "invalid_unit": %s,\n' "$dm_invalid_json"
+  printf '    "moved_unit": %s\n' "$(json_str_or_null "$dm_moved_unit")"
   printf '  },\n'
 
   printf '  "autologin": {\n'
@@ -1049,6 +1052,17 @@ status_print_prose() {
       printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)"
     fi
   fi
+  local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir="${LOGIN_FILE%/*}" rollback_prev
+  [[ "$LOGIN_FILE" == */* ]] || rollback_dir=.
+  case "$pam_rollback_state" in
+    regular) printf 'PAM rollback copy: %s (kept by --pam-only --take-pacnew; once %s works, remove it with: sudo rm -- %q)\n' "$rollback_copy" "$LOGIN_FILE" "$rollback_copy" ;;
+    symlink) printf 'PAM rollback copy: %s is a symlink; --take-pacnew refuses it (remove it with: sudo rm -- %q)\n' "$rollback_copy" "$rollback_copy" ;;
+    not-regular) printf 'PAM rollback copy: %s is not a regular file; --take-pacnew refuses it (move it aside with: sudo %s)\n' "$rollback_copy" "$(move_aside_cmd "$rollback_copy" .lightxdm-moved)" ;;
+    unknown-needs-root) printf 'PAM rollback copy: unknown (needs root to inspect %s)\n' "$rollback_dir" ;;
+  esac
+  for rollback_prev in "${pam_rollback_prev[@]}"; do
+    printf 'PAM earlier rollback copy: %s (left by a failed --take-pacnew restore; compare it with %s, then remove it with: sudo rm -- %q)\n' "$rollback_prev" "$LOGIN_FILE" "$rollback_prev"
+  done
   if [[ "$getty_state" == masked ]]; then
     printf 'getty@tty1.service: masked (unmask with: sudo systemctl unmask getty@tty1.service)\n'
   else
@@ -1066,6 +1080,14 @@ status_print_prose() {
       fi
       ;;
   esac
+  # No mv here: only uninstall.sh can tell whether a re-enabled display manager takes display-manager.service's place.
+  if [[ -n "$dm_moved_unit" ]]; then
+    if [[ ! -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
+      printf 'Display manager moved aside: %s (to use that display manager again, uninstall lightXDM; uninstall.sh prints the command that moves it back when no other display manager takes its place; to drop it instead: sudo rm -- %q)\n' "$dm_moved_unit" "$dm_moved_unit"
+    else
+      printf 'Display manager moved aside: %s (display-manager.service now exists, so do not move this one back over it; to drop it: sudo rm -- %q)\n' "$dm_moved_unit" "$dm_moved_unit"
+    fi
+  fi
   if [[ -n "$autologin_out" ]]; then
     printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"
   else
@@ -1160,6 +1182,10 @@ status_collect_boot() {
     fi
   elif pam_path_needs_sudo "$DM_STATE_FILE" 1; then
     dm_mode="unknown-needs-root"
+  fi
+  # The display-manager.service install.sh's remedies move aside; an empty one is no unit.
+  if [[ -f "$DISPLAY_MANAGER_LINK.lightxdm-moved" && -s "$DISPLAY_MANAGER_LINK.lightxdm-moved" ]]; then
+    dm_moved_unit="$DISPLAY_MANAGER_LINK.lightxdm-moved"
   fi
 
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
@@ -1350,6 +1376,8 @@ status_collect_pam() {
     $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
     pacnew_replaced=1
   fi
+  pam_rollback_state="$(pacnew_rollback_copy_state)"
+  mapfile -t pam_rollback_prev < <(pacnew_rollback_prev_copies)
 }
 
 # Report the current lightXDM installation state without modifying files or invoking sudo.
@@ -1392,7 +1420,8 @@ show_install_status() {
   local pam_record_kind="none" pam_record_raw="" pam_record_state="none"
   local keyring_status_id="none" keyring_status="none"
   local gnome_status_id="not-configured" gnome_status="not configured"
-  local pacnew_waiting=0 pacnew_replaced=0
+  local pacnew_waiting=0 pacnew_replaced=0 pam_rollback_state=absent dm_moved_unit=""
+  local pam_rollback_prev=()
   status_collect_pam
 
   local getty_state

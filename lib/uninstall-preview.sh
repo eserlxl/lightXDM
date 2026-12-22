@@ -546,6 +546,19 @@ preview_uninstall() {
     polkit_status=kept autologin_status=kept dm_status=kept
     [[ "$MACHINE_OWNER_UID" != unknown ]] || DRY_NEEDS_ROOT=true
   fi
+  # Uninstall never removes what --pam-only --take-pacnew left beside LOGIN_FILE.
+  local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_prev
+  case "$(pacnew_rollback_copy_state)" in
+    regular | symlink)
+      dry_note "$(printf 'Would keep %s, the rollback copy --pam-only --take-pacnew left; once %s works, remove it with: sudo rm -- %q' "$rollback_copy" "$LOGIN_FILE" "$rollback_copy")"
+      ;;
+    not-regular)
+      dry_note "$(printf 'Would keep %s, the rollback copy --pam-only --take-pacnew left; it is not a regular file, so move it aside with: sudo mv -T --backup=numbered -- %q %q.lightxdm-moved' "$rollback_copy" "$rollback_copy" "$rollback_copy")"
+      ;;
+  esac
+  while IFS= read -r rollback_prev; do
+    dry_note "$(printf 'Would keep %s, an earlier rollback copy a failed --take-pacnew restore left; compare it with %s, then remove it with: sudo rm -- %q' "$rollback_prev" "$LOGIN_FILE" "$rollback_prev")"
+  done < <(pacnew_rollback_prev_copies)
   if [[ $keyring_only -eq 0 && $preview_stopped -eq 0 ]]; then
     local home_cleanup_status=0 shared_status shared_unknown=0
     preview_home_dotfiles || home_cleanup_status=$?

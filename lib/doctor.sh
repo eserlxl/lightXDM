@@ -529,6 +529,17 @@ doctor_check_boot() {
     warnings=$((warnings + 1))
   fi
 
+  # As --status words it: no mv, since only uninstall.sh knows whether a re-enabled display manager takes the link.
+  local dm_moved="$DISPLAY_MANAGER_LINK.lightxdm-moved"
+  if [[ -f "$dm_moved" && -s "$dm_moved" ]]; then
+    if [[ ! -e "$DISPLAY_MANAGER_LINK" && ! -L "$DISPLAY_MANAGER_LINK" ]]; then
+      printf -v diag_msg '%s (to use that display manager again, uninstall lightXDM; uninstall.sh prints the command that moves it back when no other display manager takes its place; to drop it instead: sudo rm -- %q)' "$dm_moved" "$dm_moved"
+    else
+      printf -v diag_msg '%s (display-manager.service now exists, so do not move this one back over it; to drop it: sudo rm -- %q)' "$dm_moved" "$dm_moved"
+    fi
+    diag_record_check "$json_mode" "Display manager moved aside" "info" "$diag_msg" "$diag_msg"
+  fi
+
   local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
   local auto_needs_root=0 auto_login_needs_root=0 auto_account_fail=0 auto_other_notes=() auto_warn
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
@@ -1790,6 +1801,35 @@ doctor_check_pam() {
     diag_record_check "$json_mode" "PAM login" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
+
+  # The rollback copy and earlier copies --pam-only --take-pacnew leaves beside LOGIN_FILE, as --status words them.
+  local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir="${LOGIN_FILE%/*}" rollback_prev
+  [[ "$LOGIN_FILE" == */* ]] || rollback_dir=.
+  case "$(pacnew_rollback_copy_state)" in
+    regular)
+      printf -v diag_msg '%s (kept by --pam-only --take-pacnew; once %s works, remove it with: sudo rm -- %q)' "$rollback_copy" "$LOGIN_FILE" "$rollback_copy"
+      diag_record_check "$json_mode" "PAM rollback copy" "info" "$diag_msg" "$diag_msg"
+      ;;
+    symlink)
+      printf -v diag_msg '%s is a symlink; --take-pacnew refuses it (remove it with: sudo rm -- %q)' "$rollback_copy" "$rollback_copy"
+      diag_record_check "$json_mode" "PAM rollback copy" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+    not-regular)
+      printf -v diag_msg '%s is not a regular file; --take-pacnew refuses it (move it aside with: sudo %s)' "$rollback_copy" "$(move_aside_cmd "$rollback_copy" .lightxdm-moved)"
+      diag_record_check "$json_mode" "PAM rollback copy" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+    unknown-needs-root)
+      diag_record_check "$json_mode" "PAM rollback copy" "warn" "unknown (needs root to inspect $rollback_dir)"
+      warnings=$((warnings + 1))
+      ;;
+  esac
+  while IFS= read -r rollback_prev; do
+    printf -v diag_msg '%s (left by a failed --take-pacnew restore; compare it with %s, then remove it with: sudo rm -- %q)' "$rollback_prev" "$LOGIN_FILE" "$rollback_prev"
+    diag_record_check "$json_mode" "PAM earlier rollback copy" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  done < <(pacnew_rollback_prev_copies)
 }
 
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.

@@ -2911,3 +2911,293 @@ else
   fail "install.sh --doctor --json and --preflight --json write-error exit status (output=$diag_js_err_out)"
 fi
 rm -rf "$TMP_DIR/diag_json_write_errors"
+
+# ---------------------------------------------------------------------------
+# --take-pacnew rollback copies and a moved-aside display-manager.service in --status, --doctor and uninstall.sh --dry-run
+# ---------------------------------------------------------------------------
+pacnew_residue_copy="$doctor_etc/pam.d/login.lightxdm-pre-pacnew"
+pacnew_residue_prev="$doctor_etc/pam.d/.lightxdm-pre-pacnew-prev.abc123"
+pacnew_residue_moved="$doctor_etc/systemd/system/display-manager.service.lightxdm-moved"
+
+# Run install.sh "$@" with the doctor fixture, or uninstall.sh --dry-run "${@:2}" when $1 is "uninstall", into
+# residue_out and residue_rc with stderr in residue_err; fail when a sudo or suite stub ran.
+pacnew_residue_run() {
+  residue_err="$doctor_dir/residue.err"
+  residue_rc=0
+  : >"$STUB_LOG"
+  if [[ "$1" == uninstall ]]; then
+    residue_out="$(env -u TARGET_HOME -u SUDO_USER HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" \
+      LOGIN_FILE="$doctor_etc/pam.d/login" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" \
+      DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$doctor_etc/systemd/system/display-manager.service" \
+      OVERRIDE_DIR="$doctor_etc/getty@tty1.service.d" POLKIT_RULE="$doctor_etc/polkit-49-nopasswd.rules" \
+      DOCTOR_SUDO_LOG="$doctor_dir/sudo.log" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" \
+      PATH="$doctor_bin:$STUB_BIN:/usr/bin:/bin" bash "$REPO_ROOT/uninstall.sh" --dry-run "${@:2}" 2>"$residue_err")" ||
+      residue_rc=$?
+  else
+    residue_out="$(run_doctor_cmd "$@" 2>"$residue_err")" || residue_rc=$?
+  fi
+  if [[ -s "$doctor_dir/sudo.log" || -s "$STUB_LOG" ]]; then
+    printf '%s reached sudo or a stub: sudo=[%s] stubs=[%s]\n' "$*" "$(cat -- "$doctor_dir/sudo.log" 2>/dev/null || true)" "$(cat -- "$STUB_LOG")"
+    return 1
+  fi
+}
+
+# Put the fixture in residue state $1: absent, regular, symlink, directory, unreadable, prev, moved, moved-link or
+# moved-empty.
+pacnew_residue_state() {
+  reset_doctor_gnome_fixture
+  case "$1" in
+    regular) printf '#%%PAM-1.0\n' >"$pacnew_residue_copy" ;;
+    symlink) ln -s login "$pacnew_residue_copy" ;;
+    directory) mkdir "$pacnew_residue_copy" ;;
+    unreadable) chmod 000 "$doctor_etc/pam.d" ;;
+    prev) printf '#%%PAM-1.0\n' >"$pacnew_residue_prev" ;;
+    moved) printf '[Unit]\n' >"$pacnew_residue_moved" ;;
+    moved-link)
+      printf '[Unit]\n' >"$pacnew_residue_moved"
+      ln -s /usr/lib/systemd/system/lightxdm-test-dm.service "$doctor_etc/systemd/system/display-manager.service"
+      ;;
+    moved-empty) : >"$pacnew_residue_moved" ;;
+  esac
+}
+
+status_pacnew_residue_case() (
+  local login="$doctor_etc/pam.d/login" copy="$pacnew_residue_copy" prev="$pacnew_residue_prev" moved="$pacnew_residue_moved"
+  local q_copy q_prev q_moved txt state want_state want_prev want_moved line
+  printf -v q_copy '%q' "$copy"
+  printf -v q_prev '%q' "$prev"
+  printf -v q_moved '%q' "$moved"
+  for state in absent regular symlink directory unreadable prev moved moved-link moved-empty; do
+    [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
+    pacnew_residue_state "$state"
+    pacnew_residue_run --status || { chmod 755 "$doctor_etc/pam.d"; return 1; }
+    txt="$residue_out"
+    if [[ $residue_rc -ne 0 ]]; then
+      chmod 755 "$doctor_etc/pam.d"
+      echo "$state: --status rc=$residue_rc out=[$txt]"
+      return 1
+    fi
+    pacnew_residue_run --status --json || { chmod 755 "$doctor_etc/pam.d"; return 1; }
+    chmod 755 "$doctor_etc/pam.d"
+    if [[ $residue_rc -ne 0 || -s "$residue_err" ]]; then
+      echo "$state: --status --json rc=$residue_rc err=[$(cat -- "$residue_err")] out=[$residue_out]"
+      return 1
+    fi
+    want_state=absent want_prev="" want_moved="" line=""
+    case "$state" in
+      regular)
+        want_state=regular
+        line="PAM rollback copy: $copy (kept by --pam-only --take-pacnew; once $login works, remove it with: sudo rm -- $q_copy)"
+        ;;
+      symlink)
+        want_state=symlink
+        line="PAM rollback copy: $copy is a symlink; --take-pacnew refuses it (remove it with: sudo rm -- $q_copy)"
+        ;;
+      directory)
+        want_state=not-regular
+        line="PAM rollback copy: $copy is not a regular file; --take-pacnew refuses it (move it aside with: sudo mv -T --backup=numbered -- $q_copy $q_copy.lightxdm-moved)"
+        ;;
+      unreadable)
+        want_state=unknown-needs-root
+        line="PAM rollback copy: unknown (needs root to inspect $doctor_etc/pam.d)"
+        ;;
+      prev)
+        want_prev="$prev"
+        line="PAM earlier rollback copy: $prev (left by a failed --take-pacnew restore; compare it with $login, then remove it with: sudo rm -- $q_prev)"
+        ;;
+      moved)
+        want_moved="$moved"
+        line="Display manager moved aside: $moved (to use that display manager again, uninstall lightXDM; uninstall.sh prints the command that moves it back when no other display manager takes its place; to drop it instead: sudo rm -- $q_moved)"
+        ;;
+      moved-link)
+        want_moved="$moved"
+        line="Display manager moved aside: $moved (display-manager.service now exists, so do not move this one back over it; to drop it: sudo rm -- $q_moved)"
+        ;;
+    esac
+    if [[ -n "$line" && "$txt" != *$'\n'"$line"$'\n'* ]]; then
+      echo "$state: --status lacks [$line]: out=[$txt]"
+      return 1
+    fi
+    if [[ -z "$line" && ( "$txt" == *"PAM rollback copy"* || "$txt" == *"PAM earlier rollback copy"* ||
+      "$txt" == *"Display manager moved aside"* || "$txt" == *"rollback copy --pam-only"* ) ]]; then
+      echo "$state: --status reports a residue it should not: out=[$txt]"
+      return 1
+    fi
+    if [[ "$state" == moved* && ( "$txt" == *"mv "* || "$residue_out" == *"mv "* ) ]]; then
+      echo "$state: --status prints an mv: out=[$txt] json=[$residue_out]"
+      return 1
+    fi
+    if ! JSON_OUT="$residue_out" EXP_COPY="$copy" EXP_STATE="$want_state" EXP_PREV="$want_prev" EXP_MOVED="$want_moved" \
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json
+import os
+
+d = json.loads(os.environ["JSON_OUT"])
+prev = [os.environ["EXP_PREV"]] if os.environ["EXP_PREV"] else []
+want = {"path": os.environ["EXP_COPY"], "state": os.environ["EXP_STATE"], "kept_previous": prev}
+assert d["pam"]["pre_pacnew_backup"] == want, d["pam"]["pre_pacnew_backup"]
+assert d["disabled_display_managers"]["moved_unit"] == (os.environ["EXP_MOVED"] or None), d["disabled_display_managers"]
+PY
+    then
+      echo "$state: --status --json out=[$residue_out]"
+      return 1
+    fi
+  done
+)
+pacnew_residue_out=""
+if pacnew_residue_out="$(status_pacnew_residue_case 2>&1)"; then
+  pass "install.sh --status [--json] reports the --take-pacnew rollback copy, earlier copies and a moved-aside display-manager.service, and stays silent without them"
+else
+  fail "install.sh --status [--json] reports the --take-pacnew rollback copy, earlier copies and a moved-aside display-manager.service, and stays silent without them: $pacnew_residue_out"
+fi
+
+doctor_pacnew_residue_case() (
+  local login="$doctor_etc/pam.d/login" copy="$pacnew_residue_copy" prev="$pacnew_residue_prev" moved="$pacnew_residue_moved"
+  local q_copy q_prev q_moved txt txt_rc state want_rc rows prose detail
+  printf -v q_copy '%q' "$copy"
+  printf -v q_prev '%q' "$prev"
+  printf -v q_moved '%q' "$moved"
+  for state in absent regular symlink directory unreadable prev moved moved-link moved-empty; do
+    [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
+    pacnew_residue_state "$state"
+    pacnew_residue_run --doctor || { chmod 755 "$doctor_etc/pam.d"; return 1; }
+    txt="$residue_out" txt_rc=$residue_rc
+    pacnew_residue_run --doctor --json || { chmod 755 "$doctor_etc/pam.d"; return 1; }
+    chmod 755 "$doctor_etc/pam.d"
+    # want_rc "any" checks only the rows: an unreadable pam.d fails the PAM checks too.
+    want_rc=0 rows="" prose=""
+    case "$state" in
+      regular)
+        detail="$copy (kept by --pam-only --take-pacnew; once $login works, remove it with: sudo rm -- $q_copy)"
+        rows="PAM rollback copy"$'\t'info$'\t'"$detail" prose="PAM rollback copy: $detail"
+        ;;
+      symlink)
+        detail="$copy is a symlink; --take-pacnew refuses it (remove it with: sudo rm -- $q_copy)"
+        want_rc=1 rows="PAM rollback copy"$'\t'fail$'\t'"$detail" prose="PAM rollback copy: FAIL ($detail)"
+        ;;
+      directory)
+        detail="$copy is not a regular file; --take-pacnew refuses it (move it aside with: sudo mv -T --backup=numbered -- $q_copy $q_copy.lightxdm-moved)"
+        want_rc=1 rows="PAM rollback copy"$'\t'fail$'\t'"$detail" prose="PAM rollback copy: FAIL ($detail)"
+        ;;
+      unreadable)
+        detail="unknown (needs root to inspect $doctor_etc/pam.d)"
+        want_rc=any rows="PAM rollback copy"$'\t'warn$'\t'"$detail" prose="PAM rollback copy: WARN ($detail)"
+        ;;
+      prev)
+        detail="$prev (left by a failed --take-pacnew restore; compare it with $login, then remove it with: sudo rm -- $q_prev)"
+        rows="PAM earlier rollback copy"$'\t'warn$'\t'"$detail" prose="PAM earlier rollback copy: WARN ($detail)"
+        ;;
+      moved)
+        detail="$moved (to use that display manager again, uninstall lightXDM; uninstall.sh prints the command that moves it back when no other display manager takes its place; to drop it instead: sudo rm -- $q_moved)"
+        rows="Display manager moved aside"$'\t'info$'\t'"$detail" prose="Display manager moved aside: $detail"
+        ;;
+      moved-link)
+        detail="$moved (display-manager.service now exists, so do not move this one back over it; to drop it: sudo rm -- $q_moved)"
+        want_rc=any rows="Display manager moved aside"$'\t'info$'\t'"$detail" prose="Display manager moved aside: $detail"
+        ;;
+    esac
+    if [[ "$want_rc" != any && ( $txt_rc -ne $want_rc || $residue_rc -ne $want_rc ) ]] ||
+      [[ "$want_rc" == 0 && "$txt" != *"Doctor: PASS"* ]]; then
+      echo "$state: --doctor rc=$txt_rc --doctor --json rc=$residue_rc (want $want_rc): out=[$txt]"
+      return 1
+    fi
+    if [[ -n "$prose" && "$txt" != *$'\n'"$prose"$'\n'* ]]; then
+      echo "$state: --doctor lacks [$prose]: out=[$txt]"
+      return 1
+    fi
+    if [[ -z "$prose" && ( "$txt" == *"PAM rollback copy"* || "$txt" == *"PAM earlier rollback copy"* ||
+      "$txt" == *"Display manager moved aside"* || "$txt" == *"rollback copy --pam-only"* ) ]]; then
+      echo "$state: --doctor reports a residue it should not: out=[$txt]"
+      return 1
+    fi
+    if [[ "$state" == moved* && ( "$txt" == *"mv "* || "$residue_out" == *"mv "* ) ]]; then
+      echo "$state: --doctor prints an mv: out=[$txt] json=[$residue_out]"
+      return 1
+    fi
+    if ! JSON_OUT="$residue_out" EXP_ROWS="$rows" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json
+import os
+
+d = json.loads(os.environ["JSON_OUT"])
+names = ("PAM rollback copy", "PAM earlier rollback copy", "Display manager moved aside")
+got = [[c["name"], c["status"], c["detail"]] for c in d["checks"] if c["name"] in names]
+want = [row.split("\t") for row in os.environ["EXP_ROWS"].splitlines()]
+assert got == want, got
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail"), d
+PY
+    then
+      echo "$state: --doctor --json out=[$residue_out]"
+      return 1
+    fi
+  done
+)
+pacnew_residue_out=""
+if pacnew_residue_out="$(doctor_pacnew_residue_case 2>&1)"; then
+  pass "install.sh --doctor [--json] reports the --take-pacnew rollback copy, earlier copies and a moved-aside display-manager.service, and stays silent without them"
+else
+  fail "install.sh --doctor [--json] reports the --take-pacnew rollback copy, earlier copies and a moved-aside display-manager.service, and stays silent without them: $pacnew_residue_out"
+fi
+
+uninstall_pacnew_residue_case() (
+  local login="$doctor_etc/pam.d/login" copy="$pacnew_residue_copy" prev="$pacnew_residue_prev"
+  local q_copy q_prev txt state note
+  printf -v q_copy '%q' "$copy"
+  printf -v q_prev '%q' "$prev"
+  for state in absent regular symlink directory prev; do
+    pacnew_residue_state "$state"
+    pacnew_residue_run uninstall || return 1
+    txt="$residue_out"
+    if [[ $residue_rc -ne 0 ]]; then
+      echo "$state: uninstall.sh --dry-run rc=$residue_rc out=[$txt] err=[$(cat -- "$residue_err")]"
+      return 1
+    fi
+    pacnew_residue_run uninstall --json || return 1
+    if [[ $residue_rc -ne 0 ]]; then
+      echo "$state: uninstall.sh --dry-run --json rc=$residue_rc out=[$residue_out] err=[$(cat -- "$residue_err")]"
+      return 1
+    fi
+    note=""
+    case "$state" in
+      regular | symlink)
+        note="Would keep $copy, the rollback copy --pam-only --take-pacnew left; once $login works, remove it with: sudo rm -- $q_copy"
+        ;;
+      directory)
+        note="Would keep $copy, the rollback copy --pam-only --take-pacnew left; it is not a regular file, so move it aside with: sudo mv -T --backup=numbered -- $q_copy $q_copy.lightxdm-moved"
+        ;;
+      prev)
+        note="Would keep $prev, an earlier rollback copy a failed --take-pacnew restore left; compare it with $login, then remove it with: sudo rm -- $q_prev"
+        ;;
+    esac
+    if [[ -n "$note" && "$txt" != *$'\n'"$note"$'\n'* ]]; then
+      echo "$state: uninstall.sh --dry-run lacks [$note]: out=[$txt]"
+      return 1
+    fi
+    if [[ -z "$note" && ( "$txt" == *"rollback copy"* || "$residue_out" == *"rollback copy"* ) ]]; then
+      echo "$state: uninstall.sh --dry-run notes a rollback copy it should not: out=[$txt] json=[$residue_out]"
+      return 1
+    fi
+    if ! JSON_OUT="$residue_out" EXP_NOTE="$note" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json
+import os
+
+d = json.loads(os.environ["JSON_OUT"])
+got = [n for n in d["notes"] if "rollback copy" in n]
+want = [os.environ["EXP_NOTE"]] if os.environ["EXP_NOTE"] else []
+assert got == want, d["notes"]
+PY
+    then
+      echo "$state: uninstall.sh --dry-run --json out=[$residue_out]"
+      return 1
+    fi
+  done
+)
+pacnew_residue_out=""
+if pacnew_residue_out="$(uninstall_pacnew_residue_case 2>&1)"; then
+  pass "uninstall.sh --dry-run [--json] notes the kept --take-pacnew rollback copy and earlier copies, and stays silent without them"
+else
+  fail "uninstall.sh --dry-run [--json] notes the kept --take-pacnew rollback copy and earlier copies, and stays silent without them: $pacnew_residue_out"
+fi
+reset_doctor_gnome_fixture
+rm -f -- "$doctor_dir/residue.err"
