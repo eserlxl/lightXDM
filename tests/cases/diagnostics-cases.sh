@@ -182,6 +182,7 @@ d = json.loads(os.environ["JSON_OUT"])
 assert set(d.keys()) == {
     "install_choices", "session_template", "tty1", "shell_hook", "dotfiles",
     "pam", "getty_tty1_state", "disabled_display_managers", "autologin", "gpg_setup",
+    "mode", "machine_owner",
 }, sorted(d.keys())
 assert d["install_choices"] == {
     "file": os.environ["EXPECTED_FILE"],
@@ -243,6 +244,8 @@ fix_no_choices_remedies_case() (
   local login_file="$etc/pam.d/login" gnome_conf="$etc/lightxdm/gnome-session-type.conf"
   local caller_uid="$((EUID == 0 ? 1000 : EUID))"
   local other_uid="$((caller_uid + 1))"
+  # Every run_fix_nc --fix below runs as a secondary user (the owner record names other_uid).
+  local owner_scope=" — owner-managed: only the machine login owner (UID $other_uid) can apply this"
   local -a actor_env=(-u SUDO_UID)
   if [[ $EUID -eq 0 ]]; then
     actor_env=(SUDO_UID="$caller_uid")
@@ -461,9 +464,9 @@ EOF
     "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: $CMD_INSTALL --no-packages --de xfce)"* ||
     "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de xfce)"* ||
     "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover --de xfce)"* ||
-    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce)"* ||
-    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service))"* ||
-    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce)"* ||
+    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ||
+    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service)$owner_scope)"* ||
+    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce$owner_scope)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* || "$out" == *"--de <id>"* ||
     "$out" == *"--fix)"* || "$out" == *"--fix ("* ||
     "$out" == *"--recover)"* || "$out" == *"--login-mode password)"* ||
@@ -505,9 +508,9 @@ EOF
     "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: lightxdm-update)"* ||
     "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: lightxdm-update)"* ||
     "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover)"* ||
-    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix)"* ||
-    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service))"* ||
-    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password)"* ||
+    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ||
+    "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service)$owner_scope)"* ||
+    "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password$owner_scope)"* ||
     "$out" == *"--de xfce"* ]]; then
     echo "fix with saved choices changed output (rc=$rc): $out"
     return 1
@@ -518,14 +521,14 @@ EOF
   rm -f "$gnome_conf"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
     echo "block-present-missing-file $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "block-present-missing-file with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -534,14 +537,14 @@ EOF
   sed -i '/gnome-session-type\.conf/d' "$login_file"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
     echo "edited-block $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "edited-block with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -550,14 +553,14 @@ EOF
   sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$login_file"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce)"* ]]; then
+  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
     echo "file-without-block $case_label failed (rc=$rc): $out"
     return 1
   fi
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix)"* ]]; then
+  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "file-without-block with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -573,7 +576,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
-    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only --de xfce)"* ||
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only --de xfce$owner_scope)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* ]]; then
     echo "pacnew $case_label failed (rc=$rc): $out"
     return 1
@@ -591,7 +594,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
-    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only --de xfce)"* ]]; then
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only --de xfce$owner_scope)"* ]]; then
     echo "pacnew with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -1863,6 +1866,8 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   chmod +x "$bin"/{sudo,id,getent,systemctl,startx,startxfce4}
+  # The fixture owner stands in for root on the suite's machine login owner record.
+  ln -sf "$STUB_BIN/stat" "$bin/stat"
   cat >"$etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
@@ -3201,3 +3206,212 @@ else
 fi
 reset_doctor_gnome_fixture
 rm -f -- "$doctor_dir/residue.err"
+
+# ---------------------------------------------------------------------------
+# Machine login owner state and caller role in --status [--json] and --doctor [--json]
+# ---------------------------------------------------------------------------
+owner_state_dir="$doctor_dir/owner_state"
+owner_state_file="$owner_state_dir/etc/lightxdm/owner-uid"
+owner_state_caller="$((EUID == 0 ? 1000 : EUID))"
+owner_state_other="$((owner_state_caller + 1))"
+
+# Put the doctor fixture and the per-case owner record in state $1: owner, secondary, unassigned, fresh,
+# unsafe, invalid or unreadable.
+owner_state_setup() {
+  reset_doctor_gnome_fixture
+  rm -rf -- "$owner_state_dir"
+  mkdir -p "${owner_state_file%/*}"
+  chmod 755 "${owner_state_file%/*}"
+  case "$1" in
+    owner) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
+    secondary)
+      printf '%s\n' "$owner_state_other" >"$owner_state_file"
+      # A broken shared PAM keyring line, a home-only Default keyring warning and a symlinked rollback copy.
+      sed -i '/pam_gnome_keyring\.so auto_start/d' "$doctor_etc/pam.d/login"
+      mkdir -p "$doctor_home/.local/share/keyrings"
+      printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+      ln -s login "$doctor_etc/pam.d/login.lightxdm-pre-pacnew"
+      ;;
+    fresh)
+      rm -f -- "$doctor_state/lightxdm/install-choices" "$doctor_etc/lightxdm/pam-keyring" \
+        "$doctor_etc/lightxdm/pam-login-base" "$doctor_etc/lightxdm/gnome-session-type.conf" \
+        "$doctor_etc/pam.d/login.lightxdm.bak" "$doctor_etc/getty@tty1.service.d/lightxdm-autologin.conf"
+      printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' \
+        >"$doctor_etc/pam.d/login"
+      ;;
+    unsafe | unreadable) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
+    invalid) printf 'abc\n' >"$owner_state_file" ;;
+  esac
+  [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
+  [[ "$1" != unreadable ]] || chmod 000 "$owner_state_file"
+}
+
+# Run install.sh "$@" for state $1 into residue_out and residue_rc; the caller runs owner_state_actor first.
+owner_state_run() {
+  local state="$1" stub_uid=0 polkit_rule="$POLKIT_RULE"
+  shift
+  [[ "$state" != unsafe ]] || stub_uid=1000
+  [[ "$state" != fresh ]] || polkit_rule="$owner_state_dir/49-nopasswd.rules"
+  MACHINE_OWNER_FILE="$owner_state_file" STUB_OWNER_PATH_UID="$stub_uid" POLKIT_RULE="$polkit_rule" \
+    XDG_DATA_HOME="$doctor_home/.local/share" pacnew_residue_run "$@"
+}
+
+# Run as the caller: SUDO_UID names it under root, as status_owner_reproduce_case does.
+owner_state_actor() {
+  if [[ $EUID -eq 0 ]]; then
+    export SUDO_UID="$owner_state_caller"
+  else
+    unset SUDO_UID
+  fi
+}
+
+# Check one state's --status or --doctor prose ($3) and JSON ($4) for state $2 in mode $1.
+owner_state_check() {
+  OS_MODE="$1" OS_STATE="$2" OS_TXT="$3" OS_JSON="$4" OS_FILE="$owner_state_file" OS_CALLER="$owner_state_caller" \
+    OS_OTHER="$owner_state_other" OS_CMD="$CMD_INSTALL" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json
+import os
+import re
+import shlex
+
+mode, state, txt = os.environ["OS_MODE"], os.environ["OS_STATE"], os.environ["OS_TXT"]
+d = json.loads(os.environ["OS_JSON"])
+f, caller, other, cmd = os.environ["OS_FILE"], os.environ["OS_CALLER"], os.environ["OS_OTHER"], os.environ["OS_CMD"]
+dirname = os.path.dirname(f)
+lines = txt.splitlines()
+scope = f" — owner-managed: only the machine login owner (UID {other}) can apply this"
+
+if mode == "status":
+    uid = {"owner": int(caller), "secondary": int(other)}.get(state)
+    note = d["machine_owner"]["note"]
+    if uid is not None:
+        assert re.fullmatch(rf"Machine login owner: UID {uid}( \([^)]*\))?\.", note), note
+    else:
+        assert note == {
+            "unassigned": f"Machine login owner: unassigned. To adopt the shared configuration, run sudo {cmd} --set-owner <user>.",
+            "unsafe": f"Unsafe machine login owner directory {dirname}. It must be a real directory controlled by root.",
+            "invalid": f"Cannot read a single non-root UID from {f}.",
+            "unreadable": f"Machine login owner: unknown (needs root to inspect {f}).",
+        }[state], note
+    want = {
+        "file": f,
+        "state": {"owner": "assigned", "secondary": "assigned", "unassigned": "unassigned", "unsafe": "unsafe-directory",
+                  "invalid": "invalid-record", "unreadable": "unknown-needs-root"}[state],
+        "uid": uid,
+        "caller": {"owner": "owner", "secondary": "secondary"}.get(state, "unknown"),
+        "note": note,
+    }
+    assert d["machine_owner"] == want, d["machine_owner"]
+    keys = list(d)
+    assert keys[0] == "mode" and d["mode"] == "status" and keys[-1] == "machine_owner", keys
+    at = next(i for i, line in enumerate(lines) if line.startswith("PAM keyring record: "))
+    shared = f"Shared login changes (PAM, display managers, TTY1 autologin) require the machine login owner (UID {other})."
+    if state == "secondary":
+        assert lines[at - 2:at] == [note, shared], lines
+    else:
+        assert lines[at - 1] == note and "Shared login changes" not in txt, lines
+else:
+    q_dir, q_file = shlex.quote(dirname), shlex.quote(f)
+    rows = {
+        "secondary": ("info", None),
+        "unassigned": ("warn", f"unassigned while lightXDM state is present; adopt it with: sudo {cmd} --set-owner <user>"),
+        "unsafe": ("fail", f"Unsafe machine login owner directory {dirname}. It must be a real directory controlled by root."
+                   f" Fix it with: sudo chown root:root -- {q_dir} && sudo chmod go-w -- {q_dir},"
+                   f" then check it with: sudo {cmd} --set-owner <user> --dry-run"),
+        "invalid": ("fail", f"Cannot read a single non-root UID from {f}. Remove it with: sudo rm -- {q_file},"
+                    f" then run: sudo {cmd} --set-owner <user>"),
+        "unreadable": ("warn", f"unknown (needs root to inspect {f}); check it with: sudo {cmd} --set-owner <user> --dry-run"),
+    }
+    got = [c for c in d["checks"] if c["name"] == "Machine login owner"]
+    if state not in rows:
+        assert got == [] and not any(line.startswith("Machine login owner:") for line in lines), got
+    else:
+        status, detail = rows[state]
+        assert len(got) == 1 and got[0]["status"] == status, got
+        if state == "secondary":
+            detail = got[0]["detail"]
+            assert re.fullmatch(rf"Machine login owner: UID {other}( \([^)]*\))?\. You are UID {caller}; only the owner can apply"
+                                r" shared PAM, display-manager and autologin remedies\.", detail), detail
+            assert detail in lines, lines
+        else:
+            assert got[0]["detail"] == detail, got
+            assert f"Machine login owner: {status.upper()} ({detail})" in lines, lines
+    shared_rows = [c for c in d["checks"] if c["status"] in ("warn", "fail")]
+    for c in shared_rows:
+        gated = c["name"] in ("Display managers", "Autologin") or (
+            c["name"].startswith("PAM ") and c["name"] not in ("PAM rollback copy", "PAM earlier rollback copy"))
+        assert c["detail"].endswith(scope) == (state == "secondary" and gated), c
+        assert (scope in txt) == (state == "secondary"), txt
+    if state == "secondary":
+        pam = [c for c in d["checks"] if c["name"] == "PAM keyring" and c["status"] == "fail"]
+        assert len(pam) == 1 and f"PAM keyring: FAIL ({pam[0]['detail']})" in lines, pam
+        names = {c["name"]: c for c in shared_rows}
+        assert names["Default keyring"]["status"] == "warn", names
+        assert names["PAM rollback copy"]["status"] == "fail", names
+        assert not any(line.startswith(("Default keyring:", "PAM rollback copy:")) and scope in line for line in lines), lines
+    assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail"), d
+    assert state != "owner" or d["summary"] == "Doctor: PASS", d["summary"]
+PY
+}
+
+status_owner_state_case() (
+  local state
+  owner_state_actor
+  for state in owner secondary unassigned unsafe invalid unreadable; do
+    [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
+    owner_state_setup "$state"
+    owner_state_run "$state" --status || return 1
+    local txt="$residue_out" txt_rc="$residue_rc"
+    owner_state_run "$state" --status --json || return 1
+    [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
+    if [[ $txt_rc -ne 0 || $residue_rc -ne 0 || -s "$doctor_dir/residue.err" ]]; then
+      echo "$state: --status rc=$txt_rc --status --json rc=$residue_rc err=[$(cat -- "$doctor_dir/residue.err")] out=[$txt]"
+      return 1
+    fi
+    if ! owner_state_check status "$state" "$txt" "$residue_out"; then
+      echo "$state: --status out=[$txt] json=[$residue_out]"
+      return 1
+    fi
+  done
+)
+owner_state_out=""
+if owner_state_out="$(status_owner_state_case 2>&1)"; then
+  pass "install.sh --status [--json] reports the machine login owner state and the caller role for owner, secondary, unassigned, unsafe and invalid records"
+else
+  fail "install.sh --status [--json] reports the machine login owner state and the caller role for owner, secondary, unassigned, unsafe and invalid records: $owner_state_out"
+fi
+
+doctor_owner_state_case() (
+  local state want_rc
+  owner_state_actor
+  for state in owner secondary unassigned fresh unsafe invalid unreadable; do
+    [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
+    owner_state_setup "$state"
+    owner_state_run "$state" --doctor || return 1
+    local txt="$residue_out" txt_rc="$residue_rc"
+    owner_state_run "$state" --doctor --json || return 1
+    [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
+    case "$state" in
+      owner | unassigned | fresh | unreadable) want_rc=0 ;;
+      *) want_rc=1 ;;
+    esac
+    if [[ $txt_rc -ne $want_rc || $residue_rc -ne $want_rc ]] ||
+      [[ "$state" == owner && "$txt" != *$'\n'"Doctor: PASS" ]]; then
+      echo "$state: --doctor rc=$txt_rc --doctor --json rc=$residue_rc (want $want_rc): out=[$txt]"
+      return 1
+    fi
+    if ! owner_state_check doctor "$state" "$txt" "$residue_out"; then
+      echo "$state: --doctor out=[$txt] json=[$residue_out]"
+      return 1
+    fi
+  done
+)
+owner_state_out=""
+if owner_state_out="$(doctor_owner_state_case 2>&1)"; then
+  pass "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, and stays silent for the owner"
+else
+  fail "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, and stays silent for the owner: $owner_state_out"
+fi
+rm -rf -- "$owner_state_dir"
+rm -f -- "$doctor_dir/residue.err"
+reset_doctor_gnome_fixture

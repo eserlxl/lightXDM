@@ -717,6 +717,31 @@ crash_window_state() {
   fi
 }
 
+# Classify the machine login owner record and the caller for --status and --doctor beside inspect_machine_owner's MACHINE_OWNER_UID and OWNER_NOTE.
+inspect_machine_owner_status() {
+  inspect_machine_owner
+  MACHINE_OWNER_STATUS_CALLER=unknown
+  case "$MACHINE_OWNER_UID" in
+    none) MACHINE_OWNER_STATUS_STATE=unassigned ;;
+    unknown) MACHINE_OWNER_STATUS_STATE=unknown-needs-root ;;
+    "")
+      # shortcut: inspect_machine_owner reports these three only through OWNER_NOTE; move to a state variable there if the wording changes.
+      case "$OWNER_NOTE" in
+        "Unsafe machine login owner directory"*) MACHINE_OWNER_STATUS_STATE=unsafe-directory ;;
+        "Unsafe machine login owner record"*) MACHINE_OWNER_STATUS_STATE=unsafe-record ;;
+        *) MACHINE_OWNER_STATUS_STATE=invalid-record ;;
+      esac
+      ;;
+    *)
+      MACHINE_OWNER_STATUS_STATE=assigned
+      MACHINE_OWNER_STATUS_CALLER=secondary
+      if machine_owner_matches "$(login_actor_uid 2>/dev/null)"; then
+        MACHINE_OWNER_STATUS_CALLER=owner
+      fi
+      ;;
+  esac
+}
+
 # Build the Reproduce install command arguments and text, updating show_install_status's locals
 # through dynamic scope.
 status_reproduce_args() {
@@ -826,6 +851,7 @@ status_print_json() {
   fi
 
   printf '{\n'
+  printf '  "mode": "status",\n'
   printf '  "install_choices": {\n'
   printf '    "file": %s,\n' "$(json_str "$choices_file")"
   printf '    "state": %s,\n' "$(json_str "$choices_kind")"
@@ -959,6 +985,16 @@ status_print_json() {
   printf '    "pinentry_program": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PINENTRY")"
   printf '    "pinentry_executable": %s,\n' "$GPG_SETUP_STATUS_PINENTRY_OK"
   printf '    "ssh_support": %s\n' "$GPG_SETUP_STATUS_SSH"
+  printf '  },\n'
+
+  local owner_uid_json="null"
+  [[ ! "$MACHINE_OWNER_UID" =~ ^[0-9]+$ ]] || owner_uid_json="$MACHINE_OWNER_UID"
+  printf '  "machine_owner": {\n'
+  printf '    "file": %s,\n' "$(json_str "$MACHINE_OWNER_FILE")"
+  printf '    "state": %s,\n' "$(json_str "$MACHINE_OWNER_STATUS_STATE")"
+  printf '    "uid": %s,\n' "$owner_uid_json"
+  printf '    "caller": %s,\n' "$(json_str "$MACHINE_OWNER_STATUS_CALLER")"
+  printf '    "note": %s\n' "$(json_str "$OWNER_NOTE")"
   printf '  }\n'
   printf '}\n'
 }
@@ -1033,6 +1069,10 @@ status_print_prose() {
   for ((idx = 0; idx < ${#dotfile_targets[@]}; idx++)); do
     dotfile_status_line "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
   done
+  printf '%s\n' "$OWNER_NOTE"
+  if [[ "$MACHINE_OWNER_STATUS_CALLER" == secondary ]]; then
+    printf 'Shared login changes (PAM, display managers, TTY1 autologin) require the machine login owner (UID %s).\n' "$MACHINE_OWNER_UID"
+  fi
   printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
   printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
   printf 'PAM GNOME session type: %s\n' "$gnome_status"
@@ -1433,6 +1473,9 @@ show_install_status() {
   local reproduce_text=""
   local reproduce_args=()
   status_reproduce_args
+
+  local MACHINE_OWNER_UID="" OWNER_NOTE="" MACHINE_OWNER_STATUS_STATE="" MACHINE_OWNER_STATUS_CALLER=""
+  inspect_machine_owner_status
 
   if [[ $json_mode -eq 1 ]]; then
     status_print_json

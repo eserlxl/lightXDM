@@ -6,6 +6,17 @@
 # Emit a diagnostic check as prose immediately when $1==0, or buffer (name, status, detail) when $1==1.
 diag_record_check() {
   local json_mode="$1" name="$2" status="$3" detail="$4" prose_override="${5-}"
+  # run_doctor sets DIAG_OWNER_SCOPE for a secondary user: only the machine login owner can apply shared-state remedies.
+  if [[ -n "${DIAG_OWNER_SCOPE:-}" && ( "$status" == warn || "$status" == fail ) ]]; then
+    case "$name" in
+      # Their sudo rm / sudo mv remedies are not gated by the owner check.
+      "PAM rollback copy" | "PAM earlier rollback copy") ;;
+      "PAM "* | "Display managers" | Autologin)
+        detail+="$DIAG_OWNER_SCOPE"
+        [[ -z "$prose_override" ]] || prose_override+="$DIAG_OWNER_SCOPE"
+        ;;
+    esac
+  fi
   if [[ $json_mode -eq 1 ]]; then
     _DIAG_CHECKS+=("$name" "$status" "$detail")
     return 0
@@ -1929,6 +1940,48 @@ run_doctor() {
   doctor_check_dotfiles
 
   local pam_expected="" keyring_configured=0
+  local MACHINE_OWNER_UID="" OWNER_NOTE="" MACHINE_OWNER_STATUS_STATE="" MACHINE_OWNER_STATUS_CALLER="" DIAG_OWNER_SCOPE=""
+  local owner_path="" owner_fresh_rc=0
+  inspect_machine_owner_status
+  case "$MACHINE_OWNER_STATUS_STATE" in
+    assigned)
+      if [[ "$MACHINE_OWNER_STATUS_CALLER" == secondary ]]; then
+        diag_msg="$OWNER_NOTE You are UID $(login_actor_uid 2>/dev/null); only the owner can apply shared PAM, display-manager and autologin remedies."
+        # The prose row already starts with the name OWNER_NOTE opens with.
+        diag_record_check "$json_mode" "Machine login owner" "info" "$diag_msg" "${diag_msg#Machine login owner: }"
+        DIAG_OWNER_SCOPE=" — owner-managed: only the machine login owner (UID $MACHINE_OWNER_UID) can apply this"
+      fi
+      ;;
+    unassigned)
+      machine_login_is_fresh 0 || owner_fresh_rc=$?
+      if [[ $owner_fresh_rc -eq 1 ]]; then
+        diag_record_check "$json_mode" "Machine login owner" "warn" "unassigned while lightXDM state is present; adopt it with: sudo $install_cmd --set-owner <user>"
+        warnings=$((warnings + 1))
+      fi
+      ;;
+    unknown-needs-root)
+      diag_record_check "$json_mode" "Machine login owner" "warn" "unknown (needs root to inspect $MACHINE_OWNER_FILE); check it with: sudo $install_cmd --set-owner <user> --dry-run"
+      warnings=$((warnings + 1))
+      ;;
+    unsafe-directory | unsafe-record)
+      owner_path="$MACHINE_OWNER_FILE"
+      [[ "$MACHINE_OWNER_STATUS_STATE" == unsafe-record ]] || owner_path="${MACHINE_OWNER_FILE%/*}"
+      if [[ ! -L "$owner_path" ]] && { [[ "$MACHINE_OWNER_STATUS_STATE" == unsafe-directory && -d "$owner_path" ]] ||
+        [[ "$MACHINE_OWNER_STATUS_STATE" == unsafe-record && -f "$owner_path" ]]; }; then
+        printf -v diag_msg '%s Fix it with: sudo chown root:root -- %q && sudo chmod go-w -- %q, then check it with: sudo %s --set-owner <user> --dry-run' \
+          "$OWNER_NOTE" "$owner_path" "$owner_path" "$install_cmd"
+      else
+        diag_msg="$OWNER_NOTE Replace it with a real directory (or regular file) owned by root, then check it with: sudo $install_cmd --set-owner <user> --dry-run"
+      fi
+      diag_record_check "$json_mode" "Machine login owner" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+    invalid-record)
+      printf -v diag_msg '%s Remove it with: sudo rm -- %q, then run: sudo %s --set-owner <user>' "$OWNER_NOTE" "$MACHINE_OWNER_FILE" "$install_cmd"
+      diag_record_check "$json_mode" "Machine login owner" "fail" "$diag_msg"
+      issues=$((issues + 1))
+      ;;
+  esac
   doctor_check_pam
 
   doctor_check_boot
