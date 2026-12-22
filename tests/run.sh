@@ -182,6 +182,8 @@ source tests/cases/diagnostics-paths.sh
 
 source tests/cases/diagnostics-cases.sh
 
+source tests/cases/json-contracts.sh
+
 source tests/cases/home-files.sh
 
 onb_case="$TMP_DIR/preflight_list_onboarding"

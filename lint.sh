@@ -63,6 +63,7 @@ scripts=(
   tests/cases/diagnostics.sh
   tests/cases/diagnostics-paths.sh
   tests/cases/diagnostics-cases.sh
+  tests/cases/json-contracts.sh
   tests/cases/home-files.sh
   tests/cases/login.sh
   tests/render-xinitrc.sh
