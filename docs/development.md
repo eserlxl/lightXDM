@@ -7,6 +7,7 @@ bash lint.sh               # ShellCheck, template history, Python syntax, and re
 bash tests/run.sh          # behavior suite and Python unit tests (--strict also fails on skipped checks)
 bash tests/docker-arch.sh  # package lists and real PAM checks in an Arch container (needs Docker)
 bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker and KVM; slow)
+bash tests/gpg-isolation-check.sh  # the suite in bwrap; fails if a case reaches the host gpg-agent (before a release)
 ```
 
 There is no hosted CI: `bash lint.sh` and `bash tests/run.sh --strict`, run on your own machine,
@@ -53,7 +54,12 @@ puts `gpgconf` and `gpg-connect-agent` stubs in `$STUB_BIN`; a case whose `PATH`
 but reaches `/usr/bin` calls `link_gpg_stubs "$bin"` before it runs anything that may reload the
 agent. The last row of `tests/run.sh` compares the host socket (`host_gpg_agent_fingerprint`) at
 the start and the end of the run and fails when it was recreated, which also happens when the agent
-is restarted outside the suite during the run.
+is restarted outside the suite during the run. To prevent that instead of noticing it, and to
+name the case, run `bash tests/gpg-isolation-check.sh` before a release and after adding a case
+with its own `PATH`: it runs the suite in bwrap with the host socket directory hidden and logging
+stand-ins over the host `gpgconf` and `gpg-connect-agent`, and exits 1 with each agent-changing call
+and the row before it (rows that need a root-owned `/` fail inside that sandbox; only its verdict
+counts there).
 
 **Suite size budget.** Keep every `tests/cases/*.sh` file at or under 6 GB ShellCheck peak, and
 plan a split once a file passes about 4,500 lines. Split along a contiguous seam (whole cases with
@@ -273,6 +279,7 @@ lightXDM/
 │   ├── cases/             # behavior test groups by feature, sourced by run.sh in a fixed order
 │   ├── check_repo_integrity.py  # verifies aurgen manifest, ALPM hook, frozen SHA-256 files, and -B Python hygiene
 │   ├── docker-arch.sh     # real PAM checks in an Arch container (needs Docker)
+│   ├── gpg-isolation-check.sh  # runs the suite in bwrap; fails if a case reaches the host gpgconf or gpg-connect-agent
 │   ├── fixtures.sh        # shared counters, stubs, fixtures, cross-suite case helpers and init_preflight_fixture, sourced by run.sh before the cases
 │   ├── qemu-arch.sh       # real TTY1 logins in QEMU VMs (needs Docker and KVM)
 │   ├── qemu/
@@ -3957,7 +3964,8 @@ It needs Docker, `qemu-system-x86_64`, read/write access to `/dev/kvm`, `python3
 
 The git tag `vX.Y.Z` is the only version source (there is no VERSION file): a fix bumps the patch
 number, a new feature the minor number, a breaking change the major number. Before tagging, run every
-gate on the final tree: `bash lint.sh`, `bash tests/run.sh --strict`, `bash tests/docker-arch.sh --strict`,
+gate on the final tree: `bash lint.sh`, `bash tests/run.sh --strict`, `bash tests/gpg-isolation-check.sh`,
+`bash tests/docker-arch.sh --strict`,
 `bash tests/qemu-arch.sh --strict` with the login matrix the change needs (for example
 `plasma gnome xfce xfce+autologin`), and `aurgen --build-only local`, which builds the package with
 makepkg and checks it with namcap without installing it.

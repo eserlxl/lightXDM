@@ -68,6 +68,7 @@ scripts=(
   tests/cases/login.sh
   tests/render-xinitrc.sh
   tests/docker-arch.sh
+  tests/gpg-isolation-check.sh
   tests/qemu-arch.sh
   tests/qemu/build-image.sh
   tests/template-history.sh

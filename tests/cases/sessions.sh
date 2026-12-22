@@ -521,6 +521,24 @@ else
   skip "host_gpg_agent_fingerprint (python3 unavailable)"
 fi
 
+# tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call made in its sandbox and lets read-only
+# listings through. The probe launches a component that does not exist, so even an escaped call changes nothing.
+if command -v bwrap >/dev/null 2>&1 && PATH="${PATH#"$STUB_BIN:"}" command -v gpgconf >/dev/null 2>&1; then
+  gic_host_gpgconf="$(readlink -f -- "$(command -p -v gpgconf)")"
+  gic_bad_rc=0
+  gic_bad_out="$(bash "$REPO_ROOT/tests/gpg-isolation-check.sh" "$gic_host_gpgconf" --launch lightxdm-isolation-selftest 2>&1)" || gic_bad_rc=$?
+  gic_ok_rc=0
+  gic_ok_out="$(bash "$REPO_ROOT/tests/gpg-isolation-check.sh" "$gic_host_gpgconf" --list-dirs socketdir 2>&1)" || gic_ok_rc=$?
+  if [[ $gic_bad_rc -eq 1 && "$gic_bad_out" == *$'\n'"1 call(s) would have changed the host gpg-agent:"$'\n'"  gpgconf --launch lightxdm-isolation-selftest | after: "* &&
+    $gic_ok_rc -eq 0 && "$gic_ok_out" == *$'\n'"No call reached the host gpgconf or gpg-connect-agent beyond read-only listings." ]]; then
+    pass "tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call and lets read-only listings through"
+  else
+    fail "tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call and lets read-only listings through (bad rc=$gic_bad_rc out=$gic_bad_out; ok rc=$gic_ok_rc out=$gic_ok_out)"
+  fi
+else
+  skip "tests/gpg-isolation-check.sh self-test (bwrap or gpgconf unavailable)"
+fi
+
 # tests/qemu-arch.sh runs on its own (a hook or git rebase --exec can start it): it must drop every
 # inherited GIT_* variable before its first git command, or the package-build clone writes to the caller's repo.
 # shellcheck disable=SC2016 # the literal line text, not an expansion
