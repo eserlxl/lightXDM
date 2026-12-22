@@ -54,6 +54,13 @@ the run order is unchanged, list it in `lint.sh` `scripts=()`, repoint the `docs
 anchors of moved functions in the same commit, and compare the normalized `PASS:`/`SKIP:` rows
 before and after.
 
+**JSON contract.** `json_contract_case` (`tests/cases/json-contracts.sh`) pins the eight `--json`
+surfaces: one JSON object on stdout, its `mode`, its exit code, an empty stderr and the exact
+top-level keys, in a clean and a degraded state each. A change to any `--json` key set updates
+`json_contract_keys` and the `docs/cli-reference.md` [JSON output](cli-reference.md#json-output)
+table in the same commit, and follows the additive-field policy stated there: add fields, never
+rename or remove one outside a major release.
+
 `install.sh` and `uninstall.sh` recognize a home file that an older lightXDM version installed by
 its sha256 in `dotfiles/template-history.sha256`, which lists every version of every bundled
 template, so the check also works in a copy without `.git`. After editing a template in
