@@ -46,6 +46,15 @@ To check that a test refactor keeps every assertion, save the normalized `PASS:`
 per-run `mktemp -d` paths):
 `sed -nE '/^(PASS|SKIP): /{s#/[^[:space:]]*/tmp\.[A-Za-z0-9]{10}#<TMP>#g;p}' run.log | LC_ALL=C sort > after.sorted && diff before.sorted after.sorted`.
 
+**Host gpg-agent isolation.** A temporary `HOME` still maps to the host's default gpg-agent socket,
+so a case that reaches the host `gpgconf --kill gpg-agent` (`_reload_gpg_agent`, for example through
+`--setup-gpg`) stops the developer's real agent and locks their signing keys. `tests/fixtures.sh`
+puts `gpgconf` and `gpg-connect-agent` stubs in `$STUB_BIN`; a case whose `PATH` skips `$STUB_BIN`
+but reaches `/usr/bin` calls `link_gpg_stubs "$bin"` before it runs anything that may reload the
+agent. The last row of `tests/run.sh` compares the host socket (`host_gpg_agent_fingerprint`) at
+the start and the end of the run and fails when it was recreated, which also happens when the agent
+is restarted outside the suite during the run.
+
 **Suite size budget.** Keep every `tests/cases/*.sh` file at or under 6 GB ShellCheck peak, and
 plan a split once a file passes about 4,500 lines. Split along a contiguous seam (whole cases with
 their setup and readers): move the block byte-for-byte into a new file that starts with the

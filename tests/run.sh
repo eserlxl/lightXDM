@@ -9,7 +9,11 @@
 # shellcheck disable=SC2030,SC2031
 set -euo pipefail
 
+# The host's default gpg-agent socket, read before fixtures.sh moves HOME: the last row fails if a case stopped or
+# restarted that agent (a temporary HOME still maps to it, so the host gpgconf --kill would lock the user's keys).
+host_gpg_agent_socket="$(gpgconf --list-dirs agent-socket 2>/dev/null || true)"
 source "$(dirname -- "${BASH_SOURCE[0]}")/fixtures.sh"
+host_gpg_agent_start="$(host_gpg_agent_fingerprint "$host_gpg_agent_socket")"
 
 # Case 1: install_packages rejects an unknown DE
 set +e
@@ -511,6 +515,14 @@ else
   else
     fail "Python VM driver unit tests (status=$py_vm_status, pycache=$py_pycache, output=$py_vm_output)"
   fi
+fi
+
+
+host_gpg_agent_end="$(host_gpg_agent_fingerprint "$host_gpg_agent_socket")"
+if [[ "$host_gpg_agent_end" == "$host_gpg_agent_start" ]]; then
+  pass "the host gpg-agent socket is unchanged after the suite"
+else
+  fail "the host gpg-agent socket is unchanged after the suite ($host_gpg_agent_socket: start=$host_gpg_agent_start end=$host_gpg_agent_end; a case reached the host gpgconf or gpg-connect-agent, or the agent was restarted outside the suite; bash tests/gpg-isolation-check.sh names the case)"
 fi
 
 finish_harness

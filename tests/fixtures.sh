@@ -327,6 +327,15 @@ echo OK
 EOF_GCA
   chmod +x "$STUB_BIN/gpg-connect-agent"
 fi
+# Identity of a gpg-agent socket (inode and nanosecond mtime; "absent" without one): a stopped or restarted agent
+# recreates it. command -p keeps the host stat, not the $STUB_BIN one.
+host_gpg_agent_fingerprint() {
+  if [[ -n "${1:-}" && -S "$1" ]]; then
+    command -p stat -c '%i %.9Y' -- "$1" 2>/dev/null || printf 'unreadable\n'
+  else
+    printf 'absent\n'
+  fi
+}
 # A case whose PATH skips $STUB_BIN but reaches /usr/bin links these into its own bin before running
 # anything that may reload gpg-agent (--setup-gpg, uninstall).
 link_gpg_stubs() {

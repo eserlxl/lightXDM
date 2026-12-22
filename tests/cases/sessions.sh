@@ -498,6 +498,29 @@ else
   fail "tests/fixtures.sh stubs gpgconf and gpg-connect-agent so cases never reach the host gpg-agent ($gpg_stub_detail)"
 fi
 
+# host_gpg_agent_fingerprint (tests/run.sh's last row) tells a missing socket, the same socket and a recreated one apart.
+if command -v python3 >/dev/null 2>&1; then
+  gfp_sock="$TMP_DIR/gpg_fingerprint/S.gpg-agent"
+  mkdir -p "${gfp_sock%/*}"
+  gfp_bind() { python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$gfp_sock"; }
+  gfp_absent="$(host_gpg_agent_fingerprint "$gfp_sock")"
+  gfp_bind
+  gfp_first="$(host_gpg_agent_fingerprint "$gfp_sock")"
+  gfp_again="$(host_gpg_agent_fingerprint "$gfp_sock")"
+  rm -f -- "$gfp_sock"
+  gfp_bind
+  gfp_new="$(host_gpg_agent_fingerprint "$gfp_sock")"
+  rm -f -- "$gfp_sock"
+  if [[ "$gfp_absent" == absent && "$gfp_first" != absent && "$gfp_first" == "$gfp_again" &&
+    "$gfp_new" != absent && "$gfp_new" != "$gfp_first" && "$(host_gpg_agent_fingerprint "")" == absent ]]; then
+    pass "host_gpg_agent_fingerprint tells a missing, an unchanged and a recreated socket apart"
+  else
+    fail "host_gpg_agent_fingerprint tells a missing, an unchanged and a recreated socket apart (absent=$gfp_absent first=$gfp_first again=$gfp_again new=$gfp_new)"
+  fi
+else
+  skip "host_gpg_agent_fingerprint (python3 unavailable)"
+fi
+
 # tests/qemu-arch.sh runs on its own (a hook or git rebase --exec can start it): it must drop every
 # inherited GIT_* variable before its first git command, or the package-build clone writes to the caller's repo.
 # shellcheck disable=SC2016 # the literal line text, not an expansion
