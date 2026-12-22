@@ -1741,6 +1741,26 @@ else
   fail "--pam-only --take-pacnew post-write rollback failure (rc=$pam_tp_j2_rc out=$pam_tp_j2_out)"
 fi
 
+# (j2b) The same double failure with an earlier rollback copy present: the copy kept aside is not deleted.
+reset_pam_tp_fixture
+pam_tp_j2b_rollback="$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+pam_tp_j2b_earlier="$pam_tp_dir/j2b_earlier"
+printf '#%%PAM-1.0\n# earlier rollback copy\n' >"$pam_tp_j2b_earlier"
+cp -- "$pam_tp_j2b_earlier" "$pam_tp_j2b_rollback"
+chmod 640 "$pam_tp_etc/pam.d/login"
+pam_tp_j2b_rc=0
+pam_tp_j2b_out="$(PAM_TP_SUDO_CORRUPT=1 PAM_TP_SUDO_FAIL_RESTORE=1 run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_j2b_rc=$?
+pam_tp_j2b_kept=""
+for pam_tp_j2b_f in "$pam_tp_etc"/pam.d/.lightxdm-pre-pacnew-prev.*; do
+  [[ -f "$pam_tp_j2b_f" ]] && cmp -s -- "$pam_tp_j2b_f" "$pam_tp_j2b_earlier" && pam_tp_j2b_kept="$pam_tp_j2b_f"
+done
+if [[ $pam_tp_j2b_rc -eq 1 && -n "$pam_tp_j2b_kept" &&
+  "$pam_tp_j2b_out" == *"The earlier rollback copy is kept at $pam_tp_j2b_kept."* ]]; then
+  pass "--pam-only --take-pacnew failed restore keeps the earlier rollback copy and names it"
+else
+  fail "--pam-only --take-pacnew failed restore keeps the earlier rollback copy (rc=$pam_tp_j2b_rc kept=$pam_tp_j2b_kept out=$pam_tp_j2b_out)"
+fi
+
 # (j3) Post-write re-read failure restores previous login file, keeps .pacnew, and exits 1
 reset_pam_tp_fixture
 pam_tp_j3_login="$pam_tp_etc/pam.d/login"
@@ -1769,11 +1789,10 @@ pam_tp_j3_mode="$(stat -c %a -- "$pam_tp_j3_login")"
 pam_tp_j3_want="ERROR: Post-write check failed (could not re-read $pam_tp_j3_login); restored $pam_tp_j3_login from $pam_tp_j3_rollback and kept $pam_tp_j3_pacnew."
 if [[ $pam_tp_j3_rc -eq 1 && $pam_tp_j3_marked -eq 1 && "$pam_tp_j3_mode" == 640 &&
   "$pam_tp_j3_out" == *"$pam_tp_j3_want"* &&
-  -f "$pam_tp_j3_rollback" && ! -L "$pam_tp_j3_rollback" &&
+  ! -e "$pam_tp_j3_rollback" &&
   ! -e "$pam_tp_j3_base" && -z "$(ls -A -- "$pam_tp_j3_tmp")" ]] &&
   cmp -s -- "$pam_tp_j3_login" "$pam_tp_j3_login_orig" &&
-  cmp -s -- "$pam_tp_j3_pacnew" "$pam_tp_j3_pacnew_orig" &&
-  cmp -s -- "$pam_tp_j3_rollback" "$pam_tp_j3_login_orig"; then
+  cmp -s -- "$pam_tp_j3_pacnew" "$pam_tp_j3_pacnew_orig"; then
   pass "--pam-only --take-pacnew restores rollback copy and keeps .pacnew on post-write re-read failure"
 else
   fail "--pam-only --take-pacnew post-write re-read failure (rc=$pam_tp_j3_rc mark=$pam_tp_j3_marked mode=$pam_tp_j3_mode tmp=$(ls -A -- "$pam_tp_j3_tmp") out=$pam_tp_j3_out)"
@@ -1911,6 +1930,110 @@ if [[ $pam_tp_n_rc -eq 1 &&
   pass "--pam-only --take-pacnew --de gnome --no-keyring refuses mtree-matching .pacnew without a session line"
 else
   fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
+fi
+
+# (o) A failed publish, a later failing step or TERM puts the login file, .pacnew, rollback copies and PAM records
+# back while the owner lock is held and leaves no temp file; the same command then completes.
+pam_tp_o_report=""
+for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term record_login_base; do
+  pam_tp_o_row="$pam_tp_dir/o_$pam_tp_o_seam"
+  mkdir -p "$pam_tp_o_row/tmp"
+  reset_pam_tp_fixture
+  chmod 640 "$pam_tp_etc/pam.d/login"
+  if [[ "$pam_tp_o_seam" == record_login_base ]]; then
+    pam_tp_o_args=(--pam-only --take-pacnew --no-keyring --de i3)
+    pam_tp_o_version=2.41.3-1
+    cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_o_row/new"
+    cp -- "$pam_tp_o_row/new" "$pam_tp_o_row/new_expected"
+  else
+    # A clean v1 -> v2 takeover first, so an earlier rollback copy and pam-login-base exist, then a v3 .pacnew.
+    cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_o_row/v2"
+    pam_tp_o_rc=0
+    STUB_PACMAN_STOCK="$pam_tp_o_row/v2" run_pam_tp_install --pam-only --take-pacnew --de i3 >/dev/null 2>&1 </dev/null || pam_tp_o_rc=$?
+    [[ $pam_tp_o_rc -eq 0 ]] || pam_tp_o_report+=" $pam_tp_o_seam: v1->v2 takeover rc=$pam_tp_o_rc;"
+    write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "updated util-linux v3"
+    write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.4-1"
+    pam_tp_o_args=(--pam-only --take-pacnew --de i3)
+    pam_tp_o_version=2.41.4-1
+    cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_o_row/new"
+    cp -- "$pam_tp_o_row/new" "$pam_tp_o_row/new_expected"
+    printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_o_row/new_expected"
+  fi
+  pam_tp_o_sum="$(sha256sum <"$pam_tp_o_row/new" | awk '{print $1}')"
+  pam_tp_o_mode="$(stat -c %a -- "$pam_tp_etc/pam.d/login")"
+  cp -a -- "$pam_tp_etc" "$pam_tp_o_row/before"
+  pam_tp_o_rc=0
+  # shellcheck disable=SC2016  # the bash -c body expands in the child shell
+  pam_tp_o_out="$(
+    STUB_PACMAN_VERSION="$pam_tp_o_version" \
+      run_pam_tp_env env TMPDIR="$pam_tp_o_row/tmp" PAM_TP_FAIL="$pam_tp_o_seam" PAM_TP_LOCK_LOG="$pam_tp_o_row/lock" PAM_TP_MARK="$pam_tp_o_row/mark" bash -c '
+        source "$1"
+        shift
+        probe() { if flock -xn "${MACHINE_OWNER_FILE%/*}" true; then echo free; else echo held; fi >>"$PAM_TP_LOCK_LOG"; }
+        eval "orig_$(declare -f publish_login_pam_file)"
+        publish_login_pam_file() {
+          probe
+          if [[ "$PAM_TP_FAIL" == publish && ! -e "$PAM_TP_MARK" ]]; then
+            : >"$PAM_TP_MARK"
+            return 1
+          fi
+          orig_publish_login_pam_file "$@"
+        }
+        case "$PAM_TP_FAIL" in
+          publish) ;;
+          term) configure_pam() { probe; kill -s TERM $$; } ;;
+          configure_gnome_session_type)
+            # check_install_login_paths runs its --check mode before any change; fail only the live call in the tail.
+            eval "orig_$(declare -f configure_gnome_session_type)"
+            configure_gnome_session_type() {
+              if [[ "${5:-}" == --check ]]; then
+                orig_configure_gnome_session_type "$@"
+                return
+              fi
+              probe
+              return 1
+            }
+            ;;
+          *) eval "$PAM_TP_FAIL() { probe; return 1; }" ;;
+        esac
+        main "$@"
+      ' _ "$REPO_ROOT/install.sh" "${pam_tp_o_args[@]}" </dev/null 2>&1
+  )" || pam_tp_o_rc=$?
+  pam_tp_o_L="$pam_tp_etc/pam.d/login"
+  pam_tp_o_problem=""
+  [[ $pam_tp_o_rc -eq 1 ]] || pam_tp_o_problem+=" rc=$pam_tp_o_rc"
+  pam_tp_o_diff="$(diff -r --no-dereference -- "$pam_tp_o_row/before" "$pam_tp_etc" 2>&1)" || pam_tp_o_problem+=" diff=$pam_tp_o_diff"
+  [[ "$(stat -c %a -- "$pam_tp_o_L")" == "$pam_tp_o_mode" ]] || pam_tp_o_problem+=" mode=$(stat -c %a -- "$pam_tp_o_L")"
+  pam_tp_o_strays="$(find "$pam_tp_etc" -name '.lightxdm-*')"
+  [[ -z "$pam_tp_o_strays" ]] || pam_tp_o_problem+=" strays=$pam_tp_o_strays"
+  [[ -z "$(ls -A -- "$pam_tp_o_row/tmp")" ]] || pam_tp_o_problem+=" tmp=$(ls -A -- "$pam_tp_o_row/tmp")"
+  if [[ ! -s "$pam_tp_o_row/lock" ]] || grep -qvx held "$pam_tp_o_row/lock"; then
+    pam_tp_o_problem+=" lock=$(cat -- "$pam_tp_o_row/lock" 2>/dev/null)"
+  fi
+  if [[ "$pam_tp_o_seam" == publish ]]; then
+    [[ "$pam_tp_o_out" == *"ERROR: could not update $pam_tp_o_L."* && "$pam_tp_o_out" != *"stopped after replacing"* ]] ||
+      pam_tp_o_problem+=" out=$pam_tp_o_out"
+  else
+    [[ "$pam_tp_o_out" == *"ERROR: --take-pacnew stopped after replacing $pam_tp_o_L; restored it from $pam_tp_o_L.lightxdm-pre-pacnew and kept $pam_tp_o_L.pacnew."* ]] ||
+      pam_tp_o_problem+=" out=$pam_tp_o_out"
+  fi
+  # The same command without a fault completes.
+  pam_tp_o_rc=0
+  pam_tp_o_out="$(STUB_PACMAN_VERSION="$pam_tp_o_version" TMPDIR="$pam_tp_o_row/tmp" run_pam_tp_install "${pam_tp_o_args[@]}" </dev/null 2>&1)" || pam_tp_o_rc=$?
+  [[ $pam_tp_o_rc -eq 0 ]] || pam_tp_o_problem+=" retry rc=$pam_tp_o_rc out=$pam_tp_o_out"
+  [[ ! -e "$pam_tp_o_L.pacnew" ]] || pam_tp_o_problem+=" retry kept .pacnew"
+  [[ "$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null)" == "$pam_tp_o_sum" ]] || pam_tp_o_problem+=" retry base"
+  cmp -s -- "$pam_tp_o_L" "$pam_tp_o_row/new_expected" || pam_tp_o_problem+=" retry login"
+  cmp -s -- "$pam_tp_o_L.lightxdm-pre-pacnew" "$pam_tp_o_row/before/pam.d/login" || pam_tp_o_problem+=" retry rollback copy"
+  pam_tp_o_strays="$(find "$pam_tp_etc" -name '.lightxdm-*')"
+  [[ -z "$pam_tp_o_strays" ]] || pam_tp_o_problem+=" retry strays=$pam_tp_o_strays"
+  [[ -z "$(ls -A -- "$pam_tp_o_row/tmp")" ]] || pam_tp_o_problem+=" retry tmp=$(ls -A -- "$pam_tp_o_row/tmp")"
+  [[ -z "$pam_tp_o_problem" ]] || pam_tp_o_report+=" $pam_tp_o_seam:$pam_tp_o_problem;"
+done
+if [[ -z "$pam_tp_o_report" ]]; then
+  pass "--pam-only --take-pacnew leaves the login file, .pacnew, rollback copies and PAM records as they were when the publish or a later step fails or TERM arrives, holds the owner lock, leaves no temp file, and a retry completes"
+else
+  fail "--pam-only --take-pacnew failed-step rollback ($pam_tp_o_report)"
 fi
 rm -rf -- "$pam_tp_dir"
 

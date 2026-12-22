@@ -72,6 +72,76 @@ check_pacnew_rollback_copy() {
   fi
 }
 
+# --pam-only --take-pacnew progress, global because the EXIT trap runs after install_main's locals are gone:
+# 1 this run's rollback copy stands at its path, 2 $LOGIN_FILE holds the .pacnew, 3 only the .pacnew removal is left.
+TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_PREV=""
+TAKE_PACNEW_RECORDS=("$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST")
+
+# Undo a --take-pacnew run up to TAKE_PACNEW_STAGE: from stage 2 put the rollback copy back at $LOGIN_FILE, then
+# the PAM records saved in $TAKE_PACNEW_TMP and the earlier rollback copy. Never touches the .pacnew. Fails only
+# when the login restore fails, which leaves this run's rollback copy in place.
+take_pacnew_restore() {
+  local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" src i rec
+  if [[ $TAKE_PACNEW_STAGE -ge 2 ]]; then
+    src="$rollback_copy"
+    if [[ ! -r "$src" ]]; then
+      src="$TAKE_PACNEW_TMP/restore"
+      read_pam_backup_file "$rollback_copy" 0 >"$src" || return 1
+    fi
+    publish_login_pam_file edit "$src" sudo || return 1
+  fi
+  for i in "${!TAKE_PACNEW_RECORDS[@]}"; do
+    rec="${TAKE_PACNEW_RECORDS[$i]}"
+    if [[ -e "$TAKE_PACNEW_TMP/state.$i" ]]; then
+      # cmp keeps an untouched record's mtime.
+      # shortcut: a record the run rewrote gets a new mtime, which login_pacnew_logged reads; upgrade to sudo touch -r if that ever matters.
+      cmp -s -- "$TAKE_PACNEW_TMP/state.$i" "$rec" || publish_pam_state_file "$rec" <"$TAKE_PACNEW_TMP/state.$i" || log "WARNING: Could not put back $rec."
+    else
+      # No saved copy: the record did not exist before this run.
+      sudo rm -f -- "$rec" || log "WARNING: Could not remove $rec."
+    fi
+  done
+  if [[ -n "$TAKE_PACNEW_PREV" ]]; then
+    sudo mv -Tf -- "$TAKE_PACNEW_PREV" "$rollback_copy" || log "WARNING: Could not put back the earlier $rollback_copy; it is kept at $TAKE_PACNEW_PREV."
+    TAKE_PACNEW_PREV=""
+  else
+    sudo rm -f -- "$rollback_copy" || log "WARNING: Could not remove $rollback_copy."
+  fi
+}
+
+# A failed take_pacnew_restore returns before it puts the earlier rollback copy back: keep that copy where it was set
+# aside, name it, and stop take_pacnew_cleanup from removing it.
+take_pacnew_keep_prev() {
+  [[ -z "$TAKE_PACNEW_PREV" ]] || log "The earlier rollback copy is kept at $TAKE_PACNEW_PREV."
+  TAKE_PACNEW_PREV=""
+}
+
+# Remove the earlier rollback copy kept aside and the private temp directory. The last command is an assignment,
+# so a bare caller under set -e sees 0.
+take_pacnew_cleanup() {
+  [[ -z "$TAKE_PACNEW_PREV" ]] || sudo rm -f -- "$TAKE_PACNEW_PREV" || log "WARNING: Could not remove $TAKE_PACNEW_PREV."
+  [[ -z "$TAKE_PACNEW_TMP" ]] || rm -rf -- "$TAKE_PACNEW_TMP" || log "WARNING: Could not remove $TAKE_PACNEW_TMP."
+  TAKE_PACNEW_PREV="" TAKE_PACNEW_TMP=""
+}
+
+# EXIT hook of a live --take-pacnew run: undo an unfinished takeover, clean up, and keep the exit status.
+take_pacnew_exit() {
+  local status=$? rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew"
+  if [[ $TAKE_PACNEW_STAGE -eq 2 ]]; then
+    if take_pacnew_restore; then
+      log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE; restored it from $rollback_copy and kept ${LOGIN_FILE}.pacnew. Fix the error above, then run $(script_cmd install.sh) --pam-only --take-pacnew again."
+    else
+      log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE, and restoring it from $rollback_copy failed; ${LOGIN_FILE}.pacnew and $rollback_copy were kept."
+      take_pacnew_keep_prev
+    fi
+  elif [[ $TAKE_PACNEW_STAGE -eq 1 ]]; then
+    take_pacnew_restore || true
+  fi
+  TAKE_PACNEW_STAGE=0
+  take_pacnew_cleanup
+  exit "$status"
+}
+
 # Preview a --pam-only run: only lightXDM's lines in /etc/pam.d/login and GNOME's session-type file.
 preview_pam_only() {
   local de="$1" no_keyring="$2" keyring="$3" real_user="$4" take_pacnew="${5:-0}"
@@ -779,8 +849,8 @@ Options:
                     managers change, and the saved choices only record the keyring it turns on when
                     targeting the saved desktop (with --no-keyring, only GNOME's block).
                     An explicit built-in --de with --no-keyring works without a home directory
-  --take-pacnew     with --pam-only, replace /etc/pam.d/login with /etc/pam.d/login.pacnew and remove
-                    the .pacnew before putting lightXDM's lines back, only when the login file differs
+  --take-pacnew     with --pam-only, replace /etc/pam.d/login with /etc/pam.d/login.pacnew, put
+                    lightXDM's lines back and remove the .pacnew last, only when the login file differs
                     from its original backup (or recorded base) solely by lightXDM's lines; refuses with
                     a diff or reason otherwise (preview with --pam-only --take-pacnew --dry-run).
                     Verifies .pacnew against the owning package's mtree sha256 and keeps the previous login file at /etc/pam.d/login.lightxdm-pre-pacnew
@@ -2510,15 +2580,16 @@ install_main() {
       check_install_pam_state_target "$PAM_LOGIN_BASE_STATE" || return 1
       check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
       check_pacnew_rollback_copy 1 || return 1
-      pacnew_tmp="$(mktemp)" || return 1
+      TAKE_PACNEW_TMP="$(mktemp -d)" || return 1
+      trap take_pacnew_exit EXIT
+      trap 'exit 1' HUP INT TERM
+      pacnew_tmp="$TAKE_PACNEW_TMP/pacnew"
       if ! read_pam_backup_file "${LOGIN_FILE}.pacnew" 0 >"$pacnew_tmp"; then
-        rm -f -- "$pacnew_tmp"
         return 1
       fi
-      pacnew_sum="$(sha256sum <"$pacnew_tmp")" || { rm -f -- "$pacnew_tmp"; return 1; }
+      pacnew_sum="$(sha256sum <"$pacnew_tmp")" || return 1
       if [[ $no_keyring -eq 1 ]] && needs_gnome_session_type "$de" &&
         ! grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_tmp"; then
-        rm -f -- "$pacnew_tmp"
         log "ERROR: No session line in ${LOGIN_FILE}.pacnew; lightXDM will not change $LOGIN_FILE."
         return 1
       fi
@@ -2526,16 +2597,25 @@ install_main() {
       # Publish only the bytes the packaged checksum vouches for: hash, check and publish this private copy.
       local PACKAGED_LOGIN_SHA256="" PACKAGED_LOGIN_MTREE="" PACKAGED_LOGIN_REASON=""
       if ! packaged_login_pam_sha256 || [[ "$pacnew_sum" != "$PACKAGED_LOGIN_SHA256" ]]; then
-        rm -f -- "$pacnew_tmp"
         log "Refusing --take-pacnew: ${LOGIN_FILE}.pacnew changed after the check and no longer matches the packaged checksum${PACKAGED_LOGIN_MTREE:+ in $PACKAGED_LOGIN_MTREE}."
         return 1
       fi
+      # Save the PAM records this run may rewrite, so take_pacnew_restore can put them back.
+      local record_i record
+      for record_i in "${!TAKE_PACNEW_RECORDS[@]}"; do
+        record="${TAKE_PACNEW_RECORDS[$record_i]}"
+        if [[ -e "$record" || -L "$record" ]] || { pam_path_needs_sudo "$record" 1 && sudo test -e "$record"; }; then
+          if ! read_pam_state_file "$record" 0 >"$TAKE_PACNEW_TMP/state.$record_i"; then
+            log "ERROR: Could not save $record before changing $LOGIN_FILE."
+            return 1
+          fi
+        fi
+      done
       rollback_dir_target="$rollback_copy"
       [[ "$rollback_dir_target" == */* ]] || rollback_dir_target="./$rollback_dir_target"
       local rollback_sum="" rollback_error=""
       local rollback_create_error="ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
       if ! rollback_staged="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
-        rm -f -- "$pacnew_tmp"
         log "$rollback_create_error"
         return 1
       fi
@@ -2544,21 +2624,26 @@ install_main() {
       elif ! rollback_sum="$(set -o pipefail; read_pam_backup_file "$rollback_staged" 0 | sha256sum)" ||
         [[ -z "$checked_login_sum" || "${rollback_sum%% *}" != "$checked_login_sum" ]]; then
         rollback_error="Refusing --take-pacnew: $LOGIN_FILE changed during validation or the rollback copy could not be verified."
+      # Keep an earlier rollback copy aside: take_pacnew_restore puts it back, take_pacnew_cleanup drops it. The -prev
+      # name keeps the test sudo stub's ".lightxdm-pre-pacnew." mktemp hooks from firing.
+      elif { [[ -e "$rollback_copy" ]] || { pam_path_needs_sudo "$rollback_copy" 2 && sudo test -e "$rollback_copy"; }; } &&
+        { ! TAKE_PACNEW_PREV="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew-prev.XXXXXX")" ||
+          ! sudo cp -p -- "$rollback_copy" "$TAKE_PACNEW_PREV"; }; then
+        rollback_error="$rollback_create_error"
       elif ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
         rollback_error="$rollback_create_error"
       fi
       if [[ -n "$rollback_error" ]]; then
         sudo rm -f -- "$rollback_staged" 2>/dev/null || true
-        rm -f -- "$pacnew_tmp"
         log "$rollback_error"
         return 1
       fi
+      TAKE_PACNEW_STAGE=1
       if ! publish_login_pam_file edit "$pacnew_tmp" sudo; then
-        rm -f -- "$pacnew_tmp"
         pam_write_failed
         return 1
       fi
-      rm -f -- "$pacnew_tmp"
+      TAKE_PACNEW_STAGE=2
       local post_write_ok=1 post_write_problem="" post_write_reason=""
       if ! post_write_problem="$(set -o pipefail; read_pam_file "$LOGIN_FILE" 0 | pam_auth_stack_problem)"; then
         post_write_ok=0
@@ -2568,27 +2653,15 @@ install_main() {
         post_write_reason="$LOGIN_FILE is $post_write_problem"
       fi
       if [[ $post_write_ok -eq 0 ]]; then
-        local restore_src="$rollback_copy" restore_tmp="" restore_ok=1
-        if [[ ! -r "$restore_src" ]]; then
-          restore_tmp="$(mktemp)" || restore_ok=0
-          if [[ $restore_ok -eq 1 ]] && ! read_pam_backup_file "$rollback_copy" 0 >"$restore_tmp"; then
-            restore_ok=0
-          fi
-          restore_src="$restore_tmp"
-        fi
-        if [[ $restore_ok -eq 1 ]] && ! publish_login_pam_file edit "$restore_src" sudo; then
-          restore_ok=0
-        fi
-        [[ -z "$restore_tmp" ]] || rm -f -- "$restore_tmp"
-        if [[ $restore_ok -eq 1 ]]; then
+        if take_pacnew_restore; then
           log "ERROR: Post-write check failed ($post_write_reason); restored $LOGIN_FILE from $rollback_copy and kept ${LOGIN_FILE}.pacnew."
         else
           log "ERROR: Post-write check failed ($post_write_reason) and restoring $LOGIN_FILE from $rollback_copy failed; ${LOGIN_FILE}.pacnew was kept."
+          take_pacnew_keep_prev
         fi
+        TAKE_PACNEW_STAGE=0
         return 1
       fi
-      sudo rm -f -- "${LOGIN_FILE}.pacnew" || return 1
-      log "Replaced $LOGIN_FILE with ${LOGIN_FILE}.pacnew and removed ${LOGIN_FILE}.pacnew (previous file kept at $rollback_copy)."
       UPDATE_LOGIN_SUM="$pacnew_sum"
     fi
     if [[ $no_keyring -eq 1 ]]; then
@@ -2600,6 +2673,11 @@ install_main() {
     configure_gnome_session_type "$de" "$real_user"
     if [[ $take_pacnew -eq 1 ]]; then
       record_login_base || return 1
+      TAKE_PACNEW_STAGE=3
+      sudo rm -f -- "${LOGIN_FILE}.pacnew" || return 1
+      log "Replaced $LOGIN_FILE with ${LOGIN_FILE}.pacnew and removed ${LOGIN_FILE}.pacnew (previous file kept at $rollback_copy)."
+      trap - EXIT HUP INT TERM
+      take_pacnew_cleanup
     fi
     log "Done (--pam-only): only $LOGIN_FILE and GNOME's session-type file were set up; packages, dotfiles and display managers are unchanged, and the saved choices change only to record the keyring now in use."
     return 0
