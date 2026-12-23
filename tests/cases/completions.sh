@@ -226,6 +226,7 @@ mkdir -p "$comp_dir/home/.config/lightxdm"
 : >"$comp_dir/sess/usr/share/xsessions/openbox.desktop"
 : >"$comp_dir/sess/usr/share/wayland-sessions/sway.desktop"
 : >"$comp_dir/cwd/local-wm.desktop"
+: >"$comp_dir/cwd/notes.txt"
 mkdir -p "$comp_dir/cwd/sub"
 : >"$comp_dir/cwd/sub/nested-wm.desktop"
 
@@ -365,11 +366,14 @@ done
 if [[ $comp_xfce_count -ne 1 ]]; then
   comp_b_report+=" [--de xfce count=$comp_xfce_count in '$comp_b_de']"
 fi
-for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+for comp_sess in sub local-wm.desktop openbox.desktop sway.desktop; do
   if [[ " $comp_b_sess " != *" $comp_sess "* ]]; then
     comp_b_report+=" [--install-session missing '$comp_sess' in '$comp_b_sess']"
   fi
 done
+if [[ " $comp_b_sess " == *" notes.txt "* ]]; then
+  comp_b_report+=" [--install-session offered notes.txt in '$comp_b_sess']"
+fi
 if [[ "$comp_b_sess_sub" != "sub/nested-wm.desktop" ]]; then
   comp_b_report+=" [--install-session sub/ne got '$comp_b_sess_sub', expected 'sub/nested-wm.desktop']"
 fi
@@ -1783,11 +1787,14 @@ if comp_fish_path="$(command -v fish)"; then
       comp_fish_a_report+=" [--de xfce count=$comp_fish_xfce_count]"
     fi
 
-    for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+    for comp_sess in sub/ local-wm.desktop openbox.desktop sway.desktop; do
       if ! grep -Fxq -- "$comp_sess" <<<"$comp_fish_a_sess"; then
         comp_fish_a_report+=" [--install-session missing $comp_sess]"
       fi
     done
+    if grep -Fxq -- "notes.txt" <<<"$comp_fish_a_sess"; then
+      comp_fish_a_report+=" [--install-session offered notes.txt]"
+    fi
     if [[ "$comp_fish_a_sess_sub" != "sub/nested-wm.desktop" ]]; then
       comp_fish_a_report+=" [--install-session sub/ne got '$comp_fish_a_sess_sub']"
     fi
@@ -1910,10 +1917,11 @@ comp_zsh_load='
     (( $# > 0 )) && printf "%s\n" "$@"
   }
   _wanted() { shift 3; "$@" }
-  _files() {
+  # Like the real _path_files -/ -g <pattern>: the folders and the files that match.
+  _path_files() {
     local f
     for f in *(N); do
-      printf "%s\n" "$f"
+      if [[ -d "$f" || "$f" == ${~3} ]]; then printf "%s\n" "$f"; fi
     done
   }
 '
@@ -1948,7 +1956,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
       # Status 0 when only a file or only a session name matched.
       SESSION_ROOT=/nonexistent _lightxdm >/dev/null || exit 3
-      _files() { return 1 }
+      _path_files() { return 1 }
       _lightxdm >/dev/null || exit 4
     '
   )"
@@ -2050,11 +2058,14 @@ if comp_zsh_path="$(command -v zsh)"; then
       comp_zsh_b_report+=" [--de xfce count=$comp_zsh_xfce_count]"
     fi
 
-    for comp_sess in local-wm.desktop openbox.desktop sway.desktop; do
+    for comp_sess in sub local-wm.desktop openbox.desktop sway.desktop; do
       if ! grep -Fxq -- "$comp_sess" <<<"$comp_zsh_b_sess"; then
         comp_zsh_b_report+=" [--install-session missing $comp_sess]"
       fi
     done
+    if grep -Fxq -- "notes.txt" <<<"$comp_zsh_b_sess"; then
+      comp_zsh_b_report+=" [--install-session offered notes.txt]"
+    fi
   fi
 
   : >"$comp_help_log"
@@ -2643,6 +2654,8 @@ else
   mkdir -p "$comp_pty_dir/home" "$comp_pty_dir/xsessions" "$comp_pty_dir/cwd/some/deep"
   : >"$comp_pty_dir/xsessions/mine-wm.desktop"
   : >"$comp_pty_dir/cwd/some/nested-wm.desktop"
+  : >"$comp_pty_dir/cwd/some/notes.txt"
+  : >"$comp_pty_dir/cwd/openbox.txt"
   : >"$comp_pty_dir/cwd/some/deep/inner-wm.desktop"
   cat >"$comp_pty_dir/rc.zsh" <<'EOF'
 PROMPT="% " LISTMAX=999

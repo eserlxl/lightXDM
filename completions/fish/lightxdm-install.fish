@@ -149,7 +149,7 @@ function __lightxdm_complete
         if functions -q __fish_complete_path
             for f in (__fish_complete_path "$cur")
                 set -l -- clean (string replace -r '\t.*$' '' -- "$f")
-                if test -n "$clean"; and not contains -- "$clean" $matches
+                if string match -rq -- '(/|\.desktop)$' "$clean"; and not contains -- "$clean" $matches
                     set -a -- matches "$clean"
                 end
             end

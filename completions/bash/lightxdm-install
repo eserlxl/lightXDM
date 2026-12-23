@@ -149,7 +149,7 @@ _lightxdm_complete() {
         matches+=("$f")
         match_seen["$f"]=1
       fi
-    done < <(compgen -f -- "$cur" || true)
+    done < <(compgen -d -- "$cur" || true; compgen -f -X '!*.desktop' -- "$cur" || true)
 
     local session_root="${SESSION_ROOT:-}"
     while [[ "$session_root" == */ && "$session_root" != "/" ]]; do

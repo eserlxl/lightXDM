@@ -196,8 +196,9 @@ _lightxdm() {
       done
     done
     local ret=1
-    if (( $+functions[_files] )); then
-      _files && ret=0
+    # Not _files: it adds every file when no folder and no .desktop file matches, also beside a session name.
+    if (( $+functions[_path_files] )); then
+      _path_files -/ -g '*.desktop' && ret=0
     fi
     (( ${#matches} )) && _wanted sessions expl 'session entry' compadd -- "${matches[@]}" && ret=0
     return ret
