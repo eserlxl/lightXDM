@@ -3,16 +3,17 @@
 # GPG agent session initialization for every desktop
 #
 # This script is sourced from the session templates (~/.xinitrc on X11 desktops,
-# ~/.wayland-session on Plasma, GNOME and Budgie) to start gpg-agent, point SSH_AUTH_SOCK
-# at it when enable-ssh-support is set, and refresh its tty. install.sh installs it as
-# ~/.gpg-agent-kwallet for Plasma and ~/.gpg-agent-gnome for every other desktop.
+# ~/.wayland-session on Plasma, GNOME, Budgie and custom Wayland sessions) to start gpg-agent,
+# point SSH_AUTH_SOCK at it when enable-ssh-support is set, and refresh its tty. install.sh installs
+# it as ~/.gpg-agent-kwallet for Plasma and ~/.gpg-agent-gnome for every other desktop.
 
 _lightxdm_gpg_conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
 
 # Skip GPG agent setup if an existing configuration is not a regular file (such as a FIFO).
 if [[ -f "$_lightxdm_gpg_conf" || ( ! -e "$_lightxdm_gpg_conf" && ! -L "$_lightxdm_gpg_conf" ) ]]; then
-  # Start the GPG agent
-  gpg-connect-agent /bye
+  # Start the GPG agent. A stale lock or a stuck agent must not keep the desktop from starting. Ten seconds,
+  # because gpg-connect-agent itself waits up to 8 s for a slow start.
+  timeout 10 gpg-connect-agent /bye || :
 
   # gpg-agent rejects the whole file if any enable-ssh-support line has trailing text.
   if [[ -f "$_lightxdm_gpg_conf" ]] &&
@@ -27,7 +28,7 @@ if [[ -f "$_lightxdm_gpg_conf" || ( ! -e "$_lightxdm_gpg_conf" && ! -L "$_lightx
   fi
   unset _lightxdm_gpg_socket
 
-  gpg-connect-agent updatestartuptty /bye >/dev/null
+  timeout 10 gpg-connect-agent updatestartuptty /bye >/dev/null || :
 fi
 unset _lightxdm_gpg_conf
 

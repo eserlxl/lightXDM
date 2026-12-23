@@ -1976,6 +1976,7 @@ mkdir -p "$gpg_spec_bin" "$gpg_spec_home/.gnupg" "$gpg_spec_runtime/gcr"
 cat >"$gpg_spec_bin/gpg-connect-agent" <<'EOF'
 #!/usr/bin/env bash
 printf 'gpg-connect-agent %s\n' "$*" >>"$GPG_SPEC_LOG"
+[[ "$*" != "${STUB_GPG_HANG:-}" ]] || exec sleep 60
 conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
 if [[ -e "$conf" ]]; then
   # Model gpg-agent opening its configuration file on startup; blocks on a FIFO with no writer.
@@ -2393,6 +2394,26 @@ if xfce_agent_kept "$gpg_spec_existing" && [[ -n "$xfce_agent_dbus" ]]; then
 else
   fail "XFCE with a hanging dbus-update-activation-environment ($(xfce_agent_diag))"
 fi
+# The timeout stand-in ends the helper's ten seconds after one and runs nothing under another limit.
+gpg_spec_short="$gpg_spec_dir/short"
+mkdir -p "$gpg_spec_short"
+cat >"$gpg_spec_short/timeout" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == 10 ]] || exit 125
+exec "$(command -pv timeout)" 1 "${@:2}"
+EOF
+chmod +x "$gpg_spec_short/timeout"
+gpg_spec_limit=30
+for gpg_spec_hang in "/bye" "updatestartuptty /bye"; do
+  : >"$gpg_spec_log"
+  run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_GPG_HANG="$gpg_spec_hang" PATH="$gpg_spec_short:$gpg_spec_bin:$PATH"
+  if xfce_agent_kept "$gpg_spec_existing" && [[ "$(cat "$gpg_spec_log")" == "$expected_absent_gpg" ]]; then
+    pass "XFCE starts when gpg-connect-agent $gpg_spec_hang hangs"
+  else
+    fail "XFCE with a hanging gpg-connect-agent $gpg_spec_hang ($(xfce_agent_diag) calls=$(cat "$gpg_spec_log"))"
+  fi
+done
+gpg_spec_limit=5
 if xfce_agents_end; then
   pass "no XFCE session leaves its SSH agent stand-in behind"
 else
