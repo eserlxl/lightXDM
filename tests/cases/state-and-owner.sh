@@ -232,6 +232,22 @@ PY
     fail "copy_dotfiles older lightXDM template ($(ls -A "$past_dir"/install_home*))"
   fi
 
+  # Unlike there, the record of the newer launcher shows that the user put this older one back.
+  past_home="$past_dir/restored_home"
+  mkdir -p "$past_home"
+  past_out="$(
+    export HOME="$past_home"
+    unset XDG_STATE_HOME
+    SCRIPT_DIR="$past_repo"
+    { copy_dotfiles i3 && cp -- "$past_dir/old_bash_profile" "$HOME/.bash_profile" && run_recover i3; } 2>&1
+  )" || past_out+=" [failed]"
+  if [[ "$past_out" != *"[failed]" ]] && cmp -s "$past_home/.bash_profile.lightxdm-edited" "$past_dir/old_bash_profile" &&
+    cmp -s "$past_home/.bash_profile" "$past_repo/dotfiles/.bash_profile"; then
+    pass "--recover keeps a copy of an older lightXDM launcher that the user put back over the recorded one"
+  else
+    fail "--recover over a restored older launcher ($(ls -A "$past_home"), output=$past_out)"
+  fi
+
   if [[ $can_unshare -eq 0 ]]; then
     skip "uninstall.sh removes dotfiles and backups from older lightXDM templates (unshare -r unavailable)"
   else

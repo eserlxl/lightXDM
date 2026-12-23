@@ -52,7 +52,8 @@ preserve_dotfile() {
         return 0
       fi
     fi
-    if is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
+    # As in dotfile_match_state, a record wins: an older launcher put back over a newer one is the user's choice.
+    if [[ -z "$recorded_sum" ]] && is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
       return 0
     fi
   fi
