@@ -73,6 +73,7 @@ for startup_tool in bash id tr grep getent cut cat stat flock awk dirname; do
   ln -s "$(command -v "$startup_tool")" "$startup_bin/$startup_tool"
 done
 ln -s "$STUB_BIN/systemctl" "$startup_bin/systemctl"
+ln -s "$STUB_BIN/X" "$startup_bin/X"
 for missing_startup_command in startx startxfce4; do
   for startup_command in startx startxfce4; do
     rm -f "$startup_bin/$startup_command"

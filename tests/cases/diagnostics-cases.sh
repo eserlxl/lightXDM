@@ -296,6 +296,7 @@ case "${1:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   cat >"$bin/homectl" <<'EOF'
 #!/usr/bin/env bash
@@ -1080,6 +1081,7 @@ case "${1:-}:${2:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
   cat >"$bin/locale" <<'EOF'
@@ -1351,6 +1353,7 @@ case "${1:-}:${2:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
   cat >"$bin/locale" <<'EOF'
@@ -1583,6 +1586,7 @@ case "${1:-}:${2:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-gnome3"
   cat >"$bin/locale" <<'EOF'
@@ -1866,6 +1870,7 @@ case "${1:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   chmod +x "$bin"/{sudo,id,getent,systemctl,startx,startxfce4}
   # The fixture owner stands in for root on the suite's machine login owner record.
@@ -2176,6 +2181,7 @@ case "${1:-}" in
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sway"
@@ -2521,6 +2527,7 @@ printf '%s\n' "$*" >>"${PSL_JCTL_LOG:?}"
 printf 'STUB_JOURNAL: %s\n' "$*"
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
+  cp "$STUB_BIN/X" "$bin/"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startxfce4"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sway"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/uwsm"

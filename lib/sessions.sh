@@ -185,6 +185,11 @@ session_command_exists() {
   [[ -f "$path" && -x "$path" ]]
 }
 
+# True when startx has a server to start: xorg-xinit does not pull xorg-server in, and ~/.xserverrc may start another one.
+x_server_exists() {
+  session_command_exists X || session_command_exists Xorg || [[ -f "$HOME/.xserverrc" && -r "$HOME/.xserverrc" ]]
+}
+
 # Read the literal program in $1 into $2 and leave its arguments in $3 without expanding shell text.
 read_session_program() {
   local line="$1"
@@ -561,7 +566,7 @@ unwrap_uwsm_start_exec() {
 
 # Check TryExec and Exec readiness for a parsed SESSION_ENTRY_* entry into _SESSION_MISSING_{CMD,REASON};
 # an unsafe $HOME (check_home_dir_safe) also returns 1.
-# X11 entries ($1) also need startx. Check the program a new template would launch or, when template $2
+# X11 entries ($1) also need startx and an X server. Check the program a new template would launch or, when template $2
 # already exists, the template that --install-session reuses for entry $3. Keep any legacy reuse warning
 # in _SESSION_REUSE_WARNING. Return 2 when only the directory or template fails.
 desktop_session_missing_reason() {
@@ -608,6 +613,11 @@ desktop_session_missing_reason() {
   if [[ "$session_type" == x11 ]] && ! session_command_exists startx; then
     _SESSION_MISSING_CMD="startx"
     _SESSION_MISSING_REASON="missing command: startx (xorg-xinit)"
+    return 1
+  fi
+  if [[ "$session_type" == x11 ]] && ! x_server_exists; then
+    _SESSION_MISSING_CMD="X"
+    _SESSION_MISSING_REASON="missing command: X (xorg-server)"
     return 1
   fi
   if [[ ! -e "$template" && ! -L "$template" ]] &&
@@ -797,8 +807,8 @@ list_desktop_sessions() {
             elif [[ -n "$install_session_cmd" ]]; then
               printf '  install: %s\n' "$install_session_cmd"
             fi
-          elif [[ -n "$builtin_id" && "$missing_cmd" == startx ]]; then
-            # The built-in install adds xorg-xinit before it checks startx.
+          elif [[ -n "$builtin_id" && "$missing_cmd" == @(startx|X) ]]; then
+            # The built-in install adds xorg-xinit and xorg-server before it checks startx and X.
             printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
           fi
         fi
@@ -1271,6 +1281,9 @@ prepare_install_session() {
     elif ! session_command_exists startx; then
       log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
       return 1
+    elif ! x_server_exists; then
+      log "X server not found (normally provided by xorg-server). Install xorg-server and re-run."
+      return 1
     fi
   fi
 
@@ -1331,9 +1344,15 @@ check_session_commands() {
     log "Cannot read $template; fix its permissions and re-run."
     return 1
   fi
-  if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]] && ! session_command_exists startx; then
-    log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
-    return 1
+  if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]]; then
+    if ! session_command_exists startx; then
+      log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
+      return 1
+    fi
+    if ! x_server_exists; then
+      log "X server not found (normally provided by xorg-server). Install xorg-server and re-run."
+      return 1
+    fi
   fi
 
   session_line="$(template_session_exec "$template")" || return 1

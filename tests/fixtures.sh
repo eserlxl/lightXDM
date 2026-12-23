@@ -331,7 +331,7 @@ exit "$rc"
 EOF
 
 chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
-for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
+for startup_command in startx X startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
 export SESSION_ROOT="$TMP_DIR/session_root"

@@ -242,7 +242,8 @@ case "${1:-}" in
   list-unit-files) ;;
 esac
 EOF
-# X11 entries count as ready only with startx on PATH.
+# X11 entries count as ready only with startx and an X server on PATH.
+cp "$STUB_BIN/X" "$onb_case/bin/"
 printf '#!/bin/bash\nexit 0\n' >"$onb_case/bin/startx"
 chmod +x "$onb_case/bin"/{id,getent,sudo,pacman,systemctl,startx}
 printf '#!/bin/bash\nexit 0\n' >"$onb_case/sess/usr/bin/fake-hyprland"

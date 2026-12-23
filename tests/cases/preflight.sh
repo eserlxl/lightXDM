@@ -2348,9 +2348,10 @@ pf_decoy_nostartx_js="$(env -i HOME="$preflight_decoy_tmpl_home" USER=testuser P
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_decoy_nostartx.err")"
 pf_decoy_nostartx_js_rc=$?
 set -e
-# X11 entries count as ready only with startx on PATH.
+# X11 entries count as ready only with startx and an X server on PATH.
 printf '#!/bin/sh\nexit 0\n' >"$preflight_bin/startx"
 chmod +x "$preflight_bin/startx"
+cp "$STUB_BIN/X" "$preflight_bin/"
 
 set +e
 pf_decoy_ignored="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$preflight_bin" \
@@ -2376,7 +2377,7 @@ pf_decoy_active_js="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$p
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_decoy_active.err")"
 pf_decoy_active_js_rc=$?
 set -e
-rm -f "$preflight_bin/startx"
+rm -f "$preflight_bin/"{startx,X}
 if [[ $pf_decoy_ignored_rc -ne 0 || "$pf_decoy_ignored" != *"Detected desktop(s): none installed"* ||
   "$pf_decoy_ignored" == *"Detected custom session(s)"* ||
   "$pf_decoy_ignored" == *"Decoy WM"* || "$pf_decoy_ignored" == *"Decoy User WM"* ||

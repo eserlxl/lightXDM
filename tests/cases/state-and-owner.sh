@@ -3318,6 +3318,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$base_bin/startxfce4"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$startx_bin/startx"
   chmod +x "$base_bin"/{sudo,getent,id,chage,pacman,systemctl,journalctl,homectl,i3,startxfce4} "$startx_bin/startx"
+  cp "$STUB_BIN/X" "$startx_bin/"
 
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$etc/pam.d/login"
   printf '%s\n' "$EUID" >"$owner_file"

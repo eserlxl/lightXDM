@@ -1435,7 +1435,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
   chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
-  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+  cp "$STUB_BIN/"{X,homectl,stat,setpriv} "$bin/"
 
   cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
 [Desktop Entry]
@@ -1869,7 +1869,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
   chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
-  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+  cp "$STUB_BIN/"{X,homectl,stat,setpriv} "$bin/"
 
   cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
 [Desktop Entry]
@@ -2302,7 +2302,7 @@ EOF
   for stub in busctl loginctl gpgconf gpg-connect-agent pkcheck homectl; do
     printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/$stub"
   done
-  for cmd in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
+  for cmd in startx X startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/$cmd"
   done
   chmod +x "$bin"/*

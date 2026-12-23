@@ -94,7 +94,7 @@ cat >"$setup_shell_bin/i3" <<'EOF'
 exit 0
 EOF
 chmod +x "$setup_shell_bin/"{id,getent,sudo,systemctl,pacman,startx,i3}
-cp "$STUB_BIN/"{homectl,stat,setpriv} "$setup_shell_bin/"
+cp "$STUB_BIN/"{X,homectl,stat,setpriv} "$setup_shell_bin/"
 
 run_setup_shell_cmd() {
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
@@ -1810,7 +1810,7 @@ isess_sudo_log="$isess_dir/sudo.log"
 mkdir -p "$isess_home" "$isess_state" "$isess_etc/pam.d" "$isess_etc/lightxdm" "$isess_etc/systemd/system" \
   "$isess_etc/getty@tty1.service.d" "$isess_bin" "$isess_xsess" "$isess_wl" "$isess_custom"
 
-cp "$setup_shell_bin/"{id,getent,homectl,systemctl,pacman,startx,stat} "$isess_bin/"
+cp "$setup_shell_bin/"{id,getent,homectl,systemctl,pacman,startx,X,stat} "$isess_bin/"
 cat >"$isess_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${ISESS_SUDO_LOG:?}"
@@ -2387,6 +2387,34 @@ if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -e "$isess_home/.config" ||
   is_report+=" missing-startx rc=$is_rc out=[$is_out];"
 fi
 
+# startx alone is not enough: the X server is another package, and a --no-packages install does not add it.
+isess_nox_bin="$isess_dir/nox_bin"
+mkdir -p "$isess_nox_bin"
+cp -P "$isess_nostartx_bin/"* "$isess_nox_bin/"
+cp "$isess_bin/"{startx,sway} "$isess_nox_bin/"
+cp "$isess_bin/openbox" "$isess_nox_bin/i3"
+printf '[Desktop Entry]\nName=i3\nExec=i3\n' >"$isess_xsess/i3.desktop"
+for is_args in "--install-session $isess_xsess/openbox.desktop" "--de i3 --no-packages --dry-run"; do
+  reset_isess_fixture
+  is_rc=0
+  # shellcheck disable=SC2086
+  is_out="$(ISESS_PATH="$isess_nox_bin" run_isess_cmd $is_args 2>&1)" || is_rc=$?
+  if [[ $is_rc -ne 1 || -s "$isess_sudo_log" || -n "$(find "$isess_home" "$isess_state" -mindepth 1 -print -quit)" ||
+    "$is_out" != *"X server not found (normally provided by xorg-server). Install xorg-server and re-run."* ]]; then
+    is_ok=0
+    is_report+=" missing-x-server [$is_args] rc=$is_rc out=[$is_out];"
+  fi
+done
+is_rc=0
+is_list="$(ISESS_PATH="$isess_nox_bin" run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
+if [[ $is_rc -ne 0 || "$is_list" != *"($isess_xsess/openbox.desktop) — unavailable (missing command: X (xorg-server))"* ||
+  "$is_list" != *"($isess_xsess/i3.desktop) — unavailable (missing command: X (xorg-server)); built-in: --de i3"$'\n'"  install: "*" --de i3"* ||
+  "$is_list" != *"($isess_wl/sway.desktop) — ready"* ]]; then
+  is_ok=0
+  is_report+=" missing-x-server-list rc=$is_rc list=[$is_list];"
+fi
+rm "$isess_xsess/i3.desktop"
+
 cat >"$isess_wl/scripted.desktop" <<EOF
 [Desktop Entry]
 Name=Scripted Session
@@ -2396,7 +2424,7 @@ printf 'touch %q\n' "$isess_home/script-ran" >"$isess_dir/session script"
 chmod 644 "$isess_dir/session script"
 reset_isess_fixture
 mkdir -p "$isess_home/.local/bin"
-cp "$isess_bin/startx" "$isess_home/.local/bin/"
+cp "$isess_bin/"{startx,X} "$isess_home/.local/bin/"
 is_rc=0
 is_list="$(ISESS_PATH="$isess_nostartx_bin" run_isess_cmd --list-sessions 2>&1)" || is_rc=$?
 is_out="$(SESSION_ROOT="" run_isess_cmd --install-session "$isess_wl/scripted.desktop" --dry-run 2>&1)" || is_rc=$?
@@ -2633,7 +2661,7 @@ chmod +x "$isess_bin/uwsm"
 # --init-template warns but writes; --install-session refuses before any change.
 isess_nouwsm_bin="$isess_dir/nouwsm_bin"
 mkdir -p "$isess_nouwsm_bin"
-cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx,stat} "$isess_nouwsm_bin/"
+cp "$isess_bin/"{sudo,sway,openbox,waybox,id,getent,systemctl,pacman,startx,X,stat} "$isess_nouwsm_bin/"
 for is_tool in bash dirname tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk flock; do
   if is_tool_path="$(PATH="/usr/bin:/bin" command -v "$is_tool" 2>/dev/null)"; then
     ln -sf "$is_tool_path" "$isess_nouwsm_bin/$is_tool"
@@ -2860,7 +2888,7 @@ uw_wrap_state="$uw_wrap_dir/state"
 mkdir -p "$uw_wrap_home" "$uw_wrap_wl" "$uw_wrap_x11" "$uw_wrap_root/usr/bin" "$uw_wrap_bin" \
   "$uw_wrap_etc/pam.d" "$uw_wrap_etc/lightxdm" "$uw_wrap_etc/systemd/system" "$uw_wrap_etc/getty@tty1.service.d" "$uw_wrap_state"
 printf '#%%PAM-1.0\nauth include system-local-login\n' >"$uw_wrap_etc/pam.d/login"
-cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx,stat} "$uw_wrap_bin/"
+cp "$isess_bin/"{sudo,id,getent,systemctl,pacman,startx,X,stat} "$uw_wrap_bin/"
 for uw_tool in bash dirname basename env tr readlink cat date rm mkdir grep cut mktemp chmod cp mv sha256sum awk install sed head tail tee flock touch wc sort find uname locale; do
   if uw_tool_path="$(PATH="/usr/bin:/bin" command -v "$uw_tool" 2>/dev/null)"; then
     ln -sf "$uw_tool_path" "$uw_wrap_bin/$uw_tool"
@@ -3493,7 +3521,7 @@ fix_sddm_file="$fix_dir/sddm_enabled"
 mkdir -p "$fix_home" "$fix_state" "$fix_etc/pam.d" "$fix_etc/lightxdm" "$fix_etc/systemd/system" \
   "$fix_etc/getty@tty1.service.d" "$fix_root/usr/lib/security" "$fix_root/usr/bin" "$fix_bin"
 
-cp "$setup_shell_bin/"{id,pacman,startx,stat} "$fix_bin/"
+cp "$setup_shell_bin/"{id,pacman,startx,X,stat} "$fix_bin/"
 : >"$fix_root/usr/lib/security/pam_gnome_keyring.so"
 : >"$fix_root/usr/lib/security/pam_kwallet5.so"
 cat >"$fix_root/usr/bin/gnome-session" <<'EOF'
@@ -6374,7 +6402,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/i3"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sess/usr/bin/fake-sway"
   chmod +x "$bin/"{id,getent,sudo,systemctl,pacman,startx,i3} "$sess/usr/bin/fake-sway"
-  cp "$STUB_BIN/"{homectl,stat,setpriv} "$bin/"
+  cp "$STUB_BIN/"{X,homectl,stat,setpriv} "$bin/"
 
   cat >"$sess/usr/share/wayland-sessions/sway.desktop" <<'EOF'
 [Desktop Entry]

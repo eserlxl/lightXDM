@@ -103,6 +103,15 @@ fi
 exit 1
 EOF
 chmod +x "$doctor_bin/id" "$doctor_bin/sudo" "$doctor_bin/systemctl" "$doctor_bin/getent" "$doctor_bin/pacman" "$doctor_bin/startx" "$doctor_bin/startxfce4" "$doctor_bin/homectl" "$doctor_bin/chage" "$doctor_bin/locale" "$doctor_root/usr/bin/gnome-session"
+cp "$STUB_BIN/X" "$doctor_bin/"
+# The same commands without an X server, whatever the host has.
+doctor_nox_bin="$doctor_dir/nox_bin"
+mkdir -p "$doctor_nox_bin"
+cp "$doctor_bin/"* "$doctor_nox_bin/"
+rm "$doctor_nox_bin/X"
+for doc_nox_tool in awk basename bash cat cmp cut date dirname env find grep head ls od readlink rm sed sha256sum sort stat tr uname wc; do
+  [[ -e "$doctor_nox_bin/$doc_nox_tool" ]] || ln -s "$(PATH=/usr/bin:/bin command -v "$doc_nox_tool")" "$doctor_nox_bin/$doc_nox_tool"
+done
 
 run_doctor_cmd() {
   local -a doctor_runtime_env=(-u XDG_RUNTIME_DIR)
@@ -212,6 +221,14 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(
   doctor_report+=" healthy-gnome rc=$doc_rc out=[$doc_out];"
 fi
 
+# A Wayland desktop needs no X server
+doc_rc=0
+doc_out="$(DOCTOR_PATH="$doctor_nox_bin" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"X11 starter"* ]]; then
+  doctor_ok=0
+  doctor_report+=" wayland-no-x-server rc=$doc_rc out=[$doc_out];"
+fi
+
 # Healthy X11 xfce install
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
@@ -229,6 +246,35 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *
   doctor_ok=0
   doctor_report+=" healthy-x11 rc=$doc_rc out=[$doc_out];"
 fi
+
+# startx without an X server starts nothing, with or without a recorded desktop; ~/.xserverrc may name another server.
+for doc_x_case in none none-no-choices unreadable X Xorg xserverrc; do
+  [[ "$doc_x_case" != unreadable || $EUID -ne 0 ]] || continue
+  case "$doc_x_case" in
+    none-no-choices) mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/x-case-choices" ;;
+    unreadable) install -m000 /dev/null "$doctor_home/.xserverrc" ;;
+    X | Xorg) cp "$STUB_BIN/X" "$doctor_nox_bin/$doc_x_case" ;;
+    xserverrc) printf '#!/bin/sh\nexec /opt/other-server "$@"\n' >"$doctor_home/.xserverrc" ;;
+  esac
+  doc_rc=0
+  doc_out="$(DOCTOR_PATH="$doctor_nox_bin" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_ra_rc=0
+  doc_ra_out="$(DOCTOR_PATH="$doctor_nox_bin" run_doctor_cmd --resume-autostart --dry-run 2>&1)" || doc_ra_rc=$?
+  rm -f "$doctor_nox_bin/"{X,Xorg} "$doctor_home/.xserverrc"
+  [[ "$doc_x_case" != none-no-choices ]] || mv "$doctor_dir/x-case-choices" "$doctor_state/lightxdm/install-choices"
+  case "$doc_x_case" in
+    none* | unreadable)
+      [[ $doc_rc -eq 1 && "$doc_out" == *"X11 starter: FAIL (X server not found — install xorg-server)"* && "$doc_out" != *"Session launcher: ok"* &&
+        $doc_ra_rc -eq 1 && ( "$doc_x_case" == none-no-choices || "$doc_ra_out" == *"X server not found (normally provided by xorg-server)."* ) ]]
+      ;;
+    *)
+      [[ $doc_rc -eq 0 && "$doc_out" == *"Session launcher: ok"* && "$doc_out" == *"Doctor: PASS"* && $doc_ra_rc -eq 0 ]]
+      ;;
+  esac || {
+    doctor_ok=0
+    doctor_report+=" x-server($doc_x_case) rc=$doc_rc out=[$doc_out] resume rc=$doc_ra_rc out=[$doc_ra_out];"
+  }
+done
 
 # X11 shadowed by executable ~/.wayland-session
 cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"

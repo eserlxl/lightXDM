@@ -1338,6 +1338,9 @@ doctor_check_session() {
     if ! session_command_exists startx; then
       diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
       issues=$((issues + 1))
+    elif ! x_server_exists; then
+      diag_record_check "$json_mode" "X11 starter" "fail" "X server not found — install xorg-server"
+      issues=$((issues + 1))
     elif [[ -n "$active_launcher" && ! -L "$xi" ]]; then
       printf -v diag_msg '%s via startx for de=%s' "$xi" "$de"
       diag_record_check "$json_mode" "Session launcher" "ok" "$diag_msg"
@@ -1384,6 +1387,9 @@ doctor_check_session() {
     elif [[ -f "$xi" ]]; then
       if ! session_command_exists startx; then
         diag_record_check "$json_mode" "X11 starter" "fail" "startx not found on PATH — install xorg-xinit"
+        issues=$((issues + 1))
+      elif ! x_server_exists; then
+        diag_record_check "$json_mode" "X11 starter" "fail" "X server not found — install xorg-server"
         issues=$((issues + 1))
       else
         if [[ -L "$xi" ]]; then
