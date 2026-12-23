@@ -234,7 +234,7 @@ if [[ $rebuild_image -eq 1 || "$(cat "$VM_DIR/image.stamp" 2>/dev/null || true)"
   # above a partial image is never reused.
   build_name="lightxdm-vm-build-$$"
   trap 'until docker kill "$build_name" >/dev/null 2>&1 || [[ -z "$(jobs -pr)" ]]; do sleep 1; done; wait; exit 130' INT TERM HUP
-  docker run --rm --name "$build_name" --privileged -e LIGHTXDM_IN_CONTAINER=1 -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
+  docker run --pull=always --rm --name "$build_name" --privileged -e LIGHTXDM_IN_CONTAINER=1 -v "$VM_DIR:/out" -v "$VM_DIR/pkgcache:/var/cache/pacman/pkg" \
     archlinux:latest bash /out/build-image.sh "$(id -u)" "$(id -g)" >"$VM_DIR/build.log" 2>&1 &
   if ! wait $! || [[ ! -f "$VM_DIR/BUILD_DONE" ]]; then
     echo "FAIL: VM image build failed (see $VM_DIR/build.log)"

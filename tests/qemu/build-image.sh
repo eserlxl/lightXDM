@@ -148,7 +148,7 @@ if ! check_confinement "${LIGHTXDM_IN_CONTAINER:-}" /.dockerenv /run/.containere
 fi
 
 trap 'echo "rc=$?" > /out/BUILD_FAILED' ERR
-pacman -Sy --noconfirm --needed arch-install-scripts e2fsprogs >/dev/null
+pacman -Syu --noconfirm --needed arch-install-scripts e2fsprogs >/dev/null
 root=/build/root
 mkdir -p "$root/var/lib/pacman" "$root/var/log"
 # Resolve against the freshly synced repositories and the image's empty local database.

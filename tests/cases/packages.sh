@@ -2116,7 +2116,9 @@ elif [[ "\$1" == run ]]; then
   echo "run" >>"$qemu_rebuild_log"
   qemu_container_token=""
   while [[ \$# -gt 0 ]]; do
-    if [[ "\$1" == -e ]]; then
+    if [[ "\$1" == --pull=always ]]; then
+      echo "pull" >>"$qemu_rebuild_log"
+    elif [[ "\$1" == -e ]]; then
       shift
       case "\${1:-}" in
         LIGHTXDM_IN_CONTAINER=*)
@@ -2209,6 +2211,8 @@ EOF
     grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log"; then
     rebuilt_with_docker=1
   fi
+  pulled_for_rebuild=0
+  [[ -f "$qemu_rebuild_log" ]] && grep -Fxq "pull" "$qemu_rebuild_log" && pulled_for_rebuild=1
   rm -f "$qemu_rebuild_log"
   (
     cd "$TMP_DIR/qemu_rebuild" || exit 1
@@ -2232,6 +2236,11 @@ EOF
     pass "qemu-arch.sh --rebuild-image forces image rebuild while a plain run reuses it"
   else
     fail "qemu-arch.sh --rebuild-image (reused=$reused_without_docker, rebuilt=$rebuilt_with_docker)"
+  fi
+  if [[ $pulled_for_rebuild -eq 1 ]]; then
+    pass "qemu-arch.sh builds the image in the current Arch container image"
+  else
+    fail "qemu-arch.sh builds the image without docker run --pull=always"
   fi
   if [[ $rebuilt_for_lost_key -eq 1 && $rebuilt_for_lost_pub -eq 1 ]]; then
     pass "qemu-arch.sh rebuilds the image when it regenerates the harness SSH key"
@@ -2522,6 +2531,25 @@ if [[ $strict_default_status -eq 0 && "$strict_default_output" == *"SKIP: docker
   pass "Docker and QEMU strict mode fails on skips; Docker help and unknown arguments avoid Docker"
 else
   fail "Integration strict mode (default=$strict_default_status: $strict_default_output; flag=$strict_flag_status: $strict_flag_output; env=$strict_env_status: $strict_env_output; help=$strict_help_status, no Docker=$strict_help_no_docker: $strict_help_output; unknown=$strict_unknown_status, no Docker=$strict_unknown_no_docker: $strict_unknown_output; qemu=$strict_qemu_status: $strict_qemu_output)"
+fi
+
+# An old local copy of the container image would test old packages, or fail on a key or a library it lacks.
+docker_pull_dir="$TMP_DIR/docker_pull"
+mkdir -p "$docker_pull_dir/bin"
+cat >"$docker_pull_dir/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >>"$DOCKER_PULL_LOG"
+EOF
+chmod +x "$docker_pull_dir/bin/docker"
+set +e
+output="$(PATH="$docker_pull_dir/bin:$PATH" DOCKER_PULL_LOG="$docker_pull_dir/docker.log" \
+  bash "$REPO_ROOT/tests/docker-arch.sh" 2>&1)"
+status=$?
+set -e
+if [[ $status -eq 0 ]] && grep -q '^docker run --pull=always .* archlinux:latest ' "$docker_pull_dir/docker.log"; then
+  pass "docker-arch.sh runs the current Arch container image"
+else
+  fail "docker-arch.sh container image (status=$status, docker=$(cat "$docker_pull_dir/docker.log" 2>&1), output=$output)"
 fi
 
 # Inspect the hooks from the resolved packages, including a dependency and an unrelated hook
