@@ -83,6 +83,10 @@ LOGIN_SHELLS = {
     "zsh": (".zprofile", "export LIGHTXDM_VM_LOGIN_SHELL=zsh\n"),
     "fish": (".config/fish/config.fish", "set -gx LIGHTXDM_VM_LOGIN_SHELL fish\n"),
 }
+# The +gpg lane: the user's own pinentry line, and the options that replace it.
+GPG_CONF = ".gnupg/gpg-agent.conf"
+GPG_SEED = "pinentry-program /usr/bin/pinentry-tty\n"
+GPG_ARGS = "--setup-gpg auto --gpg-ssh --gpg-replace-pinentry"
 
 DESKTOP = None
 REPO = None
@@ -674,8 +678,9 @@ def session_checks(tag, qmp, *, autologin=False):
     def check_json_report(name):
         expected = {
             "tty": ("ok",), "type": ("ok",), "power_off": ("ok",), "activation_display": ("ok",),
-            # An autologin install uses --no-keyring; gpg-agent may not serve SSH in this session.
-            "keyring": ("skip",) if autologin else ("ok",), "gpg_agent_display": ("ok", "skip"),
+            # An autologin install uses --no-keyring; without --gpg-ssh gpg-agent may not serve SSH in this session.
+            "keyring": ("skip",) if autologin else ("ok",),
+            "gpg_agent_display": ("ok",) if MODE == "gpg" else ("ok", "skip"),
             "session.tty": ("tty1",), "session.type": (SESSION_TYPE,), "session.expected_type": (SESSION_TYPE,),
             "ok is true": (True,), "status": ("pass",), "failures": (0,), "exit status": (0,),
         }
@@ -814,6 +819,8 @@ def session_checks(tag, qmp, *, autologin=False):
     check(f"{tag}: --doctor --json reports a healthy {TARGET} setup", healthy, reason)
     if MODE in LOGIN_SHELLS:
         login_shell_check(tag)
+    if MODE == "gpg":
+        gpg_session_checks(tag)
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
@@ -921,6 +928,49 @@ def shell_removal_checks():
     if install_as_user("--setup-shell auto", "setup-shell-again.log", timeout=120) and uninstall_as_user():
         text = user_file(path)
         check(f"uninstall.sh leaves the user's line in ~/{path}", text == seed, repr(text))
+
+
+def gpg_pinentry():
+    return "/usr/bin/pinentry-qt" if KEYRING == "kwallet" else "/usr/bin/pinentry-gnome3"
+
+
+def prepare_gpg():
+    """Start the desktop's pinentry, seed gpg-agent.conf and dry-run the setup; return whether all of it passed."""
+    pinentry = gpg_pinentry()
+    # The pinentry package leaves its GNOME and Qt libraries optional, so only starting the program shows they are there.
+    rc, out, err = guest(f"su - {USER} -s /bin/bash -c '{pinentry} --version'", timeout=60)
+    check(f"{pinentry} starts as the user", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    if rc != 0 or not seed_user_file(GPG_CONF, GPG_SEED):
+        return False
+    rc, out, err = installer_as_user(f"--de {TARGET} {GPG_ARGS} --dry-run")
+    planned = rc == 0 and (f"GPG configuration ({KEYRING}): would comment out 1 pinentry-program line(s) "
+                           "and add the managed block") in out
+    check("--setup-gpg auto --dry-run plans the pinentry replacement", planned, f"rc={rc}, {(out + err).strip()}")
+    text = user_file(GPG_CONF)
+    check(f"--setup-gpg auto --dry-run leaves ~/{GPG_CONF} unchanged", text == GPG_SEED, repr(text))
+    return planned and text == GPG_SEED
+
+
+def gpg_session_checks(tag):
+    """Check that a desktop process uses gpg-agent's SSH socket and that the agent knows the session's display."""
+    var = "WAYLAND_DISPLAY" if SESSION_TYPE == "wayland" else "DISPLAY"
+    _, out, err = run_in_session("gpgconf --list-dirs agent-ssh-socket; echo \"${WAYLAND_DISPLAY:-$DISPLAY}\"; "
+                                 "gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye | tr '\\0' '\\n'")
+    agent_socket, display, *startup_env = out.splitlines() + ["", ""]
+    # Not xinit's client: XFCE or Plasma can replace the value for the programs they start.
+    _, env, env_err = guest(f"tr '\\0' '\\n' < /proc/$(pgrep -u {USER} -x {PROCS[-1]} | head -1)/environ"
+                            " | grep ^SSH_AUTH_SOCK=", timeout=60)
+    used = env.strip().partition("=")[2]
+    check(f"{tag}: {PROCS[-1]} has gpg-agent's SSH socket in SSH_AUTH_SOCK", used != "" and used == agent_socket,
+          f"SSH_AUTH_SOCK={used!r}, agent socket {agent_socket!r}, {(env_err + err).strip()}")
+    # gpg-agent sends every variable as a data line of its own.
+    agent_display = next((line.partition("=")[2] for line in (entry.removeprefix("D ") for entry in startup_env)
+                          if line.startswith(f"{var}=")), "")
+    names = [agent_display, display]
+    if SESSION_TYPE == "x11":
+        names = [name.removesuffix(".0") for name in names]  # :0 and :0.0 name the same screen
+    check(f"{tag}: gpg-agent's startup {var} names the session's display", names[0] != "" and names[0] == names[1],
+          f"agent {agent_display!r}, session {display!r}, {err.strip()}")
 
 
 def loginmode_checks(qmp):
@@ -1123,16 +1173,26 @@ def run_vm(port_lock):
             check("lightdm.service enabled before install", rc == 0, (out + err).strip())
         if MODE in LOGIN_SHELLS and not prepare_login_shell():
             return 0
+        if MODE == "gpg" and not prepare_gpg():
+            return 0
         if FROM and not install_as_user(f"--de {FROM}", f"install-{FROM}.log"):
             return 0
         autologin = MODE in ("autologin", "loginmode", "recovery")
         install_args = f"--no-keyring --autologin --de {TARGET}" if autologin else f"--de {TARGET}"
         if MODE in LOGIN_SHELLS:
             install_args += " --setup-shell auto"
+        if MODE == "gpg":
+            install_args += f" {GPG_ARGS}"
         if not install_as_user(install_args, "install.log"):
             return 0
         if MODE in LOGIN_SHELLS and not shell_hook_checks():
             return 0  # without the hook both logins would only wait for their timeouts
+        if MODE == "gpg":
+            text = user_file(GPG_CONF)
+            check(f"~/{GPG_CONF} holds the replaced line and the managed block",
+                  text == (f"# lightXDM replaced: {GPG_SEED}# >>> lightXDM GPG setup >>>\n"
+                           f"pinentry-program {gpg_pinentry()}\nenable-ssh-support\n"
+                           "# <<< lightXDM GPG setup <<<\n"), repr(text))
         if MODE == "package":
             # The package ships the templates without the executable bit; the installer sets it.
             launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
@@ -1201,6 +1261,10 @@ def run_vm(port_lock):
                       stdout.startswith("socket:"), f"stdout={stdout}, lightxdm journal lines={lines.strip()}")
         if MODE in LOGIN_SHELLS and login1_ok:
             shell_removal_checks()
+        if MODE == "gpg" and login1_ok:
+            install_as_user("--setup-gpg remove", "setup-gpg-remove.log", timeout=120)
+            text = user_file(GPG_CONF)
+            check(f"--setup-gpg remove restores the user's line in ~/{GPG_CONF}", text == GPG_SEED, repr(text))
         if MODE == "lightdm":
             uninstall_as_user()
             _, out, err = ssh("systemctl is-enabled lightdm.service")

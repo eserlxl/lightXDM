@@ -364,6 +364,35 @@ def _shell_guest(shell, answers=None):
     }, answers)
 
 
+def _gpg_guest(desktop, answers=None):
+    """Return the stand-in guest of run_vm() for desktop+gpg; answers replace single replies."""
+    backend, pinentry = {"plasma": ("kwallet", "/usr/bin/pinentry-qt"),
+                         "xfce": ("gnome", "/usr/bin/pinentry-gnome3")}[desktop]
+    path = ".gnupg/gpg-agent.conf"
+    options = f"--de {desktop} --setup-gpg auto --gpg-ssh --gpg-replace-pinentry"
+    state = {"text": ""}
+
+    def install(cmd, stdin):
+        state["text"] = (f"# lightXDM replaced: {state['text']}# >>> lightXDM GPG setup >>>\npinentry-program {pinentry}\n"
+                         "enable-ssh-support\n# <<< lightXDM GPG setup <<<\n")
+        return (0, "", "")
+
+    def restore(cmd, stdin):
+        state["text"] = state["text"].partition("# >>> ")[0].removeprefix("# lightXDM replaced: ")
+        return (0, "", "")
+
+    return _LaneGuest({
+        f"{pinentry} --version": (0, "pinentry (pinentry) 1.3.2\n", ""),
+        **_user_file_replies(path, state),
+        f"{options} --dry-run'": (
+            0, f"GPG configuration ({backend}): would comment out 1 pinentry-program line(s) and add the managed block in "
+               f"/home/tester/{path} ({pinentry}, SSH support)\n", ""),
+        f"{options}'": install,
+        "--setup-gpg remove": restore,
+        **_LOGIN_REPLIES,
+    }, answers)
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -2171,9 +2200,20 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(fails, ["FAIL: plasma: login2: --doctor --json reports a healthy plasma setup "
                                  "(rc=1, healthy=False, issues=1, de='plasma', failed checks: ['PAM login: line missing'])"])
 
-    def _xfce_login2_fails(self, spec, answers=None):
-        """Return the FAIL results of session_checks("login2") for an XFCE spec; answers replace single replies."""
+    def _xfce_login2_fails(self, spec, answers=None, gpg_status="skip", agent=""):
+        """Return the FAIL results of session_checks("login2") for an XFCE spec; answers replace single replies.
+
+        gpg_status is gpg_agent_display in the --json report, agent the output of the in-session gpg-agent command.
+        """
         self._use_spec(spec)
+        session = _FakeSession("xfce", "x11", "ok")
+
+        def run_in_session(cmd, timeout=600):
+            if "gpg-connect-agent" in cmd:
+                return (0, agent, "")
+            rc, out, err = session.run_in_session(cmd)
+            return (rc, out.replace('"skip"', f'"{gpg_status}"'), err)  # no other check of this report is "skip"
+
         guest = _LaneGuest({
             "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
             "grep -x XDG_SESSION_TYPE=x11": (0, "", ""),
@@ -2186,7 +2226,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         }, answers)
         with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
                 mock.patch("vmtest.ssh", guest), \
-                mock.patch("vmtest.run_in_session", side_effect=_FakeSession("xfce", "x11", "ok").run_in_session):
+                mock.patch("vmtest.run_in_session", side_effect=run_in_session):
             vmtest.session_checks("login2", mock.Mock())
         return [r for r in vmtest.results if not r.startswith("PASS:")]
 
@@ -2197,6 +2237,53 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (0, "LIGHTXDM_VM_LOGIN_SHELL=zsh\n", "")}), [])
         self.assertIn(f"PASS: xfce+zsh: {name}", vmtest.results)
         self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (1, "", "")}), [f"FAIL: xfce+zsh: {name} (rc=1, )"])
+
+    AGENT_SOCKET = "/run/user/1000/gnupg/S.gpg-agent.ssh"
+
+    def _gpg_login2_fails(self, session=":0", agent=":0", used=AGENT_SOCKET, output=None, status="ok"):
+        """Run login2 of xfce+gpg; session and agent are the two display names, used is xfwm4's SSH_AUTH_SOCK."""
+        if output is None:
+            output = (f"{self.AGENT_SOCKET}\n{session}\nD TERM=linux\n\nD DISPLAY={agent}\n\n"
+                      "D XAUTHORITY=/home/tester/.Xauthority\n\nOK\n")
+        key = "tr '\\0' '\\n' < /proc/$(pgrep -u tester -x xfwm4 | head -1)/environ | grep ^SSH_AUTH_SOCK="
+        return self._xfce_login2_fails("xfce+gpg", {key: (0, f"SSH_AUTH_SOCK={used}\n", "")}, status, output)
+
+    def test_session_checks_gpg_requires_agent_display(self):
+        self.assertEqual(self._gpg_login2_fails(status="skip"), [
+            "FAIL: xfce+gpg: login2: --verify-session --json reports a passing x11 session on tty1 "
+            "(gpg_agent_display: got 'skip', expected 'ok')"])
+        self.assertEqual(self._xfce_login2_fails("xfce"), [])
+
+    def test_session_checks_gpg_compares_socket_and_display(self):
+        socket_check = "login2: xfwm4 has gpg-agent's SSH socket in SSH_AUTH_SOCK"
+        display_check = "login2: gpg-agent's startup DISPLAY names the session's display"
+        for session, agent in ((":0", ":0"), (":0", ":0.0"), (":0.0", ":0")):
+            with self.subTest(session=session, agent=agent):
+                self.assertEqual(self._gpg_login2_fails(session, agent), [])
+                for name in (socket_check, display_check):
+                    self.assertIn(f"PASS: xfce+gpg: {name}", vmtest.results)
+        no_socket = "\n:0\nD DISPLAY=:0\n\nOK\n"
+        for change, failed in (
+            ({"used": "/home/tester/.ssh/agent/s.1"}, [socket_check]),
+            ({"used": "", "output": no_socket}, [socket_check]),
+            ({"agent": ":1"}, [display_check]),
+            ({"agent": ":01"}, [display_check]),
+            ({"session": "", "agent": ""}, [display_check]),
+            ({"output": ""}, [socket_check, display_check]),
+        ):
+            with self.subTest(change=change):
+                fails = self._gpg_login2_fails(**change)
+                self.assertEqual([line.partition(" (")[0] for line in fails], [f"FAIL: xfce+gpg: {name}" for name in failed])
+
+        # On Wayland the socket's whole name counts, and DISPLAY is Xwayland's.
+        for agent, failed in (("wayland-1", 0), ("wayland-1.0", 1)):
+            with self.subTest(agent=agent):
+                self._use_spec("plasma+gpg")
+                output = f"{self.AGENT_SOCKET}\nwayland-1\nD DISPLAY=:1\n\nD WAYLAND_DISPLAY={agent}\n\nOK\n"
+                with mock.patch("vmtest.run_in_session", return_value=(0, output, "")), \
+                        mock.patch("vmtest.ssh", return_value=(0, f"SSH_AUTH_SOCK={self.AGENT_SOCKET}\n", "")):
+                    vmtest.gpg_session_checks("login2")
+                self.assertEqual([r[:4] for r in vmtest.results], ["PASS", "FAIL" if failed else "PASS"])
 
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
@@ -2383,6 +2470,17 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
     def test_main_lane_fish(self):
         self._shell_lane("plasma+fish", "fish", ".config/fish/config.fish", b"set -gx LIGHTXDM_VM_LOGIN_SHELL fish\n")
+
+    def test_main_lane_gpg(self):
+        for desktop, pinentry in (("plasma", "/usr/bin/pinentry-qt"), ("xfce", "/usr/bin/pinentry-gnome3")):
+            with self.subTest(desktop=desktop):
+                guest = _gpg_guest(desktop)
+                steps, fails = self._run_lane(f"{desktop}+gpg", guest)
+                self.assertEqual(fails, [])
+                self._assert_order(steps, [
+                    f"{pinentry} --version", "cat > ~/.gnupg/gpg-agent.conf", "--gpg-replace-pinentry --dry-run'",
+                    "--gpg-replace-pinentry'", "login1", "login2", "--setup-gpg remove"])
+                self.assertIn(b"pinentry-program /usr/bin/pinentry-tty\n", [stdin for _, stdin in guest.calls])
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
