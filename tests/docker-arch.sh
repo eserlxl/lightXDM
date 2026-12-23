@@ -50,6 +50,37 @@ run_as() {
   run_out="$(su - "$user" -c "$command_line" 2>&1 </dev/null)" || run_rc=$?
 }
 
+# Print everything below the paths that is not a directory, to compare two moments.
+file_state() {
+  find "$@" ! -type d -printf '%p %y %m %U:%G %l\n' | LC_ALL=C sort
+  find "$@" -type f -exec sha256sum {} + | LC_ALL=C sort
+}
+
+# The checksum of a PAM login file without lightXDM's own lines (strip_lightxdm in tests/qemu/vmtest.py).
+login_sha256_without_lightxdm() {
+  sed -E -e '/pam_(gnome_keyring|kwallet5)[.]so/d' \
+    -e '/lightXDM: GNOME on TTY1|pam_succeed_if[.]so quiet (tty|user)|gnome-session-type[.]conf/d' -- "$1" |
+    sha256sum | cut -d' ' -f1
+}
+
+# Print the first thing a --take-pacnew --de gnome run left undone, or nothing when it is complete.
+takeover_problem() {
+  local login=$1 packaged_sha256=$2 before=$3 base_record=$4
+  if [[ "$(login_sha256_without_lightxdm "$login")" != "$packaged_sha256" ]]; then
+    echo "$login without lightXDM's lines is not the packaged file"
+  elif ! grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$login" ||
+    ! grep -Eq '^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$login" ||
+    ! grep -q '^# lightXDM: GNOME on TTY1' "$login"; then
+    echo "$login lacks the keyring lines or the GNOME block"
+  elif ! cmp -s "$login.lightxdm-pre-pacnew" "$before"; then
+    echo "$login.lightxdm-pre-pacnew is not the file from before the run"
+  elif [[ -e "$login.pacnew" ]]; then
+    echo "$login.pacnew is still there"
+  elif [[ ! -f "$base_record" || "$(<"$base_record")" != "$packaged_sha256" ]]; then
+    echo "$base_record does not record the packaged sha256"
+  fi
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -163,7 +194,8 @@ fi
 systemctl enable getty@tty1.service
 
 orig_login="$(mktemp)"
-trap 'rm -f "$orig_login"' EXIT
+login_before="$(mktemp)"
+trap 'rm -f "$orig_login" "$login_before"' EXIT
 cp /etc/pam.d/login "$orig_login"
 
 # shellcheck disable=SC2317,SC2329  # invoked indirectly by sourced install.sh
@@ -331,9 +363,12 @@ else
 fi
 faillock --user "$test_user" --reset >/dev/null 2>&1 || true
 
-# 4. Restore original /etc/pam.d/login, then configure_pam gnome + PAM auth/session checks
+# 4. Restore original /etc/pam.d/login, then configure_pam gnome + PAM auth/session checks. The extra line makes
+# the installed file and its backup an older package version, so step 5 has something to replace.
 cp "$orig_login" /etc/pam.d/login
 rm -f /etc/pam.d/login.lightxdm.bak
+older_line='# a line an older util-linux shipped'
+printf '%s\n' "$older_line" >>/etc/pam.d/login
 
 configure_pam gnome
 if grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' /etc/pam.d/login &&
@@ -402,7 +437,68 @@ else
   fail "GNOME PAM block session matrix: $matrix_out"
 fi
 
-# 5. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
+# 5. --pam-only --take-pacnew as the machine login owner, against the real pacman database, sudo and libpam.
+# pacman writes a .pacnew with the package's mode 644, and the dry run reads it without sudo.
+install -m 644 "$orig_login" /etc/pam.d/login.pacnew
+cp /etc/pam.d/login "$login_before"
+take_pacnew_cmd=(bash "$REPO_ROOT/install.sh" --pam-only --take-pacnew --de gnome)
+
+if packaged_login_pam_sha256 && [[ "$PACKAGED_LOGIN_SHA256" == "$(sha256sum <"$orig_login" | cut -d' ' -f1)" ]]; then
+  pass "the mtree digest of /etc/pam.d/login is the checksum of the stock file"
+else
+  fail "the mtree digest of /etc/pam.d/login ($PACKAGED_LOGIN_SHA256) is not the checksum of the stock file: $PACKAGED_LOGIN_REASON"
+fi
+
+etc_state="$(file_state /etc)"
+run_as "$test_user" "${take_pacnew_cmd[@]}" --dry-run
+if [[ $run_rc -eq 0 && "$run_out" == *"Would replace /etc/pam.d/login with /etc/pam.d/login.pacnew"* &&
+  "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "--take-pacnew --dry-run previews the replacement and changes nothing"
+else
+  fail "--take-pacnew --dry-run did not preview the replacement or changed /etc (rc=$run_rc): $run_out"
+fi
+
+echo >>/etc/pam.d/login.pacnew
+etc_state="$(file_state /etc)"
+run_as "$test_user" "${take_pacnew_cmd[@]}" --non-interactive
+if [[ $run_rc -ne 0 && "$run_out" == *"login.pacnew does not match the packaged checksum"* &&
+  "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "--take-pacnew refuses a .pacnew that is not the packaged file and changes nothing"
+else
+  fail "--take-pacnew did not refuse a .pacnew that is not the packaged file or changed /etc (rc=$run_rc): $run_out"
+fi
+# cp onto the existing files keeps their mode 644.
+cp "$orig_login" /etc/pam.d/login.pacnew
+cp "$login_before" /etc/pam.d/login
+
+echo '# a line of the user' >>/etc/pam.d/login
+etc_state="$(file_state /etc)"
+run_as "$test_user" "${take_pacnew_cmd[@]}" --non-interactive
+if [[ $run_rc -ne 0 && "$run_out" == *"has edits outside lightXDM's lines"* &&
+  "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "--take-pacnew refuses an /etc/pam.d/login with a line of the user and changes nothing"
+else
+  fail "--take-pacnew did not refuse an /etc/pam.d/login with a line of the user or changed /etc (rc=$run_rc): $run_out"
+fi
+cp "$orig_login" /etc/pam.d/login.pacnew
+cp "$login_before" /etc/pam.d/login
+
+run_as "$test_user" "${take_pacnew_cmd[@]}" --non-interactive
+takeover_left="$(takeover_problem /etc/pam.d/login "$PACKAGED_LOGIN_SHA256" "$login_before" "$PAM_LOGIN_BASE_STATE")"
+if [[ $run_rc -eq 0 && -z "$takeover_left" && "$(stat -c '%a %U:%G' /etc/pam.d/login)" == "644 root:root" ]] &&
+  grep -Fxq -- "$older_line" "$login_before"; then
+  pass "--take-pacnew replaces an older /etc/pam.d/login with the packaged one and puts lightXDM's lines back"
+else
+  fail "--take-pacnew did not replace an older /etc/pam.d/login (${takeover_left:-no problem found in the files}; $(stat -c '%a %U:%G' /etc/pam.d/login); rc=$run_rc): $run_out"
+fi
+
+if pam_auth "$test_user" "$right_pw" && matrix_out="$(pam_session_matrix 2>&1)"; then
+  pass "PAM logins and the GNOME session matrix still pass after --take-pacnew"
+else
+  fail "PAM login or the GNOME session matrix after --take-pacnew: $matrix_out"
+fi
+
+# 6. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
 if TARGET_HOME="/home/$test_user" bash "$REPO_ROOT/uninstall.sh"; then
   pass "uninstall.sh succeeds as root"
 else
@@ -411,11 +507,18 @@ fi
 
 # cmp is in diffutils, which the base image lacks; sha256sum is in coreutils.
 if [[ "$(sha256sum </etc/pam.d/login)" == "$(sha256sum <"$orig_login")" &&
-  ! -e /etc/pam.d/login.lightxdm.bak && ! -e "$GNOME_SESSION_TYPE_DEST" &&
-  ! -e /etc/lightxdm/owner-uid && ! -e "$PAM_KEYRING_STATE" && ! -e "$PAM_LOGIN_BASE_STATE" ]]; then
+  ! -e "$GNOME_SESSION_TYPE_DEST" && ! -e /etc/lightxdm/owner-uid &&
+  ! -e "$PAM_KEYRING_STATE" && ! -e "$PAM_LOGIN_BASE_STATE" ]]; then
   pass "uninstall.sh restores /etc/pam.d/login byte-identical to original and removes lightXDM state files"
 else
   fail "uninstall.sh did not restore /etc/pam.d/login byte-identical to original or left lightXDM state files behind"
+fi
+
+if grep -Fxq -- "$older_line" /etc/pam.d/login.lightxdm.bak &&
+  cmp -s /etc/pam.d/login.lightxdm-pre-pacnew "$login_before"; then
+  pass "uninstall.sh keeps the older login backup and login.lightxdm-pre-pacnew"
+else
+  fail "uninstall.sh changed or removed the older login backup or login.lightxdm-pre-pacnew"
 fi
 
 if [[ $failures -ne 0 ]]; then

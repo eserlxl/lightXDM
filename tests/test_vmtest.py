@@ -4,6 +4,7 @@
 """Host-side unit tests for tests/qemu/vmtest.py and the functions of tests/docker-arch.sh."""
 
 import errno
+import hashlib
 import io
 import json
 import multiprocessing
@@ -2280,6 +2281,79 @@ class DockerArchHelperTests(unittest.TestCase):
                         'run_as tester true; printf "%s\\nrc=%s\\n" "$run_out" "$run_rc"',
                         "printf '<%s>' \"$@\"; echo; echo to-stderr >&2; exit 3", "x", "a b", '$HOME;"q"', "")
         self.assertEqual(out, 'su - tester -c\n<a b><$HOME;"q"><>\nto-stderr\nrc=3\nsu - tester -c\nrc=0\n')
+
+    def write(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_file_state_notices_every_kind_of_change(self):
+        tree = os.path.join(self.dir, "tree")
+        os.makedirs(os.path.join(tree, "sub"))
+        path, link = self.write("tree/sub/file", "one\n"), os.path.join(tree, "link")
+        os.chmod(path, 0o644)
+        os.symlink("sub/file", link)
+
+        def relink(target):
+            os.unlink(link)
+            os.symlink(target, link)
+
+        before = self.call('file_state "$@"', tree)
+        added = os.path.join(tree, "sub", "new file")
+        for name, change, undo in (
+                ("content of the same length", lambda: self.write("tree/sub/file", "two\n"),
+                 lambda: self.write("tree/sub/file", "one\n")),
+                ("mode", lambda: os.chmod(path, 0o600), lambda: os.chmod(path, 0o644)),
+                ("new file", lambda: self.write("tree/sub/new file", ""), lambda: os.unlink(added)),
+                ("link target", lambda: relink("sub/other"), lambda: relink("sub/file"))):
+            with self.subTest(change=name):
+                change()
+                self.assertNotEqual(self.call('file_state "$@"', tree), before)
+                undo()
+                self.assertEqual(self.call('file_state "$@"', tree), before)
+
+    def test_takeover_problem_names_each_unfinished_step(self):
+        stock = "#%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n"
+        auth = "auth       optional   pam_gnome_keyring.so\n"
+        session = "session    optional   pam_gnome_keyring.so auto_start\n"
+        block = ("# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)\n"
+                 "session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1\n"
+                 "session    [success=1 default=ignore] pam_succeed_if.so quiet user != tester\n"
+                 "session    optional   pam_env.so readenv=0 user_readenv=0 "
+                 "conffile=/etc/lightxdm/gnome-session-type.conf\n")
+        older = stock + "# a line an older util-linux shipped\n" + auth + block + session
+        packaged = hashlib.sha256(stock.encode()).hexdigest()
+        complete = {"login": stock + auth + block + session, "login.lightxdm-pre-pacnew": older, "before": older,
+                    "base": packaged + "\n"}
+        login, base = os.path.join(self.dir, "login"), os.path.join(self.dir, "base")
+        for name, change, problem in (
+                ("complete", {}, ""),
+                ("content not swapped", {"login": older},
+                 f"{login} without lightXDM's lines is not the packaged file\n"),
+                ("a user's own line", {"login": complete["login"] + "# mine\n"},
+                 f"{login} without lightXDM's lines is not the packaged file\n"),
+                ("no auth keyring line", {"login": stock + block + session},
+                 f"{login} lacks the keyring lines or the GNOME block\n"),
+                ("no session keyring line", {"login": stock + auth + block},
+                 f"{login} lacks the keyring lines or the GNOME block\n"),
+                ("no GNOME block", {"login": stock + auth + session},
+                 f"{login} lacks the keyring lines or the GNOME block\n"),
+                ("wrong pre-pacnew copy", {"login.lightxdm-pre-pacnew": stock},
+                 f"{login}.lightxdm-pre-pacnew is not the file from before the run\n"),
+                ("missing pre-pacnew copy", {"login.lightxdm-pre-pacnew": None},
+                 f"{login}.lightxdm-pre-pacnew is not the file from before the run\n"),
+                (".pacnew left", {"login.pacnew": stock}, f"{login}.pacnew is still there\n"),
+                ("missing base record", {"base": None}, f"{base} does not record the packaged sha256\n"),
+                ("older base record", {"base": "0" * 64 + "\n"}, f"{base} does not record the packaged sha256\n")):
+            with self.subTest(case=name):
+                for file, text in {**complete, "login.pacnew": None, **change}.items():
+                    if text is not None:
+                        self.write(file, text)
+                    elif os.path.exists(os.path.join(self.dir, file)):
+                        os.unlink(os.path.join(self.dir, file))
+                self.assertEqual(self.call('takeover_problem "$@"', login, packaged,
+                                           os.path.join(self.dir, "before"), base), problem)
 
 
 if __name__ == "__main__":
