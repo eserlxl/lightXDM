@@ -122,7 +122,7 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         dir=${file%/*}
         [[ $dir == /* && ! -L $dir ]] || continue
         parent=$dir
-        while [[ -n $parent && $parent != "$HOME" ]]; do
+        while [[ -n $parent && $parent != "${HOME%/}" ]]; do
             [[ ! -L $parent ]] || continue 2
             parent=${parent%/*}
         done
@@ -315,7 +315,7 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         dir=${file%/*}
         [[ $dir == /* && ! -L $dir ]] || continue
         parent=$dir
-        while [[ -n $parent && $parent != "$HOME" ]]; do
+        while [[ -n $parent && $parent != "${HOME%/}" ]]; do
             [[ ! -L $parent ]] || continue 2
             parent=${parent%/*}
         done

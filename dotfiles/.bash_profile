@@ -78,7 +78,7 @@ _lightxdm_record_attempt() (
         dir=${file%/*}
         [[ $dir == /* && ! -L $dir ]] || continue
         parent=$dir
-        while [[ -n $parent && $parent != "$HOME" ]]; do
+        while [[ -n $parent && $parent != "${HOME%/}" ]]; do
             [[ ! -L $parent ]] || continue 2
             parent=${parent%/*}
         done

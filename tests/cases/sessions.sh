@@ -2814,6 +2814,16 @@ else
   fail ".bash_profile XDG_STATE_HOME (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
+# /home may be a link, and the account's home folder may be written with a final slash: the record still goes there.
+rm -rf "$profile_home/.config/lightxdm/no-autostart" "$profile_home/.local/state"
+ln -s . "$TMP_DIR/bash_profile/linked"
+profile_home="$TMP_DIR/bash_profile/linked/${profile_home##*/}/" run_tty1_profile
+if [[ $status -eq 0 && "$actual_log" == *"startx|"* && ! -s "$profile_home/profile.err" && "$(grep -c . "$profile_attempts")" == 1 ]]; then
+  pass ".bash_profile records the start in a home folder written with a final slash below a linked folder"
+else
+  fail ".bash_profile with a final slash in HOME (status=$status, log=$actual_log, output=$output, stderr=$(cat "$profile_home/profile.err"))"
+fi
+
 ro_state_home="$TMP_DIR/bash_profile/ro_state"
 rm -f "$profile_home/.config/lightxdm/no-autostart"
 mkdir -p "$ro_state_home/lightxdm"
