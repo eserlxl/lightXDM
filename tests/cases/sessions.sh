@@ -582,7 +582,8 @@ echo "gpg-agent-kwallet" >>"$XINITRC_LOG"
 EOF
 cat >"$xinit_home/.gpg-agent-gnome" <<'EOF'
 export SSH_AUTH_SOCK="/tmp/gnome-gpg-ssh.sock"
-echo "gpg-agent-gnome" >>"$XINITRC_LOG"
+# The real helper acts on the desktop name, so the launcher must set it first.
+echo "gpg-agent-gnome|${XDG_CURRENT_DESKTOP-<unset>}" >>"$XINITRC_LOG"
 EOF
 
 cat >"$xinit_d/50-test.sh" <<'EOF'
@@ -753,7 +754,7 @@ for spec in "${xinit_specs[@]}"; do
   common_lines=(
     "xprofile"
     "xinitrc.d"
-    "$exp_gpg"
+    "$exp_gpg|$exp_desktop"
   )
   if [[ "$exp_dbus" -eq 1 ]]; then
     common_lines+=(
@@ -1177,7 +1178,7 @@ EOF
 
   for wl_helper in present absent; do
     wl_test_home="$xinit_home"
-    expected_wl_log=$'gpg-agent-gnome\n'
+    expected_wl_log="gpg-agent-gnome|$wl_desktop"$'\n'
     wl_ssh="/tmp/gnome-gpg-ssh.sock"
     if [[ "$wl_helper" == absent ]]; then
       wl_test_home="$xinit_empty_home"

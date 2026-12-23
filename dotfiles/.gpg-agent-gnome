@@ -50,3 +50,12 @@ if [[ "${XDG_CURRENT_DESKTOP:-}" == XFCE && -S "${SSH_AUTH_SOCK:-}" && -z "${SSH
     timeout 5 dbus-update-activation-environment --systemd SSH_AUTH_SOCK || :
   fi
 fi
+
+# GNOME starts GCR's agent socket after it sent its environment to the user manager, and that unit then points
+# SSH_AUTH_SOCK there at itself. A unit that already runs is left alone, so start it now and set the chosen socket
+# again. Programs D-Bus starts before gnome-session sends its environment (gvfsd, for sftp://) need the value too.
+if [[ "${XDG_CURRENT_DESKTOP:-}" == GNOME* && -S "${SSH_AUTH_SOCK:-}" ]]; then
+  export SSH_AUTH_SOCK
+  timeout 5 systemctl --user start gcr-ssh-agent.socket >/dev/null 2>&1 || :
+  timeout 5 systemctl --user import-environment SSH_AUTH_SOCK >/dev/null 2>&1 || :
+fi

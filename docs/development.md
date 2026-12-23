@@ -3969,7 +3969,7 @@ The full live matrix is these three commands:
 ```sh
 bash tests/docker-arch.sh --strict
 bash tests/qemu-arch.sh --strict plasma gnome xfce xfce+autologin
-bash tests/qemu-arch.sh --strict plasma+recovery gnome+recovery xfce+recovery gnome+fix xfce+fix xfce+zsh plasma+fish plasma+gpg xfce+gpg xfce+custom budgie+uwsm xfce+multiuser plasma+multiuser
+bash tests/qemu-arch.sh --strict plasma+recovery gnome+recovery xfce+recovery gnome+fix xfce+fix xfce+zsh plasma+fish plasma+gpg gnome+gpg xfce+gpg xfce+custom budgie+uwsm xfce+multiuser plasma+multiuser
 ```
 
 The last one builds one image with the packages of all its lanes; it can be split over several runs, each with its own `LIGHTXDM_VM_DIR`. A run of `tests/qemu-arch.sh` without arguments covers only `plasma xfce`.

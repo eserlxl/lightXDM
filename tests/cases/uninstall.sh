@@ -2397,6 +2397,109 @@ else
   fail "SSH agent stand-ins outlived their XFCE sessions (left=$xfce_agents_left)"
 fi
 
+# Case 22d: GNOME keeps the chosen SSH agent, because GCR's socket unit already runs when gnome-session wants it
+gpg_spec_ctl_log="$gpg_spec_dir/systemctl.log"
+cat >"$gpg_spec_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|SSH_AUTH_SOCK=%s\n' "$*" "${SSH_AUTH_SOCK-<unset>}" >>"$GPG_SPEC_CTL_LOG"
+echo "systemctl stdout"
+echo "systemctl stderr" >&2
+[[ -z "${STUB_SYSTEMCTL_HANG:-}" ]] || exec sleep 60
+exit "${STUB_SYSTEMCTL_EXIT:-0}"
+EOF
+chmod +x "$gpg_spec_bin/systemctl"
+
+# Usage: run_gnome_agent [VAR=value...]; sets gnome_agent_rc, _out (what a child of the session gets) and _calls.
+# PLAIN_SOCK becomes SSH_AUTH_SOCK without export. -eu: the helper must not end a stricter launcher.
+run_gnome_agent() {
+  : >"$gpg_spec_ctl_log"
+  gnome_agent_rc=0
+  # shellcheck disable=SC2016  # Expand inside the child shell.
+  gnome_agent_out="$(timeout -k 2 30 env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_SPEC_CTL_LOG="$gpg_spec_ctl_log" \
+    XDG_CURRENT_DESKTOP=GNOME PATH="$gpg_spec_bin:$PATH" "$@" bash -euc '
+      [[ -z "${PLAIN_SOCK:-}" ]] || SSH_AUTH_SOCK="$PLAIN_SOCK"
+      source "$1"
+      printf "%s|%s\n" "$(printenv SSH_AUTH_SOCK || echo "<unset>")" "${!_lightxdm_*}"
+    ' _ "$REPO_ROOT/dotfiles/.gpg-agent-gnome" 2>&1)" || gnome_agent_rc=$?
+  gnome_agent_calls="$(cat "$gpg_spec_ctl_log")"
+}
+
+# Usage: gnome_agent_kept <socket>: both calls ran in order with <socket>, nothing was printed, no variable stayed.
+gnome_agent_kept() {
+  [[ $gnome_agent_rc -eq 0 && "$gnome_agent_out" == "$1|" &&
+    "$gnome_agent_calls" == "--user start gcr-ssh-agent.socket|SSH_AUTH_SOCK=$1"$'\n'"--user import-environment SSH_AUTH_SOCK|SSH_AUTH_SOCK=$1" ]]
+}
+gnome_agent_diag() {
+  printf 'rc=%s out=%s calls=%s' "$gnome_agent_rc" "$gnome_agent_out" "$gnome_agent_calls"
+}
+
+printf 'enable-ssh-support\n' >"$gpg_spec_conf"
+run_gnome_agent SSH_AUTH_SOCK="$gpg_spec_existing"
+if gnome_agent_kept "$gpg_spec_gpg_sock"; then
+  pass "GNOME gets gpg-agent's SSH socket: GCR's unit starts first, then the socket is imported"
+else
+  fail "GNOME with gpg-agent's SSH socket ($(gnome_agent_diag))"
+fi
+rm -f "$gpg_spec_conf"
+run_gnome_agent PLAIN_SOCK="$gpg_spec_existing"
+if gnome_agent_kept "$gpg_spec_existing"; then
+  pass "GNOME keeps a socket that was set without export"
+else
+  fail "GNOME with an unexported socket ($(gnome_agent_diag))"
+fi
+run_gnome_agent XDG_CURRENT_DESKTOP=GNOME-Classic SSH_AUTH_SOCK="$gpg_spec_existing"
+if gnome_agent_kept "$gpg_spec_existing"; then
+  pass "GNOME Classic keeps the chosen SSH socket"
+else
+  fail "GNOME Classic SSH socket ($(gnome_agent_diag))"
+fi
+# The helper's own fallback counts as chosen, too.
+make_gpg_spec_sockets "$gpg_spec_openssh"
+run_gnome_agent
+if gnome_agent_kept "$gpg_spec_openssh"; then
+  pass "GNOME keeps the OpenSSH agent socket the helper falls back to"
+else
+  fail "GNOME with the OpenSSH fallback socket ($(gnome_agent_diag))"
+fi
+rm -f "$gpg_spec_openssh"
+
+# Usage: gnome_agent_idle <label> <SSH_AUTH_SOCK>: the value is as it was and systemctl was not called.
+gnome_agent_idle_diag=""
+gnome_agent_idle() {
+  if [[ $gnome_agent_rc -ne 0 || "$gnome_agent_out" != "$2|" || -n "$gnome_agent_calls" ]]; then
+    gnome_agent_idle_diag+=" [$1: $(gnome_agent_diag)]"
+  fi
+}
+run_gnome_agent
+gnome_agent_idle no-socket "<unset>"
+run_gnome_agent SSH_AUTH_SOCK="$gpg_spec_dir/missing.sock"
+gnome_agent_idle stale-socket "$gpg_spec_dir/missing.sock"
+run_gnome_agent SSH_AUTH_SOCK="$gpg_launch_log"
+gnome_agent_idle regular-file "$gpg_launch_log"
+for gpg_spec_desktop in "" KDE Budgie Budgie:GNOME; do
+  run_gnome_agent XDG_CURRENT_DESKTOP="$gpg_spec_desktop" SSH_AUTH_SOCK="$gpg_spec_existing"
+  gnome_agent_idle "desktop '$gpg_spec_desktop'" "$gpg_spec_existing"
+done
+if [[ -z "$gnome_agent_idle_diag" ]]; then
+  pass "no systemctl call for GCR's unit without a socket or on a desktop other than GNOME"
+else
+  fail "unwanted systemctl call for GCR's unit:$gnome_agent_idle_diag"
+fi
+
+run_gnome_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_SYSTEMCTL_EXIT=1
+if gnome_agent_kept "$gpg_spec_existing"; then
+  pass "GNOME starts with the chosen SSH socket when systemctl fails"
+else
+  fail "GNOME with a failing systemctl ($(gnome_agent_diag))"
+fi
+run_gnome_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_SYSTEMCTL_HANG=1
+if gnome_agent_kept "$gpg_spec_existing"; then
+  pass "GNOME starts with the chosen SSH socket when systemctl hangs"
+else
+  fail "GNOME with a hanging systemctl ($(gnome_agent_diag))"
+fi
+
 # Case 23: budgie-desktop-git provides Budgie, i3-wm is installed by name, and nemo only mentions Cinnamon.
 detect_stub_dir="$TMP_DIR/pacman_i3_nemo"
 mkdir -p "$detect_stub_dir"
