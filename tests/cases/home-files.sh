@@ -3321,6 +3321,20 @@ if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" 
   uw_wrap_report+=" default-generic-quoted(def=$uw_def_rc:$uw_def_out gen=$uw_gen_rc:$uw_gen_out quo=$uw_quo_rc:$uw_quo_out qcmd=$uw_qcmd_rc:$uw_qcmd_out qname=$uw_qname_rc:$uw_qname_out qlong=$uw_qlong_rc:$uw_qlong_out qjoin=$uw_qjoin_rc:$uw_qjoin_out np-qname=$uw_np_qname_rc:$uw_np_qname);"
 fi
 
+# Each option of uwsm start that takes a value keeps it from being read as the target: arguments, then the missing command.
+for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' '-eD Name bash|' '-aetTFonC Note bash|' '-DSwayN bash|' \
+  '-g 60 -- missing-wm|missing-wm' '-tFg -1 missing-wm|missing-wm'; do
+  printf '%s\n' '#!/bin/bash' "exec uwsm start ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
+  uw_rc=0
+  uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
+  uw_opt_want="${uw_opt_case##*|}"
+  if [[ -z "$uw_opt_want" && $uw_rc -ne 0 ]] ||
+    [[ -n "$uw_opt_want" && ( $uw_rc -ne 1 || "$uw_opt_out" != *"Missing command: $uw_opt_want."* ) ]]; then
+    uw_wrap_ok=0
+    uw_wrap_report+=" option-value(${uw_opt_case%|*}) rc=$uw_rc out=$uw_opt_out;"
+  fi
+done
+
 # A targetless uwsm start and a target that starts uwsm again never reach a compositor.
 cat >"$uw_wrap_wl/targetless-uwsm.desktop" <<'EOF'
 [Desktop Entry]

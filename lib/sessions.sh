@@ -463,13 +463,11 @@ unwrap_uwsm_start_exec() {
       fi
       break
     elif [[ "$tok" == -* ]]; then
-      case "$tok" in
-        -D | --desktop | --desktop-names | -N | --name | -C | --comment | -G | --generic-name)
-          if [[ $((idx + 1)) -lt ${#tokens[@]} && "${tokens[$((idx + 1))]}" != "--" ]]; then
-            idx=$((idx + 1))
-          fi
-          ;;
-      esac
+      # Options with a value, also after a cluster of flags (-eD Name); in -DName the value is attached.
+      if [[ "$tok" == -*([aetTFon])[DNCUgG] || "$tok" == --@(desktop|desktop-names|name|comment|generic-name) ]] &&
+        [[ $((idx + 1)) -lt ${#tokens[@]} && "${tokens[$((idx + 1))]}" != "--" ]]; then
+        idx=$((idx + 1))
+      fi
       idx=$((idx + 1))
     else
       target="$tok"
