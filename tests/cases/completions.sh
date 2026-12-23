@@ -273,6 +273,25 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'FROM:%s\n' "${COMPREPLY[*]}"
+  # An opening quote stays in COMP_WORDS; bash passes the word without it as the second argument.
+  COMP_WORDS=(lightxdm-install --from-session '"sw')
+  _lightxdm_complete lightxdm-install sw --from-session
+  printf 'QUOTED:%s' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --de "'pl")
+  _lightxdm_complete lightxdm-install pl --de
+  printf '|%s' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --autostart-delay '"')
+  _lightxdm_complete lightxdm-install "" --autostart-delay
+  printf '|%s' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install '"--setup-g')
+  COMP_CWORD=1
+  _lightxdm_complete lightxdm-install --setup-g lightxdm-install
+  printf '|%s' "${COMPREPLY[*]}"
+  # After = bash passes an empty word, and the = is the word in COMP_WORDS: --de=<TAB> offers nothing.
+  COMP_WORDS=(lightxdm-install --de "=")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install "" --de
+  printf '|%s\n' "${COMPREPLY[*]}"
   # compopt works only inside a real completion: this stand-in prints what it is asked for.
   # shellcheck disable=SC2317,SC2329  # _lightxdm_complete calls it
   compopt() { printf '%s' "$*"; }
@@ -295,6 +314,7 @@ comp_b_de=""
 comp_b_sess=""
 comp_b_sess_sub=""
 comp_b_from=""
+comp_b_quoted=""
 comp_b_compopt=""
 while IFS= read -r comp_b_line; do
   case "$comp_b_line" in
@@ -307,6 +327,7 @@ while IFS= read -r comp_b_line; do
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
     SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
     FROM:*) comp_b_from="${comp_b_line#FROM:}" ;;
+    QUOTED:*) comp_b_quoted="${comp_b_line#QUOTED:}" ;;
     COMPOPT:*) comp_b_compopt="${comp_b_line#COMPOPT:}" ;;
   esac
 done <<<"$comp_b_out"
@@ -354,6 +375,9 @@ if [[ "$comp_b_sess_sub" != "sub/nested-wm.desktop" ]]; then
 fi
 if [[ "$comp_b_from" != "sway.desktop" ]]; then
   comp_b_report+=" [--from-session sw got '$comp_b_from', expected 'sway.desktop']"
+fi
+if [[ "$comp_b_quoted" != "sway.desktop|plasma|off|--setup-gpg|" ]]; then
+  comp_b_report+=" [words with an opening quote, then --de= got '$comp_b_quoted', expected 'sway.desktop|plasma|off|--setup-gpg|']"
 fi
 # Without it bash adds a space after a folder and leaves a space in a name without a backslash.
 if [[ "$comp_b_compopt" != "-o filenames|-o filenames|" ]]; then

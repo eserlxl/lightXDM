@@ -8,6 +8,11 @@ _lightxdm_complete() {
   local cmd="${1:-${COMP_WORDS[0]:-}}"
   local cword="${COMP_CWORD:-0}"
   local cur="${COMP_WORDS[cword]:-}"
+  # COMP_WORDS keeps the quote that opens a word; bash passes the word without it as $2. Only then: after = or :
+  # $2 is empty and the word before it would count as the previous one (--de=<TAB>, which the launchers refuse).
+  if [[ $# -ge 2 && ( "$cur" == \"* || "$cur" == \'* ) ]]; then
+    cur="$2"
+  fi
   local prev=""
   if (( cword > 0 )); then
     prev="${COMP_WORDS[cword - 1]:-}"
