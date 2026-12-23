@@ -22,7 +22,7 @@ Custom sessions still require `--no-packages` and default to GNOME Keyring when 
 - The installer creates a one-time backup of `/etc/pam.d/login` at `/etc/pam.d/login.lightxdm.bak`. `uninstall.sh` removes only the lines lightXDM added; it restores the backup when nothing else changed, and otherwise keeps your other edits and leaves the backup for review.
 - It appends two PAM lines (`auth       [default=ignore]   pam_kwallet5.so` and `session    optional   pam_kwallet5.so force_run`) to `/etc/pam.d/login` if `pam_kwallet5.so` is not already configured.
 - Switching a custom session from GNOME Keyring to KWallet removes only the GNOME Keyring lines lightXDM added. The preview shows the same removals and KWallet additions; uninstall handles these lines as usual.
-- The `force_run` option ensures KWallet unlock runs even if no display manager is present.
+- The `force_run` option ensures KWallet unlock runs even if no display manager is present. A `pam_kwallet5.so` session line that was already there is kept as it is: without `force_run` KWallet stays locked after a TTY1 login, `bash install.sh --doctor` warns, and you add the word to that line yourself.
 - When you type your password to log in on TTY1, your wallet is unlocked for Plasma or the custom session using KWallet, as soon as the session has run `/usr/lib/pam_kwallet_init`.
 
 ## Troubleshooting

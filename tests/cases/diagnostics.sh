@@ -2818,6 +2818,49 @@ EOF
 printf '#%%PAM-1.0\nauth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-local-login"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+# A session line without force_run skips a TTY login. Expected verdict, then the login file's session rules.
+for doc_kw_case in "ok $PAM_KWALLET_SESSION" \
+  'ok session optional pam_kwallet5.so auto_start force_run' \
+  $'ok -session\t[success=ok default=ignore]\t/usr/lib/security/pam_kwallet5.so force_run' \
+  'WARN session optional pam_kwallet5.so auto_start' \
+  $'WARN -session\t[success=ok default=ignore]\t/usr/lib/security/pam_kwallet5.so auto_start' \
+  'WARN session optional pam_kwallet5.so auto_start # force_run' \
+  $'WARN session optional pam_kwallet5.so auto_start\nauth optional pam_kwallet5.so force_run\nsession optional pam_other.so force_run'; do
+  printf '#%%PAM-1.0\nauth include system-local-login\n%s\n%s\n' "$PAM_KWALLET_AUTH" "${doc_kw_case#* }" >"$doctor_etc/pam.d/login"
+  doc_kw_rc=0
+  doc_kw_out="$(run_doctor_cmd --doctor 2>&1)" || doc_kw_rc=$?
+  doc_kw_want="PAM keyring: ok ($doctor_etc/pam.d/login)"
+  [[ "$doc_kw_case" == ok* ]] ||
+    doc_kw_want="PAM keyring: WARN (the pam_kwallet5.so session line in $doctor_etc/pam.d/login has no force_run, so KWallet stays locked after a TTY1 login — add force_run to that line)"
+  if [[ $doc_kw_rc -ne 0 || "$(grep '^PAM keyring:' <<<"$doc_kw_out")" != "$doc_kw_want" ]]; then
+    doctor_ok=0
+    doctor_report+=" pam-kwallet-force-run($doc_kw_case) rc=$doc_kw_rc out=[$doc_kw_out];"
+  fi
+done
+doc_kw_rc=0
+doc_kw_out="$(run_doctor_cmd --doctor --json 2>&1)" || doc_kw_rc=$?
+if [[ $doc_kw_rc -ne 0 ]] || ! JSON_OUT="$doc_kw_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "PAM keyring"]
+assert len(rows) == 1 and rows[0]["status"] == "warn" and "add force_run to that line" in rows[0]["detail"], rows
+assert d["warnings"] == sum(1 for c in d["checks"] if c["status"] == "warn"), d
+PY
+then
+  doctor_ok=0
+  doctor_report+=" pam-kwallet-force-run-js rc=$doc_kw_rc out=[$doc_kw_out];"
+fi
+# GNOME Keyring unlocks this desktop; KWallet lines beside it are not its keyring.
+doc_kw_choices="$(<"$doctor_state/lightxdm/install-choices")"
+printf 'de=gnome\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$doctor_etc/pam.d/login"
+doc_kw_out="$(run_doctor_cmd --doctor 2>&1)" || :
+if [[ "$doc_kw_out" != *"PAM keyring: ok ("* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-kwallet-force-run-gnome rc=- out=[$doc_kw_out];"
+fi
+printf '%s\n' "$doc_kw_choices" >"$doctor_state/lightxdm/install-choices"
 rm -f "$doctor_root/usr/lib/security/pam_kwallet5.so" "$doctor_root/usr/lib/plasma-dbus-run-session-if-needed" "$doctor_root/usr/bin/startplasma-wayland"
 if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/system-local-login: pam_fprintd.so can finish TTY1 login without the password pam_kwallet5.so needs;"* ||

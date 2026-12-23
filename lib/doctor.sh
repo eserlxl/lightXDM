@@ -1605,17 +1605,30 @@ doctor_check_pam() {
       issues=$((issues + 1))
       keyring_issue=1
     fi
+    local keyring_mod="pam_gnome_keyring.so"
+    if [[ -z "$missing_kwallet" && ( -n "$missing_gnome" || "${pam_expected:-${saved_keyring:-$builtin_backend}}" == kwallet ) ]]; then
+      keyring_mod="pam_kwallet5.so"
+    fi
     if [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
-      diag_record_check "$json_mode" "PAM keyring" "ok" "$LOGIN_FILE"
+      # A line of the user's own: lightXDM adds force_run to its line and keeps an existing one as it is.
+      if [[ "$keyring_mod" == pam_kwallet5.so ]] && ! pam_rules_awk '
+        parse_rule() && type == "session" && module == "pam_kwallet5.so" {
+          for (i = 1; i <= NF; i++) if ($i == "force_run") found = 1
+        }
+        END { exit !found }
+      ' <<<"$login_content"; then
+        printf -v diag_msg 'the pam_kwallet5.so session line in %s has no force_run, so KWallet stays locked after a TTY1 login — add force_run to that line' "$LOGIN_FILE"
+        diag_record_check "$json_mode" "PAM keyring" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      else
+        diag_record_check "$json_mode" "PAM keyring" "ok" "$LOGIN_FILE"
+      fi
     fi
     if [[ $keyring_configured -eq 1 && ${choices_no_keyring:-0} -ne 1 ]] && ! keyring_unlock_removed; then
       local passwordless_hit=""
       if passwordless_hit="$(pam_passwordless_auth_before_keyring)" &&
         [[ "$passwordless_hit" =~ ^(.*):\ (pam_[a-z0-9_]+\.so)\ \((.*)\)$ ]]; then
-        local pw_file="${BASH_REMATCH[1]}" pw_mod="${BASH_REMATCH[2]}" keyring_mod="pam_gnome_keyring.so"
-        if [[ -z "$missing_kwallet" && ( -n "$missing_gnome" || "${pam_expected:-${saved_keyring:-$builtin_backend}}" == kwallet ) ]]; then
-          keyring_mod="pam_kwallet5.so"
-        fi
+        local pw_file="${BASH_REMATCH[1]}" pw_mod="${BASH_REMATCH[2]}"
         printf -v diag_msg '%s: %s can finish TTY1 login without the password %s needs; after a fingerprint or key login the keyring stays locked — type the password at TTY1 (skip the scan) or unlock it in the desktop' \
           "$pw_file" "$pw_mod" "$keyring_mod"
         diag_record_check "$json_mode" "PAM password-less login" "warn" "$diag_msg"

@@ -568,6 +568,37 @@ PY
     fail "--verify-session --json unset + unavailable (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
 
+  # 4b) An unavailable KWallet: PAM_KWALLET5_LOGIN shows that PAM did its part, so the fix is the helper nobody started.
+  vs_kw_ok=1
+  vs_kw_report=""
+  # Whether the fix names the helper, the home (its desktop's keyring), and the variable.
+  for vs_kw_case in "10 $vs_plasma_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket" "01 $vs_plasma_home -uPAM_KWALLET5_LOGIN" \
+    "01 $vs_gnome_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket"; do
+    read -r vs_kw_want vs_kw_home vs_kw_env <<<"$vs_kw_case"
+    for vs_kw_mode in "" --json; do
+      set +e
+      vs_output="$(env -u SHELLOPTS -u XDG_SESSION_ID "$vs_kw_env" SSH_AUTH_SOCK= HOME="$vs_kw_home" XDG_STATE_HOME="$vs_kw_home/state" \
+        PATH="$vs_dir/bin:$ck_dir/bin:$PATH" \
+        LOGIN_FILE="$vs_kw_home/no-pam-login" PAM_KEYRING_STATE="$vs_kw_home/no-pam-keyring" \
+        LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unavailable \
+        bash "$REPO_ROOT/install.sh" --verify-session ${vs_kw_mode:+"$vs_kw_mode"} 2>&1)"
+      vs_status=$?
+      set -e
+      vs_kw_helper=0 vs_kw_doctor=0
+      [[ "$vs_output" != *"start /usr/lib/pam_kwallet_init in this session"*"kwallet-autounlock.md"* ]] || vs_kw_helper=1
+      [[ "$vs_output" != *"check the D-Bus user session and PAM keyring setup with: "* ]] || vs_kw_doctor=1
+      if [[ $vs_status -ne 1 || "$vs_kw_helper$vs_kw_doctor" != "$vs_kw_want" ]]; then
+        vs_kw_ok=0
+        vs_kw_report+=" [$vs_kw_case $vs_kw_mode status=$vs_status out=$vs_output]"
+      fi
+    done
+  done
+  if [[ $vs_kw_ok -eq 1 ]]; then
+    pass "--verify-session names pam_kwallet_init for an unavailable KWallet only when PAM_KWALLET5_LOGIN is set"
+  else
+    fail "--verify-session unavailable KWallet fix:$vs_kw_report"
+  fi
+
   # 5) Custom .wayland-session template implies wayland and uses saved keyring=kwallet.
   vs_custom_home="$vs_dir/home-sway"
   mkdir -p "$vs_custom_home/state/lightxdm" "$vs_custom_home/.config/lightxdm"
