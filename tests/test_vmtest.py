@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host-side unit tests for tests/qemu/vmtest.py."""
+"""Host-side unit tests for tests/qemu/vmtest.py and the functions of tests/docker-arch.sh."""
 
 import errno
 import io
@@ -2250,6 +2250,36 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertEqual(lines[-1], "DONE pass=35 fail=0", "\n".join(lines))
         for name in _package_only_check_names(".wayland-session", gnome=False):
             self.assertIn(f"PASS: xfce:plasma+package: {name}", lines)
+
+
+class DockerArchHelperTests(unittest.TestCase):
+    """The functions tests/docker-arch.sh defines before it needs a container."""
+
+    def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.dir = tmpdir.name
+
+    def call(self, code, *args):
+        """Source docker-arch.sh, run code with args as its positional parameters and return its stdout."""
+        proc = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; script=$1; shift; source "$script"; {code}', "bash",
+             os.path.join(TESTS_DIR, "docker-arch.sh"), *args],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+            env={**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}"})
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""), proc.stdout)
+        return proc.stdout
+
+    def test_run_as_passes_arguments_output_and_status(self):
+        su = os.path.join(self.dir, "su")
+        with open(su, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env bash\nprintf 'su %s %s %s\\n' \"$1\" \"$2\" \"$3\"\nexec bash -c \"$4\"\n")
+        os.chmod(su, 0o755)
+        # The second, successful command must not keep the status of the first.
+        out = self.call('run_as tester bash -c "$@"; printf "%s\\nrc=%s\\n" "$run_out" "$run_rc"; '
+                        'run_as tester true; printf "%s\\nrc=%s\\n" "$run_out" "$run_rc"',
+                        "printf '<%s>' \"$@\"; echo; echo to-stderr >&2; exit 3", "x", "a b", '$HOME;"q"', "")
+        self.assertEqual(out, 'su - tester -c\n<a b><$HOME;"q"><>\nto-stderr\nrc=3\nsu - tester -c\nrc=0\n')
 
 
 if __name__ == "__main__":

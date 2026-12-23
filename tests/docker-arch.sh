@@ -40,6 +40,16 @@ check_confinement() {
   return 0
 }
 
+# Run a command as another user; run_out gets its stdout and stderr, run_rc its exit status.
+# The login shell keeps root's environment and the sudo() function below out of the command.
+run_as() {
+  local user=$1 command_line
+  shift
+  printf -v command_line '%q ' "$@"
+  run_rc=0
+  run_out="$(su - "$user" -c "$command_line" 2>&1 </dev/null)" || run_rc=$?
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -116,7 +126,7 @@ fail() {
   failures=$((failures + 1))
 }
 
-pacman -Syu --noconfirm --needed python-pam kwallet-pam gnome-keyring diffutils
+pacman -Syu --noconfirm --needed python-pam kwallet-pam gnome-keyring diffutils sudo
 
 for module in /usr/lib/security/pam_kwallet5.so /usr/lib/security/pam_gnome_keyring.so; do
   if [[ ! -f "$module" ]]; then
@@ -135,6 +145,18 @@ wrong_pw="WrongPass_lightXDM_99!"
 
 useradd -m "$test_user"
 printf '%s:%s\n' "$test_user" "$right_pw" | chpasswd
+
+allow_sudo() {
+  printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$1" >"/etc/sudoers.d/$1"
+  chmod 440 "/etc/sudoers.d/$1"
+}
+allow_sudo "$test_user"
+run_as "$test_user" sudo -n true
+if visudo -c && [[ $run_rc -eq 0 ]]; then
+  pass "the machine login owner may use sudo without a password"
+else
+  fail "the machine login owner cannot use sudo without a password (rc=$run_rc): $run_out"
+fi
 
 # A real Arch install enables getty@tty1 by default; the container image does not, and install.sh
 # refuses a disabled getty@tty1 (the next boot would have no TTY1 login).
@@ -340,6 +362,12 @@ faillock --user "$test_user" --reset >/dev/null 2>&1 || true
 other_user="lightxdmother"
 useradd -m "$other_user"
 printf '%s:%s\n' "$other_user" "$right_pw" | chpasswd
+run_as "$other_user" sudo -n true
+if [[ $run_rc -ne 0 && "$run_out" == *"a password is required"* ]]; then
+  pass "the second user has no sudo right"
+else
+  fail "the second user's sudo -n true was not refused for a password (rc=$run_rc): $run_out"
+fi
 configure_gnome_session_type gnome "$test_user"
 pam_session_matrix() {
   python - "$test_user" "$other_user" "$right_pw" <<'PY'
