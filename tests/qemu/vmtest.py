@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+package> <repo> <vm-dir> <ssh-port|auto>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+zsh|desktop+fish|desktop+gpg|desktop+package> <repo> <vm-dir> <ssh-port|auto>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
@@ -12,6 +12,10 @@ With +loginmode it boots with autologin, switches to password login and checks P
 then switches back to autologin and boots again.
 With +fix it breaks the launcher, lightXDM's PAM lines and the display manager state after the first
 login, repairs them with install.sh --fix and proves the repair with the second login.
+With +zsh or +fish that shell is the user's login shell: install.sh --setup-shell auto adds the TTY1
+hook to its startup file, and --setup-shell remove and uninstall.sh must leave the user's own line there.
+With +gpg it installs with --setup-gpg auto --gpg-ssh --gpg-replace-pinentry, checks gpg-agent's SSH socket
+and display inside both sessions, and takes the setup back with --setup-gpg remove.
 With +package it copies <vm-dir>/lightxdm.pkg.tar.zst instead, installs it with pacman, sets up
 with lightxdm-install, and after the two logins runs lightxdm-update, a third login,
 sudo lightxdm-uninstall and pacman -R.
@@ -52,7 +56,8 @@ DESKTOPS = {
     "cinnamon": ("x11", ["cinnamon"], "gnome"),
     "i3": ("x11", ["i3"], "gnome"),
 }
-VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "package")
+VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg",
+               "package")
 # Keys a user presses once on the first login: LXQt asks for a default window manager before it
 # runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
 FIRST_LOGIN_KEYS = {"lxqt": "\n"}
@@ -461,7 +466,8 @@ def recovery_checks(qmp):
     # An executable ~/.wayland-session starts before startx, so this one launcher breaks X11 desktops too.
     log("recovery: replacing the session launcher with an immediate failure")
     rc, out, err = guest(
-        f"su - {USER} -c 'cat > ~/.wayland-session && chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'",
+        f"su - {USER} -s /bin/bash -c 'cat > ~/.wayland-session && chmod +x ~/.wayland-session && "
+        "rm -f ~/recovery-shell-ok'",
         timeout=20, stdin=FAILING_LAUNCHER.encode())
     check("recovery: failing launcher installed as the user", rc == 0, (out + err).strip())
     if rc != 0:
@@ -538,7 +544,7 @@ def recovery_checks(qmp):
         return
 
     # --recover removed the marker, so pause again to give --resume-autostart something to remove.
-    guest(f"su - {USER} -c ': > {marker}'", timeout=60)
+    guest(f"su - {USER} -s /bin/bash -c ': > {marker}'", timeout=60)
     before = state(launcher)
     rc, out, err = installer_as_user("--resume-autostart --dry-run")
     after = state(launcher)
@@ -714,7 +720,8 @@ def session_checks(tag, qmp, *, autologin=False):
         # startup display from inside the session so SSH passphrase prompts reach the desktop.
         env = ""
         for _ in range(6):
-            _, env, _ = ssh(f"su - {USER} -c \"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
+            _, env, _ = ssh(f"su - {USER} -s /bin/bash -c "
+                            "\"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
             if "WAYLAND_DISPLAY=" in env:
                 break
             time.sleep(5)
@@ -778,12 +785,12 @@ def session_checks(tag, qmp, *, autologin=False):
             # Later checks need a clean session.
             user_manager(f"set-environment {var}={shlex.quote(saved)}")
     # --doctor reads the user's files and the system, not the desktop session, so a plain login shell is enough.
-    rc, out, err = guest(f"su - {USER} -c '{INSTALLER} --doctor' 2>&1")
+    rc, out, err = guest(f"su - {USER} -s /bin/bash -c '{INSTALLER} --doctor' 2>&1")
     log(f"{tag}: --doctor: rc={rc}\n{out}{err}")
     summary = ((out + err).strip().splitlines() or ["no output"])[-1]
     check(f"{tag}: {tool} --doctor reports Doctor: PASS", rc == 0 and summary.startswith("Doctor: PASS"),
           f"rc={rc}, {summary}")
-    rc, out, err = guest(f"su - {USER} -c '{INSTALLER} --doctor --json'")
+    rc, out, err = guest(f"su - {USER} -s /bin/bash -c '{INSTALLER} --doctor --json'")
     try:
         report = json.loads(out)
         details = {"warn": [], "fail": []}
@@ -813,7 +820,7 @@ def guest(cmd, timeout=600, stdin=None):
 
 def installer_as_user(args, timeout=120):
     # No 2>&1: log() in lib/common.sh writes to stderr, which must stay out of the --json reports.
-    return guest(f"su - {USER} -c '{INSTALLER} {args}'", timeout=timeout)
+    return guest(f"su - {USER} -s /bin/bash -c '{INSTALLER} {args}'", timeout=timeout)
 
 
 def doctor_failures():
@@ -831,7 +838,7 @@ def doctor_failures():
 def install_as_user(args, log_name, timeout=1800):
     install_name = "lightxdm-install" if MODE == "package" else "install.sh"
     try:
-        rc, out, err = ssh(f"su - {USER} -c '{INSTALLER} {args}' 2>&1", timeout=timeout)
+        rc, out, err = ssh(f"su - {USER} -s /bin/bash -c '{INSTALLER} {args}' 2>&1", timeout=timeout)
     except subprocess.TimeoutExpired:
         rc, out, err = -1, "", f"timed out after {timeout}s"
     with open(os.path.join(RUN, log_name), "w") as f:
@@ -1099,7 +1106,8 @@ def run_vm(port_lock):
             if login1_ok and relogin(qmp, "relogin"):
                 session_checks("relogin", qmp)
         elif login1_ok and (MODE != "fix" or fix_checks()):
-            rc, out, err = ssh(f"su - {USER} -c 'mkdir -p ~/.config/lightxdm && : > ~/.config/lightxdm/session-journal'")
+            rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'mkdir -p ~/.config/lightxdm && "
+                               ": > ~/.config/lightxdm/session-journal'")
             check("session-journal marker created as the user", rc == 0, (out + err).strip())
             if reboot_and_login(qmp, "login2", autologin=autologin):
                 session_checks("login2", qmp, autologin=autologin)
@@ -1110,7 +1118,7 @@ def run_vm(port_lock):
                 check("login2: with session-journal the session launcher writes to a journal stream",
                       stdout.startswith("socket:"), f"stdout={stdout}, lightxdm journal lines={lines.strip()}")
         if MODE == "lightdm":
-            rc, out, err = ssh(f"su - {USER} -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1", timeout=600)
+            rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1", timeout=600)
             with open(os.path.join(RUN, "uninstall.log"), "w") as f:
                 f.write(out + err)
             check("uninstall.sh exits 0", rc == 0, out[-400:])
@@ -1131,7 +1139,7 @@ def run_vm(port_lock):
                                   f"sha256sum < {session_path}")
             session_sum = before.strip()
             check(f"edited ~/{session} by hand and enabled a display manager again", rc == 0, (before + err).strip())
-            rc, out, err = ssh(f"su - {USER} -c 'lightxdm-update' 2>&1", timeout=1800)
+            rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'lightxdm-update' 2>&1", timeout=1800)
             with open(os.path.join(RUN, "update-user-changes.log"), "w") as f:
                 f.write(out + err)
             _, after, _ = ssh(f"sha256sum < {session_path}")
@@ -1152,7 +1160,7 @@ def run_vm(port_lock):
             check("removing lightXDM's lines by hand leaves /etc/pam.d/login as util-linux ships it", rc == 0,
                   (out + err).strip())
             for attempt in ("hand-edit", "hand-edit-after-merge"):
-                rc, out, err = ssh(f"su - {USER} -c 'lightxdm-update' 2>&1", timeout=1800)
+                rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'lightxdm-update' 2>&1", timeout=1800)
                 with open(os.path.join(RUN, f"update-{attempt}.log"), "w") as f:
                     f.write(out + err)
                 _, lines, _ = ssh("grep -cE 'pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
@@ -1168,7 +1176,8 @@ def run_vm(port_lock):
                     # The command the note names puts lightXDM's PAM lines back and changes nothing else.
                     choices = f"/home/{USER}/.local/state/lightxdm/install-choices"
                     _, choices_before, _ = ssh(f"sha256sum < {choices}")
-                    rc, out, err = ssh(f"su - {USER} -c 'lightxdm-install --pam-only --de {TARGET}' 2>&1", timeout=600)
+                    rc, out, err = ssh(f"su - {USER} -s /bin/bash -c "
+                                       f"'lightxdm-install --pam-only --de {TARGET}' 2>&1", timeout=600)
                     with open(os.path.join(RUN, "pam-only.log"), "w") as f:
                         f.write(out + err)
                     _, lines, _ = ssh("grep -cE '^(auth|session) +optional +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
@@ -1195,7 +1204,7 @@ def run_vm(port_lock):
                                    f" >> /var/log/pacman.log && {login_stock}")
                 check("a simulated .pacnew merge left /etc/pam.d/login as util-linux ships it", rc == 0,
                       (out + err).strip())
-                rc, out, err = ssh(f"su - {USER} -c 'lightxdm-update' 2>&1", timeout=1800)
+                rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'lightxdm-update' 2>&1", timeout=1800)
                 with open(os.path.join(RUN, "update.log"), "w") as f:
                     f.write(out + err)
                 check("lightxdm-update reruns the saved choices",
@@ -1216,7 +1225,7 @@ def run_vm(port_lock):
                       (out + err).strip())
             if reboot_and_login(qmp, "login3"):
                 session_checks("login3", qmp)
-            rc, out, err = ssh(f"su - {USER} -c 'sudo lightxdm-uninstall' 2>&1", timeout=600)
+            rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'sudo lightxdm-uninstall' 2>&1", timeout=600)
             with open(os.path.join(RUN, "uninstall.log"), "w") as f:
                 f.write(out + err)
             check("sudo lightxdm-uninstall exits 0", rc == 0, out[-400:])

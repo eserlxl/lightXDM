@@ -13,7 +13,7 @@ JOBS="${LIGHTXDM_VM_JOBS:-2}"
 
 usage() {
   cat <<EOF
-Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|package) ...]   (default: plasma xfce)
+Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|zsh|fish|gpg|package) ...]   (default: plasma xfce)
 
 Builds an Arch Linux VM image in Docker (once per package set), then for each desktop boots a
 VM, runs install.sh --de <desktop> as a test user, reboots, types the password at the TTY1
@@ -25,6 +25,9 @@ An argument <desktop>+lightdm checks that install.sh disables LightDM and uninst
 An argument <desktop>+relogin logs out and back in on TTY1 in the same boot instead of rebooting for the second login.
 An argument <desktop>+recovery installs with autologin, makes the session crash at once, and checks that TTY1 auto-start pauses, the TTY1 shell works, --doctor and --session-log report the crash, and --recover and --resume-autostart bring the desktop back.
 An argument <desktop>+fix breaks the launcher, the PAM lines and the display manager state after the first login, repairs them with install.sh --fix and checks the second login.
+An argument <desktop>+zsh makes zsh the test user's login shell, installs with --setup-shell auto and checks that both logins start the desktop through ~/.zprofile and that --setup-shell remove and uninstall.sh leave the user's own line.
+An argument <desktop>+fish does the same with fish and ~/.config/fish/config.fish.
+An argument <desktop>+gpg installs with --setup-gpg auto --gpg-ssh --gpg-replace-pinentry, checks gpg-agent's SSH socket and display in both sessions and that --setup-gpg remove restores the user's line.
 An argument <desktop>+package builds the lightxdm package from the tracked files with aurgen (in a temporary
 clone, so aur/ stays untouched; needs aurgen and makepkg), installs it with pacman, sets up with
 lightxdm-install, checks both logins, runs lightxdm-update and a third login, then sudo
@@ -51,7 +54,7 @@ is_desktop() {
 
 is_mode() {
   case "$1" in
-    autologin | loginmode | lightdm | relogin | recovery | fix | package) return 0 ;;
+    autologin | loginmode | lightdm | relogin | recovery | fix | zsh | fish | gpg | package) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -200,9 +203,10 @@ pkgs="$(
   # shellcheck source=install.sh disable=SC1091
   source "$REPO_ROOT/install.sh"
   for de in "${desktops[@]}"; do
-    if [[ "${de#*+}" == lightdm ]]; then
-      printf '%s\n' lightdm lightdm-gtk-greeter
-    fi
+    case "${de#*+}" in
+      lightdm) printf '%s\n' lightdm lightdm-gtk-greeter ;;
+      zsh | fish) printf '%s\n' "${de#*+}" ;;
+    esac
     de="${de%+*}"
     for part in ${de/:/ }; do list_packages "$part"; done
   done | sort -u | tr '\n' ' '

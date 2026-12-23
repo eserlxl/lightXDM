@@ -149,7 +149,7 @@ def _doctor_report(desktop):
 
 def _doctor_reply(cmd, desktop):
     """Answer the prose and the --json --doctor command as a healthy guest does."""
-    prefix = f"su - {vmtest.USER} -c '{vmtest.INSTALLER} --doctor"
+    prefix = f"su - {vmtest.USER} -s /bin/bash -c '{vmtest.INSTALLER} --doctor"
     report = _doctor_report(desktop)
     if cmd == f"{prefix}' 2>&1":
         return (0, f"Autologin: ok\nKeymap: WARN (no console keymap)\n{report['summary']}\n", "")
@@ -168,7 +168,7 @@ def _failed_doctor(desktop, *names):
 
 
 def _as_user(args):
-    return f"su - tester -c 'bash /home/tester/lightXDM/install.sh {args}'"
+    return f"su - tester -s /bin/bash -c 'bash /home/tester/lightXDM/install.sh {args}'"
 
 
 class _LaneGuest:
@@ -259,7 +259,7 @@ def _recovery_guest(answers=None):
         _as_user("--recover --dry-run"): (
             0, f"Recovering lightXDM home session for de={desktop} (dry run; no files changed)\n", ""),
         "cmp /home/tester/lightXDM/dotfiles/": compare_launcher,
-        f"su - tester -c ': > {marker}'": pause,
+        f"su - tester -s /bin/bash -c ': > {marker}'": pause,
     }, answers)
     guest.state = state
     return guest
@@ -399,7 +399,7 @@ class SpecAndArgParsingTests(unittest.TestCase):
 
     def test_parse_spec_upgrade_and_modes(self):
         self.assertEqual(vmtest.parse_spec("xfce:plasma"), ("xfce", "plasma", ""))
-        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "package"):
+        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg", "package"):
             with self.subTest(mode=mode):
                 self.assertEqual(vmtest.parse_spec(f"plasma+{mode}"), (None, "plasma", mode))
                 self.assertEqual(vmtest.parse_spec(f"xfce:plasma+{mode}"), ("xfce", "plasma", mode))
@@ -501,7 +501,7 @@ class RegistryParityTests(unittest.TestCase):
         sh_desktops = self._parse_qemu_arch_case("is_desktop")
         sh_modes = self._parse_qemu_arch_case("is_mode")
         self.assertEqual(len(sh_desktops), 9)
-        self.assertEqual(len(sh_modes), 7)
+        self.assertEqual(len(sh_modes), 10)
         self.assertEqual(set(vmtest.DESKTOPS.keys()), sh_desktops)
         self.assertEqual({m for m in vmtest.VALID_MODES if m}, sh_modes)
 
@@ -515,6 +515,11 @@ class RegistryParityTests(unittest.TestCase):
             self.assertIn(desktop, vmtest.DESKTOPS)
             self.assertIsInstance(keys, str)
         self.assertEqual(vmtest.FIRST_LOGIN_KEYS, {"lxqt": "\n"})
+
+    def test_su_calls_name_bash_for_any_login_shell(self):
+        with open(vmtest.__file__, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(re.findall(r"su - (?!\{\w+\} -s /bin/bash -c ).{0,30}", text), [])
 
     def test_keyring_collection(self):
         vmtest.configure(vmtest.parse_args(["plasma", "/r", "/v", "2231"]))
@@ -1487,7 +1492,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         log = (f"Session log: journalctl -t lightxdm (window A..B, anchored on {marker}, crash window 30s)\n",
                f"2026-12-23T12:00:00+00:00 vm lightxdm[812]: {vmtest.RECOVERY_PROBE}\n")
         report = json.loads(_failed_doctor("gnome", "Session command", "Auto-start pause")[1])
-        resume, pause = _as_user("--resume-autostart"), f"su - tester -c ': > {marker}'"
+        resume, pause = _as_user("--resume-autostart"), f"su - tester -s /bin/bash -c ': > {marker}'"
 
         def nth(key, turn, wrong):
             """Answer call number turn of key with wrong(guest); the stand-in answers the others."""
@@ -2342,7 +2347,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
 
     def test_main_loginmode_boots_with_autologin_password_then_autologin(self):
-        installer = "su - tester -c 'bash /home/tester/lightXDM/install.sh "
+        installer = "su - tester -s /bin/bash -c 'bash /home/tester/lightXDM/install.sh "
         for desktop, module, option, collection in (
             ("xfce", "pam_gnome_keyring.so", "auto_start", "login"),
             ("plasma", "pam_kwallet5.so", "force_run", "kdewallet"),
@@ -2521,7 +2526,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 if state["install_count"] == 1:
                     return (0, "==> After install, run: lightxdm-install\n", "")
                 return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
-            if "su - tester -c 'lightxdm-install --de gnome'" in cmd:
+            if "su - tester -s /bin/bash -c 'lightxdm-install --de gnome'" in cmd:
                 return (0, "installed\n", "")
             if cmd == "stat -c %a /home/tester/.wayland-session":
                 return (0, "755\n", "")
@@ -2539,7 +2544,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 return (0, "", "")
             if "sha256sum < /home/tester/.wayland-session" in cmd:
                 return (0, "deadbeef  -\n", "")
-            if "su - tester -c 'lightxdm-update'" in cmd:
+            if "su - tester -s /bin/bash -c 'lightxdm-update'" in cmd:
                 state["update_count"] += 1
                 if state["update_count"] == 1:
                     return (
@@ -2623,7 +2628,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             cmds_abort.append(cmd)
             if cmd == "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1":
                 return (0, "==> After install, run: lightxdm-install\n==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
-            if "su - tester -c 'lightxdm-install --de xfce'" in cmd:
+            if "su - tester -s /bin/bash -c 'lightxdm-install --de xfce'" in cmd:
                 return (1, "xfce pkg install failed", "")
             return (0, "", "")
 
@@ -2670,7 +2675,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 return (0, "", "")
             if "sha256sum < /home/tester/.wayland-session" in cmd:
                 return (0, "deadbeef  -\n", "")
-            if "su - tester -c 'lightxdm-update'" in cmd:
+            if "su - tester -s /bin/bash -c 'lightxdm-update'" in cmd:
                 state["update_count"] += 1
                 if state["update_count"] == 1:
                     return (
@@ -2723,8 +2728,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(rc_ok, 0)
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_ok))
-        self.assertIn("su - tester -c 'lightxdm-install --de xfce' 2>&1", cmds_ok)
-        self.assertIn("su - tester -c 'lightxdm-install --de plasma' 2>&1", cmds_ok)
+        self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de xfce' 2>&1", cmds_ok)
+        self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de plasma' 2>&1", cmds_ok)
         self.assertIn("PASS: xfce:plasma+package: lightxdm-install --de xfce exits 0", vmtest.results)
         self.assertIn("PASS: xfce:plasma+package: lightxdm-install --de plasma exits 0", vmtest.results)
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install-xfce.log")))

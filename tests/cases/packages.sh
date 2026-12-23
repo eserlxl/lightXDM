@@ -2168,6 +2168,31 @@ EOF
     fail "qemu-arch.sh resolves relative VM directory mounts"
   fi
 
+  # The stub guest writes no result for a +mode spec, so those runs exit 1: only the image is judged. The plain run
+  # comes last, so that the image is current for +gpg here and for the contention row below.
+  local mode_spec
+  local -a mode_pkgs=()
+  set +e
+  for mode_spec in xfce+zsh xfce+fish xfce; do
+    "${wrapper[@]}" "$mode_spec" >/dev/null 2>&1
+    mode_pkgs+=(" $(<"$qemu_rebuild_vm/pkgs.txt") ")
+  done
+  rm -f "$qemu_rebuild_log"
+  output="$("${wrapper[@]}" xfce+gpg 2>&1)"
+  set -e
+  if [[ "${mode_pkgs[0]}" == *" zsh "* && "${mode_pkgs[0]}" != *" fish "* &&
+    "${mode_pkgs[1]}" == *" fish "* && "${mode_pkgs[1]}" != *" zsh "* &&
+    "${mode_pkgs[2]}" != *" zsh "* && "${mode_pkgs[2]}" != *" fish "* ]]; then
+    pass "qemu-arch.sh adds zsh or fish to the image only for +zsh or +fish"
+  else
+    fail "qemu-arch.sh adds zsh or fish to the image only for +zsh or +fish (zsh=${mode_pkgs[0]}, fish=${mode_pkgs[1]}, plain=${mode_pkgs[2]})"
+  fi
+  if [[ "$output" == *"Testing xfce+gpg "* && ! -e "$qemu_rebuild_log" ]]; then
+    pass "qemu-arch.sh +gpg reuses the image of the plain desktop"
+  else
+    fail "qemu-arch.sh +gpg reuses the image of the plain desktop (output=$output)"
+  fi
+
   # Start a second wrapper at the first one's final result read, after its VM jobs have exited.
   cat >"$qemu_rebuild_bin/grep" <<'EOF'
 #!/usr/bin/env bash
@@ -2775,7 +2800,7 @@ fi
 
 qemu_spec_ok=1
 qemu_spec_report=""
-for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery xfce:plasma+fix; do
+for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery xfce:plasma+fix xfce:plasma+zsh xfce:plasma+fish xfce:plasma+gpg; do
   set +e
   spec_out="$("${strict_int_env[@]}" bash "$REPO_ROOT/tests/qemu-arch.sh" "$valid_spec" 2>&1)"
   spec_rc=$?
