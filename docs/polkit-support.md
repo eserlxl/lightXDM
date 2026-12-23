@@ -1,6 +1,6 @@
 # Polkit Integration for lightXDM
 
-This document explains how `lightXDM` integrates with Polkit to provide support for USB auto-mounting, power management, and session actions (like reboot, suspend, logout) without needing a display manager.
+This document explains how `lightXDM` integrates with Polkit to provide support for USB mounting, power management, and session actions (like reboot, suspend, logout) without needing a display manager.
 
 For desktop power controls, see [systemd's default policy](#-power-actions-use-systemds-defaults) and [how to verify power-off authorization in your session](#-verifying-that-it-works).
 
@@ -16,7 +16,7 @@ Polkit (PolicyKit) is a framework for defining and handling **authorization** fo
 
 ...these actions are controlled by `polkit` rules.
 
-Without a display manager nothing else starts the desktop's authentication agent, so lightXDM makes sure one runs; power actions are allowed by systemd's own policy in an active local session, so lightXDM installs no Polkit rule.
+Most desktops start their own authentication agent; lightXDM installs the missing package and starts `polkit-gnome` on XFCE and i3, which start none. Power actions are allowed by systemd's own policy in an active local session, so lightXDM installs no Polkit rule.
 
 ---
 
@@ -50,11 +50,13 @@ fi
 
 Desktop environments such as KDE Plasma, GNOME, LXQt, LXDE, MATE, Cinnamon, and Budgie start their own polkit agent automatically and do not require a manual launch in `~/.xinitrc`.
 
+A custom X11 template starts `polkit-gnome` the same way when it is installed. A custom Wayland template starts no agent: install `polkit-gnome` and start it from the compositor, for example with `exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1` in Sway's config.
+
 ---
 
 ## ✅ Verifying That It Works
 
-* Plug in a USB drive — it should mount without password prompts.
+* Open a plugged-in USB drive in the file manager (or run `udisksctl mount -b /dev/sdX1`) — it should mount without a password prompt.
 * Click shutdown or suspend from the KDE application launcher — it should work instantly.
 * Run `pkcheck --action-id org.freedesktop.login1.power-off --process $$` in a terminal of the session — it exits 0 without printing anything when power-off is allowed.
 * Run `bash install.sh --verify-session` (or `--verify-session --json`) in the session — it runs the same `pkcheck` call and reports it as the `Power-off` check.
@@ -81,7 +83,7 @@ These provide the Polkit backend and the authentication dialog for your desktop.
 
 | Feature        | Enabled By                          |
 | -------------- | ----------------------------------- |
-| USB automount  | `udisks2` defaults + polkit agent   |
+| USB mounting   | `udisks2` defaults                  |
 | Reboot/Suspend/Hibernate | systemd's `login1` defaults |
 | Brightness     | `UPower` defaults                   |
 | GUI prompt     | polkit-kde-agent (Plasma), lxqt-policykit (LXQt), polkit-gnome (XFCE, i3), the desktop's own agent (GNOME, Cinnamon, Budgie, LXDE, MATE) |
