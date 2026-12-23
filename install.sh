@@ -802,7 +802,7 @@ Options:
   --non-interactive require --de and fail instead of prompting for sudo credentials
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
                     (a custom id uses the shared X11 startup unless --wayland is used)
-  --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and first DesktopNames entry
+  --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and all its DesktopNames entries, joined with colons
                     (infers Wayland for wayland-sessions; derives the id from the entry filename unless --de is given;
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,

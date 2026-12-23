@@ -884,8 +884,9 @@ needs_gnome_session_type() (
     template="$(xinitrc_template "$id" 2>/dev/null)" || return 1
   fi
   [[ "${template##*/}" == .wayland-session-* && -f "$template" && -r "$template" ]] || return 1
-  # An imported DesktopNames value can identify GNOME even when Exec names a session wrapper.
-  if grep -Eq '^export XDG_CURRENT_DESKTOP=(GNOME|GNOME-Classic)$' "$template"; then
+  # The first imported DesktopNames value can identify GNOME even when Exec names a session wrapper.
+  # printf %q writes $'...' around a later name with a control character, or a non-ASCII one under the C locale.
+  if grep -Eq "^export XDG_CURRENT_DESKTOP=(\\\$')?(GNOME|GNOME-Classic)(:.*)?\$" "$template"; then
     return 0
   fi
   session_line="$(template_session_exec "$template")" || return 1

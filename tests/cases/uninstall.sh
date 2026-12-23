@@ -2321,8 +2321,10 @@ if xfce_agent_kept "$gpg_spec_openssh"; then
 else
   fail "XFCE with the OpenSSH fallback socket ($(xfce_agent_diag))"
 fi
-xfce_helper_out="$(run_gpg_spec_helper XDG_CURRENT_DESKTOP=XFCE SSH_AUTH_SOCK="$gpg_spec_existing")" || :
-if [[ "$xfce_helper_out" == "$gpg_spec_existing|<unset>|" ]]; then
+# An imported session can name more desktops after XFCE. One more line in the log: the stand-in started.
+xfce_children="$(wc -l <"$gpg_launch_log.children")"
+xfce_helper_out="$(run_gpg_spec_helper XDG_CURRENT_DESKTOP=XFCE:Other SSH_AUTH_SOCK="$gpg_spec_existing")" || :
+if [[ "$xfce_helper_out" == "$gpg_spec_existing|<unset>|" && "$(wc -l <"$gpg_launch_log.children")" -eq $((xfce_children + 1)) ]]; then
   pass ".gpg-agent-gnome leaves no variable of its own behind on XFCE"
 else
   fail ".gpg-agent-gnome variables on XFCE ($xfce_helper_out)"

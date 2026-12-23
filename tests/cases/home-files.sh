@@ -2063,6 +2063,7 @@ check_gnome_session_import() (
   listing="$(run_isess_cmd --list-sessions)" && [[ "$listing" == *"--install-session $entry --wayland"* ]] || return 1
   run_isess_cmd --install-session gnome || return 1
   grep -Fxq 'de=gnome-custom' "$choices" && grep -Fxq "exec $launch" "$isess_home/.wayland-session" &&
+    grep -Fxq 'export XDG_CURRENT_DESKTOP=GNOME-Classic:GNOME' "$isess_home/.wayland-session" &&
     grep -Fxq "$gnome_marker" "$login" && grep -Fxq "$PAM_GNOME_KEYRING_SESSION" "$login" || return 1
 
   reset_isess_fixture
@@ -2106,6 +2107,40 @@ if is_gnome_out="$(check_gnome_session_import 2>&1)"; then
   pass "GNOME imports preserve the variant command and owner-only Wayland PAM registration across update and repair without a keyring"
 else
   fail "GNOME session import: $is_gnome_out"
+fi
+
+# Only the first desktop name decides. Exec=sway leaves the PAM requirement to the names: a live import reads
+# the entry's and stops at the missing login file before it writes a template, later runs read the template's.
+check_gnome_desktop_names() (
+  local isess_wl="$isess_dir/gnome-names/wayland-sessions" row names exported gnome out login="$isess_etc/pam.d/login"
+  local entry="$isess_wl/gnome.desktop" template="$isess_home/.config/lightxdm/.wayland-session-work"
+  mkdir -p "$isess_wl"
+  printf '[Desktop Entry]\nExec=gnome-session\nDesktopNames=GNOME;Other;\n' >"$entry"
+  out="$(run_isess_cmd --list-sessions)" &&
+    [[ "$out"$'\n' == *"; built-in: --de gnome; desktop: GNOME:Other"$'\n'* ]] || { echo "built-in id: $out"; return 1; }
+  for row in 'GNOME-Classic;GNOME;|GNOME-Classic:GNOME|1' 'GNOME;Other|GNOME:Other|1' 'GNOME-Classic;|GNOME-Classic|1' \
+    'Other;GNOME;|Other:GNOME|0' 'GNOME-Classics;GNOME;|GNOME-Classics:GNOME|0' \
+    $'GNOME;a\tb;'"|\$'GNOME:a\\tb'|1"; do
+    IFS='|' read -r names exported gnome <<<"$row"
+    reset_isess_fixture
+    rm "$login"
+    printf '[Desktop Entry]\nExec=sway\nDesktopNames=%s\n' "$names" >"$entry"
+    if [[ $gnome -eq 1 ]]; then
+      ! out="$(run_isess_cmd --install-session "$entry" --de work --no-keyring 2>&1)" &&
+        [[ "$out" == *"$login"* && ! -e "$template" ]] && run_isess_cmd --init-template --from-session "$entry" --de work
+    else
+      out="$(run_isess_cmd --install-session "$entry" --de work --no-keyring 2>&1)"
+    fi || { echo "$names, entry: $out"; return 1; }
+    grep -Fxq "export XDG_CURRENT_DESKTOP=$exported" "$template" || { echo "$names: $(<"$template")"; return 1; }
+    printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
+    out="$(run_isess_cmd --de work --no-packages --no-keyring --dry-run)" &&
+      [[ "$(grep -Fc "$gnome_marker" <<<"$out")" == "$gnome" ]] || { echo "$names, template: $out"; return 1; }
+  done
+)
+if is_names_out="$(check_gnome_desktop_names 2>&1)"; then
+  pass "a custom session exports every DesktopNames entry, and only the first one decides the built-in GNOME id and PAM registration"
+else
+  fail "session desktop names: $is_names_out"
 fi
 
 is_ok=1

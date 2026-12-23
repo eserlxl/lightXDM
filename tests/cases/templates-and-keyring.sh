@@ -1994,7 +1994,7 @@ for unsafe_init_case in lightxdm-link config-link lightxdm-file; do
 done
 rm -rf "$unsafe_init_home" "$unsafe_init_target"
 
-# --from-session imports only [Desktop Entry], retaining literal arguments and the first desktop name.
+# --from-session imports only [Desktop Entry], retaining literal arguments and every desktop name.
 init_session_home="$TMP_DIR/init_session_home"
 mkdir -p "$init_session_home"
 init_session_entry="$TMP_DIR/import.desktop"
@@ -2004,7 +2004,7 @@ DesktopNames=Outside;
 [Desktop Entry]
 Name=Openbox
 Exec=openbox-session --config-file "session config" "$HOME;$(false)"
-DesktopNames=Openbox;Ignored;
+DesktopNames=Openbox;LXDE;
 [Desktop Action Other]
 Exec=ignored\command %f
 DesktopNames=Ignored;
@@ -2019,16 +2019,16 @@ init_session_template="$init_session_home/.config/lightxdm/.xinitrc-imported-wm"
 if [[ $status -eq 0 && "$(stat -c '%a' "$init_session_template" 2>/dev/null)" == 755 && ! -s "$STUB_LOG" ]] &&
   grep -Fxq 'exec openbox-session --config-file session\ config \$HOME\;\$\(false\)' "$init_session_template" &&
   grep -Fxq 'export DESKTOP_SESSION=imported-wm' "$init_session_template" &&
-  grep -Fxq 'export XDG_CURRENT_DESKTOP=Openbox' "$init_session_template" &&
+  grep -Fxq 'export XDG_CURRENT_DESKTOP=Openbox:LXDE' "$init_session_template" &&
   grep -Fxq 'export XDG_SESSION_TYPE=x11' "$init_session_template" &&
   grep -Fq 'dbus-update-activation-environment --systemd' "$init_session_template"; then
-  pass "--from-session imports the session command, literal arguments and first DesktopNames from [Desktop Entry]"
+  pass "--from-session imports the session command, literal arguments and all DesktopNames from [Desktop Entry]"
 else
   fail "init from session (status=$status, output=$output)"
 fi
 
 # Wayland entries can name a command and desktop independently of the custom id.
-printf '%s\n' '[Desktop Entry]' 'Exec=Hyprland' 'DesktopNames=Hyprland Desktop;Ignored;' >"$init_session_entry"
+printf '%s\n' '[Desktop Entry]' 'Exec=Hyprland' 'DesktopNames=Hyprland Desktop;wlroots;' >"$init_session_entry"
 set +e
 output="$(HOME="$init_session_home" PATH="$sudo_pw_dir:$PATH" bash "$REPO_ROOT/install.sh" --init-template --wayland --de hyprland --from-session "$init_session_entry" 2>&1)"
 status=$?
@@ -2037,7 +2037,7 @@ init_session_wayland="$init_session_home/.config/lightxdm/.wayland-session-hyprl
 if [[ $status -eq 0 && "$(stat -c '%a' "$init_session_wayland" 2>/dev/null)" == 755 && ! -s "$STUB_LOG" ]] &&
   grep -Fxq 'exec Hyprland' "$init_session_wayland" &&
   grep -Fxq 'export DESKTOP_SESSION=hyprland' "$init_session_wayland" &&
-  grep -Fxq 'export XDG_CURRENT_DESKTOP=Hyprland\ Desktop' "$init_session_wayland" &&
+  grep -Fxq 'export XDG_CURRENT_DESKTOP=Hyprland\ Desktop:wlroots' "$init_session_wayland" &&
   grep -Fxq 'export XDG_SESSION_TYPE=wayland' "$init_session_wayland"; then
   pass "--from-session initializes a custom Wayland template from its entry"
 else

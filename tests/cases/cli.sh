@@ -271,7 +271,7 @@ full_ls_out="$(HOME="$ls_dir/home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_RO
 full_ls_rc=$?
 set -e
 if [[ $full_ls_rc -ne 0 || -s "$STUB_LOG" || -e "$ls_dir/home/.config" ]] ||
-  [[ "$full_ls_out" != *"[x11] Openbox ($ls_dir/root/usr/share/xsessions/openbox.desktop) — ready; desktop: OPENBOX"* ||
+  [[ "$full_ls_out" != *"[x11] Openbox ($ls_dir/root/usr/share/xsessions/openbox.desktop) — ready; desktop: OPENBOX:LXDE"$'\n'* ||
     "$full_ls_out" != *"--init-template --de openbox --from-session $ls_dir/root/usr/share/xsessions/openbox.desktop"* ||
     "$full_ls_out" != *"[x11] i3 ($ls_dir/root/usr/share/xsessions/I3.desktop) — ready; built-in: --de i3"* ||
     "$full_ls_out" != *"--init-template --de i3-custom --from-session $ls_dir/root/usr/share/xsessions/I3.desktop"* ||
@@ -313,7 +313,7 @@ nx_ob_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.d
 nx_gnome_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/gnome.desktop\"" <<<"$nx_ls_json" || true)"
 nx_sway_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$nx_ls_json" || true)"
 if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
-  "$nx_ob_lines" != *"— unavailable (missing command: startx (xorg-xinit)); desktop: OPENBOX"* ||
+  "$nx_ob_lines" != *"— unavailable (missing command: startx (xorg-xinit)); desktop: OPENBOX:LXDE"* ||
   "$nx_ob_lines" == *"  init: "* || "$nx_ob_lines" == *"  install: "* ||
   "$nx_i3_lines" != *"— unavailable (missing command: startx (xorg-xinit)); built-in: --de i3"$'\n'"  install: "*"install.sh --de i3" ||
   "$nx_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — unavailable (missing command: /usr/bin/missing-helper)"* ||
@@ -479,7 +479,7 @@ else
   set -e
   if [[ $ob_init_rc -ne 0 || $hy_init_rc -ne 0 ]] ||
     ! grep -Fq 'exec openbox --startup hello\ world' "$ls_dir/home/.config/lightxdm/.xinitrc-openbox" ||
-    ! grep -Fq 'export XDG_CURRENT_DESKTOP=OPENBOX' "$ls_dir/home/.config/lightxdm/.xinitrc-openbox" ||
+    ! grep -Fxq 'export XDG_CURRENT_DESKTOP=OPENBOX:LXDE' "$ls_dir/home/.config/lightxdm/.xinitrc-openbox" ||
     ! grep -Fq 'export XDG_CURRENT_DESKTOP=Hyprland' "$ls_dir/home/.config/lightxdm/.wayland-session-my-hypr" ||
     ! grep -Fq 'exec hyprland' "$ls_dir/home/.config/lightxdm/.wayland-session-my-hypr"; then
     ls_report+=" [roundtrip init failed: ob=$ob_init_rc hy=$hy_init_rc]"
@@ -714,7 +714,7 @@ assert badf["error"] and badf["suggested_init_command"] is None and badf["sugges
 
 mw = by_file[os.path.join(ls_dir, "user_w/my-way.desktop")]
 assert mw["session_type"] == "wayland" and mw["scope"] == "user"
-assert mw["name"] == 'My "Way" Session' and mw["desktop_names"] == "MyWay"
+assert mw["name"] == 'My "Way" Session' and mw["desktop_names"] == "MyWay:WL"
 assert mw["template_path"] == os.path.join(ls_home, ".config/lightxdm/.wayland-session-my-way")
 assert mw["template_exists"] is True
 assert mw["suggested_init_command"] is None and "--wayland" in mw["suggested_install_command"]

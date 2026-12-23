@@ -40,7 +40,7 @@ fi
 
 # xfce4-session drops SSH_AUTH_SOCK and starts its own ssh-agent unless SSH_AGENT_PID names a live process.
 # It stops gpg-agent while it starts, so name an idle stand-in that ends with the session instead.
-if [[ "${XDG_CURRENT_DESKTOP:-}" == XFCE && -S "${SSH_AUTH_SOCK:-}" && -z "${SSH_AGENT_PID:-}" ]]; then
+if [[ "${XDG_CURRENT_DESKTOP:-}" == XFCE* && -S "${SSH_AUTH_SOCK:-}" && -z "${SSH_AGENT_PID:-}" ]]; then
   # The death signal misses a session that ended before it was set, so the stand-in then checks its parent.
   # shellcheck disable=SC2016  # Expand inside the child shell.
   setpriv --pdeathsig KILL bash -c '[[ $PPID -eq $1 ]] && exec sleep infinity' _ "$$" </dev/null >/dev/null 2>&1 &

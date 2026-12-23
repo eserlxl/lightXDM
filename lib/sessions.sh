@@ -123,7 +123,9 @@ parse_desktop_session_entry() {
           [[ -n "$SESSION_ENTRY_ERROR" ]] || SESSION_ENTRY_ERROR="Invalid DesktopNames in [Desktop Entry]: $entry"
         else
           desktop_seen=1
-          SESSION_ENTRY_DESKTOP="${value%%;*}"
+          # A display manager exports every name, and applications and portals may know only a later one.
+          value="${value%;}"
+          SESSION_ENTRY_DESKTOP="${value//;/:}"
         fi
         ;;
     esac
@@ -254,7 +256,7 @@ builtin_session_entry_id() {
   is_builtin_de_id "$name" || return 1
   if [[ "$2:$name" == wayland:gnome ]]; then
     [[ ( "$SESSION_ENTRY_EXEC_LINE" == 'exec gnome-session' || "$SESSION_ENTRY_EXEC_LINE" == 'exec /usr/bin/gnome-session' ) &&
-      ( -z "$SESSION_ENTRY_DESKTOP" || "$SESSION_ENTRY_DESKTOP" == GNOME ) ]] || return 1
+      ( -z "$SESSION_ENTRY_DESKTOP" || "${SESSION_ENTRY_DESKTOP%%:*}" == GNOME ) ]] || return 1
   fi
   printf '%s\n' "$name"
 }
@@ -1257,7 +1259,7 @@ prepare_install_session() {
       return 1
     fi
     if [[ $is_wl -eq 1 ]]; then
-      if [[ "$SESSION_ENTRY_DESKTOP" == GNOME || "$SESSION_ENTRY_DESKTOP" == GNOME-Classic ]] || starts_gnome_session "$exec_line"; then
+      if [[ "${SESSION_ENTRY_DESKTOP%%:*}" == GNOME || "${SESSION_ENTRY_DESKTOP%%:*}" == GNOME-Classic ]] || starts_gnome_session "$exec_line"; then
         # shellcheck disable=SC2034  # read by needs_gnome_session_type in lib/pam.sh
         INSTALL_SESSION_GNOME_TEMPLATE="$dest"
       fi
