@@ -22,7 +22,8 @@ any `SKIP`, and it passes with `SKIP=0` only on an Arch Linux host set up like t
 regular non-root user from a full git clone (a shallow clone skips the template-history and clone
 checks; `git fetch --unshallow` fixes it); install `git`, `shellcheck`, `python`, `zsh`, `fish`,
 `bubblewrap` and `tzdata`; enable `tr_TR.UTF-8 UTF-8` in `/etc/locale.gen` and run `locale-gen`;
-allow unprivileged user namespaces (`unshare -r true` must succeed); keep `/dev/full`; and keep the
+allow unprivileged user namespaces (`unshare -r true` must succeed); keep `/dev/full`; give the user
+read and write access to `/dev/kvm` (two Python unit tests skip without it); and keep the
 standard Arch layout (`/` not writable by the user, `/bin` a symlink to `usr/bin` owned by root,
 `/root` not searchable and `/etc/shadow` not readable by the user). `lint.sh` runs `zsh -n` and
 `fish --no-execute` on the completions only when those shells are installed and checks
