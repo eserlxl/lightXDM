@@ -2177,6 +2177,112 @@ else
   fail ".bash_profile autostart-delay timeout (status=$status, log=$actual_log, output=$output, elapsed_us=$profile_delay_elapsed, start_s=$profile_delay_start_s, end_s=$profile_delay_end_s, recorded=${recorded_lines[*]:-}, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
+# On a real terminal Ctrl-C, Ctrl-Z, Ctrl-\ and an arrow key are key presses too: they open the shell with its rc file
+# loaded, nothing left on the command line and the terminal's own keys working again.
+for delay_keys_shell in bash zsh fish; do
+  delay_keys_name="$delay_keys_shell TTY1 hook takes Ctrl-C, Ctrl-Z, Ctrl-\\ and Up as the autostart-delay key on a terminal"
+  if ! command -v python3 >/dev/null 2>&1 || ! command -v "$delay_keys_shell" >/dev/null 2>&1; then
+    skip "$delay_keys_name (python3 or $delay_keys_shell missing)"
+    continue
+  fi
+  delay_keys_home="$TMP_DIR/delay_keys/$delay_keys_shell"
+  # The empty folders keep a first fish start from generating completions in the background.
+  mkdir -p "$delay_keys_home/bin" "$delay_keys_home/.config/lightxdm" "$delay_keys_home/.config/fish" \
+    "$delay_keys_home/.cache/fish/generated_completions" "$delay_keys_home/.local/share/fish/generated_completions"
+  printf '#!/bin/sh\necho /dev/tty1\n' >"$delay_keys_home/bin/tty"
+  # shellcheck disable=SC2016  # expanded by the stand-in
+  printf '#!/bin/sh\necho "desktop-started $(stty -a | grep -o "intr = [^;]*")"\n' >"$delay_keys_home/bin/startx"
+  chmod +x "$delay_keys_home/bin/tty" "$delay_keys_home/bin/startx"
+  delay_keys_ok=1
+  case "$delay_keys_shell" in
+    bash)
+      cp "$HERMETIC_BASH_PROFILE" "$delay_keys_home/.bash_profile"
+      printf "PS1='rc-prompt> '\n" >"$delay_keys_home/.bashrc"
+      delay_keys_argv=(bash --noprofile --rcfile "$delay_keys_home/.bash_profile" -i)
+      ;;
+    zsh)
+      bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$delay_keys_home/snippet" &&
+        copy_without_host_cmdline "$delay_keys_home/snippet" "$delay_keys_home/.zprofile" || delay_keys_ok=0
+      printf "PROMPT='rc-prompt> '\n" >"$delay_keys_home/.zshrc"
+      delay_keys_argv=(zsh -d -l -i)
+      ;;
+    fish)
+      bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$delay_keys_home/snippet" &&
+        copy_without_host_cmdline "$delay_keys_home/snippet" "$delay_keys_home/.config/fish/config.fish" || delay_keys_ok=0
+      printf "\nfunction fish_prompt; echo -n 'rc-prompt> '; end\n" >>"$delay_keys_home/.config/fish/config.fish"
+      delay_keys_argv=(fish -l -i)
+      ;;
+  esac
+  if [[ $delay_keys_ok -eq 1 ]] && delay_keys_out="$(
+    PYTHONDONTWRITEBYTECODE=1 timeout -k 5 90 python3 -B - "$delay_keys_home" "${delay_keys_argv[@]}" <<'PY' 2>&1
+import os
+import pty
+import select
+import signal
+import sys
+import time
+
+home, *argv = sys.argv[1:]
+env = {"HOME": home, "PATH": home + "/bin:/usr/bin:/bin", "TERM": "linux", "LC_ALL": "C.UTF-8"}
+attempts = home + "/.local/state/lightxdm/startx-attempts"
+
+
+def login(key, delay):
+    with open(home + "/.config/lightxdm/autostart-delay", "w") as f:
+        f.write(f"{delay}\n")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(home)
+        os.execvpe(argv[0], argv, env)
+    out = b""
+    deadline = time.monotonic() + 30
+
+    def expect(text):
+        nonlocal out
+        while text not in out:
+            data = b""
+            if select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    pass
+            if not data or (key and b"desktop-started" in out + data):
+                sys.exit(f"key {key!r}: no {text!r} in {out + data!r}")
+            out += data
+            if b"\x1b[c" in data or b"\x1b[0c" in data:  # fish asks what the terminal is and waits for the answer
+                os.write(fd, b"\x1b[?6c")
+
+    try:
+        expect(b"press any key for a shell.")
+        if key:
+            os.write(fd, key)
+            expect(b"TTY1 auto-start skipped: key pressed.")
+            expect(b"rc-prompt> ")
+            os.write(fd, b"stty -a | grep -o 'intr = [^;]*'; printf 'ran-%s\\n' ok\r")
+            expect(b"ran-ok")
+            expect(b"intr = ^C")
+        else:
+            expect(b"desktop-started intr = ^C")
+        if os.path.exists(attempts) == bool(key):
+            sys.exit(f"key {key!r}: wrong launch record")
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.close(fd)
+        os.waitpid(pid, 0)
+
+
+for key in b"\x03", b"\x1a", b"\x1c", b"\x1b[A":
+    login(key, 10)
+login(b"", 1)
+PY
+  )"; then
+    pass "$delay_keys_name"
+  else
+    fail "$delay_keys_name (${delay_keys_out:-snippet copy failed})"
+  fi
+done
+rm -rf "$TMP_DIR/delay_keys"
+
 # Controlled-clock regression: sampling now after the delay wait means the escape window consumes no launch
 # history. A test-only copy of .bash_profile reads a controlled clock and advances it by the configured delay
 # when the wait times out, leaving the production clock implementation unchanged.
