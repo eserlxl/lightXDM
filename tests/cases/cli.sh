@@ -1051,74 +1051,7 @@ while IFS= read -r excl_spec; do
     -h | --help | --set-owner) continue ;;
   esac
   excl_opts+=("$excl_spec")
-done < <(
-  LC_ALL=C awk '
-    function flush_arm(    i, val) {
-      val = takes_arg ? (first_val != "" ? first_val : "placeholder") : ""
-      for (i = 1; i <= n_arm_opts; i++) {
-        print arm_opts[i] (val != "" ? " " val : "")
-      }
-      n_arm_opts = 0
-      takes_arg = 0
-      first_val = ""
-    }
-    /^parse_install_args\(\)/ { in_fn = 1; next }
-    in_fn && /^\}/ { flush_arm(); exit }
-    !in_fn { next }
-    in_heredoc {
-      line = $0
-      if (heredoc_tab) sub(/^\t+/, "", line)
-      if (line == heredoc_end) in_heredoc = 0
-      next
-    }
-    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
-      s = $0
-      heredoc_tab = (s ~ /<<-/)
-      sub(/^.*<<-?/, "", s)
-      gsub(/[\047"[:space:]]/, "", s)
-      heredoc_end = s
-      in_heredoc = 1
-      next
-    }
-    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
-    /^[[:space:]]*esac([[:space:]]|$)/ {
-      if (case_depth == 1) flush_arm()
-      case_depth--
-      next
-    }
-    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
-      flush_arm()
-      s = $0
-      sub(/^[[:space:]]*\(?/, "", s)
-      sub(/\).*$/, "", s)
-      n = split(s, parts, /\|/)
-      all_opts = (n > 0)
-      for (i = 1; i <= n; i++) {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
-        if (parts[i] !~ /^-[A-Za-z0-9-]+$/) all_opts = 0
-      }
-      if (all_opts) {
-        for (i = 1; i <= n; i++) arm_opts[++n_arm_opts] = parts[i]
-        if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
-        if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
-      }
-      next
-    }
-    case_depth == 1 && n_arm_opts > 0 {
-      if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
-      if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
-      next
-    }
-    case_depth == 2 && n_arm_opts > 0 && first_val == "" && /\)/ {
-      s = $0
-      sub(/^[[:space:]]*\(?/, "", s)
-      sub(/\).*$/, "", s)
-      n = split(s, parts, /\|/)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[1])
-      if (parts[1] ~ /^[A-Za-z0-9_.-]+$/) first_val = parts[1]
-    }
-  ' "$REPO_ROOT/install.sh"
-)
+done < <(install_option_specs)
 
 for excl_mode in --status --list-sessions --preflight --doctor; do
   excl_mode_home="$excl_dir/home-${excl_mode#--}"
@@ -2353,84 +2286,16 @@ EOF
   done
   chmod +x "$bin"/*
 
+  install_option_specs |
+    sed -E '/^(-h|--help)$/d; s/^--de( .*)?$/--de i3/; s/^--set-owner( .*)?$/--set-owner testuser/' >"$root/parsed-opts"
+
   cat >"$runner" <<'RUNNER'
 set -euo pipefail
 source "$REPO_ROOT/install.sh"
 printf -v cmd_install 'bash %q' "$REPO_ROOT/install.sh"
 
 # 1) Verify every non-help option currently in parse_install_args is covered by the fixture.
-mapfile -t parsed_opts < <(
-  LC_ALL=C awk '
-    function flush_arm(    i, val, val_out) {
-      val = takes_arg ? (first_val != "" ? first_val : "placeholder") : ""
-      for (i = 1; i <= n_arm_opts; i++) {
-        if (arm_opts[i] == "-h" || arm_opts[i] == "--help") continue
-        if (arm_opts[i] == "--set-owner") val_out = "testuser"
-        else if (arm_opts[i] == "--de") val_out = "i3"
-        else val_out = val
-        print arm_opts[i] (val_out != "" ? " " val_out : "")
-      }
-      n_arm_opts = 0
-      takes_arg = 0
-      first_val = ""
-    }
-    /^parse_install_args\(\)/ { in_fn = 1; next }
-    in_fn && /^\}/ { flush_arm(); exit }
-    !in_fn { next }
-    in_heredoc {
-      line = $0
-      if (heredoc_tab) sub(/^\t+/, "", line)
-      if (line == heredoc_end) in_heredoc = 0
-      next
-    }
-    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
-      s = $0
-      heredoc_tab = (s ~ /<<-/)
-      sub(/^.*<<-?/, "", s)
-      gsub(/[\047"[:space:]]/, "", s)
-      heredoc_end = s
-      in_heredoc = 1
-      next
-    }
-    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
-    /^[[:space:]]*esac([[:space:]]|$)/ {
-      if (case_depth == 1) flush_arm()
-      case_depth--
-      next
-    }
-    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
-      flush_arm()
-      s = $0
-      sub(/^[[:space:]]*\(?/, "", s)
-      sub(/\).*$/, "", s)
-      n = split(s, parts, /\|/)
-      all_opts = (n > 0)
-      for (i = 1; i <= n; i++) {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
-        if (parts[i] !~ /^-[A-Za-z0-9-]+$/) all_opts = 0
-      }
-      if (all_opts) {
-        for (i = 1; i <= n; i++) arm_opts[++n_arm_opts] = parts[i]
-        if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
-        if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
-      }
-      next
-    }
-    case_depth == 1 && n_arm_opts > 0 {
-      if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
-      if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
-      next
-    }
-    case_depth == 2 && n_arm_opts > 0 && first_val == "" && /\)/ {
-      s = $0
-      sub(/^[[:space:]]*\(?/, "", s)
-      sub(/\).*$/, "", s)
-      n = split(s, parts, /\|/)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[1])
-      if (parts[1] ~ /^[A-Za-z0-9_.-]+$/) first_val = parts[1]
-    }
-  ' "$REPO_ROOT/install.sh"
-)
+mapfile -t parsed_opts <"$FIXTURE_TMP/parsed-opts"
 
 # 1b) Derive guarded modes from every only_options_seen call in install.sh (skipping its definition).
 declare -A parsed_opt_by_flag=()

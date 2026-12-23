@@ -46,40 +46,7 @@ chmod +x "$comp_dir/mut_bin/lightxdm-install"
 # (a) Every --opt) label in parse_install_args except deprecated --no-polkit-rule is offered for
 # lightxdm-install --<TAB>, plus prefix/value completion, once-per-shell caching, and --help mutation/addition.
 mapfile -t comp_expected_install_opts < <(
-  LC_ALL=C awk '
-    /^parse_install_args\(\)/ { in_fn = 1; next }
-    in_fn && /^\}/ { exit }
-    !in_fn { next }
-    in_heredoc {
-      line = $0
-      if (heredoc_tab) sub(/^\t+/, "", line)
-      if (line == heredoc_end) in_heredoc = 0
-      next
-    }
-    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
-      s = $0
-      heredoc_tab = (s ~ /<<-/)
-      sub(/^.*<<-?/, "", s)
-      gsub(/[\047"[:space:]]/, "", s)
-      heredoc_end = s
-      in_heredoc = 1
-      next
-    }
-    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
-    /^[[:space:]]*esac([[:space:]]|$)/ { case_depth--; next }
-    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
-      s = $0
-      sub(/^[[:space:]]*\(?/, "", s)
-      sub(/\).*$/, "", s)
-      n = split(s, parts, /\|/)
-      for (i = 1; i <= n; i++) {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
-        if (parts[i] ~ /^--[A-Za-z0-9-]+$/ && parts[i] != "--no-polkit-rule") {
-          print parts[i]
-        }
-      }
-    }
-  ' "$REPO_ROOT/install.sh"
+  install_option_specs | sed -nE '/^--no-polkit-rule$/d; s/^(--[^ ]+).*/\1/p'
 )
 
 comp_a_report=""

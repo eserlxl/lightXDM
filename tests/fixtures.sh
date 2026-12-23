@@ -512,6 +512,77 @@ tr_locale_available() {
   grep -qi '^tr_TR\.utf-\?8$' <<<"$(locale -a 2>/dev/null)"
 }
 
+# Print every option label of parse_install_args() in install.sh, one per line, followed by a value when the option takes
+# one: the first word its value check accepts, else "placeholder".
+install_option_specs() {
+  LC_ALL=C awk '
+    function flush_arm(    i, val) {
+      val = takes_arg ? (first_val != "" ? first_val : "placeholder") : ""
+      for (i = 1; i <= n_arm_opts; i++) {
+        print arm_opts[i] (val != "" ? " " val : "")
+      }
+      n_arm_opts = 0
+      takes_arg = 0
+      first_val = ""
+    }
+    /^parse_install_args\(\)/ { in_fn = 1; next }
+    in_fn && /^\}/ { flush_arm(); exit }
+    !in_fn { next }
+    in_heredoc {
+      line = $0
+      if (heredoc_tab) sub(/^\t+/, "", line)
+      if (line == heredoc_end) in_heredoc = 0
+      next
+    }
+    /<<-?[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?[[:space:]]*$/ {
+      s = $0
+      heredoc_tab = (s ~ /<<-/)
+      sub(/^.*<<-?/, "", s)
+      gsub(/[\047"[:space:]]/, "", s)
+      heredoc_end = s
+      in_heredoc = 1
+      next
+    }
+    /^[[:space:]]*case[[:space:]]/ { case_depth++; next }
+    /^[[:space:]]*esac([[:space:]]|$)/ {
+      if (case_depth == 1) flush_arm()
+      case_depth--
+      next
+    }
+    case_depth == 1 && /^[[:space:]]*\(?-.*\)/ {
+      flush_arm()
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      all_opts = (n > 0)
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+        if (parts[i] !~ /^-[A-Za-z0-9-]+$/) all_opts = 0
+      }
+      if (all_opts) {
+        for (i = 1; i <= n; i++) arm_opts[++n_arm_opts] = parts[i]
+        if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+        if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      }
+      next
+    }
+    case_depth == 1 && n_arm_opts > 0 {
+      if ($0 ~ /shift[[:space:]]+2/) takes_arg = 1
+      if ($0 ~ /;;[[:space:]]*(#.*)?$/) flush_arm()
+      next
+    }
+    case_depth == 2 && n_arm_opts > 0 && first_val == "" && /\)/ {
+      s = $0
+      sub(/^[[:space:]]*\(?/, "", s)
+      sub(/\).*$/, "", s)
+      n = split(s, parts, /\|/)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[1])
+      if (parts[1] ~ /^[A-Za-z0-9_.-]+$/) first_val = parts[1]
+    }
+  ' "$REPO_ROOT/install.sh"
+}
+
 # Write pacman log $1 for login file $2 and its package $3: a first line from 2000, or at time $4 when that is not
 # 2000, then one line per <time>:<event> in the rest, the event being pacnew or the verb libalpm logs for a change of
 # that package: upgraded, downgraded, reinstalled or installed (the upgrade that writes a .pacnew logs it first). A

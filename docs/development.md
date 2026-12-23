@@ -1687,8 +1687,9 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   list. `only_options_seen <allowed...>` returns `0` only if every recorded option is one of its
   arguments.
 - **Helpers outside the parser:** `record_seen_opt` and `only_options_seen` stay outside
-  `parse_install_args`. Three `awk` scrapers read the body of `parse_install_args()` for its option
-  arms, two in `tests/cases/cli.sh` and one in `tests/cases/completions.sh`.
+  `parse_install_args`. One `awk` reader, `install_option_specs` (`tests/fixtures.sh`), reads the body
+  of `parse_install_args()` for its option arms; `tests/cases/cli.sh` and `tests/cases/completions.sh`
+  take their option lists from it.
 - **Modes guarded by argument count:** `--set-owner` (in `install_main`), `--shell-snippet`,
   `--check-keyring`, `--verify-session`, `--session-log` and `--guided` (in `run_install_mode`) compare
   `argument_count`, so they refuse every new option and a repeated flag without an edit.
