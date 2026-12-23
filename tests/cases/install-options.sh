@@ -935,7 +935,7 @@ if [[ $status_zsh_in -eq 0 && "$out_zsh_in" != *'~/~/'* &&
   "$out_fish_out" == *"Add the TTY1 auto-start block to \$XDG_CONFIG_HOME/fish/config.fish ("* &&
   "$out_fish_out" != *'~/.config/fish/config.fish'* &&
   $status_sh_other -eq 0 && "$out_sh_other" != *'~/~/'* &&
-  "$out_sh_other" == *"Add the TTY1 auto-start block to ~/.profile (see $REPO_ROOT/docs/startx-autologin.md)"* ]]; then
+  "$out_sh_other" == *"Add the TTY1 auto-start block to ~/.profile (see \"Other login shells\" in $REPO_ROOT/docs/startx-autologin.md)"* ]]; then
   pass "main non-bash missing-hook summary renders custom in-home, out-of-home, and ~/.profile paths without ~/~/ duplication"
 else
   fail "main non-bash summary env paths (zsh_in=$status_zsh_in:$out_zsh_in | zsh_out=$status_zsh_out:$out_zsh_out | fish_out=$status_fish_out:$out_fish_out | sh=$status_sh_other:$out_sh_other)"

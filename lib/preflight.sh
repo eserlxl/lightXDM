@@ -287,6 +287,12 @@ run_preflight_checks() {
           diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
           warnings=$((warnings + 1))
           ;;
+        ambiguous)
+          printf -v diag_msg '%s — ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, then run: %s --setup-shell %s%s' \
+            "$login_shell" "$hook_display" "$install_cmd" "$hook_kind" "$home_wait"
+          diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
+          warnings=$((warnings + 1))
+          ;;
         *)
           printf -v diag_msg '%s does not read ~/.bash_profile and %s cannot be auto-configured (%s) — inspect %s and add snippet via: %s --shell-snippet %s' \
             "$login_shell" "$hook_display" "$SHELL_HOOK_STATUS_STATE" "$hook_display" "$install_cmd" "$hook_kind"
@@ -296,7 +302,7 @@ run_preflight_checks() {
       esac
       ;;
     unsupported)
-      printf -v diag_msg '%s does not read ~/.bash_profile — add TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
+      printf -v diag_msg '%s does not read ~/.bash_profile — add TTY1 auto-start block per "Other login shells" in %s' "$login_shell" "$(doc_path startx-autologin.md)"
       diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
       warnings=$((warnings + 1))
       ;;

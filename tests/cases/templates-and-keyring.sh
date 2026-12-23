@@ -1872,7 +1872,7 @@ EOF
 chmod +x "$TMP_DIR/getent_tcsh/getent"
 pkg_doc_out="$(cd / && HOME="$spaced_home" USER=testuser PATH="$TMP_DIR/getent_tcsh:$PATH" STUB_LOG=/dev/null \
   bash "$spaced_root/install.sh" --preflight 2>&1)" || true
-if [[ "$pkg_doc_out" == *"Login shell: WARN (/usr/bin/tcsh does not read ~/.bash_profile — add TTY1 auto-start block per /usr/share/doc/lightxdm/docs/startx-autologin.md)"* ]]; then
+if [[ "$pkg_doc_out" == *"Login shell: WARN (/usr/bin/tcsh does not read ~/.bash_profile — add TTY1 auto-start block per \"Other login shells\" in /usr/share/doc/lightxdm/docs/startx-autologin.md)"* ]]; then
   pass "--preflight run from the package layout names the guide under /usr/share/doc/lightxdm/docs"
 else
   fail "--preflight package-layout guide path (out=$pkg_doc_out)"

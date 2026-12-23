@@ -759,7 +759,14 @@ doctor_check_login_hooks() {
         diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
         ;;
       ambiguous)
-        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$SHELL_HOOK_STATUS_TEXT"
+        # A second block would not help: the user's own one runs first, or the setup refuses the file.
+        printf -v diag_msg '%s: ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, then ' "$login_shell" "$doc_hook_display"
+        if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
+          diag_msg+="restore with: $recover_cmd"
+        else
+          diag_msg+="run: $install_cmd --setup-shell $SHELL_HOOK_STATUS_KIND"
+        fi
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
         issues=$((issues + 1))
         ;;
       bash)
@@ -873,7 +880,7 @@ doctor_check_login_hooks() {
         fi
         ;;
       unsupported)
-        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per %s' "$login_shell" "$(doc_path startx-autologin.md)"
+        printf -v diag_msg '%s does not read ~/.bash_profile — verify TTY1 auto-start block per "Other login shells" in %s' "$login_shell" "$(doc_path startx-autologin.md)"
         diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
         warnings=$((warnings + 1))
         ;;

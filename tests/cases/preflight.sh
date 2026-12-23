@@ -363,6 +363,21 @@ if [[ $pf_zsh_hook_rc -ne 0 || "$pf_zsh_hook" != *"Login shell: ok (/usr/bin/zsh
   preflight_report+=" [hook zsh/fish rc=$pf_zsh_hook_rc/$pf_fish_hook_rc/$pf_fish_nohook_rc out=$pf_zsh_hook | $pf_fish_hook | $pf_fish_nohook]"
 fi
 
+# A start block of the user's own is not cleared by a second one: the advice names the file and what to remove first.
+pf_ambiguous_home="$TMP_DIR/preflight_ambiguous_home"
+mkdir -p "$pf_ambiguous_home"
+printf 'eval "exec startx"\n' >"$pf_ambiguous_home/.zprofile"
+pf_ambiguous_rc=0
+pf_ambiguous="$(env -i HOME="$pf_ambiguous_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_ambiguous_rc=$?
+if [[ $pf_ambiguous_rc -ne 0 || "$pf_ambiguous" == *"--shell-snippet"* ||
+  "$pf_ambiguous" != *"Login shell: WARN (/usr/bin/zsh — ambiguous TTY1 trigger in ~/.zprofile — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell zsh)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [ambiguous zsh rc=$pf_ambiguous_rc out=$pf_ambiguous]"
+fi
+
 # --preflight --json and --json --preflight emit valid structured JSON and matching exit codes
 for pf_js_args in "--preflight --json" "--json --preflight"; do
   read -r -a pf_js_argv <<<"$pf_js_args"

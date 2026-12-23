@@ -388,8 +388,10 @@ run_guided_wizard() {
       else
         printf '\n'
         [[ -n "$shell_validate_err" ]] && printf '%s\n' "$shell_validate_err" >&2
-        printf 'Note: cannot auto-configure %s (see warning above); add TTY1 snippet manually with %s --shell-snippet %s\n' \
-          "$hook_display" "$(script_cmd install.sh)" "$hook_kind"
+        # The message for an ambiguous file names the way on; a snippet beside the user's own block does not help.
+        [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]] ||
+          printf 'Note: cannot auto-configure %s (see warning above); add TTY1 snippet manually with %s --shell-snippet %s\n' \
+            "$hook_display" "$(script_cmd install.sh)" "$hook_kind"
       fi
     fi
   fi

@@ -386,6 +386,26 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/fish
   doctor_report+=" valid-fish rc=$doc_rc out=[$doc_out];"
 fi
 
+# A start block of the user's own is not cleared by a second one: the advice names the file and what to remove first.
+printf 'eval "exec startx"\n' | tee "$doctor_home/.zprofile" "$doctor_home/.config/fish/config.fish" >"$doctor_home/.bash_profile"
+for doc_ambiguous in "zsh|~/.zprofile — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell zsh)" \
+  "fish|~/.config/fish/config.fish — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell fish)" \
+  "bash|~/.bash_profile — remove your own TTY1 start block there, then restore with: $CMD_INSTALL --recover"; do
+  doc_rc=0
+  doc_out="$(FAKE_SHELL="/usr/bin/${doc_ambiguous%%|*}" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL (/usr/bin/${doc_ambiguous%%|*}: ambiguous TTY1 trigger in ${doc_ambiguous#*|}"* ||
+    "$doc_out" == *"--shell-snippet"* ]]; then
+    doctor_ok=0
+    doctor_report+=" ambiguous-${doc_ambiguous%%|*} rc=$doc_rc out=[$doc_out];"
+  fi
+done
+doc_out="$(FAKE_SHELL=/usr/bin/tcsh run_doctor_cmd --doctor 2>&1)" || :
+if [[ "$doc_out" != *"Login shell auto-start: WARN (/usr/bin/tcsh does not read ~/.bash_profile — verify TTY1 auto-start block per \"Other login shells\" in $REPO_ROOT/docs/startx-autologin.md)"* ]] ||
+  ! grep -Eq '^#+ Other login shells$' "$REPO_ROOT/docs/startx-autologin.md"; then
+  doctor_ok=0
+  doctor_report+=" other-shell-heading out=[$doc_out];"
+fi
+
 # no-autostart pause detection (Wayland/X11 with and without session-journal); GNOME runs as systemd user services,
 # so without capture its advice names the user journal, not the lightxdm tag
 reset_doctor_gnome_fixture

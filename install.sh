@@ -1588,7 +1588,7 @@ apply_install() {
     else
       # shellcheck disable=SC2088 # literal home-relative display path for user instructions
       shell_profile="~/.profile"
-      shell_hint="see $(doc_path startx-autologin.md)"
+      shell_hint="see \"Other login shells\" in $(doc_path startx-autologin.md)"
     fi
     if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
       if [[ $main_env_outside -eq 1 ]]; then

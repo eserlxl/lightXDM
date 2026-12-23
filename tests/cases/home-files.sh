@@ -1652,6 +1652,18 @@ if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *"Update older auto-start hook in ~/.zp
   upd_ss_report+=" guided-stale rc=$upd_g_rc out=[$upd_g_out];"
 fi
 
+# A start block of the user's own: the wizard names one way on, not the snippet that would stand beside it.
+cp -p -- "$upd_ss_home/.zprofile" "$upd_ss_dir/zprofile.stale"
+printf 'eval "exec startx"\n' >"$upd_ss_home/.zprofile"
+upd_g_rc=0
+upd_g_out="$(printf '9\n1\n' | FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --guided --dry-run 2>&1)" || upd_g_rc=$?
+if [[ "$upd_g_out" != *"Ambiguous TTY1 trigger in $upd_ss_home/.zprofile. "*"remove your own TTY1 start block there, then run --setup-shell again."* ||
+  "$upd_g_out" == *"cannot auto-configure"* || "$upd_g_out" == *"--shell-snippet"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" guided-ambiguous rc=$upd_g_rc out=[$upd_g_out];"
+fi
+cp -p -- "$upd_ss_dir/zprofile.stale" "$upd_ss_home/.zprofile"
+
 # 2) --update --dry-run previews updating stale .zprofile & recorded custom fish hook without modifying files
 upd_dry_rc=0
 upd_dry_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_dry_rc=$?
