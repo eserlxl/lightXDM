@@ -1665,6 +1665,94 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 self.assertEqual((prose_result[:4], json_result[:4]), ("PASS", "FAIL"))
                 self.assertIn(detail, json_result)
 
+    def _fail_path_run(self, tag, replies):
+        """Return the FAIL results and ssh commands of session_checks() on a passing Plasma guest with replies changed."""
+        self._use_spec("plasma")
+        session = _FakeSession("plasma", "wayland", "ok")
+        commands = []
+
+        def run_in_session(cmd, timeout=600):
+            option = cmd.removeprefix(f"{vmtest.INSTALLER} ")
+            return replies[option] if option in replies else session.run_in_session(cmd)
+
+        def plasma_ssh(cmd, timeout=600, stdin=None):
+            commands.append(cmd)
+            if "loginctl list-sessions" in cmd:
+                return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
+            if "XDG_SESSION_TYPE=wayland" in cmd or "ksecretd --pam-login" in cmd:
+                return (0, "", "")
+            if cmd == "pgrep -x Xorg":
+                return (1, "", "")
+            if "gpg-connect-agent" in cmd:
+                return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
+            if "org.freedesktop.Secret.Collection Locked" in cmd:
+                return (0, "b false\n", "")
+            if "--check-keyring kwallet" in cmd:
+                return (0, "collection 'kdewallet' is unlocked\n", "")
+            if "pkcheck" in cmd:
+                return (0, "rc=124\n", "")
+            if "grep -E 'polkit|policykit|lxpolkit'" in cmd:
+                return (0, "polkit-kde-authentication-agent-1\n", "")
+            if "systemctl --user" in cmd:
+                return session.user_manager(cmd)
+            if "--doctor" in cmd:
+                passing = _doctor_reply(cmd, "plasma")
+                return replies.get("--doctor --json" if "--json" in cmd else "--doctor", passing)
+            raise AssertionError(f"unexpected fail-path cmd: {cmd}")
+
+        with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                mock.patch("vmtest.ssh", side_effect=plasma_ssh), \
+                mock.patch("vmtest.run_in_session", side_effect=run_in_session):
+            vmtest.session_checks(tag, mock.Mock(), autologin=False)
+        return [r for r in vmtest.results if r.startswith("FAIL:")], commands
+
+    def test_session_checks_fail_path_verify_session_not_json(self):
+        fails, _ = self._fail_path_run("login2", {"--verify-session --json": (0, "not json\n", "")})
+        self.assertEqual(len(fails), 1, fails)
+        self.assertRegex(fails[0], r"^FAIL: plasma: login2: --verify-session --json reports a passing wayland session "
+                                   r"on tty1 \(rc=0, unusable report: JSONDecodeError\(.*; not json\)$")
+
+    def test_session_checks_fail_path_verify_session_nonzero_exit(self):
+        report = _verify_session_report("plasma", "wayland", "ok")
+        fails, _ = self._fail_path_run("login2", {"--verify-session --json": (1, json.dumps(report), "")})
+        self.assertEqual(fails, ["FAIL: plasma: login2: --verify-session --json reports a passing wayland session "
+                                 "on tty1 (exit status: got 1, expected 0)"])
+
+    def test_session_checks_fail_path_password_login_keyring_fail(self):
+        report = _verify_session_report("plasma", "wayland", "fail")
+        report.update(ok=False, status="fail", failures=1)
+        fails, _ = self._fail_path_run("login2", {"--verify-session --json": (1, json.dumps(report), "")})
+        self.assertEqual(fails, ["FAIL: plasma: login2: --verify-session --json reports a passing wayland session "
+                                 "on tty1 (keyring: got 'fail', expected 'ok')"])
+
+    def test_session_checks_fail_path_sync_env_failure_restores_display(self):
+        output = ("sync failed: activation_display (dbus-update-activation-environment --systemd WAYLAND_DISPLAY; "
+                  "exited 1)")
+        fails, commands = self._fail_path_run("login1", {
+            "--verify-session --sync-env": (1, f"{output}\n", ""),
+            # The report after the sync passes here, so only the check of the sync itself can fail.
+            "--verify-session --json": (0, json.dumps(_verify_session_report("plasma", "wayland", "ok")), ""),
+        })
+        self.assertEqual(fails, ["FAIL: plasma: login1: --verify-session --sync-env repairs WAYLAND_DISPLAY "
+                                 f"in the user manager (rc=1, {output})"])
+        self.assertEqual([cmd.partition("systemctl --user ")[2] for cmd in commands if "set-environment" in cmd],
+                         ["unset-environment WAYLAND_DISPLAY", "set-environment WAYLAND_DISPLAY=wayland-0"])
+
+    def test_session_checks_fail_path_doctor_issue(self):
+        output = "PAM login: FAIL (line missing)\nDoctor: FAIL (1 issue(s) found above)\n"
+        fails, _ = self._fail_path_run("login2", {"--doctor": (1, output, "")})
+        self.assertEqual(fails, ["FAIL: plasma: login2: install.sh --doctor reports Doctor: PASS "
+                                 "(rc=1, Doctor: FAIL (1 issue(s) found above))"])
+
+    def test_session_checks_fail_path_doctor_json_fail_check(self):
+        report = _doctor_report("plasma")
+        report.update(healthy=False, status="fail", issues=1, warnings=0,
+                      summary="Doctor: FAIL (1 issue(s) found above)", checks=[
+                          {"name": "PAM login", "status": "fail", "detail": "line missing"}])
+        fails, _ = self._fail_path_run("login2", {"--doctor --json": (1, json.dumps(report), "")})
+        self.assertEqual(fails, ["FAIL: plasma: login2: --doctor --json reports a healthy plasma setup "
+                                 "(rc=1, healthy=False, issues=1, de='plasma', failed checks: ['PAM login: line missing'])"])
+
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
         with mock.patch("vmtest.ssh", return_value=(1, "", "owner lock busy")) as ssh_mock:
