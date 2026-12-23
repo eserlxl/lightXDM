@@ -1608,15 +1608,13 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
         return
     doc_lines = doc_path.read_text(encoding="utf-8").splitlines()
     script = script_path.read_text(encoding="utf-8", errors="replace")
-    script_lines = script.splitlines()
+    script_lines = [line for _, line in _logical_shell_lines(script.splitlines())]
 
     calls: list[tuple[int, list[str]]] = []
     for idx, line in enumerate(script_lines):
-        if line.lstrip().startswith("#"):
-            continue
-        match = ONLY_OPTIONS_CALL_RE.search(line)
-        if match:
-            calls.append((idx, match.group(1).split()))
+        # Joined lines can hold more than one call.
+        for options in ONLY_OPTIONS_CALL_RE.findall(line):
+            calls.append((idx, options.split()))
 
     # (a) --pam-only: doc list == refusal list, and no refused option is allowlisted.
     pam_call = next(((idx, opts) for idx, opts in calls if opts[0] == "--pam-only"), None)

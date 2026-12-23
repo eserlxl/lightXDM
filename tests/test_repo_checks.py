@@ -1710,6 +1710,43 @@ lightXDM/
                 self.assertNotEqual(proc.returncode, 0, expected)
                 self.assertIn(expected, proc.stderr)
 
+    def test_wrapped_option_calls_read_like_one_line(self):
+        pam_call = 'only_options_seen --pam-only --de --dry-run; then\n    log "--pam-only changes only $LOGIN_FILE and '
+        wrapped_pam_call = pam_call.replace(" --dry-run", " \\\n      --dry-run")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            script = root / "install.sh"
+            text = script.read_text(encoding="utf-8")
+            for old, new in (
+                ("only_options_seen --update --dry-run", "only_options_seen --update \\\n    --dry-run"),
+                (pam_call, wrapped_pam_call),
+                ("--autologin or --install-session.", "--autologin \\\nor --install-session."),
+            ):
+                self.assertIn(old, text)
+                text = text.replace(old, new, 1)
+            script.write_text(text, encoding="utf-8")
+            proc = _run_integrity(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        self._assert_install_option_cases(
+            {
+                "install.sh --pam-only refusal message names --dry-run, which its only_options_seen --pam-only call "
+                "accepts": (
+                    "install.sh",
+                    f"{pam_call}cannot be combined with ",
+                    f"{wrapped_pam_call}cannot be combined with --dry-run, ",
+                ),
+                "docs/installation.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
+                "--dry-run": (
+                    "install.sh",
+                    "run_install_mode() {\n",
+                    "run_install_mode() {\n  only_options_seen --status --json || \\\n"
+                    "    only_options_seen --newmode \\\n    --dry-run\n",
+                ),
+            }
+        )
+
     def test_pam_only_doc_matches_refusal_message(self):
         bullet = "--pam-only bullet"
         refusal = "cannot be combined with --autologin or"
