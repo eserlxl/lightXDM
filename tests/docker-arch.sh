@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# tests/docker-arch.sh: Test package lists, configure_pam and uninstall.sh against Arch Linux in Docker
+# tests/docker-arch.sh: Test package lists, configure_pam, --take-pacnew, a second user and uninstall.sh against
+# Arch Linux in Docker
 set -euo pipefail
 
 REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,6 +82,11 @@ takeover_problem() {
   fi
 }
 
+# True when the owner check refused the last run_as; its exit status alone would also pass on a missing sudo right.
+refused_as_non_owner() {
+  [[ $run_rc -ne 0 && "$run_out" == *"Shared login configuration is skipped for $1 (UID "* ]]
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -88,7 +94,7 @@ fi
 usage() {
   cat <<EOF
 Usage: bash $0 [-h|--help] [--strict]
-Run package list and real PAM checks in an Arch Linux Docker container.
+Run package list, real PAM login, --take-pacnew and second user checks in an Arch Linux Docker container.
 --strict fails on SKIP (also enabled by LIGHTXDM_STRICT_TESTS=1).
 EOF
 }
@@ -498,7 +504,73 @@ else
   fail "PAM login or the GNOME session matrix after --take-pacnew: $matrix_out"
 fi
 
-# 6. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
+# 6. A second user beside the machine login owner changes its own home files and nothing below /etc
+other_home="/home/$other_user"
+other_template="$other_home/.config/lightxdm/.wayland-session-scopetest"
+etc_state="$(file_state /etc)"
+if run_as "$other_user" bash "$REPO_ROOT/install.sh" --init-template --wayland --de scopetest &&
+  [[ $run_rc -eq 0 ]] &&
+  run_as "$other_user" sed -i 's|^exec scopetest$|exec /usr/bin/true|' "$other_template" &&
+  grep -Fxq 'exec /usr/bin/true' "$other_template"; then
+  pass "second user: --init-template writes a Wayland template"
+else
+  fail "second user: --init-template did not write a Wayland template (rc=$run_rc): $run_out"
+fi
+home_state="$(file_state "$other_home")"
+
+run_as "$other_user" bash "$REPO_ROOT/install.sh" --dry-run --no-packages --de scopetest
+if [[ $run_rc -eq 0 && "$run_out" == *"Shared login configuration is skipped for $other_user (UID "* &&
+  "$(file_state "$other_home")" == "$home_state" && "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "second user: --dry-run skips the shared login configuration and writes nothing"
+else
+  fail "second user: --dry-run failed, planned shared changes or wrote something (rc=$run_rc): $run_out"
+fi
+
+run_as "$other_user" bash "$REPO_ROOT/install.sh" --no-packages --de scopetest --non-interactive
+if [[ $run_rc -eq 0 && -x "$other_home/.wayland-session" && "$(file_state /etc)" == "$etc_state" &&
+  -z "$(find "$other_home" ! -user "$other_user")" ]] &&
+  cmp -s "$REPO_ROOT/dotfiles/.bash_profile" "$other_home/.bash_profile" &&
+  grep -Fxq 'de=scopetest' "$other_home/.local/state/lightxdm/install-choices"; then
+  pass "second user: a home-only install needs no sudo and leaves /etc as it was"
+else
+  fail "second user: the home-only install failed, left home files undone or changed /etc (rc=$run_rc): $run_out"
+fi
+
+installed_state="$(file_state "$other_home")"
+run_as "$other_user" bash "$REPO_ROOT/install.sh" --update --non-interactive
+if [[ $run_rc -eq 0 && "$run_out" == *"Updating with the saved choices: --de scopetest"* &&
+  "$(file_state "$other_home")" == "$installed_state" && "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "second user: --update applies the saved choices and leaves /etc as it was"
+else
+  fail "second user: --update failed or changed the home files or /etc (rc=$run_rc): $run_out"
+fi
+
+# From here only the owner check stands between this user and the shared files.
+allow_sudo "$other_user"
+etc_state="$(file_state /etc)"
+run_as "$other_user" bash "$REPO_ROOT/install.sh" --pam-only --de scopetest --non-interactive
+if refused_as_non_owner "$other_user" && [[ "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "second user with a sudo right: --pam-only --de scopetest is refused and leaves /etc as it was"
+else
+  fail "second user with a sudo right: --pam-only --de scopetest was not refused or changed /etc (rc=$run_rc): $run_out"
+fi
+
+run_as "$other_user" bash "$REPO_ROOT/install.sh" --login-mode autologin --non-interactive
+if refused_as_non_owner "$other_user" && [[ "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "second user with a sudo right: --login-mode autologin is refused and leaves /etc as it was"
+else
+  fail "second user with a sudo right: --login-mode autologin was not refused or changed /etc (rc=$run_rc): $run_out"
+fi
+
+run_as "$other_user" bash "$REPO_ROOT/uninstall.sh"
+if [[ $run_rc -eq 0 && "$run_out" == *"Home uninstall complete."* &&
+  "$(file_state "$other_home")" == "$home_state" && "$(file_state /etc)" == "$etc_state" ]]; then
+  pass "second user: uninstall.sh puts the home files back and leaves /etc as it was"
+else
+  fail "second user: uninstall.sh failed, did not put the home files back or changed /etc (rc=$run_rc): $run_out"
+fi
+
+# 7. Run uninstall.sh as root and assert /etc/pam.d/login matches original byte-for-byte
 if TARGET_HOME="/home/$test_user" bash "$REPO_ROOT/uninstall.sh"; then
   pass "uninstall.sh succeeds as root"
 else

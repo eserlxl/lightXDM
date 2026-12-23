@@ -2355,6 +2355,17 @@ class DockerArchHelperTests(unittest.TestCase):
                 self.assertEqual(self.call('takeover_problem "$@"', login, packaged,
                                            os.path.join(self.dir, "before"), base), problem)
 
+    def test_refused_as_non_owner_needs_the_owner_message(self):
+        note = "Machine login owner: UID 1000 (tester). Shared login configuration is skipped for {} (UID 1001).\n"
+        for name, out, rc, verdict in (
+                ("the note with exit 1", note.format("other"), "1", "refused\n"),
+                ("the note with exit 0", note.format("other"), "0", "not refused\n"),
+                ("a missing sudo right", "sudo: a password is required\n", "1", "not refused\n"),
+                ("the note for another user", note.format("another"), "1", "not refused\n")):
+            with self.subTest(case=name):
+                self.assertEqual(self.call('run_out=$1 run_rc=$2; refused_as_non_owner other && echo refused || '
+                                           'echo "not refused"', out, rc), verdict)
+
 
 if __name__ == "__main__":
     unittest.main()
