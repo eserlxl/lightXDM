@@ -543,8 +543,9 @@ publish_login_pam_file() (
   local action="$1" source_file="$2" target="$LOGIN_FILE" staged
   local elevate=("${@:3}")
   if [[ "$action" != restore || -e "$LOGIN_FILE" ]]; then
-    IFS= read -r -d '' target < <("${elevate[@]}" readlink -ez -- "$LOGIN_FILE") || return 1
-    wait "$!" || return 1
+    # The dot keeps a newline at the end of the path.
+    target="$("${elevate[@]}" readlink -en -- "$LOGIN_FILE" && printf .)" || return 1
+    target="${target%.}"
     "${elevate[@]}" test -f "$target" || return 1
   elif [[ "$target" != */* ]]; then
     target="./$target"

@@ -217,11 +217,14 @@ recorded_dotfile_sum() {
   [[ -z "$sum" ]] || printf '%s\n' "$sum"
 }
 
-# Load a regular record into the caller's empty array $2. Check cat's status because mapfile treats read errors as EOF.
+# Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat
+# reads it first. Do not go back to `wait "$!"` on a process substitution: bash sometimes loses its status on a busy host.
 read_record_lines() {
+  local _record
   [[ ! -L "$1" && -f "$1" ]] || return 0
-  mapfile -t "$2" < <(cat -- "$1" 2>/dev/null) || return 1
-  wait "$!"
+  # The group also hides bash's own warning about a NUL byte in a damaged record.
+  { _record="$(cat -- "$1")"; } 2>/dev/null || return 1
+  [[ -z "$_record" ]] || mapfile -t "$2" <<<"$_record"
 }
 
 # Record "<sha256>  <path>" per line. Paths under HOME stay relative, including the legacy

@@ -481,6 +481,9 @@ for rec_error in unreadable partial; do
   output="$(
     exec 2>&1
     export HOME="$rec_home" XDG_STATE_HOME="$rec_home/state" ZDOTDIR="$rec_home/zsh"
+    # A busy host makes bash lose the status of a process substitution: no record may depend on `wait`.
+    # shellcheck disable=SC2317,SC2329  # only a return to `wait "$!"` calls it
+    wait() { return 127; }
     for entry in first second; do
       printf 'saved\n' >"$HOME/.$entry"
       record_dotfile "$HOME/.$entry" || exit 1
@@ -513,6 +516,19 @@ for rec_error in unreadable partial; do
     fail "dotfile and shell hook recording on read failure ($rec_error, status=$status, output=$output)"
   fi
 done
+
+# A power cut can leave a record full of NUL bytes: the next one replaces it, and the user sees no warning from bash.
+rec_home="$rec_dir/read_nul"
+rec_dots="$rec_home/state/lightxdm/installed-dotfiles"
+mkdir -p -- "${rec_dots%/*}"
+printf 'saved\n' >"$rec_home/.first"
+head -c 99 /dev/zero >"$rec_dots"
+if output="$(HOME="$rec_home" XDG_STATE_HOME="$rec_home/state" record_dotfile "$rec_home/.first" 2>&1)" && [[ -z "$output" ]] &&
+  cmp -s -- "$rec_dots" <(printf '%s  .first\n' "${rec_sum%% *}"); then
+  pass "dotfile recording replaces a record of NUL bytes without a warning"
+else
+  fail "dotfile recording over NUL bytes (output=$output)"
+fi
 
 # A HOME with a trailing slash records the same keys as a plain HOME, so later lookups still match.
 rec_slash_report=""

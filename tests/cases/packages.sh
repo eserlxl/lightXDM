@@ -715,7 +715,10 @@ for f in "${priv_files[@]}"; do
 done
 "$@"
 rc=$?
-[[ -z "${PRIV_RELOCK_DELAY:-}" ]] || sleep "$PRIV_RELOCK_DELAY"
+if [[ -n "${PRIV_RELOCK_DELAY:-}" ]]; then
+  # The next sudo call after the PAM directory check comes about 0.1 s later on a busy host.
+  if [[ "$1" == readlink ]]; then sleep 0.5; else sleep "$PRIV_RELOCK_DELAY"; fi
+fi
 for f in "${locked_files[@]}"; do
   if [[ -f "$f" && ! -L "$f" ]]; then
     chmod 000 -- "$f"
@@ -1548,10 +1551,17 @@ chmod +x "$pam_publish/bin/fault"
 for pam_cmd in tee cp mv install; do ln -s fault "$pam_publish/bin/$pam_cmd"; done
 
 run_pam_publish() (
+  # A busy host makes bash lose the status of a process substitution: no edit may depend on `wait`.
+  # shellcheck disable=SC2317,SC2329  # only a return to `wait "$!"` calls it
+  wait() { return 127; }
+  export -f wait
   export PATH="$pam_publish/bin:$PATH" PAM_FAULT="$2" PAM_TARGET="$pam_target"
   export PAM_EXPECTED="$pam_publish/expected" PAM_FAULT_PATH="$pam_publish/fault-path"
   case "$1" in
-    gnome) configure_gnome_session_type gnome "$gnome_user" ;;
+    gnome)
+      configure_gnome_session_type gnome "$gnome_user" 0 0 --check &&
+        configure_gnome_session_type gnome "$gnome_user"
+      ;;
     keyring) configure_pam xfce ;;
     *)
       if [[ $can_unshare -eq 1 || $EUID -eq 0 ]]; then
@@ -1565,10 +1575,12 @@ run_pam_publish() (
   esac
 )
 
-pam_target="$pam_publish/target dir/stack"
+# The newline at the end of the name must survive reading the link.
+pam_link="pam-publish/target dir/stack"$'\n'
+pam_target="$TMP_DIR/$pam_link"
 for pam_op in gnome keyring restore edited; do
   rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak" "$GNOME_SESSION_TYPE_DEST"
-  ln -s "pam-publish/target dir/stack" "$LOGIN_FILE"
+  ln -s "$pam_link" "$LOGIN_FILE"
   cp "$TMP_DIR/gnome-original" "$pam_target"
   chmod 640 "$pam_target"
   pam_expected_backup="$TMP_DIR/gnome-original"
@@ -1620,7 +1632,7 @@ for pam_op in gnome keyring restore edited; do
   done
   status=0
   output="$(run_pam_publish "$pam_op" success 2>&1)" || status=$?
-  if [[ $status -eq 0 && "$(readlink -- "$LOGIN_FILE")" == "pam-publish/target dir/stack" &&
+  if [[ $status -eq 0 && "$(readlink -n -- "$LOGIN_FILE" && printf .)" == "$pam_link." &&
     "$pam_owner_mode" == "$(stat -c '%u %g %a' -- "$pam_target")" ]] &&
     cmp -s "$LOGIN_FILE" "$pam_publish/expected" &&
     { [[ "$pam_op" == restore && ! -e "${LOGIN_FILE}.lightxdm.bak" ]] ||
@@ -1630,6 +1642,40 @@ for pam_op in gnome keyring restore edited; do
     fail "PAM $pam_op retry (status=$status, output=$output)"
   fi
 done
+
+# The directory check takes the status and the exact path from readlink, with a `wait` that answers 127.
+pam_chk="$TMP_DIR/pam-check"
+mkdir -p "$pam_chk/ro/sub"
+: >"$pam_chk/ro/stack"
+: >"$pam_chk/ro/sub/"$'\n'
+chmod 555 "$pam_chk/ro"
+# shellcheck disable=SC2317,SC2329  # only a return to `wait "$!"` calls it
+pam_chk_run() (
+  wait() { return 127; }
+  rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
+  ln -s "$1" "$LOGIN_FILE"
+  check_login_pam_edit_dirs 2>&1
+)
+pam_chk_report=""
+status=0
+output="$(pam_chk_run pam-check/missing)" || status=$?
+[[ $status -eq 1 ]] || pam_chk_report+=" [missing target: status=$status, output=$output]"
+if [[ $EUID -ne 0 ]]; then
+  status=0
+  output="$(pam_chk_run pam-check/ro/stack)" || status=$?
+  [[ $status -eq 1 && "$output" == *"ERROR: Cannot write to $pam_chk/ro."* ]] ||
+    pam_chk_report+=" [read-only target directory: status=$status, output=$output]"
+  status=0
+  output="$(pam_chk_run "pam-check/ro/sub/"$'\n')" || status=$?
+  [[ $status -eq 0 && -z "$output" ]] || pam_chk_report+=" [newline name: status=$status, output=$output]"
+fi
+chmod 755 "$pam_chk/ro"
+rm -f "$LOGIN_FILE"
+if [[ -z "$pam_chk_report" ]]; then
+  pass "PAM directory check fails on a missing link target and checks the directory of the exact target"
+else
+  fail "PAM directory check through a login symlink:$pam_chk_report"
+fi
 
 # A staging write into $TMPDIR that fails (a full TMPDIR) stops the rewrite before publication, with
 # errexit off as in the --fix and --login-mode callers; the sudo stub lifts the file-size limit, so

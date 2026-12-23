@@ -139,8 +139,9 @@ check_login_pam_edit_dirs() {
     if ! _lm_test_path 1 -f "$backup" || _lm_test_path 1 -L "$backup"; then
       check_install_directory "$(dirname -- "$backup")" --writable || return 1
     fi
-    IFS= read -r -d '' target < <(sudo readlink -ez -- "$LOGIN_FILE") || return 1
-    wait "$!" || return 1
+    # The dot keeps a newline at the end of the path.
+    target="$(sudo readlink -en -- "$LOGIN_FILE" && printf .)" || return 1
+    target="${target%.}"
   fi
   check_install_directory "$(dirname -- "$target")" --writable
 }
