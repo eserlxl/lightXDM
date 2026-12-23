@@ -193,30 +193,76 @@ class _LaneGuest:
 
 
 def _recovery_guest(answers=None):
-    """Return the stand-in guest of recovery_checks(); answers replace single replies."""
+    """Return the stand-in guest of recovery_checks(); answers replace single replies.
+
+    Its attribute state holds what the replies share after the crash loop: the pause marker and each launcher's checksum.
+    """
     marker = "/home/tester/.config/lightxdm/no-autostart"
+    desktop = vmtest.TARGET
+    launcher = ".wayland-session" if vmtest.SESSION_TYPE == "wayland" else ".xinitrc"
+    state = {"marker": True, launcher: "template", ".wayland-session": "broken"}
+    # The real --doctor also fails on the broken launcher itself, so a failing report alone proves nothing.
+    launcher_fault = "Session command" if launcher == ".wayland-session" else "Wayland launcher shadow"
 
     def write_launcher(cmd, stdin):
-        if vmtest.RECOVERY_PROBE.encode() not in (stdin or b""):
-            raise AssertionError(f"the failing launcher does not print the probe line: {stdin!r}")
+        # On Wayland the real --resume-autostart refuses this launcher only for its missing command.
+        for part in (vmtest.RECOVERY_PROBE.encode(), b"\nexec /nonexistent/"):
+            if part not in (stdin or b""):
+                raise AssertionError(f"the failing launcher lacks {part!r}: {stdin!r}")
         return (0, "", "")
 
-    return _LaneGuest({
+    def read_state(cmd, stdin):
+        checksum = state.get(cmd.rpartition("/")[2])
+        return (0 if checksum else 1, ("present\n" if state["marker"] else "absent\n") +
+                (f"{checksum}  -\n" if checksum else ""), "" if checksum else "No such file or directory\n")
+
+    def recover(cmd, stdin):
+        state.pop(".wayland-session")
+        state.update({"marker": False, launcher: "template"})
+        return (0, "", f"=> Removed auto-start pause marker {marker}\n=> Home recovery complete for {desktop}.\n")
+
+    def compare_launcher(cmd, stdin):
+        if state.get(launcher) != "template":
+            return (1, "", "launchers differ\n")
+        left = launcher == ".xinitrc" and ".wayland-session" in state and "if [ -e /home/tester/.wayland-session ]" in cmd
+        return (1, "/home/tester/.wayland-session still exists\n", "") if left else (0, "", "")
+
+    def pause(cmd, stdin):
+        state["marker"] = True
+        return (0, "", "")
+
+    def resume(cmd, stdin):
+        if state.get(".wayland-session") == "broken":
+            return (1, "", "=> Active launcher fails its check — restore it: install.sh --recover\n")
+        if not state["marker"]:
+            return (0, "", f"=> TTY1 auto-start is not paused ({marker} not present).\n")
+        state["marker"] = False
+        return (0, "", f"=> Removed auto-start pause marker {marker}\n")
+
+    guest = _LaneGuest({
         "cat > ~/.wayland-session": write_launcher,
-        "recovery-backup": (0, "", ""),
         f"test -f {marker}": (0, "", ""),
         "systemctl is-active getty@tty1": (0, "active\n", ""),
         "test -f /home/tester/recovery-shell-ok": (0, "", ""),
         _as_user("--session-journal on"): (0, "", "=> Enabled TTY1 session journal.\n"),
-        # The real --doctor also fails on the broken launcher itself, so a failing report alone proves nothing.
-        _as_user("--doctor"): (1, "Session command: FAIL (broken)\nAuto-start pause: FAIL (paused)\n"
+        _as_user("--doctor"): (1, f"{launcher_fault}: FAIL (broken)\nAuto-start pause: FAIL (paused)\n"
                                   "Doctor: FAIL (2 issue(s) found above)\n", ""),
-        _as_user("--doctor --json"): _failed_doctor("gnome", "Session command", "Auto-start pause"),
+        _as_user("--doctor --json"): _failed_doctor(desktop, launcher_fault, "Auto-start pause"),
         "journalctl --sync": (0, "", ""),
         _as_user("--session-log"): (
             0, f"Session log: journalctl -t lightxdm (window A..B, anchored on {marker}, crash window 30s)\n"
                f"2026-12-23T12:00:00+00:00 vm lightxdm[812]: {vmtest.RECOVERY_PROBE}\n", ""),
+        "sha256sum < /home/tester/": read_state,
+        _as_user("--resume-autostart"): resume,
+        _as_user("--resume-autostart --dry-run"): (0, f"Remove auto-start pause marker: {marker}\n", ""),
+        _as_user("--recover"): recover,
+        _as_user("--recover --dry-run"): (
+            0, f"Recovering lightXDM home session for de={desktop} (dry run; no files changed)\n", ""),
+        "cmp /home/tester/lightXDM/dotfiles/": compare_launcher,
+        f"su - tester -c ': > {marker}'": pause,
     }, answers)
+    guest.state = state
+    return guest
 
 
 def _package_only_check_names(session, gnome):
@@ -1238,23 +1284,26 @@ class VmPhaseHelpersTests(unittest.TestCase):
         return qmp, reboot_mock, session_mock
 
     def test_recovery_checks_pauses_probes_shell_restores_and_runs_session_checks(self):
-        self._use_spec("gnome+recovery")
-        guest = _recovery_guest()
-        qmp, reboot_mock, session_mock = self._run_recovery(guest)
+        for spec, template in (("gnome+recovery", ".wayland-session-gnome"), ("xfce+recovery", ".xinitrc-xfce")):
+            with self.subTest(spec=spec):
+                self._use_spec(spec)
+                guest = _recovery_guest()
+                qmp, reboot_mock, session_mock = self._run_recovery(guest)
 
-        reboot_mock.assert_called_once_with(qmp, "recovery", autologin=True)
-        self.assertEqual(
-            qmp.type.call_args_list,
-            [mock.call(f"touch /home/{vmtest.USER}/recovery-shell-ok\n"), mock.call("exit\n")],
-        )
-        session_mock.assert_called_once_with("recovery", qmp, autologin=True)
-        self.assertEqual(len(vmtest.results), 9)
-        self.assertTrue(all(r.startswith("PASS: gnome+recovery: ") for r in vmtest.results), vmtest.results)
-        # The journal must capture the crash itself, and be on disk before --session-log reads it.
-        steps = [step for step, _ in guest.calls]
-        self.assertEqual([step for step in steps if step in (
-            _as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log"))],
-            [_as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log")])
+                reboot_mock.assert_called_once_with(qmp, "recovery", autologin=True)
+                self.assertEqual(
+                    qmp.type.call_args_list,
+                    [mock.call(f"touch /home/{vmtest.USER}/recovery-shell-ok\n"), mock.call("exit\n")],
+                )
+                session_mock.assert_called_once_with("recovery", qmp, autologin=True)
+                self.assertEqual(len(vmtest.results), 14)
+                self.assertTrue(all(r.startswith(f"PASS: {spec}: ") for r in vmtest.results), vmtest.results)
+                # The journal must capture the crash itself, and be on disk before --session-log reads it.
+                steps = [step for step, _ in guest.calls]
+                self.assertEqual([step for step in steps if step in (
+                    _as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log"))],
+                    [_as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log")])
+                self.assertEqual([step.count(f"/dotfiles/{template} ") for step in steps if step.startswith("cmp ")], [1])
 
         self._use_spec("gnome+recovery")
         qmp.reset_mock()

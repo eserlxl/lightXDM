@@ -438,14 +438,20 @@ def recovery_checks(qmp):
             time.sleep(min(1, max(0, end - time.monotonic())))
         return False, f"after {limit}s: {detail}"
 
-    # Preserve an installed Wayland launcher so this also exercises recovery on Wayland desktops.
+    def state(name):
+        """Return the pause marker's state (present or absent) and the checksum of ~/name, each "" when unreadable."""
+        _, out, _ = guest(f"if [ -e {marker} ]; then echo present; else echo absent; fi; "
+                          f"sha256sum < /home/{USER}/{name}", timeout=60)
+        paused, checksum = (out.split() + ["", ""])[:2]
+        return paused, checksum
+
+    marker = f"/home/{USER}/.config/lightxdm/no-autostart"
+    launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
+    # An executable ~/.wayland-session starts before startx, so this one launcher breaks X11 desktops too.
     log("recovery: replacing the session launcher with an immediate failure")
     rc, out, err = guest(
-        f"su - {USER} -c '"
-        "if [ -e ~/.wayland-session ] || [ -L ~/.wayland-session ]; then "
-        "mv ~/.wayland-session ~/.wayland-session.recovery-backup; fi && "
-        "cat > ~/.wayland-session && "
-        "chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'", timeout=20, stdin=FAILING_LAUNCHER.encode())
+        f"su - {USER} -c 'cat > ~/.wayland-session && chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'",
+        timeout=20, stdin=FAILING_LAUNCHER.encode())
     check("recovery: failing launcher installed as the user", rc == 0, (out + err).strip())
     if rc != 0:
         return
@@ -454,7 +460,6 @@ def recovery_checks(qmp):
     if rc != 0 or not reboot_and_login(qmp, "recovery", autologin=True):
         return
 
-    marker = f"/home/{USER}/.config/lightxdm/no-autostart"
     ok, detail = wait_file(marker, 120)
     check("recovery: crash loop pauses TTY1 auto-start", ok, detail)
     if not ok:
@@ -493,12 +498,51 @@ def recovery_checks(qmp):
           sync_rc == rc == 0 and f"anchored on {marker}" in out and RECOVERY_PROBE in out,
           f"journalctl --sync rc={sync_rc}, rc={rc}, {(sync_err + out + err).strip()}")
 
-    rc, out, err = ssh(
-        f"su - {USER} -c 'rm -f ~/.wayland-session ~/.config/lightxdm/no-autostart && "
-        "if [ -e ~/.wayland-session.recovery-backup ] || [ -L ~/.wayland-session.recovery-backup ]; then "
-        "mv ~/.wayland-session.recovery-backup ~/.wayland-session; fi'", timeout=20)
-    check("recovery: launcher repaired and auto-start pause removed", rc == 0, (out + err).strip())
+    rc, out, err = installer_as_user("--resume-autostart")
+    paused, _ = state(".wayland-session")
+    check("recovery: --resume-autostart refuses the broken launcher and names --recover",
+          rc > 0 and "--recover" in out + err and paused == "present",
+          f"rc={rc}, pause marker {paused or 'unknown'}, {(out + err).strip()}")
+
+    before = state(".wayland-session")
+    rc, out, err = installer_as_user("--recover --dry-run")
+    after = state(".wayland-session")
+    check("recovery: --recover --dry-run changes nothing", rc == 0 and before[1] and after == before,
+          f"rc={rc}, before {before}, after {after}, {(out + err).strip()}")
+
+    rc, out, err = installer_as_user("--recover")
+    log(f"recovery: --recover: rc={rc}\n{out}{err}")
+    paused, _ = state(launcher)
+    ok = rc == 0 and paused == "absent"
+    check("recovery: --recover exits 0 and removes the auto-start pause", ok,
+          f"rc={rc}, pause marker {paused or 'unknown'}, {(out + err).strip()}")
+    if not ok:
+        return
+    left = f"/home/{USER}/.wayland-session"
+    rc, out, err = guest(f"cmp /home/{USER}/lightXDM/dotfiles/{launcher}-{TARGET} /home/{USER}/{launcher}"
+                         + (f" && if [ -e {left} ]; then echo {left} still exists; false; fi"
+                            if SESSION_TYPE == "x11" else ""), timeout=60)
+    check("recovery: --recover restored the active launcher", rc == 0, f"rc={rc}, {(out + err).strip()}")
     if rc != 0:
+        return
+
+    # --recover removed the marker, so pause again to give --resume-autostart something to remove.
+    guest(f"su - {USER} -c ': > {marker}'", timeout=60)
+    before = state(launcher)
+    rc, out, err = installer_as_user("--resume-autostart --dry-run")
+    after = state(launcher)
+    check("recovery: --resume-autostart --dry-run changes nothing",
+          rc == 0 and before[0] == "present" and before[1] and after == before,
+          f"rc={rc}, before {before}, after {after}, {(out + err).strip()}")
+    if after[0] != "present":
+        return  # without the marker the live run has nothing to prove
+    before = after  # the state directly before the live run, so a dry run that wrote stays one FAIL line
+    rc, out, err = installer_as_user("--resume-autostart")
+    after = state(launcher)
+    ok = rc == 0 and "Removed auto-start pause marker" in out + err and bool(before[1]) and after == ("absent", before[1])
+    check("recovery: --resume-autostart removes the auto-start pause", ok,
+          f"rc={rc}, before {before}, after {after}, {(out + err).strip()}")
+    if not ok:
         return
     qmp.type("exit\n")
     log("recovery: exited the TTY1 shell to restart autologin with the repaired launcher")
