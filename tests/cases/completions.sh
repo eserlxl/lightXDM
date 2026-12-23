@@ -1870,6 +1870,30 @@ else
   skip "fish completion for --install-session/--from-session user session dirs (fish missing)"
 fi
 
+# Start of every zsh row up to block (f): load _lightxdm and print what it offers instead of completing.
+# shellcheck disable=SC2016  # expand inside child zsh
+comp_zsh_load='
+  fpath=("$COMP_ZSH_DIR" $fpath)
+  autoload -Uz _lightxdm
+  compadd() {
+    while (( $# > 0 )); do
+      case "$1" in
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+      esac
+    done
+    (( $# > 0 )) && printf "%s\n" "$@"
+  }
+  _wanted() { shift 3; "$@" }
+  _files() {
+    local f
+    for f in *(N); do
+      printf "%s\n" "$f"
+    done
+  }
+'
+
 # (b) Zsh completion: lightxdm-install options, --setup-shell, --login-mode, --autostart-delay,
 # --session-journal, --de (built-ins + custom), --install-session, and once-per-shell --help caching with compadd stubbed.
 if comp_zsh_path="$(command -v zsh)"; then
@@ -1881,25 +1905,7 @@ if comp_zsh_path="$(command -v zsh)"; then
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
       COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
       PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH" SESSION_ROOT="$comp_dir/sess"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
-      _files() {
-        local f
-        for f in *(N); do
-          printf "%s\n" "$f"
-        done
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       print "===OPTS==="
       words=(lightxdm-install --); CURRENT=2; _lightxdm
       print "===SHELL==="
@@ -1916,6 +1922,10 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-install --de ""); CURRENT=3; _lightxdm
       print "===SESS==="
       words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
+      # Status 0 when only a file or only a session name matched.
+      SESSION_ROOT=/nonexistent _lightxdm >/dev/null || exit 3
+      _files() { return 1 }
+      _lightxdm >/dev/null || exit 4
     '
   )"
   comp_zsh_b_rc=$?
@@ -2031,19 +2041,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" \
       COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
       PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       words=(lightxdm-install --); CURRENT=2; _lightxdm >/dev/null
       words=(lightxdm-install --login-mode ""); CURRENT=3; _lightxdm
     '
@@ -2076,25 +2074,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       COMP_USESS_DIR="$comp_usess_dir" COMP_SESS_DIR="$comp_dir/sess" \
       PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
     unset SESSION_ROOT XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
-      _files() {
-        local f
-        for f in *(N); do
-          printf "%s\n" "$f"
-        done
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       export XDG_DATA_HOME="$COMP_USESS_DIR/xdg"
       print "===XDG_INST==="
       words=(lightxdm-install --install-session ""); CURRENT=3; _lightxdm
@@ -2276,19 +2256,7 @@ if comp_zsh_path="$(command -v zsh)"; then
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
       COMP_GETENT_LOG="$comp_user_getent_log" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
       PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       # Offers UID 0, like the real one: the rows below fail if _lightxdm calls it.
       _users() { compadd -- aroot }
       print "===UNINST==="
@@ -2416,19 +2384,7 @@ if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_decoy_out="$(
     cd "$comp_exec_dir" || exit 1
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       words=(./lightxdm-install --); CURRENT=2
       printf "path:%s\n" "$(_lightxdm)"
       PATH=".:$PATH"
@@ -2506,19 +2462,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=drop \
       COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
       PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       words=(lightxdm-install --); CURRENT=2; _lightxdm
     '
   )"
@@ -2529,19 +2473,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       COMP_HELP_LOG="$comp_help_log" COMP_REAL_BIN="$REPO_ROOT/bin" COMP_MUTATE_MODE=add \
       COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" \
       PATH="$comp_dir/mut_bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
-    "$comp_zsh_path" -f -c '
-      fpath=("$COMP_ZSH_DIR" $fpath)
-      autoload -Uz _lightxdm
-      compadd() {
-        while (( $# > 0 )); do
-          case "$1" in
-            --) shift; break ;;
-            -*) shift ;;
-            *) break ;;
-          esac
-        done
-        (( $# > 0 )) && printf "%s\n" "$@"
-      }
+    "$comp_zsh_path" -f -c "$comp_zsh_load"'
       print "===OPT==="
       words=(lightxdm-install --); CURRENT=2; _lightxdm
       print "===VAL==="
@@ -2614,6 +2546,8 @@ comp_acct_zsh='
   autoload -Uz _lightxdm
   # Like the real compadd: keep the words that start with PREFIX and fail when none is left.
   compadd() { shift; set -- "${(M@)@:#${PREFIX:-}*}"; (( $# )) && print -rl -- "$@" }
+  # Like the real _wanted: it fills the array that its second word names.
+  _wanted() { set -A "$2" -J -default-; shift 3; "$@" }
   base="$PATH"
   typeset -a before after
   words=(lightxdm-autologin a); CURRENT=2
@@ -2674,7 +2608,7 @@ done
 
 # (g) Zsh completion in a real terminal: the stand-ins of the rows above cannot show how _files and the completion system
 # treat what _lightxdm hands them.
-comp_pty_name="zsh completion in a real terminal completes session names, files, and shortened paths without an error on the screen"
+comp_pty_name="zsh completion in a real terminal completes session names, files, and shortened paths without an error on the screen, and corrects words"
 if ! comp_zsh_path="$(command -v zsh)"; then
   skip "$comp_pty_name (zsh missing)"
 elif ! "$comp_zsh_path" -f -c 'zmodload zsh/zpty' 2>/dev/null; then
@@ -2728,6 +2662,19 @@ tab "--install-session open"
 tab "--from-session mi"
 tab "--install-session some/n"
 tab "--from-session so/d/i"
+enter "zstyle ':completion:*' completer _complete _approximate"
+tab "--setup-gpx"
+tab "--de plazma"
+tab "--login-mode passwort"
+tab "--from-session minr-wm"
+tab "--from-session some/n"
+tab "--set-owner alixe"
+enter "zstyle ':completion:*' completer _complete; zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}'"
+tab "--SETUP-G"
+tab "--de PL"
+tab "--login-mode PASS"
+tab "--from-session MI"
+tab "--set-owner ALI"
 enter 'print END-OF-""SCREEN'
 await screen_ended
 [[ "$screen" != *"no matches found"* ]] || print -r -- "error on the screen: ${(V)screen}"
@@ -2735,7 +2682,18 @@ EOF
   comp_pty_want='--install-session open -> [--install-session openbox.desktop ]
 --from-session mi -> [--from-session mine-wm.desktop ]
 --install-session some/n -> [--install-session some/nested-wm.desktop ]
---from-session so/d/i -> [--from-session some/deep/inner-wm.desktop ]'
+--from-session so/d/i -> [--from-session some/deep/inner-wm.desktop ]
+--setup-gpx -> [--setup-gpg ]
+--de plazma -> [--de plasma ]
+--login-mode passwort -> [--login-mode password ]
+--from-session minr-wm -> [--from-session mine-wm.desktop ]
+--from-session some/n -> [--from-session some/nested-wm.desktop ]
+--set-owner alixe -> [--set-owner alice ]
+--SETUP-G -> [--setup-gpg ]
+--de PL -> [--de plasma ]
+--login-mode PASS -> [--login-mode password ]
+--from-session MI -> [--from-session mine-wm.desktop ]
+--set-owner ALI -> [--set-owner alice ]'
   set +e
   comp_pty_out="$(
     cd "$comp_pty_dir/cwd" || exit 1
@@ -2743,7 +2701,7 @@ EOF
     export HOME="$comp_pty_dir/home" ZDOTDIR="$comp_pty_dir/home" TERM=dumb LC_ALL=C LIGHTXDM_DIR="$REPO_ROOT" \
       COMP_SUDO_LOG="$comp_sudo_log" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" COMP_ZSH_PATH="$comp_zsh_path" \
       COMP_PTY_DIR="$comp_pty_dir" SESSION_ROOT="$comp_dir/sess" USER_XSESSIONS_DIR="$comp_pty_dir/xsessions" \
-      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+      COMP_GETENT_LOG="$comp_user_getent_log" PATH="$comp_user_dir/bin:$comp_dir/bin:$REPO_ROOT/bin:$PATH"
     "$comp_zsh_path" -f "$comp_pty_dir/drive.zsh" </dev/null 2>&1
   )"
   comp_pty_rc=$?

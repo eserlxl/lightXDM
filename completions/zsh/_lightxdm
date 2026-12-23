@@ -39,7 +39,7 @@ _lightxdm() {
   local line opt rest vals raw_enum raw_val de_builtins=""
   local has_help=0 has_username_pos=0
   local MATCH MBEGIN MEND
-  local -a match mbegin mend
+  local -a match mbegin mend expl
   local -a opts raw_vals
   local -A opt_seen opt_values opt_user
   local re_opt='^  (--[[:alnum:]][[:alnum:]-]*)([[:space:]]+(.*))?$'
@@ -125,8 +125,8 @@ _lightxdm() {
         done
       fi
     fi
-    (( ${#de_cands} )) && compadd -- "${de_cands[@]}"
-    return 0
+    (( ${#de_cands} )) && _wanted desktops expl desktop compadd -- "${de_cands[@]}"
+    return
   fi
 
   if [[ ( "$prev" == "--install-session" || "$prev" == "--from-session" ) && -n "${opt_seen[$prev]+x}" ]]; then
@@ -195,18 +195,19 @@ _lightxdm() {
         fi
       done
     done
+    local ret=1
     if (( $+functions[_files] )); then
-      _files
+      _files && ret=0
     fi
-    (( ${#matches} )) && compadd -- "${matches[@]}"
-    return 0
+    (( ${#matches} )) && _wanted sessions expl 'session entry' compadd -- "${matches[@]}" && ret=0
+    return ret
   fi
 
   if [[ -n "$prev" && -n "${opt_values[$prev]+x}" ]]; then
     local -a enum_vals
     enum_vals=(${(s:|:)opt_values[$prev]})
-    (( ${#enum_vals} )) && compadd -- "${enum_vals[@]}"
-    return 0
+    (( ${#enum_vals} )) && _wanted values expl value compadd -- "${enum_vals[@]}"
+    return
   fi
 
   local is_user_opt=0 is_user_pos=0
@@ -238,12 +239,13 @@ _lightxdm() {
       fi
       users+=("$uname")
     done <<<"$passwd_text"
-    (( ${#users} )) && compadd -- "${users[@]}"
+    (( ${#users} )) && _wanted users expl user compadd -- "${users[@]}"
     return
   fi
 
-  (( ${#opts} )) && compadd -- "${opts[@]}"
-  return 0
+  # Without a match the status is not 0, so that zsh tries the next matcher or completer (_approximate).
+  (( ${#opts} )) && _wanted options expl option compadd -- "${opts[@]}"
+  return
 }
 
 if [[ "${zsh_eval_context[*]-}" == *loadautofunc* ]]; then
