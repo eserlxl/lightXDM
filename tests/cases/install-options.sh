@@ -1471,7 +1471,7 @@ EOF
   if PATH="$zsh_bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
     zsh_host_cmd="lightxdm-install"
   fi
-  zsh_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
+  zsh_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
   zsh_attempts="$zsh_home/.local/state/lightxdm/startx-attempts"
   mkdir -p "${zsh_attempts%/*}"
   printf -v zsh_now '%(%s)T' -1
@@ -1486,7 +1486,7 @@ EOF
     fail "zsh TTY1 snippet pause on three recent attempts (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
 
-  zsh_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
+  zsh_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
   rm -f "$zsh_home/.config/lightxdm/no-autostart"
   mkdir -p "$zsh_home/.config/lightxdm"
   printf '60\n' >"$zsh_home/.config/lightxdm/crash-window"
@@ -1841,7 +1841,7 @@ if grep -Fq '{ read -r cmdline </proc/cmdline; } 2>/dev/null || :' "$zsh_snippet
   grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$zsh_snippet_check" &&
   grep -Fq 'elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then' "$zsh_snippet_check" &&
   grep -Fq 'TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart' "$zsh_snippet_check" &&
-  grep -Fq 'Diagnose: $cmd --doctor; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart' "$zsh_snippet_check"; then
+  grep -Fq 'Diagnose: $cmd --doctor; restore and resume: $cmd --recover; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart' "$zsh_snippet_check"; then
   pass "zsh TTY1 snippet includes the lightxdm.autostart=0 check, autostart-delay keypress window, and paused/no-launcher recovery hints"
 else
   fail "zsh TTY1 snippet lightxdm.autostart=0 / autostart-delay / paused or no-launcher hints contract"
@@ -1897,7 +1897,7 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
   grep -Fq 'TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor' "$fish_snippet_check" &&
   grep -Fq 'else if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and test -e "$HOME/.config/lightxdm/no-autostart"' "$fish_snippet_check" &&
   grep -Fq 'TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart' "$fish_snippet_check" &&
-  grep -Fq 'Diagnose: $cmd --doctor; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart' "$fish_snippet_check" &&
+  grep -Fq 'Diagnose: $cmd --doctor; restore and resume: $cmd --recover; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart' "$fish_snippet_check" &&
   grep -Fq 'session-journal' "$fish_snippet_check" &&
   grep -Fq 'systemd-cat -t lightxdm' "$fish_snippet_check" &&
   grep -Fq 'XDG_STATE_HOME' "$fish_snippet_check" &&

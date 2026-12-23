@@ -1521,7 +1521,7 @@ run_tty1_profile() {
 profile_expected_bashrc="bashrc|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_expected_startx="startx|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_attempts="$profile_home/.local/state/lightxdm/startx-attempts"
-profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
+profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
 
 rm -rf "$profile_home/.config/lightxdm" "$profile_home/.local/state"
 mkdir -p "${profile_attempts%/*}"
@@ -1559,7 +1559,7 @@ fi
 # and fall back to 30s with an ignored warning when crash-window is invalid or symlinked.
 profile_window_file="$profile_home/.config/lightxdm/crash-window"
 profile_window_warn="TTY1 crash window ignored: $profile_window_file must be a regular file whose first line is 30 to 300 seconds; using 30s."
-profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
+profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
 rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
 mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
 printf -v profile_now '%(%s)T' -1
@@ -2995,7 +2995,7 @@ printf '%s\n' "$((profile_now - 25))" "$((profile_now - 10))" "$((profile_now - 
 run_tty1_profile
 if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" || -s "$profile_home/profile.err" ||
   ! -f "$profile_home/.config/lightxdm/no-autostart" ||
-  "$output" != "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: lightxdm-install --doctor; read the crash log: lightxdm-install --session-log; resume without restoring dotfiles: lightxdm-install --resume-autostart"$'\n'"after|" ]]; then
+  "$output" != "TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: lightxdm-install --doctor; restore and resume: lightxdm-install --recover; read the crash log: lightxdm-install --session-log; resume without restoring dotfiles: lightxdm-install --resume-autostart"$'\n'"after|" ]]; then
   paused_hint_ok=0
   paused_hint_detail+=" [crash-pause-pkg status=$status log=$actual_log out=$output err=$(cat "$profile_home/profile.err")]"
 fi

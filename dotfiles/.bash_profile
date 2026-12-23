@@ -129,7 +129,7 @@ _lightxdm_record_attempt() (
             if command -v lightxdm-install >/dev/null 2>&1; then
                 cmd="lightxdm-install"
             fi
-            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart"
+            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor; restore and resume: $cmd --recover; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart"
         else
             [[ -z $tmp ]] || rm -f -- "$tmp"
             printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within ${window}s. Could not create $marker." >&2
