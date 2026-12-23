@@ -1468,6 +1468,48 @@ else
     fail "linked display manager rollback:$dmu_retry_report"
   fi
 fi
+# A record from an earlier handover names a linked unit file that is gone, and the packaged unit is enabled in its place:
+# the next handover records the bare name, in the same place, and the uninstall enables the unit by it.
+stale_dm_target_case() (
+  local dir="$TMP_DIR/stale-dm-target" out dm_env
+  mkdir -p "$dir/bin" "$dir/etc" "$dir/units" || return 1
+  printf '[Service]\nExecStart=/usr/bin/sddm\n' >"$dir/units/sddm.service"
+  printf '%s\n' "sddm.service"$'\t'"$dir/gone/sddm.service" greetd.service >"$dir/dm-state"
+  printf 'enabled\n' >"$dir/unit-state"
+  printf '#!/usr/bin/env bash\nexec "$@"\n' >"$dir/bin/sudo"
+  cat >"$dir/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+state="${DM_STATE_FILE%/*}/unit-state"
+case "$1:${2:-}" in
+  is-enabled:sddm.service) cat -- "$state" ;;
+  disable:sddm.service) echo disabled >"$state" ;;
+  enable:sddm.service) echo enabled >"$state" ;;
+esac
+EOF
+  chmod +x "$dir/bin/sudo" "$dir/bin/systemctl"
+  dm_env=(PATH="$dir/bin:$PATH" DM_STATE_FILE="$dir/dm-state" SYSTEMD_UNIT_DIRS="$dir/etc:$dir/units"
+    DISPLAY_MANAGER_LINK="$dir/etc/display-manager.service")
+  # shellcheck disable=SC2016 # inner shell expands variables
+  out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit sddm.service 0' _ "$REPO_ROOT" 2>&1)" ||
+    { echo "handover failed: $out"; return 1; }
+  if [[ "$(<"$dir/dm-state")" != $'sddm.service\ngreetd.service' || "$(<"$dir/unit-state")" != disabled ]]; then
+    echo "record after the handover: [$(<"$dir/dm-state")] unit=$(<"$dir/unit-state") output=$out"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # inner shell expands variables
+  out="$(env "${dm_env[@]}" bash -c 'source "$1/uninstall.sh" && re_enabled=() failed=() && read_dm_records &&
+    reenable_recorded_display_managers; echo "failed=${failed[*]}"' _ "$REPO_ROOT" 2>&1)" || true
+  if [[ "$(<"$dir/unit-state")" != enabled || "$out" != *"failed=" ]]; then
+    echo "uninstall left sddm.service $(<"$dir/unit-state"): $out"
+    return 1
+  fi
+)
+if output="$(stale_dm_target_case 2>&1)"; then
+  pass "a new handover replaces a recorded link target that is gone by the unit's name, and uninstall enables it again"
+else
+  fail "a new handover with a recorded link target that is gone: $output"
+fi
+rm -rf -- "$TMP_DIR/stale-dm-target"
 # Defensive: a linked unit file whose target is named otherwise cannot be linked back by that name, so linked_unit_file
 # returns 2 for it; systemd 262 reports such a file 'alias', so no enabled unit has one.
 printf '[Service]\nExecStart=/usr/bin/sddm --patched\n' >"$dmu_dir/opt/kiosk.service"

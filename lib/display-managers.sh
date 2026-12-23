@@ -135,8 +135,9 @@ check_display_manager_losses() {
   fi
 }
 
-# Upgrade a name-only record in place when disabling a linked unit. Publish the complete file
-# before the disable so a failed write also preserves any earlier rollback entries.
+# Record unit $1 as it is now, in place of an earlier line for it: with the target $2 of its linked unit file, or by name
+# alone when it has none, as its name is then enough for uninstall.sh to enable it. A target from an earlier handover may
+# be gone. Publish the complete file before the disable so a failed write also preserves any earlier rollback entries.
 record_disabled_unit() (
   local unit="$1" target="$2" record="$1" existing="" line found=0 kept=() content dir staged
   ensure_safe_state_dir "$DM_STATE_FILE" 1 || return 1
@@ -148,7 +149,7 @@ record_disabled_unit() (
       [[ -n "$line" ]] || continue
       if [[ "${line%%$'\t'*}" == "$unit" ]]; then
         found=1
-        [[ -z "$target" ]] || line="$record"
+        line="$record"
       fi
       kept+=("$line")
     done <<<"$existing"
