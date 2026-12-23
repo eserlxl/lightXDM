@@ -158,6 +158,67 @@ def _doctor_reply(cmd, desktop):
     raise AssertionError(f"unexpected --doctor cmd: {cmd}")
 
 
+def _failed_doctor(desktop, *names):
+    """Answer --doctor --json as a guest does on which the named checks fail."""
+    report = _doctor_report(desktop)
+    report.update(healthy=False, status="fail", issues=len(names), warnings=0,
+                  summary=f"Doctor: FAIL ({len(names)} issue(s) found above)",
+                  checks=[{"name": name, "status": "fail", "detail": ""} for name in names])
+    return (1, json.dumps(report), "")
+
+
+def _as_user(args):
+    return f"su - tester -c 'bash /home/tester/lightXDM/install.sh {args}'"
+
+
+class _LaneGuest:
+    """Stand in for ssh in one lane.
+
+    answers, then replies, map a substring of a command to its (rc, out, err), to an exception to raise, or to a
+    callable that takes (cmd, stdin) and returns such a tuple; the first matching key wins.
+    """
+
+    def __init__(self, replies, answers=None):
+        self.replies, self.answers, self.calls = replies, answers or {}, []
+
+    def __call__(self, cmd, timeout=600, stdin=None):
+        self.calls.append((cmd, stdin))
+        for table in (self.answers, self.replies):
+            for key, reply in table.items():
+                if key in cmd:
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply(cmd, stdin) if callable(reply) else reply
+        raise AssertionError(f"unexpected guest cmd: {cmd}")
+
+
+def _recovery_guest(answers=None):
+    """Return the stand-in guest of recovery_checks(); answers replace single replies."""
+    marker = "/home/tester/.config/lightxdm/no-autostart"
+
+    def write_launcher(cmd, stdin):
+        if vmtest.RECOVERY_PROBE.encode() not in (stdin or b""):
+            raise AssertionError(f"the failing launcher does not print the probe line: {stdin!r}")
+        return (0, "", "")
+
+    return _LaneGuest({
+        "cat > ~/.wayland-session": write_launcher,
+        "recovery-backup": (0, "", ""),
+        f"test -f {marker}": (0, "", ""),
+        "systemctl is-active getty@tty1": (0, "active\n", ""),
+        "test -f /home/tester/recovery-shell-ok": (0, "", ""),
+        _as_user("--session-journal on"): (0, "", "=> Enabled TTY1 session journal.\n"),
+        # The real --doctor also fails on the broken launcher itself, so a failing report alone proves nothing.
+        _as_user("--doctor"): (1, "Session command: FAIL (broken)\nAuto-start pause: FAIL (paused)\n"
+                                  "Doctor: FAIL (2 issue(s) found above)\n", ""),
+        _as_user("--doctor --json"): _failed_doctor("gnome", "Session command", "Auto-start pause"),
+        "journalctl --sync": (0, "", ""),
+        _as_user("--session-log"): (
+            0, f"Session log: journalctl -t lightxdm (window A..B, anchored on {marker}, crash window 30s)\n"
+               f"2026-12-23T12:00:00+00:00 vm lightxdm[812]: {vmtest.RECOVERY_PROBE}\n", ""),
+    }, answers)
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -1163,26 +1224,23 @@ class VmPhaseHelpersTests(unittest.TestCase):
             self.assertFalse(vmtest.relogin(qmp, "relogin"))
         self.assertIn("logout command timed out", vmtest.results[-1])
 
+    def _run_recovery(self, guest):
+        """Run recovery_checks() on guest; return the stubs for qmp, reboot_and_login() and session_checks()."""
+        def reboot(qmp, tag, *, autologin=False):
+            guest.calls.append((tag, None))
+            return True
+
+        qmp = mock.MagicMock()
+        with mock.patch("vmtest.ssh", guest), _stub_clock(), \
+                mock.patch("vmtest.reboot_and_login", side_effect=reboot) as reboot_mock, \
+                mock.patch("vmtest.session_checks") as session_mock:
+            vmtest.recovery_checks(qmp)
+        return qmp, reboot_mock, session_mock
+
     def test_recovery_checks_pauses_probes_shell_restores_and_runs_session_checks(self):
         self._use_spec("gnome+recovery")
-        qmp = mock.MagicMock()
-
-        def rec_ssh(cmd, timeout=600, stdin=None):
-            if "recovery-backup" in cmd:
-                return (0, "", "")
-            if cmd == f"test -f /home/{vmtest.USER}/.config/lightxdm/no-autostart":
-                return (0, "", "")
-            if cmd == "systemctl is-active getty@tty1":
-                return (0, "active\n", "")
-            if cmd == f"test -f /home/{vmtest.USER}/recovery-shell-ok":
-                return (0, "", "")
-            raise AssertionError(f"unexpected recovery ssh cmd: {cmd}")
-
-        with mock.patch("vmtest.ssh", side_effect=rec_ssh), \
-                mock.patch("vmtest.reboot_and_login", return_value=True) as reboot_mock, \
-                mock.patch("vmtest.session_checks") as session_mock, \
-                mock.patch("vmtest.time.monotonic", return_value=1.0):
-            vmtest.recovery_checks(qmp)
+        guest = _recovery_guest()
+        qmp, reboot_mock, session_mock = self._run_recovery(guest)
 
         reboot_mock.assert_called_once_with(qmp, "recovery", autologin=True)
         self.assertEqual(
@@ -1190,8 +1248,13 @@ class VmPhaseHelpersTests(unittest.TestCase):
             [mock.call(f"touch /home/{vmtest.USER}/recovery-shell-ok\n"), mock.call("exit\n")],
         )
         session_mock.assert_called_once_with("recovery", qmp, autologin=True)
-        self.assertEqual(len(vmtest.results), 5)
-        self.assertTrue(all(r.startswith("PASS: gnome+recovery: ") for r in vmtest.results))
+        self.assertEqual(len(vmtest.results), 9)
+        self.assertTrue(all(r.startswith("PASS: gnome+recovery: ") for r in vmtest.results), vmtest.results)
+        # The journal must capture the crash itself, and be on disk before --session-log reads it.
+        steps = [step for step, _ in guest.calls]
+        self.assertEqual([step for step in steps if step in (
+            _as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log"))],
+            [_as_user("--session-journal on"), "recovery", "journalctl --sync", _as_user("--session-log")])
 
         self._use_spec("gnome+recovery")
         qmp.reset_mock()

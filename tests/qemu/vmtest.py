@@ -54,6 +54,13 @@ VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "
 # Keys a user presses once on the first login: LXQt asks for a default window manager before it
 # runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
 FIRST_LOGIN_KEYS = {"lxqt": "\n"}
+RECOVERY_PROBE = "lightxdm-recovery-probe: the session launcher failed on purpose"
+# The missing command makes --resume-autostart refuse this launcher on Wayland too, where a plain "exit 1" passes its
+# check. The shell's own error names the path but never holds the whole probe line.
+FAILING_LAUNCHER = f"""#!/bin/sh
+echo '{RECOVERY_PROBE}' >&2
+exec /nonexistent/lightxdm-recovery-probe
+"""
 
 DESKTOP = None
 REPO = None
@@ -433,13 +440,17 @@ def recovery_checks(qmp):
 
     # Preserve an installed Wayland launcher so this also exercises recovery on Wayland desktops.
     log("recovery: replacing the session launcher with an immediate failure")
-    rc, out, err = ssh(
+    rc, out, err = guest(
         f"su - {USER} -c '"
         "if [ -e ~/.wayland-session ] || [ -L ~/.wayland-session ]; then "
         "mv ~/.wayland-session ~/.wayland-session.recovery-backup; fi && "
-        "printf \"#!/bin/sh\\nexit 1\\n\" > ~/.wayland-session && "
-        "chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'", timeout=20)
+        "cat > ~/.wayland-session && "
+        "chmod +x ~/.wayland-session && rm -f ~/recovery-shell-ok'", timeout=20, stdin=FAILING_LAUNCHER.encode())
     check("recovery: failing launcher installed as the user", rc == 0, (out + err).strip())
+    if rc != 0:
+        return
+    rc, out, err = installer_as_user("--session-journal on")
+    check("recovery: --session-journal on exits 0", rc == 0, f"rc={rc}, {(out + err).strip()}")
     if rc != 0 or not reboot_and_login(qmp, "recovery", autologin=True):
         return
 
@@ -465,6 +476,22 @@ def recovery_checks(qmp):
     check("recovery: paused TTY1 shell executes a command typed through QMP", ok, detail)
     if not ok:
         return
+
+    rc, out, err = installer_as_user("--doctor")
+    log(f"recovery: --doctor: rc={rc}\n{out}{err}")
+    summary = (out.strip().splitlines() or ["no output"])[-1]
+    check("recovery: --doctor fails and names the auto-start pause",
+          rc > 0 and "Auto-start pause" in out and summary.startswith("Doctor: FAIL"),
+          f"rc={rc}, {summary}, {err.strip()}")
+    unhealthy, failed, detail = doctor_failures()
+    check("recovery: --doctor --json reports the auto-start pause as failed",
+          unhealthy and "Auto-start pause" in failed, detail)
+    sync_rc, _, sync_err = guest("journalctl --sync", timeout=60)
+    rc, out, err = installer_as_user("--session-log")
+    log(f"recovery: --session-log: rc={rc}\n{out}{err}")
+    check("recovery: --session-log prints the crash line from the journal",
+          sync_rc == rc == 0 and f"anchored on {marker}" in out and RECOVERY_PROBE in out,
+          f"journalctl --sync rc={sync_rc}, rc={rc}, {(sync_err + out + err).strip()}")
 
     rc, out, err = ssh(
         f"su - {USER} -c 'rm -f ~/.wayland-session ~/.config/lightxdm/no-autostart && "
@@ -599,12 +626,6 @@ def session_checks(tag, qmp, *, autologin=False):
             mismatch = f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
         check(name, not mismatch, mismatch)
 
-    def run_doctor(cmd):
-        try:
-            return ssh(cmd)
-        except subprocess.TimeoutExpired as exc:
-            return -1, "", f"timed out after {exc.timeout}s"
-
     check(f"{tag}: {PROCS[0]} runs for {USER}", wait_proc(PROCS[0]))
     if tag in ("login1", "recovery") and TARGET in FIRST_LOGIN_KEYS:
         time.sleep(8)
@@ -702,12 +723,12 @@ def session_checks(tag, qmp, *, autologin=False):
             # Later checks need a clean session.
             user_manager(f"set-environment {var}={shlex.quote(saved)}")
     # --doctor reads the user's files and the system, not the desktop session, so a plain login shell is enough.
-    rc, out, err = run_doctor(f"su - {USER} -c '{INSTALLER} --doctor' 2>&1")
+    rc, out, err = guest(f"su - {USER} -c '{INSTALLER} --doctor' 2>&1")
     log(f"{tag}: --doctor: rc={rc}\n{out}{err}")
     summary = ((out + err).strip().splitlines() or ["no output"])[-1]
     check(f"{tag}: {tool} --doctor reports Doctor: PASS", rc == 0 and summary.startswith("Doctor: PASS"),
           f"rc={rc}, {summary}")
-    rc, out, err = run_doctor(f"su - {USER} -c '{INSTALLER} --doctor --json'")
+    rc, out, err = guest(f"su - {USER} -c '{INSTALLER} --doctor --json'")
     try:
         report = json.loads(out)
         details = {"warn": [], "fail": []}
@@ -725,6 +746,31 @@ def session_checks(tag, qmp, *, autologin=False):
     check(f"{tag}: --doctor --json reports a healthy {TARGET} setup", healthy, reason)
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
+
+
+def guest(cmd, timeout=600, stdin=None):
+    """Run a command as ssh() does, but report a timeout as a failed command."""
+    try:
+        return ssh(cmd, timeout=timeout, stdin=stdin)
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timed out after {timeout}s"
+
+
+def installer_as_user(args, timeout=120):
+    # No 2>&1: log() in lib/common.sh writes to stderr, which must stay out of the --json reports.
+    return guest(f"su - {USER} -c '{INSTALLER} {args}'", timeout=timeout)
+
+
+def doctor_failures():
+    """Return whether --doctor --json reports an unhealthy system, the names of its failed checks and a detail text."""
+    rc, out, err = installer_as_user("--doctor --json")
+    try:
+        report = json.loads(out)
+        failed = {item["name"] for item in report["checks"] if item["status"] == "fail"}
+        return (rc > 0 and report["healthy"] is False and report["issues"] >= 1, failed,
+                f"rc={rc}, healthy={report['healthy']!r}, issues={report['issues']!r}, failed checks: {sorted(failed)}")
+    except (ValueError, KeyError, TypeError) as exc:
+        return False, set(), f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
 
 
 def install_as_user(args, log_name, timeout=1800):
