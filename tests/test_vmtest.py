@@ -1473,6 +1473,17 @@ class VmPhaseHelpersTests(unittest.TestCase):
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
         qmp.type.assert_not_called()
 
+    def test_reboot_and_login_fails_when_the_boot_id_stays(self):
+        self._use_spec("xfce")
+        qmp = mock.Mock()
+        # Any later command ends the test: the next wait would run on the real clock.
+        guest = _LaneGuest({"/random/boot_id": (0, "boot-1\n", ""), "systemctl reboot": (0, "", "")})
+        with mock.patch("vmtest.ssh", guest), mock.patch("vmtest.time.sleep"), \
+                mock.patch("vmtest.time.time", side_effect=range(0, 1000, 100)):
+            self.assertFalse(vmtest.reboot_and_login(qmp, "login1"))
+        self.assertEqual(vmtest.results, ["FAIL: xfce: login1: VM back after reboot (boot id did not change)"])
+        qmp.type.assert_not_called()
+
     def test_reboot_and_login_stops_when_tty1_getty_stays_inactive(self):
         for spec, autologin in (("xfce", False), ("xfce+autologin", True)):
             with self.subTest(spec=spec):
@@ -1841,6 +1852,12 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(
             vmtest.results[-1],
             "PASS: plasma+relogin: relogin: keyring collection 'kdewallet' is locked before logout",
+        )
+        with mock.patch("vmtest.ssh", return_value=(0, "b false\n", "")):
+            vmtest.lock_keyring("relogin")
+        self.assertEqual(
+            vmtest.results[-1],
+            "FAIL: plasma+relogin: relogin: keyring collection 'kdewallet' is locked before logout (b false)",
         )
 
     LEADER_ENV = {
@@ -2378,13 +2395,13 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(fails, ["FAIL: plasma: login2: --doctor --json reports a healthy plasma setup "
                                  "(rc=1, healthy=False, issues=1, de='plasma', failed checks: ['PAM login: line missing'])"])
 
-    def _xfce_login2_fails(self, spec, answers=None, gpg_status="skip", agent=""):
-        """Return the FAIL results of session_checks("login2") for an XFCE spec; answers replace single replies.
+    def _login2_fails(self, spec, answers=None, gpg_status="skip", agent=""):
+        """Return the FAIL results of session_checks("login2") for a spec; answers replace single replies.
 
         gpg_status is gpg_agent_display in the --json report, agent the output of the in-session gpg-agent command.
         """
         self._use_spec(spec)
-        session = _FakeSession("xfce", "x11", "ok")
+        session = _FakeSession(vmtest.TARGET, vmtest.SESSION_TYPE, "ok")
 
         def run_in_session(cmd, timeout=600):
             if "gpg-connect-agent" in cmd:
@@ -2399,13 +2416,36 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.session_checks("login2", mock.Mock())
         return [r for r in vmtest.results if not r.startswith("PASS:")]
 
+    def test_session_checks_fail_path_one_wrong_answer(self):
+        locked, backend = "org.freedesktop.Secret.Collection Locked", "--check-keyring"
+        agent = "a polkit authentication agent answers in the session (polkit-gnome-authentication-agent-1)"
+        for spec, key, reply, name in (
+            ("xfce", "XDG_SESSION_TYPE=x11", (1, "", ""), "xfwm4 runs with XDG_SESSION_TYPE=x11"),
+            ("xfce", "pgrep -x Xorg", (1, "", ""), "Xorg server runs"),
+            ("xfce", locked, (0, "b true\n", ""), "keyring collection 'login' is unlocked without a prompt"),
+            ("xfce", locked, (1, "", "Failed to get property\n"), "keyring collection 'login' is unlocked without a prompt"),
+            ("xfce", backend, (1, "collection 'login' is unlocked\n", ""),
+             "--check-keyring reports collection 'login' as unlocked"),
+            ("xfce", backend, (0, "", ""), "--check-keyring reports collection 'login' as unlocked"),
+            ("xfce", "pkcheck", (0, "rc=2\n", ""), agent),
+            ("xfce", "pkcheck", (0, "rc=127\n", ""), agent),
+            ("plasma", "pgrep -x Xorg", (0, "99\n", ""), "no Xorg server (Xwayland only)"),
+            ("plasma", "gpg-connect-agent", (0, "DISPLAY=:1\n", ""),
+             "gpg-agent startup env has the session WAYLAND_DISPLAY"),
+            ("plasma", "ksecretd --pam-login", (1, "", ""), "ksecretd was started by PAM"),
+        ):
+            with self.subTest(spec=spec, key=key, reply=reply):
+                fails = self._login2_fails(spec, {key: reply})
+                self.assertEqual(len(fails), 1, fails)
+                self.assertTrue(fails[0].startswith(f"FAIL: {spec}: login2: {name}"), fails)
+
     def test_session_checks_login_shell(self):
         name = "login2: zsh started the TTY1 session"
         key = ("tr '\\0' '\\n' < /proc/$(pgrep -o -u tester -t tty1)/environ | "
                "grep -Fx LIGHTXDM_VM_LOGIN_SHELL=zsh")
-        self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (0, "LIGHTXDM_VM_LOGIN_SHELL=zsh\n", "")}), [])
+        self.assertEqual(self._login2_fails("xfce+zsh", {key: (0, "LIGHTXDM_VM_LOGIN_SHELL=zsh\n", "")}), [])
         self.assertIn(f"PASS: xfce+zsh: {name}", vmtest.results)
-        self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (1, "", "")}), [f"FAIL: xfce+zsh: {name} (rc=1, )"])
+        self.assertEqual(self._login2_fails("xfce+zsh", {key: (1, "", "")}), [f"FAIL: xfce+zsh: {name} (rc=1, )"])
 
     def test_session_checks_needs_exactly_one_start_of_the_session(self):
         missing = "cat: /home/tester/.local/state/lightxdm/startx-attempts: No such file or directory"
@@ -2413,7 +2453,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                               ((0, "", ""), "rc=0, "),
                               ((1, "", f"{missing}\n"), f"rc=1, {missing}")):
             with self.subTest(reply=reply):
-                self.assertEqual(self._xfce_login2_fails("xfce", {"/lightxdm/startx-attempts": reply}),
+                self.assertEqual(self._login2_fails("xfce", {"/lightxdm/startx-attempts": reply}),
                                  [f"FAIL: xfce: login2: the session started once ({detail})"])
 
     AGENT_SOCKET = "/run/user/1000/gnupg/S.gpg-agent.ssh"
@@ -2424,13 +2464,13 @@ class VmPhaseHelpersTests(unittest.TestCase):
             output = (f"{self.AGENT_SOCKET}\n{session}\nD TERM=linux\n\nD DISPLAY={agent}\n\n"
                       "D XAUTHORITY=/home/tester/.Xauthority\n\nOK\n")
         key = "tr '\\0' '\\n' < /proc/$(pgrep -u tester -x xfwm4 | head -1)/environ | grep ^SSH_AUTH_SOCK="
-        return self._xfce_login2_fails("xfce+gpg", {key: (0, f"SSH_AUTH_SOCK={used}\n", "")}, status, output)
+        return self._login2_fails("xfce+gpg", {key: (0, f"SSH_AUTH_SOCK={used}\n", "")}, status, output)
 
     def test_session_checks_gpg_requires_agent_display(self):
         self.assertEqual(self._gpg_login2_fails(status="skip"), [
             "FAIL: xfce+gpg: login2: --verify-session --json reports a passing x11 session on tty1 "
             "(gpg_agent_display: got 'skip', expected 'ok')"])
-        self.assertEqual(self._xfce_login2_fails("xfce"), [])
+        self.assertEqual(self._login2_fails("xfce"), [])
 
     def test_session_checks_gpg_compares_socket_and_display(self):
         socket_check = "login2: xfwm4 has gpg-agent's SSH socket in SSH_AUTH_SOCK"
@@ -2614,21 +2654,24 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.port = "2231"
         _stub_host_ports(self)
 
-    def _run_lane(self, spec, guest, keep="0"):
+    def _run_lane(self, spec, guest, keep="0", stdout=("/dev/tty1", "socket:[1]")):
         """Run vmtest.main() for spec on guest; return the ordered steps (commands and login tags) and the FAIL results.
 
         guest.logins lists the logins and session checks, each with its tag and the account it was for. keep is
-        LIGHTXDM_VM_KEEP: only "1" may leave the VM running.
+        LIGHTXDM_VM_KEEP: only "1" may leave the VM running. guest.autologin lists the autologin flag of each entry of
+        guest.logins, and stdout is where the launcher writes after each login.
         """
-        guest.logins = []
+        guest.logins, guest.autologin = [], []
 
         def login(qmp, tag, *, autologin=False):
             guest.calls.append((tag, None))
             guest.logins.append(("login", tag, vmtest.USER, vmtest.PASSWORD))
+            guest.autologin.append(autologin)
             return True
 
         def session_checks(tag, qmp, *, autologin=False):
             guest.logins.append(("checks", tag, vmtest.USER, vmtest.PASSWORD))
+            guest.autologin.append(autologin)
 
         with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
                 mock.patch("vmtest.Qmp"), \
@@ -2637,13 +2680,39 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.ssh", guest), \
                 mock.patch("vmtest.reboot_and_login", side_effect=login), \
                 mock.patch("vmtest.session_checks", side_effect=session_checks), \
-                mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[1]"]), \
+                mock.patch("vmtest.launcher_stdout", side_effect=stdout), \
                 _stub_clock(), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": keep}):
             self.assertEqual(vmtest.main([spec, self.repo_dir, self.vm_dir, self.port]), 0)
         steps = [step for step, _ in guest.calls]
         self.assertEqual("systemctl poweroff" in steps, keep != "1", steps)
         return steps, [r for r in vmtest.results if r.startswith("FAIL:")]
+
+    def test_main_lane_checks_both_logins(self):
+        def guest(answers=None):
+            return _LaneGuest({_as_user(args): (0, "", ""), **_LOGIN_REPLIES,
+                               "enable-autologin.sh --status": (0, "enabled for tester\n", "")}, answers)
+
+        for spec, args, autologin in (("xfce", "--de xfce", False),
+                                      ("xfce+autologin", "--no-keyring --autologin --de xfce", True)):
+            with self.subTest(spec=spec):
+                lane = guest()
+                self.assertEqual(self._run_lane(spec, lane)[1], [])
+                self.assertEqual([entry[:2] for entry in lane.logins], [
+                    ("login", "login1"), ("checks", "login1"), ("login", "login2"), ("checks", "login2")])
+                self.assertEqual(lane.autologin, [autologin] * 4)
+        healthy = ("/dev/tty1", "socket:[1]")
+        for answers, stdout, name in (
+            ({"enable-autologin.sh --status": (0, "disabled\n", "")}, healthy,
+             "enable-autologin.sh --status reports enabled for tester"),
+            ({"-t lightxdm -o cat": (0, "a line\n", "")}, healthy, "login1: default session has no lightxdm journal entries"),
+            ({}, ("socket:[1]", "socket:[1]"), "login1: the default session launcher writes to /dev/tty1"),
+            ({"/session-journal'": (1, "", "Permission denied\n")}, healthy, "session-journal marker created as the user"),
+            ({}, ("/dev/tty1", "/dev/tty1"), "login2: with session-journal the session launcher writes to a journal stream"),
+        ):
+            with self.subTest(name=name):
+                _, fails = self._run_lane("xfce+autologin", guest(answers), stdout=stdout)
+                self.assertEqual([line.partition(" (")[0] for line in fails], [f"FAIL: xfce+autologin: {name}"])
 
     def test_main_fix_mode_repairs_drift_between_the_two_logins(self):
         for desktop, launcher in (("gnome", ".wayland-session"), ("xfce", ".xinitrc")):
