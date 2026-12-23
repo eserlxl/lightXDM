@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+zsh|desktop+fish|desktop+gpg|desktop+custom|desktop+uwsm|desktop+package> <repo> <vm-dir> <ssh-port|auto>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+zsh|desktop+fish|desktop+gpg|desktop+custom|desktop+uwsm|desktop+multiuser|desktop+package> <repo> <vm-dir> <ssh-port|auto>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
@@ -19,14 +19,16 @@ and display inside both sessions, and takes the setup back with --setup-gpg remo
 With +custom (openbox on X11) or +uwsm (labwc through uwsm) it sets that session up with --install-session
 instead of --de <desktop>, whose packages the image holds, logs in to it, and installs it once more over an
 edited template before the second login.
+With +multiuser it adds the account 'tester2', without sudo, which installs its own home files, logs in and
+uninstalls again between two logins of 'tester', and must never change the shared login files.
 With +package it copies <vm-dir>/lightxdm.pkg.tar.zst instead, installs it with pacman, sets up
 with lightxdm-install, and after the two logins runs lightxdm-update, a third login,
 sudo lightxdm-uninstall and pacman -R.
 Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass=N fail=M'.
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
-root@127.0.0.1 with <vm-dir>/id_vm and the port in driver.log). +recovery, +custom and +uwsm keep it after
-all their checks. In every other mode the checks after that login never run, so such a run records a
-failing 'scenario finished' check. A later run
+root@127.0.0.1 with <vm-dir>/id_vm and the port in driver.log). +recovery, +custom and +uwsm run all
+their checks first. Every other mode skips the checks after that login (+multiuser those after tester2's
+login), so such a run records a failing 'scenario finished' check. A later run
 requesting the kept VM's port or sharing its run-<spec> directory records a failing check and stops
 before touching the VM or its files.
 """
@@ -63,7 +65,7 @@ DESKTOPS = {
     "i3": ("x11", ["i3"], "gnome"),
 }
 VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg",
-               "custom", "uwsm", "package")
+               "custom", "uwsm", "multiuser", "package")
 # mode -> the custom session it installs: its id, then as in DESKTOPS.
 CUSTOM_SESSIONS = {
     "custom": ("openbox", "x11", ["openbox"], "gnome"),
@@ -1194,6 +1196,81 @@ def custom_session_checks(qmp):
     login("login2")
 
 
+def multiuser_checks(qmp):
+    """Let a second account without sudo install, log in and uninstall beside the machine login owner."""
+    launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
+    home = f"/home/{SECOND_USER}"
+    home_files = (f"{home}/{launcher}", f"{home}/.local/state/lightxdm/install-choices")
+
+    def shared_files():
+        return guest("sha256sum /etc/pam.d/login /etc/lightxdm/owner-uid /etc/lightxdm/pam-keyring", timeout=60)
+
+    def shared_unchanged(step):
+        rc, out, err = shared_files()
+        check(f"{SECOND_USER}'s {step} leaves the shared login files unchanged", rc == 0 and out == shared,
+              f"rc={rc}, before {shared!r}, after {out!r}, {err.strip()}")
+
+    rc, shared, err = shared_files()
+    check("the shared login files are recorded", rc == 0, f"rc={rc}, {(shared + err).strip()}")
+    if rc != 0:
+        return
+    rc, out, err = guest(f"useradd -m -s /bin/bash {SECOND_USER} && chpasswd", timeout=60,
+                         stdin=f"{SECOND_USER}:{SECOND_PASSWORD}\n".encode())
+    check(f"{SECOND_USER} is created with a password", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    if rc != 0:
+        return
+    id_rc, groups, _ = guest(f"id -nG {SECOND_USER}", timeout=60)
+    second_rc, _, err = guest(f"su - {SECOND_USER} -s /bin/bash -c 'sudo -n true'", timeout=60)
+    # The owner's sudo has to work, or a broken sudo would pass for a missing right.
+    owner_rc, _, owner_err = guest(f"su - {USER} -s /bin/bash -c 'sudo -n true'", timeout=60)
+    check(f"{SECOND_USER} has neither wheel nor sudo rights",
+          id_rc == 0 and "wheel" not in groups.split() and second_rc == 1 and owner_rc == 0,
+          f"groups {groups.split()}, sudo -n true: {SECOND_USER} rc={second_rc}, {USER} rc={owner_rc}, "
+          f"{(err + owner_err).strip()}")
+    if not copy_tree_for(SECOND_USER):
+        return
+
+    with as_user(SECOND_USER, SECOND_PASSWORD):
+        installed = install_as_user(f"--no-packages --de {TARGET} --non-interactive", f"install-{USER}.log")
+        shared_unchanged("install")
+        if not installed:
+            return
+        rc, out, err = guest(" && ".join(f"test -f {path}" for path in home_files), timeout=60)
+        check(f"{USER}'s launcher and install-choices exist", rc == 0, f"rc={rc}, {(out + err).strip()}")
+        for option, args, message in (
+                ("--pam-only", f"--de {TARGET}", "requires the machine login owner."),
+                ("--login-mode", "autologin", f"Shared login configuration is skipped for {USER} (UID ")):
+            rc, out, err = installer_as_user(f"{option} {args} --non-interactive")
+            check(f"{USER}'s {option} is refused with the owner message", rc > 0 and message in out + err,
+                  f"rc={rc}, {(out + err).strip()}")
+            shared_unchanged(option)
+
+    if not login_and_check(qmp, "login1"):
+        return
+    with as_user(SECOND_USER, SECOND_PASSWORD):
+        if not login_and_check(qmp, "second-login1"):
+            return
+        shared_unchanged("login")
+        if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
+            check("scenario finished", False, "LIGHTXDM_VM_KEEP=1 left the VM running after second-login1")
+            return
+        rc, out, err = guest(f"su - {USER} -s /bin/bash -c 'bash ~/lightXDM/uninstall.sh'", timeout=600)
+        check(f"{USER}'s uninstall.sh ends with Home uninstall complete",
+              rc == 0 and "Home uninstall complete." in out + err, f"rc={rc}, {(out + err)[-400:].strip()}")
+        rc, out, err = guest(" && ".join(f"test ! -e {path}" for path in home_files), timeout=60)
+        check(f"{USER}'s uninstall.sh removes the launcher and install-choices", rc == 0,
+              f"rc={rc}, {(out + err).strip()}")
+        shared_unchanged("uninstall")
+
+    if not login_and_check(qmp, "login2"):
+        return
+    uninstall_as_user()
+    rc, out, err = guest("test ! -e /etc/lightxdm/owner-uid", timeout=60)
+    check("uninstall.sh removed the owner record", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    _, out, err = guest("grep -cE 'pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login", timeout=60)
+    check("uninstall.sh left no keyring line in /etc/pam.d/login", out.strip() == "0", (out + err).strip())
+
+
 def stop(signum, _frame):
     # QEMU runs in its own session. Raise into the driver's shutdown handler.
     raise RuntimeError(f"stopped by signal {signum}")
@@ -1347,7 +1424,7 @@ def run_vm(port_lock):
             check(f"enable-autologin.sh --status reports enabled for {USER}",
                   rc == 0 and out.startswith(f"enabled for {USER}"), (out + err).strip())
         lane_checks = {"recovery": recovery_checks, "custom": custom_session_checks,
-                       "uwsm": custom_session_checks}.get(MODE)
+                       "uwsm": custom_session_checks, "multiuser": multiuser_checks}.get(MODE)
         if lane_checks:
             lane_checks(qmp)
             if os.environ.get("LIGHTXDM_VM_KEEP") == "1":

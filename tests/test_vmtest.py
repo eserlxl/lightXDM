@@ -482,6 +482,54 @@ def _custom_guest(mode, answers=None):
     return guest
 
 
+def _multiuser_guest(answers=None):
+    """Return the stand-in guest of run_vm() for xfce+multiuser; answers replace single replies.
+
+    Its attribute state holds what stands for the three shared files, and whether each account's install is in place.
+    """
+    state = {"shared": "installed", "second": False, "owner": False}
+    owner = "=> Machine login owner: UID 1000 (tester)."
+    note = f"{owner} Shared login configuration is skipped for tester2 (UID 1001)."
+    second = "su - tester2 -s /bin/bash -c 'bash /home/tester2/lightXDM/install.sh"
+
+    def change(**changes):
+        def reply(cmd, stdin):
+            state.update(changes)
+            return (0, "", "")
+        return reply
+
+    def uninstall_second(cmd, stdin):
+        state["second"] = False
+        return (0, "Home uninstall complete.\n",
+                f"{owner} Skipping shared rollback for target UID 1001 (invoking UID 1001).\n")
+
+    guest = _LaneGuest({
+        _as_user("--de xfce"): change(owner=True),
+        "sha256sum /etc/pam.d/login ": lambda cmd, stdin: (0, f"{state['shared']}  /etc/pam.d/login\n", ""),
+        "useradd -m -s /bin/bash tester2 && chpasswd": (0, "", ""),
+        "id -nG tester2": (0, "tester2\n", ""),
+        "su - tester2 -s /bin/bash -c 'sudo -n true'": (1, "", "sudo: a password is required\n"),
+        "su - tester -s /bin/bash -c 'sudo -n true'": (0, "", ""),
+        "cp -a /home/tester/lightXDM /home/tester2/": (0, "", ""),
+        f"{second} --no-packages --de xfce --non-interactive'": change(second=True),
+        "test -f /home/tester2/.xinitrc && test -f /home/tester2/.local/state/lightxdm/install-choices":
+            lambda cmd, stdin: (0 if state["second"] else 1, "", ""),
+        f"{second} --pam-only --de xfce --non-interactive'": (
+            1, "", f"{note} The requested login change requires the machine login owner.\n"),
+        f"{second} --login-mode autologin --non-interactive'": (1, "", f"{note}\n"),
+        "sudo bash uninstall.sh'": change(owner=False),
+        "~/lightXDM/uninstall.sh'": uninstall_second,
+        "test ! -e /home/tester2/.xinitrc && test ! -e /home/tester2/.local/state/lightxdm/install-choices":
+            lambda cmd, stdin: (1 if state["second"] else 0, "", ""),
+        "test ! -e /etc/lightxdm/owner-uid": lambda cmd, stdin: (1 if state["owner"] else 0, "", ""),
+        "grep -cE 'pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login":
+            lambda cmd, stdin: (0, "2\n", "") if state["owner"] else (1, "0\n", ""),
+        "systemctl poweroff": (0, "", ""),
+    }, answers)
+    guest.state = state
+    return guest
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -565,7 +613,7 @@ class SpecAndArgParsingTests(unittest.TestCase):
     def test_parse_spec_upgrade_and_modes(self):
         self.assertEqual(vmtest.parse_spec("xfce:plasma"), ("xfce", "plasma", ""))
         for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg", "custom",
-                     "uwsm", "package"):
+                     "uwsm", "multiuser", "package"):
             with self.subTest(mode=mode):
                 self.assertEqual(vmtest.parse_spec(f"plasma+{mode}"), (None, "plasma", mode))
                 self.assertEqual(vmtest.parse_spec(f"xfce:plasma+{mode}"), ("xfce", "plasma", mode))
@@ -673,7 +721,7 @@ class RegistryParityTests(unittest.TestCase):
         sh_desktops = self._parse_qemu_arch_case("is_desktop")
         sh_modes = self._parse_qemu_arch_case("is_mode")
         self.assertEqual(len(sh_desktops), 9)
-        self.assertEqual(len(sh_modes), 12)
+        self.assertEqual(len(sh_modes), 13)
         self.assertEqual(set(vmtest.DESKTOPS.keys()), sh_desktops)
         self.assertEqual({m for m in vmtest.VALID_MODES if m}, sh_modes)
 
@@ -2523,11 +2571,21 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.port = "2231"
         _stub_host_ports(self)
 
-    def _run_lane(self, spec, guest):
-        """Run vmtest.main() for spec on guest; return the ordered steps (commands and login tags) and the FAIL results."""
+    def _run_lane(self, spec, guest, keep="0"):
+        """Run vmtest.main() for spec on guest; return the ordered steps (commands and login tags) and the FAIL results.
+
+        guest.logins lists the logins and session checks, each with its tag and the account it was for. keep is
+        LIGHTXDM_VM_KEEP: only "1" may leave the VM running.
+        """
+        guest.logins = []
+
         def login(qmp, tag, *, autologin=False):
             guest.calls.append((tag, None))
+            guest.logins.append(("login", tag, vmtest.USER, vmtest.PASSWORD))
             return True
+
+        def session_checks(tag, qmp, *, autologin=False):
+            guest.logins.append(("checks", tag, vmtest.USER, vmtest.PASSWORD))
 
         with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
                 mock.patch("vmtest.Qmp"), \
@@ -2535,13 +2593,13 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                 mock.patch("vmtest.ssh", guest), \
                 mock.patch("vmtest.reboot_and_login", side_effect=login), \
-                mock.patch("vmtest.session_checks"), \
+                mock.patch("vmtest.session_checks", side_effect=session_checks), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[1]"]), \
                 _stub_clock(), \
-                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
+                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": keep}):
             self.assertEqual(vmtest.main([spec, self.repo_dir, self.vm_dir, self.port]), 0)
         steps = [step for step, _ in guest.calls]
-        self.assertIn("systemctl poweroff", steps)
+        self.assertEqual("systemctl poweroff" in steps, keep != "1", steps)
         return steps, [r for r in vmtest.results if r.startswith("FAIL:")]
 
     def test_main_fix_mode_repairs_drift_between_the_two_logins(self):
@@ -2779,6 +2837,38 @@ class MainModeOrchestrationTests(unittest.TestCase):
                                    _as_user(f"{args} --non-interactive"))
         for tag in ("login1", "login2"):
             self.assertIn(f"PASS: budgie+uwsm: {tag}: graphical-session.target is active", vmtest.results)
+
+    def test_multiuser_lane_order(self):
+        guest = _multiuser_guest()
+        steps, fails = self._run_lane("xfce+multiuser", guest)
+        self.assertEqual(fails, [])
+        self.assertEqual(guest.logins, [(kind, tag, user, password) for tag, user, password in (
+            ("login1", "tester", "lightxdm-test"), ("second-login1", "tester2", "lightxdm-test2"),
+            ("login2", "tester", "lightxdm-test")) for kind in ("login", "checks")])
+        self.assertIn(b"tester2:lightxdm-test2\n", [stdin for _, stdin in guest.calls])
+        self._assert_order(steps, [
+            _as_user("--de xfce"), "useradd ", "cp -a /home/tester/lightXDM", "--no-packages ", "--pam-only ",
+            "--login-mode ", "second-login1", "~/lightXDM/uninstall.sh'", "login2", "sudo bash uninstall.sh'"])
+
+        guest = _multiuser_guest()
+        _, fails = self._run_lane("xfce+multiuser", guest, keep="1")
+        self.assertEqual(fails, ["FAIL: xfce+multiuser: scenario finished "
+                                 "(LIGHTXDM_VM_KEEP=1 left the VM running after second-login1)"])
+        self.assertEqual(guest.logins[-1][:3], ("checks", "second-login1", "tester2"))
+
+    def test_multiuser_lane_runs_the_second_user_without_root(self):
+        steps, _ = self._run_lane("xfce+multiuser", _multiuser_guest())
+        installer = [step for step in steps if "install.sh" in step]
+        second = [step for step in installer if step.startswith("su - tester2 -s /bin/bash -c 'bash ")]
+        self.assertEqual(len(second), 4)
+        for step in second:
+            self.assertRegex(step, r" -c 'bash (/home/tester2|~)/lightXDM/(un)?install[.]sh")
+            self.assertNotIn("sudo", step)
+        self.assertEqual([step for step in installer if step not in second], [
+            _as_user("--de xfce") + " 2>&1",
+            "su - tester -s /bin/bash -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1"])
+        group_change = r"usermod|gpasswd|groupmems|wheel|useradd .*(-G|--groups)"
+        self.assertEqual([step for step in steps if re.search(group_change, step)], [])
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})

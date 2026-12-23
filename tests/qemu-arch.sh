@@ -13,7 +13,7 @@ JOBS="${LIGHTXDM_VM_JOBS:-2}"
 
 usage() {
   cat <<EOF
-Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|zsh|fish|gpg|custom|uwsm|package) ...]   (default: plasma xfce)
+Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|zsh|fish|gpg|custom|uwsm|multiuser|package) ...]   (default: plasma xfce)
 
 Builds an Arch Linux VM image in Docker (once per package set), then for each desktop boots a
 VM, runs install.sh --de <desktop> as a test user, reboots, types the password at the TTY1
@@ -30,6 +30,7 @@ An argument <desktop>+fish does the same with fish and ~/.config/fish/config.fis
 An argument <desktop>+gpg installs with --setup-gpg auto --gpg-ssh --gpg-replace-pinentry, checks gpg-agent's SSH socket and display in both sessions and that --setup-gpg remove restores the user's line.
 An argument <desktop>+custom sets up openbox (X11) with install.sh --install-session on the packages of <desktop>, checks both logins and that a second install in between keeps the user's edit of the template.
 An argument <desktop>+uwsm does the same with labwc through uwsm on TTY1, and checks that graphical-session.target is active and that --uwsm on the existing template is refused.
+An argument <desktop>+multiuser adds a second account without sudo, which installs, logs in and uninstalls between two logins of the machine login owner, and checks that the shared login files stay unchanged.
 An argument <desktop>+package builds the lightxdm package from the tracked files with aurgen (in a temporary
 clone, so aur/ stays untouched; needs aurgen and makepkg), installs it with pacman, sets up with
 lightxdm-install, checks both logins, runs lightxdm-update and a third login, then sudo
@@ -56,7 +57,7 @@ is_desktop() {
 
 is_mode() {
   case "$1" in
-    autologin | loginmode | lightdm | relogin | recovery | fix | zsh | fish | gpg | custom | uwsm | package) return 0 ;;
+    autologin | loginmode | lightdm | relogin | recovery | fix | zsh | fish | gpg | custom | uwsm | multiuser | package) return 0 ;;
     *) return 1 ;;
   esac
 }
