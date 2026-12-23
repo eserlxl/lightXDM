@@ -580,7 +580,7 @@ locals through dynamic scope; the function table above says what each one reads 
   `GNOME_PAM_ENV_LINE`, `AUTOLOGIN_DROPIN_DIR`, `PAM_GNOME_KEYRING_*`,
   `PAM_KWALLET_*`, and env overrides `HOME`, `SESSION_ROOT`, `ZDOTDIR`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME` (plus `XDG_STATE_HOME`, `XAUTHORITY_FILE`, `XAUTHORITY`, `KERNEL_MODULES_DIR`,
-  `LOCALE_CONF`, `KBD_MODEL_MAP`, `VCONSOLE_CONF`, `NVIDIA_DRM_MODESET`, `PACMAN_LOG_FILE` via
+  `LOCALE_CONF`, `KBD_MODEL_MAP`, `KBD_KEYMAPS_DIR`, `VCONSOLE_CONF`, `NVIDIA_DRM_MODESET`, `PACMAN_LOG_FILE` via
   helpers in `install.sh` and `lib/checks.sh`, and `KERNEL_CMDLINE_FILE` via `kernel_autostart_skipped` in
   `lib/dotfiles.sh`).
 - **Preview outputs & privileges:** Read-only and never runs `sudo`. Emits prose check lines and a
@@ -1093,7 +1093,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 - **Entry-script settings & constants:** References no `install.sh` top-level `readonly` constants
   directly; reads `EUID`, `EPOCHSECONDS`, and env overrides `HOME`, `XDG_CONFIG_HOME`,
   `X11_KEYBOARD_CONF`, `KXKB_CONF`, `GSETTINGS_BIN`, `XFCE_KEYBOARD_CONF`, `LXQT_KEYBOARD_CONF`,
-  `SWAY_CONF`, `HYPRLAND_CONF`, `VCONSOLE_CONF`, `KBD_MODEL_MAP`, `LOCALE_CONF`,
+  `SWAY_CONF`, `HYPRLAND_CONF`, `VCONSOLE_CONF`, `KBD_MODEL_MAP`, `KBD_KEYMAPS_DIR`, `LOCALE_CONF`,
   `LIGHT_LOCKER_BIN`, `KERNEL_MODULES_DIR`, `NVIDIA_DRM_MODESET`, `XAUTHORITY_FILE`, `XAUTHORITY`.
 - **Preview outputs & privileges:** Read-only and never runs `sudo`, except
   `clear_xauthority_locks`, which is called only by `fix_apply_xauthority` (`lib/repair.sh`), on live
@@ -1113,7 +1113,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `read_desktop_keyboard_layout` | `check_console_keymap` | Reads `EUID`, `HOME`, `XDG_CONFIG_HOME`, `X11_KEYBOARD_CONF`, `KXKB_CONF`, `GSETTINGS_BIN`, `XFCE_KEYBOARD_CONF`, `LXQT_KEYBOARD_CONF`, `SWAY_CONF`, `HYPRLAND_CONF`; writes caller variable via nameref `parsed_layout` (`$2`, carries `SC2034`) |
-| `check_console_keymap` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `VCONSOLE_CONF`, `KBD_MODEL_MAP`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `is_x11_target`, `read_desktop_keyboard_layout` |
+| `check_console_keymap` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`) | Reads `VCONSOLE_CONF`, `KBD_MODEL_MAP`, `KBD_KEYMAPS_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout; calls `is_x11_target`, `read_desktop_keyboard_layout` |
 | `check_system_locale` | `diag_system_locale` (`lib/doctor.sh`) | Reads `LOCALE_CONF`; writes caller variable named in `$1` (`printf -v`) or stdout |
 | `is_wayland_target` | `resolve_wayland_target`, `doctor_check_environment` (`lib/doctor.sh`) | None (calls `is_builtin_de_id`, `xinitrc_template` in `lib/sessions.sh`) |
 | `resolve_wayland_target` | `run_preflight_checks` (`lib/preflight.sh`) | Reads `HOME`; calls `is_wayland_target` |

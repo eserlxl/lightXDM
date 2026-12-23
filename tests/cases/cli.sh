@@ -2589,6 +2589,7 @@ RUNNER
       PACMAN_DB_DIR="$pacdb" \
       PACMAN_LOG_FILE="$root/nonexistent-pacman.log" \
       KBD_MODEL_MAP="$root/kbd-model-map" \
+      KBD_KEYMAPS_DIR=/nonexistent \
       VCONSOLE_CONF=/nonexistent \
       X11_KEYBOARD_CONF=/nonexistent \
       KXKB_CONF=/nonexistent \

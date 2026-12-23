@@ -418,6 +418,8 @@ export PACMAN_LOG_FILE="$TMP_DIR/nonexistent-pacman.log"
 # The console keymap check consults systemd's kbd-model-map; use a small fixture copy.
 printf 'uk\tgb\tpc105\t-\tterminate:ctrl_alt_bksp\nsv-latin1\tse\tpc105\t-\tterminate:ctrl_alt_bksp\n' >"$TMP_DIR/kbd-model-map"
 export KBD_MODEL_MAP="$TMP_DIR/kbd-model-map"
+# It suggests only a keymap found in kbd's folder, when there is one; rows that need the folder give their own.
+export KBD_KEYMAPS_DIR=/nonexistent
 export VCONSOLE_CONF=/nonexistent
 export X11_KEYBOARD_CONF=/nonexistent
 export KXKB_CONF=/nonexistent
@@ -735,6 +737,7 @@ EOF
     GDM_CUSTOM_CONF="$GDM_CUSTOM_CONF"
     LXDM_CONF="$LXDM_CONF"
     KBD_MODEL_MAP="$KBD_MODEL_MAP"
+    KBD_KEYMAPS_DIR=/nonexistent
     VCONSOLE_CONF=/nonexistent
     X11_KEYBOARD_CONF=/nonexistent
     KXKB_CONF=/nonexistent

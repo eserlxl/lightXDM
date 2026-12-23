@@ -233,14 +233,23 @@ check_console_keymap() {
     fi
     # Console keymaps extend layout names (trq for tr) or use a name from systemd's kbd-model-map (uk for gb).
     [[ "$effective_keymap" != "$desktop_layout"* ]] || return 0
-    local suggest_keymap="$desktop_layout" km_console km_layouts _
+    # Forms of the same layout that kbd ships and the map does not list.
+    case "$desktop_layout:$effective_keymap" in
+      us:colemak* | us:dvorak* | de:neo* | de:bone* | de:koy* | de:adnw* | ch:de_CH*) return 0 ;;
+    esac
+    local suggest_keymap="" km_console km_layouts _
+    local keymaps_dir="${KBD_KEYMAPS_DIR:-/usr/share/kbd/keymaps}"
     if [[ -r "${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}" ]]; then
       while read -r km_console km_layouts _; do
         [[ -n "$km_console" && "$km_console" != "#"* && "${km_layouts%%,*}" == "$desktop_layout" ]] || continue
         [[ "$km_console" != "$effective_keymap" ]] || return 0
-        [[ "$suggest_keymap" != "$desktop_layout" ]] || suggest_keymap="$km_console"
+        # The first entry, unless one is named like the layout (es, not es-dvorak).
+        [[ -n "$suggest_keymap" && "$km_console" != "$desktop_layout" ]] || suggest_keymap="$km_console"
       done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
     fi
+    suggest_keymap="${suggest_keymap:-$desktop_layout}"
+    # localectl refuses a keymap that is not installed; kbd ships none for some layouts (kr), so there is nothing to set.
+    [[ ! -d "$keymaps_dir" || -n "$(find "$keymaps_dir/" -name "$suggest_keymap.map*" -print -quit 2>/dev/null)" ]] || return 0
     # Without --no-convert, set-keymap also rewrites the X11 keyboard config from kbd-model-map.
     printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl --no-convert set-keymap %s" \
       "$effective_keymap" "$desktop_layout" "$suggest_keymap"

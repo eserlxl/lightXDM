@@ -129,6 +129,7 @@ run_doctor_cmd() {
     XAUTHORITY_FILE="${DOCTOR_XAUTHORITY_FILE:-${XAUTHORITY_FILE:-}}" \
     KERNEL_MODULES_DIR="${DOCTOR_KERNEL_MODULES_DIR:-$KERNEL_MODULES_DIR}" \
     KBD_MODEL_MAP="${DOCTOR_KBD_MODEL_MAP:-$KBD_MODEL_MAP}" \
+    KBD_KEYMAPS_DIR="${DOCTOR_KBD_KEYMAPS_DIR:-$KBD_KEYMAPS_DIR}" \
     VCONSOLE_CONF="${DOCTOR_VCONSOLE_CONF:-${VCONSOLE_CONF:-/nonexistent}}" \
     X11_KEYBOARD_CONF="${DOCTOR_X11_KEYBOARD_CONF:-${X11_KEYBOARD_CONF:-/nonexistent}}" \
     KXKB_CONF="${DOCTOR_KXKB_CONF-${KXKB_CONF:-/nonexistent}}" \
@@ -3394,6 +3395,27 @@ then
   doctor_ok=0
   doctor_report+=" doc-keymap-match-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_match_js.err") out=[$doc_km_match_js];"
 fi
+
+# The fix names the keymap called like the layout before other map entries, and only one that is installed.
+printf 'es es -\nes-dvorak es -\nro-std ro -\nro ro -\nko kr -\nsg ch -\nus us -\n' >"$doctor_km_dir/model-map"
+mkdir -p "$doctor_km_dir/keymaps/i386/qwerty"
+touch "$doctor_km_dir/keymaps/i386/qwerty/"{de,es,ro,sg,us}.map.gz
+# KEYMAP:layout:keymap the fix names, none for no warning
+for doc_km_case in us:es:es us:ro:ro us:kr: colemak:us: dvorak-l:us: neo:de: bone:de: koy:de: \
+  adnw:de: de_CH-latin1:ch: de:us:us; do
+  IFS=: read -r doc_km_console doc_km_layout doc_km_want <<<"$doc_km_case"
+  printf 'KEYMAP=%s\n' "$doc_km_console" >"$doctor_km_dir/vconsole_case.conf"
+  printf 'Section "InputClass"\n  Option "XkbLayout" "%s"\nEndSection\n' "$doc_km_layout" >"$doctor_km_dir/x11_case.conf"
+  doc_rc=0
+  doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_case.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_case.conf" \
+    DOCTOR_KBD_MODEL_MAP="$doctor_km_dir/model-map" DOCTOR_KBD_KEYMAPS_DIR="$doctor_km_dir/keymaps" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_km_got="$(sed -n 's/^.*Console keymap: WARN.*set-keymap \([^ )]*\).*$/\1/p' <<<"$doc_out")"
+  if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS"* || "$doc_km_got" != "$doc_km_want" ]] ||
+    [[ -z "$doc_km_want" && "$doc_out" == *"Console keymap"* ]]; then
+    doctor_ok=0
+    doctor_report+=" doc-keymap-suggest($doc_km_case) rc=$doc_rc out=[$doc_out];"
+  fi
+done
 
 cat >"$doctor_km_dir/kxkb_de.conf" <<'EOF'
 [Layout]
