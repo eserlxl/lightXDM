@@ -65,9 +65,10 @@ counts there).
 plan a split once a file passes about 4,500 lines. Split along a contiguous seam (whole cases with
 their setup and readers): move the block byte-for-byte into a new file that starts with the
 six-line header of the other case files, source it from `tests/run.sh` right next to its parent so
-the run order is unchanged, list it in `lint.sh` `scripts=()`, repoint the `docs/development.md`
-anchors of moved functions in the same commit, and compare the normalized `PASS:`/`SKIP:` rows
-before and after.
+the run order is unchanged (`check_case_sources` (`tests/check_repo_integrity.py`) fails when a case
+file has no unindented `source` line there), list it in `lint.sh` `scripts=()`, repoint the
+`docs/development.md` anchors of moved functions in the same commit, and compare the normalized
+`PASS:`/`SKIP:` rows before and after.
 
 **JSON contract.** `json_contract_case` (`tests/cases/json-contracts.sh`) pins the eight `--json`
 surfaces: one JSON object on stdout, its `mode`, its exit code, an empty stderr and the exact

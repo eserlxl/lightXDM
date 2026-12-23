@@ -1106,9 +1106,36 @@ class RepoIntegrityTests(unittest.TestCase):
                 "#!/usr/bin/env bash\npython3 tests/helper.py\n",
                 encoding="utf-8",
             )
+            # Sourced, so that only the invocation check names the file.
+            (root / "tests" / "run.sh").write_text(
+                "#!/usr/bin/env bash\nsource tests/cases/bad.sh\n", encoding="utf-8"
+            )
             proc_cases = _run_integrity(root)
             self.assertNotEqual(proc_cases.returncode, 0)
             self.assertIn("tests/cases/bad.sh", proc_cases.stderr)
+
+    def test_run_sh_sources_every_case_file(self):
+        unsourced = "Error: tests/cases/one.sh is not sourced by tests/run.sh\n"
+        missing = "Error: tests/run.sh sources a missing file: tests/cases/two.sh\n"
+        cases = {
+            "sourced": ("source tests/cases/one.sh\n", ""),
+            "unsourced": ("", unsourced),
+            "commented": ("# source tests/cases/one.sh\n", unsourced),
+            "in a heredoc": ("cat <<'EOF'\nsource tests/cases/one.sh\nEOF\n", unsourced),
+            "in a condition": ("if false; then\n  source tests/cases/one.sh\nfi\n", unsourced),
+            "missing file": ("source tests/cases/one.sh\nsource tests/cases/two.sh\n", missing),
+            "other suffix": ("source tests/cases/one.sh.bak\n", unsourced),
+        }
+        for name, (run_lines, stderr) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                _create_valid_fixture(root)
+                (root / "tests" / "cases").mkdir()
+                (root / "tests" / "cases" / "one.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+                (root / "tests" / "run.sh").write_text(f"#!/usr/bin/env bash\n{run_lines}", encoding="utf-8")
+                proc = _run_integrity(root)
+                self.assertEqual(proc.stderr, stderr)
+                self.assertEqual(proc.returncode, 1 if stderr else 0)
 
     def test_wrapper_path_option_and_subshell_python_invocations(self):
         bad_lines = [

@@ -73,6 +73,8 @@ LAUNCHER_TARGET_RE = re.compile(
 SOURCED_LIB_RE = re.compile(
     r'^[ \t]*(?:\.|source)[ \t]+"(?:\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)|\$\{?SCRIPT_DIR\}?)/lib/([A-Za-z0-9_][A-Za-z0-9_./-]*\.sh)"'
 )
+# Unindented only: a source line inside a function or a condition may never run.
+CASE_SOURCE_RE = re.compile(r"source[ \t]+(tests/cases/[^\s;]+\.sh)(?=[\s;]|$)")
 MODULE_DOCS_PATH = "docs/development.md"
 # lib/x11-startup.sh renders the bundled X11 launchers rather than holding functions extracted from
 # install.sh, so the "Script modules" text describes it instead of a heading of its own.
@@ -1083,6 +1085,21 @@ def check_python_invocations(root: Path, errors: list[str]) -> None:
                         errors.append(f"{rel_path}:{line_no}: {reason}")
 
 
+def check_case_sources(root: Path, errors: list[str]) -> None:
+    """Verify tests/run.sh sources every tests/cases/*.sh file and names no missing one."""
+    run_sh = root / "tests" / "run.sh"
+    if not run_sh.is_file():
+        return  # check_python_invocations reports it.
+    lines = run_sh.read_text(encoding="utf-8").splitlines()
+    matches = (CASE_SOURCE_RE.match(logical_line) for _, logical_line in _logical_shell_lines(lines))
+    sourced = {match.group(1) for match in matches if match}
+    present = {path.relative_to(root).as_posix() for path in (root / "tests" / "cases").glob("*.sh")}
+    for rel in sorted(present - sourced):
+        errors.append(f"{rel} is not sourced by tests/run.sh")
+    for rel in sorted(sourced - present):
+        errors.append(f"tests/run.sh sources a missing file: {rel}")
+
+
 def check_no_bytecode_artifacts(root: Path, errors: list[str]) -> None:
     """Assert zero __pycache__ directories or *.py[cod] files exist under repo root."""
     excluded_dirs = {".git", ".qb", ".planwright", "work", ".remember"}
@@ -1892,6 +1909,7 @@ def check_repo_integrity(root: Path) -> list[str]:
     check_alpm_hook(root, pkgname, pam_source, pam_dest, installs, errors)
     check_frozen_checksums(root, errors)
     check_python_invocations(root, errors)
+    check_case_sources(root, errors)
     check_no_bytecode_artifacts(root, errors)
     check_module_docs(root, errors)
     check_docs_tree(root, errors)
