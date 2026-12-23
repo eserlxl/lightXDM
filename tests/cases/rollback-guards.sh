@@ -1532,6 +1532,56 @@ else
 fi
 rm -rf -- "$TMP_DIR/multiline_path_resolvers"
 
+# A hook recorded in the default state folder before XDG_STATE_HOME was set: ~/.lightxdm-state-home names another
+# folder and ZDOTDIR does not reach the uninstaller, so only the default record leads to the hook.
+default_hook_record_case() (
+  local home="$TMP_DIR/default_hook_record/home" record hook dry out rc
+  record="$home/.local/state/lightxdm/installed-shell-hooks"
+  hook="$home/.cfg/zsh/.zprofile"
+  unset ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME
+  mkdir -p "${record%/*}" "${hook%/*}" "$home/.state/lightxdm" || return 1
+  printf '%s\n' "$home/.state" >"$home/.lightxdm-state-home"
+  printf 'de=i3\n' >"$home/.state/lightxdm/install-choices"
+  printf '.cfg/zsh/.zprofile\n' >"$record"
+  printf '# mine\n%s\necho start\n%s\n' '# >>> lightXDM TTY1 auto-start >>>' '# <<< lightXDM TTY1 auto-start <<<' >"$hook"
+  hook_cleanup() {
+    # shellcheck disable=SC2016 # inner shell expands variables
+    env TARGET_HOME="$home" bash -c 'source "$1/uninstall.sh" || exit 3
+      rc=0
+      cleanup_home_dotfiles "$2" --with-state || rc=$?
+      printf "%s\n" "${DRY_ACTIONS[@]}" "${DRY_WARNINGS[@]}"
+      exit "$rc"' _ "$REPO_ROOT" "$1" 2>&1
+  }
+
+  dry="$(hook_cleanup 1)" || { echo "dry run failed: $dry"; return 1; }
+  if [[ "$dry" != *"Would remove managed lightXDM TTY1 auto-start hook from $hook"* ]] || ! grep -Fq 'echo start' "$hook"; then
+    echo "dry run does not name the hook, or changed it: $dry"
+    return 1
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    chmod 000 "$record"
+    rc=0
+    dry="$(hook_cleanup 1)" || rc=$?
+    chmod 644 "$record"
+    if [[ $rc -eq 0 || "$dry" != *"Warning: Cannot read $record; skipping custom shell hook lookup."* ]]; then
+      echo "unreadable default record: rc=$rc out=[$dry]"
+      return 1
+    fi
+  fi
+  out="$(hook_cleanup 0)" || { echo "live run failed: $out"; return 1; }
+  if [[ "$(<"$hook")" != "# mine" || "$out" != *"Removed managed lightXDM TTY1 auto-start hook from $hook."* ||
+    -e "$home/.state/lightxdm" || -e "$home/.lightxdm-state-home" ]]; then
+    echo "live run left the hook or the selected state: out=[$out] hook=[$(<"$hook")]"
+    return 1
+  fi
+)
+if output="$(default_hook_record_case 2>&1)"; then
+  pass "uninstall finds a shell hook that only the default state folder records when another one is selected"
+else
+  fail "uninstall with a shell hook recorded in the default state folder: $output"
+fi
+rm -rf -- "$TMP_DIR/default_hook_record"
+
 # Phase 6.2 seams. seam_paths ROOT points every path variable of tests/fixtures.sh into ROOT (in seam_env);
 # seam_root ROOT seeds the shared parts: home, etc/pam.d/login stock, an owner-uid record as reset_pam_tp_fixture
 # writes it, an sddm.service unit behind display-manager.service, a getty drop-in directory and a Polkit path.

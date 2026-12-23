@@ -368,6 +368,25 @@ cleanup_shell_hooks() {
     fi
   fi
 
+  # A hook recorded before XDG_STATE_HOME was set is listed only in the default state directory. That record stays, so a
+  # retry finds a hook this run could not remove.
+  local default_record=.local/state/lightxdm/installed-shell-hooks default_file default_contents
+  if [[ "$record" != "$default_record" ]]; then
+    rc=0
+    resolve_uninstall_dotfile "$default_record" "$home" default_file || rc=$?
+    if [[ $rc -eq 3 || ( $rc -eq 0 && ! -L "$default_file" && -f "$default_file" ) ]]; then
+      if [[ $rc -eq 0 ]] && default_contents="$(cat -- "$default_file" 2>/dev/null)"; then
+        while IFS= read -r line; do
+          _add_shell_hook_rel "$line"
+        done <<<"$default_contents"
+      else
+        dry_warn_err "Warning: Cannot read $default_file; skipping custom shell hook lookup."
+        ! dry_caller_is_unprivileged || DRY_NEEDS_ROOT=true
+        failed=1
+      fi
+    fi
+  fi
+
   if [[ -n "${ZDOTDIR:-}" ]] && env_sub="$(resolve_home_subpath "$home" "$ZDOTDIR")"; then
     env_rel="${env_sub:+$env_sub/}.zprofile"
     _add_shell_hook_rel "$env_rel"
