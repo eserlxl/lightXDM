@@ -98,16 +98,22 @@ byte for byte.
 
 ## Adding an install option
 
-When adding an option to `parse_install_args` in `install.sh`, add it to the `only_options_seen`
+When adding an option to `parse_install_args` in `install.sh`, declare its variable on a `local` line
+of `install_main` (see [Option parsing](#option-parsing)): without that line, an environment variable
+of the same name becomes the option's value. Add the option to the `only_options_seen`
 allowlist of any exclusive or standalone mode that should accept it (a new mode guarded by
 `only_options_seen` is picked up automatically by regeneration), then regenerate the verdict
 table in `tests/cases/cli-exclusive-mode-verdicts.tsv` with
-`LIGHTXDM_REGEN_VERDICTS=1 bash tests/run.sh` (or run `exclusive_mode_verdicts_case` in
-`tests/cases/cli.sh` alone with `LIGHTXDM_REGEN_VERDICTS=1`). Review the diff in
-`tests/cases/cli-exclusive-mode-verdicts.tsv` — new rows should be refusals unless a mode is meant
-to accept the option — and commit the updated table with the change; normal `bash tests/run.sh`
-runs fail with `MISSING_FIXTURE_OPT` or `MISSING_FIXTURE_MODE` until the table covers every option
-in `parse_install_args` and every `only_options_seen`-guarded mode.
+`LIGHTXDM_REGEN_VERDICTS=1 bash tests/run.sh`, or run only the cli case file from the repository root:
+
+```bash
+LIGHTXDM_REGEN_VERDICTS=1 bash -c 'set -euo pipefail; source tests/fixtures.sh; source tests/cases/cli.sh; finish_harness'
+```
+
+Review the diff in `tests/cases/cli-exclusive-mode-verdicts.tsv` — new rows should be refusals unless
+a mode is meant to accept the option — and commit the updated table with the change; normal
+`bash tests/run.sh` runs fail with `MISSING_FIXTURE_OPT` or `MISSING_FIXTURE_MODE` until the table
+covers every option in `parse_install_args` and every `only_options_seen`-guarded mode.
 
 For an option that manages a file under `~/.config/lightxdm`, define a `check_*_path` / `apply_*`
 pair in `install.sh` over `_check_lightxdm_config_file_path` and `_write_lightxdm_config_file`
@@ -119,6 +125,11 @@ the re-check callback to `_write_lightxdm_config_file` inside `apply_*`.
 
 Hand-kept places to check when adding an install option:
 
+- **`--help` text and `usage` line** — `parse_install_args` and `install_main` (`install.sh`): add the
+  option's line to the "Options" text that `--help` prints. The completion scripts and the
+  `docs/cli-reference.md` coverage row take the option list from that text, and
+  `tests/cases/completions.sh` fails with `missing --<option>` until the line is there. Add the
+  option to the `usage` string that many option errors print, too; no test compares that one.
 - **`--pam-only` refusal text** — `pam_only` block in `run_install_mode` (`install.sh`): keep the
   hand-listed disallowed options in its `log` refusal message aligned with its `only_options_seen`
   allowlist. Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`),
@@ -408,9 +419,9 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
     file from the modules that `uninstall.sh` sources; see
     [What stays in `uninstall.sh`](#what-stays-in-uninstallsh).
 - **Shared constants:** `tests/cases/sessions.sh` checks that `LIGHTXDM_KEYRING_LINES`,
-  `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE` and `GNOME_PAM_ENV_LINE` are identical in `install.sh` and
-  `uninstall.sh`. `tests/check_repo_integrity.py` checks that `LIGHTXDM_OLD_POLKIT_HASHES` in
-  `lib/common.sh` includes the frozen Polkit rule's SHA-256 digest.
+  `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE` and `GNOME_SESSION_TYPE_DEST` are
+  identical in `install.sh` and `uninstall.sh`. `tests/check_repo_integrity.py` checks that
+  `LIGHTXDM_OLD_POLKIT_HASHES` in `lib/common.sh` includes the frozen Polkit rule's SHA-256 digest.
 
 ### `lib/common.sh` (shared helpers across all entry scripts)
 
@@ -1776,7 +1787,7 @@ already take the markers as arguments.
 | `resolve_install_desktop` | Desktop detection and menu phase; reads/writes `install_main`'s `de` through dynamic scope with only its own scratch locals |
 | `print_install_summary` | Read-only completion summary and screen-lock warning phase; reads `install_main`'s and `main`'s locals through dynamic scope with only its own scratch locals |
 | `apply_install` | Live-apply phase owning the `EXIT` trap, `save_install_choices` and dynamic-scope writes to `install_main`'s shell-hook summary locals |
-| `run_install_mode` | Exclusive-mode dispatcher and option-combination validator; holds 14 `$EUID` checks and reads/writes `install_main`'s and `main`'s locals through dynamic scope |
+| `run_install_mode` | Exclusive-mode dispatcher and option-combination validator; holds the `$EUID` checks of the exclusive and standalone modes and reads/writes `install_main`'s and `main`'s locals through dynamic scope |
 | `install_main` | Entry-point orchestrator; declares the shared locals, runs post-parse checks, `run_install_mode` dispatch (explicit `1)` continuation, `mode_cmd` and recursive `--guided`/`--update` outside `\|\|`, and fail-closed `*)` guard), preview, elevation (`$EUID` in `install_main`), pre-apply checks and the remaining named phases |
 
 ### `lib/uninstall-display-managers.sh` (display-manager rollback)
