@@ -918,6 +918,49 @@ class RepoIntegrityTests(unittest.TestCase):
             pam_unrelated_ok = _run_integrity(root)
             self.assertEqual(pam_unrelated_ok.returncode, 0, pam_unrelated_ok.stderr)
 
+    def test_excluding_template_pam_file_or_completion_in_copy_rules_fails(self):
+        yaml_text = BASE_YAML
+        for shell, destination in (
+            ("bash", "bash-completion/completions"),
+            ("zsh", "zsh/site-functions"),
+            ("fish", "fish/vendor_completions.d"),
+        ):
+            yaml_text += f"\ncompletions_{shell}:\n  source: completions/{shell}\n  destination: usr/share/{destination}\n"
+        cases = (
+            ("dotfiles", ".xinitrc-xfce", ".xinitrc-xfce"),
+            ("pam", "gnome-session-type.conf", "gnome-session-type.conf"),
+            ("completions/bash", "lightxdm-install", "lightxdm-install"),
+            ("completions/zsh", "_lightxdm", "_lightxdm"),
+            ("completions/fish", "lightxdm-install.fish", "*.fish"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+            for source, name, _ in cases:
+                (root / source).mkdir(parents=True, exist_ok=True)
+                (root / source / name).touch()
+
+            for source, name, pattern in cases:
+                rule = f"  source: {source}\n"
+                self.assertIn(rule, yaml_text)
+                with self.subTest(source=source):
+                    yaml_path.write_text(
+                        yaml_text.replace(rule, f'{rule}  exclude: ["{pattern}"]\n'), encoding="utf-8"
+                    )
+                    excluded = _run_integrity(root)
+                    self.assertNotEqual(excluded.returncode, 0)
+                    self.assertIn(
+                        f"leaves out {source}/{name}: exclude pattern '{pattern}' of {source}", excluded.stderr
+                    )
+
+            yaml_path.write_text(
+                yaml_text.replace("  source: dotfiles\n", "  source: dotfiles\n  exclude: [no-such-file]\n"),
+                encoding="utf-8",
+            )
+            unmatched_ok = _run_integrity(root)
+            self.assertEqual(unmatched_ok.returncode, 0, unmatched_ok.stderr)
+
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

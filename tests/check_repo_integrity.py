@@ -522,7 +522,14 @@ def check_installed_paths(
                 continue
             rel = path.relative_to(src_rel).as_posix()
             # copy_tree excludes entries matching find -path "$abs_src/$exclude" or "$abs_src/$exclude/*".
-            if any(_matches_copy_exclude(rel, pattern) for pattern in excludes):
+            pattern = next((exclude for exclude in excludes if _matches_copy_exclude(rel, exclude)), None)
+            if pattern is not None:
+                # pam/*.sh are hook scripts: the ALPM hook check reports the ones a hook runs.
+                folder = path.parts[0]
+                if folder in ("dotfiles", "completions") or (folder == "pam" and path.suffix != ".sh"):
+                    errors.append(
+                        f"aur/aurgen.install.yaml leaves out {path.as_posix()}: exclude pattern {pattern!r} of {src_rel}"
+                    )
                 continue
             installs[installed_path(dest_rel, rel)] = path.as_posix()
     for cmd in post_package:
