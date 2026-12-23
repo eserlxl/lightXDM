@@ -467,22 +467,17 @@ inspect_shell_hook_status() {
   fi
 }
 
-# Return 0 when managed shell hook file $2 contains the current snippet for shell $1 (zsh|fish).
+# Return 0 when managed shell hook file $2 contains the current block for shell $1 (zsh|fish).
 managed_shell_hook_is_current() {
-  local shell_kind="$1" target="$2" expected="" actual="" line="" inside=0 found=0
+  local shell_kind="$1" target="$2" expected="" actual="" line="" inside=0
   [[ -f "$target" && ! -L "$target" && -r "$target" ]] || return 1
-  expected="$(print_shell_snippet "$shell_kind" 2>/dev/null && printf .)" || return 1
+  expected="$(print_managed_shell_hook "$shell_kind" 2>/dev/null)" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == "$SHELL_HOOK_BEGIN" ]]; then
-      inside=1
-      found=1
-    elif [[ "$line" == "$SHELL_HOOK_END" ]]; then
-      break
-    elif [[ $inside -eq 1 ]]; then
-      actual+="${line}"$'\n'
-    fi
+    [[ "$line" != "$SHELL_HOOK_BEGIN" ]] || inside=1
+    [[ $inside -eq 0 ]] || actual+="$line"$'\n'
+    [[ "$line" != "$SHELL_HOOK_END" ]] || break
   done <"$target" || return 1
-  [[ $found -eq 1 && "${actual}." == "$expected" ]]
+  [[ "$actual" == "$expected"$'\n' ]]
 }
 
 # Inspect the regular user's GPG agent pinentry/SSH configuration into GPG_SETUP_STATUS_* without writing or using sudo.

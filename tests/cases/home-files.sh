@@ -135,6 +135,8 @@ fi
 ss_rc=0
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
 zsh_snip="$(bash "$REPO_ROOT/install.sh" --shell-snippet zsh)"
+ss_block_note="# lightXDM rewrites this block; keep your own lines outside it."
+printf -v zsh_block '%s\n%s\n%s\n%s' "# >>> lightXDM TTY1 auto-start >>>" "$ss_block_note" "$zsh_snip" "# <<< lightXDM TTY1 auto-start <<<"
 zprof_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
 if [[ $ss_rc -ne 0 || ! -f "$setup_shell_home/.zprofile" || -s "$setup_shell_sudo_log" || "$zprof_mode" != "644" ]] ||
   ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$setup_shell_home/.zprofile" ||
@@ -151,6 +153,17 @@ ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
 if [[ $ss_rc -ne 0 || "$ss_out" != *"already up to date"* || "$(cat "$setup_shell_home/.zprofile")" != "$zprof_before" ]]; then
   ss_ok=0
   ss_report+=" zsh-idem rc=$ss_rc out=[$ss_out];"
+fi
+
+# The block says that it is replaced as a whole; one written before it said so is brought up to date once.
+printf '%s\n' "$zsh_block" | grep -Fxv -- "$ss_block_note" >"$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+ss_again_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"Updated lightXDM shell hook (zsh)"* || "$ss_again_out" != *"already up to date"* ||
+  "$zprof_before" != "$zsh_block" || "$(cat "$setup_shell_home/.zprofile")" != "$zsh_block" || "$zsh_snip" == *"$ss_block_note"* ]]; then
+  ss_ok=0
+  ss_report+=" zsh-block-note rc=$ss_rc out=[$ss_out] again=[$ss_again_out] file=[$(cat "$setup_shell_home/.zprofile")];"
 fi
 
 # Append to file without trailing newline while preserving mode and surrounding lines
@@ -270,7 +283,7 @@ ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status 2>&1)" || ss_r
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
 if [[ $ss_rc -ne 0 || -e "$setup_shell_home/profile-was-sourced" ||
   "$ss_status" != *"missing TTY1 trigger (~/.zprofile)"* ||
-  "$(cat "$setup_shell_home/.zprofile")" != "$ss_instructions"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
+  "$(cat "$setup_shell_home/.zprofile")" != "$ss_instructions"$'\n'"$zsh_block" ]]; then
   ss_ok=0
   ss_report+=" zsh-printed-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
 fi
@@ -304,7 +317,7 @@ printf '%s\n' "$ss_agent_line" >"$setup_shell_home/.zprofile"
 ss_rc=0
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
 if [[ $ss_rc -ne 0 ||
-  "$(cat "$setup_shell_home/.zprofile")" != "$ss_agent_line"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
+  "$(cat "$setup_shell_home/.zprofile")" != "$ss_agent_line"$'\n'"$zsh_block" ]]; then
   ss_ok=0
   ss_report+=" zsh-ssh-agent rc=$ss_rc out=[$ss_out];"
 fi
@@ -1715,6 +1728,20 @@ if [[ $upd_live_rc -ne 0 || $upd_doc_rc -ne 0 ||
   upd_ss_ok=0
   upd_ss_report+=" update-live rc=$upd_live_rc doc_rc=$upd_doc_rc doc=[$upd_doc_out] out=[$upd_live_out];"
 fi
+
+# The same block without its note counts as outdated, for zsh and for the recorded fish file.
+for upd_note_file in "$upd_ss_home/.zprofile" "$upd_ss_home/.config/custom/hook.fish"; do
+  cp -p -- "$upd_note_file" "$upd_ss_dir/hook.current"
+  grep -Fxv -- "$ss_block_note" "$upd_ss_dir/hook.current" >"$upd_note_file" || upd_ss_ok=0
+  upd_note_rc=0
+  upd_note_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_note_rc=$?
+  if [[ $upd_note_rc -ne 0 || "$upd_note_out" != *"Updated lightXDM shell hook"*"in $upd_note_file."* ]] ||
+    ! grep -A1 -Fx '# >>> lightXDM TTY1 auto-start >>>' "$upd_note_file" | grep -Fxq -- "$ss_block_note" ||
+    ! cmp -s -- "$upd_note_file" "$upd_ss_dir/hook.current"; then
+    upd_ss_ok=0
+    upd_ss_report+=" update-note $upd_note_file rc=$upd_note_rc out=[$upd_note_out];"
+  fi
+done
 
 # 4) subsequent --update --dry-run is a clean no-op when hooks are current, and incomplete markers / symlinks warn without aborting update
 upd_noop_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0

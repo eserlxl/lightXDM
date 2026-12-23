@@ -276,6 +276,13 @@ EOF
   printf "%sBASH_ENV= /bin/bash -c '%s'%s" "${snippet%%@record_attempt@*}" "$guard" "${snippet#*@record_attempt@}"
 }
 
+# Print the managed block for shell $1 (zsh|fish). An update replaces everything between the markers, so the block says so.
+print_managed_shell_hook() {
+  printf '%s\n' "$SHELL_HOOK_BEGIN" "# lightXDM rewrites this block; keep your own lines outside it." &&
+    print_shell_snippet "$1" &&
+    printf '%s\n' "$SHELL_HOOK_END"
+}
+
 resolve_setup_shell() {
   local spec="$1" real_user login_shell=""
   case "$spec" in
@@ -716,11 +723,7 @@ refresh_managed_shell_hooks_on_update() {
       log "WARNING: Failed preparing shell hook update for $target."
       continue
     }
-    if ! {
-      printf '%s\n' "$SHELL_HOOK_BEGIN" &&
-        print_shell_snippet "$kind" &&
-        printf '%s\n' "$SHELL_HOOK_END"
-    } >"$block_file"; then
+    if ! print_managed_shell_hook "$kind" >"$block_file"; then
       rm -f -- "$block_file" "$tmp"
       log "WARNING: Failed preparing shell hook update for $target."
       continue
@@ -850,11 +853,7 @@ apply_shell_hook() {
     log "WARNING: $zdotdir_note"
   fi
   block_file="$(mktemp)" || return 1
-  if ! {
-    printf '%s\n' "$SHELL_HOOK_BEGIN" &&
-      print_shell_snippet "$resolved" &&
-      printf '%s\n' "$SHELL_HOOK_END"
-  } >"$block_file"; then
+  if ! print_managed_shell_hook "$resolved" >"$block_file"; then
     rm -f -- "$block_file"
     return 1
   fi

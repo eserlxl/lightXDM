@@ -3130,7 +3130,7 @@ fi
 # Shell-hook parity (managed current vs outdated vs malformed vs symlink) + helper dotfiles / PAM backup / dotfile record
 reset_doctor_gnome_fixture
 {
-  printf '# >>> lightXDM TTY1 auto-start >>>\n'
+  printf '# >>> lightXDM TTY1 auto-start >>>\n# lightXDM rewrites this block; keep your own lines outside it.\n'
   bash "$REPO_ROOT/install.sh" --shell-snippet zsh
   printf '# <<< lightXDM TTY1 auto-start <<<\n'
 } >"$doctor_home/.zprofile"
