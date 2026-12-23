@@ -158,6 +158,9 @@ def _doctor_reply(cmd, desktop):
     raise AssertionError(f"unexpected --doctor cmd: {cmd}")
 
 
+ONE_START = (0, "1766500000\n", "")  # the attempt counter after a healthy login
+
+
 def _session_replies(session):
     """Answer the guest commands of a passing session_checks() for a _FakeSession, wait_proc()'s pgrep left out."""
     wayland, plasma = session.session_type == "wayland", session.desktop == "plasma"
@@ -174,6 +177,7 @@ def _session_replies(session):
         "grep -E 'polkit|policykit|lxpolkit'": (0, "polkit-gnome-authentication-agent-1\n", ""),
         "systemctl --user": lambda cmd, stdin: session.user_manager(cmd),
         "--doctor": lambda cmd, stdin: _doctor_reply(cmd, session.desktop),
+        "/lightxdm/startx-attempts": ONE_START,
     }
 
 
@@ -2001,6 +2005,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return session.user_manager(cmd)
             if "--doctor" in cmd:
                 return _doctor_reply(cmd, "plasma")
+            if "/lightxdm/startx-attempts" in cmd:
+                return ONE_START
             raise AssertionError(f"unexpected plasma session_checks cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
@@ -2010,7 +2016,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.session_checks("login1", qmp)
 
         self.assertTrue(all(r.startswith("PASS: plasma: ") for r in vmtest.results), vmtest.results)
-        self.assertEqual(len(vmtest.results), 17)
+        self.assertEqual(len(vmtest.results), 18)
         qmp.checked_cmd.assert_called_once_with(
             "screendump", filename=os.path.join(vmtest.RUN, "login1.png"), format="png"
         )
@@ -2045,6 +2051,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return session.user_manager(cmd)
             if "--doctor" in cmd:
                 return _doctor_reply(cmd, "lxqt")
+            if "/lightxdm/startx-attempts" in cmd:
+                return ONE_START
             raise AssertionError(f"unexpected lxqt cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", side_effect=fake_wait_proc), \
@@ -2077,6 +2085,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return session.user_manager(cmd)
             if "--doctor" in cmd:
                 return _doctor_reply(cmd, "xfce")
+            if "/lightxdm/startx-attempts" in cmd:
+                return ONE_START
             raise AssertionError(f"unexpected autologin cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
@@ -2088,7 +2098,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                         "TTY=tty2\nService=login\nActive=no\n")
             vmtest.session_checks("login1", qmp, autologin=True)
             self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
-            self.assertEqual(len(vmtest.results), 13)
+            self.assertEqual(len(vmtest.results), 14)
 
             sessions = "TTY=tty1\nService=login\nActive=no\n\nService=login\nActive=yes\n"
             vmtest.session_checks("login2", qmp, autologin=True)
@@ -2286,6 +2296,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             if "--doctor" in cmd:
                 passing = _doctor_reply(cmd, "plasma")
                 return replies.get("--doctor --json" if "--json" in cmd else "--doctor", passing)
+            if "/lightxdm/startx-attempts" in cmd:
+                return ONE_START
             raise AssertionError(f"unexpected fail-path cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
@@ -2369,6 +2381,15 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (0, "LIGHTXDM_VM_LOGIN_SHELL=zsh\n", "")}), [])
         self.assertIn(f"PASS: xfce+zsh: {name}", vmtest.results)
         self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (1, "", "")}), [f"FAIL: xfce+zsh: {name} (rc=1, )"])
+
+    def test_session_checks_needs_exactly_one_start_of_the_session(self):
+        missing = "cat: /home/tester/.local/state/lightxdm/startx-attempts: No such file or directory"
+        for reply, detail in (((0, "1766500000\n1766500002\n", ""), "rc=0, 1766500000 1766500002"),
+                              ((0, "", ""), "rc=0, "),
+                              ((1, "", f"{missing}\n"), f"rc=1, {missing}")):
+            with self.subTest(reply=reply):
+                self.assertEqual(self._xfce_login2_fails("xfce", {"/lightxdm/startx-attempts": reply}),
+                                 [f"FAIL: xfce: login2: the session started once ({detail})"])
 
     AGENT_SOCKET = "/run/user/1000/gnupg/S.gpg-agent.ssh"
 
@@ -3076,6 +3097,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         return (0, "rc=124\n", "")
                     elif "systemctl --user" in cmd:
                         return session.user_manager(cmd)
+                    elif "/lightxdm/startx-attempts" in cmd:
+                        return ONE_START
                     return (0, "", "")
 
                 with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \

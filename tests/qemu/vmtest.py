@@ -835,6 +835,13 @@ def session_checks(tag, qmp, *, autologin=False):
         login_shell_check(tag)
     if MODE == "gpg":
         gpg_session_checks(tag)
+    # Autologin starts a desktop that crashes at once again, and only the last start is checked above. Every start keeps
+    # the entries of the last 30 seconds and adds its own, so one line is right after an earlier login of the account
+    # too: a reboot lies between them, or for +relogin the first login's fixed waits here (15 s, the 8 s polkit probe,
+    # 2 s) and the typing of the second (6 s). The pause that ends +recovery's crash loop removes the file.
+    rc, starts, err = guest(f"su - {USER} -s /bin/bash -c 'cat ~/.local/state/lightxdm/startx-attempts'", timeout=60)
+    check(f"{tag}: the session started once", rc == 0 and len(starts.splitlines()) == 1,
+          f"rc={rc}, {' '.join((starts + err).split())}")
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
