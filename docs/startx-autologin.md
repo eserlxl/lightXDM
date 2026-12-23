@@ -31,6 +31,7 @@ You can also print either snippet directly to stdout without opening this file (
 bash install.sh --shell-snippet zsh >> ~/.zprofile
 mkdir -p ~/.config/fish && bash install.sh --shell-snippet fish >> ~/.config/fish/config.fish
 ```
+A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninstall.sh` neither refresh nor remove it. After an update that changes the block, `--doctor` fails its `Login shell auto-start` check: delete the old block, then run `bash install.sh --setup-shell auto` or add the new one. Delete it by hand when you uninstall.
 
 zsh, in `~/.zprofile`:
 ```zsh
@@ -404,6 +405,18 @@ else if status is-login; and status is-interactive; and test -z "$DISPLAY"; and 
 end
 ```
 
+### Other login shells
+lightXDM has no block for shells such as ksh, dash, or tcsh. Make Bash, zsh, or fish your login shell (`chsh -s /bin/bash`). To keep ksh or dash, let it hand TTY1 over to Bash, which reads the installed `~/.bash_profile`: add these lines to `~/.profile`.
+```sh
+# Hand an interactive login on TTY1 to Bash, unless a desktop already runs
+case $- in
+  *i*)
+    if [ -z "${BASH_VERSION:-}${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ "$(tty)" = /dev/tty1 ]; then exec bash -l; fi
+    ;;
+esac
+```
+`--doctor` keeps its warning about the login shell, because it cannot see what that file does. With `/bin/sh` as the login shell the lines do nothing, because `/bin/sh` is Bash on Arch: use `chsh -s /bin/bash` instead.
+
 ## Setup
 - The installer copies `.bash_profile` and `.xinitrc` (or `.wayland-session` for Plasma, GNOME, and Budgie) to your home. Installing an X11 desktop moves any `.wayland-session` aside and removes it so `startx` can run; uninstall restores the original backup. See [session files and backups](installation.md#session-files-and-backups).
 - With the installed Bash profile, you can keep autologin enabled and temporarily skip the desktop using `~/.config/lightxdm/no-autostart` (see Recovery below).
@@ -442,7 +455,7 @@ You can use the provided `enable-autologin.sh` script to automate this setup (ch
 ```sh
 sudo bash enable-autologin.sh YOURUSER
 ```
-This will create the override for you. If `getty@tty1.service` is masked or disabled, the script changes nothing and asks you to run `systemctl unmask getty@tty1.service` or `systemctl enable getty@tty1.service`. If the target account is managed by `systemd-homed`, the script prints a warning to stderr that its home directory may not unlock without a password (autologin is still configured; it does not refuse). To remove autologin, run:
+This will create the override for you. `YOURUSER` must be the machine login owner, and only that account (or root itself) may turn autologin on or off with the script; `--status` is open to every account. A full install records the owner, and `sudo bash install.sh --set-owner <user>` changes it (see [Shared login settings](installation.md#shared-login-settings)). If `getty@tty1.service` is masked or disabled, the script changes nothing and asks you to run `systemctl unmask getty@tty1.service` or `systemctl enable getty@tty1.service`. If the target account is managed by `systemd-homed`, the script prints a warning to stderr that its home directory may not unlock without a password (autologin is still configured; it does not refuse). To remove autologin, run:
 ```sh
 sudo bash enable-autologin.sh --disable
 ```
