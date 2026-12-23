@@ -2412,6 +2412,24 @@ then
   preflight_report+=" [session_root decoy isolation rc=$pf_decoy_ignored_rc/$pf_decoy_ignored_js_rc/$pf_decoy_active_rc/$pf_decoy_active_js_rc/$pf_decoy_nostartx_js_rc ignored=$pf_decoy_ignored active=$pf_decoy_active nostartx=$pf_decoy_nostartx_js]"
 fi
 
+# The entry of the budgie-desktop package is the built-in Budgie, not a custom session beside it.
+preflight_budgie_root="$preflight_dir/budgie_root"
+mkdir -p "$preflight_budgie_root/usr/bin" "$preflight_budgie_root/usr/share/wayland-sessions"
+cp "$SESSION_ROOT/usr/bin/startbudgielabwc" "$preflight_budgie_root/usr/bin/"
+printf '[Desktop Entry]\nName=Budgie\nExec=/usr/bin/startbudgielabwc\n' \
+  >"$preflight_budgie_root/usr/share/wayland-sessions/budgie-desktop.desktop"
+pf_budgie_rc=0
+pf_budgie_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=budgie-desktop PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SESSION_ROOT="$preflight_budgie_root" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)" || pf_budgie_rc=$?
+if [[ $pf_budgie_rc -ne 0 || "$pf_budgie_js" != *'"detected_custom_sessions": []'* ||
+  "$pf_budgie_js" == *"Detected custom session(s)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [budgie-desktop entry rc=$pf_budgie_rc out=$pf_budgie_js]"
+fi
+
 # A state path the install refuses (check_install_choices_path) is a preflight blocker with the installer's own text,
 # in place of the "Existing setup" note; a symlinked install-choices in a writable state directory, which the install
 # replaces, stays a note and passes. Each row: label|HOME|XDG_STATE_HOME (empty: unset)|expected rc|expected State

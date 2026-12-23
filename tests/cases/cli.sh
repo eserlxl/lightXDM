@@ -753,6 +753,23 @@ PY
     fi
   fi
 
+  # The budgie-desktop package's own Wayland entry is the built-in Budgie; an X11 entry of that name is not.
+  mkdir -p "$ls_json_dir/budgie_x" "$ls_json_dir/budgie_w"
+  printf '[Desktop Entry]\nName=Budgie\nExec=/usr/bin/startbudgielabwc\nDesktopNames=Budgie\n' |
+    tee "$ls_json_dir/budgie_x/budgie-desktop.desktop" >"$ls_json_dir/budgie_w/budgie-desktop.desktop"
+  budgie_ls_rc=0
+  budgie_ls_js_out="$(HOME="$ls_json_home" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" XSESSIONS_DIR="$ls_json_dir/budgie_x" WAYLAND_SESSIONS_DIR="$ls_json_dir/budgie_w" bash "$REPO_ROOT/install.sh" --list-sessions --json 2>&1)" || budgie_ls_rc=$?
+  if [[ $budgie_ls_rc -ne 0 ]] || ! JSON_OUT="$budgie_ls_js_out" python3 - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+got = {s["session_type"]: (s["ready"], s["builtin_id"], s["suggested_id"]) for s in d["sessions"]}
+assert got == {"wayland": (True, "budgie", "budgie-desktop"), "x11": (True, None, "budgie-desktop")}, d
+PY
+  then
+    ls_json_ok=0
+    ls_json_report+=" [budgie-desktop entry: rc=$budgie_ls_rc out=$budgie_ls_js_out]"
+  fi
+
   # Real un-isolated XDG_DATA_HOME and $HOME/.local/share discovery
   set +e
   xdg_ls_js_out="$(env -u SESSION_ROOT -u XSESSIONS_DIR -u WAYLAND_SESSIONS_DIR -u USER_XSESSIONS_DIR -u USER_WAYLAND_SESSIONS_DIR HOME="$ls_json_home" XDG_DATA_HOME="$ls_json_dir/xdg_data" PATH="$ls_json_dir/bin:$STUB_BIN:$PATH" bash "$REPO_ROOT/install.sh" --list-sessions --json 2>"$ls_json_dir/xdg.err")"

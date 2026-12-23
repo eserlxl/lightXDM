@@ -258,6 +258,8 @@ builtin_session_entry_id() {
   [[ "$name" == *.desktop ]] || return 1
   name="${name%.desktop}"
   name="${name,,}"
+  # The budgie-desktop package names its entry after itself. An X11 entry of that name is not what --de budgie starts.
+  [[ "$2:$name" != wayland:budgie-desktop ]] || name=budgie
   is_builtin_de_id "$name" || return 1
   if [[ "$2:$name" == wayland:gnome ]]; then
     [[ ( "$SESSION_ENTRY_EXEC_LINE" == 'exec gnome-session' || "$SESSION_ENTRY_EXEC_LINE" == 'exec /usr/bin/gnome-session' ) &&
