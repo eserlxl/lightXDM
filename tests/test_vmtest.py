@@ -81,6 +81,61 @@ def _stub_host_ports(test):
     return probe
 
 
+def _verify_session_report(desktop, session_type, keyring):
+    """Return a passing --verify-session --json document; keyring is that check's status."""
+    statuses = {"tty": "ok", "type": "ok", "keyring": keyring, "power_off": "ok",
+                "gpg_agent_display": "skip", "activation_display": "ok"}
+    return {
+        "mode": "verify-session", "ok": True, "status": "pass", "failures": 0, "de": desktop,
+        "session_id": "2", "session_id_source": "env",
+        "session": {"tty": "tty1", "expected_tty": "tty1", "type": session_type, "logind_type": session_type,
+                    "expected_type": session_type, "class": "user"},
+        "checks": [{"name": name, "status": status, "detail": "", "fix": None} for name, status in statuses.items()],
+    }
+
+
+class _FakeSession:
+    """Answer --verify-session in a session, and systemctl --user, for one desktop with a shared user manager."""
+
+    def __init__(self, desktop, session_type, keyring):
+        self.desktop, self.session_type, self.keyring = desktop, session_type, keyring
+        self.var, self.value = ("WAYLAND_DISPLAY", "wayland-0") if session_type == "wayland" else ("DISPLAY", ":0")
+        self.manager = {"HOME": "/home/tester", self.var: self.value}
+
+    def user_manager(self, cmd):
+        verb, *args = shlex.split(cmd.partition("systemctl --user ")[2])
+        if verb == "show-environment" and not args:
+            return (0, "".join(f"{var}={value}\n" for var, value in self.manager.items()), "")
+        if verb == "unset-environment" and len(args) == 1:
+            self.manager.pop(args[0], None)
+        elif verb == "set-environment" and len(args) == 1:
+            self.manager.update([args[0].split("=", 1)])
+        else:
+            raise AssertionError(f"unexpected user manager cmd: {cmd}")
+        return (0, "", "")
+
+    def run_in_session(self, cmd, timeout=600):
+        option = cmd.removeprefix(f"{vmtest.INSTALLER} --verify-session")
+        in_sync = self.manager.get(self.var) == self.value
+        repair = f"dbus-update-activation-environment --systemd {self.var}"
+        if option == cmd:
+            raise AssertionError(f"unexpected in-session cmd: {cmd}")
+        if option == "":
+            return (0 if in_sync else 1, f"Activation display: {'ok' if in_sync else 'fail'}\n", "")
+        if option == " --json":
+            report = _verify_session_report(self.desktop, self.session_type, self.keyring)
+            if not in_sync:
+                report.update(ok=False, status="fail", failures=1)
+                report["checks"][-1]["status"] = "fail"
+            return (0 if in_sync else 1, json.dumps(report), "")
+        if option == " --sync-env --dry-run":
+            return (0, "", "") if in_sync else (1, f"would run: {repair}\n", "")
+        if option == " --sync-env":
+            self.manager[self.var] = self.value
+            return (0, "" if in_sync else f"synced: activation_display ({repair})\n", "")
+        raise AssertionError(f"unexpected in-session cmd: {cmd}")
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -1309,6 +1364,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         qmp = mock.MagicMock()
         gpg_calls = 0
         pkcheck_calls = 0
+        session = _FakeSession("plasma", "wayland", "ok")
 
         def plasma_ssh(cmd, timeout=600, stdin=None):
             nonlocal gpg_calls, pkcheck_calls
@@ -1332,15 +1388,18 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "rc=124\n" if pkcheck_calls >= 2 else "rc=2\n", "")
             if "grep -E 'polkit|policykit|lxpolkit'" in cmd:
                 return (0, "polkit-kde-authentication-agent-1\n", "")
+            if "systemctl --user" in cmd:
+                return session.user_manager(cmd)
             raise AssertionError(f"unexpected plasma session_checks cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
                 mock.patch("vmtest.ssh", side_effect=plasma_ssh), \
+                mock.patch("vmtest.run_in_session", side_effect=session.run_in_session), \
                 mock.patch("vmtest.time.sleep"):
             vmtest.session_checks("login1", qmp)
 
         self.assertTrue(all(r.startswith("PASS: plasma: ") for r in vmtest.results), vmtest.results)
-        self.assertEqual(len(vmtest.results), 10)
+        self.assertEqual(len(vmtest.results), 15)
         qmp.checked_cmd.assert_called_once_with(
             "screendump", filename=os.path.join(vmtest.RUN, "login1.png"), format="png"
         )
@@ -1348,6 +1407,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self._use_spec("lxqt")
         qmp.reset_mock()
         waited_procs = []
+        session = _FakeSession("lxqt", "x11", "ok")
 
         def fake_wait_proc(name, limit=240):
             waited_procs.append(name)
@@ -1370,10 +1430,13 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "rc=124\n", "")
             if "grep -E 'polkit|policykit|lxpolkit'" in cmd:
                 return (0, "lxqt-policykit-agent\n", "")
+            if "systemctl --user" in cmd:
+                return session.user_manager(cmd)
             raise AssertionError(f"unexpected lxqt cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", side_effect=fake_wait_proc), \
                 mock.patch("vmtest.ssh", side_effect=lxqt_ssh), \
+                mock.patch("vmtest.run_in_session", side_effect=session.run_in_session), \
                 mock.patch("vmtest.time.sleep"):
             vmtest.session_checks("login1", qmp)
 
@@ -1384,6 +1447,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
     def test_autologin_requires_an_active_tty1_login_in_one_session(self):
         self._use_spec("xfce+autologin")
         qmp = mock.Mock()
+        session = _FakeSession("xfce", "x11", "skip")
 
         def autologin_ssh(cmd, timeout=600, stdin=None):
             if "Secret" in cmd or "--check-keyring" in cmd or "ksecretd" in cmd:
@@ -1396,22 +1460,133 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "rc=124\n", "")
             if "grep -E 'polkit|policykit|lxpolkit'" in cmd:
                 return (0, "polkit-gnome-authentication-agent-1\n", "")
+            if "systemctl --user" in cmd:
+                return session.user_manager(cmd)
             raise AssertionError(f"unexpected autologin cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
                 mock.patch("vmtest.ssh", side_effect=autologin_ssh), \
+                mock.patch("vmtest.run_in_session", side_effect=session.run_in_session), \
                 mock.patch("vmtest.time.sleep"):
             sessions = ("Active=yes\nTTY=pts/0\nService=sshd\n\n"
                         "Service=login\nActive=yes\nTTY=tty1\n\n"
                         "TTY=tty2\nService=login\nActive=no\n")
             vmtest.session_checks("login1", qmp, autologin=True)
             self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
-            self.assertEqual(len(vmtest.results), 6)
+            self.assertEqual(len(vmtest.results), 11)
 
             sessions = "TTY=tty1\nService=login\nActive=no\n\nService=login\nActive=yes\n"
             vmtest.session_checks("login2", qmp, autologin=True)
         self.assertIn(f"FAIL: xfce+autologin: login2: {vmtest.USER} has an active TTY1 login session "
                       f"without typing a password ({sessions.strip()})", vmtest.results)
+        self.assertEqual(sum("login2: " in r and "--verify-session" in r for r in vmtest.results), 2)
+
+    def _xfce_login1_results(self, replies):
+        """Return the --verify-session results of an XFCE login1 and its fake session; replies override commands."""
+        self._use_spec("xfce")
+        session = _FakeSession("xfce", "x11", "ok")
+
+        def run_in_session(cmd):
+            option = cmd.removeprefix(f"{vmtest.INSTALLER} --verify-session")
+            return replies[option] if option in replies else session.run_in_session(cmd)
+
+        def ssh(cmd, timeout=600, stdin=None):
+            return session.user_manager(cmd) if "systemctl --user" in cmd else (0, "", "")
+
+        with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                mock.patch("vmtest.ssh", side_effect=ssh), \
+                mock.patch("vmtest.run_in_session", side_effect=run_in_session):
+            vmtest.session_checks("login1", mock.Mock())
+        results = [r for r in vmtest.results if "--verify-session" in r]
+        self.assertEqual(len(results), 5)
+        return results, session
+
+    def test_session_checks_fails_on_a_wrong_verify_session_report(self):
+        def report(**changes):
+            document = _verify_session_report("xfce", "x11", "ok")
+            for item in document["checks"]:
+                item["status"] = changes.pop(item["name"], item["status"])
+            document["session"].update(changes.pop("session", {}))
+            return json.dumps({**document, **changes})
+
+        for reply, detail in (
+            ((0, "no json", ""), "rc=0, unusable report: JSONDecodeError("),
+            ((-1, "", "no process of tester on tty1"), "; no process of tester on tty1)"),
+            ((0, "[]", ""), "unusable report: TypeError("),
+            ((0, "{}", ""), "unusable report: KeyError('checks')"),
+            ((1, report(), ""), "(exit status: got 1, expected 0)"),
+            ((0, report(ok=1), ""), "(ok is true: got False, expected True)"),
+            ((0, report(status="fail"), ""), "(status: got 'fail', expected 'pass')"),
+            ((0, report(failures=1), ""), "(failures: got 1, expected 0)"),
+            ((0, report(session={"tty": "tty2"}), ""), "(session.tty: got 'tty2', expected 'tty1')"),
+            ((0, report(session={"type": "tty"}), ""), "(session.type: got 'tty', expected 'x11')"),
+            ((0, report(session={"expected_type": None}), ""), "(session.expected_type: got None, expected 'x11')"),
+            ((0, report(tty="skip"), ""), "(tty: got 'skip', expected 'ok')"),
+            ((0, report(type="skip"), ""), "(type: got 'skip', expected 'ok')"),
+            ((0, report(power_off="skip"), ""), "(power_off: got 'skip', expected 'ok')"),
+            ((0, report(activation_display="skip"), ""), "(activation_display: got 'skip', expected 'ok')"),
+            ((0, report(keyring="skip"), ""), "(keyring: got 'skip', expected 'ok')"),
+            ((0, report(gpg_agent_display="fail"), ""), "(gpg_agent_display: got 'fail', expected 'ok' or 'skip')"),
+        ):
+            with self.subTest(detail=detail):
+                results, _ = self._xfce_login1_results({" --json": reply})
+                self.assertEqual([r[:4] for r in results], ["PASS", "FAIL", "PASS", "PASS", "FAIL"])
+                self.assertIn(detail, results[1])
+
+    def test_session_checks_fails_when_an_autologin_report_has_another_keyring_status(self):
+        self._use_spec("xfce+autologin")
+        for status in ("ok", "fail"):
+            with self.subTest(status=status):
+                vmtest.results.clear()
+                session = _FakeSession("xfce", "x11", status)
+
+                def ssh(cmd, timeout=600, stdin=None):
+                    return session.user_manager(cmd) if "systemctl --user" in cmd else (0, "", "")
+
+                with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                        mock.patch("vmtest.ssh", side_effect=ssh), \
+                        mock.patch("vmtest.run_in_session", side_effect=session.run_in_session):
+                    vmtest.session_checks("login2", mock.Mock(), autologin=True)
+                report = [r for r in vmtest.results if "--verify-session --json" in r]
+                self.assertEqual(len(report), 1)
+                self.assertIn(f"(keyring: got {status!r}, expected 'skip')", report[0])
+
+    def test_session_checks_names_the_installed_command_in_the_package_lane(self):
+        for spec, tool in (("plasma", "install.sh"), ("plasma+package", "lightxdm-install")):
+            with self.subTest(spec=spec):
+                self._use_spec(spec)
+                vmtest.results.clear()
+                with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                        mock.patch("vmtest.ssh", return_value=(0, "", "")), \
+                        mock.patch("vmtest.run_in_session", return_value=(0, "", "")):
+                    vmtest.session_checks("login3", mock.Mock())
+                self.assertIn(f"PASS: {spec}: login3: {tool} --verify-session exits 0", vmtest.results)
+
+    def test_session_checks_fails_on_wrong_sync_env_output_and_restores_the_display(self):
+        repair = "dbus-update-activation-environment --systemd DISPLAY"
+        for option, reply, failed in (
+            ("", (1, "Power-off: fail\n", ""), [0]),
+            (" --sync-env --dry-run", (0, f"would run: {repair}\n", ""), [2]),
+            (" --sync-env --dry-run", (1, "", ""), [2]),
+            # The fake manager keeps the variable unset, so the report after the failed sync fails as well.
+            (" --sync-env", (1, f"synced: activation_display ({repair})\n", ""), [3, 4]),
+            (" --sync-env", (0, "", ""), [3, 4]),
+        ):
+            with self.subTest(option=option, reply=reply):
+                results, session = self._xfce_login1_results({option: reply})
+                self.assertEqual([i for i, r in enumerate(results) if r.startswith("FAIL")], failed)
+                self.assertEqual(session.manager["DISPLAY"], ":0")
+
+    def test_session_checks_fails_when_the_dry_run_changes_the_user_manager(self):
+        # The replies to show-environment, unset-environment and the show-environment after the dry run.
+        shown = (0, "DISPLAY=:0\n", "")
+        for after in (shown, subprocess.TimeoutExpired("show-environment", 600)):
+            with self.subTest(after=after):
+                with mock.patch.object(_FakeSession, "user_manager", side_effect=[shown, (0, "", ""), after]):
+                    results, _ = self._xfce_login1_results({" --sync-env --dry-run": (
+                        1, "would run: dbus-update-activation-environment --systemd DISPLAY\n", ""),
+                        " --sync-env": (0, "synced: activation_display (...)\n", "")})
+                self.assertEqual([r[:4] for r in results], ["PASS", "PASS", "FAIL", "PASS", "PASS"])
 
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
@@ -1528,6 +1703,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 boot_id = 0
                 qmp = mock.Mock()
                 qmp.type.side_effect = steps.append
+                session = _FakeSession(desktop, "x11" if desktop == "xfce" else "wayland", "skip")
 
                 def guest_ssh(cmd, **kwargs):
                     nonlocal boot_id
@@ -1538,6 +1714,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     elif cmd == "systemctl reboot":
                         steps.append("reboot")
                         boot_id += 1
+                        session.keyring = "ok" if boot_id == 2 else "skip"  # only the password login unlocks it
                     elif cmd == "systemctl is-active getty@tty1":
                         return (0, "active\n", "")
                     elif cmd == "bash /home/tester/lightXDM/enable-autologin.sh --status":
@@ -1565,6 +1742,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         return (0, f"collection '{collection}' is unlocked\n", "")
                     elif "pkcheck" in cmd:
                         return (0, "rc=124\n", "")
+                    elif "systemctl --user" in cmd:
+                        return session.user_manager(cmd)
                     return (0, "", "")
 
                 with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
@@ -1572,6 +1751,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         mock.patch("vmtest.wait_ssh", return_value=True), \
                         mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
                         mock.patch("vmtest.ssh", side_effect=guest_ssh), \
+                        mock.patch("vmtest.run_in_session", side_effect=session.run_in_session), \
                         mock.patch("vmtest.wait_proc", return_value=True), \
                         mock.patch("vmtest.launcher_stdout", return_value="/dev/tty1"), \
                         _stub_clock(), \

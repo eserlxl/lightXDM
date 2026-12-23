@@ -486,6 +486,13 @@ def user_bus(cmd):
     return ssh(f"sudo -u {USER} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus {cmd}")
 
 
+def user_manager(args):
+    try:
+        return user_bus(f"systemctl --user {args}")
+    except subprocess.TimeoutExpired:
+        return -1, "", f"systemctl --user {args} timed out"
+
+
 def process_environ(pid, timeout):
     _, out, _ = ssh(f"cat /proc/{pid}/environ", timeout=timeout)
     return dict(entry.split("=", 1) for entry in out.split("\0") if "=" in entry)
@@ -570,6 +577,28 @@ def lock_keyring(tag):
 
 
 def session_checks(tag, qmp, *, autologin=False):
+    def check_json_report(name):
+        expected = {
+            "tty": ("ok",), "type": ("ok",), "power_off": ("ok",), "activation_display": ("ok",),
+            # An autologin install uses --no-keyring; gpg-agent may not serve SSH in this session.
+            "keyring": ("skip",) if autologin else ("ok",), "gpg_agent_display": ("ok", "skip"),
+            "session.tty": ("tty1",), "session.type": (SESSION_TYPE,), "session.expected_type": (SESSION_TYPE,),
+            "ok is true": (True,), "status": ("pass",), "failures": (0,), "exit status": (0,),
+        }
+        rc, out, err = run_in_session(f"{INSTALLER} --verify-session --json")
+        log(f"{name}: rc={rc}\n{out}{err}")
+        try:
+            report = json.loads(out)
+            found = {item["name"]: item["status"] for item in report["checks"]}
+            found.update({f"session.{key}": report["session"][key] for key in ("tty", "type", "expected_type")})
+            found.update({"ok is true": report["ok"] is True, "status": report["status"],
+                          "failures": report["failures"], "exit status": rc})
+            mismatch = next((f"{key}: got {found.get(key)!r}, expected {' or '.join(map(repr, allowed))}"
+                             for key, allowed in expected.items() if found.get(key) not in allowed), "")
+        except (ValueError, KeyError, TypeError) as exc:
+            mismatch = f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
+        check(name, not mismatch, mismatch)
+
     check(f"{tag}: {PROCS[0]} runs for {USER}", wait_proc(PROCS[0]))
     if tag in ("login1", "recovery") and TARGET in FIRST_LOGIN_KEYS:
         time.sleep(8)
@@ -642,6 +671,30 @@ def session_checks(tag, qmp, *, autologin=False):
     log(f"{tag}: polkit probe {probe.strip()}; agent processes: {agent}")
     check(f"{tag}: a polkit authentication agent answers in the session ({agent})", probe.strip() == "rc=124",
           probe.strip())
+    tool = INSTALLER.rpartition("/")[2]  # lightxdm-install in the +package lane
+    rc, out, err = run_in_session(f"{INSTALLER} --verify-session")
+    check(f"{tag}: {tool} --verify-session exits 0", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    check_json_report(f"{tag}: --verify-session --json reports a passing {SESSION_TYPE} session on tty1")
+    if tag == "login1":
+        # Only the user manager loses the variable: the session keeps its display, as after a missed activation update.
+        var = "WAYLAND_DISPLAY" if SESSION_TYPE == "wayland" else "DISPLAY"
+        _, env, _ = user_manager("show-environment")
+        saved = next((line.partition("=")[2] for line in env.splitlines() if line.startswith(f"{var}=")), "")
+        _, _, unset_err = user_manager(f"unset-environment {var}")
+        rc, out, err = run_in_session(f"{INSTALLER} --verify-session --sync-env --dry-run")
+        env_rc, env, env_err = user_manager("show-environment")
+        left = [line for line in env.splitlines() if line.startswith(f"{var}=")]
+        check(f"{tag}: --verify-session --sync-env --dry-run names the repair and changes nothing",
+              rc == 1 and "would run: dbus-update-activation-environment --systemd" in out and env_rc == 0 and not left,
+              f"rc={rc}, user manager has {left}, {(unset_err + env_err + out + err).strip()}")
+        rc, out, err = run_in_session(f"{INSTALLER} --verify-session --sync-env")
+        synced = rc == 0 and "synced: activation_display" in out
+        check(f"{tag}: --verify-session --sync-env repairs {var} in the user manager", synced,
+              f"rc={rc}, {(out + err).strip()}")
+        check_json_report(f"{tag}: --verify-session --json passes again after --sync-env")
+        if not synced and saved:
+            # Later checks need a clean session.
+            user_manager(f"set-environment {var}={shlex.quote(saved)}")
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
