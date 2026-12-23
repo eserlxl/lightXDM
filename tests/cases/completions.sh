@@ -273,6 +273,15 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'FROM:%s\n' "${COMPREPLY[*]}"
+  # compopt works only inside a real completion: this stand-in prints what it is asked for.
+  # shellcheck disable=SC2317,SC2329  # _lightxdm_complete calls it
+  compopt() { printf '%s' "$*"; }
+  COMP_WORDS=(lightxdm-install --install-session "")
+  printf 'COMPOPT:%s' "$(_lightxdm_complete lightxdm-install)"
+  COMP_WORDS=(lightxdm-install --from-session lo)
+  printf '|%s' "$(_lightxdm_complete lightxdm-install)"
+  COMP_WORDS=(lightxdm-install --de "")
+  printf '|%s\n' "$(_lightxdm_complete lightxdm-install)"
 )"
 comp_b_rc=$?
 set -e
@@ -286,6 +295,7 @@ comp_b_de=""
 comp_b_sess=""
 comp_b_sess_sub=""
 comp_b_from=""
+comp_b_compopt=""
 while IFS= read -r comp_b_line; do
   case "$comp_b_line" in
     SHELL:*) comp_b_shell="${comp_b_line#SHELL:}" ;;
@@ -297,6 +307,7 @@ while IFS= read -r comp_b_line; do
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
     SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
     FROM:*) comp_b_from="${comp_b_line#FROM:}" ;;
+    COMPOPT:*) comp_b_compopt="${comp_b_line#COMPOPT:}" ;;
   esac
 done <<<"$comp_b_out"
 
@@ -343,6 +354,10 @@ if [[ "$comp_b_sess_sub" != "sub/nested-wm.desktop" ]]; then
 fi
 if [[ "$comp_b_from" != "sway.desktop" ]]; then
   comp_b_report+=" [--from-session sw got '$comp_b_from', expected 'sway.desktop']"
+fi
+# Without it bash adds a space after a folder and leaves a space in a name without a backslash.
+if [[ "$comp_b_compopt" != "-o filenames|-o filenames|" ]]; then
+  comp_b_report+=" [compopt for --install-session|--from-session|--de got '$comp_b_compopt', expected '-o filenames|-o filenames|']"
 fi
 if [[ -s "$comp_sudo_log" ]]; then
   comp_b_report+=" [sudo invoked: $(<"$comp_sudo_log")]"
@@ -1030,6 +1045,10 @@ comp_d_owner="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
+  printf '===EMPTY===\n'
+  COMP_WORDS=(lightxdm-install --set-owner "")
+  _lightxdm_complete lightxdm-install
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
 )"
 comp_d_owner_rc=$?
 comp_d_fail="$(
@@ -1060,10 +1079,11 @@ set -e
 if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != $'a.b-c_d\naIdris\nalice' ]]; then
   comp_d_report+=" [lightxdm-autologin a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
 fi
-if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != $'a.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc' ]]; then
-  comp_d_report+=" [lightxdm-install --set-owner a: rc=$comp_d_owner_rc, out=$comp_d_owner]"
+comp_d_owner_want=$'a.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
+if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != "$comp_d_owner_want"$'\n===EMPTY===\n'"$comp_d_owner_want" ]]; then
+  comp_d_report+=" [lightxdm-install --set-owner a, then an empty word: rc=$comp_d_owner_rc, out=$comp_d_owner]"
 fi
-if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd' ]]; then
+if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd\npasswd' ]]; then
   comp_d_report+=" [getent calls: $(tr '\n' ';' <"$comp_user_getent_log")]"
 fi
 if [[ $comp_d_fail_rc -ne 0 ]] || grep -Fxq -- "root" <<<"$comp_d_fail"; then
@@ -2144,6 +2164,13 @@ if comp_fish_path="$(command -v fish)"; then
   )"
   comp_fish_update_rc=$?
   # shellcheck disable=SC2016  # expand inside child fish
+  comp_fish_values="$(
+    export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
+      COMP_FISH_DIR="$REPO_ROOT/completions/fish" PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_fish_path" --no-config -c 'set -p fish_complete_path "$COMP_FISH_DIR"; complete -C "lightxdm-update --dotfile-updates "'
+  )"
+  comp_fish_values_rc=$?
+  # shellcheck disable=SC2016  # expand inside child fish
   comp_fish_auto="$(
     export HOME="$comp_dir/home" LIGHTXDM_DIR="$REPO_ROOT" COMP_SUDO_LOG="$comp_sudo_log" \
       COMP_GETENT_LOG="$comp_user_getent_log" COMP_FISH_DIR="$REPO_ROOT/completions/fish" \
@@ -2189,6 +2216,10 @@ if comp_fish_path="$(command -v fish)"; then
     for comp_opt in --dry-run --non-interactive --dotfile-updates --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_fish_update_clean" || comp_fish_c_report+=" [update missing $comp_opt]"
     done
+  fi
+  if [[ $comp_fish_values_rc -ne 0 ||
+    "$(cut -f1 <<<"$comp_fish_values" | LC_ALL=C sort)" != $'accept\ndiff\ndismiss\ninteractive' ]]; then
+    comp_fish_c_report+=" [update --dotfile-updates rc=$comp_fish_values_rc out=$comp_fish_values]"
   fi
 
   comp_fish_auto_sec=""
@@ -2264,6 +2295,8 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-uninstall --); CURRENT=2; _lightxdm
       print "===UPDATE==="
       words=(lightxdm-update --); CURRENT=2; _lightxdm
+      print "===VALUES==="
+      words=(lightxdm-update --dotfile-updates ""); CURRENT=3; _lightxdm
       print "===AUTO==="
       words=(lightxdm-autologin --); CURRENT=2; _lightxdm
       print "===USER==="
@@ -2278,12 +2311,13 @@ if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_c_sec=""
   comp_zsh_c_uninst=""
   comp_zsh_c_update=""
+  comp_zsh_c_values=""
   comp_zsh_c_auto=""
   comp_zsh_c_user=""
   comp_zsh_c_owner=""
   while IFS= read -r comp_zsh_line; do
     case "$comp_zsh_line" in
-      ===UNINST=== | ===UPDATE=== | ===AUTO=== | ===USER=== | ===OWNER===)
+      ===UNINST=== | ===UPDATE=== | ===VALUES=== | ===AUTO=== | ===USER=== | ===OWNER===)
         comp_zsh_c_sec="$comp_zsh_line"
         continue
         ;;
@@ -2292,6 +2326,7 @@ if comp_zsh_path="$(command -v zsh)"; then
     case "$comp_zsh_c_sec" in
       ===UNINST===) comp_zsh_c_uninst+="${comp_zsh_c_uninst:+$'\n'}$comp_zsh_line" ;;
       ===UPDATE===) comp_zsh_c_update+="${comp_zsh_c_update:+$'\n'}$comp_zsh_line" ;;
+      ===VALUES===) comp_zsh_c_values+="${comp_zsh_c_values:+$'\n'}$comp_zsh_line" ;;
       ===AUTO===) comp_zsh_c_auto+="${comp_zsh_c_auto:+$'\n'}$comp_zsh_line" ;;
       ===USER===) comp_zsh_c_user+="${comp_zsh_c_user:+$'\n'}$comp_zsh_line" ;;
       ===OWNER===) comp_zsh_c_owner+="${comp_zsh_c_owner:+$'\n'}$comp_zsh_line" ;;
@@ -2316,6 +2351,9 @@ if comp_zsh_path="$(command -v zsh)"; then
     for comp_opt in --dry-run --non-interactive --dotfile-updates --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_update" || comp_zsh_c_report+=" [update missing $comp_opt]"
     done
+    if [[ "$(LC_ALL=C sort <<<"$comp_zsh_c_values")" != $'accept\ndiff\ndismiss\ninteractive' ]]; then
+      comp_zsh_c_report+=" [update --dotfile-updates got: $comp_zsh_c_values]"
+    fi
 
     mapfile -t comp_zsh_auto_arr <<<"$comp_zsh_c_auto"
     if [[ ${#comp_zsh_auto_arr[@]} -ne 5 ]]; then
