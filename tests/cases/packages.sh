@@ -1993,6 +1993,31 @@ if [[ $status -eq 1 && "$output" == *"FAIL: plasma: the VM test did not finish"*
 else
   fail "qemu-arch.sh stale result after early driver exit (status=$status, output=$output)"
 fi
+
+# The DONE line decides about a finished run: a FAIL line can get lost, and a run without any check proves nothing.
+cat >"$qemu_stale_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+printf '%b' "$STUB_RESULT" >"$5/run-$3/result"
+EOF
+for qemu_done_case in "1 PASS: plasma: stub guest\nDONE pass=1 fail=1" "1 DONE pass=0 fail=0" \
+  "0 PASS: plasma: stub guest\nDONE pass=1 fail=0 kept"; do
+  set +e
+  output="$(
+    export PATH="$qemu_stale_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_stale_vm" STUB_RESULT="${qemu_done_case#* }\n"
+    bash "$qemu_stale_repo/tests/qemu-arch.sh" plasma 2>&1
+  )"
+  status=$?
+  set -e
+  qemu_done_expected=""
+  [[ "$qemu_done_case" == 0* ]] ||
+    qemu_done_expected="FAIL: plasma: the VM test lost a FAIL line or passed no check (see $qemu_stale_vm/run-plasma/vmtest.out)"
+  if [[ $status -eq ${qemu_done_case%% *} && "$(grep '^FAIL' <<<"$output")" == "$qemu_done_expected" ]]; then
+    pass "qemu-arch.sh without a FAIL line judges the run by 'DONE${qemu_done_case##*DONE}'"
+  else
+    fail "qemu-arch.sh without a FAIL line and with 'DONE${qemu_done_case##*DONE}' (status=$status, output=$output)"
+  fi
+done
+
 # A +package lane builds the package in a temporary clone that carries the staged and unstaged
 # changes, hands it to the VM directory, and leaves the checkout's aur/ untouched.
 if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then

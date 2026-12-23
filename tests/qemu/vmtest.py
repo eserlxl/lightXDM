@@ -1348,9 +1348,9 @@ def run_vm(port_lock):
     proc = None
     qmp = None
     kept = False
-    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
     for sig, old in saved.items():
-        if old is not signal.SIG_IGN:  # a run under nohup keeps ignoring SIGHUP
+        if old is not signal.SIG_IGN:  # a run under nohup keeps ignoring SIGHUP, one in the background SIGINT
             signal.signal(sig, stop)
     try:
         proc = boot(port_lock)

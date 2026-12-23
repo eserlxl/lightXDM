@@ -1167,24 +1167,26 @@ exit "$VMTEST_SSH_RC"''',
             self.assertEqual([line.split(" ", 1)[1] for line in f.read().splitlines()],
                              ["FAIL: xfce: VM boots and answers SSH"])
 
-    def test_main_turns_sigterm_into_a_failure_that_still_stops_qemu(self):
+    def test_main_turns_a_signal_into_a_failure_that_still_stops_qemu(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
-        # Under nohup SIGHUP starts ignored and must stay ignored; no real signal reaches this process.
-        for hup in (signal.SIG_DFL, signal.SIG_IGN):
-            with self.subTest(sighup=hup):
-                installed = {signal.SIGTERM: [], signal.SIGHUP: []}
+        # Under nohup SIGHUP starts ignored, in a background job SIGINT, and must stay ignored; no real signal
+        # reaches this process.
+        for sent, ignored in ((signal.SIGTERM, None), (signal.SIGTERM, signal.SIGHUP),
+                              (signal.SIGTERM, signal.SIGINT), (signal.SIGINT, None)):
+            with self.subTest(sent=sent, ignored=ignored):
+                installed = {signal.SIGTERM: [], signal.SIGHUP: [], signal.SIGINT: []}
                 fake_proc = mock.MagicMock(pid=9997, **{"poll.return_value": None})
 
-                def sigterm_while_waiting(*_args, **_kwargs):
-                    installed[signal.SIGTERM][-1](int(signal.SIGTERM), None)
+                def signal_while_waiting(*_args, **_kwargs):
+                    installed[sent][-1](int(sent), None)
 
                 with mock.patch("vmtest.boot", return_value=fake_proc), \
                         mock.patch("vmtest.Qmp"), \
-                        mock.patch("vmtest.wait_ssh", side_effect=sigterm_while_waiting), \
+                        mock.patch("vmtest.wait_ssh", side_effect=signal_while_waiting), \
                         mock.patch("vmtest.ssh") as ssh_mock, \
                         mock.patch("vmtest.signal.getsignal",
-                                   side_effect=lambda sig: hup if sig == signal.SIGHUP else signal.SIG_DFL), \
+                                   side_effect=lambda sig: signal.SIG_IGN if sig == ignored else signal.SIG_DFL), \
                         mock.patch("vmtest.signal.signal", side_effect=lambda sig, handler: installed[sig].append(handler)):
                     rc = vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
 
@@ -1193,13 +1195,13 @@ exit "$VMTEST_SSH_RC"''',
                 fake_proc.wait.assert_called_once_with(timeout=60)
                 with open(vmtest.RESULT, encoding="utf-8") as f:
                     self.assertEqual(f.read().splitlines(), [
-                        "FAIL: xfce: driver ran without errors (RuntimeError('stopped by signal 15'))",
+                        f"FAIL: xfce: driver ran without errors (RuntimeError('stopped by signal {int(sent)}'))",
                         "DONE pass=0 fail=1",
                     ])
                 # Installed before boot, ignored during the shutdown, then given back.
-                self.assertEqual(installed[signal.SIGTERM], [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL])
-                self.assertEqual(installed[signal.SIGHUP], [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL]
-                                 if hup is signal.SIG_DFL else [signal.SIG_IGN, signal.SIG_IGN])
+                self.assertEqual(installed, {
+                    sig: [signal.SIG_IGN] * 2 if sig == ignored else [vmtest.stop, signal.SIG_IGN, signal.SIG_DFL]
+                    for sig in installed})
 
     # A terminal sends Ctrl-C to its whole foreground process group; kill sends TERM or HUP to the harness
     # alone.

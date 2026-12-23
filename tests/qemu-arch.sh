@@ -287,7 +287,13 @@ for de in "${desktops[@]}"; do
   result="$run_dir/result"
   if [[ -f "$result" ]] && grep -q '^DONE' "$result"; then
     grep -E '^(PASS|FAIL)' "$result" || true
-    grep -q '^FAIL' "$result" && failures=$((failures + 1))
+    if grep -q '^FAIL' "$result"; then
+      failures=$((failures + 1))
+    elif ! grep -Eq '^DONE pass=[1-9][0-9]* fail=0( kept)?$' "$result"; then
+      # A FAIL line can get lost (a full disk), but the DONE line still counts it.
+      echo "FAIL: $de: the VM test lost a FAIL line or passed no check (see $run_dir/vmtest.out)"
+      failures=$((failures + 1))
+    fi
   else
     echo "FAIL: $de: the VM test did not finish (see $run_dir/vmtest.out)"
     failures=$((failures + 1))
