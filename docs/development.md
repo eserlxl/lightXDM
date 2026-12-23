@@ -1030,9 +1030,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `list_desktop_sessions` prints prose or a `--json` report (`mode`, `count`, `ready_count`,
   `directories`, `sessions`, `warnings`) using `json_str`/`json_str_or_null` (`lib/common.sh`) and
   `print_json_string_array` (`install.sh`).
-- **environment.d boundary:** the launchers rendered by `render_xinitrc` (`lib/x11-startup.sh`) and
-  the custom Wayland template save `IFS` in `_lightxdm_ifs` before the generator's `eval` and restore
-  it right after `set +a`, so an `IFS` from environment.d never splits the launcher's own expansions.
+- **environment.d boundary:** the launchers rendered by `render_xinitrc` (`lib/x11-startup.sh`), the
+  custom Wayland template and `dotfiles/.wayland-session-budgie` save `IFS` in `_lightxdm_ifs` before
+  the generator's `eval` and restore it right after `set +a`, so an `IFS` from environment.d never
+  splits the launcher's own expansions. Plasma and GNOME read environment.d themselves.
   The `eval` runs no text from those files, because systemd's generator prints double-quoted values with
   `$`, backtick, `"` and `\` escaped.
   `ENVIRONMENT_D_GENERATOR` stays an overridable user-side seam: the launcher runs as the user, so the

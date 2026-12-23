@@ -1269,7 +1269,7 @@ EOF
     (
       exec 2>"$xinit_err"
       echo "$BASHPID" >"$xinit_pid_file"
-      export HOME="$wl_test_home" XINITRC_LOG="$xinit_log"
+      export HOME="$wl_test_home" XINITRC_LOG="$xinit_log" ENVIRONMENT_D_GENERATOR="$xinit_test_dir/missing_envgen"
       unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GDK_BACKEND SSH_AUTH_SOCK
       exec bash "$wl_tmpl_copy"
     )
@@ -1286,6 +1286,36 @@ EOF
     fi
   done
 done
+
+# Case 57d: startbudgielabwc reads no environment.d file, so the Budgie launcher loads the variables; the TTY's
+# display variables and lightXDM's session exports win. GNOME and Plasma load them themselves.
+wl_envd_ok=1
+wl_envd_report=""
+wl_envd_copy="$TMP_DIR/wayland_template_budgie/envd-session"
+sed 's|^exec /usr/bin/startbudgielabwc$|exec startxfce4|' "$REPO_ROOT/dotfiles/.wayland-session-budgie" >"$wl_envd_copy"
+if [[ "$(tail -n 1 "$wl_envd_copy")" != "exec startxfce4" ]]; then
+  wl_envd_ok=0
+  wl_envd_report="the test's sed did not swap the exec line; not running the copy"
+else
+  for wl_envd_mode in kept empty unset; do
+    run_xinit_envd "$xinit_envgen" "$wl_envd_copy" "$wl_envd_mode"
+    case "$wl_envd_mode" in
+      kept) expected_envd_log="DISPLAY=:7|XAUTHORITY=$xinit_test_dir/startx-Xauthority|WAYLAND_DISPLAY=<unset>" ;;
+      empty) expected_envd_log="DISPLAY=|XAUTHORITY=|WAYLAND_DISPLAY=" ;;
+      unset) expected_envd_log="DISPLAY=<unset>|XAUTHORITY=<unset>|WAYLAND_DISPLAY=<unset>" ;;
+    esac
+    expected_envd_log="environment.d"$'\n'"session:startxfce4|pid=$xinit_envd_pid|DESKTOP_SESSION=budgie-desktop|XDG_CURRENT_DESKTOP=Budgie|XDG_SESSION_TYPE=wayland|GDK_BACKEND=<unset>|SSH_AUTH_SOCK=<unset>"$'\n'"envd-session:LIGHTXDM_ENVD_PROBE=envd two words|LIGHTXDM_ENVD_ORDER=envd|$expected_envd_log"
+    if [[ $xinit_envd_status -ne 0 || -n "$xinit_envd_err" || "$xinit_envd_log" != "$expected_envd_log" ]]; then
+      wl_envd_ok=0
+      wl_envd_report+=" [$wl_envd_mode: status=$xinit_envd_status, err=$xinit_envd_err, log=$xinit_envd_log, expected=$expected_envd_log]"
+    fi
+  done
+fi
+if [[ $wl_envd_ok -eq 1 ]]; then
+  pass ".wayland-session-budgie loads environment.d and keeps the TTY's display variables and lightXDM's session exports"
+else
+  fail ".wayland-session-budgie environment.d:$wl_envd_report"
+fi
 
 # Case 58: .bash_profile starts X only on interactive tty1 outside X without no-autostart, before .bashrc
 profile_home="$TMP_DIR/bash_profile/home"
