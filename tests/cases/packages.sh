@@ -5,6 +5,9 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
+# main refuses to run without a login file; run alone, no earlier case file has left one.
+[[ -e "$LOGIN_FILE" ]] || write_stock_login
+
 # main --no-packages --de plasma stops in check_session_commands before copy_dotfiles when startplasma-wayland is missing
 wl_incomplete_root="$TMP_DIR/wayland_check_cmd/incomplete_root"
 mkdir -p "$wl_incomplete_root/usr/lib"
@@ -1419,6 +1422,8 @@ fi
 # An inserted line inside the marked block must stop both a rewrite and removal.
 configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
 sed -i '/^session    \[success=2 default=ignore\] pam_succeed_if\.so quiet tty notin tty1:\/dev\/tty1$/a # user comment inside the GNOME block' "$LOGIN_FILE"
+gnome_preview_home="$TMP_DIR/gnome-preview-home"
+mkdir -p "$gnome_preview_home"
 for gnome_edited_de in gnome xfce; do
   cp "$LOGIN_FILE" "$TMP_DIR/gnome-edited-login"
   cp "$GNOME_SESSION_TYPE_DEST" "$TMP_DIR/gnome-edited-config"
@@ -1438,7 +1443,7 @@ for gnome_edited_de in gnome xfce; do
   fi
   : >"$STUB_LOG"
   set +e
-  output="$(env -u SHELLOPTS -u SUDO_USER HOME="$dr_preview_home" USER="$gnome_user" \
+  output="$(env -u SHELLOPTS -u SUDO_USER HOME="$gnome_preview_home" USER="$gnome_user" \
     PATH="$dr_bin:$PATH" LOGIN_FILE="$LOGIN_FILE" \
     GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" DM_STATE_FILE="$TMP_DIR/gnome-preview-dm" \
     DISPLAY_MANAGER_LINK="$TMP_DIR/gnome-preview-display-manager" \
@@ -1476,7 +1481,7 @@ else
 fi
 : >"$STUB_LOG"
 set +e
-output="$(env -u SHELLOPTS -u SUDO_USER HOME="$dr_preview_home" USER="$gnome_user" \
+output="$(env -u SHELLOPTS -u SUDO_USER HOME="$gnome_preview_home" USER="$gnome_user" \
   PATH="$dr_bin:$PATH" LOGIN_FILE="$LOGIN_FILE" \
   GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" DM_STATE_FILE="$TMP_DIR/gnome-no-session-dm" \
   DISPLAY_MANAGER_LINK="$TMP_DIR/gnome-no-session-display-manager" \
