@@ -2074,7 +2074,7 @@ else
   output="$(env OVERRIDE_DIR="$pre_dir/getty.d" POLKIT_RULE="$pre_dir/p" DM_STATE_FILE="$pre_dir/s" TARGET_HOME="$pre_dir/home" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
   status=$?
   set -e
-  if [[ $status -eq 0 ]] && grep -qx 'auth       optional   pam_kwallet5.so' "$LOGIN_FILE" &&
+  if [[ $status -eq 0 ]] && grep -Fqx 'auth       [default=ignore]   pam_kwallet5.so' "$LOGIN_FILE" &&
     ! grep -q 'force_run' "$LOGIN_FILE"; then
     pass "uninstall.sh keeps a PAM line that existed before install"
   else

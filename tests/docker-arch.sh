@@ -69,7 +69,7 @@ takeover_problem() {
   local login=$1 packaged_sha256=$2 before=$3 base_record=$4
   if [[ "$(login_sha256_without_lightxdm "$login")" != "$packaged_sha256" ]]; then
     echo "$login without lightXDM's lines is not the packaged file"
-  elif ! grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$login" ||
+  elif ! grep -Eq '^[[:space:]]*auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' "$login" ||
     ! grep -Eq '^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$login" ||
     ! grep -q '^# lightXDM: GNOME on TTY1' "$login"; then
     echo "$login lacks the keyring lines or the GNOME block"
@@ -349,7 +349,7 @@ fi
 
 # 3. configure_pam plasma + PAM auth/session checks
 configure_pam plasma
-if grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_kwallet5\.so$' /etc/pam.d/login &&
+if grep -Eq '^[[:space:]]*auth[[:space:]]+\[default=ignore\][[:space:]]+pam_kwallet5\.so$' /etc/pam.d/login &&
   grep -Eq '^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_kwallet5\.so force_run$' /etc/pam.d/login; then
   pass "configure_pam plasma writes pam_kwallet5.so rules to /etc/pam.d/login"
 else
@@ -377,7 +377,7 @@ older_line='# a line an older util-linux shipped'
 printf '%s\n' "$older_line" >>/etc/pam.d/login
 
 configure_pam gnome
-if grep -Eq '^[[:space:]]*auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' /etc/pam.d/login &&
+if grep -Eq '^[[:space:]]*auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' /etc/pam.d/login &&
   grep -Eq '^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' /etc/pam.d/login; then
   pass "configure_pam gnome writes pam_gnome_keyring.so rules to /etc/pam.d/login"
 else

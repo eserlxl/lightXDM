@@ -1371,7 +1371,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `PAM_GNOME_KEYRING_SESSION`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE` and
   `GNOME_PAM_ENV_LINE` stay `readonly` at top level in `install.sh`. `LIGHTXDM_KEYRING_LINES`, the three
   `GNOME_PAM_*` lines and `GNOME_SESSION_TYPE_DEST` must have identical `readonly NAME=` declarations in
-  `install.sh` and `uninstall.sh`: `tests/cases/sessions.sh` Case 56 compares them with `sed`.
+  `install.sh` and `uninstall.sh`: `tests/cases/sessions.sh` Case 56 compares them with `sed`. The two auth
+  lines use `[default=ignore]`: with `optional`, the keyring module's success would let a login in when no
+  other rule decides. Every line a release ever wrote stays in `LIGHTXDM_KEYRING_LINES`, so an install
+  replaces it and an uninstall removes it.
 - **Environment overrides:** `SESSION_ROOT` and `PAM_VENDOR_DIR`.
 - **Variables it reads:** the globals `UPDATE_RUN`, `UPDATE_RESTORE_PAM` and `UPDATE_LOGIN_SUM`, and the
   caller's locals `PREVIEW_INSTALLS_PACKAGES` (`preview_install`), `installing_template`

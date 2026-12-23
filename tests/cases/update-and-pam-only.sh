@@ -31,7 +31,7 @@ update_run() {
 update_ok=1
 update_report=""
 rm -f -- "$update_record"
-printf '%s\n' "auth       optional   pam_gnome_keyring.so" "session    optional   pam_gnome_keyring.so auto_start" >"$update_login"
+printf '%s\n' "auth       [default=ignore]   pam_gnome_keyring.so" "session    optional   pam_gnome_keyring.so auto_start" >"$update_login"
 set +e
 output="$(update_run "$update_home" --update --dry-run)"
 status=$?
@@ -53,7 +53,7 @@ if [[ $status -ne 0 || "$output" != *"Updating with the saved choices: --de i3 -
   update_ok=0
   update_report+=" [no keyring lines: status=$status, output=$output]"
 fi
-printf '%s\n' "auth       optional   pam_gnome_keyring.so" "session    optional   pam_gnome_keyring.so auto_start" >"$update_login"
+printf '%s\n' "auth       [default=ignore]   pam_gnome_keyring.so" "session    optional   pam_gnome_keyring.so auto_start" >"$update_login"
 set +e
 output="$(update_run "$update_home" --update --dry-run)"
 status=$?
@@ -65,7 +65,7 @@ if [[ $status -ne 0 || "$output" != *"Updating with the saved choices: --de i3 -
 fi
 mkdir -p "${update_choices%/*}"
 printf 'de=custom\nno_packages=1\n' >"$update_choices"
-printf '%s\n' "auth       optional   pam_kwallet5.so" "$PAM_KWALLET_SESSION" >"$update_login"
+printf '%s\n' "auth       [default=ignore]   pam_kwallet5.so" "$PAM_KWALLET_SESSION" >"$update_login"
 set +e
 output="$(update_run "$update_home" --update --dry-run)"
 set -e

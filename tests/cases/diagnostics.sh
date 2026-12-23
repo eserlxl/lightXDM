@@ -161,7 +161,7 @@ EOF
   cat >"$doctor_etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
@@ -1195,7 +1195,7 @@ printf 'gnome\n' >"$doctor_etc/lightxdm/pam-keyring"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF
@@ -1290,7 +1290,7 @@ reset_doctor_gnome_fixture
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF
@@ -1916,7 +1916,7 @@ if [[ $EUID -ne 0 ]]; then
   cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF
@@ -2571,7 +2571,7 @@ printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$doctor_etc/pam.d/system-loca
 cat >"$doctor_etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 auth       sufficient pam_fprintd.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
@@ -2595,7 +2595,7 @@ cat >"$doctor_etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
 auth       sufficient pam_fprintd.so
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
@@ -3058,7 +3058,7 @@ fi
 # Dual missing PAM keyring modules must emit a single unique "PAM keyring module" check in --doctor --json
 reset_doctor_gnome_fixture
 cat >>"$doctor_etc/pam.d/login" <<'EOF'
-auth       optional   pam_kwallet5.so
+auth       [default=ignore]   pam_kwallet5.so
 session    optional   pam_kwallet5.so auto_start
 EOF
 rm -f "$doctor_root/usr/lib/security/pam_gnome_keyring.so" "$doctor_root/usr/lib/security/pam_kwallet5.so"

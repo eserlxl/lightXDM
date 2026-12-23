@@ -3127,7 +3127,7 @@ launcher_output_case() (
     '#%PAM-1.0' \
     'auth       include      system-local-login' \
     'session    include      system-local-login' \
-    'auth       optional   pam_gnome_keyring.so' \
+    'auth       [default=ignore]   pam_gnome_keyring.so' \
     'session    optional   pam_gnome_keyring.so auto_start' >"$login_file" || return 1
   printf 'gnome\n' >"$pam_keyring_state" || return 1
   # shellcheck disable=SC2016  # $TERM is literal systemd drop-in syntax

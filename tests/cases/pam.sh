@@ -12,7 +12,7 @@ first_run="$(cat "$LOGIN_FILE")"
 configure_pam "plasma" 2>/dev/null
 second_run="$(cat "$LOGIN_FILE")"
 if [[ "$first_run" == "$second_run" ]] &&
-  grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
+  grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
   grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_kwallet5\.so force_run$' "$LOGIN_FILE" &&
   [[ "$(grep -c 'pam_kwallet5\.so' "$LOGIN_FILE")" -eq 2 ]] &&
   [[ "$(grep -c 'system-local-login' "$LOGIN_FILE")" -eq 4 ]] &&
@@ -29,7 +29,7 @@ first_run="$(cat "$LOGIN_FILE")"
 configure_pam "gnome" 2>/dev/null
 second_run="$(cat "$LOGIN_FILE")"
 if [[ "$first_run" == "$second_run" ]] &&
-  grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
+  grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
   grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$LOGIN_FILE" &&
   [[ "$(grep -c 'pam_gnome_keyring\.so' "$LOGIN_FILE")" -eq 2 ]] &&
   [[ "$(grep -c 'system-local-login' "$LOGIN_FILE")" -eq 4 ]] &&
@@ -83,7 +83,7 @@ for non_plasma_de in xfce lxqt lxde mate cinnamon budgie i3 dwm; do
   configure_pam "$non_plasma_de" 2>/dev/null
   second_run="$(cat "$LOGIN_FILE")"
   if [[ "$first_run" == "$second_run" ]] &&
-    grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
+    grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
     grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$LOGIN_FILE" &&
     [[ "$(grep -c 'pam_gnome_keyring\.so' "$LOGIN_FILE")" -eq 2 ]] &&
     ! grep -q 'pam_kwallet5\.so' "$LOGIN_FILE"; then
@@ -142,6 +142,158 @@ if grep -Fxq -- "$PAM_GNOME_KEYRING_AUTH" "$LOGIN_FILE" &&
 else
   fail "configure_pam pre-existing pam_gnome_keyring.so on switch to plasma (content=$preexisting_switch_content)"
 fi
+
+# Case 8b1: lightXDM's keyring lines never decide a login, and the optional auth line older releases wrote is replaced
+kd_dir="$TMP_DIR/pam_keyring_decides"
+mkdir -p "$kd_dir/home"
+kd_stack='auth       sufficient   pam_unix.so
+account    required     pam_permit.so
+session    required     pam_permit.so'
+kd_configure() {
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env LOGIN_FILE="$kd_dir/login" PAM_KEYRING_STATE="$kd_dir/pam-keyring" \
+    bash -c 'source "$1/install.sh" && UPDATE_RUN="$4" && configure_pam "$2" "$3"' _ "$REPO_ROOT" "$1" "${2:-0}" "${3:-0}" 2>&1
+}
+for kd_de in xfce plasma; do
+  if [[ "$kd_de" == plasma ]]; then
+    kd_module=pam_kwallet5.so kd_session='session    optional   pam_kwallet5.so force_run'
+  else
+    kd_module=pam_gnome_keyring.so kd_session='session    optional   pam_gnome_keyring.so auto_start'
+  fi
+  kd_new="auth       [default=ignore]   $kd_module"
+  kd_old="auth       optional   $kd_module"
+
+  # Install and uninstall, with and without a final newline in the user's file
+  kd_report=""
+  kd_uninstall_report=""
+  for kd_end in $'\n' ''; do
+    rm -f -- "$kd_dir"/login*
+    printf '%s%s' "$kd_stack" "$kd_end" >"$kd_dir/login"
+    cp -- "$kd_dir/login" "$kd_dir/original"
+    kd_out="$(kd_configure "$kd_de")" || kd_report+=" [configure_pam failed: $kd_out]"
+    cmp -s -- "$kd_dir/login" <(printf '%s\n' "$kd_stack" "$kd_new" "$kd_session") ||
+      kd_report+=" [final newline=${#kd_end}: $(cat -- "$kd_dir/login")]"
+    if [[ $can_unshare -eq 1 ]]; then
+      for kd_auth in "$kd_new" "$kd_old"; do
+        printf '%s\n' "$kd_stack" "$kd_auth" "$kd_session" >"$kd_dir/login"
+        cp -- "$kd_dir/original" "$kd_dir/login.lightxdm.bak"
+        kd_out="$(env -u SUDO_USER TARGET_HOME="$kd_dir/home" LOGIN_FILE="$kd_dir/login" OVERRIDE_DIR="$kd_dir/getty.d" \
+          POLKIT_RULE="$kd_dir/polkit.rules" DM_STATE_FILE="$kd_dir/dm" GNOME_SESSION_TYPE_DEST="$kd_dir/gnome-session-type.conf" \
+          unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)" || kd_uninstall_report+=" [uninstall failed: $kd_out]"
+        cmp -s -- "$kd_dir/login" "$kd_dir/original" ||
+          kd_uninstall_report+=" [final newline=${#kd_end}, '$kd_auth': $(cat -- "$kd_dir/login")]"
+      done
+    fi
+  done
+  if [[ -z "$kd_report" ]]; then
+    pass "configure_pam $kd_de adds a $kd_module auth line whose answer is ignored to a file with only a sufficient rule"
+  else
+    fail "configure_pam $kd_de ignored auth line:$kd_report"
+  fi
+  if [[ $can_unshare -eq 0 ]]; then
+    skip "uninstall.sh removes the current and the older $kd_module auth line (unshare -r unavailable)"
+  elif [[ -z "$kd_uninstall_report" ]]; then
+    pass "uninstall.sh removes the current and the older $kd_module auth line and gives the original bytes back"
+  else
+    fail "uninstall.sh $kd_module auth lines:$kd_uninstall_report"
+  fi
+
+  # A reinstall and --update replace the older line once, as the preview says
+  kd_report=""
+  for kd_update in 0 1; do
+    printf '%s\n' "$kd_stack" >"$kd_dir/login.lightxdm.bak"
+    printf '%s\n' "$kd_stack" "$kd_old" "$kd_session" >"$kd_dir/login"
+    kd_out="$(kd_configure "$kd_de" 1 "$kd_update")" || kd_report+=" [preview failed]"
+    grep -Fxq -- "  remove: $kd_old" <<<"$kd_out" && grep -Fxq -- "$kd_new" <<<"$kd_out" ||
+      kd_report+=" [update=$kd_update preview: $kd_out]"
+    for kd_pass in first second; do
+      kd_out="$(kd_configure "$kd_de" 0 "$kd_update")" || kd_report+=" [$kd_pass run failed: $kd_out]"
+      cmp -s -- "$kd_dir/login" <(printf '%s\n' "$kd_stack" "$kd_session" "$kd_new") ||
+        kd_report+=" [update=$kd_update $kd_pass run: $(cat -- "$kd_dir/login")]"
+    done
+  done
+  if [[ -z "$kd_report" ]]; then
+    pass "a reinstall and --update replace the older optional $kd_module auth line with the current one, once"
+  else
+    fail "older optional $kd_module auth line:$kd_report"
+  fi
+done
+
+# A keyring module is not an authentication rule under any control, so a file with nothing else is refused
+kd_report=""
+for kd_module in pam_gnome_keyring.so pam_kwallet5.so; do
+  for kd_control in '[default=ignore]' optional required sufficient '[success=done default=ignore]'; do
+    rm -f -- "$kd_dir"/login*
+    printf 'auth       %s   %s\naccount    required     pam_permit.so\n' "$kd_control" "$kd_module" >"$kd_dir/login"
+    cp -- "$kd_dir/login" "$kd_dir/original"
+    kd_rc=0
+    kd_out="$(kd_configure xfce)" || kd_rc=$?
+    [[ $kd_rc -ne 0 && "$kd_out" == *"is missing an active authentication rule"* ]] && cmp -s -- "$kd_dir/login" "$kd_dir/original" ||
+      kd_report+=" [$kd_control $kd_module: rc=$kd_rc, $kd_out]"
+  done
+done
+if [[ -z "$kd_report" ]]; then
+  pass "configure_pam refuses a file whose only authentication rule is a keyring line, whatever its control"
+else
+  fail "configure_pam keyring-only authentication:$kd_report"
+fi
+
+# The PAM library's own verdict. pam_deny.so stands for pam_unix.so after a wrong password and pam_permit.so for a
+# keyring module that reports success anyway; 6 is PAM_PERM_DENIED (no rule decided) and 0 is PAM_SUCCESS.
+kd_pam_auth() {
+  python3 -B - "$1" <<'EOF'
+import ctypes
+import sys
+
+try:
+    pam = ctypes.CDLL("libpam.so.0")
+    start = pam.pam_start_confdir
+except (OSError, AttributeError):
+    sys.exit(77)
+handle = ctypes.c_void_p()
+no_conversation = (ctypes.c_void_p * 2)()
+if start(b"login", b"nobody", no_conversation, sys.argv[1].encode(), ctypes.byref(handle)) != 0:
+    sys.exit("pam_start_confdir failed")
+result = pam.pam_authenticate(handle, 0)
+pam.pam_end(handle, result)
+print(result)
+EOF
+}
+kd_report=""
+kd_skip=""
+command -v python3 >/dev/null || kd_skip="python3 unavailable"
+for kd_de in xfce plasma; do
+  [[ -z "$kd_skip" ]] || break
+  rm -f -- "$kd_dir"/login*
+  printf '%s\n' "$kd_stack" >"$kd_dir/login"
+  kd_out="$(kd_configure "$kd_de")" || kd_report+=" [configure_pam $kd_de failed: $kd_out]"
+  for kd_case in written:6 first-succeeds:0 older-line:0; do
+    mkdir -p "$kd_dir/confdir"
+    printf 'auth required pam_deny.so\n' >"$kd_dir/confdir/other"
+    sed -E 's/pam_unix\.so/pam_deny.so/; s/pam_(gnome_keyring|kwallet5)\.so/pam_permit.so/' "$kd_dir/login" >"$kd_dir/confdir/login"
+    case "${kd_case%:*}" in
+      first-succeeds) sed -i '1s/pam_deny/pam_permit/' "$kd_dir/confdir/login" ;;
+      older-line) sed -i 's/^\(auth  *\)\[default=ignore\]/\1optional/' "$kd_dir/confdir/login" ;;
+    esac
+    kd_rc=0
+    kd_out="$(kd_pam_auth "$kd_dir/confdir" 2>&1)" || kd_rc=$?
+    if [[ $kd_rc -eq 77 ]]; then
+      kd_skip="libpam without pam_start_confdir"
+      break
+    fi
+    [[ $kd_rc -eq 0 && "$kd_out" == "${kd_case#*:}" ]] ||
+      kd_report+=" [$kd_de $kd_case: rc=$kd_rc, $kd_out, $(cat -- "$kd_dir/confdir/login")]"
+  done
+done
+if [[ -n "$kd_skip" ]]; then
+  skip "the PAM library refuses a login only the keyring module accepts ($kd_skip)"
+elif [[ -z "$kd_report" ]]; then
+  pass "the PAM library refuses a login only the keyring module accepts, and an optional line would let it in"
+else
+  fail "PAM library verdict on lightXDM's keyring line:$kd_report"
+fi
+rm -rf -- "$kd_dir"
+unset -f kd_configure kd_pam_auth
 
 # Case 8b2: Failed grep/awk probes during PAM keyring planning abort preview and live runs without changing state
 pam_probe_failures_case() (
@@ -2142,6 +2294,38 @@ if [[ -z "$pam_tp_p_report" ]]; then
 else
   fail "--pam-only --take-pacnew failed check or rollback copy ($pam_tp_p_report)"
 fi
+
+# Case 8e2: --pam-only, --update and --take-pacnew replace the optional auth line releases up to v1.1.0 wrote
+pam_old_report=""
+pam_old_line='auth       optional   pam_gnome_keyring.so'
+for pam_old_mode in pam-only update take-pacnew; do
+  reset_pam_tp_fixture
+  mkdir -p "$pam_tp_state/lightxdm"
+  printf 'de=i3\nno_packages=1\n' >"$pam_tp_state/lightxdm/install-choices"
+  write_stock_login "$pam_tp_etc/pam.d/login"
+  printf '%s\n' "$pam_old_line" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_etc/pam.d/login"
+  case "$pam_old_mode" in
+    pam-only) pam_old_args=(--pam-only) ;;
+    update) pam_old_args=(--update --non-interactive) ;;
+    take-pacnew) pam_old_args=(--pam-only --take-pacnew) ;;
+  esac
+  if [[ "$pam_old_mode" == take-pacnew ]]; then
+    { cat -- "$pam_tp_etc/pam.d/login.pacnew"; printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION"; } >"$pam_tp_dir/old_expected"
+  else
+    rm -f -- "$pam_tp_etc/pam.d/login.pacnew"
+    { cat -- "$pam_tp_etc/pam.d/login.lightxdm.bak"; printf '%s\n' "$PAM_GNOME_KEYRING_SESSION" "$PAM_GNOME_KEYRING_AUTH"; } >"$pam_tp_dir/old_expected"
+  fi
+  pam_old_rc=0
+  pam_old_out="$(run_pam_tp_install "${pam_old_args[@]}" 2>&1)" || pam_old_rc=$?
+  [[ $pam_old_rc -eq 0 ]] && cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/old_expected" ||
+    pam_old_report+=" [$pam_old_mode: rc=$pam_old_rc, login=$(cat -- "$pam_tp_etc/pam.d/login"), out=$pam_old_out]"
+done
+if [[ -z "$pam_old_report" ]]; then
+  pass "--pam-only, --update and --take-pacnew replace the older optional keyring auth line with the current one"
+else
+  fail "older optional keyring auth line:$pam_old_report"
+fi
+
 rm -rf -- "$pam_tp_dir"
 
 # Root state files go through publish_pam_state_file: a failed write keeps the old file and leaves no staging file,

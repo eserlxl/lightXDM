@@ -1620,7 +1620,7 @@ if [[ $can_unshare -eq 0 ]]; then
 else
   write_stock_login
   original_hash="$(sha256sum < "$LOGIN_FILE")"
-  pam_edits='# auth       optional   pam_kwallet5.so
+  pam_edits='# auth       [default=ignore]   pam_kwallet5.so
 auth       optional   pam_kwallet5.so custom_option
 session    optional   pam_kwallet5.so force_run custom_option
 auth       optional   pam_gnome_keyring.so custom_option
@@ -2744,7 +2744,7 @@ if grep -Fqx "#%PAM-1.0" "$LOGIN_FILE" &&
   grep -Fqx "account    include      system-local-login" "$LOGIN_FILE" &&
   grep -Fqx "session    include      system-local-login" "$LOGIN_FILE" &&
   grep -Fqx "password   include      system-local-login" "$LOGIN_FILE" &&
-  grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
+  grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' "$LOGIN_FILE" &&
   grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' "$LOGIN_FILE"; then
   pass "configure_pam preserves every original line when LOGIN_FILE has no trailing newline"
 else
@@ -2760,10 +2760,10 @@ configure_pam "gnome" 2>/dev/null
 gnome_commented_content="$(cat "$LOGIN_FILE")"
 configure_pam "plasma" 2>/dev/null
 commented_content="$(cat "$LOGIN_FILE")"
-if grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so$' <<<"$gnome_commented_content" &&
+if grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_gnome_keyring\.so$' <<<"$gnome_commented_content" &&
   grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_gnome_keyring\.so auto_start$' <<<"$gnome_commented_content" &&
   ! grep -Eq '^[[:space:]]*-?(auth|session)[[:space:]].*pam_gnome_keyring\.so' "$LOGIN_FILE" &&
-  grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
+  grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
   grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_kwallet5\.so force_run$' "$LOGIN_FILE"; then
   pass "configure_pam appends active rules when only commented module lines exist"
 else
@@ -2998,7 +2998,7 @@ else
   rm -rf "$autologin_dir"
   rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
   write_stock_login
-  echo "# auth       optional   pam_kwallet5.so" >>"$LOGIN_FILE"
+  echo "# auth       [default=ignore]   pam_kwallet5.so" >>"$LOGIN_FILE"
   echo "# session    optional   pam_gnome_keyring.so auto_start" >>"$LOGIN_FILE"
   set +e
   out_no_keyring="$(OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" 2>&1)"
@@ -3528,7 +3528,7 @@ done
 # Case 38: configure_pam appends only the missing line when only auth or only session is present
 rm -f "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 write_stock_login
-echo "auth       optional   pam_gnome_keyring.so" >>"$LOGIN_FILE"
+echo "auth       [default=ignore]   pam_gnome_keyring.so" >>"$LOGIN_FILE"
 auth_only_before="$(cat "$LOGIN_FILE")"
 configure_pam "gnome" 2>/dev/null
 auth_only_after="$(cat "$LOGIN_FILE")"
@@ -3548,7 +3548,7 @@ session_only_before="$(cat "$LOGIN_FILE")"
 configure_pam "plasma" 2>/dev/null
 session_only_after="$(cat "$LOGIN_FILE")"
 if [[ -f "${LOGIN_FILE}.lightxdm.bak" && "$(cat "${LOGIN_FILE}.lightxdm.bak")" == "$session_only_before" ]] &&
-  grep -Eq '^auth[[:space:]]+optional[[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
+  grep -Eq '^auth[[:space:]]+\[default=ignore\][[:space:]]+pam_kwallet5\.so$' "$LOGIN_FILE" &&
   [[ "$(grep -Ec '^[[:space:]]*-?session[[:space:]].*pam_kwallet5\.so' "$LOGIN_FILE")" -eq 1 ]] &&
   [[ "$(grep -c 'pam_kwallet5\.so' "$LOGIN_FILE")" -eq 2 ]]; then
   pass "configure_pam adds only auth line when session line already exists"
@@ -4759,7 +4759,7 @@ EOF
   printf 'de=i3\nno_packages=1\n' >"$home/.local/state/lightxdm/install-choices" || return 1
 
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' >"$shared_dir/login.lightxdm.bak" || return 1
-  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       optional   pam_gnome_keyring.so' \
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       [default=ignore]   pam_gnome_keyring.so' \
     >"$shared_dir/login" || return 1
   printf 'gnome\n' >"$shared_dir/pam-keyring" || return 1
   printf 'sddm.service\n' >"$shared_dir/dm-state" || return 1
@@ -4911,7 +4911,7 @@ uninstall_nonroot_guards_case() (
   chmod 755 -- "$owner_dir" || return 1
 
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' >"$shared_dir/login.lightxdm.bak" || return 1
-  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       optional   pam_gnome_keyring.so' \
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'auth       [default=ignore]   pam_gnome_keyring.so' \
     >"$shared_dir/login" || return 1
   printf 'gnome\n' >"$shared_dir/pam-keyring" || return 1
   printf 'sddm.service\n' >"$shared_dir/dm-state" || return 1

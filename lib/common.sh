@@ -497,11 +497,11 @@ pam_has_keyring_rule() {
 }
 
 # Print "empty" or "missing an active authentication rule" when a pam.d stream lacks an
-# authentication rule independent of optional keyring hooks; print nothing when valid.
+# authentication rule independent of the keyring hooks, whatever their control; print nothing when valid.
 pam_auth_stack_problem() {
   pam_rules_awk '
     !found && parse_rule() {
-      if (type == "@include" || (type == "auth" && !(control == "optional" && is_keyring(module)))) found = 1
+      if (type == "@include" || (type == "auth" && !is_keyring(module))) found = 1
     }
     END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
   '

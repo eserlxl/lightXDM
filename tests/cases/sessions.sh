@@ -115,9 +115,11 @@ for pam_const in PAM_KWALLET_AUTH PAM_KWALLET_SESSION PAM_GNOME_KEYRING_AUTH PAM
 done
 keyring_list_install="$(sed -n '/^readonly LIGHTXDM_KEYRING_LINES=(/,/^)/p' "$REPO_ROOT/install.sh")"
 keyring_list_uninstall="$(sed -n '/^readonly LIGHTXDM_KEYRING_LINES=(/,/^)/p' "$REPO_ROOT/uninstall.sh")"
-# Four current lines plus the auth line installs before 2026-11-03 appended.
+# Four current lines, the two optional auth lines releases up to v1.1.0 appended, and the auth line from before 2026-11-03.
 if [[ -z "$keyring_list_install" || "$keyring_list_install" != "$keyring_list_uninstall" ||
-  ${#LIGHTXDM_KEYRING_LINES[@]} -ne 5 ]] ||
+  ${#LIGHTXDM_KEYRING_LINES[@]} -ne 7 ]] ||
+  ! grep -Fxq -- "auth       optional   pam_kwallet5.so" <<<"$keyring_list_values" ||
+  ! grep -Fxq -- "auth       optional   pam_gnome_keyring.so" <<<"$keyring_list_values" ||
   ! grep -Fxq -- "auth       optional   pam_gnome_keyring.so auto_start" <<<"$keyring_list_values"; then
   pam_sync_errors+=("keyring-list:${#LIGHTXDM_KEYRING_LINES[@]}")
 fi
@@ -4182,7 +4184,7 @@ fail_sys_cp_dir="$TMP_DIR/sys_fail_cp"
 mkdir -p "$fail_sys_cp_dir"
 fail_pam_login="$fail_sys_cp_dir/login"
 # The user's own keyring line sits in the half that Case 65's cp stub never writes.
-printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\nauth       optional   pam_gnome_keyring.so\n' >"$fail_pam_login"
+printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\nauth       [default=ignore]   pam_gnome_keyring.so\n' >"$fail_pam_login"
 chmod 640 -- "$fail_pam_login"
 touch -t 200001010000 -- "$fail_pam_login"
 fail_pam_hash="$(sha256sum < "$fail_pam_login")"

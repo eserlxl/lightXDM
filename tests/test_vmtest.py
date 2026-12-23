@@ -2626,7 +2626,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             (1, "owner UID differs", ""),
             (0, "enabled for tester\n", ""),
             (0, getty + "\n", ""),
-            (0, "auth optional pam_kwallet5.so\n# session optional pam_kwallet5.so force_run\n", ""),
+            (0, "auth [default=ignore] pam_kwallet5.so\n# session optional pam_kwallet5.so force_run\n", ""),
         ]
         with mock.patch("vmtest.ssh", side_effect=replies):
             vmtest.loginmode_checks(qmp)
@@ -3174,7 +3174,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         return (0, "{ path=/usr/bin/agetty ; argv[]=/usr/bin/agetty tty1 ; }\n", "")
                     elif cmd == "cat /etc/pam.d/login":
                         steps.append("PAM lines")
-                        return (0, f"auth\toptional {module}\nsession  optional {module} {option}\n", "")
+                        return (0, f"auth\t[default=ignore] {module}\nsession  optional {module} {option}\n", "")
                     elif "loginctl list-sessions" in cmd:
                         steps.append("TTY1 session")
                         return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
@@ -3596,7 +3596,7 @@ class DockerArchHelperTests(unittest.TestCase):
 
     def test_takeover_problem_names_each_unfinished_step(self):
         stock = "#%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n"
-        auth = "auth       optional   pam_gnome_keyring.so\n"
+        auth = "auth       [default=ignore]   pam_gnome_keyring.so\n"
         session = "session    optional   pam_gnome_keyring.so auto_start\n"
         block = ("# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)\n"
                  "session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1\n"

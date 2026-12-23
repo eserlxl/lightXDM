@@ -1047,7 +1047,7 @@ def loginmode_checks(qmp):
     else:
         module, option = "pam_gnome_keyring.so", "auto_start"
     rc, out, err = ssh("cat /etc/pam.d/login")
-    required = {f"auth optional {module}", f"session optional {module} {option}"}
+    required = {f"auth [default=ignore] {module}", f"session optional {module} {option}"}
     missing = required.difference(" ".join(line.split()) for line in out.splitlines())
     check(f"password: /etc/pam.d/login has the {module} auth and session lines", rc == 0 and not missing,
           err.strip() or "missing " + ", ".join(sorted(missing)))
@@ -1070,7 +1070,7 @@ def fix_checks():
     def state():
         _, out, _ = guest(
             f"echo launcher=$(if [ -e {launcher_path} ]; then echo present; else echo absent; fi); "
-            "echo pam=$(grep -cE '^(auth|session) +optional +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login); "
+            "echo pam=$(grep -cE '^(auth +[[]default=ignore]|session +optional) +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login); "
             "echo gnome=$(grep -c 'lightXDM: GNOME on TTY1' /etc/pam.d/login); "
             "echo dm=$(systemctl is-enabled lxdm.service); "
             "echo getty=$(systemctl is-enabled getty@tty1.service); "
@@ -1550,7 +1550,7 @@ def run_vm(port_lock):
                                        f"'lightxdm-install --pam-only --de {TARGET}' 2>&1", timeout=600)
                     with open(os.path.join(RUN, "pam-only.log"), "w") as f:
                         f.write(out + err)
-                    _, lines, _ = ssh("grep -cE '^(auth|session) +optional +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
+                    _, lines, _ = ssh("grep -cE '^(auth +[[]default=ignore]|session +optional) +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
                     _, blocks, _ = ssh("grep -c 'lightXDM: GNOME on TTY1' /etc/pam.d/login")
                     _, choices_after, _ = ssh(f"sha256sum < {choices}")
                     _, session_now, _ = ssh(f"sha256sum < {session_path}")
@@ -1581,7 +1581,7 @@ def run_vm(port_lock):
                       rc == 0 and f"Updating with the saved choices: --de {TARGET}" in out, out[-400:])
                 check("lightxdm-update reports the keyring lines the merge removed", "keyring lines are missing" in out,
                       out[-400:])
-                _, out, err = ssh("grep -cE '^(auth|session) +optional +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
+                _, out, err = ssh("grep -cE '^(auth +[[]default=ignore]|session +optional) +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
                 check("lightxdm-update added the keyring lines back", out.strip() == "2", (out + err).strip())
                 if TARGET == "gnome":
                     _, out, err = ssh("grep -c 'lightXDM: GNOME on TTY1' /etc/pam.d/login")

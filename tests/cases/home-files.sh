@@ -5810,7 +5810,7 @@ if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* 
 fi
 
 rm -f "$gpg_auto_pam_state"
-printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$gpg_auto_etc/pam.d/login"
+printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$gpg_auto_etc/pam.d/login"
 gpg_auto_rc=0
 gpg_auto_out="$(run_gpg_auto_cmd --setup-gpg auto --dry-run 2>&1)" || gpg_auto_rc=$?
 if [[ $gpg_auto_rc -ne 0 || "$gpg_auto_out" != *"GPG configuration (kwallet):"* ]]; then
@@ -5902,7 +5902,7 @@ EOF
   # 1. Built-in plasma with conflicting keyring=gnome (in both key orders) resolves to kwallet
   # even when pam-keyring, PAM login lines, and pacman detection all point to gnome.
   printf 'gnome\n' >"$pam_state" || return 1
-  printf '#%%PAM-1.0\nauth       optional   pam_gnome_keyring.so\n' >"$login_file" || return 1
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_gnome_keyring.so\n' >"$login_file" || return 1
   expected_out="GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)"
 
   for choices_text in $'de=plasma\nkeyring=gnome\n' $'keyring=gnome\nde=plasma\n'; do
@@ -5919,7 +5919,7 @@ EOF
   # 2. Every built-in gnome-keyring DE with conflicting keyring=kwallet resolves to gnome
   # even when pam-keyring, PAM login lines, and pacman detection all point to kwallet/plasma.
   printf 'kwallet\n' >"$pam_state" || return 1
-  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_file" || return 1
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$login_file" || return 1
   expected_out="GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)"
 
   for de in gnome xfce lxqt lxde mate cinnamon budgie i3; do
@@ -6019,7 +6019,7 @@ EOF
 
   # 1. Symlinked regular LOGIN_FILE holding pam_kwallet5.so resolves to kwallet with no saved choices or pam-keyring state.
   rm -f -- "$choices" "$pam_state" "$login_file" || return 1
-  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_target" || return 1
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$login_target" || return 1
   ln -s "$login_target" "$login_file" || return 1
   run_gpg_sym "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
@@ -6029,7 +6029,7 @@ EOF
 
   # 2. Relative symlinked regular LOGIN_FILE holding pam_gnome_keyring.so resolves to gnome even when pacman sees Plasma.
   rm -f -- "$login_file" || return 1
-  printf '#%%PAM-1.0\nauth       optional   pam_gnome_keyring.so\n' >"$login_target" || return 1
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_gnome_keyring.so\n' >"$login_target" || return 1
   ln -s login.real "$login_file" || return 1
   run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
@@ -6067,7 +6067,7 @@ EOF
 
   # 5. Saved choices and pam-keyring state still take precedence over a symlinked LOGIN_FILE.
   rm -f -- "$login_file" || return 1
-  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$login_target" || return 1
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$login_target" || return 1
   ln -s "$login_target" "$login_file" || return 1
 
   printf 'gnome\n' >"$pam_state" || return 1

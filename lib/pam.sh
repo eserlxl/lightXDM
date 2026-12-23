@@ -610,7 +610,9 @@ write_keyring_pam_lines() (
   local removals="$1" additions="$2" line tmp last
   local pam_sed=(-e '')
   while IFS= read -r line; do
-    [[ -z "$line" ]] || pam_sed+=(-e "/^${line//./\\.}\$/d")
+    [[ -n "$line" ]] || continue
+    line="${line//./\\.}"
+    pam_sed+=(-e "/^${line//\[/\\[}\$/d")
   done <<<"$removals"
   tmp="$(mktemp)" || return 1
   trap 'rm -f -- "$tmp"' EXIT

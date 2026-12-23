@@ -124,7 +124,7 @@ else
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
     >"$pfd_dir/shared/login.lightxdm.bak"
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-    'auth       optional   pam_gnome_keyring.so' \
+    'auth       [default=ignore]   pam_gnome_keyring.so' \
     'session    include      system-local-login' \
     'session    optional   pam_gnome_keyring.so auto_start' >"$pfd_dir/shared/login"
   printf 'gnome\n' >"$pfd_dir/shared/pam-keyring"

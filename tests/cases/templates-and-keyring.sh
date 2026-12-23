@@ -1335,7 +1335,7 @@ for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwa
     dr_units="$(sed -n 's/^Display manager: //p' <<<"$dr_out")"
     if [[ "$dr_units" == $'sddm.service\nlxdm.service' &&
       "$(cat "$dr_case/real-system/dm-state")" == $'previous.service\nsddm.service\nlxdm.service' ]] &&
-      grep -Fxq -- "$(sed -n '/^auth.*optional/p' <<<"$dr_out")" "$dr_case/real-system/login" &&
+      grep -Fxq -- "$(sed -n '/^auth.*default=ignore/p' <<<"$dr_out")" "$dr_case/real-system/login" &&
       grep -Fxq -- "$(sed -n '/^session.*optional.*pam_\(kwallet5\|gnome_keyring\)/p' <<<"$dr_out")" "$dr_case/real-system/login"; then
       pass "--dry-run --de $dr_de agrees with real PAM additions and enabled display managers"
     else
@@ -2621,7 +2621,7 @@ else
   printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$ko_dir/login.lightxdm.bak"
   cp "$ko_dir/login.lightxdm.bak" "$ko_dir/login"
   cp "$ko_dir/login.lightxdm.bak" "$ko_dir/login.expected"
-  printf 'auth       optional   pam_gnome_keyring.so\nsession    optional   pam_gnome_keyring.so auto_start\n' >>"$ko_dir/login"
+  printf 'auth       [default=ignore]   pam_gnome_keyring.so\nsession    optional   pam_gnome_keyring.so auto_start\n' >>"$ko_dir/login"
   # shellcheck disable=SC2016  # the drop-in holds a literal $TERM
   printf '[Service]\nExecStart=-/sbin/agetty --autologin testuser --noclear %%I $TERM\n' >"$ko_dir/getty.d/lightxdm-autologin.conf"
   printf 'rule\n' >"$ko_dir/polkit.rules"
@@ -2660,7 +2660,7 @@ else
     fail "uninstall.sh --keyring-only foreign autologin hint (status=$status, output=$output)"
   fi
   # A keyring line lightXDM did not add stays, with a warning
-  printf '#%%PAM-1.0\nauth       optional   pam_kwallet5.so\n' >"$ko_dir/login"
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$ko_dir/login"
   set +e
   output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$ko_dir/login" OVERRIDE_DIR="$ko_dir/getty.d" POLKIT_RULE="$ko_dir/polkit.rules" DM_STATE_FILE="$ko_dir/dm" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
   status=$?

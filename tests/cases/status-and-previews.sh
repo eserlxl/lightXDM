@@ -129,7 +129,7 @@ printf '%s\n%s\n' "$((status_now - 5))" "$status_now" >"$status_cmd_dir/active_h
 cat >"$status_cmd_dir/active_login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != statususer
@@ -779,7 +779,7 @@ fi
 cat >"$status_cmd_dir/plasma_login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_kwallet5.so
+auth       [default=ignore]   pam_kwallet5.so
 session    include      system-local-login
 session    optional   pam_kwallet5.so auto_start
 EOF
@@ -893,7 +893,7 @@ done
 cat >"$status_cmd_dir/sj_login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF
@@ -1048,7 +1048,7 @@ EOF
   cat >"$etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF
@@ -1324,7 +1324,7 @@ printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session 
 printf '%s\n' \
   '#%PAM-1.0' \
   'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' \
   'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' \
   'session    [success=1 default=ignore] pam_succeed_if.so quiet user != dryuser' \
@@ -1440,7 +1440,7 @@ auth include system-local-login
 -auth [success=ok default=ignore] \
   /usr/lib/security/pam_kwallet5.so custom=1
 # user later comment
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    optional   pam_gnome_keyring.so auto_start
 EOF
 cp "$dry_un_dir/ko/login" "$dry_un_dir/ko/login.snapshot"
@@ -1697,7 +1697,7 @@ printf '%s\n' \
 printf '%s\n' \
   '#%PAM-1.0' \
   'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' \
   'session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1' \
   'session    [success=1 default=ignore] pam_succeed_if.so quiet user != dryuser' \
@@ -2492,7 +2492,7 @@ printf '%s\n%s\n%s\n' "$((now_epoch - 600))" "$((now_epoch - 10))" "$((now_epoch
 
 cat >"$js_dir/rich_etc/login" <<EOF
 #%PAM-1.0
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != ${USER:-tester}

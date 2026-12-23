@@ -18,13 +18,17 @@ readonly GNOME_SESSION_TYPE_DEST="${GNOME_SESSION_TYPE_DEST:-/etc/lightxdm/gnome
 readonly PAM_KEYRING_STATE="${PAM_KEYRING_STATE:-/etc/lightxdm/pam-keyring}"
 readonly PAM_LOGIN_BASE_STATE="${PAM_LOGIN_BASE_STATE:-/etc/lightxdm/pam-login-base}"
 readonly AUTOLOGIN_DROPIN_DIR="${AUTOLOGIN_DROPIN_DIR:-/etc/systemd/system/getty@tty1.service.d}"
-readonly PAM_KWALLET_AUTH="auth       optional   pam_kwallet5.so"
+# Run the keyring modules and ignore their answer: pam_gnome_keyring.so reports success even after a wrong password, and
+# an `optional` success would let that login in when no other rule in the file decides (auth sufficient pam_unix.so alone).
+readonly PAM_KWALLET_AUTH="auth       [default=ignore]   pam_kwallet5.so"
 readonly PAM_KWALLET_SESSION="session    optional   pam_kwallet5.so force_run"
-readonly PAM_GNOME_KEYRING_AUTH="auth       optional   pam_gnome_keyring.so"
+readonly PAM_GNOME_KEYRING_AUTH="auth       [default=ignore]   pam_gnome_keyring.so"
 readonly PAM_GNOME_KEYRING_SESSION="session    optional   pam_gnome_keyring.so auto_start"
-# Every keyring line lightXDM ever appended to the login file: the four above and the auth line
-# installs before 2026-11-03 wrote. uninstall.sh keeps an identical list.
+# Every keyring line lightXDM ever appended to the login file: the four above, the optional auth lines
+# releases up to v1.1.0 wrote and the one from before 2026-11-03. uninstall.sh keeps an identical list.
 readonly LIGHTXDM_KEYRING_LINES=(
+  "auth       [default=ignore]   pam_kwallet5.so"
+  "auth       [default=ignore]   pam_gnome_keyring.so"
   "auth       optional   pam_kwallet5.so"
   "session    optional   pam_kwallet5.so force_run"
   "auth       optional   pam_gnome_keyring.so"

@@ -10,6 +10,8 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 # Every keyring line lightXDM ever appended to the login file; install.sh keeps an identical list.
 readonly LIGHTXDM_KEYRING_LINES=(
+  "auth       [default=ignore]   pam_kwallet5.so"
+  "auth       [default=ignore]   pam_gnome_keyring.so"
   "auth       optional   pam_kwallet5.so"
   "session    optional   pam_kwallet5.so force_run"
   "auth       optional   pam_gnome_keyring.so"

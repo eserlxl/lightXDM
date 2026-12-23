@@ -107,7 +107,8 @@ plan_keyring_pam_removal() {
     if [[ $rc -eq 0 ]]; then
       continue
     elif [[ $rc -eq 1 ]]; then
-      sed_args+=(-e "/^${pam_line//./\\.}\$/d")
+      pam_line="${pam_line//./\\.}"
+      sed_args+=(-e "/^${pam_line//\[/\\[}\$/d")
       total_hits=$((total_hits + hits))
     else
       keyring_pam_issue="Cannot check $backup for lightXDM keyring PAM lines. Review $backup before uninstalling."

@@ -44,7 +44,7 @@ dm_blk_setup_case() {
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
     >"$case_dir/login.lightxdm.bak"
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-    'auth       optional   pam_gnome_keyring.so' \
+    'auth       [default=ignore]   pam_gnome_keyring.so' \
     'session    include      system-local-login' \
     'session    optional   pam_gnome_keyring.so auto_start' >"$case_dir/login"
   cp -- "$case_dir/login" "$case_dir/login.before"
@@ -902,7 +902,7 @@ printf 'de=i3\nno_packages=1\n' >"$uop_dir/home/.local/state/lightxdm/install-ch
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
   >"$uop_dir/shared/login.lightxdm.bak"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    include      system-local-login' \
   'session    optional   pam_gnome_keyring.so auto_start' >"$uop_dir/shared/login"
 printf 'gnome\n' >"$uop_dir/shared/pam-keyring"
@@ -1453,7 +1453,7 @@ printf 'de=i3\nno_packages=1\n' >"$bth_dir/home/.local/state/lightxdm/install-ch
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
   >"$bth_dir/shared/login.lightxdm.bak"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    include      system-local-login' \
   'session    optional   pam_gnome_keyring.so auto_start' >"$bth_dir/shared/login"
 printf 'gnome\n' >"$bth_dir/shared/pam-keyring"
@@ -1744,7 +1744,7 @@ else
     printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
       >"$case_dir/shared/login.lightxdm.bak"
     printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-      'auth       optional   pam_gnome_keyring.so' \
+      'auth       [default=ignore]   pam_gnome_keyring.so' \
       'session    include      system-local-login' \
       'session    optional   pam_gnome_keyring.so auto_start' >"$case_dir/shared/login"
     printf 'gnome\n' >"$case_dir/shared/pam-keyring"
@@ -2290,7 +2290,7 @@ assert not any("without root" in a or "Would release machine login ownership" in
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
     >"$upw_dir/shared/login.lightxdm.bak"
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-    'auth       optional   pam_gnome_keyring.so' \
+    'auth       [default=ignore]   pam_gnome_keyring.so' \
     'session    include      system-local-login' \
     'session    optional   pam_gnome_keyring.so auto_start' >"$upw_dir/shared/login"
   printf 'sddm.service\n' >"$upw_dir/shared/dm-state"
@@ -2478,7 +2478,7 @@ printf 'de=i3\nno_packages=1\n' >"$upw_ctrl_home/.local/state/lightxdm/install-c
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
   >"$upw_dir/ctrl_shared/login.lightxdm.bak"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    include      system-local-login' \
   'session    optional   pam_gnome_keyring.so auto_start' >"$upw_dir/ctrl_shared/login"
 printf 'sddm.service\n' >"$upw_dir/ctrl_shared/dm-state"
@@ -2537,7 +2537,7 @@ printf 'de=i3\nno_packages=1\n' >"$uos_dir/home/.local/state/lightxdm/install-ch
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
   >"$uos_dir/shared/login.lightxdm.bak"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    include      system-local-login' \
   'session    optional   pam_gnome_keyring.so auto_start' >"$uos_dir/shared/login"
 printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$uos_dir/shared/gnome-session-type.conf"
@@ -2743,7 +2743,7 @@ else
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' \
     >"$hf_dir/shared/login.lightxdm.bak"
   printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-    'auth       optional   pam_gnome_keyring.so' \
+    'auth       [default=ignore]   pam_gnome_keyring.so' \
     'session    include      system-local-login' \
     'session    optional   pam_gnome_keyring.so auto_start' >"$hf_dir/shared/login"
   printf 'gnome\n' >"$hf_dir/shared/pam-keyring"
@@ -2985,7 +2985,7 @@ for uopm_case in keyring-gnome keyring-gnome-legacy keyring-kwallet gnome-marker
   case "$uopm_case" in
     keyring-gnome)
       printf '%s\n' \
-        'auth       optional   pam_gnome_keyring.so' \
+        'auth       [default=ignore]   pam_gnome_keyring.so' \
         'session    optional   pam_gnome_keyring.so auto_start' >>"$uopm_case_dir/shared/login"
       ;;
     keyring-gnome-legacy)
@@ -2993,7 +2993,7 @@ for uopm_case in keyring-gnome keyring-gnome-legacy keyring-kwallet gnome-marker
       ;;
     keyring-kwallet)
       printf '%s\n' \
-        'auth       optional   pam_kwallet5.so' \
+        'auth       [default=ignore]   pam_kwallet5.so' \
         'session    optional   pam_kwallet5.so force_run' >>"$uopm_case_dir/shared/login"
       ;;
     gnome-marker)
@@ -3002,7 +3002,7 @@ for uopm_case in keyring-gnome keyring-gnome-legacy keyring-kwallet gnome-marker
       ;;
     symlink-login)
       mv -- "$uopm_case_dir/shared/login" "$uopm_case_dir/shared/login-target"
-      printf '%s\n' 'auth       optional   pam_gnome_keyring.so' >>"$uopm_case_dir/shared/login-target"
+      printf '%s\n' 'auth       [default=ignore]   pam_gnome_keyring.so' >>"$uopm_case_dir/shared/login-target"
       ln -s "$uopm_case_dir/shared/login-target" "$uopm_case_dir/shared/login"
       ;;
   esac
@@ -3271,7 +3271,7 @@ for uopm_ctrl in stock foreign-pam; do
   uopm_setup_case "$uopm_ctrl_dir"
   if [[ "$uopm_ctrl" == foreign-pam ]]; then
     printf '%s\n' \
-      '# auth       optional   pam_gnome_keyring.so' \
+      '# auth       [default=ignore]   pam_gnome_keyring.so' \
       'auth optional pam_gnome_keyring.so' \
       'auth       optional   pam_gnome_keyring.so use_first_pass' \
       '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this) custom' \
@@ -3333,7 +3333,7 @@ uopm_owned_file="$uopm_owned_dir/owner/owner-uid"
 printf '%s\n' "$uopm_owner_uid" >"$uopm_owned_file"
 chmod 644 -- "$uopm_owned_file"
 printf '%s\n' \
-  'auth       optional   pam_gnome_keyring.so' \
+  'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    optional   pam_gnome_keyring.so auto_start' >>"$uopm_owned_dir/shared/login"
 uopm_owned_login_before="$(sha256sum -- "$uopm_owned_dir/shared/login")"
 

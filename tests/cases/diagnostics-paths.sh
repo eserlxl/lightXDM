@@ -497,7 +497,7 @@ rm -f "$doctor_etc/pam.d/login.pacnew" "$doctor_etc/lightxdm/pam-keyring"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_kwallet5.so
+auth       [default=ignore]   pam_kwallet5.so
 session    include      system-local-login
 EOF
 doc_rc=0
@@ -3599,7 +3599,7 @@ rm -f "$doctor_etc/lightxdm/gnome-session-type.conf" "$doctor_home/.config/light
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    include      system-local-login
 session    optional   pam_gnome_keyring.so auto_start
 EOF

@@ -824,7 +824,7 @@ for dir_sym_replaced in "$dir_sym_case/etc/pam-keyring" "$dir_sym_case/etc/pam-l
   [[ -f "$dir_sym_replaced" && ! -L "$dir_sym_replaced" ]] ||
     dir_sym_report+=" [$dir_sym_replaced not regular file]"
 done
-printf '%s\n' '#%PAM-1.0' 'auth       optional   pam_kwallet5.so' >"$dir_sym_case/login3"
+printf '%s\n' '#%PAM-1.0' 'auth       [default=ignore]   pam_kwallet5.so' >"$dir_sym_case/login3"
 printf 'foreign\n' >"$dir_sym_case/foreign_bak"
 ln -s "$dir_sym_case/foreign_bak" "$dir_sym_case/login3.lightxde.bak.1751000000"
 # shellcheck disable=SC2016
@@ -1146,7 +1146,7 @@ if [[ $EUID -ne 0 ]]; then
     AUTOLOGIN_DROPIN_DIR="$pam_perm_case/getty.d" \
     bash -c 'source "$1/install.sh" && check_install_login_paths plasma 0 "" tester && configure_pam plasma' _ "$REPO_ROOT" >/dev/null 2>&1 ||
     pam_perm_report+=" [configure_pam switch with 000 backup failed]"
-  if ! grep -Fxq 'auth       optional   pam_gnome_keyring.so' "$pam_perm_case/priv/login" ||
+  if ! grep -Fxq 'auth       [default=ignore]   pam_gnome_keyring.so' "$pam_perm_case/priv/login" ||
     grep -Fxq 'session    optional   pam_gnome_keyring.so auto_start' "$pam_perm_case/priv/login"; then
     pam_perm_report+=" [unreadable backup lost pre-install line or kept lightXDM line: $(cat "$pam_perm_case/priv/login")]"
   fi
@@ -1179,7 +1179,7 @@ if [[ $EUID -ne 0 ]]; then
     pam_perm_report+=" [real PAM helpers on 000 login failed: $priv_real_out]"
   chmod 644 "$pam_perm_case/priv_login/login" "$pam_perm_case/priv_login/login.lightxdm.bak" 2>/dev/null || true
   if [[ "$priv_real_out" == *'Permission denied'* ]] ||
-    ! grep -Fxq 'auth       optional   pam_gnome_keyring.so' "$pam_perm_case/priv_login/login" ||
+    ! grep -Fxq 'auth       [default=ignore]   pam_gnome_keyring.so' "$pam_perm_case/priv_login/login" ||
     ! grep -Fxq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$pam_perm_case/priv_login/login"; then
     pam_perm_report+=" [real PAM helpers on 000 login content/stderr: $priv_real_out]"
   fi
@@ -2711,7 +2711,7 @@ EOF
     mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
     chmod 755 -- "$c/etc/lightxdm" || return 1
     printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' \
-      'auth       optional   pam_gnome_keyring.so' 'session    include      system-local-login' \
+      'auth       [default=ignore]   pam_gnome_keyring.so' 'session    include      system-local-login' \
       >"$c/etc/pam.d/login" || return 1
     login_before="$(sha256sum -- "$c/etc/pam.d/login")" || return 1
     chmod 000 -- "$c/etc/pam.d/login" || return 1

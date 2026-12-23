@@ -1383,7 +1383,7 @@ fi
 printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 printf 'gnome\n' >"$lm_case/etc/lightxdm/pam-keyring"
 cat >>"$lm_case/etc/pam.d/login" <<'EOF'
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    optional   pam_gnome_keyring.so auto_start
 EOF
 lm_login_before="$(sha256sum <"$lm_case/etc/pam.d/login")"
@@ -2165,7 +2165,7 @@ session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$lm_case/etc/lightxdm/gnome-session-type.conf
 auth       include      system-local-login
 session    include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    optional   pam_gnome_keyring.so auto_start
 EOF
 printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$lm_case/etc/lightxdm/gnome-session-type.conf"
@@ -2200,7 +2200,7 @@ if [[ $lm_sim_pw_rc -ne 0 ||
   ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
   "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
   ! grep -Fxq 'session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser' "$lm_case/etc/pam.d/login" ||
-  ! grep -Fq 'auth       optional   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       [default=ignore]   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
   lm_ok=0
   lm_report+=" [sim-to-password-gnome rc=$lm_sim_pw_rc out=$lm_sim_pw_out pam=$(cat "$lm_case/etc/pam.d/login")]"
@@ -2243,7 +2243,7 @@ if [[ $lm_sim_sway_auto_rc -ne 0 || $lm_sim_sway_pw_rc -ne 0 ||
   "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
   "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
   grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
-  ! grep -Fq 'auth       optional   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       [default=ignore]   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'session    optional   pam_kwallet5.so force_run' "$lm_case/etc/pam.d/login"; then
   lm_ok=0
   lm_report+=" [sim-custom-kwallet-roundtrip auto_rc=$lm_sim_sway_auto_rc pw_rc=$lm_sim_sway_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_sway_auto_out out=$lm_sim_sway_pw_out]"
@@ -2262,7 +2262,7 @@ if [[ $lm_sim_old_kw_auto_rc -ne 0 || $lm_sim_old_kw_pw_rc -ne 0 ||
   "$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>/dev/null || true)" != $'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0' ||
   "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "kwallet" ]] ||
   grep -Fq 'pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
-  ! grep -Fq 'auth       optional   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
+  ! grep -Fq 'auth       [default=ignore]   pam_kwallet5.so' "$lm_case/etc/pam.d/login" ||
   ! grep -Fq 'session    optional   pam_kwallet5.so force_run' "$lm_case/etc/pam.d/login"; then
   lm_ok=0
   lm_report+=" [sim-old-choices-kwallet-record-roundtrip auto_rc=$lm_sim_old_kw_auto_rc pw_rc=$lm_sim_old_kw_pw_rc choices=$(cat "$lm_case/home/.local/state/lightxdm/install-choices" 2>&1) pam=$(cat "$lm_case/etc/pam.d/login") auto_out=$lm_sim_old_kw_auto_out out=$lm_sim_old_kw_pw_out]"
@@ -2377,7 +2377,7 @@ fi
 # 3) Saved custom no_keyring=1 desktop defaults to gnome instead of inheriting a foreign kwallet record.
 printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
-printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       [default=ignore]   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
 printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
 set +e
 lm_sim_foreign_kw_out="$(run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
@@ -2394,7 +2394,7 @@ fi
 # 4) Saved custom gnome desktop (or no_keyring=1 desktop) keeps gnome across autologin -> password even when pam-keyring says kwallet.
 printf 'de=sway\nno_packages=1\nkeyring=gnome\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
-printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       [default=ignore]   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
 printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
 set +e
 lm_sim_sway_gn_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
@@ -2414,7 +2414,7 @@ if [[ $lm_sim_sway_gn_auto_rc -ne 0 || $lm_sim_sway_gn_pw_rc -ne 0 ||
 fi
 printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
-printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       [default=ignore]   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
 printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
 set +e
 lm_sim_sway_nk_auto_out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)"
@@ -2435,7 +2435,7 @@ fi
 # 5) --login-mode password --no-keyring removes existing lightXDM keyring lines and pam-keyring state, disables autologin, and records no_keyring=1.
 printf 'de=sway\nno_packages=1\nkeyring=kwallet\nno_keyring=0\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 cp "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
-printf '%s\n%s\n' 'auth       optional   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
+printf '%s\n%s\n' 'auth       [default=ignore]   pam_kwallet5.so' 'session    optional   pam_kwallet5.so force_run' >>"$lm_case/etc/pam.d/login"
 printf 'kwallet\n' >"$lm_case/etc/lightxdm/pam-keyring"
 printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$lm_case/getty.d/lightxdm-autologin.conf"
 set +e
@@ -2481,7 +2481,7 @@ session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$lm_case/etc/lightxdm/gnome-session-type.conf
 auth       include      system-local-login
 session    include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 session    optional   pam_gnome_keyring.so auto_start
 EOF
   printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$lm_case/etc/lightxdm/gnome-session-type.conf"
@@ -2515,7 +2515,7 @@ EOF
     "$(cat "$lm_case/etc/lightxdm/pam-keyring" 2>/dev/null || true)" != "gnome" ||
     ! -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ||
     "$(cat "$lm_case/home/.wayland-session")" != "custom-edited-wayland" ]] ||
-    ! grep -Fq 'auth       optional   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
+    ! grep -Fq 'auth       [default=ignore]   pam_gnome_keyring.so' "$lm_case/etc/pam.d/login" ||
     ! grep -Fq 'session    optional   pam_gnome_keyring.so auto_start' "$lm_case/etc/pam.d/login"; then
     lm_ok=0
     lm_report+=" [live-to-password-gnome rc=$lm_live_pw_rc out=$lm_live_pw_out pam=$(cat "$lm_case/etc/pam.d/login")]"
@@ -2858,7 +2858,7 @@ cat >"$lm_case/etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
 session    include      system-local-login
-auth       optional   pam_kwallet5.so
+auth       [default=ignore]   pam_kwallet5.so
 session    optional   pam_kwallet5.so force_run
 EOF
 set +e
@@ -5001,7 +5001,7 @@ printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
 
 # Fallback to readable LOGIN_FILE pam_kwallet5.so when pam-keyring missing, and refuse directory pinentry
 rm -f "$sg_case/etc/lightxdm/pam-keyring" "$sg_case/home/.local/state/lightxdm/install-choices"
-printf '%s\n%s\n' '#%PAM-1.0' 'auth       optional   pam_kwallet5.so' >"$sg_case/etc/pam.d/login"
+printf '%s\n%s\n' '#%PAM-1.0' 'auth       [default=ignore]   pam_kwallet5.so' >"$sg_case/etc/pam.d/login"
 set +e
 sg_pam_kw_out="$(run_sg_cmd --setup-gpg auto --dry-run 2>&1)"
 sg_pam_kw_rc=$?

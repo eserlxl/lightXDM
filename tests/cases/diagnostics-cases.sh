@@ -342,7 +342,7 @@ EOF
     cat >"$login_file" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
@@ -2561,7 +2561,7 @@ EOF
         cat >"$etc/pam.d/login" <<EOF
 #%PAM-1.0
 auth       include      system-local-login
-auth       optional   pam_gnome_keyring.so
+auth       [default=ignore]   pam_gnome_keyring.so
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
 session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser
