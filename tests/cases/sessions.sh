@@ -205,7 +205,7 @@ for json_entry in install.sh uninstall.sh enable-autologin.sh; do
 done
 
 # The pinned list must name every version of every bundled home template, the current ones included.
-if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" == true ]]; then
     skip "dotfiles/template-history.sha256 matches the git history (shallow clone)"
   elif template_history="$(bash "$REPO_ROOT/tests/template-history.sh")" &&
@@ -278,10 +278,31 @@ else
   else
     fail "docs/development.md's regenerate command changed template-history.sha256 in a shallow clone (cmd=$th_doc_cmd, list=$(cat "$th_shallow_dir/dotfiles/template-history.sha256" 2>&1))"
   fi
+
+  # A copy without a .git of its own inside another repository, where git answers for the outer one.
+  th_outer_dir="$TMP_DIR/th-outer"
+  mkdir -p "$th_outer_dir"
+  cp -R -- "$th_full_dir" "$th_outer_dir/copy"
+  rm -rf -- "$th_outer_dir/copy/.git"
+  printf 'copy/\n' >"$th_outer_dir/.gitignore"
+  git -C "$th_outer_dir" init -q
+  git -C "$th_outer_dir" add -- .gitignore
+  git -C "$th_outer_dir" -c user.name=t -c user.email=t@t commit -q -m outer
+  th_outer_rc=0
+  th_outer_out="$(bash "$th_outer_dir/copy/tests/template-history.sh" 2>"$TMP_DIR/th-outer.err")" || th_outer_rc=$?
+  th_outer_err="$(<"$TMP_DIR/th-outer.err")"
+  th_outer_chk_rc=0
+  th_outer_chk="$(bash "$th_outer_dir/copy/tests/template-history.sh" --check 2>&1)" || th_outer_chk_rc=$?
+  if [[ $th_outer_rc -eq 1 && -z "$th_outer_out" && "$th_outer_err" == *"refusing to regenerate"*"full git clone of this project"* &&
+    $th_outer_chk_rc -eq 0 && "$th_outer_chk" == "Skipping dotfiles/template-history.sha256 check (.git absent or not a git work tree)." ]]; then
+    pass "tests/template-history.sh refuses generate and skips --check in a copy without .git inside another repository"
+  else
+    fail "tests/template-history.sh in a copy without .git (rc=$th_outer_rc out=$th_outer_out err=$th_outer_err chk_rc=$th_outer_chk_rc chk=$th_outer_chk)"
+  fi
 fi
 
 # lint.sh checks a hand-written list; every tracked shell script and session template must be on it.
-if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   lint_listed="$(sed -n '/^scripts=(/,/^)/p' "$REPO_ROOT/lint.sh" | sed -e '1d' -e '$d' -e 's/^[[:space:]]*//')"
   lint_missing=()
   while IFS= read -r lint_file; do

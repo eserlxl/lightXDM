@@ -103,7 +103,12 @@ if [[ "$mode" == "check" ]]; then
   exit 1
 fi
 
-if in_git_work_tree && is_shallow; then
+# Without a .git of its own, git would answer for a repository around this copy and find no template in it.
+if ! in_git_work_tree; then
+  echo "Error: refusing to regenerate dotfiles/template-history.sha256 without git and a .git of this tree; run it in a full git clone of this project." >&2
+  exit 1
+fi
+if is_shallow; then
   echo "Error: refusing to regenerate dotfiles/template-history.sha256 in a shallow clone; run git fetch --unshallow first." >&2
   exit 1
 fi
