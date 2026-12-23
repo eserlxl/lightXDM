@@ -2717,3 +2717,186 @@ EOF
     fail "$comp_pty_name (rc=$comp_pty_rc, sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_pty_dir/home"), out=$comp_pty_out)"
   fi
 fi
+
+# (h) The same steps in bash, zsh and fish with stand-in launchers: --help lines with a short and a long form, a --help that
+# prints nothing or fails, session folders that hold a directory and the same name, accounts with and without getent, a
+# typed path. In a step, NAME=value sets a variable and anything else is a command line. Nothing may stay behind in the
+# user's shell or reach the terminal.
+comp_step_dir="$comp_dir/steps"
+rm -rf "$comp_step_dir"
+mkdir -p "$comp_step_dir"/{bin,cwd,getent,x/lx-dir.desktop,wl,ux/lx-dir.desktop,uwl} \
+  "$comp_step_dir/root/usr/share/xsessions" "$comp_step_dir/home/.config/lightxdm/.xinitrc-dir" \
+  "$comp_step_dir/home/.local/share/xsessions"
+touch "$comp_step_dir"/home/.config/lightxdm/{.xinitrc-kde,.xinitrc-own,.wayland-session-own} \
+  "$comp_step_dir/root/usr/share/xsessions/lx-root.desktop" \
+  "$comp_step_dir"/x/lx-{a,both}.desktop "$comp_step_dir"/wl/lx-{both,c}.desktop \
+  "$comp_step_dir"/ux/lx-{both,d}.desktop "$comp_step_dir"/uwl/lx-{both,e}.desktop \
+  "$comp_step_dir/home/.local/share/xsessions/lx-home.desktop"
+printf '%s\n' 'rbad@realm:x:1003:1003::/home/rb:/bin/bash' 'rita:x:1000:1000::/home/rita:/bin/bash' \
+  'rita:x:1001:1001::/home/rita2:/bin/bash' 'root:x:0:0::/root:/bin/bash' >"$comp_step_dir/passwd"
+# PATH holds nothing else during the steps, so the stand-ins use only what sh has built in.
+cat >"$comp_step_dir/bin/lightxdm-install" <<'EOF'
+#!/bin/sh
+[ "$COMP_HELP" != empty ] || exit 0
+case "${0##*/}" in
+  lightxdm-install)
+    printf '%s\n' 'Usage: lightxdm-install [options]' '  --de <id>  configure this desktop: kde newde, or another' \
+      '  -e, --example <one|two>  a value' '  --install-session <path>  a session' '  -p, --plain  no value' \
+      '  --set-owner <user>  an account'
+    ;;
+  lightxdm-autologin) printf '%s\n' 'Usage: lightxdm-autologin <username>' '  <username>  the account' ;;
+  lightxdm-update) printf '%s\n' 'Usage: lightxdm-update [options]' '  -q, --quiet  no value' ;;
+esac
+[ "$COMP_HELP" != broken ]
+EOF
+ln -s lightxdm-install "$comp_step_dir/bin/lightxdm-autologin"
+ln -s lightxdm-install "$comp_step_dir/bin/lightxdm-update"
+# shellcheck disable=SC2016  # expand inside the stand-in
+printf '#!/bin/sh\nwhile read -r line; do echo "$line"; done <"%s"\n' "$comp_step_dir/passwd" >"$comp_step_dir/getent/getent"
+chmod +x "$comp_step_dir/bin/lightxdm-install" "$comp_step_dir/getent/getent"
+cp -R -- "$REPO_ROOT/completions" "$comp_step_dir/completions"
+sed -i "s#/etc/passwd#$comp_step_dir/passwd#g" \
+  "$comp_step_dir/completions/zsh/_lightxdm" "$comp_step_dir/completions/fish/lightxdm-install.fish"
+comp_step_want='COMP_HELP=empty
+lightxdm-install --pl -> []
+COMP_HELP=broken
+lightxdm-install --pl -> []
+COMP_HELP=
+@/bin/lightxdm-install --pl -> []
+lightxdm-install --pl -> [--plain]
+lightxdm-install  -> [--de --example --install-session --plain --set-owner]
+lightxdm-install --example  -> [one two]
+lightxdm-install --plain --s -> [--set-owner]
+lightxdm-install --de  -> [kde newde own]
+lightxdm-install --install-session lx- -> [lx-home.desktop]
+SESSION_ROOT=@/root/
+lightxdm-install --install-session lx- -> [lx-root.desktop]
+SESSION_ROOT=
+XSESSIONS_DIR=@/x//
+lightxdm-install --install-session lx- -> [lx-a.desktop lx-both.desktop]
+XSESSIONS_DIR=
+WAYLAND_SESSIONS_DIR=@/wl//
+lightxdm-install --install-session lx- -> [lx-both.desktop lx-c.desktop]
+XSESSIONS_DIR=@/x/
+USER_XSESSIONS_DIR=@/ux/
+USER_WAYLAND_SESSIONS_DIR=@/uwl//
+lightxdm-install --install-session  -> [lx-a.desktop lx-both.desktop lx-c.desktop lx-d.desktop lx-e.desktop]
+XSESSIONS_DIR=/
+WAYLAND_SESSIONS_DIR=/
+USER_XSESSIONS_DIR=/
+USER_WAYLAND_SESSIONS_DIR=/
+lightxdm-install --install-session lx- -> []
+PATH=@/getent:@/bin
+lightxdm-install --set-owner ri -> [rita]
+lightxdm-install --set-owner  -> [rbad@realm rita]
+lightxdm-autologin r -> [rita]
+lightxdm-update r -> []
+PATH=@/../acct/fail_bin:@/bin
+lightxdm-install --set-owner  -> [rbad@realm rita]
+lightxdm-autologin r -> [rita]
+PATH=@/bin
+lightxdm-install --set-owner  -> [rbad@realm rita]
+lightxdm-autologin r -> [rita]
+lightxdm-update r -> []
+left behind: []'
+comp_step_want="${comp_step_want//@\//"$comp_step_dir/"}"
+sed -n '/^left behind/!s/ -> .*//; /^left behind/!p' <<<"$comp_step_want" >"$comp_step_dir/steps"
+# compgen -u lists the accounts of the host, so a function answers in its place.
+cat >"$comp_step_dir/drive.bash" <<'EOF'
+source "$COMP_SRC/bash/lightxdm-install"
+complete -p lightxdm-install >/dev/null
+compgen() { if [[ "$1" == -u ]]; then printf '%s\n' rbad@realm rita root; else builtin compgen "$@"; fi; }
+COMPREPLY=() COMP_WORDS=() COMP_CWORD=0 step="" after=""
+[[ x =~ x ]] # creates BASH_REMATCH
+declare -A before=()
+while IFS= read -r step; do before["$step"]=1; done < <(builtin compgen -v)
+while IFS= read -r step; do
+  if [[ "$step" == *=* ]]; then export "${step?}"; echo "$step"; continue; fi
+  mapfile -t -d ' ' COMP_WORDS < <(printf '%s ' "$step")
+  COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))
+  _lightxdm_complete "${COMP_WORDS[0]}"
+  echo "$step -> [${COMPREPLY[*]}]"
+done <"$COMP_STEPS"
+while IFS= read -r step; do
+  [[ -n "${before["$step"]+x}" || "$step" == _LIGHTXDM_HELP_CACHE ]] || after+="$step "
+done < <(builtin compgen -v)
+echo "left behind: [$after]"
+EOF
+cat >"$comp_step_dir/drive.zsh" <<'EOF'
+fpath=("$COMP_SRC/zsh" $fpath)
+autoload -Uz _lightxdm
+compadd() { shift; got+=("${(@M)@:#${words[-1]}*}") }
+_wanted() { set -A "$2" -J -default-; shift 3; "$@" }
+typeset -a before after got words
+typeset step CURRENT
+: "${commands[sh]}" "${functions[compadd]}"
+before=("${(f)$(typeset +m \*)}")
+while IFS= read -r step; do
+  if [[ "$step" == *=* ]]; then export "$step"; print -r -- "$step"; continue; fi
+  words=("${(@s: :)step}") CURRENT=${#words} got=()
+  _lightxdm
+  print -r -- "$step -> [${(j: :)got}]"
+done <"$COMP_STEPS"
+after=("${(f)$(typeset +m \*)}")
+after=("${(@)after:|before}")
+print -r -- "left behind: [${(@)after:#*_LIGHTXDM_HELP_CACHE}]"
+EOF
+# In fish a name without set -l stays inside the function, unless the user has a global variable of that name.
+cat >"$comp_step_dir/drive.fish" <<'EOF'
+set -p fish_complete_path "$COMP_SRC/fish"
+set -l user_names (string match -rag -- '\b(?:set(?: -[al]+)*(?: --)?|for) ([a-z_]+)' <"$COMP_SRC/fish/lightxdm-install.fish")
+test (count $user_names) -ge 40; or echo "found only $user_names"
+for user_name in $user_names
+    set -g $user_name mine
+end
+set -l step_line
+set -l names_left
+set -l names_before
+set names_before (set -n)
+while read step_line
+    if string match -q -- '*=*' "$step_line"
+        set -l step_pair (string split -m1 = -- "$step_line")
+        set -gx $step_pair[1] $step_pair[2]
+        echo "$step_line"
+        continue
+    end
+    set -l step_got (complete -C "$step_line" | string replace -r '\t.*' '')
+    echo "$step_line -> [$step_got]"
+end <"$COMP_STEPS"
+for user_name in (set -n)
+    if contains -- $user_name $user_names
+        test "$$user_name" = mine; or set -a names_left $user_name
+    else if not contains -- $user_name $names_before; and not string match -qr '^__lightxdm_help_cache_' -- $user_name
+        set -a names_left $user_name
+    end
+end
+echo "left behind: [$names_left]"
+EOF
+for comp_step_sh in bash zsh fish; do
+  comp_step_name="$comp_step_sh completion reads short and long --help forms, session folders, and accounts without getent, and leaves nothing behind in the shell"
+  if ! comp_step_path="$(command -v "$comp_step_sh")"; then
+    skip "$comp_step_name ($comp_step_sh missing)"
+    continue
+  fi
+  case "$comp_step_sh" in
+    bash) comp_step_args=(--norc --noprofile) ;;
+    zsh) comp_step_args=(-f) ;;
+    fish) comp_step_args=(--no-config) ;;
+  esac
+  set +e
+  comp_step_out="$(
+    cd "$comp_step_dir/cwd" || exit 1
+    export COMP_HELP="" SESSION_ROOT="" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" USER_XSESSIONS_DIR="" \
+      USER_WAYLAND_SESSIONS_DIR="" XDG_DATA_HOME="" HOME="$comp_step_dir/home" LC_ALL=C \
+      XDG_CONFIG_HOME="$comp_step_dir/state" XDG_CACHE_HOME="$comp_step_dir/state" \
+      COMP_SRC="$comp_step_dir/completions" COMP_STEPS="$comp_step_dir/steps" PATH="$comp_step_dir/bin"
+    "$comp_step_path" "${comp_step_args[@]}" "$comp_step_dir/drive.$comp_step_sh" 2>&1
+  )"
+  comp_step_rc=$?
+  set -e
+  if [[ $comp_step_rc -eq 0 && "$comp_step_out" == "$comp_step_want" ]]; then
+    pass "$comp_step_name"
+  else
+    fail "$comp_step_name (rc=$comp_step_rc): $(diff <(echo "$comp_step_want") <(echo "$comp_step_out") || true)"
+  fi
+done
