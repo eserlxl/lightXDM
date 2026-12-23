@@ -1851,7 +1851,7 @@ chmod +x "$STUB_BIN/gpg-connect-agent" "$STUB_BIN/gpgconf"
 run_gpg_session() {
   printf '%s\n' /bye 'updatestartuptty /bye' >>"$gpg_home/expected-calls"
   # shellcheck disable=SC2016  # Expand $1 in the child shell.
-  env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_home" XDG_RUNTIME_DIR="$gpg_runtime" \
+  env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GPG_TTY -u GNUPGHOME HOME="$gpg_home" XDG_RUNTIME_DIR="$gpg_runtime" \
     PATH="$STUB_BIN:$PATH" "$@" bash -c '
       source "$1"
       printf "%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
@@ -1970,6 +1970,7 @@ gpg_spec_home="$gpg_spec_dir/home"
 gpg_spec_runtime="$gpg_spec_dir/runtime"
 gpg_spec_log="$gpg_spec_dir/gpg-calls.log"
 gpg_launch_log="$gpg_spec_dir/launcher.log"
+gpg_spec_dbus_log="$gpg_spec_dir/dbus-update.log"
 mkdir -p "$gpg_spec_bin" "$gpg_spec_home/.gnupg" "$gpg_spec_runtime/gcr"
 
 cat >"$gpg_spec_bin/gpg-connect-agent" <<'EOF'
@@ -1992,13 +1993,41 @@ fi
 EOF
 cat >"$gpg_spec_bin/startxfce4" <<'EOF'
 #!/usr/bin/env bash
-printf 'startxfce4|SSH_AUTH_SOCK=%s|GPG_TTY=%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" >>"$GPG_LAUNCH_LOG"
+# exec keeps the launcher's PID, so this shell's children are the ones the launcher started.
+read -r children <"/proc/$$/task/$$/children"
+printf '%s|SSH_AUTH_SOCK=%s|GPG_TTY=%s\n' "${0##*/}" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" >>"$GPG_LAUNCH_LOG"
+[[ -z "$children" ]] || printf '%s\n' $children >>"$GPG_LAUNCH_LOG.children"
+child_state=""
+if [[ -n "$children" && -z "${STUB_SETPRIV_GATE:-}" ]]; then
+  # The child becomes sleep a moment after the launcher forks it.
+  for _ in {1..80}; do
+    child_comm=""
+    read -r child_comm 2>/dev/null <"/proc/${children%% *}/comm"
+    [[ "$child_comm" != sleep ]] || break
+    sleep 0.05
+  done
+  child_state="$child_comm $(readlink "/proc/${children%% *}/fd/"{0,1,2} | tr '\n' ' ')"
+fi
+printf 'SSH_AGENT_PID=%s|children=%s|%s\n' "${SSH_AGENT_PID-<unset>}" "$children" "$child_state" >"$GPG_LAUNCH_LOG.agent"
+EOF
+ln -s startxfce4 "$gpg_spec_bin/startlxqt"
+# The shared setpriv stub only knows the privilege drop. STUB_SETPRIV_GATE holds the real one back until that file exists.
+cat >"$gpg_spec_bin/setpriv" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${STUB_SETPRIV_GATE:-}" ]]; then
+  for _ in {1..200}; do
+    [[ ! -e "$STUB_SETPRIV_GATE" ]] || break
+    sleep 0.05
+  done
+fi
+exec "$(command -pv setpriv)" "$@"
 EOF
 cat >"$gpg_spec_bin/startplasma-stub" <<'EOF'
 #!/usr/bin/env bash
 printf 'startplasma|SSH_AUTH_SOCK=%s|GPG_TTY=%s\n' "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" >>"$GPG_LAUNCH_LOG"
 EOF
-chmod +x "$gpg_spec_bin/gpg-connect-agent" "$gpg_spec_bin/gpgconf" "$gpg_spec_bin/startxfce4" "$gpg_spec_bin/startplasma-stub"
+chmod +x "$gpg_spec_bin/gpg-connect-agent" "$gpg_spec_bin/gpgconf" "$gpg_spec_bin/startxfce4" "$gpg_spec_bin/setpriv" \
+  "$gpg_spec_bin/startplasma-stub"
 
 gpg_spec_existing="$gpg_spec_runtime/existing.sock"
 gpg_spec_gpg_sock="$gpg_spec_runtime/S.gpg-agent.ssh"
@@ -2033,20 +2062,26 @@ fi
 
 run_gpg_spec_helper() {
   # shellcheck disable=SC2016  # Expand inside the child shell.
-  timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
-    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" \
+  timeout 5 env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
     PATH="$gpg_spec_bin:$PATH" "$@" bash -c '
       source "$1"
+      [[ -z "${SSH_AGENT_PID:-}" ]] || printf "%s\n" "$SSH_AGENT_PID" >>"$GPG_LAUNCH_LOG.children"
       printf "%s|%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" "${!_lightxdm_*}"
     ' _ "$REPO_ROOT/dotfiles/.gpg-agent-gnome"
 }
 
+gpg_spec_limit=5
+: >"$gpg_launch_log.children"
+gpg_spec_x11=("$REPO_ROOT/dotfiles/.xinitrc-xfce")
 run_gpg_spec_x11_launcher() {
-  timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
+  # The host's environment.d could put its own PATH before the stubs.
+  timeout -k 2 "$gpg_spec_limit" env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u GPG_TTY -u GNUPGHOME -u DBUS_SESSION_BUS_ADDRESS \
+    HOME="$gpg_spec_home" ENVIRONMENT_D_GENERATOR=/nonexistent \
     XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
     SYS_XRESOURCES=/nonexistent SYS_XMODMAP=/nonexistent SYS_XPROFILE=/nonexistent \
-    XINITRC_D=/nonexistent POLKIT_GNOME_AGENT=/nonexistent \
-    PATH="$gpg_spec_bin:$PATH" "$@" bash "$REPO_ROOT/dotfiles/.xinitrc-xfce"
+    XINITRC_D=/nonexistent POLKIT_GNOME_AGENT=/nonexistent DBUS_UPDATE_LOG="$gpg_spec_dbus_log" \
+    PATH="$gpg_spec_bin:$PATH" "$@" bash "${gpg_spec_x11[@]}"
 }
 
 gpg_spec_conf="$gpg_spec_home/.gnupg/gpg-agent.conf"
@@ -2202,6 +2237,164 @@ if [[ $absent_spec_rc -eq 0 && "$absent_spec_out" == "$gpg_spec_openssh|<unset>|
   pass ".gpg-agent-gnome preserves normal GPG startup for absent, regular, and regular-symlink configs"
 else
   fail ".gpg-agent-gnome absent/regular startup (absent=$absent_spec_rc:$absent_spec_out:$absent_spec_gpg | reg=$reg_x11_rc:$reg_x11_launch:$reg_x11_gpg | reglink=$reglink_rc:$reglink_out:$reglink_gpg)"
+fi
+
+# Case 22c: XFCE keeps the chosen SSH agent, because SSH_AGENT_PID names a live process that ends with the session
+# Usage: run_xfce_agent [VAR=value...]; sets xfce_agent_rc, _launch, _agent, _dbus and _pid (the launcher's child).
+run_xfce_agent() {
+  : >"$gpg_launch_log"
+  : >"$gpg_launch_log.agent"
+  : >"$gpg_spec_dbus_log"
+  xfce_agent_rc=0
+  run_gpg_spec_x11_launcher "$@" >"$gpg_spec_dir/xfce.out" 2>&1 || xfce_agent_rc=$?
+  xfce_agent_launch="$(cat "$gpg_launch_log")"
+  xfce_agent_agent="$(cat "$gpg_launch_log.agent")"
+  xfce_agent_dbus="$(cat "$gpg_spec_dbus_log")"
+  xfce_agent_pid="${xfce_agent_agent#*|children=}"
+  xfce_agent_pid="${xfce_agent_pid%%[ |]*}"
+}
+
+# Usage: xfce_agent_kept <socket>: that session started with <socket> and one idle child named by SSH_AGENT_PID.
+xfce_agent_kept() {
+  [[ $xfce_agent_rc -eq 0 && "$xfce_agent_launch" == "startxfce4|SSH_AUTH_SOCK=$1|GPG_TTY=<unset>" &&
+    -n "$xfce_agent_pid" &&
+    "$xfce_agent_agent" == "SSH_AGENT_PID=$xfce_agent_pid|children=$xfce_agent_pid|sleep /dev/null /dev/null /dev/null " ]]
+}
+xfce_agent_diag() {
+  printf 'rc=%s launch=%s agent=%s dbus=%s out=%s' "$xfce_agent_rc" "$xfce_agent_launch" "$xfce_agent_agent" \
+    "$xfce_agent_dbus" "$(cat "$gpg_spec_dir/xfce.out")"
+}
+
+# Waits until every stand-in started so far has ended; stops the ones that stay and names them in xfce_agents_left.
+xfce_agents_end() {
+  local pid
+  for _ in {1..100}; do
+    xfce_agents_left=""
+    while read -r pid; do
+      # A zombie has no environment left, and a reused PID has another one.
+      if grep -Fqxz "GPG_LAUNCH_LOG=$gpg_launch_log" "/proc/$pid/environ" 2>/dev/null; then xfce_agents_left+="$pid "; fi
+    done <"$gpg_launch_log.children"
+    [[ -n "$xfce_agents_left" ]] || break
+    sleep 0.05
+  done
+  : >"$gpg_launch_log.children"
+  [[ -n "$xfce_agents_left" ]] || return 0
+  # shellcheck disable=SC2086  # Several PIDs.
+  kill -KILL $xfce_agents_left 2>/dev/null || :
+  return 1
+}
+
+# gpg_spec_conf still enables SSH support, so gpg-agent's socket wins here.
+run_xfce_agent env --ignore-signal=TERM
+if xfce_agent_kept "$gpg_spec_gpg_sock"; then
+  pass "XFCE starts with gpg-agent's SSH socket and an SSH_AGENT_PID that names a live process"
+else
+  fail "XFCE SSH agent stand-in ($(xfce_agent_diag))"
+fi
+if [[ "$xfce_agent_dbus" == "--systemd SSH_AUTH_SOCK|SSH_AUTH_SOCK=$gpg_spec_gpg_sock" ]]; then
+  pass "XFCE passes the chosen SSH_AUTH_SOCK to D-Bus activation once"
+else
+  fail "XFCE D-Bus activation update ($(xfce_agent_diag))"
+fi
+
+if xfce_agents_end && [[ -n "$xfce_agent_pid" ]]; then
+  pass "XFCE's SSH agent stand-in ends with the session, even when the session ignores SIGTERM"
+else
+  fail "XFCE's SSH agent stand-in never started or outlived the session (pid=$xfce_agent_pid left=$xfce_agents_left)"
+fi
+
+# The gate opens after the launcher is gone: a session command that is missing or fails at once can be that fast.
+run_xfce_agent STUB_SETPRIV_GATE="$gpg_spec_dir/setpriv.gate"
+xfce_agent_waited=0
+[[ -z "$xfce_agent_pid" || ! -e "/proc/$xfce_agent_pid/exe" ]] || xfce_agent_waited=1
+: >"$gpg_spec_dir/setpriv.gate"
+if xfce_agents_end && [[ $xfce_agent_waited -eq 1 ]]; then
+  pass "XFCE's SSH agent stand-in ends when the session is over before it starts"
+else
+  fail "XFCE's SSH agent stand-in stayed after a session that ended at once (waited=$xfce_agent_waited left=$xfce_agents_left)"
+fi
+
+rm -f "$gpg_spec_conf"
+run_xfce_agent
+if xfce_agent_kept "$gpg_spec_openssh"; then
+  pass "XFCE keeps the OpenSSH agent socket the helper falls back to"
+else
+  fail "XFCE with the OpenSSH fallback socket ($(xfce_agent_diag))"
+fi
+xfce_helper_out="$(run_gpg_spec_helper XDG_CURRENT_DESKTOP=XFCE SSH_AUTH_SOCK="$gpg_spec_existing")" || :
+if [[ "$xfce_helper_out" == "$gpg_spec_existing|<unset>|" ]]; then
+  pass ".gpg-agent-gnome leaves no variable of its own behind on XFCE"
+else
+  fail ".gpg-agent-gnome variables on XFCE ($xfce_helper_out)"
+fi
+
+printf 'SSH_AUTH_SOCK=%q\n' "$gpg_spec_existing" >"$gpg_spec_home/.xprofile"
+run_xfce_agent SSH_AGENT_PID=
+if xfce_agent_kept "$gpg_spec_existing" && [[ "$xfce_agent_dbus" == "--systemd SSH_AUTH_SOCK|SSH_AUTH_SOCK=$gpg_spec_existing" ]]; then
+  pass "XFCE keeps a socket ~/.xprofile sets without export, with an empty SSH_AGENT_PID"
+else
+  fail "XFCE with an unexported socket and an empty SSH_AGENT_PID ($(xfce_agent_diag))"
+fi
+rm -f "$gpg_spec_home/.xprofile"
+
+# Usage: xfce_agent_idle <label> <launch line> <SSH_AGENT_PID>: nothing was started, exported or called.
+xfce_agent_idle_diag=""
+xfce_agent_idle() {
+  if [[ $xfce_agent_rc -ne 0 || "$xfce_agent_launch" != "$2|GPG_TTY=<unset>" ||
+    "$xfce_agent_agent" != "SSH_AGENT_PID=$3|children=|" || -n "$xfce_agent_dbus" ]]; then
+    xfce_agent_idle_diag+=" [$1: $(xfce_agent_diag)]"
+  fi
+}
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" SSH_AGENT_PID=$$
+xfce_agent_idle preset-pid "startxfce4|SSH_AUTH_SOCK=$gpg_spec_existing" $$
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_dir/missing.sock"
+xfce_agent_idle stale-socket "startxfce4|SSH_AUTH_SOCK=$gpg_spec_dir/missing.sock" "<unset>"
+run_xfce_agent SSH_AUTH_SOCK="$gpg_launch_log"
+xfce_agent_idle regular-file "startxfce4|SSH_AUTH_SOCK=$gpg_launch_log" "<unset>"
+gpg_spec_x11=("$REPO_ROOT/dotfiles/.xinitrc-lxqt")
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing"
+xfce_agent_idle lxqt "startlxqt|SSH_AUTH_SOCK=$gpg_spec_existing" "<unset>"
+gpg_spec_x11=("$REPO_ROOT/dotfiles/.xinitrc-xfce")
+rm -f "$gpg_spec_openssh" "$gpg_spec_gcr"
+run_xfce_agent
+xfce_agent_idle no-socket "startxfce4|SSH_AUTH_SOCK=<unset>" "<unset>"
+if [[ -z "$xfce_agent_idle_diag" ]]; then
+  pass "no SSH agent stand-in without a socket, with SSH_AGENT_PID already set, or on LXQt"
+else
+  fail "unwanted SSH agent stand-in:$xfce_agent_idle_diag"
+fi
+
+# -eu: the launcher itself sets neither, but the helper must not end a stricter one.
+gpg_spec_x11=(-eu "$REPO_ROOT/dotfiles/.xinitrc-xfce")
+gpg_spec_min="$gpg_spec_dir/min"
+mkdir -p "$gpg_spec_min"
+for gpg_spec_tool in awk bash cat env readlink sleep timeout tr; do
+  ln -s "$(command -pv "$gpg_spec_tool")" "$gpg_spec_min/$gpg_spec_tool"
+done
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" PATH="$gpg_spec_bin:$gpg_spec_min"
+if xfce_agent_kept "$gpg_spec_existing" && [[ -z "$xfce_agent_dbus" && ! -s "$gpg_spec_dir/xfce.out" ]]; then
+  pass "XFCE starts quietly without dbus-update-activation-environment"
+else
+  fail "XFCE without dbus-update-activation-environment ($(xfce_agent_diag))"
+fi
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_DBUS_UPDATE_EXIT=1
+if xfce_agent_kept "$gpg_spec_existing" && [[ -n "$xfce_agent_dbus" ]]; then
+  pass "XFCE starts when dbus-update-activation-environment fails"
+else
+  fail "XFCE with a failing dbus-update-activation-environment ($(xfce_agent_diag))"
+fi
+gpg_spec_limit=30
+run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_DBUS_UPDATE_HANG=1
+gpg_spec_limit=5
+if xfce_agent_kept "$gpg_spec_existing" && [[ -n "$xfce_agent_dbus" ]]; then
+  pass "XFCE starts when dbus-update-activation-environment hangs"
+else
+  fail "XFCE with a hanging dbus-update-activation-environment ($(xfce_agent_diag))"
+fi
+if xfce_agents_end; then
+  pass "no XFCE session leaves its SSH agent stand-in behind"
+else
+  fail "SSH agent stand-ins outlived their XFCE sessions (left=$xfce_agents_left)"
 fi
 
 # Case 23: budgie-desktop-git provides Budgie, i3-wm is installed by name, and nemo only mentions Cinnamon.

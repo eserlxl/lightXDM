@@ -263,6 +263,14 @@ cat >"$STUB_BIN/setpriv" <<'EOF'
 command -p unshare --map-user "$2" --map-group "$4" -- env -i "${@:8}"
 EOF
 
+# The real one would change the developer's own session.
+cat >"$STUB_BIN/dbus-update-activation-environment" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|SSH_AUTH_SOCK=%s\n' "$*" "${SSH_AUTH_SOCK-<unset>}" >>"${DBUS_UPDATE_LOG:-/dev/null}"
+[[ -z "${STUB_DBUS_UPDATE_HANG:-}" ]] || exec sleep 60
+exit "${STUB_DBUS_UPDATE_EXIT:-0}"
+EOF
+
 # No account is systemd-homed unless a test says so: never ask the host's homed.
 cat >"$STUB_BIN/homectl" <<'EOF'
 #!/usr/bin/env bash
@@ -291,7 +299,7 @@ fi
 command -p getent "$@"
 EOF
 
-chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv"
+chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
 for startup_command in startx startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
