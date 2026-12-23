@@ -2671,3 +2671,87 @@ for comp_acct_sh in fish zsh; do
     fail "$comp_acct_name (rc=$comp_acct_rc, decoy ran: $([[ -e "$comp_user_decoy_dir/decoy-ran" ]] && echo yes || echo no), sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_acct_dir/home"), err=$(<"$comp_acct_dir/err"), out=$comp_acct_out)"
   fi
 done
+
+# (g) Zsh completion in a real terminal: the stand-ins of the rows above cannot show how _files and the completion system
+# treat what _lightxdm hands them.
+comp_pty_name="zsh completion in a real terminal completes session names, files, and shortened paths without an error on the screen"
+if ! comp_zsh_path="$(command -v zsh)"; then
+  skip "$comp_pty_name (zsh missing)"
+elif ! "$comp_zsh_path" -f -c 'zmodload zsh/zpty' 2>/dev/null; then
+  skip "$comp_pty_name (zsh/zpty module missing)"
+else
+  comp_pty_dir="$comp_dir/pty"
+  rm -rf "$comp_pty_dir"
+  mkdir -p "$comp_pty_dir/home" "$comp_pty_dir/xsessions" "$comp_pty_dir/cwd/some/deep"
+  : >"$comp_pty_dir/xsessions/mine-wm.desktop"
+  : >"$comp_pty_dir/cwd/some/nested-wm.desktop"
+  : >"$comp_pty_dir/cwd/some/deep/inner-wm.desktop"
+  cat >"$comp_pty_dir/rc.zsh" <<'EOF'
+PROMPT="% " LISTMAX=999
+setopt no_beep
+fpath=("$COMP_ZSH_DIR" $fpath)
+autoload -Uz compinit
+compinit -D -u
+show-line() { print -r -- "$BUFFER" >"$COMP_PTY_DIR/line"; BUFFER="" }
+zle -N show-line
+bindkey "^T" show-line
+zle-line-init() { : >"$COMP_PTY_DIR/ready" }
+zle -N zle-line-init
+EOF
+  # No fixed sleep decides a result: the shell says through two files that it reads keys and what TAB left on the line.
+  cat >"$comp_pty_dir/drive.zsh" <<'EOF'
+zmodload zsh/zpty
+screen=""
+await() {
+  local buf="" deadline=$(( SECONDS + 120 ))
+  until "$@"; do
+    if (( SECONDS >= deadline )); then
+      print -r -- "no answer: $*, screen: ${(V)screen}"
+      exit 1
+    fi
+    # A full terminal buffer would stop the shell.
+    while zpty -rt pty buf 2>/dev/null; do screen+="$buf"; done
+    sleep 0.05
+  done
+}
+enter() { rm -f "$COMP_PTY_DIR/ready"; zpty -w pty "$1"; await test -e "$COMP_PTY_DIR/ready" }
+tab() {
+  rm -f "$COMP_PTY_DIR/line"
+  zpty -wn pty "lightxdm-install $1"$'\t\x14'
+  await test -s "$COMP_PTY_DIR/line"
+  print -r -- "$1 -> [${$(<"$COMP_PTY_DIR/line")#lightxdm-install }]"
+}
+screen_ended() { [[ "$screen" == *END-OF-SCREEN* ]] }
+zpty pty "${(q)COMP_ZSH_PATH} -f -i"
+enter '. "$COMP_PTY_DIR/rc.zsh"'
+tab "--install-session open"
+tab "--from-session mi"
+tab "--install-session some/n"
+tab "--from-session so/d/i"
+enter 'print END-OF-""SCREEN'
+await screen_ended
+[[ "$screen" != *"no matches found"* ]] || print -r -- "error on the screen: ${(V)screen}"
+EOF
+  comp_pty_want='--install-session open -> [--install-session openbox.desktop ]
+--from-session mi -> [--from-session mine-wm.desktop ]
+--install-session some/n -> [--install-session some/nested-wm.desktop ]
+--from-session so/d/i -> [--from-session some/deep/inner-wm.desktop ]'
+  set +e
+  comp_pty_out="$(
+    cd "$comp_pty_dir/cwd" || exit 1
+    unset XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_WAYLAND_SESSIONS_DIR XDG_DATA_HOME
+    export HOME="$comp_pty_dir/home" ZDOTDIR="$comp_pty_dir/home" TERM=dumb LC_ALL=C LIGHTXDM_DIR="$REPO_ROOT" \
+      COMP_SUDO_LOG="$comp_sudo_log" COMP_ZSH_DIR="$REPO_ROOT/completions/zsh" COMP_ZSH_PATH="$comp_zsh_path" \
+      COMP_PTY_DIR="$comp_pty_dir" SESSION_ROOT="$comp_dir/sess" USER_XSESSIONS_DIR="$comp_pty_dir/xsessions" \
+      PATH="$comp_dir/bin:$REPO_ROOT/bin:$PATH"
+    "$comp_zsh_path" -f "$comp_pty_dir/drive.zsh" </dev/null 2>&1
+  )"
+  comp_pty_rc=$?
+  set -e
+  if [[ $comp_pty_rc -eq 0 && "$comp_pty_out" == "$comp_pty_want" && ! -s "$comp_sudo_log" &&
+    -z "$(ls -A "$comp_pty_dir/home")" ]]; then
+    pass "$comp_pty_name"
+  else
+    fail "$comp_pty_name (rc=$comp_pty_rc, sudo=$(<"$comp_sudo_log"), home=$(ls -A "$comp_pty_dir/home"), out=$comp_pty_out)"
+  fi
+fi

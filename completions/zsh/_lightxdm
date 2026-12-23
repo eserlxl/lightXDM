@@ -5,7 +5,8 @@
 
 _lightxdm() {
   emulate -L zsh
-  setopt typeset_silent
+  # emulate drops the options that the completion system sets for its functions, and _files needs them.
+  setopt typeset_silent ${_comp_options[@]}
 
   local cmd="${words[1]:-}"
   local cword="${CURRENT:-0}"
