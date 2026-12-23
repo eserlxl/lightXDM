@@ -295,6 +295,18 @@ if [[ $ss_rc -eq 0 || "$ss_out" != *"remove your own TTY1 start block"* || -s "$
   ss_report+=" zsh-ambiguous combined install rc=$ss_rc out=[$ss_out];"
 fi
 
+# A line that evaluates text without naming a launcher starts no desktop: setup adds its block and leaves the line alone.
+# shellcheck disable=SC2016  # The profile holds literal shell text.
+ss_agent_line='eval "$(ssh-agent -s)"'
+printf '%s\n' "$ss_agent_line" >"$setup_shell_home/.zprofile"
+ss_rc=0
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 ||
+  "$(cat "$setup_shell_home/.zprofile")" != "$ss_agent_line"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
+  ss_ok=0
+  ss_report+=" zsh-ssh-agent rc=$ss_rc out=[$ss_out];"
+fi
+
 # A fish abbreviation only expands at an interactive prompt.
 reset_setup_shell_fixture
 mkdir -p "$setup_shell_home/.config/fish"

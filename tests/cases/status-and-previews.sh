@@ -3028,11 +3028,37 @@ missing-trigger|command echo 'run xinit from TTY1'
 missing-trigger|command -v startx || echo try xinit
 missing-trigger|startxfce4
 missing-trigger|alias sx=startx
+missing-trigger|eval "$(ssh-agent -s)"
+missing-trigger|"$HOME/bin/setup-monitors" &
+ambiguous|eval "exec startx"
 ambiguous|eval "$launcher"; exec startx
 ambiguous|/bin/sh -c 'exec xinit'
 ambiguous|command=$(echo ready; startx)
 ambiguous|case "$TERM" in startx ) echo ready ;; esac
 EOF
+
+# Lines that name no launcher start no desktop, whatever they evaluate; a complete shipped copy beside them still does.
+for js_own_lines in $'missing-trigger|  # startx runs from the menu\neval "$(ssh-agent -s)"' \
+  $'configured|eval "$(ssh-agent -s)"\n"$HOME/bin/setup-monitors" &\n'"$(<"$REPO_ROOT/dotfiles/.bash_profile")" \
+  $'ambiguous|eval "exec startx"\n'"$(<"$REPO_ROOT/dotfiles/.bash_profile")"; do
+  printf '%s\n' "${js_own_lines#*|}" >"$js_dir/sh_bash_home/.bash_profile"
+  js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
+  check_js_shell "bash-own-lines-${js_own_lines:0:60}" $? "$js_sh_out" "$js_dir/sh_bash.err" \
+    "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "${js_own_lines%%|*}"
+done
+
+mkdir -p "$js_dir/sh_fish_conda/.config/fish"
+cat >"$js_dir/sh_fish_conda/.config/fish/config.fish" <<'EOF'
+# >>> conda initialize >>>
+# !! Contents within this block are managed by 'conda init' !!
+if test -f /opt/miniconda3/bin/conda
+    eval /opt/miniconda3/bin/conda "shell.fish" "hook" $argv | source
+end
+# <<< conda initialize <<<
+EOF
+js_sh_out="$(run_js_shell "$js_dir/sh_fish_conda" jsuser /usr/bin/fish "" "" "$js_dir/sh_fish_conda.err")"
+check_js_shell "fish-conda" $? "$js_sh_out" "$js_dir/sh_fish_conda.err" \
+  "/usr/bin/fish" "fish" "$js_dir/sh_fish_conda/.config/fish/config.fish" ".config/fish/config.fish" "missing-trigger"
 
 js_sh_out="$(run_js_shell "$js_dir/sh_zsh_default" jsuser /usr/bin/zsh "" "" "$js_dir/sh_zsh_def.err")"
 check_js_shell "zsh-missing-trigger" $? "$js_sh_out" "$js_dir/sh_zsh_def.err" \

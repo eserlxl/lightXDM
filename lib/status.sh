@@ -212,8 +212,9 @@ autologin_note_needs_root() {
 # An alias or abbr definition starts nothing.
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
-  local file="$1" profile bundled=""
+  local file="$1" profile own bundled="" named=0
   profile=$'\n'"$(<"$file")"$'\n' || return 2
+  own="$profile"
   # The shipped hooks dispatch through a variable (an array or list since the session wrapper). Treat a complete
   # copy as a launch at its original position so a copy inside a string, function or here-document still has that context.
   if [[ "$profile" == *'exec "$_lightxdm_launcher"'* || "$profile" == *'exec "${_lightxdm_command[@]}"'* ||
@@ -224,6 +225,7 @@ shell_file_has_trigger() {
       config.fish) bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled="" ;;
     esac
     if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
+      own="${profile//$'\n'"$bundled"$'\n'/$'\n'}"
       profile="${profile//$'\n'"$bundled"$'\n'/$'\n'startx$'\n'}"
     elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
       return 0
@@ -235,6 +237,11 @@ shell_file_has_trigger() {
   local home_var='\$(HOME|\{HOME\})'
   local wayland="^(([.~]|${home_var}|\"${home_var}\")/\\.wayland-session|\"${home_var}/\\.wayland-session\")$"
   local mention='(^|[^[:alnum:]_.-])(startx|xinit|\.wayland-session)([^[:alnum:]_.-]|$)'
+  # The user's lines start no desktop when none of them names a launcher, whatever they evaluate (eval "$(ssh-agent -s)").
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*# || ! "$line" =~ $mention ]] || named=1
+  done <<<"$own"
+  [[ $named -eq 1 || "$own" != "$profile" ]] || return 1
   local single="'[^']*'" escaped_single="'([^'\\\\]|\\\\.)*'" double='"([^"\\]|\\.)*"'
   [[ "${file##*/}" != config.fish ]] || single="$escaped_single"
   # Keep quoted and escaped characters in their word. Simple parenthesized words such as
@@ -287,7 +294,7 @@ shell_file_has_trigger() {
           [[ $compound -eq 0 ]] || return 2
           found=0
           head=: # remaining words are launcher arguments
-        elif [[ "$word" == eval || "$word" == '$'* || "$word" == '"$'* || "$word" =~ $mention ]]; then
+        elif [[ "$word" =~ $mention || ( $named -eq 1 && ( "$word" == eval || "$word" == '$'* || "$word" == '"$'* ) ) ]]; then
           return 2
         else
           case "$word" in
