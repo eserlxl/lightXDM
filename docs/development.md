@@ -5,7 +5,7 @@ How the repository is laid out and how to check a change before sending it.
 ```sh
 bash lint.sh               # ShellCheck, template history, Python syntax, and repo integrity checks
 bash tests/run.sh          # behavior suite and Python unit tests (--strict also fails on skipped checks)
-bash tests/docker-arch.sh  # package lists and real PAM checks in an Arch container (needs Docker)
+bash tests/docker-arch.sh  # package lists, real PAM logins, --take-pacnew and a second user in an Arch container (needs Docker)
 bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker and KVM; slow)
 bash tests/gpg-isolation-check.sh  # the suite in bwrap; fails if a case reaches the host gpg-agent (before a release)
 ```
@@ -278,7 +278,7 @@ lightXDM/
 ├── tests/
 │   ├── cases/             # behavior test groups by feature, sourced by run.sh in a fixed order
 │   ├── check_repo_integrity.py  # verifies aurgen manifest, ALPM hook, frozen SHA-256 files, and -B Python hygiene
-│   ├── docker-arch.sh     # real PAM checks in an Arch container (needs Docker)
+│   ├── docker-arch.sh     # real PAM logins, --take-pacnew and a second user in an Arch container (needs Docker)
 │   ├── gpg-isolation-check.sh  # runs the suite in bwrap; fails if a case reaches the host gpgconf or gpg-connect-agent
 │   ├── fixtures.sh        # shared counters, stubs, fixtures, cross-suite case helpers and init_preflight_fixture, sourced by run.sh before the cases
 │   ├── qemu-arch.sh       # real TTY1 logins in QEMU VMs (needs Docker and KVM)
@@ -289,7 +289,7 @@ lightXDM/
 │   ├── run.sh             # behavior suite entry point and Python unit tests (--strict fails on skipped checks; --help)
 │   ├── template-history.sh  # prints or --check-verifies dotfiles/template-history.sha256 from git history
 │   ├── test_repo_checks.py  # unit tests for check_repo_integrity.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
-│   └── test_vmtest.py     # host-side unit tests for qemu/vmtest.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
+│   └── test_vmtest.py     # host-side unit tests for qemu/vmtest.py and the functions of docker-arch.sh (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
 └── LICENSE
 ```
 
@@ -2508,7 +2508,7 @@ with `rg -n` before implementing each move (every earlier extraction inserts a f
 | `starts_gnome_session` | `needs_gnome_session_type`, `prepare_install_session` (`lib/sessions.sh`) | None (carries `SC2162`) |
 | `configure_gnome_session_type` (with nested `block_removed_by_user`, `block_edited_on_update`, `validate_gnome_block`) | `preview_pam_only`, `preview_install`, `apply_install` and `install_main` (`install.sh`), `fix_apply_system` and `fix_print_plan` (`lib/repair.sh`), `run_login_mode` and `check_install_login_paths` (`lib/login-mode.sh`), `tests/docker-arch.sh`, `tests/cases/cli.sh`, `tests/cases/home-files.sh`, `tests/cases/packages.sh`, `tests/cases/pam.sh`, `tests/cases/state-and-owner.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh` (`tests/run.sh`, `tests/cases/{install-options,login,packages}.sh` also override after sourcing `install.sh`) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; carries `SC2024`; calls internal PAM helpers, `prepare_login_base_record` and `record_login_base` (`lib/choices.sh`), `check_install_pam_state_target` and `check_login_pam_edit_dirs` (`lib/login-mode.sh`), `publish_login_pam_file`, `script_cmd`, `log` (`lib/common.sh`) |
 | `keyring_unlock_removed` | `gnome_pam_restore_cmd` (`lib/pam.sh`), `run_verify_session` (`lib/verify-session.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_pam` (`lib/doctor.sh`) | Reads `LOGIN_FILE`, `PAM_KEYRING_STATE`; calls `pam_path_needs_sudo`, `pam_has_keyring_rule` (`lib/common.sh`), requiring conclusive status 1 from `pam_has_keyring_rule` |
-| `packaged_login_pam_sha256` | `login_pacnew_takeover_check`, `install_main` (`install.sh`) | Reads `LOGIN_FILE`, `PACMAN_DB_DIR` (default `/var/lib/pacman`); sets `PACKAGED_LOGIN_SHA256`, `PACKAGED_LOGIN_MTREE` and `PACKAGED_LOGIN_REASON` (callers scope them); runs `pacman -Qqo`/`pacman -Q` and `gzip -dc` on the owning package's local `mtree`, no sudo |
+| `packaged_login_pam_sha256` | `login_pacnew_takeover_check`, `install_main` (`install.sh`), `tests/docker-arch.sh` | Reads `LOGIN_FILE`, `PACMAN_DB_DIR` (default `/var/lib/pacman`); sets `PACKAGED_LOGIN_SHA256`, `PACKAGED_LOGIN_MTREE` and `PACKAGED_LOGIN_REASON` (callers scope them); runs `pacman -Qqo`/`pacman -Q` and `gzip -dc` on the owning package's local `mtree`, no sudo |
 | `login_pacnew_takeover_check` (with nested `print_checked_login_sum`) | `preview_pam_only` and `install_main` (`install.sh`), `tests/cases/pam.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`; scopes `PAM_PREVIEW_LOGIN_SRC`, `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON` local; calls `pam_path_needs_sudo`, `inspect_login_pam_path`, `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file`, `pam_auth_stack_problem` (`lib/common.sh`) |
 
 ### `lib/choices.sh` (extracted: install-choices persistence, .pacnew tracking and --update arguments)

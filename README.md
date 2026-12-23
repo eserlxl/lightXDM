@@ -123,7 +123,7 @@ Maintainer docs:
 ```sh
 bash lint.sh               # ShellCheck on every script
 bash tests/run.sh          # behavior suite (--strict also fails on skipped checks)
-bash tests/docker-arch.sh  # package lists and real PAM checks in an Arch container (needs Docker)
+bash tests/docker-arch.sh  # package lists, real PAM logins, --take-pacnew and a second user in an Arch container (needs Docker)
 bash tests/qemu-arch.sh    # real TTY1 password logins in QEMU VMs (needs Docker and KVM; slow)
 ```
 
