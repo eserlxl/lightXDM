@@ -488,7 +488,7 @@ By default the TTY1 hooks replace the login shell with the desktop, so logging o
 
 **Screen-lock risk:** the shell left on TTY1 is already logged in. With password login (no lightXDM autologin drop-in), a screen locker or compositor that crashes ends the desktop session and leaves that authenticated shell open to anyone at the keyboard, where the default setup would return to a password prompt. `--doctor` warns (`Return to shell`) when the marker exists and lightXDM's autologin drop-in is not enabled. Autologin opens a shell for anyone at TTY1 already, so the doctor stays quiet there.
 
-To run the desktop through a command of your own (an SSH agent, a resource limit, `nice`, a logger) without editing the managed launcher, create an executable `~/.config/lightxdm/session-wrapper`. After recording the launch attempt, the Bash, zsh, and fish hooks run it in front of the launcher and pass the launcher (`$HOME/.wayland-session` or `startx`) as its last argument, so the wrapper must end by running `"$@"`, normally with `exec`. The launcher stays as installed, so `--update` keeps refreshing it instead of writing a `*.lightxdm-new` beside an edited copy. Session-journal capture wraps the wrapper (`systemd-cat -t lightxdm <wrapper> <launcher>`), and with `return-to-shell` the status line reports the wrapper's exit status. For example, one `ssh-agent` for the whole session:
+To run the desktop through a command of your own (an SSH agent, `nice`, a logger) without editing the managed launcher, create an executable `~/.config/lightxdm/session-wrapper`. After recording the launch attempt, the Bash, zsh, and fish hooks run it in front of the launcher and pass the launcher (`$HOME/.wayland-session` or `startx`) as its last argument, so the wrapper must end by running `"$@"`, normally with `exec`. The launcher stays as installed, so `--update` keeps refreshing it instead of writing a `*.lightxdm-new` beside an edited copy. Session-journal capture wraps the wrapper (`systemd-cat -t lightxdm <wrapper> <launcher>`), and with `return-to-shell` the status line reports the wrapper's exit status. For example, one `ssh-agent` for the whole session:
 
 ```sh
 mkdir -p ~/.config/lightxdm
@@ -496,11 +496,18 @@ printf '%s\n' '#!/bin/sh' 'exec ssh-agent "$@"' >~/.config/lightxdm/session-wrap
 chmod 755 ~/.config/lightxdm/session-wrapper
 ```
 
-The session launchers point `SSH_AUTH_SOCK` at `gpg-agent` when `enable-ssh-support` is set (see [gpg-agent.md](gpg-agent.md)), which replaces this agent's socket. To cap the desktop's memory in a transient systemd user scope instead, use this as the wrapper:
+The session launchers point `SSH_AUTH_SOCK` at `gpg-agent` when `enable-ssh-support` is set (see [gpg-agent.md](gpg-agent.md)), which replaces this agent's socket.
+
+The wrapper must leave the launcher in the login session. One that moves it into a scope or service of its own (`systemd-run --user --scope`) leaves an X11 desktop without keyboard and mouse: the X server asks logind for the session of its own process, finds none there, and cannot open the input devices. To cap the desktop's memory, limit your account's slice instead; it covers every login of that account and its user services:
 
 ```sh
-#!/bin/sh
-exec systemd-run --user --scope --quiet -p MemoryMax=8G -- "$@"
+sudo systemctl set-property user-$(id -u).slice MemoryMax=8G
+```
+
+The limit applies at once and stays after a reboot. To remove it later, run the next command; it also removes every other override you set on that slice with `systemctl set-property` or `systemctl edit`:
+
+```sh
+sudo systemctl revert user-$(id -u).slice
 ```
 
 The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds (or the `--crash-window` value); `--doctor` then names it in the `Auto-start pause` advice (`mv ~/.config/lightxdm/session-wrapper{,.off}`). `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). The stderr warning scrolls away as soon as the desktop starts, so `--doctor` adds a `Session wrapper` warning for a wrapper the hooks ignore, with a remedy for the cause: `chmod u+x -- <path>` for a file that is not executable (with a `sudo chown` first when someone else owns it), replacing the link with the file it points to for a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0, and the `Session wrapper` doctor row appears only when `~/.config` and `~/.config/lightxdm` are real, searchable directories. Remove the file to start the launcher directly again.
