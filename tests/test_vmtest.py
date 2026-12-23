@@ -265,6 +265,15 @@ def _recovery_guest(answers=None):
     return guest
 
 
+# What every lane asks run_vm()'s guest around its two logins.
+_LOGIN_REPLIES = {
+    "journalctl -b -q -t lightxdm -o cat | wc -l": (0, "1\n", ""),
+    "journalctl -b -q -t lightxdm -o cat": (0, "", ""),
+    ": > ~/.config/lightxdm/session-journal": (0, "", ""),
+    "systemctl poweroff": (0, "", ""),
+}
+
+
 def _fix_guest(desktop, answers=None):
     """Return the stand-in guest of run_vm() with fix_checks() for desktop; answers replace single replies.
 
@@ -299,10 +308,7 @@ def _fix_guest(desktop, answers=None):
 
     guest = _LaneGuest({
         _as_user(f"--de {desktop}"): (0, "", ""),
-        "journalctl -b -q -t lightxdm -o cat | wc -l": (0, "1\n", ""),
-        "journalctl -b -q -t lightxdm -o cat": (0, "", ""),
-        ": > ~/.config/lightxdm/session-journal": (0, "", ""),
-        "systemctl poweroff": (0, "", ""),
+        **_LOGIN_REPLIES,
         f"rm -f /home/tester/{launcher} && ": break_setup,
         "echo sha256=": read_state,
         _as_user("--doctor --json"): doctor,
@@ -315,6 +321,47 @@ def _fix_guest(desktop, answers=None):
     }, answers)
     guest.state = state
     return guest
+
+
+def _user_file_replies(path, state):
+    """Answer the commands that seed and read ~/path; state["text"] holds the file."""
+    def seed(cmd, stdin):
+        state["text"] = stdin.decode()
+        return (0, "", "")
+
+    return {f"cat > ~/{path}'": seed, f"cat /home/tester/{path}": lambda cmd, stdin: (0, state["text"], "")}
+
+
+def _shell_guest(shell, answers=None):
+    """Return the stand-in guest of run_vm() for +zsh or +fish; answers replace single replies."""
+    path = {"zsh": ".zprofile", "fish": ".config/fish/config.fish"}[shell]
+    block = "# >>> lightXDM TTY1 auto-start >>>\nexec launcher\n# <<< lightXDM TTY1 auto-start <<<\n"
+    state = {"shell": "/usr/bin/bash", "text": ""}
+
+    def set_shell(cmd, stdin):
+        state["shell"] = f"/usr/bin/{shell}"
+        return (0, f"tester:x:1000:1000::/home/tester:{state['shell']}\n", "")
+
+    def add_block(cmd, stdin):
+        state["text"] += block
+        return (0, "", "")
+
+    def strip_block(cmd, stdin):
+        state["text"] = state["text"].replace(block, "")
+        return (0, "", "")
+
+    # --doctor and --status answer from the login shell alone: the block has a check of its own.
+    return _LaneGuest({
+        f"test -x /usr/bin/{shell} && usermod -s /usr/bin/{shell} tester && getent passwd tester": set_shell,
+        **_user_file_replies(path, state),
+        "--setup-shell auto": add_block,
+        _as_user("--doctor"): lambda cmd, stdin: (
+            0, f"Login shell auto-start: ok ({state['shell']} via ~/{path})\nDoctor: PASS\n", ""),
+        _as_user("--status"): lambda cmd, stdin: (0, f"Login shell: {state['shell']} — managed (~/{path})\n", ""),
+        "--setup-shell remove": strip_block,
+        "uninstall.sh": strip_block,
+        **_LOGIN_REPLIES,
+    }, answers)
 
 
 def _package_only_check_names(session, gnome):
@@ -2124,6 +2171,33 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(fails, ["FAIL: plasma: login2: --doctor --json reports a healthy plasma setup "
                                  "(rc=1, healthy=False, issues=1, de='plasma', failed checks: ['PAM login: line missing'])"])
 
+    def _xfce_login2_fails(self, spec, answers=None):
+        """Return the FAIL results of session_checks("login2") for an XFCE spec; answers replace single replies."""
+        self._use_spec(spec)
+        guest = _LaneGuest({
+            "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
+            "grep -x XDG_SESSION_TYPE=x11": (0, "", ""),
+            "pgrep -x Xorg": (0, "99\n", ""),
+            "org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
+            "--check-keyring gnome": (0, "collection 'login' is unlocked\n", ""),
+            "pkcheck": (0, "rc=124\n", ""),
+            "grep -E 'polkit|policykit|lxpolkit'": (0, "polkit-gnome-authentication-agent-1\n", ""),
+            "--doctor": lambda cmd, stdin: _doctor_reply(cmd, "xfce"),
+        }, answers)
+        with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                mock.patch("vmtest.ssh", guest), \
+                mock.patch("vmtest.run_in_session", side_effect=_FakeSession("xfce", "x11", "ok").run_in_session):
+            vmtest.session_checks("login2", mock.Mock())
+        return [r for r in vmtest.results if not r.startswith("PASS:")]
+
+    def test_session_checks_login_shell(self):
+        name = "login2: zsh started the TTY1 session"
+        key = ("tr '\\0' '\\n' < /proc/$(pgrep -o -u tester -t tty1)/environ | "
+               "grep -Fx LIGHTXDM_VM_LOGIN_SHELL=zsh")
+        self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (0, "LIGHTXDM_VM_LOGIN_SHELL=zsh\n", "")}), [])
+        self.assertIn(f"PASS: xfce+zsh: {name}", vmtest.results)
+        self.assertEqual(self._xfce_login2_fails("xfce+zsh", {key: (1, "", "")}), [f"FAIL: xfce+zsh: {name} (rc=1, )"])
+
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
         with mock.patch("vmtest.ssh", return_value=(1, "", "owner lock busy")) as ssh_mock:
@@ -2287,6 +2361,28 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
                 guest = _fix_guest("gnome", {key: fix})
                 self._fix_fail_path(guest, "launcher, PAM lines and display manager are repaired")
+
+    def _assert_order(self, steps, markers):
+        """Expect each marker in one step, in this order; a step counts for the first marker it holds, or not at all."""
+        found = [next((marker for marker in markers if marker in step), None) for step in steps]
+        self.assertEqual([marker for marker in found if marker], markers)
+
+    def _shell_lane(self, spec, shell, path, seed):
+        guest = _shell_guest(shell)
+        steps, fails = self._run_lane(spec, guest)
+        self.assertEqual(fails, [])
+        self._assert_order(steps, ["usermod -s", f"cat > ~/{path}", "--setup-shell auto", "login1", "login2",
+                                   "--setup-shell remove", "--setup-shell auto", "uninstall.sh"])
+        self.assertIn(seed, [stdin for _, stdin in guest.calls])
+
+    def test_main_lane_zsh(self):
+        self._shell_lane("xfce+zsh", "zsh", ".zprofile", b"export LIGHTXDM_VM_LOGIN_SHELL=zsh\n")
+        _, fails = self._run_lane("xfce+zsh", _shell_guest("zsh", {
+            "uninstall.sh": subprocess.TimeoutExpired("ssh", 600)}))
+        self.assertEqual(fails, ["FAIL: xfce+zsh: uninstall.sh exits 0 (timed out after 600s)"])
+
+    def test_main_lane_fish(self):
+        self._shell_lane("plasma+fish", "fish", ".config/fish/config.fish", b"set -gx LIGHTXDM_VM_LOGIN_SHELL fish\n")
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})

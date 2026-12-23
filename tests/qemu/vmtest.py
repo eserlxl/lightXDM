@@ -77,6 +77,12 @@ STAND_IN_DM = ("printf '%s\\n' '[Unit]' 'Description=Stand-in display manager' '
 STRIP_LIGHTXDM = ("sed -i -E -e '/pam_(gnome_keyring|kwallet5)[.]so/d' "
                   "-e '/lightXDM: GNOME on TTY1|pam_succeed_if[.]so quiet (tty|user)|gnome-session-type[.]conf/d' "
                   "/etc/pam.d/login")
+# The mode's login shell -> its startup file and the user's own line there. The line keeps zsh's first-run wizard away,
+# has to survive the lane, and its exported variable tells which shell started the session.
+LOGIN_SHELLS = {
+    "zsh": (".zprofile", "export LIGHTXDM_VM_LOGIN_SHELL=zsh\n"),
+    "fish": (".config/fish/config.fish", "set -gx LIGHTXDM_VM_LOGIN_SHELL fish\n"),
+}
 
 DESKTOP = None
 REPO = None
@@ -806,6 +812,8 @@ def session_checks(tag, qmp, *, autologin=False):
     except (ValueError, KeyError, TypeError) as exc:
         healthy, reason = False, f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
     check(f"{tag}: --doctor --json reports a healthy {TARGET} setup", healthy, reason)
+    if MODE in LOGIN_SHELLS:
+        login_shell_check(tag)
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 
@@ -845,6 +853,74 @@ def install_as_user(args, log_name, timeout=1800):
         f.write(out + err)
     check(f"{install_name} {args} exits 0", rc == 0, (out + err)[-400:].strip())
     return rc == 0
+
+
+def uninstall_as_user():
+    rc, out, err = guest(f"su - {USER} -s /bin/bash -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1")
+    with open(os.path.join(RUN, "uninstall.log"), "w") as f:
+        f.write(out + err)
+    check("uninstall.sh exits 0", rc == 0, (out + err)[-400:].strip())
+    return rc == 0
+
+
+def seed_user_file(path, text):
+    """Write text to ~/path as the user; return whether that worked."""
+    rc, out, err = guest(f"su - {USER} -s /bin/bash -c 'umask 077 && mkdir -p ~/{os.path.dirname(path)} && "
+                         f"cat > ~/{path}'", timeout=60, stdin=text.encode())
+    check(f"~/{path} seeded as the user", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    return rc == 0
+
+
+def user_file(path):
+    """Return the text of ~/path, or the error text, which equals no expected text."""
+    rc, out, err = guest(f"cat /home/{USER}/{path}", timeout=60)
+    return out if rc == 0 else f"rc={rc}, {out}{err}"
+
+
+def prepare_login_shell():
+    """Give the user the mode's login shell and a startup file with a line of their own; return whether that worked."""
+    # usermod accepts a missing shell with a warning only.
+    rc, out, err = guest(f"test -x /usr/bin/{MODE} && usermod -s /usr/bin/{MODE} {USER} && getent passwd {USER}",
+                         timeout=60)
+    ok = rc == 0 and out.strip().endswith(f":/usr/bin/{MODE}")
+    check(f"{MODE} is the login shell of {USER}", ok, f"rc={rc}, {(out + err).strip()}")
+    return ok and seed_user_file(*LOGIN_SHELLS[MODE])
+
+
+def shell_hook_checks():
+    """Check the block --setup-shell auto wrote and both reports about it; return whether the block is in place."""
+    path, seed = LOGIN_SHELLS[MODE]
+    begin, end = "# >>> lightXDM TTY1 auto-start >>>\n", "# <<< lightXDM TTY1 auto-start <<<\n"
+    text = user_file(path)
+    written = text.startswith(seed + begin) and text.endswith(end) and text.count(begin) == 1
+    check(f"--setup-shell auto wrote one block after the user's line in ~/{path}", written, repr(text))
+    _, out, err = installer_as_user("--doctor")
+    check(f"--doctor reports the {MODE} hook as ok",
+          f"Login shell auto-start: ok (/usr/bin/{MODE} via ~/{path})" in out.splitlines(), (out + err).strip())
+    _, out, err = installer_as_user("--status")
+    check(f"--status reports the {MODE} hook as managed",
+          any(line.startswith(f"Login shell: /usr/bin/{MODE} ") and line.endswith(f" managed (~/{path})")
+              for line in out.splitlines()), (out + err).strip())
+    return written
+
+
+def login_shell_check(tag):
+    # The hook execs the launcher, so the user's oldest process on tty1 still has the variable the shell exported.
+    rc, out, err = guest(f"tr '\\0' '\\n' < /proc/$(pgrep -o -u {USER} -t tty1)/environ | "
+                         f"grep -Fx LIGHTXDM_VM_LOGIN_SHELL={MODE}", timeout=60)
+    check(f"{tag}: {MODE} started the TTY1 session", rc == 0, f"rc={rc}, {(out + err).strip()}")
+
+
+def shell_removal_checks():
+    """Remove the hook, then lightXDM itself; the user's own line has to outlive both."""
+    path, seed = LOGIN_SHELLS[MODE]
+    install_as_user("--setup-shell remove", "setup-shell-remove.log", timeout=120)
+    text = user_file(path)
+    check(f"--setup-shell remove leaves only the user's line in ~/{path}", text == seed, repr(text))
+    # uninstall.sh strips the block only where it finds one, so put it back first.
+    if install_as_user("--setup-shell auto", "setup-shell-again.log", timeout=120) and uninstall_as_user():
+        text = user_file(path)
+        check(f"uninstall.sh leaves the user's line in ~/{path}", text == seed, repr(text))
 
 
 def loginmode_checks(qmp):
@@ -1045,12 +1121,18 @@ def run_vm(port_lock):
         if MODE == "lightdm":
             rc, out, err = ssh("systemctl enable lightdm.service")
             check("lightdm.service enabled before install", rc == 0, (out + err).strip())
+        if MODE in LOGIN_SHELLS and not prepare_login_shell():
+            return 0
         if FROM and not install_as_user(f"--de {FROM}", f"install-{FROM}.log"):
             return 0
         autologin = MODE in ("autologin", "loginmode", "recovery")
         install_args = f"--no-keyring --autologin --de {TARGET}" if autologin else f"--de {TARGET}"
+        if MODE in LOGIN_SHELLS:
+            install_args += " --setup-shell auto"
         if not install_as_user(install_args, "install.log"):
             return 0
+        if MODE in LOGIN_SHELLS and not shell_hook_checks():
+            return 0  # without the hook both logins would only wait for their timeouts
         if MODE == "package":
             # The package ships the templates without the executable bit; the installer sets it.
             launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
@@ -1117,11 +1199,10 @@ def run_vm(port_lock):
                 _, lines, _ = ssh("journalctl -b -q -t lightxdm -o cat | wc -l")
                 check("login2: with session-journal the session launcher writes to a journal stream",
                       stdout.startswith("socket:"), f"stdout={stdout}, lightxdm journal lines={lines.strip()}")
+        if MODE in LOGIN_SHELLS and login1_ok:
+            shell_removal_checks()
         if MODE == "lightdm":
-            rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1", timeout=600)
-            with open(os.path.join(RUN, "uninstall.log"), "w") as f:
-                f.write(out + err)
-            check("uninstall.sh exits 0", rc == 0, out[-400:])
+            uninstall_as_user()
             _, out, err = ssh("systemctl is-enabled lightdm.service")
             check("uninstall.sh re-enabled lightdm.service", out.strip() == "enabled", (out + err).strip())
             _, out, err = ssh("readlink -f /etc/systemd/system/display-manager.service")
