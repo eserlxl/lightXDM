@@ -2482,6 +2482,91 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     "--gpg-replace-pinentry'", "login1", "login2", "--setup-gpg remove"])
                 self.assertIn(b"pinentry-program /usr/bin/pinentry-tty\n", [stdin for _, stdin in guest.calls])
 
+    def _lane_fail_path(self, spec, guest, name, absent=None):
+        """Expect the check called name to be the lane's only failure and no step to hold absent; return that failure."""
+        steps, fails = self._run_lane(spec, guest)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertTrue(fails[0].startswith(f"FAIL: {spec}: {name} ("), fails)
+        with open(vmtest.RESULT, encoding="utf-8") as f:
+            self.assertRegex(f.read().splitlines()[-1], r"^DONE pass=[0-9]+ fail=1$")
+        if absent:
+            self.assertEqual([step for step in steps if absent in step], [])
+        return fails[0]
+
+    def test_lane_checks_reject_wrong_guest_answers(self):
+        seed = "export LIGHTXDM_VM_LOGIN_SHELL=zsh\n"
+        block = "# >>> lightXDM TTY1 auto-start >>>\nexec launcher\n# <<< lightXDM TTY1 auto-start <<<\n"
+        hook = "--setup-shell auto wrote one block after the user's line in ~/.zprofile"
+        plan = "--setup-gpg auto --dry-run plans the pinentry replacement"
+        planned = ("GPG configuration (gnome): would comment out 1 pinentry-program line(s) and add the managed block in "
+                   "/home/tester/.gnupg/gpg-agent.conf (/usr/bin/pinentry-gnome3, SSH support)\n")
+        for spec, answers, name in (
+            ("xfce+zsh", {"getent passwd tester": (0, "tester:x:1000:1000::/home/tester:/usr/bin/bash\n", "")},
+             "zsh is the login shell of tester"),
+            ("xfce+zsh", {"cat > ~/.zprofile'": (1, "", "Permission denied\n")}, "~/.zprofile seeded as the user"),
+            ("xfce+zsh", {"cat /home/tester/.zprofile": (0, seed + "echo between\n" + block, "")}, hook),
+            ("xfce+zsh", {"cat /home/tester/.zprofile": (0, seed + block + block, "")}, hook),
+            ("xfce+zsh", {"cat /home/tester/.zprofile": (0, seed + block + "echo later\n", "")}, hook),
+            ("xfce+zsh", {_as_user("--doctor"): (0, "Login shell auto-start: FAIL (zsh hook missing)\nDoctor: FAIL\n", "")},
+             "--doctor reports the zsh hook as ok"),
+            ("xfce+zsh", {_as_user("--status"): (0, "Login shell: /usr/bin/zsh — missing TTY1 trigger (~/.zprofile)\n", "")},
+             "--status reports the zsh hook as managed"),
+            ("xfce+gpg", {"--gpg-replace-pinentry --dry-run'": (0, "GPG configuration (gnome): existing unmanaged "
+                                                                   "pinentry-program found (leaving untouched)\n", "")}, plan),
+            ("xfce+gpg", {"--gpg-replace-pinentry --dry-run'": (1, planned, "")}, plan),
+            ("xfce+gpg", {"--gpg-replace-pinentry'": (0, "", "")},
+             "~/.gnupg/gpg-agent.conf holds the replaced line and the managed block"),
+        ):
+            with self.subTest(name=name, answers=answers):
+                guest = _shell_guest("zsh", answers) if spec == "xfce+zsh" else _gpg_guest("xfce", answers)
+                self._lane_fail_path(spec, guest, name)
+        # An uninstall.sh that empties the startup file: only the check after it may fail.
+        guest = _shell_guest("zsh")
+        write = guest.replies["cat > ~/.zprofile'"]
+        guest.answers = {"uninstall.sh": lambda cmd, stdin: write(cmd, b"")}
+        self._lane_fail_path("xfce+zsh", guest, "uninstall.sh leaves the user's line in ~/.zprofile")
+        # An uninstall.sh that leaves lightXDM's block behind.
+        self._lane_fail_path("xfce+zsh", _shell_guest("zsh", {"uninstall.sh": (0, "", "")}),
+                             "uninstall.sh leaves the user's line in ~/.zprofile")
+
+    def test_main_lane_fail_path_usermod(self):
+        guest = _shell_guest("zsh", {"usermod -s": (1, "", "usermod: cannot lock /etc/passwd\n")})
+        self._lane_fail_path("xfce+zsh", guest, "zsh is the login shell of tester", absent="install.sh")
+
+    def test_main_lane_fail_path_install(self):
+        guest = _shell_guest("fish", {"--setup-shell auto": (1, "no hook written\n", "")})
+        self._lane_fail_path("plasma+fish", guest, "install.sh --de plasma --setup-shell auto exits 0", absent="login1")
+
+    def test_main_lane_fail_path_hook_missing(self):
+        guest = _shell_guest("zsh", {"--setup-shell auto": (0, "", "")})
+        self._lane_fail_path("xfce+zsh", guest, "--setup-shell auto wrote one block after the user's line in ~/.zprofile",
+                             absent="login1")
+
+    def test_main_lane_fail_path_shell_remove(self):
+        guest = _shell_guest("fish", {"--setup-shell remove": (0, "", "")})
+        self._lane_fail_path("plasma+fish", guest,
+                             "--setup-shell remove leaves only the user's line in ~/.config/fish/config.fish")
+
+    def test_main_lane_fail_path_timeout(self):
+        guest = _shell_guest("zsh", {"uninstall.sh": subprocess.TimeoutExpired("ssh", 600)})
+        self.assertIn("timed out after", self._lane_fail_path("xfce+zsh", guest, "uninstall.sh exits 0"))
+
+    def test_main_lane_fail_path_pinentry(self):
+        guest = _gpg_guest("plasma", {"pinentry-qt --version": (
+            127, "", "/usr/bin/pinentry-qt: error while loading shared libraries: libQt6Widgets.so.6\n")})
+        self._lane_fail_path("plasma+gpg", guest, "/usr/bin/pinentry-qt starts as the user", absent="install.sh")
+
+    def test_main_lane_fail_path_dry_run_writes(self):
+        guest = _gpg_guest("xfce", {"cat /home/tester/.gnupg/gpg-agent.conf": (
+            0, "pinentry-program /usr/bin/pinentry-tty\nenable-ssh-support\n", "")})
+        # The dry run is an install.sh command too; the quote ends the real install's options.
+        self._lane_fail_path("xfce+gpg", guest, "--setup-gpg auto --dry-run leaves ~/.gnupg/gpg-agent.conf unchanged",
+                             absent="--gpg-replace-pinentry'")
+
+    def test_main_lane_fail_path_gpg_remove(self):
+        guest = _gpg_guest("xfce", {"--setup-gpg remove": (0, "", "")})
+        self._lane_fail_path("xfce+gpg", guest, "--setup-gpg remove restores the user's line in ~/.gnupg/gpg-agent.conf")
+
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
         cmds_abort = []
