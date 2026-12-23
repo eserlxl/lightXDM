@@ -320,7 +320,8 @@ lightXDM/
 Most functions of `install.sh` and `uninstall.sh` live in modules under `lib/`, one per feature area;
 `enable-autologin.sh` sources only `lib/common.sh`. The Project Structure `lib/` comment lists all
 modules. Each module has a section below whose Function and Callers columns `check_module_docs`
-(`tests/check_repo_integrity.py`) compares with the code. Only `lib/x11-startup.sh`, which renders
+(`tests/check_repo_integrity.py`) compares with the code; the two tables of the functions that stay in
+`install.sh` and `uninstall.sh` it compares by name only. Only `lib/x11-startup.sh`, which renders
 the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 
 - **What a module holds:** functions only, apart from the shared settings in `lib/common.sh`.
@@ -1357,8 +1358,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `dotfile_match_state` | `dotfile_unchanged`, `inspect_dotfile_status` (`lib/status.sh`) | None directly (calls `recorded_dotfile_sum`, and `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
 | `dotfile_unchanged` | `update_dotfile`, `doctor_check_session` (`lib/doctor.sh`), `tests/cases/diagnostics-paths.sh` | None directly (calls `dotfile_match_state`, and `home_target_parent_is_safe` in `lib/paths.sh`) |
 | `write_dotfile` | `update_dotfile`, `copy_dotfile`, `run_dotfile_updates` | None directly (calls `log` in `lib/common.sh`); writes beside the target and renames, removes the `*.lightxdm.absent` marker named in `$4` when that fails |
-| `update_dotfile` | `copy_dotfile` | None directly (calls `dotfile_installed_before`, `dotfile_unchanged`, `preserve_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` in `lib/paths.sh`, and `script_cmd`, `log` in `lib/common.sh`) |
-| `copy_dotfile` | `copy_gpg_dotfiles`, `copy_dotfiles`, `tests/cases/diagnostics-paths.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`; calls `update_dotfile`, `preserve_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
+| `update_dotfile` | `copy_dotfile` | None directly (calls `dotfile_installed_before`, `dotfile_unchanged`, `preserve_dotfile`, `write_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` in `lib/paths.sh`, and `script_cmd`, `log` in `lib/common.sh`) |
+| `copy_dotfile` | `copy_gpg_dotfiles`, `copy_dotfiles`, `tests/cases/diagnostics-paths.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | Reads `UPDATE_RUN`; calls `update_dotfile`, `preserve_dotfile`, `write_dotfile`, `record_dotfile`, `dotfile_record_file`, and `home_target_parent_is_safe`, `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `gpg_autostart_file` | `dotfile_update_targets`, `copy_dotfiles`, `run_dotfile_updates`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` and `fix_inspect_home_paths` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`, `HOME`; calls `_normalize_abs_dir_path` (`install.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_targets` | `run_dotfile_updates`, `doctor_check_dotfiles` (`lib/doctor.sh`), `run_recover` (`lib/repair.sh`) | Reads `XDG_CONFIG_HOME`; writes caller array via nameref `result` (`$1`); calls `gpg_autostart_file`, and `home_target_parent_is_safe` (`lib/paths.sh`) |
 | `gpg_helper_file` | `copy_dotfiles`, `status_collect_dotfiles` (`lib/status.sh`), `doctor_check_dotfiles` (`lib/doctor.sh`), `fix_inspect_home_dotfiles` (`lib/repair.sh`) | Reads `HOME` |
@@ -1366,7 +1367,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `copy_dotfiles` | `preview_install` and `apply_install` (`install.sh`), `run_recover` (`lib/repair.sh`), `tests/cases/install-options.sh`, `tests/cases/packages.sh`, `tests/cases/sessions.sh`, `tests/cases/state-and-owner.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/update-and-pam-only.sh` (`tests/run.sh`, `tests/cases/{install-options,login,packages,sessions,templates-and-keyring,uninstall}.sh` also override after sourcing `install.sh`) | Reads `HOME`, `SCRIPT_DIR`, `UPDATE_RUN`; calls `gpg_autostart_file`, `gpg_helper_file`, `copy_dotfile`, `copy_gpg_dotfiles`, `preserve_dotfile`, `xinitrc_template` (`lib/sessions.sh`), `check_dotfile_copyable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 | `dotfile_update_needs_preservation` | `preserve_pending_dotfile`, `run_dotfile_updates` | None directly (calls `recorded_dotfile_sum`, `_home_relpath` in `lib/paths.sh`, and `is_past_lightxdm_template` in `lib/common.sh`) |
 | `preserve_pending_dotfile` | `run_dotfile_updates` | None directly (calls `dotfile_update_needs_preservation`, `save_edited_dotfile_copy`, `home_target_parent_is_safe` and `check_dotfile_copyable` in `lib/paths.sh`, and `log` in `lib/common.sh`) |
-| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `run_install_mode` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `install_main` (`install.sh`, `--update --dotfile-updates <action> [--dry-run]`), `tests/cases/install-options.sh`, `tests/cases/update-and-pam-only.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `dotfile_update_needs_preservation`, `preserve_pending_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
+| `run_dotfile_updates` (with nested `_print_dotfile_update_diff`, `_adopt_dotfile_update`, `_dismiss_dotfile_update`) | `run_install_mode` (`install.sh`, `--dotfile-updates <action> [--dry-run]`), `install_main` (`install.sh`, `--update --dotfile-updates <action> [--dry-run]`), `tests/cases/install-options.sh`, `tests/cases/update-and-pam-only.sh` | Reads `HOME`, `EUID`; calls `gpg_autostart_file`, `dotfile_update_targets`, `dotfile_update_needs_preservation`, `preserve_pending_dotfile`, `write_dotfile`, `dotfile_record_file`, `record_dotfile`, `check_template_syntax` (`lib/sessions.sh`), `home_target_parent_is_safe`, `state_path_is_safe`, `check_dotfile_copyable`, `check_dotfile_dir_writable` (`lib/paths.sh`), `log` (`lib/common.sh`) |
 
 ### `lib/pam.sh` (PAM keyring rules, backups and GNOME TTY1 session-type configuration)
 
@@ -1936,7 +1937,7 @@ The `uninstall-` prefix keeps the rollback modules apart from the installer's `l
 - **Selective-lib sims:** seven sims in `tests/cases/options-rollback.sh` build their `lib/` file by
   file and must provide every module that `uninstall.sh` sources, or it stops at the missing source
   line. They symlink each module that they do not patch.
-  - `$unr_bak_sim`, `$upw_sim` and `$uos_sim` turn `$EUID -ne 0` into `0 -ne 0` with `sed` in
+  - `$unr_bak_sim`, `$upw_sim` and `$uos_sim` use `sed` to turn `$EUID -ne 0` into `0 -ne 0` in
     `uninstall.sh` and `lib/uninstall-home.sh`. They run on every non-root host.
   - `$uop_sim`, `$uod_sim`, `$bth_sim` and `$uopm_sim` turn `-eq 0` into `-ge 0` and `-ne 0` into
     `-lt 0` in `uninstall.sh`, `lib/common.sh` and `lib/uninstall-home.sh`. They run only on a

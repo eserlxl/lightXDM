@@ -93,6 +93,7 @@ DOC_PATH_CALL_RE = re.compile(r"""(?<![\w${-])doc_path[ \t]+["']?([\w./-]+)(?=["
 TREE_PREFIX_RE = re.compile(r"^[│├└─ ]*")
 LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
 MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
+SCRIPT_TABLE_HEADING_RE = re.compile(r"^#### Functions in `(install\.sh|uninstall\.sh)`")
 PROD_ENTRY_SCRIPTS = ("install.sh", "uninstall.sh", "enable-autologin.sh")
 PROD_MODULE_PATH_RE = re.compile(r"^(?:lib/[A-Za-z0-9_-][A-Za-z0-9_./-]*\.sh|bin/[A-Za-z0-9_-][A-Za-z0-9_./-]*)$")
 ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -102,10 +103,20 @@ DOC_LINE_CITATION_RE = re.compile(
     r"`[A-Za-z0-9_./-]*:\d+(?:-\d+)?(?:,:?\d+(?:-\d+)?)*`"
     r"|(?<![\w/.-])(?:[\w.-]+/)*[\w.-]+\.(?:sh|py|md|tsv|fish):\d+"
 )
-DOC_ANCHOR_RE = re.compile(r"`([A-Za-z_][A-Za-z0-9_-]*)`\s+\(`([A-Za-z0-9_./-]+)`[),;]")
-DOC_ANCHOR_DEF_RE = re.compile(
-    r"^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\(\)[ \t]*[{(]|^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=", re.MULTILINE
+DOC_ANCHOR_RE = re.compile(
+    r"`([A-Za-z_][A-Za-z0-9_-]*)`\s+(?:\(`([A-Za-z0-9_./-]+)`[),;]|in\s+`([A-Za-z0-9_./-]+)`)"
 )
+# What a citation may name, by the suffix of the cited file.
+DOC_ANCHOR_DEF_RES = {
+    ".sh": re.compile(
+        r"^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\(\)[ \t]*[{(]|^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=", re.MULTILINE
+    ),
+    ".py": re.compile(
+        r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+        r"|^([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]+)?=(?!=)",
+        re.MULTILINE,
+    ),
+}
 FUNC_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*[{(](.*)$")
 NESTED_FUNC_DEF_RE = re.compile(r"^[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*[{(](.*)$")
 SHELL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1435,6 +1446,19 @@ def _check_module_function_tables(
             if fn not in seen_doc_funcs:
                 errors.append(f"{MODULE_DOCS_PATH} {mod_rel} table is missing function '{fn}'")
 
+    for script in ("install.sh", "uninstall.sh"):
+        if script not in module_tables:
+            errors.append(f"{MODULE_DOCS_PATH} has no '#### Functions in `{script}`' section")
+            continue
+        # One row may name several functions.
+        listed = {fn: line_no for line_no, col1, _ in module_tables[script] for fn in BACKTICK_SPAN_RE.findall(col1)}
+        for fn, line_no in listed.items():
+            if fn not in funcs_by_file.get(script, ()):
+                errors.append(f"{MODULE_DOCS_PATH}:{line_no}: {script} table lists '{fn}', which is not defined there")
+        for fn in funcs_by_file.get(script, ()):
+            if fn not in listed:
+                errors.append(f"{MODULE_DOCS_PATH} {script} table is missing function '{fn}'")
+
 
 def check_module_docs(root: Path, errors: list[str]) -> None:
     """Check docs/development.md module lists and each module section's function/caller table."""
@@ -1479,6 +1503,12 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
         if match:
             current_module = match.group(1)
             headings.add(current_module)
+            module_tables.setdefault(current_module, [])
+            in_func_table = False
+            continue
+        match = SCRIPT_TABLE_HEADING_RE.match(line)
+        if match:
+            current_module = match.group(1)
             module_tables.setdefault(current_module, [])
             in_func_table = False
             continue
@@ -1893,9 +1923,9 @@ def check_doc_citations(root: Path, errors: list[str]) -> None:
 
     Text between DOC_DATED_OPEN_RE and DOC_DATED_CLOSE lines is a dated record that keeps its
     line numbers. Everywhere else a `path:N` or bare `:N` citation is an error, and so is a
-    `name` (`path`) anchor whose .sh path is untracked or neither defines a function `name` nor
-    assigns `name=` at the start of a line (indented nested test helpers and caller-scoped outputs
-    included).
+    `name` (`path`) or `name` in `path` anchor whose .sh or .py path is untracked or does not define
+    `name`: a shell function or a `name=` at the start of a line (indented nested test helpers and
+    caller-scoped outputs included), a Python def or class, or a top-level Python name.
     """
     doc_path = root / MODULE_DOCS_PATH
     if not doc_path.is_file():
@@ -1934,8 +1964,9 @@ def check_doc_citations(root: Path, errors: list[str]) -> None:
     text = "\n".join(live)
     defined: dict[str, set[str]] = {}
     for match in DOC_ANCHOR_RE.finditer(text):
-        name, rel = match.groups()
-        if not rel.endswith(".sh"):
+        name, rel = match[1], match[2] or match[3]
+        def_re = DOC_ANCHOR_DEF_RES.get(Path(rel).suffix)
+        if def_re is None:
             continue
         line_no = text.count("\n", 0, match.start()) + 1
         if rel not in tracked:
@@ -1943,11 +1974,11 @@ def check_doc_citations(root: Path, errors: list[str]) -> None:
             continue
         if rel not in defined:
             source = (root / rel).read_text(encoding="utf-8", errors="replace")
-            defined[rel] = {m.group(1) or m.group(2) for m in DOC_ANCHOR_DEF_RE.finditer(source)}
+            defined[rel] = {m.group(1) or m.group(2) for m in def_re.finditer(source)}
         if name not in defined[rel]:
             errors.append(
-                f"{MODULE_DOCS_PATH}:{line_no}: anchor `{name}` (`{rel}`) names no function or "
-                f"assigned variable in {rel}"
+                f"{MODULE_DOCS_PATH}:{line_no}: anchor `{name}` (`{rel}`) names no function, "
+                f"class or assigned variable in {rel}"
             )
 
 

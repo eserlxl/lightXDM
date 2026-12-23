@@ -97,6 +97,21 @@ FIXTURE_DOCS_TREE = """\
 │   └── development.md
 """
 
+# The function tables of the fixture's install.sh and uninstall.sh, which check_module_docs compares by name.
+FIXTURE_SCRIPT_TABLES = """
+#### Functions in `install.sh`
+
+| Function | Reason |
+| --- | --- |
+| `run_install_mode` / `usage` | None |
+| `run_login_mode` | None |
+| `set_machine_owner` | None |
+| `run_preflight_checks` | None |
+| `run_guided_wizard` | None |
+| `install_main` | None |
+
+#### Functions in `uninstall.sh`
+"""
 VALID_MODULE_DOCS = (
     """\
 # Development
@@ -117,6 +132,7 @@ lightXDM/
 
 ### `lib/status.sh` (extracted: installer status inspection)
 """
+    + FIXTURE_SCRIPT_TABLES
 )
 # The fixture install_main holding its check_root_rules_doc anchor; tests with their own install_main drop it.
 FIXTURE_INSTALL_MAIN = """\
@@ -1616,6 +1632,12 @@ lightXDM/
 | `dup_helper` | `uninst_run` | None |
 | `uninst_run` | `main` (`uninstall.sh`) | None |
 """
+                + FIXTURE_SCRIPT_TABLES.replace("| `install_main` |", "| `shared_printer` |\n| `install_main` |")
+                + """
+| Function | Reason |
+| --- | --- |
+| `main` | None |
+"""
             )
             doc = root / "docs" / "development.md"
             doc.write_text(valid_doc, encoding="utf-8")
@@ -1668,6 +1690,41 @@ lightXDM/
                 proc = _run_integrity(root)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("lib/uninst.sh table lists duplicate function 'uninst_run'", proc.stderr)
+
+            # The install.sh and uninstall.sh tables are compared by name, every name of a shared row included.
+            for case, old, new, expected in (
+                (
+                    "script_missing_row",
+                    "| `run_login_mode` | None |\n",
+                    "",
+                    "docs/development.md install.sh table is missing function 'run_login_mode'",
+                ),
+                (
+                    "script_missing_name",
+                    "| `run_install_mode` / `usage` |",
+                    "| `run_install_mode` |",
+                    "docs/development.md install.sh table is missing function 'usage'",
+                ),
+                (
+                    "script_extra_row",
+                    "| `main` | None |\n",
+                    "| `main` | None |\n| `gone_main` | None |\n",
+                    "uninstall.sh table lists 'gone_main', which is not defined there",
+                ),
+                (
+                    "script_table_gone",
+                    "#### Functions in `uninstall.sh`",
+                    "#### The rest of `uninstall.sh`",
+                    "docs/development.md has no '#### Functions in `uninstall.sh`' section",
+                ),
+            ):
+                with self.subTest(case=case):
+                    self.assertEqual(valid_doc.count(old), 1)
+                    doc.write_text(valid_doc.replace(old, new), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(expected, proc.stderr)
+                    self.assertEqual(proc.stderr.count("docs/development.md"), 1, proc.stderr)
 
             # Missing caller fails (even when parenthesized file qualifier stays behind).
             with self.subTest(case="missing_caller"):
@@ -2167,6 +2224,23 @@ lightXDM/
                 "`helper_a` (`uninstall.sh`).",
                 "anchor `helper_a` (`uninstall.sh`) names no function",
             ),
+            "valid citations with in": (
+                "`helper_a` in `install.sh`, `py_helper` in\n`tests/helper.py`, `PyCase` (`tests/helper.py`), "
+                "`test_row` in `tests/helper.py`, `PY_LIMIT` in `tests/helper.py` and `any_key` in `README.md`.",
+                None,
+            ),
+            "renamed function cited with in": (
+                "`gone_helper` in\n`install.sh`.",
+                "anchor `gone_helper` (`install.sh`) names no function",
+            ),
+            "renamed Python function": (
+                "`gone_helper` in `tests/helper.py`.",
+                "anchor `gone_helper` (`tests/helper.py`) names no function",
+            ),
+            "Python local variable": (
+                "`local_name` (`tests/helper.py`).",
+                "anchor `local_name` (`tests/helper.py`) names no function",
+            ),
             "file moved away": (
                 "`helper_a` (`lib/moved.sh`).",
                 "anchor `helper_a` (`lib/moved.sh`) names an untracked file",
@@ -2200,8 +2274,15 @@ lightXDM/
                         install.read_text(encoding="utf-8") + "HELPER_SETTING=1\nhelper_a() {\n  :\n}\n",
                         encoding="utf-8",
                     )
+                    (root / "tests" / "helper.py").write_text(
+                        "PY_LIMIT: int = 1\n\n\n"
+                        "def py_helper():\n    local_name = PY_LIMIT\n    return local_name\n\n\n"
+                        "class PyCase:\n    def test_row(self):\n        pass\n",
+                        encoding="utf-8",
+                    )
                     doc = root / "docs" / "development.md"
-                    doc.write_text(doc.read_text(encoding="utf-8") + f"\n{snippet}\n", encoding="utf-8")
+                    valid_doc = VALID_MODULE_DOCS.replace("| `install_main` |", "| `helper_a` |\n| `install_main` |")
+                    doc.write_text(valid_doc + f"\n{snippet}\n", encoding="utf-8")
                     proc = _run_integrity(root)
                     if expected is None:
                         self.assertEqual(proc.returncode, 0, proc.stderr)
