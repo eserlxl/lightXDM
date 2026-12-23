@@ -94,9 +94,7 @@ for script in "${scripts[@]}"; do
   if [ -f "$SCRIPT_DIR/$script" ]; then
     echo "Checking $script..."
     opts=()
-    # The sourced gpg-agent dotfiles export a command substitution in one step (SC2155).
     case "$script" in
-      dotfiles/.gpg-agent-*) opts=(-e SC2155) ;;
       # Follow the sourced lib/ modules and report their warnings in this joint run.
       install.sh | uninstall.sh | enable-autologin.sh | tests/render-xinitrc.sh) opts=(-x -a) ;;
     esac
