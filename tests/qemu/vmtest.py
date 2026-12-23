@@ -3,13 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+package> <repo> <vm-dir> <ssh-port|auto>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+package> <repo> <vm-dir> <ssh-port|auto>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
 checks the desktop session twice (the second login proves PAM unlocks an existing keyring).
 With +loginmode it boots with autologin, switches to password login and checks PAM keyring unlock,
 then switches back to autologin and boots again.
+With +fix it breaks the launcher, lightXDM's PAM lines and the display manager state after the first
+login, repairs them with install.sh --fix and proves the repair with the second login.
 With +package it copies <vm-dir>/lightxdm.pkg.tar.zst instead, installs it with pacman, sets up
 with lightxdm-install, and after the two logins runs lightxdm-update, a third login,
 sudo lightxdm-uninstall and pacman -R.
@@ -50,7 +52,7 @@ DESKTOPS = {
     "cinnamon": ("x11", ["cinnamon"], "gnome"),
     "i3": ("x11", ["i3"], "gnome"),
 }
-VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "package")
+VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "package")
 # Keys a user presses once on the first login: LXQt asks for a default window manager before it
 # runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
 FIRST_LOGIN_KEYS = {"lxqt": "\n"}
@@ -61,6 +63,15 @@ FAILING_LAUNCHER = f"""#!/bin/sh
 echo '{RECOVERY_PROBE}' >&2
 exec /nonexistent/lightxdm-recovery-probe
 """
+# The image has no display manager, so a stand-in lxdm.service plays one.
+STAND_IN_DM = ("printf '%s\\n' '[Unit]' 'Description=Stand-in display manager' '[Service]' "
+               "'ExecStart=/usr/bin/sleep infinity' '[Install]' 'Alias=display-manager.service' "
+               "> /etc/systemd/system/lxdm.service && systemctl daemon-reload && "
+               "systemctl enable lxdm.service >/dev/null 2>&1")
+# On GNOME the hand edit also removes lightXDM's session-type block.
+STRIP_LIGHTXDM = ("sed -i -E -e '/pam_(gnome_keyring|kwallet5)[.]so/d' "
+                  "-e '/lightXDM: GNOME on TTY1|pam_succeed_if[.]so quiet (tty|user)|gnome-session-type[.]conf/d' "
+                  "/etc/pam.d/login")
 
 DESKTOP = None
 REPO = None
@@ -864,6 +875,67 @@ def loginmode_checks(qmp):
         session_checks("autologin", qmp, autologin=True)
 
 
+def fix_checks():
+    """Break the launcher, the PAM lines and the display manager state, repair them with --fix; return True on success."""
+    launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
+    launcher_path = f"/home/{USER}/{launcher}"
+
+    def state():
+        _, out, _ = guest(
+            f"echo launcher=$(if [ -e {launcher_path} ]; then echo present; else echo absent; fi); "
+            "echo pam=$(grep -cE '^(auth|session) +optional +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login); "
+            "echo gnome=$(grep -c 'lightXDM: GNOME on TTY1' /etc/pam.d/login); "
+            "echo dm=$(systemctl is-enabled lxdm.service); "
+            "echo getty=$(systemctl is-enabled getty@tty1.service); "
+            "echo sha256=$(sha256sum < /etc/pam.d/login)", timeout=60)
+        return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+    rc, out, err = guest(f"rm -f {launcher_path} && {STRIP_LIGHTXDM} && {STAND_IN_DM}", timeout=60)
+    broken = state()
+    ok = rc == 0 and {"launcher": "absent", "pam": "0", "gnome": "0", "dm": "enabled"}.items() <= broken.items()
+    check("fix: launcher, PAM lines and display manager are broken on purpose", ok,
+          f"rc={rc}, {broken}, {(out + err).strip()}")
+    if not ok:
+        return False
+
+    faults = {"Session launcher", "PAM keyring", "Display managers"}
+    if TARGET == "gnome":
+        faults.add("PAM GNOME session type")
+    unhealthy, failed, detail = doctor_failures()
+    ok = unhealthy and faults <= failed
+    check("fix: --doctor --json names every fault", ok, f"missing {sorted(faults - failed)}; {detail}")
+    if not ok:
+        return False
+
+    rc, out, err = installer_as_user("--fix --dry-run")
+    after = state()
+    ok = rc == 0 and f"Fix plan for de={TARGET}" in out and after == broken
+    check("fix: --fix --dry-run prints the plan and changes nothing", ok,
+          f"rc={rc}, before {broken}, after {after}, {(out + err).strip()}")
+    if not ok:
+        return False
+
+    rc, out, err = installer_as_user("--fix --non-interactive", timeout=600)
+    with open(os.path.join(RUN, "fix.log"), "w") as f:
+        f.write(out + err)
+    summary = (out.strip().splitlines() or ["no output"])[-1]
+    ok = rc == 0 and summary.startswith("Doctor: PASS")
+    check("fix: --fix --non-interactive ends with Doctor: PASS", ok, f"rc={rc}, {summary}, {err[-400:].strip()}")
+    if not ok:
+        return False
+
+    # The stand-in unit stays, disabled: a recorded, disabled display manager is the normal state after lightXDM
+    # takes over, and login2 checks it through --doctor.
+    repaired = {"launcher": "present", "pam": "2", "gnome": "1" if TARGET == "gnome" else "0",
+                "dm": "disabled", "getty": "enabled"}
+    after = state()
+    rc, out, err = guest(f"cmp /home/{USER}/lightXDM/dotfiles/{launcher}-{TARGET} {launcher_path} && "
+                         "grep -Fx lxdm.service /etc/lightxdm/disabled-display-managers", timeout=60)
+    ok = rc == 0 and repaired.items() <= after.items()
+    check("fix: launcher, PAM lines and display manager are repaired", ok, f"rc={rc}, {after}, {(out + err).strip()}")
+    return ok
+
+
 def stop(signum, _frame):
     # QEMU runs in its own session. Raise into the driver's shutdown handler.
     raise RuntimeError(f"stopped by signal {signum}")
@@ -1026,7 +1098,7 @@ def run_vm(port_lock):
                 lock_keyring("relogin")
             if login1_ok and relogin(qmp, "relogin"):
                 session_checks("relogin", qmp)
-        elif login1_ok:
+        elif login1_ok and (MODE != "fix" or fix_checks()):
             rc, out, err = ssh(f"su - {USER} -c 'mkdir -p ~/.config/lightxdm && : > ~/.config/lightxdm/session-journal'")
             check("session-journal marker created as the user", rc == 0, (out + err).strip())
             if reboot_and_login(qmp, "login2", autologin=autologin):
@@ -1052,15 +1124,10 @@ def run_vm(port_lock):
         if MODE == "package" and login1_ok:
             # lightxdm-update leaves what the user changed: an edited session file stays (the current
             # template goes beside it as *.lightxdm-new) and a display manager enabled again stays enabled.
-            # The image has no display manager, so a stand-in lxdm.service plays one.
             session = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
             session_path = f"/home/{USER}/{session}"
             template = f"/usr/share/lightxdm/dotfiles/{session}-{TARGET}"
-            stand_in_dm = ("printf '%s\\n' '[Unit]' 'Description=Stand-in display manager' '[Service]' "
-                           "'ExecStart=/usr/bin/sleep infinity' '[Install]' 'Alias=display-manager.service' "
-                           "> /etc/systemd/system/lxdm.service && systemctl daemon-reload && "
-                           "systemctl enable lxdm.service >/dev/null 2>&1")
-            rc, before, err = ssh(f"echo '# a line the user wrote' >> {session_path} && {stand_in_dm} && "
+            rc, before, err = ssh(f"echo '# a line the user wrote' >> {session_path} && {STAND_IN_DM} && "
                                   f"sha256sum < {session_path}")
             session_sum = before.strip()
             check(f"edited ~/{session} by hand and enabled a display manager again", rc == 0, (before + err).strip())
@@ -1080,12 +1147,8 @@ def run_vm(port_lock):
             check("removed the stand-in display manager before the next login", rc == 0, (out + err).strip())
             # Removing only lightXDM's lines by hand brings back the file util-linux ships, which pacman calls
             # unmodified, just as after a .pacnew merge; --update must still leave the user's removal alone.
-            # On GNOME the hand edit also removes lightXDM's session-type block.
-            strip_lightxdm = ("sed -i -E -e '/pam_(gnome_keyring|kwallet5)[.]so/d' "
-                              "-e '/lightXDM: GNOME on TTY1|pam_succeed_if[.]so quiet (tty|user)|gnome-session-type[.]conf/d' "
-                              "/etc/pam.d/login")
             login_stock = "LC_ALL=C pacman -Qii util-linux | grep -F '/etc/pam.d/login [unmodified]'"
-            rc, out, err = ssh(f"{strip_lightxdm} && {login_stock}")
+            rc, out, err = ssh(f"{STRIP_LIGHTXDM} && {login_stock}")
             check("removing lightXDM's lines by hand leaves /etc/pam.d/login as util-linux ships it", rc == 0,
                   (out + err).strip())
             for attempt in ("hand-edit", "hand-edit-after-merge"):
@@ -1148,7 +1211,7 @@ def run_vm(port_lock):
                 rc, out, err = ssh("test -s /etc/lightxdm/pam-login-base")
                 check("lightxdm-update recorded the version the .pacnew merge brought", rc == 0, (out + err).strip())
                 # Removing lightXDM's lines by hand after the merge brings back the merged version: still the user's.
-                rc, out, err = ssh(f"{strip_lightxdm} && {login_stock}")
+                rc, out, err = ssh(f"{STRIP_LIGHTXDM} && {login_stock}")
                 check("removing lightXDM's lines after the merge leaves the merged version", rc == 0,
                       (out + err).strip())
             if reboot_and_login(qmp, "login3"):

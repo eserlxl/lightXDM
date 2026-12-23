@@ -217,7 +217,7 @@ def _recovery_guest(answers=None):
                 (f"{checksum}  -\n" if checksum else ""), "" if checksum else "No such file or directory\n")
 
     def recover(cmd, stdin):
-        state.pop(".wayland-session")
+        state.pop(".wayland-session", None)
         state.update({"marker": False, launcher: "template"})
         return (0, "", f"=> Removed auto-start pause marker {marker}\n=> Home recovery complete for {desktop}.\n")
 
@@ -260,6 +260,58 @@ def _recovery_guest(answers=None):
             0, f"Recovering lightXDM home session for de={desktop} (dry run; no files changed)\n", ""),
         "cmp /home/tester/lightXDM/dotfiles/": compare_launcher,
         f"su - tester -c ': > {marker}'": pause,
+    }, answers)
+    guest.state = state
+    return guest
+
+
+def _fix_guest(desktop, answers=None):
+    """Return the stand-in guest of run_vm() with fix_checks() for desktop; answers replace single replies.
+
+    Its attribute state holds what the state read prints, plus whether --fix recorded the display manager.
+    """
+    # vmtest.main() sets vmtest.TARGET only after this stand-in exists.
+    launcher = ".wayland-session" if vmtest.DESKTOPS[desktop][0] == "wayland" else ".xinitrc"
+    gnome = "1" if desktop == "gnome" else "0"
+    state = {"launcher": "present", "pam": "2", "gnome": gnome, "dm": "not-found", "getty": "enabled",
+             "sha256": "installed  -", "recorded": False}
+
+    def break_setup(cmd, stdin):
+        state["launcher"] = "absent"
+        if vmtest.STRIP_LIGHTXDM in cmd:
+            state.update(pam="0", gnome="0", sha256="stripped  -")
+        if vmtest.STAND_IN_DM in cmd:
+            state["dm"] = "enabled"
+        return (0, "", "")
+
+    def read_state(cmd, stdin):
+        return (0, "".join(f"{key}={value}\n" for key, value in state.items() if f"echo {key}=" in cmd), "")
+
+    def doctor(cmd, stdin):
+        faults = (("Session launcher", state["launcher"] == "absent"), ("PAM keyring", state["pam"] == "0"),
+                  ("Display managers", state["dm"] == "enabled"),
+                  ("PAM GNOME session type", desktop == "gnome" and state["gnome"] == "0"))
+        return _failed_doctor(desktop, *(name for name, found in faults if found))
+
+    def fix(cmd, stdin):
+        state.update(launcher="present", pam="2", gnome=gnome, dm="disabled", sha256="installed  -", recorded=True)
+        return (0, "Session launcher: ok\nDoctor: PASS\n", "=> Home recovery complete.\n")
+
+    guest = _LaneGuest({
+        _as_user(f"--de {desktop}"): (0, "", ""),
+        "journalctl -b -q -t lightxdm -o cat | wc -l": (0, "1\n", ""),
+        "journalctl -b -q -t lightxdm -o cat": (0, "", ""),
+        ": > ~/.config/lightxdm/session-journal": (0, "", ""),
+        "systemctl poweroff": (0, "", ""),
+        f"rm -f /home/tester/{launcher} && ": break_setup,
+        "echo sha256=": read_state,
+        _as_user("--doctor --json"): doctor,
+        _as_user("--fix --dry-run"): (0, f"Fix plan for de={desktop} (dry run; no files changed):\n", ""),
+        _as_user("--fix --non-interactive"): fix,
+        f"cmp /home/tester/lightXDM/dotfiles/{launcher}-{desktop} /home/tester/{launcher} && "
+        "grep -Fx lxdm.service /etc/lightxdm/disabled-display-managers":
+            lambda cmd, stdin: (0, "lxdm.service\n", "") if state["launcher"] == "present" and state["recorded"]
+            else (1, "", ""),
     }, answers)
     guest.state = state
     return guest
@@ -347,7 +399,7 @@ class SpecAndArgParsingTests(unittest.TestCase):
 
     def test_parse_spec_upgrade_and_modes(self):
         self.assertEqual(vmtest.parse_spec("xfce:plasma"), ("xfce", "plasma", ""))
-        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "package"):
+        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "package"):
             with self.subTest(mode=mode):
                 self.assertEqual(vmtest.parse_spec(f"plasma+{mode}"), (None, "plasma", mode))
                 self.assertEqual(vmtest.parse_spec(f"xfce:plasma+{mode}"), ("xfce", "plasma", mode))
@@ -449,7 +501,7 @@ class RegistryParityTests(unittest.TestCase):
         sh_desktops = self._parse_qemu_arch_case("is_desktop")
         sh_modes = self._parse_qemu_arch_case("is_mode")
         self.assertEqual(len(sh_desktops), 9)
-        self.assertEqual(len(sh_modes), 6)
+        self.assertEqual(len(sh_modes), 7)
         self.assertEqual(set(vmtest.DESKTOPS.keys()), sh_desktops)
         self.assertEqual({m for m in vmtest.VALID_MODES if m}, sh_modes)
 
@@ -1911,6 +1963,39 @@ class MainModeOrchestrationTests(unittest.TestCase):
             f.write("ssh-ed25519 AAAATESTKEY\n")
         self.port = "2231"
         _stub_host_ports(self)
+
+    def _run_lane(self, spec, guest):
+        """Run vmtest.main() for spec on guest; return the ordered steps (commands and login tags) and the FAIL results."""
+        def login(qmp, tag, *, autologin=False):
+            guest.calls.append((tag, None))
+            return True
+
+        with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
+                mock.patch("vmtest.Qmp"), \
+                mock.patch("vmtest.wait_ssh", return_value=True), \
+                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
+                mock.patch("vmtest.ssh", guest), \
+                mock.patch("vmtest.reboot_and_login", side_effect=login), \
+                mock.patch("vmtest.session_checks"), \
+                mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[1]"]), \
+                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
+            self.assertEqual(vmtest.main([spec, self.repo_dir, self.vm_dir, self.port]), 0)
+        steps = [step for step, _ in guest.calls]
+        self.assertIn("systemctl poweroff", steps)
+        return steps, [r for r in vmtest.results if r.startswith("FAIL:")]
+
+    def test_main_fix_mode_repairs_drift_between_the_two_logins(self):
+        for desktop, launcher in (("gnome", ".wayland-session"), ("xfce", ".xinitrc")):
+            with self.subTest(desktop=desktop):
+                steps, fails = self._run_lane(f"{desktop}+fix", _fix_guest(desktop))
+                self.assertEqual(fails, [])
+                left_out = ("echo sha256=", "cmp /home/", "journalctl ", "/session-journal", "systemctl poweroff")
+                self.assertEqual([step for step in steps if not any(part in step for part in left_out)], [
+                    _as_user(f"--de {desktop}") + " 2>&1", "login1",
+                    f"rm -f /home/tester/{launcher} && {vmtest.STRIP_LIGHTXDM} && {vmtest.STAND_IN_DM}",
+                    _as_user("--doctor --json"), _as_user("--fix --dry-run"), _as_user("--fix --non-interactive"),
+                    "login2",
+                ])
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})

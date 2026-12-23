@@ -13,7 +13,7 @@ JOBS="${LIGHTXDM_VM_JOBS:-2}"
 
 usage() {
   cat <<EOF
-Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|package) ...]   (default: plasma xfce)
+Usage: bash $0 [-h|--help] [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|package) ...]   (default: plasma xfce)
 
 Builds an Arch Linux VM image in Docker (once per package set), then for each desktop boots a
 VM, runs install.sh --de <desktop> as a test user, reboots, types the password at the TTY1
@@ -24,6 +24,7 @@ An argument <desktop>+loginmode boots with autologin, switches to password login
 An argument <desktop>+lightdm checks that install.sh disables LightDM and uninstall.sh restores it after both logins.
 An argument <desktop>+relogin logs out and back in on TTY1 in the same boot instead of rebooting for the second login.
 An argument <desktop>+recovery installs with autologin, makes the session crash at once, and checks that TTY1 auto-start pauses, the TTY1 shell works and a repaired launcher starts the desktop.
+An argument <desktop>+fix breaks the launcher, the PAM lines and the display manager state after the first login, repairs them with install.sh --fix and checks the second login.
 An argument <desktop>+package builds the lightxdm package from the tracked files with aurgen (in a temporary
 clone, so aur/ stays untouched; needs aurgen and makepkg), installs it with pacman, sets up with
 lightxdm-install, checks both logins, runs lightxdm-update and a third login, then sudo
@@ -50,7 +51,7 @@ is_desktop() {
 
 is_mode() {
   case "$1" in
-    autologin | loginmode | lightdm | relogin | recovery | package) return 0 ;;
+    autologin | loginmode | lightdm | relogin | recovery | fix | package) return 0 ;;
     *) return 1 ;;
   esac
 }

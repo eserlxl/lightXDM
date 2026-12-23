@@ -2775,7 +2775,7 @@ fi
 
 qemu_spec_ok=1
 qemu_spec_report=""
-for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery; do
+for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery xfce:plasma+fix; do
   set +e
   spec_out="$("${strict_int_env[@]}" bash "$REPO_ROOT/tests/qemu-arch.sh" "$valid_spec" 2>&1)"
   spec_rc=$?
