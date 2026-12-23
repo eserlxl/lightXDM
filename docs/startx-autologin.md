@@ -19,7 +19,7 @@ GNOME also needs the installer's [session-type PAM block](installation.md#gnome-
 - **systemd-homed accounts:** An account whose home directory is managed by `systemd-homed` (using LUKS or fscrypt storage) requires a password at login to unlock the home directory. Passwordless TTY1 autologin boots to a failed login because `pam_systemd_home` cannot activate an encrypted home without a password; keep password login on TTY1 for homed accounts so the password unlocks both the home directory and keyring. `enable-autologin.sh` and `install.sh --preflight` warn when the target account is managed by systemd-homed.
 
 ## zsh and fish users
-The installer writes `~/.bash_profile` by default. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
+The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a compositor on TTY1 (`exec sway`, `exec uwsm start ...`), because it runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
 bash install.sh --setup-shell remove   # strip lightXDM's managed zsh/fish blocks without uninstalling (supports --dry-run, no sudo)
