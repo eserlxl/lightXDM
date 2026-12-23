@@ -129,7 +129,9 @@ Hand-kept places to check when adding an install option:
   option's line to the "Options" text that `--help` prints. The completion scripts and the
   `docs/cli-reference.md` coverage row take the option list from that text, and
   `tests/cases/completions.sh` fails with `missing --<option>` until the line is there. Add the
-  option to the `usage` string that many option errors print, too; no test compares that one.
+  option to the `usage` string that many option errors print, too; `tests/cases/cli.sh` fails with
+  `missing --<option>` until that text names every long option of the parser except the deprecated
+  `--no-polkit-rule`.
 - **`--pam-only` refusal text** — `pam_only` block in `run_install_mode` (`install.sh`): keep the
   hand-listed disallowed options in its `log` refusal message aligned with its `only_options_seen`
   allowlist. Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`),

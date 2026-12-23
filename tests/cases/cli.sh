@@ -1246,6 +1246,27 @@ else
   fail "docs/installation.md option coverage (options=${#cli_ref_help_opts[@]}, missing: ${inst_guide_missing[*]})"
 fi
 
+# The one-line usage text that option errors print names every long option, except the deprecated --no-polkit-rule.
+usage_report=""
+set +e
+usage_out="$(bash "$REPO_ROOT/install.sh" --no-such-option 2>&1)"
+usage_rc=$?
+set -e
+[[ $usage_rc -eq 1 ]] || usage_report+=" [--no-such-option rc=$usage_rc]"
+usage_words="$(sed -n '/^Usage: /p' <<<"$usage_out" | LC_ALL=C tr -cs 'A-Za-z0-9-' '\n')"
+mapfile -t usage_opts < <(install_option_specs | sed -nE '/^--no-polkit-rule$/d; s/^(--[^ ]+).*/\1/p')
+if (( ${#usage_opts[@]} < 30 )); then
+  usage_report+=" [extracted only ${#usage_opts[@]} options from parse_install_args]"
+fi
+for usage_opt in "${usage_opts[@]}"; do
+  grep -Fxq -- "$usage_opt" <<<"$usage_words" || usage_report+=" [missing $usage_opt]"
+done
+if [[ -z "$usage_report" ]]; then
+  pass "install.sh usage text names all ${#usage_opts[@]} long options"
+else
+  fail "install.sh usage text option coverage:$usage_report"
+fi
+
 # docs/installation.md's launcher table matches --help for lightxdm-update, lightxdm-uninstall, and lightxdm-autologin.
 inst_tbl_doc="$REPO_ROOT/docs/installation.md"
 inst_tbl_report=""
