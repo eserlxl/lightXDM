@@ -1052,6 +1052,83 @@ else
   fail "install.sh --setup-shell remove:$ss_rm_report"
 fi
 
+# A hook written before XDG_STATE_HOME was set stands only in the default folder's record: --update refreshes it, and
+# remove strips it together with that entry.
+reset_setup_shell_fixture
+ss_def_report=""
+ss_def_state="$setup_shell_home/.local/state"
+ss_def_rec="$ss_def_state/lightxdm/installed-shell-hooks"
+ss_def_zsh="$setup_shell_home/.config/zsh/.zprofile"
+mkdir -p "${ss_def_zsh%/*}"
+printf '# keep custom zsh\n' >"$ss_def_zsh"
+SETUP_SHELL_STATE="$ss_def_state" ZDOTDIR="${ss_def_zsh%/*}" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 ||
+  ss_def_report+=" setup;"
+printf '%s\n' other/config.fish ../escape >>"$ss_def_rec"
+cp -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.current"
+grep -Fxv -- "$ss_block_note" "$setup_shell_dir/def_zsh.current" >"$ss_def_zsh" || ss_def_report+=" no-note;"
+cp -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.old"
+ss_def_update() (
+  export HOME="$setup_shell_home" XDG_STATE_HOME="$setup_shell_state" PATH="$setup_shell_bin:/usr/bin:/bin"
+  unset ZDOTDIR XDG_CONFIG_HOME SUDO_USER
+  refresh_managed_shell_hooks_on_update "$1" 2>&1
+)
+ss_def_out="$(ss_def_update 1)" || ss_def_report+=" update-dry-rc;"
+[[ "$ss_def_out" == *"Shell hook (zsh): would update managed block in $ss_def_zsh"* &&
+  "$ss_def_out" == *"WARNING: Ignoring unsafe shell hook record entry in $ss_def_rec: ../escape"* ]] &&
+  cmp -s -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.old" || ss_def_report+=" update-dry out=[$ss_def_out];"
+ss_def_out="$(ss_def_update 0)" || ss_def_report+=" update-rc;"
+[[ "$ss_def_out" == *"Updated lightXDM shell hook (zsh) in $ss_def_zsh."* ]] &&
+  cmp -s -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.current" || ss_def_report+=" update out=[$ss_def_out];"
+if [[ -z "$ss_def_report" ]]; then
+  pass "--update refreshes a shell hook that only the default state folder recorded"
+else
+  fail "--update with a shell hook in the default state folder's record:$ss_def_report"
+fi
+
+# The refresh recorded the hook in the selected folder too: take that away for the case without an update.
+rm -f -- "$setup_shell_state/lightxdm/installed-shell-hooks"
+ss_def_report=""
+ss_def_sums="$(sha256sum -- "$ss_def_zsh" "$ss_def_rec")"
+ss_def_rc=0
+ss_def_out="$(run_setup_shell_cmd --setup-shell remove --dry-run 2>&1)" || ss_def_rc=$?
+[[ $ss_def_rc -eq 0 && "$ss_def_out" == *"would remove managed lightXDM block from $ss_def_zsh"* &&
+  "$ss_def_out" == *"would drop removed entries from $ss_def_rec"* &&
+  "$(sha256sum -- "$ss_def_zsh" "$ss_def_rec")" == "$ss_def_sums" ]] || ss_def_report+=" dry rc=$ss_def_rc out=[$ss_def_out];"
+# A record there that cannot be trusted stops the removal, as one in the selected folder does.
+mv -- "$ss_def_rec" "$setup_shell_dir/def_rec"
+ln -s -- "$setup_shell_dir/def_rec" "$ss_def_rec"
+ss_def_rc=0
+ss_def_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_def_rc=$?
+[[ $ss_def_rc -eq 1 && "$ss_def_out" == *"Refusing symlinked shell hook record: $ss_def_rec"* ]] &&
+  cmp -s -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.current" || ss_def_report+=" sym-rec rc=$ss_def_rc out=[$ss_def_out];"
+mv -Tf -- "$setup_shell_dir/def_rec" "$ss_def_rec"
+if [[ $EUID -ne 0 ]]; then
+  chmod 555 "${ss_def_rec%/*}"
+  ss_def_rc=0
+  ss_def_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_def_rc=$?
+  chmod 755 "${ss_def_rec%/*}"
+  [[ $ss_def_rc -eq 1 && "$ss_def_out" == *"Cannot search or write ${ss_def_rec%/*} for $ss_def_rec"* ]] &&
+    cmp -s -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.current" || ss_def_report+=" ro-rec rc=$ss_def_rc out=[$ss_def_out];"
+fi
+ss_def_rc=0
+ss_def_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_def_rc=$?
+[[ $ss_def_rc -eq 0 && "$(cat -- "$ss_def_zsh")" == '# keep custom zsh' &&
+  "$(cat -- "$ss_def_rec")" == $'other/config.fish\n../escape' ]] || ss_def_report+=" live rc=$ss_def_rc out=[$ss_def_out];"
+# Without a record behind it, a symlinked default folder is only the reason for setting XDG_STATE_HOME.
+rm -r -- "$ss_def_state"
+mkdir -p "$setup_shell_dir/def_state"
+ln -s -- "$setup_shell_dir/def_state" "$ss_def_state"
+run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_def_report+=" setup-default;"
+ss_def_rc=0
+ss_def_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_def_rc=$?
+[[ $ss_def_rc -eq 0 && ! -e "$setup_shell_home/.zprofile" && "$ss_def_out" != *symlink* ]] ||
+  ss_def_report+=" sym-state rc=$ss_def_rc out=[$ss_def_out];"
+if [[ -z "$ss_def_report" ]]; then
+  pass "install.sh --setup-shell remove finds a hook that only the default state folder recorded and drops that entry"
+else
+  fail "install.sh --setup-shell remove with the default state folder's record:$ss_def_report"
+fi
+
 # Unsearchable (000) and read-only (555) parent directories are caught before sudo or file edits
 if [[ $EUID -ne 0 ]]; then
   ss_perm_home="$TMP_DIR/ss_perm_home"

@@ -47,6 +47,56 @@ shell_hook_record_file() {
   user_state_file installed-shell-hooks
 }
 
+# Set array $1 to the records that can name a hook: the selected state folder's and, when that is another file, the
+# default folder's, the only one that knows a hook written before XDG_STATE_HOME was set.
+shell_hook_record_files() {
+  local -n _files="$1"
+  local default_file
+  _files=("$(shell_hook_record_file)")
+  default_file="$(XDG_STATE_HOME="" shell_hook_record_file)"
+  [[ "${_files[0]}" == "$default_file" || "${_files[0]}" -ef "$default_file" ]] || _files+=("$default_file")
+}
+
+# Call function $2 with each safe path in shell hook record $1 and the arguments after $3. A record lightXDM cannot
+# trust or read fails; with $3 = update it is skipped with a warning.
+_read_shell_hook_record() {
+  local file="$1" add="$2" warn="" issue="" parent_rc=0 line
+  [[ "$3" != update ]] || warn="WARNING: "
+  shift 3
+  state_path_is_safe "$file" || parent_rc=$?
+  # A symlinked ~/.local/state can be the reason why XDG_STATE_HOME is set: it matters only when a record is there.
+  if [[ $parent_rc -ne 0 && ! -e "$file" && ! -L "$file" && "$file" != "$(shell_hook_record_file)" ]]; then
+    return 0
+  elif [[ $parent_rc -eq 1 ]]; then
+    issue="$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$file"), then re-run."
+  elif [[ $parent_rc -eq 2 ]]; then
+    issue="$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
+  elif [[ -z "$warn" ]] && ! check_dotfile_dir_writable "$file" search; then
+    return 1
+  elif [[ -L "$file" ]]; then
+    issue="Refusing symlinked shell hook record: $file${warn:+ (skipped)}"
+  elif [[ ! -e "$file" ]]; then
+    return 0
+  elif [[ ! -f "$file" ]]; then
+    issue="Refusing non-regular shell hook record: $file${warn:+ (skipped)}"
+  elif [[ ! -r "$file" ]]; then
+    issue="Cannot read shell hook record: $file${warn:+ (skipped)}"
+  fi
+  if [[ -n "$issue" ]]; then
+    log "$warn$issue"
+    [[ -n "$warn" ]]
+    return
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    if ! _is_safe_shell_hook_relpath "$line"; then
+      log "WARNING: Ignoring unsafe shell hook record entry in ${file}: $line"
+      continue
+    fi
+    "$add" "$line" "$@"
+  done <"$file"
+}
+
 record_shell_hook() {
   local rel="$1" file dir line tmp="" parent_rc=0 LC_ALL=C
   local -a lines=() kept=()
@@ -91,11 +141,12 @@ record_shell_hook_or_warn() {
   fi
 }
 
+# Drop the paths after $1 from shell hook record $1.
 unrecord_shell_hooks() {
-  local file dir line drop_rel match=0 changed=0 tmp="" parent_rc=0 LC_ALL=C
+  local file="$1" dir line drop_rel match=0 changed=0 tmp="" parent_rc=0 LC_ALL=C
   local -a kept=()
+  shift
   [[ $# -gt 0 ]] || return 0
-  file="$(shell_hook_record_file)"
   [[ -e "$file" || -L "$file" ]] || return 0
   dir="${file%/*}"
   state_path_is_safe "$file" || parent_rc=$?
@@ -343,12 +394,10 @@ _is_safe_shell_hook_relpath() {
 }
 
 # Collect candidate HOME-relative shell hook paths for --setup-shell remove into caller-scoped
-# _SHELL_HOOK_REMOVE_RELS, _SHELL_HOOK_REMOVE_RECORD_FILE, and _SHELL_HOOK_REMOVE_RECORD_PRESENT.
+# _SHELL_HOOK_REMOVE_RELS, and the records they can stand in into _SHELL_HOOK_REMOVE_RECORD_FILES.
 _collect_shell_hook_remove_candidates() {
-  local home="${HOME%/}" env_rel="" rec_file="" rec_parent_rc=0 rec_line=""
+  local home="${HOME%/}" env_rel="" rec_file=""
   _SHELL_HOOK_REMOVE_RELS=()
-  _SHELL_HOOK_REMOVE_RECORD_FILE=""
-  _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
 
   if [[ -z "${HOME:-}" ]]; then
     log "HOME is unset; cannot locate shell configuration file."
@@ -387,43 +436,16 @@ _collect_shell_hook_remove_candidates() {
     log "WARNING: Ignoring unsafe or out-of-HOME XDG_CONFIG_HOME ($XDG_CONFIG_HOME) during --setup-shell remove."
   fi
 
-  rec_file="$(shell_hook_record_file)"
-  _SHELL_HOOK_REMOVE_RECORD_FILE="$rec_file"
-  state_path_is_safe "$rec_file" || rec_parent_rc=$?
-  if [[ $rec_parent_rc -eq 1 ]]; then
-    log "$PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$rec_file"), then re-run."
-    return 1
-  elif [[ $rec_parent_rc -eq 2 ]]; then
-    log "$PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
-    return 1
-  fi
-  check_dotfile_dir_writable "$rec_file" search || return 1
-  if [[ -e "$rec_file" || -L "$rec_file" ]]; then
-    if [[ -L "$rec_file" ]]; then
-      log "Refusing symlinked shell hook record: $rec_file"
-      return 1
-    elif [[ ! -f "$rec_file" ]]; then
-      log "Refusing non-regular shell hook record: $rec_file"
-      return 1
-    elif [[ ! -r "$rec_file" ]]; then
-      log "Cannot read shell hook record: $rec_file"
-      return 1
-    fi
-    _SHELL_HOOK_REMOVE_RECORD_PRESENT=1
-    while IFS= read -r rec_line || [[ -n "$rec_line" ]]; do
-      [[ -n "$rec_line" ]] || continue
-      if ! _is_safe_shell_hook_relpath "$rec_line"; then
-        log "WARNING: Ignoring unsafe shell hook record entry in ${rec_file}: $rec_line"
-        continue
-      fi
-      _add_remove_hook_candidate "$rec_line"
-    done <"$rec_file"
-  fi
+  shell_hook_record_files _SHELL_HOOK_REMOVE_RECORD_FILES
+  for rec_file in "${_SHELL_HOOK_REMOVE_RECORD_FILES[@]}"; do
+    _read_shell_hook_record "$rec_file" _add_remove_hook_candidate remove || return 1
+  done
   return 0
 }
 
 _validate_shell_hook_remove_candidates() {
-  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_needs_write=0 probe=""
+  local preview="${1:-0}" home="${HOME%/}" rel="" target="" marker_rc=0 rec_file="" probe=""
+  local -A rec_needs_write=()
   [[ -n "$home" ]] || home="/"
   for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
     [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
@@ -446,16 +468,15 @@ _validate_shell_hook_remove_candidates() {
       fi
       if [[ $marker_rc -eq 2 && $preview -eq 0 ]]; then
         check_shell_hook_path_safe "$rel" 0 || return 1
-        if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]] &&
-          grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
-          rec_needs_write=1
-        fi
+        for rec_file in "${_SHELL_HOOK_REMOVE_RECORD_FILES[@]}"; do
+          ! grep -Fxq -- "$rel" "$rec_file" 2>/dev/null || rec_needs_write["$rec_file"]=1
+        done
       fi
     fi
   done
-  if [[ $preview -eq 0 && $rec_needs_write -eq 1 ]]; then
-    check_dotfile_dir_writable "$_SHELL_HOOK_REMOVE_RECORD_FILE" || return 1
-  fi
+  for rec_file in "${!rec_needs_write[@]}"; do
+    check_dotfile_dir_writable "$rec_file" || return 1
+  done
   return 0
 }
 
@@ -466,8 +487,7 @@ validate_setup_shell() {
     return 0
   fi
   if [[ "$resolved" == "remove" ]]; then
-    local -a _SHELL_HOOK_REMOVE_RELS=()
-    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    local -a _SHELL_HOOK_REMOVE_RELS=() _SHELL_HOOK_REMOVE_RECORD_FILES=()
     _collect_shell_hook_remove_candidates || return 1
     _validate_shell_hook_remove_candidates "$preview" || return 1
     return 0
@@ -583,31 +603,11 @@ refresh_managed_shell_hooks_on_update() {
     _add_update_hook_candidate "$env_rel" "fish" "$is_act"
   fi
 
-  local rec_file="" rec_parent_rc=0 rec_line=""
-  rec_file="$(shell_hook_record_file)"
-  state_path_is_safe "$rec_file" || rec_parent_rc=$?
-  if [[ $rec_parent_rc -eq 1 ]]; then
-    log "WARNING: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$rec_file"), then re-run."
-  elif [[ $rec_parent_rc -eq 2 ]]; then
-    log "WARNING: $PATH_ISSUE_AT is not a directory; make it a real directory, then re-run."
-  elif [[ -L "$rec_file" ]]; then
-    log "WARNING: Refusing symlinked shell hook record $rec_file; skipping custom shell hook update lookup."
-  elif [[ -f "$rec_file" ]]; then
-    if [[ ! -r "$rec_file" ]]; then
-      log "WARNING: Cannot read $rec_file; skipping custom shell hook update lookup."
-    else
-      while IFS= read -r rec_line || [[ -n "$rec_line" ]]; do
-        [[ -n "$rec_line" ]] || continue
-        if ! _is_safe_shell_hook_relpath "$rec_line"; then
-          log "WARNING: Ignoring unsafe shell hook record entry in ${rec_file}: $rec_line"
-          continue
-        fi
-        _add_update_hook_candidate "$rec_line" "" 1
-      done <"$rec_file"
-    fi
-  elif [[ -e "$rec_file" ]]; then
-    log "WARNING: Ignoring non-regular shell hook record $rec_file."
-  fi
+  local rec_file="" rec_files=()
+  shell_hook_record_files rec_files
+  for rec_file in "${rec_files[@]}"; do
+    _read_shell_hook_record "$rec_file" _add_update_hook_candidate update "" 1
+  done
 
   local idx=0 rel="" target="" hint="" explicit=0 parent_bad="" dir_seg="" check_dir="" parent_acc=""
   local -a dir_segs=()
@@ -757,12 +757,11 @@ apply_shell_hook() {
   fi
 
   if [[ "$resolved" == "remove" ]]; then
-    local -a _SHELL_HOOK_REMOVE_RELS=() removed_rels=()
-    local _SHELL_HOOK_REMOVE_RECORD_FILE="" _SHELL_HOOK_REMOVE_RECORD_PRESENT=0
+    local -a _SHELL_HOOK_REMOVE_RELS=() _SHELL_HOOK_REMOVE_RECORD_FILES=() removed_rels=()
     _collect_shell_hook_remove_candidates || return 1
     _validate_shell_hook_remove_candidates "$preview" || return 1
     [[ -n "$home" ]] || home="/"
-    local found_any=0 marker_rc=0 rm_tmp="" dest_tmp="" rec_would_drop=0
+    local found_any=0 marker_rc=0 rm_tmp="" dest_tmp="" rec_file=""
     for rel in "${_SHELL_HOOK_REMOVE_RELS[@]}"; do
       [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
       [[ -f "$target" ]] || continue
@@ -823,22 +822,19 @@ apply_shell_hook() {
       return 0
     fi
     if [[ $preview -eq 1 ]]; then
-      if [[ $_SHELL_HOOK_REMOVE_RECORD_PRESENT -eq 1 ]]; then
+      for rec_file in "${_SHELL_HOOK_REMOVE_RECORD_FILES[@]}"; do
         for rel in "${removed_rels[@]}"; do
-          if grep -Fxq -- "$rel" "$_SHELL_HOOK_REMOVE_RECORD_FILE" 2>/dev/null; then
-            rec_would_drop=1
+          if grep -Fxq -- "$rel" "$rec_file" 2>/dev/null; then
+            printf 'Shell hook record: would drop removed entries from %s\n' "$rec_file"
             break
           fi
         done
-        if [[ $rec_would_drop -eq 1 ]]; then
-          printf 'Shell hook record: would drop removed entries from %s\n' "$_SHELL_HOOK_REMOVE_RECORD_FILE"
-        fi
-      fi
+      done
       return 0
     fi
-    if [[ ${#removed_rels[@]} -gt 0 ]]; then
-      unrecord_shell_hooks "${removed_rels[@]}" || return 1
-    fi
+    for rec_file in "${_SHELL_HOOK_REMOVE_RECORD_FILES[@]}"; do
+      unrecord_shell_hooks "$rec_file" "${removed_rels[@]}" || return 1
+    done
     return 0
   fi
 
