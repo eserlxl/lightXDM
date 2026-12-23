@@ -847,6 +847,24 @@ recorded plasma plasma 700 matches recorded install
 legacy none plasma 755 matches past lightXDM template
 disabled-legacy none plasma 644 modified
 EOF
+# The X11 twin of the legacy case: ~/.xinitrc is an i3 launcher from before the record, the saved desktop is Xfce.
+check_legacy_xinitrc() (
+  export HOME="$TMP_DIR/update_legacy_xinitrc"
+  local target="$HOME/.xinitrc" source="$REPO_ROOT/dotfiles/.xinitrc-xfce" status_line preview
+  install -Dm755 "$REPO_ROOT/dotfiles/.xinitrc-i3" "$target" || return 1
+  # shellcheck disable=SC2034  # read by the sourced install.sh functions
+  UPDATE_RUN=1
+  status_line="$(dotfile_status_line "$target" "$source")" && preview="$(copy_dotfiles xfce 1)" &&
+    cmp -s "$REPO_ROOT/dotfiles/.xinitrc-i3" "$target" && copy_dotfiles xfce || return 1
+  printf '%s\n' "$status_line" "$preview"
+  [[ "$status_line" == "  $target: matches past lightXDM template" ]] && grep -Fxq -- "Dotfile: $target" <<<"$preview" &&
+    cmp -s "$source" "$target" && [[ ! -e "$target.lightxdm-new" ]]
+)
+if xi_output="$(check_legacy_xinitrc 2>&1)"; then
+  pass "an unrecorded X11 launcher from an older lightXDM is recognised by --status, --update and its preview"
+else
+  fail "unrecorded X11 launcher from an older lightXDM (--status, --update and its preview): $xi_output"
+fi
 
 # --update installs only the packages this lightXDM version adds to the saved list and leaves a listed
 # package the user removed uninstalled; a group counts as installed while any member is. Without a
