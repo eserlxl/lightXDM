@@ -791,6 +791,11 @@ if [[ -n "${LOGIN_FILE:-}" && "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacn
     cp -- "$PAM_TP_SUDO_REWRITE_LOGIN_SRC" "$LOGIN_FILE" || exit 1
   fi
 fi
+# PAM_TP_SUDO_FAIL is a glob: the command line it matches fails without doing anything.
+if [[ "$*" == ${PAM_TP_SUDO_FAIL:-} ]]; then
+  echo FAILED >>"$PAM_TP_SUDO_LOG"
+  exit 1
+fi
 exec "$@"
 EOF
 cat >"$pam_tp_bin/getent" <<'EOF'
@@ -2034,6 +2039,108 @@ if [[ -z "$pam_tp_o_report" ]]; then
   pass "--pam-only --take-pacnew leaves the login file, .pacnew, rollback copies and PAM records as they were when the publish or a later step fails or TERM arrives, holds the owner lock, leaves no temp file, and a retry completes"
 else
   fail "--pam-only --take-pacnew failed-step rollback ($pam_tp_o_report)"
+fi
+
+# (p) A failed read, hash, record or copy stops the takeover before the login file changes: exit 1 with its own message,
+# and the login file, .pacnew, PAM records and an earlier rollback copy stay as they were with no new file beside them.
+{
+  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P mktemp)"
+  cat <<'EOF'
+[[ "${PAM_TP_FAIL_MKTEMP:-0}" != 1 || "$*" != -d ]] || exit 1
+exec "$real" "$@"
+EOF
+} >"$pam_tp_bin/mktemp"
+{
+  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P sha256sum)"
+  cat <<'EOF'
+# Hashing the bytes of $PAM_TP_FAIL_HASH_OF from stdin fails.
+if [[ $# -eq 0 && -n "${PAM_TP_FAIL_HASH_OF:-}" ]]; then
+  bytes="$(cat; printf x)"
+  [[ "$bytes" != "$(cat -- "$PAM_TP_FAIL_HASH_OF"; printf x)" ]] || exit 1
+  printf '%s' "${bytes%x}" | "$real"
+  exit
+fi
+exec "$real" "$@"
+EOF
+} >"$pam_tp_bin/sha256sum"
+chmod +x "$pam_tp_bin/mktemp" "$pam_tp_bin/sha256sum"
+pam_tp_p_L="$pam_tp_etc/pam.d/login"
+pam_tp_p_report=""
+for pam_tp_p_case in tmpdir read-pacnew hash-pacnew read-login hash-stripped hash-backup hash-login \
+  record stage copy keep-earlier copy-earlier rename; do
+  pam_tp_p_row="$pam_tp_dir/p_$pam_tp_p_case"
+  mkdir -p "$pam_tp_p_row/tmp"
+  reset_pam_tp_fixture
+  printf '#%%PAM-1.0\n# earlier rollback copy\n' >"$pam_tp_p_L.lightxdm-pre-pacnew"
+  printf 'gnome\n' >"$pam_tp_etc/lightxdm/pam-keyring"
+  sha256sum <"$pam_tp_p_L.lightxdm.bak" | awk '{print $1}' >"$pam_tp_etc/lightxdm/pam-login-base"
+  pam_tp_p_fault=()
+  pam_tp_p_unreadable=""
+  pam_tp_p_want="ERROR: Could not create rollback copy at $pam_tp_p_L.lightxdm-pre-pacnew before changing $pam_tp_p_L."
+  case "$pam_tp_p_case" in
+    tmpdir)
+      pam_tp_p_fault=(PAM_TP_FAIL_MKTEMP=1)
+      pam_tp_p_want="cannot tell: could not create temporary directory;"
+      ;;
+    read-pacnew)
+      pam_tp_p_unreadable="pam.d/login.pacnew"
+      pam_tp_p_want="cannot tell: could not read $pam_tp_p_L.pacnew;"
+      ;;
+    hash-pacnew)
+      pam_tp_p_fault=(PAM_TP_FAIL_HASH_OF="$pam_tp_p_L.pacnew")
+      pam_tp_p_want="cannot tell: failed to hash $pam_tp_p_L.pacnew;"
+      ;;
+    read-login)
+      pam_tp_p_unreadable="pam.d/login"
+      pam_tp_p_want="cannot tell: could not read $pam_tp_p_L;"
+      ;;
+    hash-stripped)
+      pam_tp_p_fault=(PAM_TP_FAIL_HASH_OF="$pam_tp_p_L.lightxdm.bak")
+      pam_tp_p_want="cannot tell: failed to hash stripped $pam_tp_p_L;"
+      ;;
+    hash-backup)
+      # Without its last newline the backup differs from the stripped login file, which is hashed first.
+      printf %s "$(<"$pam_tp_p_L.lightxdm.bak")" >"$pam_tp_p_row/bak"
+      cp -- "$pam_tp_p_row/bak" "$pam_tp_p_L.lightxdm.bak"
+      pam_tp_p_fault=(PAM_TP_FAIL_HASH_OF="$pam_tp_p_L.lightxdm.bak")
+      pam_tp_p_want="cannot tell: failed to hash $pam_tp_p_L.lightxdm.bak;"
+      ;;
+    hash-login)
+      pam_tp_p_fault=(PAM_TP_FAIL_HASH_OF="$pam_tp_p_L")
+      pam_tp_p_want="cannot tell: failed to hash $pam_tp_p_L;"
+      ;;
+    record)
+      pam_tp_p_unreadable="lightxdm/pam-keyring"
+      pam_tp_p_want="ERROR: Could not save $pam_tp_etc/lightxdm/pam-keyring before changing $pam_tp_p_L."
+      ;;
+    stage) pam_tp_p_fault=(PAM_TP_SUDO_FAIL="mktemp -- */.lightxdm-pre-pacnew.XXXXXX") ;;
+    copy) pam_tp_p_fault=(PAM_TP_SUDO_FAIL="cp -p -- */login */.lightxdm-pre-pacnew.*") ;;
+    keep-earlier) pam_tp_p_fault=(PAM_TP_SUDO_FAIL="mktemp -- */.lightxdm-pre-pacnew-prev.XXXXXX") ;;
+    copy-earlier) pam_tp_p_fault=(PAM_TP_SUDO_FAIL="cp -p -- */login.lightxdm-pre-pacnew */.lightxdm-pre-pacnew-prev.*") ;;
+    rename) pam_tp_p_fault=(PAM_TP_SUDO_FAIL="mv -Tf -- */.lightxdm-pre-pacnew.* */login.lightxdm-pre-pacnew") ;;
+  esac
+  # Root reads a file of any mode.
+  [[ -z "$pam_tp_p_unreadable" || $EUID -ne 0 ]] || continue
+  cp -a -- "$pam_tp_etc" "$pam_tp_p_row/before"
+  [[ -z "$pam_tp_p_unreadable" ]] || chmod 000 "$pam_tp_etc/$pam_tp_p_unreadable"
+  pam_tp_p_rc=0
+  pam_tp_p_out="$(TMPDIR="$pam_tp_p_row/tmp" run_pam_tp_env env "${pam_tp_p_fault[@]}" \
+    bash "$REPO_ROOT/install.sh" --pam-only --take-pacnew --de i3 </dev/null 2>&1)" || pam_tp_p_rc=$?
+  [[ -z "$pam_tp_p_unreadable" ]] || chmod 644 "$pam_tp_etc/$pam_tp_p_unreadable"
+  pam_tp_p_problem=""
+  [[ $pam_tp_p_rc -eq 1 ]] || pam_tp_p_problem+=" rc=$pam_tp_p_rc"
+  [[ "$pam_tp_p_out" == *"$pam_tp_p_want"* ]] || pam_tp_p_problem+=" out=$pam_tp_p_out"
+  pam_tp_p_diff="$(diff -r --no-dereference -- "$pam_tp_p_row/before" "$pam_tp_etc" 2>&1)" || pam_tp_p_problem+=" diff=$pam_tp_p_diff"
+  [[ -z "$(ls -A -- "$pam_tp_p_row/tmp")" ]] || pam_tp_p_problem+=" tmp=$(ls -A -- "$pam_tp_p_row/tmp")"
+  # Only the removal of its own staged copies may follow a command that failed.
+  pam_tp_p_after="$(awk 'failed && !/^rm -f -- \// { print } $0 == "FAILED" { failed = 1 }' "$pam_tp_sudo_log")"
+  [[ -z "$pam_tp_p_after" ]] || pam_tp_p_problem+=" after the failure=$pam_tp_p_after"
+  [[ -z "$pam_tp_p_problem" ]] || pam_tp_p_report+=" $pam_tp_p_case:$pam_tp_p_problem;"
+done
+if [[ -z "$pam_tp_p_report" ]]; then
+  pass "--pam-only --take-pacnew stops before the login file changes when a read, a hash, a record or the rollback copy fails, with its own message and every file as it was"
+else
+  fail "--pam-only --take-pacnew failed check or rollback copy ($pam_tp_p_report)"
 fi
 rm -rf -- "$pam_tp_dir"
 
