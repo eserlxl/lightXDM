@@ -695,11 +695,11 @@ class RepoIntegrityTests(unittest.TestCase):
             _create_valid_fixture(root)
             (root / "README.md").write_text(
                 "# lightXDM\nSee [the guide](docs/guide.md#setup), the [LICENSE](LICENSE) and "
-                "[upstream notes](https://example.org/notes.md).\n",
+                "[upstream notes](https://example.org/notes.md).\n## Uninstall\n",
                 encoding="utf-8",
             )
             (root / "docs" / "guide.md").write_text(
-                "Read [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
+                "## Setup\nRead [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
             )
             (root / "docs" / "development.md").write_text(MODULE_DOCS_WITH_GUIDE, encoding="utf-8")
             proc_ok = _run_integrity(root)
@@ -728,6 +728,42 @@ class RepoIntegrityTests(unittest.TestCase):
             proc_missing = _run_integrity(root)
             self.assertNotEqual(proc_missing.returncode, 0)
             self.assertIn("docs/guide.md links to missing.md", proc_missing.stderr)
+
+    def test_markdown_link_anchors_name_a_heading(self):
+        gone = "README.md links to docs/guide.md#setup, but docs/guide.md has no heading for #setup"
+        cases = {
+            "heading": ("## Setup\n", None),
+            "renamed heading": ("## Preparation\n", gone),
+            "same-page link": ("## Setup\nSee [above](#setup).\n", None),
+            "bad same-page link": (
+                "## Setup\nSee [below](#missing).\n",
+                "docs/guide.md links to #missing, but docs/guide.md has no heading for #missing",
+            ),
+            "repeated heading": ("## Setup\n## Setup\n### Setup\nSee [b](#setup-1) and [c](#setup-2).\n", None),
+            "more repeats than headings": (
+                "## Setup\n## Setup\nSee [c](#setup-2).\n",
+                "docs/guide.md links to #setup-2, but docs/guide.md has no heading for #setup-2",
+            ),
+            "backticks, a link and punctuation": (
+                "## Setup ##\n## The `run_fix --now` step, see [Notes](https://example.org/a)\n"
+                "See [the step](#the-run_fix---now-step-see-notes).\n",
+                None,
+            ),
+            "comment in a code fence": ("```sh\n# Setup\n```\n", gone),
+            "shorter fence inside a fence": ("````\n```\n# Setup\n```\n````\n", gone),
+            "heading after a code fence": ("```\ntext\n```\n## Setup\n", None),
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            (root / "README.md").write_text("# lightXDM\nSee [the guide](docs/guide.md#setup).\n", encoding="utf-8")
+            (root / "docs" / "development.md").write_text(MODULE_DOCS_WITH_GUIDE, encoding="utf-8")
+            for case, (guide, expected) in cases.items():
+                with self.subTest(case=case):
+                    (root / "docs" / "guide.md").write_text(guide, encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 0 if expected is None else 1, proc.stderr)
+                    self.assertEqual(proc.stderr, "" if expected is None else f"Error: {expected}\n")
 
     @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
     def test_ignored_markdown_is_neither_checked_nor_installed(self):
@@ -1636,6 +1672,29 @@ lightXDM/
                     proc = _run_integrity(root)
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(f"docs/development.md Project Structure {expected}", proc.stderr)
+
+    def test_doc_path_calls_name_a_tracked_doc(self):
+        call = 'printf "see %s\\n" "$(doc_path {})"\n'
+        cases = {
+            "tracked guide": (call.format("installation.md"), False),
+            "missing guide": (call.format("ghost.md"), True),
+            "missing guide in quotes": (call.format('"ghost.md"'), True),
+            "comment": ("# doc_path ghost.md\n", False),
+            "name built at run time": (call.format('"ghost-$x.md"') + call.format('"$1"'), False),
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            for rel in ("install.sh", "uninstall.sh", "lib/status.sh"):
+                script = root / rel
+                text = script.read_text(encoding="utf-8")
+                for case, (line, fails) in cases.items():
+                    with self.subTest(script=rel, case=case):
+                        script.write_text(text + line, encoding="utf-8")
+                        proc = _run_integrity(root)
+                        expected = f"Error: {rel} names docs/ghost.md through doc_path, which is not a tracked doc\n"
+                        self.assertEqual(proc.stderr, expected if fails else "")
+                script.write_text(text, encoding="utf-8")
 
     def _assert_install_option_cases(self, cases: dict[str, tuple[str, str, str]]) -> None:
         """Apply each (file, old, new) edit to a fresh valid fixture and expect its error message."""

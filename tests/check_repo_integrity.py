@@ -65,6 +65,11 @@ CHILD_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(.*)$")
 LIST_ITEM_RE = re.compile(r"^-\s+(.*)$")
 HEREDOC_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)")
+MARKDOWN_FENCE_RE = re.compile(
+    r"^[ \t]*(`{3,}|~{3,})[^`\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+MARKDOWN_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", re.MULTILINE)
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 LAUNCHER_TARGET_RE = re.compile(
     r'^[ \t]*(?:exec[ \t]+bash|source|\.)[ \t]+"\$\{LIGHTXDM_DIR:-(/[^}\n]+)\}/([^"\n]+)"', re.MULTILINE
@@ -83,6 +88,8 @@ STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
 DOCS_TREE_LINE_RE = re.compile(r"^[│ ]*[├└]── docs/(?:\s+#.*)?$")
 DOCS_TREE_ENTRY_RE = re.compile(r"^│   [├└]── (.+?)(?:\s+#.*)?$")
+# A literal guide name given to doc_path (lib/common.sh).
+DOC_PATH_CALL_RE = re.compile(r"""(?<![\w${-])doc_path[ \t]+["']?([\w./-]+)(?=["')\s;]|$)""")
 TREE_PREFIX_RE = re.compile(r"^[│├└─ ]*")
 LINT_ENTRY_MODULE_RE = re.compile(r"`lib/([A-Za-z0-9_.-]+\.sh)`")
 MODULE_HEADING_RE = re.compile(r"^### `lib/([A-Za-z0-9_.-]+\.sh)`")
@@ -479,6 +486,20 @@ def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]
             errors.append(f"aur/aurgen.install.yaml missing runtime path: {dest} (from {src})")
 
 
+def _heading_anchors(text: str) -> set[str]:
+    """Return the anchors GitHub gives the headings of a Markdown text, code fences left out."""
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    for heading in MARKDOWN_HEADING_RE.findall(MARKDOWN_FENCE_RE.sub("", text)):
+        # Link targets go with their syntax; backticks go with the other punctuation.
+        shown = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)
+        anchor = re.sub(r"[^\w\- ]", "", shown.lower()).replace(" ", "-")
+        repeat = seen.get(anchor, 0)
+        seen[anchor] = repeat + 1
+        anchors.add(f"{anchor}-{repeat}" if repeat else anchor)
+    return anchors
+
+
 def check_installed_paths(
     root: Path,
     pkgname: str,
@@ -487,7 +508,7 @@ def check_installed_paths(
     post_package: list[str],
     errors: list[str],
 ) -> dict[str, str]:
-    """Verify packaged launcher paths and relative Markdown links, returning installed path mappings."""
+    """Verify packaged launcher paths, relative Markdown links and their anchors, returning installed path mappings."""
 
     def installed_path(dest_dir: str, rel: str) -> str:
         dest_dir = dest_dir.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
@@ -520,17 +541,26 @@ def check_installed_paths(
                 installs[installed_path(target_dir, path.name)] = path.as_posix()
 
     check_launcher_paths(root, installs, errors)
+    anchors = {
+        inst: _heading_anchors((root / rel).read_text(encoding="utf-8"))
+        for inst, rel in installs.items()
+        if rel.endswith(".md")
+    }
     for inst, rel in sorted(installs.items()):
         doc = root / rel
         if not rel.endswith(".md") or not doc.is_file():
             continue
         for target in dict.fromkeys(MARKDOWN_LINK_RE.findall(doc.read_text(encoding="utf-8"))):
-            link_path = target.split("#", 1)[0]
-            if not link_path.endswith(".md") or link_path.startswith("/") or URL_SCHEME_RE.match(link_path):
+            link_path, _, anchor = target.partition("#")
+            if link_path and (
+                not link_path.endswith(".md") or link_path.startswith("/") or URL_SCHEME_RE.match(link_path)
+            ):
                 continue
-            resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path))
+            resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path)) if link_path else inst
             if resolved not in installs:
                 errors.append(f"{rel} links to {target}, but the package installs no {resolved}")
+            elif anchor and anchor not in anchors[resolved]:
+                errors.append(f"{rel} links to {target}, but {installs[resolved]} has no heading for #{anchor}")
     return installs
 
 
@@ -1490,7 +1520,11 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
 
 
 def check_docs_tree(root: Path, errors: list[str]) -> None:
-    """Check the docs/development.md Project Structure docs/ tree lists exactly the tracked docs/*.md."""
+    """Check the Project Structure docs/ tree and the doc_path calls against the tracked docs/*.md.
+
+    The docs/development.md tree must list exactly these guides, and each guide name an entry script or
+    lib/*.sh gives doc_path must be one of them.
+    """
     doc_path = root / MODULE_DOCS_PATH
     if not doc_path.is_file():
         return
@@ -1500,6 +1534,16 @@ def check_docs_tree(root: Path, errors: list[str]) -> None:
         errors.append(f"Cannot list docs: {exc}")
         return
     tracked = {path.name for path in package_files if path.parent == Path("docs") and path.suffix == ".md"}
+
+    for path in sorted(package_files):
+        if str(path) not in PROD_ENTRY_SCRIPTS and not (path.parent == Path("lib") and path.suffix == ".sh"):
+            continue
+        lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        named = {
+            name for line in lines if not line.lstrip().startswith("#") for name in DOC_PATH_CALL_RE.findall(line)
+        }
+        for name in sorted(named - tracked):
+            errors.append(f"{path} names docs/{name} through doc_path, which is not a tracked doc")
 
     listed: set[str] | None = None
     docs_level: int | None = None
