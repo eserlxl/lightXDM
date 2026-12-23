@@ -21,8 +21,7 @@ render_xinitrc() {
     cinnamon)
       title=Cinnamon
       desktop=X-Cinnamon
-      # The shipped launcher includes this trailing space in its fingerprint.
-      exec_line='exec cinnamon-session '
+      exec_line='exec cinnamon-session'
       ;;
     lxde)
       title=LXDE
