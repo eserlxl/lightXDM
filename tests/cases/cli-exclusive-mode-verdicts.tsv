@@ -1,4 +1,4 @@
-# mode	option	rc	sudo	first refusal line; generated from install.sh before the option allowlists (Wave 6 Move 5)
+# mode	option	rc	sudo	first refusal line; what install.sh answers to each exclusive mode combined with each option, written by a cli.sh run with LIGHTXDM_REGEN_VERDICTS=1 (docs/development.md, Adding an install option)
 --list-packages	--list-packages	1	0	=> --list-packages requires --de <id> (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3)
 --list-packages	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run.
 --list-packages	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json).
