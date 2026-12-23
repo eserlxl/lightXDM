@@ -9,7 +9,7 @@ lightXDM provides a display-manager-free autologin experience by:
 - No graphical login screen, no display manager needed.
 - You get a full desktop environment session with minimal RAM and boot time.
 
-GNOME also needs the installer's [session-type PAM block](installation.md#gnome-session-requirements), which applies only to the installing user on TTY1, including with `--no-keyring`. GNOME cannot lock the screen without GDM.
+GNOME also needs the installer's [session-type PAM block](installation.md#gnome-session-requirements), which applies only to the machine login owner on TTY1, including with `--no-keyring`. GNOME cannot lock the screen without GDM.
 
 ## Keyring Unlock Trade-Off
 - **Default mode (password login on TTY1):** You type your password on TTY1, your desktop starts automatically, and PAM unlocks your keyring (KWallet on Plasma, GNOME Keyring on the other supported desktops; a custom session uses GNOME Keyring unless you install it with `--keyring kwallet`, see [installation.md](installation.md)) using that password.

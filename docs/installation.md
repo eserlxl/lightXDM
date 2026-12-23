@@ -226,12 +226,12 @@ For the stock Wayland `gnome.desktop` that runs `gnome-session` without argument
 
 A Wayland variant such as GNOME Classic keeps its own command and arguments with either `--install-session` or `--init-template --from-session`. lightXDM recognizes a launcher that starts `gnome-session` or an imported entry whose first `DesktopNames` value is `GNOME` or `GNOME-Classic`. The new template exports all `DesktopNames` entries, joined with colons (`GNOME-Classic:GNOME`), so GNOME's own applications and portals also work in the variant; a template imported with only the first name keeps it until you edit it, or remove it and import again. A finished custom install records `gnome_session_type=1` alongside its desktop id in `install-choices`. Both `--update` and `--fix` can then use the requirement after the original desktop entry is gone. If an older GNOME import is missing its PAM block, the machine login owner can restore it with `bash install.sh --fix`.
 
-GNOME Shell runs as a systemd user service and needs a logind session of type `wayland`. A getty login normally creates a `tty` session. For the machine login owner, the installer inserts the following block before the first session line in `/etc/pam.d/login`, with the owner's username in place of `<installing user>`.
+GNOME Shell runs as a systemd user service and needs a logind session of type `wayland`. A getty login normally creates a `tty` session. For the machine login owner, the installer inserts the following block before the first session line in `/etc/pam.d/login`, with the owner's username in place of `<owner>`.
 
 ```text
 # lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)
 session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1
-session    [success=1 default=ignore] pam_succeed_if.so quiet user != <installing user>
+session    [success=1 default=ignore] pam_succeed_if.so quiet user != <owner>
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/etc/lightxdm/gnome-session-type.conf
 ```
 
@@ -255,7 +255,7 @@ On an older installation without an owner record, `sudo lightxdm-uninstall` stop
 
 Run `sudo bash uninstall.sh` (`sudo lightxdm-uninstall` with the package) from your user account to restore backups and remove lightXDM configuration (pass `--dry-run` first to preview what would change without modifying anything, or `--dry-run --json` for machine-readable JSON on stdout). Packages the installer installed are not removed. Neither is a `--setup-gpg` block in `gpg-agent.conf`: drop it first with `bash install.sh --setup-gpg remove` (`lightxdm-install --setup-gpg remove` with the package), without sudo.
 
-lightXDM keeps user state in `~/.local/state/lightxdm` by default. An absolute `XDG_STATE_HOME` without newlines or `..` components selects `$XDG_STATE_HOME/lightxdm`, for the installer and for the TTY1 login hooks. A relative value uses the default in every working directory. Give the TTY1 login and the desktop the same value: one that only `~/.config/environment.d` sets reaches the desktop but not the TTY1 login hook, so a command in a desktop terminal and the same command at TTY1 would use different records.
+lightXDM keeps user state in `~/.local/state/lightxdm` by default. An absolute `XDG_STATE_HOME` without newlines or `..` components selects `$XDG_STATE_HOME/lightxdm`, for the installer and for the TTY1 login hooks. A relative value uses the default in every working directory. Give the TTY1 login and the desktop the same value, before you install: one that only `~/.config/environment.d` sets reaches the desktop but not the TTY1 login hook, so a command in a desktop terminal and the same command at TTY1 would use different records. The line `XDG_STATE_HOME DEFAULT=@{HOME}/.state` in `/etc/security/pam_env.conf` reaches both, whatever the login shell is, for every account.
 
 The installer saves a custom location in `~/.lightxdm-state-home` so uninstall can find the target user's records after `sudo` clears the environment. For an older installation without that file, pass the original absolute value to the current uninstaller with `sudo XDG_STATE_HOME="$XDG_STATE_HOME" bash uninstall.sh` (or `sudo XDG_STATE_HOME="$XDG_STATE_HOME" lightxdm-uninstall`). The preview and the live cleanup use the same records. Uninstall removes saved choices, pending install markers (`install-pending`), dotfile hashes, launch counters and resolved shell hook records, and no other file there. It removes the state directory only if empty and keeps unresolved hook paths for a retry.
 
