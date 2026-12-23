@@ -277,26 +277,44 @@ cat >"$STUB_BIN/homectl" <<'EOF'
 exit 1
 EOF
 
-# The scripts read the desktop user's login shell: report the harness user's as bash, so no verdict
-# depends on the host account's shell. Other users get the host's answer; tests that need another
-# shell put their own getent earlier in PATH. STUB_GETENT_HOST, when set, stands in for the host's
-# getent, so a check can give the stub a host account whose shell is not bash.
-cat >"$STUB_BIN/getent" <<'EOF'
-#!/usr/bin/env bash
+# The scripts take the desktop user's login shell and, in a root run for SUDO_USER, the home folder they change from
+# the account database. So every passwd answer about the account that runs the suite (by name, by UID, in the whole
+# list) gets the shell bash, or a verdict would depend on the host account's shell, and the caller's $HOME as its home,
+# or a root-like run would work on that person's real home folder. With no $HOME other than the real one, the home is
+# /nonexistent. The UID is read here because it is 0 inside unshare -r.
+# Other users and databases get the host's answer; tests that need another shell put their own getent earlier in PATH.
+# STUB_GETENT_HOST, when set, stands in for the host's getent passwd, so a check can give the stub a host account of
+# its own.
+suite_uid="$(command -p id -u)"
+printf '#!/usr/bin/env bash\nsuite_uid=%s\n' "$suite_uid" >"$STUB_BIN/getent"
+cat >>"$STUB_BIN/getent" <<'EOF'
 if [[ "$1" == passwd && "${2:-}" == 1000 && -n "${TARGET_HOME:-}" ]]; then
   printf 'testuser:x:1000:1001::%s:/bin/bash\n' "$TARGET_HOME"
   exit 0
 fi
-if [[ $# -eq 2 && "$1" == passwd && -n "${USER:-}" && "$2" == "$USER" ]]; then
-  if [[ -n "${STUB_GETENT_HOST:-}" ]]; then
-    entry="$("$STUB_GETENT_HOST" "$@")" || exit
-  else
-    entry="$(command -p getent "$@")" || exit
-  fi
-  printf '%s\n' "${entry%:*}:/bin/bash"
-  exit 0
+if [[ "$1" != passwd ]]; then
+  command -p getent "$@"
+  exit
 fi
-command -p getent "$@"
+rc=0
+if [[ -n "${STUB_GETENT_HOST:-}" ]]; then
+  entries="$("$STUB_GETENT_HOST" "$@")" || rc=$?
+else
+  entries="$(command -p getent "$@")" || rc=$?
+fi
+[[ -n "$entries" ]] || exit "$rc"
+while IFS=: read -r name password uid gid gecos home shell; do
+  if [[ "$uid" == "$suite_uid" ]]; then
+    shell=/bin/bash
+    if [[ -z "${HOME:-}" || "$HOME" == "$home" || "$HOME" -ef "$home" ]]; then
+      home=/nonexistent
+    else
+      home="$HOME"
+    fi
+  fi
+  printf '%s\n' "$name:$password:$uid:$gid:$gecos:$home:$shell"
+done <<<"$entries"
+exit "$rc"
 EOF
 
 chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"

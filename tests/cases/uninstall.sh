@@ -438,10 +438,10 @@ mkdir -p "$zsh_host_bin"
 cat >"$zsh_host_bin/getent" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == passwd && -n "${2:-}" ]]; then
-  printf '%s:x:1000:1000::/home/%s:/usr/bin/zsh\n' "$2" "$2"
+  printf '%s:x:%s:1000::/home/%s:/usr/bin/zsh\n' "$2" "$UID" "$2"
   exit 0
 fi
-command -p getent "$@"
+exit 2
 EOF
 chmod +x "$zsh_host_bin/getent"
 : >"$STUB_LOG"
@@ -3167,6 +3167,89 @@ EOF
     pass "uninstall.sh resolves TARGET_HOME from SUDO_USER and completes full uninstall"
   else
     fail "uninstall.sh SUDO_USER resolution (status=$status_sudo, output=$output_sudo, log=$log_content)"
+  fi
+fi
+
+# Case 34a: the harness getent never hands out the home folder of the person who runs the suite, so a root-like
+# uninstall inside the suite cannot reach it. A second folder of the suite stands for that home and the account has a
+# name the host does not know: whatever the stub does wrong, no lookup by that name gives a folder outside the suite.
+acct_dir="$TMP_DIR/suite_account"
+acct_home="$acct_dir/home"
+acct_real="$acct_dir/real"
+acct_name=lightxdm_suite_owner
+mkdir -p "$acct_home" "$acct_real"
+ln -s real "$acct_dir/link"
+acct_other="lightxdm_suite_other:x:$((UID + 1)):100::/nonexistent/other:/usr/bin/fish"
+cat >"$acct_dir/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\$1" == passwd ]] || exit 2
+shift
+[[ \$# -gt 0 ]] || set -- lightxdm_suite_other $acct_name
+rc=0
+for key do
+  case "\$key" in
+    $acct_name | $UID) echo '$acct_name:x:$UID:100:Suite Owner:$acct_real:/usr/bin/zsh' ;;
+    lightxdm_suite_other) echo '$acct_other' ;;
+    *) rc=2 ;;
+  esac
+done
+exit "\$rc"
+EOF
+chmod +x "$acct_dir/getent"
+acct_lookup() {
+  env -u TARGET_HOME "$1" STUB_GETENT_HOST="$acct_dir/getent" "$STUB_BIN/getent" passwd "${@:2}"
+}
+while IFS='|' read -r acct_label acct_keys acct_env acct_want acct_want_rc; do
+  read -r -a acct_args <<<"$acct_keys"
+  acct_want="$acct_name:x:$UID:100:Suite Owner:$acct_want:/bin/bash"
+  [[ ${#acct_args[@]} -eq 1 ]] || acct_want="$acct_other"$'\n'"$acct_want"
+  acct_rc=0
+  acct_out="$(acct_lookup "$acct_env" "${acct_args[@]}")" || acct_rc=$?
+  if [[ "$acct_out" == "$acct_want" && $acct_rc -eq $acct_want_rc ]]; then
+    pass "harness getent hides the home of the account that runs the suite ($acct_label)"
+  else
+    fail "harness getent $acct_label (rc=$acct_rc, out=$acct_out, want=$acct_want)"
+  fi
+done <<EOF
+by name|$acct_name|HOME=$acct_home|$acct_home|0
+by UID|$UID|HOME=$acct_home|$acct_home|0
+whole list||HOME=$acct_home|$acct_home|0
+several keys, one unknown|lightxdm_suite_other $acct_name lightxdm_suite_none|HOME=$acct_home|$acct_home|2
+HOME unset|$acct_name|-uHOME|/nonexistent|0
+HOME empty|$acct_name|HOME=|/nonexistent|0
+HOME is that home|$acct_name|HOME=$acct_real|/nonexistent|0
+HOME is a link to that home|$acct_name|HOME=$acct_dir/link|/nonexistent|0
+EOF
+
+if [[ $can_unshare -eq 0 || $EUID -eq 0 ]]; then
+  skip "a root-like uninstall for the account that runs the suite cleans the test home only (needs unshare -r as a regular user)"
+else
+  for acct_folder in "$acct_home" "$acct_real"; do
+    echo "# original bash_profile" >"$acct_folder/.bash_profile"
+    echo marker >"$acct_folder/marker"
+    (
+      export HOME="$acct_folder"
+      copy_dotfiles plasma 2>/dev/null
+    )
+  done
+  acct_real_state() {
+    find "$acct_real" -printf '%P %y %m %s %T@ %l\n' -type f -exec sha256sum {} \; | LC_ALL=C sort
+  }
+  acct_before="$(acct_real_state)"
+  acct_rc=0
+  acct_out="not run: the harness getent names a home outside $acct_dir"
+  # Run nothing as root while an answer about this account points anywhere else.
+  if [[ "$(acct_lookup HOME="$acct_home" "$acct_name" | cut -d: -f6)" == "$acct_dir"/* &&
+    "$(acct_lookup HOME="$acct_home" "$UID" | cut -d: -f6)" == "$acct_dir"/* ]]; then
+    acct_out="$(env -u TARGET_HOME HOME="$acct_home" USER="$acct_name" SUDO_USER="$acct_name" PATH="$STUB_BIN:$PATH" \
+      STUB_GETENT_HOST="$acct_dir/getent" OVERRIDE_DIR="$acct_dir/getty.d" POLKIT_RULE="$acct_dir/polkit.rules" \
+      unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || acct_rc=$?
+  fi
+  if [[ $acct_rc -eq 0 && "$(acct_real_state)" == "$acct_before" && -f "$acct_real/marker" && -f "$acct_real/.wayland-session" &&
+    ! -e "$acct_home/.wayland-session" && "$(<"$acct_home/.bash_profile")" == "# original bash_profile" ]]; then
+    pass "a root-like uninstall for the account that runs the suite cleans the test home only"
+  else
+    fail "root-like uninstall for the account that runs the suite (rc=$acct_rc, real home before=$acct_before after=$(acct_real_state), output=$acct_out)"
   fi
 fi
 
