@@ -2128,7 +2128,7 @@ set_owner_cli_case() (
   local sudo_log="$TMP_DIR/set_owner_cli/sudo.log"
   local out_f="$TMP_DIR/set_owner_cli/stdout" err_f="$TMP_DIR/set_owner_cli/stderr"
   local out="" err="" rc=0 owner="" dir="" bad_arg="" bad_acct="" corrupt_val=""
-  local old_umask="" before_inode="" after_inode="" temps=""
+  local old_umask="" before_inode="" after_inode="" temps="" modes=""
   local owner_def="" sim_file="" lib_file=""
   local -a root_runner=() extra_argv=()
   # The sim branch below patches $EUID only in these files. set_machine_owner holds the two
@@ -2449,9 +2449,10 @@ EOF
     return 1
   fi
 
-  before_inode="$after_inode"
+  # %z: a run with nothing to change must not touch the modes either.
+  before_inode="$(command -p stat -c '%i %z' -- "$dir" "$owner")"
   run_set_owner root "$owner" --set-owner bob
-  after_inode="$(command -p stat -c %i -- "$owner")"
+  after_inode="$(command -p stat -c '%i %z' -- "$dir" "$owner")"
   if [[ $rc -ne 0 || -n "$out" || "$after_inode" != "$before_inode" ||
     "$(<"$owner")" != "1002" ||
     "$err" != *"Machine login owner: UID 1002 (bob)."* ||
@@ -2470,6 +2471,48 @@ EOF
     "$err" != *"Cannot read a single non-root UID from $owner."* ||
     "$(<"$owner")" != "corrupt" || -s "$sudo_log" ]]; then
     echo "live corrupt refusal: rc=$rc out=$out err=$err"
+    return 1
+  fi
+
+  # v1.1.0 created the directory with the caller's umask: a live assignment opens it, a refusal or a preview does not.
+  owner="$root/live_closed/etc/lightxdm/owner-uid"
+  dir="${owner%/*}"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  run_set_owner root "$owner" --set-owner alice
+  modes="$(command -p stat -c %a -- "$dir" "$owner" | tr '\n' ' ')"
+  if [[ $rc -ne 0 || -n "$out" || "$modes" != "755 644 " || "$(<"$owner")" != "1001" || -s "$sudo_log" ]]; then
+    echo "live closed dir: rc=$rc modes=$modes out=$out err=$err"
+    return 1
+  fi
+
+  chmod 700 "$dir"
+  chmod 600 "$owner"
+  before_inode="$(command -p stat -c %i -- "$owner")"
+  run_set_owner root "$owner" --set-owner alice --dry-run
+  modes="$(command -p stat -c %a -- "$dir" "$owner" | tr '\n' ' ')"
+  if [[ $rc -ne 0 || "$out" != "Would assign machine login configuration to alice (UID 1001)." ||
+    "$modes" != "700 600 " || -s "$sudo_log" ]]; then
+    echo "root preview closed dir: rc=$rc modes=$modes out=$out err=$err"
+    return 1
+  fi
+  run_set_owner root "$owner" --set-owner alice
+  after_inode="$(command -p stat -c %i -- "$owner")"
+  modes="$(command -p stat -c %a -- "$dir" "$owner" | tr '\n' ' ')"
+  if [[ $rc -ne 0 || -n "$out" || "$modes" != "755 644 " || "$after_inode" != "$before_inode" ||
+    "$(<"$owner")" != "1001" || -s "$sudo_log" ]]; then
+    echo "live closed dir and record: rc=$rc modes=$modes inodes=$before_inode/$after_inode out=$out err=$err"
+    return 1
+  fi
+
+  printf 'corrupt\n' >"$owner"
+  chmod 700 "$dir"
+  chmod 600 "$owner"
+  run_set_owner root "$owner" --set-owner alice
+  modes="$(command -p stat -c %a -- "$dir" "$owner" | tr '\n' ' ')"
+  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Cannot read a single non-root UID from $owner."* ||
+    "$modes" != "700 600 " || "$(<"$owner")" != "corrupt" || -s "$sudo_log" ]]; then
+    echo "live closed corrupt refusal: rc=$rc modes=$modes out=$out err=$err"
     return 1
   fi
 

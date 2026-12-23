@@ -207,7 +207,7 @@ write_machine_owner() (
 )
 
 set_machine_owner() {
-  local user="$1" preview="$2" entry="" name="" uid="" dir="${MACHINE_OWNER_FILE%/*}" getent_rc=0
+  local user="$1" preview="$2" entry="" name="" uid="" mode="" dir="${MACHINE_OWNER_FILE%/*}" getent_rc=0
   entry="$(getent passwd "$user" 2>/dev/null)" || getent_rc=$?
   if [[ $getent_rc -ne 0 ]]; then
     if [[ $getent_rc -eq 2 ]]; then
@@ -239,8 +239,13 @@ set_machine_owner() {
     log "Run sudo $(script_cmd install.sh) --set-owner $(printf '%q' "$name") to assign the machine login configuration."
     return 1
   fi
+  # Older versions created the directory with the caller's umask; the owner must be able to read the record without root.
+  mode="$(stat -c %a -- "$dir")" || return 1
+  (( (8#$mode & 0555) == 0555 )) || chmod a+rx -- "$dir" || return 1
   if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
     write_machine_owner "$uid" || return 1
   fi
+  mode="$(stat -c %a -- "$MACHINE_OWNER_FILE")" || return 1
+  (( (8#$mode & 0444) == 0444 )) || chmod a+r -- "$MACHINE_OWNER_FILE" || return 1
   log "Machine login owner: UID $uid."
 }

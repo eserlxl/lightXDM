@@ -3322,7 +3322,8 @@ else:
                    f" then check it with: sudo {cmd} --set-owner <user> --dry-run"),
         "invalid": ("fail", f"Cannot read a single non-root UID from {f}. Remove it with: sudo rm -- {q_file},"
                     f" then run: sudo {cmd} --set-owner <user>"),
-        "unreadable": ("warn", f"unknown (needs root to inspect {f}); check it with: sudo {cmd} --set-owner <user> --dry-run"),
+        "unreadable": ("warn", f"unknown (needs root to inspect {f}); check it with: sudo {cmd} --set-owner <user> --dry-run;"
+                       " the same command without --dry-run also makes the record readable for that user"),
     }
     got = [c for c in d["checks"] if c["name"] == "Machine login owner"]
     if state not in rows:

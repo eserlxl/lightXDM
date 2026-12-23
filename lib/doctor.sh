@@ -1960,7 +1960,7 @@ run_doctor() {
       fi
       ;;
     unknown-needs-root)
-      diag_record_check "$json_mode" "Machine login owner" "warn" "unknown (needs root to inspect $MACHINE_OWNER_FILE); check it with: sudo $install_cmd --set-owner <user> --dry-run"
+      diag_record_check "$json_mode" "Machine login owner" "warn" "unknown (needs root to inspect $MACHINE_OWNER_FILE); check it with: sudo $install_cmd --set-owner <user> --dry-run; the same command without --dry-run also makes the record readable for that user"
       warnings=$((warnings + 1))
       ;;
     unsafe-directory | unsafe-record)
