@@ -121,7 +121,7 @@ printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nAlias=display-manager.ser
 ln -sf "$preflight_dir/sddm.service" "$preflight_dm_dir/display-manager.service"
 set +e
 pf_dm_alias="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service SYSTEMD_UNIT_DIRS="$preflight_dir" "${preflight_env[@]}" \
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service "${preflight_env[@]}" SYSTEMD_UNIT_DIRS="$preflight_dir" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_rc=$?
 set -e
@@ -166,7 +166,7 @@ for pf_dm_row in ../kiosk.unit:indirect:fail "$preflight_dir/ly@.service:indirec
   set +e
   pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
     PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM="${pf_dm_unit:-${pf_dm_target##*/}}" PREFLIGHT_DM_STATE="$pf_dm_state" \
-    SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" "${preflight_env[@]}" \
+    "${preflight_env[@]}" SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
     "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
   pf_rc=$?
   set -e
@@ -213,7 +213,7 @@ for pf_dm_row in a:enabled b:enabled c:enabled d:masked-runtime same:enabled rel
   set +e
   pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
     PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service PREFLIGHT_DM_STATE="$pf_dm_state" \
-    SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" "${preflight_env[@]}" \
+    "${preflight_env[@]}" SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
     "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
   pf_rc=$?
   set -e
@@ -239,8 +239,8 @@ ln -s -- "$preflight_dir/sddm.service" "$preflight_dir/chain/sddm.service"
 ln -s -- "$preflight_dir/chain/sddm.service" "$preflight_dm_dir/sddm.service"
 set +e
 pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
-  "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=sddm.service "${preflight_env[@]}" \
+  SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_rc=$?
 set -e
 if [[ $pf_rc -ne 1 || "$pf_dm_link" != *"Preflight: FAIL (1 blocker(s)"* ||
@@ -256,8 +256,8 @@ printf '[Service]\nExecStart=/usr/bin/kiosk\n[Install]\nWantedBy=graphical.targe
 ln -s -- "$preflight_dir/kiosk/display-manager.service" "$preflight_dm_dir/display-manager.service"
 set +e
 pf_dm_link="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
-  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=display-manager.service SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" \
-  "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+  PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=display-manager.service "${preflight_env[@]}" \
+  SYSTEMD_UNIT_DIRS="$preflight_dm_dir:$preflight_dir/units" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_rc=$?
 set -e
 if [[ $pf_rc -ne 1 || "$pf_dm_link" != *"Preflight: FAIL (1 blocker(s)"* ||
@@ -2500,7 +2500,7 @@ else
   fail "install.sh --preflight:$preflight_report"
 fi
 
-# preflight_env keeps env -i --preflight off the host's display-manager configs and DM record.
+# preflight_env keeps env -i --preflight off the host's display-manager configs, DM record, owner record and units.
 pf_dm_trace_report=""
 pf_dm_trace_file="$preflight_dir/dm_isolation.trace"
 pf_dm_trace_state="$preflight_dir/missing-dm-state"
@@ -2512,6 +2512,9 @@ for pf_trace_dm in lightdm sddm gdm lxdm; do
     PS4='+ ' "$preflight_bash" -x "$REPO_ROOT/install.sh" --preflight >/dev/null 2>"$pf_dm_trace_file" || pf_trace_rc=$?
   if [[ $pf_trace_rc -ne 0 ]]; then
     pf_dm_trace_report+=" [$pf_trace_dm: rc=$pf_trace_rc]"
+  fi
+  if grep -Eq -- '(\[\[|stat) .* /etc/(lightxdm|systemd/system)([/ ]|$)' "$pf_dm_trace_file"; then
+    pf_dm_trace_report+=" [$pf_trace_dm: looked below /etc/lightxdm or /etc/systemd/system]"
   fi
   if [[ "$pf_trace_dm" == lightdm ]]; then
     if ! grep -Fxq -- "+ [[ ! -L $pf_dm_trace_state ]]" "$pf_dm_trace_file" ||
@@ -2587,15 +2590,6 @@ if [[ -z "$pf_dm_trace_report" ]]; then
 else
   fail "install.sh --preflight DM config isolation:$pf_dm_trace_report"
 fi
-
-# Keep the ownership preview and unit lookups on fixture paths even under env -i.
-# The minimal onboarding PATH cannot run the Bash stat stub for an existing owner directory.
-# These keys belong with the diagnostics preflight cases and move with them, never into init_preflight_fixture.
-preflight_env+=(
-  MACHINE_OWNER_FILE="$preflight_dir/missing-owner/owner-uid" SYSTEMD_UNIT_DIRS="$SYSTEMD_UNIT_DIRS"
-  PAM_LOGIN_BASE_STATE="$preflight_dir/pam-login-base" GNOME_SESSION_TYPE_DEST="$preflight_dir/gnome-session-type.conf"
-  POLKIT_RULE="$preflight_dir/polkit.rules"
-)
 
 # --preflight blocks on a home symlink that root alone does not control, and through one it does reports what it
 # reports for the real directory. The seam makes $preflight_dir stand in for / and its owner for root.

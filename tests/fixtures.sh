@@ -608,7 +608,12 @@ EOF
     AUTOLOGIN_DROPIN_DIR="$preflight_dm_dir/getty@tty1.service.d"
     LOGIN_FILE="$preflight_dir/login"
     DM_STATE_FILE="$preflight_dir/missing-dm-state"
+    MACHINE_OWNER_FILE="$preflight_dir/missing-owner/owner-uid" # the minimal PATH's stat cannot judge an existing one
     PAM_KEYRING_STATE="$preflight_dir/missing-pam-keyring"
+    PAM_LOGIN_BASE_STATE="$preflight_dir/pam-login-base"
+    GNOME_SESSION_TYPE_DEST="$preflight_dir/gnome-session-type.conf"
+    POLKIT_RULE="$preflight_dir/polkit.rules"
+    SYSTEMD_UNIT_DIRS="$SYSTEMD_UNIT_DIRS"
     PACMAN_DB_DIR="$preflight_pacman_db"
     KERNEL_MODULES_DIR="$KERNEL_MODULES_DIR"
     LOCALE_CONF="$LOCALE_CONF"
