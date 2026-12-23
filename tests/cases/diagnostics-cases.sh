@@ -2930,6 +2930,105 @@ else
 fi
 rm -rf "$TMP_DIR/diag_json_write_errors"
 
+# --- A keyring auth line of an older release in the login file ---
+doctor_old_keyring_case() {
+  local login="$doctor_etc/pam.d/login" now="$PAM_GNOME_KEYRING_AUTH" old out rc want
+  local -a hint=()
+  mkdir -p "$doctor_dir/old_keyring_bin"
+  cat >"$doctor_dir/old_keyring_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" != -v ]] || exit 0
+exec "$@"
+EOF
+  chmod +x "$doctor_dir/old_keyring_bin/sudo"
+  # The older lines, each in the place of the current one.
+  for old in "auth       optional   pam_gnome_keyring.so" "auth       optional   pam_gnome_keyring.so auto_start"; do
+    reset_doctor_gnome_fixture
+    out="$(<"$login")"
+    printf '%s\n' "${out/"$now"/"$old"}" >"$login"
+    want="$login has a keyring line of an older lightXDM ($old), which accepts a wrong password when no other rule decides — replace it with: $CMD_INSTALL --pam-only --de gnome"
+    rc=0
+    out="$(run_doctor_cmd --doctor 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$(grep '^PAM keyring:' <<<"$out")" != "PAM keyring: WARN ($want)" ||
+      "$out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+      echo "[$old] rc=$rc out=[$out]"
+      return 1
+    fi
+    if ! out="$(run_doctor_cmd --doctor --json 2>&1)" || ! JSON_OUT="$out" WANT="$want" python3 -B - 2>&1 <<'PY'; then
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [c for c in d["checks"] if c["name"] == "PAM keyring"]
+assert rows == [{"name": "PAM keyring", "status": "warn", "detail": os.environ["WANT"]}] and d["warnings"] == 1, d
+PY
+      echo "[$old] json=[$out]"
+      return 1
+    fi
+    # The command it names, as printed, takes the line away and the warning with it.
+    read -r -a hint <<<"${want#*"$CMD_INSTALL "}"
+    if ! out="$(DOCTOR_PATH="$doctor_dir/old_keyring_bin:$doctor_bin:/usr/bin:/bin" run_doctor_cmd "${hint[@]}" </dev/null 2>&1)" ||
+      grep -Fxq -- "$old" "$login" || ! grep -Fxq -- "$now" "$login"; then
+      echo "[$old] ${hint[*]}: out=[$out] login=[$(<"$login")]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --doctor 2>&1)" || :
+    if [[ "$(grep '^PAM keyring:' <<<"$out")" != "PAM keyring: ok ($login)" ]]; then
+      echo "[$old] after ${hint[*]}: out=[$out]"
+      return 1
+    fi
+  done
+
+  # No warning: the older KWallet line, which never accepts a wrong password, and a line of the user's own.
+  for old in "$now"$'\n'"auth       optional   pam_kwallet5.so" "auth optional pam_gnome_keyring.so"; do
+    reset_doctor_gnome_fixture
+    out="$(<"$login")"
+    printf '%s\n' "${out/"$now"/"$old"}" >"$login"
+    out="$(run_doctor_cmd --doctor 2>&1)" || :
+    if [[ "$(grep '^PAM keyring:' <<<"$out")" != "PAM keyring: ok ($login)" ]]; then
+      echo "none for [$old]: out=[$out]"
+      return 1
+    fi
+  done
+  # That command would leave the line without a backup, with a symlink for one, or when the backup holds the line too;
+  # the backup of an install before 2026-11-03 serves it as well.
+  reset_doctor_gnome_fixture
+  out="$(<"$login")"
+  printf '%s\n' "${out/"$now"/"auth       optional   pam_gnome_keyring.so"}" >"$login"
+  for old in none symlink same legacy; do
+    rm -f -- "$login.lightxdm.bak"
+    want="change it by hand to: $now"
+    case "$old" in
+      symlink) ln -s -- "$login" "$login.lightxdm.bak" ;;
+      same) cp -- "$login" "$login.lightxdm.bak" ;;
+      legacy)
+        printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' >"$login.lightxde.bak.1751000000"
+        want="replace it with: $CMD_INSTALL --pam-only --de gnome"
+        ;;
+    esac
+    out="$(run_doctor_cmd --doctor 2>&1)" || :
+    if [[ "$(grep '^PAM keyring:' <<<"$out")" != "PAM keyring: WARN ("*"no other rule decides — $want)" ]]; then
+      echo "backup $old: out=[$out]"
+      return 1
+    fi
+  done
+  # A desktop of the user's own, without a keyring record: the command names the backend of the line.
+  printf 'de=customwm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  rm -- "$login.lightxde.bak.1751000000" "$doctor_etc/lightxdm/pam-keyring"
+  printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' "auth       optional   pam_gnome_keyring.so" \
+    "$PAM_GNOME_KEYRING_SESSION" >"$login"
+  printf '#%%PAM-1.0\n' >"$login.lightxdm.bak"
+  out="$(run_doctor_cmd --doctor 2>&1)" || :
+  if [[ "$(grep '^PAM keyring:' <<<"$out")" != *"no other rule decides — replace it with: $CMD_INSTALL --pam-only --de customwm --keyring gnome)" ]]; then
+    echo "custom desktop: out=[$out]"
+    return 1
+  fi
+}
+if old_keyring_out="$(doctor_old_keyring_case)"; then
+  pass "install.sh --doctor [--json] warns about a keyring auth line of an older release, and the command it names replaces the line"
+else
+  fail "install.sh --doctor with a keyring auth line of an older release: $old_keyring_out"
+fi
+rm -rf -- "$doctor_dir/old_keyring_bin"
+
 # ---------------------------------------------------------------------------
 # --take-pacnew rollback copies and a moved-aside display-manager.service in --status, --doctor and uninstall.sh --dry-run
 # ---------------------------------------------------------------------------

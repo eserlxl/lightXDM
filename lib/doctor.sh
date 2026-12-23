@@ -1609,7 +1609,29 @@ doctor_check_pam() {
     if [[ -z "$missing_kwallet" && ( -n "$missing_gnome" || "${pam_expected:-${saved_keyring:-$builtin_backend}}" == kwallet ) ]]; then
       keyring_mod="pam_kwallet5.so"
     fi
-    if [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
+    # The GNOME auth line of an earlier release takes the module's success after a wrong password as an answer (KWallet's
+    # module gives none). lightXDM replaces the line only when the backup shows a login file without it.
+    local old_auth="" old_backup="${LOGIN_FILE}.lightxdm.bak" line
+    [[ -e "$old_backup" || -L "$old_backup" ]] || old_backup="$(legacy_pam_backup_candidate 1)" || old_backup=""
+    [[ ! -L "$old_backup" ]] || old_backup=""
+    for line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+      if [[ "$line" == auth*pam_gnome_keyring.so* && "$line" != "$PAM_GNOME_KEYRING_AUTH" ]] &&
+        grep -Fxq -- "$line" <<<"$login_content"; then
+        old_auth="$line"
+        break
+      fi
+    done
+    if [[ $keyring_issue -eq 0 && -n "$old_auth" ]]; then
+      printf -v diag_msg '%s has a keyring line of an older lightXDM (%s), which accepts a wrong password when no other rule decides' \
+        "$LOGIN_FILE" "$old_auth"
+      if [[ -n "$old_backup" ]] && ! grep -Fxq -- "$old_auth" "$old_backup" 2>/dev/null; then
+        diag_msg+=" — replace it with: $install_cmd $(pam_restore_hint "$de" "${pam_expected:-gnome}")"
+      else
+        diag_msg+=" — change it by hand to: $PAM_GNOME_KEYRING_AUTH"
+      fi
+      diag_record_check "$json_mode" "PAM keyring" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    elif [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
       # A line of the user's own: lightXDM adds force_run to its line and keeps an existing one as it is.
       if [[ "$keyring_mod" == pam_kwallet5.so ]] && ! pam_rules_awk '
         parse_rule() && type == "session" && module == "pam_kwallet5.so" {
