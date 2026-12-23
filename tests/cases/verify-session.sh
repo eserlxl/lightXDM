@@ -823,8 +823,8 @@ PY
   vs_status=$?
   set -e
   if [[ $vs_status -eq 0 && ! -s "$vs_dir/gpg-agent.log" &&
-    "$vs_output" == *"GPG agent display: skip (SSH_AUTH_SOCK is not gpg-agent's SSH socket)"* ]]; then
-    pass "--verify-session skips GPG agent display when SSH_AUTH_SOCK is another socket"
+    "$vs_output" == *"GPG agent display: skip (SSH_AUTH_SOCK is $vs_dir/other-ssh.sock, not gpg-agent's SSH socket ($vs_gpg_sock))"* ]]; then
+    pass "--verify-session skips GPG agent display and names both sockets when SSH_AUTH_SOCK is another socket"
   else
     fail "--verify-session gpg-agent other socket (status=$vs_status, out=$vs_output, agent=$(cat "$vs_dir/gpg-agent.log"))"
   fi
@@ -1161,6 +1161,81 @@ PY
     pass "--verify-session --json puts activation_display last with fail and fix when WAYLAND_DISPLAY is missing"
   else
     fail "--verify-session --json activation_display fail (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  # 5b-same) DISPLAY values that differ only by the default screen number name one display; any other difference fails.
+  # Usage: vs_display_run <VAR=session value> <gpg-agent's VAR=value> <user manager's VAR=value> [option...]
+  vs_display_run() {
+    local session="$1" agent="$2" manager="$3" home="$vs_xfce_home" type="x11"
+    shift 3
+    if [[ "$session" == WAYLAND_DISPLAY=* ]]; then
+      home="$vs_plasma_home"
+      type="wayland"
+    fi
+    vs_status=0
+    vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY "$session" SSH_AUTH_SOCK="$vs_gpg_sock" \
+      HOME="$home" XDG_STATE_HOME="$home/state" \
+      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=5 \
+      LOGIN_FILE="$home/no-pam-login" PAM_KEYRING_STATE="$home/no-pam-keyring" \
+      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType='"$type"$'\nClass=user' \
+      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+      GPGCONF_SSH_SOCKET="${VS_GPGCONF_SOCKET-$vs_gpg_sock}" \
+      GPG_AGENT_OUTPUT="D GPG_TTY=/dev/tty1\\000\nD $agent\\000\nOK\n" \
+      SYSTEMCTL_ENV_OUTPUT="$manager" \
+      bash "$REPO_ROOT/install.sh" --verify-session "$@" 2>&1)" || vs_status=$?
+  }
+
+  for vs_pair in ":0 :0.0" ":0.0 :0" "host:10 host:10.0"; do
+    read -r vs_live vs_other <<<"$vs_pair"
+    vs_display_run "DISPLAY=$vs_live" "DISPLAY=$vs_other" "DISPLAY=$vs_live"
+    if [[ $vs_status -eq 0 && "$vs_output" == *"GPG agent display: ok (startup env has DISPLAY=$vs_other)"* ]]; then
+      pass "--verify-session accepts gpg-agent startup env DISPLAY=$vs_other in a session on $vs_live"
+    else
+      fail "--verify-session gpg-agent DISPLAY=$vs_other, session $vs_live (status=$vs_status, out=$vs_output)"
+    fi
+
+    vs_display_run "DISPLAY=$vs_live" "DISPLAY=$vs_live" "DISPLAY=$vs_other"
+    if [[ $vs_status -eq 0 && "$vs_output" == *"Activation display: ok (systemd user environment has DISPLAY=$vs_other)"* ]]; then
+      pass "--verify-session accepts systemd user environment DISPLAY=$vs_other in a session on $vs_live"
+    else
+      fail "--verify-session user manager DISPLAY=$vs_other, session $vs_live (status=$vs_status, out=$vs_output)"
+    fi
+
+    vs_display_run "DISPLAY=$vs_live" "DISPLAY=$vs_other" "DISPLAY=$vs_other" --json
+    if [[ $vs_status -eq 0 ]] && PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" "$vs_other" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["status"] == "pass" and d["failures"] == 0, d
+assert d["checks"][4:] == [
+    {"name": "gpg_agent_display", "status": "ok", "detail": "startup env has DISPLAY=" + sys.argv[2], "fix": None},
+    {"name": "activation_display", "status": "ok", "detail": "systemd user environment has DISPLAY=" + sys.argv[2], "fix": None},
+], d
+PY
+    then
+      pass "--verify-session --json reports both display checks ok for DISPLAY=$vs_other in a session on $vs_live"
+    else
+      fail "--verify-session --json DISPLAY=$vs_other, session $vs_live (status=$vs_status, out=$vs_output)"
+    fi
+  done
+
+  for vs_pair in "DISPLAY :0 :0.1" "DISPLAY :0 :1" "DISPLAY :1 :10" "DISPLAY /tmp/x11 /tmp/x11.0" \
+    "WAYLAND_DISPLAY wayland-1 wayland-1.0"; do
+    read -r vs_var vs_live vs_other <<<"$vs_pair"
+    vs_display_run "$vs_var=$vs_live" "$vs_var=$vs_other" "$vs_var=$vs_other"
+    if [[ $vs_status -eq 1 &&
+      "$vs_output" == *"GPG agent display: fail (startup env has $vs_var=$vs_other, expected $vs_live) — fix: "* &&
+      "$vs_output" == *"Activation display: fail (systemd user environment has $vs_var=$vs_other, expected $vs_live) — fix: "* ]]; then
+      pass "--verify-session fails both display checks for $vs_var=$vs_other in a session on $vs_live"
+    else
+      fail "--verify-session $vs_var=$vs_other, session $vs_live (status=$vs_status, out=$vs_output)"
+    fi
+  done
+
+  VS_GPGCONF_SOCKET="" vs_display_run DISPLAY=:0 DISPLAY=:0 DISPLAY=:0
+  if [[ $vs_status -eq 0 && "$vs_output" == *"GPG agent display: skip (SSH_AUTH_SOCK is not gpg-agent's SSH socket)"* ]]; then
+    pass "--verify-session names no socket in the GPG agent display skip when gpgconf gives none"
+  else
+    fail "--verify-session gpgconf without a socket (status=$vs_status, out=$vs_output)"
   fi
 
   # 5c) Unset XDG_SESSION_ID resolves the session via `loginctl show-session auto -p Id` when available.
@@ -1836,6 +1911,30 @@ EOF
     return 1
   fi
 
+  # (c2) DISPLAY differs only by the default screen number -> nothing to repair, exit 0.
+  printf 'GPG_TTY=/dev/tty1\nDISPLAY=:0.0\n' >"$gpg_state"
+  printf 'HOME=%s\nDISPLAY=:0.0\n' "$home" >"$act_state"
+  reset_sync_logs
+  rc=0
+  out="$(
+    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+      DISPLAY=:0 SSH_AUTH_SOCK="$gpg_sock" \
+      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$x11_state" PATH="$bin:$PATH" XDG_SESSION_ID=5 \
+      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+      SYNC_LOGINCTL_OUTPUT=$'TTY=tty1\nType=x11\nClass=user' \
+      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+  )" || rc=$?
+  if [[ $rc -ne 0 || -s "$gpg_update_log" || -s "$dbus_log" || -s "$sudo_log" || "$out" == *"synced:"* ||
+    "$out" != *"GPG agent display: ok (startup env has DISPLAY=:0.0)"* ||
+    "$out" != *"Activation display: ok (systemd user environment has DISPLAY=:0.0)"* ]]; then
+    echo "row (c2) default screen number: rc=$rc gpg_upd=$(<"$gpg_update_log") dbus=$(<"$dbus_log") out=$out"
+    return 1
+  fi
+
   # (d) --dry-run -> prints would run lines for both failing checks, calls no sync stubs, keeps persistent-startup hints.
   printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
   printf 'HOME=%s\n' "$home" >"$act_state"
@@ -1894,7 +1993,7 @@ EOF
   fi
 )
 if vs_sync_out="$(verify_session_sync_env_case 2>&1)"; then
-  pass "--verify-session --sync-env runs failing gpg-agent and activation fixes, skips empty vars, honors --dry-run, and refuses SSH, --json, bare --sync-env, and root"
+  pass "--verify-session --sync-env runs failing gpg-agent and activation fixes, skips empty vars, repairs nothing for a default screen number, honors --dry-run, and refuses SSH, --json, bare --sync-env, and root"
 else
   fail "--verify-session --sync-env: $vs_sync_out"
 fi

@@ -88,6 +88,17 @@ _verify_session_gpg_query() {
   esac
 }
 
+# Succeed when two values of WAYLAND_DISPLAY or DISPLAY ($1 names the variable) mean the same display.
+_verify_session_same_display() {
+  local var="$1" left="$2" right="$3"
+  # An X11 display name without a screen number means screen 0, and some desktops start programs with :0.0.
+  if [[ "$var" == "DISPLAY" ]]; then
+    [[ ! "$left" =~ :[0-9]+\.0$ ]] || left="${left%.0}"
+    [[ ! "$right" =~ :[0-9]+\.0$ ]] || right="${right%.0}"
+  fi
+  [[ "$left" == "$right" ]]
+}
+
 # Check whether gpg-agent's startup environment matches the live display (sets run_verify_session locals).
 _verify_session_check_gpg() {
   gpg_status="ok"
@@ -106,9 +117,12 @@ _verify_session_check_gpg() {
     local gpg_ssh_sock="" gpg_var="" gpg_expected_val=""
     gpg_ssh_sock="$(_verify_session_gpg_query ssh-socket)" || gpg_ssh_sock=""
     gpg_ssh_sock="${gpg_ssh_sock%$'\r'}"
-    if [[ -z "$gpg_ssh_sock" || "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
+    if [[ -z "$gpg_ssh_sock" ]]; then
       gpg_status="skip"
       gpg_detail="SSH_AUTH_SOCK is not gpg-agent's SSH socket"
+    elif [[ "$SSH_AUTH_SOCK" != "$gpg_ssh_sock" ]]; then
+      gpg_status="skip"
+      gpg_detail="SSH_AUTH_SOCK is $SSH_AUTH_SOCK, not gpg-agent's SSH socket ($gpg_ssh_sock)"
     elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
       gpg_var="WAYLAND_DISPLAY"
       gpg_expected_val="$WAYLAND_DISPLAY"
@@ -128,7 +142,6 @@ _verify_session_check_gpg() {
         gpg_detail="gpg-agent is not running"
       else
         local gpg_line="" gpg_field="" gpg_in_data=0 gpg_matched=0 gpg_seen=0 gpg_seen_val=""
-        local gpg_expected="${gpg_var}=${gpg_expected_val}"
         while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
           gpg_line="${gpg_line%$'\r'}"
           if [[ "$gpg_line" == "D "* ]]; then
@@ -148,17 +161,18 @@ _verify_session_check_gpg() {
             gpg_in_data=0
             continue
           fi
-          if [[ "$gpg_field" == "$gpg_expected" ]]; then
-            gpg_matched=1
-            break
-          elif [[ "$gpg_field" == "${gpg_var}="* ]]; then
+          if [[ "$gpg_field" == "${gpg_var}="* ]]; then
             gpg_seen=1
             gpg_seen_val="${gpg_field#"${gpg_var}="}"
+            if _verify_session_same_display "$gpg_var" "$gpg_seen_val" "$gpg_expected_val"; then
+              gpg_matched=1
+              break
+            fi
           fi
         done <<<"$gpg_out"
 
         if [[ $gpg_matched -eq 1 ]]; then
-          gpg_detail="startup env has $gpg_expected"
+          gpg_detail="startup env has ${gpg_var}=${gpg_seen_val}"
         else
           gpg_status="fail"
           if [[ $gpg_seen -eq 1 ]]; then
@@ -203,20 +217,20 @@ _verify_session_check_activation() {
       activation_detail="systemd user manager is not reachable"
     else
       local activation_line="" activation_matched=0 activation_seen=0 activation_seen_val=""
-      local activation_expected="${activation_var}=${activation_expected_val}"
       while IFS= read -r activation_line || [[ -n "$activation_line" ]]; do
         activation_line="${activation_line%$'\r'}"
-        if [[ "$activation_line" == "$activation_expected" ]]; then
-          activation_matched=1
-          break
-        elif [[ "$activation_line" == "${activation_var}="* ]]; then
+        if [[ "$activation_line" == "${activation_var}="* ]]; then
           activation_seen=1
           activation_seen_val="${activation_line#"${activation_var}="}"
+          if _verify_session_same_display "$activation_var" "$activation_seen_val" "$activation_expected_val"; then
+            activation_matched=1
+            break
+          fi
         fi
       done <<<"$activation_out"
 
       if [[ $activation_matched -eq 1 ]]; then
-        activation_detail="systemd user environment has $activation_expected"
+        activation_detail="systemd user environment has ${activation_var}=${activation_seen_val}"
       else
         activation_status="fail"
         if [[ $activation_seen -eq 1 ]]; then
