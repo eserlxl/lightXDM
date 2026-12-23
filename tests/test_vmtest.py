@@ -158,6 +158,25 @@ def _doctor_reply(cmd, desktop):
     raise AssertionError(f"unexpected --doctor cmd: {cmd}")
 
 
+def _session_replies(session):
+    """Answer the guest commands of a passing session_checks() for a _FakeSession, wait_proc()'s pgrep left out."""
+    wayland, plasma = session.session_type == "wayland", session.desktop == "plasma"
+    backend, collection = ("kwallet", "kdewallet") if plasma else ("gnome", "login")
+    return {
+        "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
+        f"grep -x XDG_SESSION_TYPE={session.session_type}": (0, "", ""),
+        "pgrep -x Xorg": (1, "", "") if wayland else (0, "99\n", ""),
+        **({"gpg-connect-agent": (0, "WAYLAND_DISPLAY=wayland-0\n", "")} if wayland else {}),
+        **({"ksecretd --pam-login": (0, "42\n", "")} if plasma else {}),
+        "org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
+        f"--check-keyring {backend}": (0, f"collection '{collection}' is unlocked\n", ""),
+        "pkcheck": (0, "rc=124\n", ""),
+        "grep -E 'polkit|policykit|lxpolkit'": (0, "polkit-gnome-authentication-agent-1\n", ""),
+        "systemctl --user": lambda cmd, stdin: session.user_manager(cmd),
+        "--doctor": lambda cmd, stdin: _doctor_reply(cmd, session.desktop),
+    }
+
+
 def _failed_doctor(desktop, *names):
     """Answer --doctor --json as a guest does on which the named checks fail."""
     report = _doctor_report(desktop)
@@ -2214,16 +2233,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             rc, out, err = session.run_in_session(cmd)
             return (rc, out.replace('"skip"', f'"{gpg_status}"'), err)  # no other check of this report is "skip"
 
-        guest = _LaneGuest({
-            "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
-            "grep -x XDG_SESSION_TYPE=x11": (0, "", ""),
-            "pgrep -x Xorg": (0, "99\n", ""),
-            "org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
-            "--check-keyring gnome": (0, "collection 'login' is unlocked\n", ""),
-            "pkcheck": (0, "rc=124\n", ""),
-            "grep -E 'polkit|policykit|lxpolkit'": (0, "polkit-gnome-authentication-agent-1\n", ""),
-            "--doctor": lambda cmd, stdin: _doctor_reply(cmd, "xfce"),
-        }, answers)
+        guest = _LaneGuest(_session_replies(session), answers)
         with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
                 mock.patch("vmtest.ssh", guest), \
                 mock.patch("vmtest.run_in_session", side_effect=run_in_session):
@@ -2284,6 +2294,93 @@ class VmPhaseHelpersTests(unittest.TestCase):
                         mock.patch("vmtest.ssh", return_value=(0, f"SSH_AUTH_SOCK={self.AGENT_SOCKET}\n", "")):
                     vmtest.gpg_session_checks("login2")
                 self.assertEqual([r[:4] for r in vmtest.results], ["PASS", "FAIL" if failed else "PASS"])
+
+    def _run_session_checks(self, session, tag):
+        """Run the real session_checks(), wait_proc() included, on a passing guest for session; return that guest."""
+        guest = _LaneGuest({**_session_replies(session), "pgrep -u ": (0, "100\n", "")})
+        with mock.patch("vmtest.ssh", guest), _stub_clock(), \
+                mock.patch("vmtest.run_in_session", side_effect=session.run_in_session):
+            vmtest.session_checks(tag, mock.Mock())
+        return guest
+
+    def _assert_owner_not_named(self, guest):
+        self.assertEqual([cmd for cmd, _ in guest.calls if re.search(r"\btester\b", cmd)], [])
+
+    def test_second_user_reaches_guest_commands_and_typed_login(self):
+        self._use_spec("xfce")
+        boot_ids = iter(("before", "after"))
+        guest = _LaneGuest({
+            "/random/boot_id": lambda cmd, stdin: (0, next(boot_ids), ""),
+            "systemctl is-active getty@tty1": (0, "active\n", ""),
+            "readlink /proc/$pid/fd/1": (0, "/dev/tty1\n", ""),
+            "": (0, "", ""),
+        })
+        qmp = mock.Mock()
+        with mock.patch("vmtest.ssh", guest), _stub_clock(), \
+                vmtest.as_user(vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            self.assertTrue(vmtest.wait_proc("xfwm4"))
+            vmtest.user_bus("true")
+            self.assertEqual(vmtest.launcher_stdout(), "/dev/tty1")
+            vmtest.installer_as_user("--status")
+            self.assertTrue(vmtest.install_as_user("--de xfce", "install.log"))
+            self.assertTrue(vmtest.reboot_and_login(qmp, "login1"))
+        self.assertEqual(qmp.type.call_args_list, [mock.call("tester2\n"), mock.call("lightxdm-test2\n")])
+        self.assertEqual([cmd for cmd, _ in guest.calls if "install.sh" in cmd], [
+            "su - tester2 -s /bin/bash -c 'bash /home/tester2/lightXDM/install.sh --status'",
+            "su - tester2 -s /bin/bash -c 'bash /home/tester2/lightXDM/install.sh --de xfce' 2>&1"])
+        self._assert_owner_not_named(guest)
+
+    def test_second_user_session_checks_never_name_the_owner(self):
+        self._use_spec("plasma")
+        with vmtest.as_user(vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            guest = self._run_session_checks(_FakeSession("plasma", "wayland", "ok"), "login1")
+        self.assertEqual([r for r in vmtest.results if not r.startswith("PASS:")], [])
+        self.assertIn("PASS: plasma: login1: plasmashell runs for tester2", vmtest.results)
+        self._assert_owner_not_named(guest)
+
+    def test_second_user_ends_with_the_block(self):
+        def current():
+            return vmtest.USER, vmtest.PASSWORD, vmtest.INSTALLER
+
+        self._use_spec("xfce")
+        owner = ("tester", "lightxdm-test", "bash /home/tester/lightXDM/install.sh")
+        second = ("tester2", "lightxdm-test2", "bash /home/tester2/lightXDM/install.sh")
+        self.assertEqual(current(), owner)
+        with vmtest.as_user(vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            self.assertEqual(current(), second)
+        self.assertEqual(current(), owner)
+        with self.assertRaises(RuntimeError), vmtest.as_user(vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            raise RuntimeError
+        self.assertEqual(current(), owner)
+
+    def test_second_user_tree_copy_reports_failure_and_timeout(self):
+        key = "cp -a /home/tester/lightXDM /home/tester2/ && chown -R tester2: /home/tester2/lightXDM"
+        name = "xfce: working tree copied for tester2"
+        self._use_spec("xfce")
+        with mock.patch("vmtest.ssh", _LaneGuest({key: (0, "", "")})):
+            self.assertIs(vmtest.copy_tree_for(vmtest.SECOND_USER), True)
+        self.assertEqual(vmtest.results, [f"PASS: {name}"])
+        for reply, detail in (((1, "", "cp: No space left on device\n"), "rc=1, cp: No space left on device"),
+                              (subprocess.TimeoutExpired("ssh", 600), "rc=-1, timed out after 600s")):
+            vmtest.results.clear()
+            with mock.patch("vmtest.ssh", _LaneGuest({key: reply})):
+                self.assertIs(vmtest.copy_tree_for(vmtest.SECOND_USER), False)
+            self.assertEqual(vmtest.results, [f"FAIL: {name} ({detail})"])
+
+    def test_second_user_installer_timeout_is_a_failed_result(self):
+        self._use_spec("xfce")
+        guest = _LaneGuest({"/home/tester2/lightXDM/install.sh": subprocess.TimeoutExpired("ssh", 120)})
+        with mock.patch("vmtest.ssh", guest), vmtest.as_user(vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            rc, _, err = vmtest.installer_as_user("--status")
+            self.assertEqual(rc, -1)
+            self.assertIn("timed out after", err)
+            self.assertIs(vmtest.install_as_user("--de xfce", "install.log", timeout=120), False)
+        self.assertEqual(vmtest.results, ["FAIL: xfce: install.sh --de xfce exits 0 (timed out after 120s)"])
+
+    def test_second_user_credentials_can_be_typed(self):
+        for text in (vmtest.SECOND_USER, vmtest.SECOND_PASSWORD):
+            self.assertRegex(text, r"\A[a-z0-9-]+\Z")
+        self.assertNotEqual(vmtest.SECOND_USER, vmtest.USER)
 
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")

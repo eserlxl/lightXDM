@@ -42,6 +42,8 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 USER, PASSWORD = "tester", "lightxdm-test"  # throwaway account inside the disposable VM
+# A second account, for as_user(). Qmp.type() can send only lower-case letters, digits and "-".
+SECOND_USER, SECOND_PASSWORD = "tester2", "lightxdm-test2"
 
 # desktop -> (session type, processes that must run, keyring checked over D-Bus)
 DESKTOPS = {
@@ -836,6 +838,25 @@ def guest(cmd, timeout=600, stdin=None):
 def installer_as_user(args, timeout=120):
     # No 2>&1: log() in lib/common.sh writes to stderr, which must stay out of the --json reports.
     return guest(f"su - {USER} -s /bin/bash -c '{INSTALLER} {args}'", timeout=timeout)
+
+
+@contextmanager
+def as_user(user, password):
+    """Let every helper act as another account inside the block: they read these three globals when they are called."""
+    global USER, PASSWORD, INSTALLER
+    owner = USER, PASSWORD, INSTALLER
+    USER, PASSWORD, INSTALLER = user, password, INSTALLER.replace(f"/home/{USER}/", f"/home/{user}/")
+    try:
+        yield
+    finally:
+        USER, PASSWORD, INSTALLER = owner
+
+
+def copy_tree_for(user):
+    """Give user a copy of the working tree, since USER's home is closed to other accounts; return whether that worked."""
+    rc, out, err = guest(f"cp -a /home/{USER}/lightXDM /home/{user}/ && chown -R {user}: /home/{user}/lightXDM")
+    check(f"working tree copied for {user}", rc == 0, f"rc={rc}, {(out + err).strip()}")
+    return rc == 0
 
 
 def doctor_failures():
