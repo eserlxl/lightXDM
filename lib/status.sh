@@ -328,7 +328,7 @@ shell_hook_file_state() {
     0) [[ "$kind" == bash ]] && echo configured || echo custom ;;
     1) echo missing-trigger ;;
     *)
-      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. Please inspect the profile before running --setup-shell."
+      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."
       echo ambiguous
       ;;
   esac

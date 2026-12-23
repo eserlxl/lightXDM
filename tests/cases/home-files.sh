@@ -280,7 +280,7 @@ for ss_ambiguous in 'eval "exec startx"' \
   ss_rc=0
   ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status)" || ss_ok=0
   ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
-  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"inspect"* ||
+  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"remove your own TTY1 start block"* ||
     "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
     ss_ok=0
     ss_report+=" zsh-ambiguous ($ss_ambiguous) rc=$ss_rc out=[$ss_out];"
@@ -289,7 +289,7 @@ done
 
 ss_rc=0
 ss_out="$(run_setup_shell_cmd --de i3 --no-packages --setup-shell zsh --non-interactive 2>&1)" || ss_rc=$?
-if [[ $ss_rc -eq 0 || "$ss_out" != *"inspect the profile"* || -s "$setup_shell_sudo_log" ||
+if [[ $ss_rc -eq 0 || "$ss_out" != *"remove your own TTY1 start block"* || -s "$setup_shell_sudo_log" ||
   -e "$setup_shell_home/.bash_profile" || "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
   ss_ok=0
   ss_report+=" zsh-ambiguous combined install rc=$ss_rc out=[$ss_out];"
@@ -310,6 +310,37 @@ if [[ $ss_rc -ne 0 || "$ss_status" != *"Login shell: /usr/bin/fish — missing T
   ss_ok=0
   ss_report+=" fish-abbr-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
 fi
+
+# The fish block of the v1.1.0 guide, verbatim: setup names the way on and works once the block is removed.
+ss_fish_config="$setup_shell_home/.config/fish/config.fish"
+cat >"$ss_fish_config" <<'EOF'
+if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e ~/.config/lightxdm/no-autostart
+  set -gx PATH $HOME/.local/bin $PATH
+  if test -f ~/.wayland-session; and test -x ~/.wayland-session
+    exec ~/.wayland-session
+  else if command -q startx
+    exec startx
+  end
+end
+EOF
+cp -- "$ss_fish_config" "$setup_shell_dir/v110.fish"
+for ss_flag in --dry-run ""; do
+  ss_rc=0
+  ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish ${ss_flag:+"$ss_flag"} 2>&1)" || ss_rc=$?
+  if [[ $ss_rc -ne 1 || "$ss_out" != *"Ambiguous TTY1 trigger in $ss_fish_config. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."* ]] ||
+    ! cmp -s -- "$ss_fish_config" "$setup_shell_dir/v110.fish"; then
+    ss_ok=0
+    ss_report+=" fish-v110-block ($ss_flag) rc=$ss_rc out=[$ss_out];"
+  fi
+done
+: >"$ss_fish_config"
+ss_rc=0
+ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 ]] || ! grep -Fxq "# >>> lightXDM TTY1 auto-start >>>" "$ss_fish_config"; then
+  ss_ok=0
+  ss_report+=" fish-v110-removed rc=$ss_rc out=[$ss_out];"
+fi
+
 # A failed copy of the existing file while appending fails the run and leaves the file byte-identical
 ss_cat_fail_bin="$setup_shell_dir/cat_fail_bin"
 ss_real_cat="$(command -v cat)"
