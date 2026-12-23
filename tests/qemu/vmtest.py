@@ -71,9 +71,11 @@ CUSTOM_SESSIONS = {
     "custom": ("openbox", "x11", ["openbox"], "gnome"),
     "uwsm": ("labwc", "wayland", ["labwc"], "gnome"),
 }
-# Keys a user presses once on the first login: LXQt asks for a default window manager before it
-# runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
-FIRST_LOGIN_KEYS = {"lxqt": "\n"}
+# The image holds the packages of several desktops, so LXQt would ask at the first login which window manager to use,
+# with another one highlighted from run to run. The packages lightXDM installs for LXQt bring only openbox, which LXQt
+# then takes without a question: save that choice beforehand.
+LXQT_CONF = ".config/lxqt/session.conf"
+LXQT_SEED = "[General]\nwindow_manager=openbox\n"
 RECOVERY_PROBE = "lightxdm-recovery-probe: the session launcher failed on purpose"
 # The missing command makes --resume-autostart refuse this launcher on Wayland too, where a plain "exit 1" passes its
 # check. The shell's own error names the path but never holds the whole probe line.
@@ -715,17 +717,11 @@ def session_checks(tag, qmp, *, autologin=False):
         check(name, not mismatch, mismatch)
 
     check(f"{tag}: {PROCS[0]} runs for {USER}", wait_proc(PROCS[0]))
-    if tag in ("login1", "recovery") and TARGET in FIRST_LOGIN_KEYS:
-        time.sleep(8)
-        qmp.type(FIRST_LOGIN_KEYS[TARGET])
-        log(f"{tag}: answered the first-login prompt")
-        time.sleep(5)
-    # LXQt starts its panel only after the first-login prompt is answered.
     for proc in PROCS[1:]:
         check(f"{tag}: {proc} runs for {USER}", wait_proc(proc))
     if TARGET == "lxqt":
-        # LXQt runs the window manager saved at the first-login prompt, not a fixed one.
-        _, conf, _ = ssh(f"cat /home/{USER}/.config/lxqt/session.conf")
+        # LXQt runs the window manager saved in its settings, which prepare_first_login() wrote if there were none.
+        _, conf, _ = ssh(f"cat /home/{USER}/{LXQT_CONF}")
         saved = [line.split("=", 1)[1] for line in conf.splitlines() if line.startswith("window_manager=")]
         wm = os.path.basename(saved[-1].strip()) if saved else ""
         check(f"{tag}: LXQt window manager {wm or '(none saved)'} runs for {USER}", bool(wm) and wait_proc(wm),
@@ -919,6 +915,12 @@ def user_file(path):
     """Return the text of ~/path, or the error text, which equals no expected text."""
     rc, out, err = guest(f"cat /home/{USER}/{path}", timeout=60)
     return out if rc == 0 else f"rc={rc}, {out}{err}"
+
+
+def prepare_first_login():
+    """Save the window manager for an LXQt user without settings; return False only when that failed."""
+    return (TARGET != "lxqt" or guest(f"test -e /home/{USER}/{LXQT_CONF}", timeout=60)[0] == 0
+            or seed_user_file(LXQT_CONF, LXQT_SEED))
 
 
 def prepare_login_shell():
@@ -1244,6 +1246,8 @@ def multiuser_checks(qmp):
             check(f"{USER}'s {option} is refused with the owner message", rc > 0 and message in out + err,
                   f"rc={rc}, {(out + err).strip()}")
             shared_unchanged(option)
+        if not prepare_first_login():
+            return
 
     if not login_and_check(qmp, "login1"):
         return
@@ -1423,6 +1427,8 @@ def run_vm(port_lock):
             rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
             check(f"enable-autologin.sh --status reports enabled for {USER}",
                   rc == 0 and out.startswith(f"enabled for {USER}"), (out + err).strip())
+        if not prepare_first_login():
+            return 0
         lane_checks = {"recovery": recovery_checks, "custom": custom_session_checks,
                        "uwsm": custom_session_checks, "multiuser": multiuser_checks}.get(MODE)
         if lane_checks:

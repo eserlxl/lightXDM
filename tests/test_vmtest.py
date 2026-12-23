@@ -731,11 +731,6 @@ class RegistryParityTests(unittest.TestCase):
                 self.assertTrue(procs and all(isinstance(p, str) and p for p in procs))
                 self.assertIn(keyring, ("kwallet", "gnome"))
 
-        for desktop, keys in vmtest.FIRST_LOGIN_KEYS.items():
-            self.assertIn(desktop, vmtest.DESKTOPS)
-            self.assertIsInstance(keys, str)
-        self.assertEqual(vmtest.FIRST_LOGIN_KEYS, {"lxqt": "\n"})
-
     def test_su_calls_name_bash_for_any_login_shell(self):
         with open(vmtest.__file__, encoding="utf-8") as f:
             text = f.read()
@@ -2056,7 +2051,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 mock.patch("vmtest.time.sleep"):
             vmtest.session_checks("login1", qmp)
 
-        qmp.type.assert_called_once_with("\n")
+        qmp.type.assert_not_called()
         self.assertEqual(waited_procs, ["lxqt-session", "lxqt-panel", "openbox"])
         self.assertTrue(all(r.startswith("PASS: lxqt: ") for r in vmtest.results), vmtest.results)
 
@@ -2942,6 +2937,30 @@ class MainModeOrchestrationTests(unittest.TestCase):
         line = self._lane_fail_path("xfce+multiuser", guest,
                                     "install.sh --no-packages --de xfce --non-interactive exits 0")
         self.assertIn("timed out after", line)
+
+    def test_lxqt_window_manager_is_saved_once_before_the_first_login(self):
+        def run(spec, present=1, written=0):
+            """Return the writes of LXQt's settings, as account and text, and the login tags in order, then the failures."""
+            seed = "cat > ~/.config/lxqt/session.conf'"
+            guest = _LaneGuest({"/.config/lxqt/session.conf": (present, "", ""), "": (0, "", "")},
+                               {seed: (written, "", "")})
+            _, fails = self._run_lane(spec, guest)
+            tags = [tag for kind, tag, _, _ in guest.logins if kind == "login"]
+            return [(step.split()[2], stdin) if seed in step else step for step, stdin in guest.calls
+                    if seed in step or step in tags], fails
+
+        owner, second = (("tester", b"[General]\nwindow_manager=openbox\n"),
+                         ("tester2", b"[General]\nwindow_manager=openbox\n"))
+        for spec, steps in (("lxqt", [owner, "login1", "login2"]), ("xfce:lxqt", [owner, "login1", "login2"]),
+                            ("lxqt:xfce", ["login1", "login2"]), ("xfce", ["login1", "login2"])):
+            with self.subTest(spec=spec):
+                self.assertEqual(run(spec), (steps, []))
+        # The stand-in answers too little for these lanes to pass; only the order counts.
+        self.assertEqual(run("lxqt+recovery")[0][:2], [owner, "recovery"])
+        self.assertEqual(run("lxqt+multiuser")[0], [owner, second, "login1", "second-login1", "login2"])
+        self.assertEqual(run("lxqt", present=0), (["login1", "login2"], []))  # the user's own settings stay
+        self.assertEqual(run("lxqt", written=1), ([owner], [
+            "FAIL: lxqt: ~/.config/lxqt/session.conf seeded as the user (rc=1, )"]))
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
