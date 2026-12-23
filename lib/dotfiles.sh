@@ -291,13 +291,26 @@ dotfile_unchanged() {
   dotfile_match_state "$target" "$source" >/dev/null
 }
 
+# Write file $2 to home dotfile $3 with mode $1: beside it first, then renamed over it, so a full disk or quota keeps
+# the old file or symlink whole. A failure also removes $4, the *.lightxdm.absent marker this run made for $3.
+write_dotfile() {
+  local mode="$1" source="$2" target="$3" new_marker="${4:-}" dir="${3%/*}" tmp=""
+  if ! { mkdir -p -- "$dir" && tmp="$(mktemp -- "$dir/.${target##*/}.lightxdm.XXXXXX")" &&
+    cat -- "$source" >"$tmp" && chmod "$mode" -- "$tmp" && mv -Tf -- "$tmp" "$target"; }; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp" || true
+    [[ -z "$new_marker" ]] || rm -f -- "$new_marker" || true
+    log "ERROR: Could not write $target; an existing file there stays as it was."
+    return 1
+  fi
+}
+
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
 # symlink) stays, with the current template beside it as *.lightxdm-new; a path that is not a regular
 # file (a FIFO, a directory) stays with none, since accept cannot replace it; a dotfile the user removed
 # stays removed; one this lightXDM version adds for the first time is installed.
 update_dotfile() {
   local preview="$1" mode="$2" source="$3" target="$4"
-  local new="${target}.lightxdm-new"
+  local new="${target}.lightxdm-new" absent="${target}.lightxdm.absent"
   if ! home_target_parent_is_safe "$target"; then
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s (skipped: unsafe parent directory; --update)\n' "$target"
@@ -323,10 +336,11 @@ update_dotfile() {
       printf 'Dotfile: %s\n' "$target"
       return 0
     fi
+    [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
     if [[ ! -e "$target" ]]; then
       preserve_dotfile "$target" "$source" || return
     fi
-    install -TDm"$mode" "$source" "$target" || return
+    write_dotfile "$mode" "$source" "$target" "$absent" || return
     record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
     rm -f -- "$new"
     return 0
@@ -346,7 +360,7 @@ update_dotfile() {
     printf 'Dotfile: %s (stays: your own edits; current template to %s)\n' "$target" "$new"
     return 0
   fi
-  install -TDm"$mode" "$source" "$new" || return
+  write_dotfile "$mode" "$source" "$new" || return
   log "$target has your own edits, so --update leaves it alone; the current template is in $new (compare: $(printf 'diff -u %q %q' "$target" "$new"))."
 }
 
@@ -371,15 +385,14 @@ copy_dotfile() {
     printf 'Dotfile: %s\n' "$target"
     return 0
   fi
+  local absent="${target}.lightxdm.absent"
+  [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
   if [[ $# -eq 0 ]]; then
     preserve_dotfile "$target" "$source" || return
   else
     preserve_dotfile "$target" "$@" || return
   fi
-  if [[ -L "$target" ]]; then
-    rm -f -- "$target" || return
-  fi
-  install -TDm"$mode" "$source" "$target" || return
+  write_dotfile "$mode" "$source" "$target" "$absent" || return
   # A pending --update copy of the old template would undo this install if accepted later.
   rm -f -- "${target}.lightxdm-new" || log "WARNING: could not remove ${target}.lightxdm-new; remove it by hand."
   record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file); --update will treat it as edited."
@@ -659,21 +672,17 @@ run_dotfile_updates() {
       printf 'Would adopt %s -> %s (mode %s) and remove %s\n' "$new_file" "$target" "$mode" "$new_file"
       return 0
     fi
-    local parent_dir="${target%/*}" tmp_dest=""
+    local parent_dir="${target%/*}" absent="${target}.lightxdm.absent"
     mkdir -p -- "$parent_dir" || return 1
     if [[ ! -w "$parent_dir" ]]; then
       log "WARNING: Cannot write parent directory $parent_dir for $target."
       return 1
     fi
+    [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
     if [[ -f "$target" ]] || [[ ! -e "$target" && ! -L "$target" ]]; then
       preserve_pending_dotfile "$target" "$new_file" || return 1
     fi
-    tmp_dest="$(mktemp "${parent_dir}/.${target##*/}.lightxdm.XXXXXX")" || return 1
-    if ! { cat -- "$new_file" >"$tmp_dest" && chmod "$mode" -- "$tmp_dest" && mv -Tf -- "$tmp_dest" "$target"; }; then
-      rm -f -- "$tmp_dest" 2>/dev/null || true
-      log "ERROR: Failed adopting $new_file to $target."
-      return 1
-    fi
+    write_dotfile "$mode" "$new_file" "$target" "$absent" || return 1
     if state_path_is_safe "$(dotfile_record_file)"; then
       record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
     else

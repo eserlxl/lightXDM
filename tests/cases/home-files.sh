@@ -6681,3 +6681,91 @@ else
   fail "install.sh --autostart-delay (output=$output)"
 fi
 rm -rf "$TMP_DIR/autostart_delay_cli"
+
+# --- Home dotfiles: a write that fails keeps the old file ---
+
+# A file-size limit of 1 KiB stands in for a full disk: a copy of the 10 KiB ~/.bash_profile template stops part way.
+# The home then looks as before the run, except for the backup of the user's own file, and the next run finishes the job.
+dotfile_full_disk_case() {
+  local kind="$1" action="$2" root="$TMP_DIR/dotfile_full_disk" new="$REPO_ROOT/dotfiles/.bash_profile"
+  local home="$root/home" target="$root/home/.bash_profile" old="$root/old_profile" written before after rc=0 out
+  written="$target"
+  rm -rf -- "$root"
+  mkdir -p -- "$home/own" || return 1
+  { cat -- "$new" && printf '# an earlier version\n'; } >"$old" || return 1
+
+  fd_run() {
+    # shellcheck disable=SC2016  # expand inside the child shell
+    env HOME="$home" bash -c 'source "$1/install.sh" || exit 3
+      ulimit -S -f "$2" || exit 3
+      trap "" XFSZ
+      case "$3" in
+        update) UPDATE_RUN=1 copy_dotfile 0 644 "$4" "$HOME/.bash_profile" ;;
+        install) copy_dotfile 0 644 "$4" "$HOME/.bash_profile" ;;
+        accept) run_dotfile_updates accept ;;
+      esac' _ "$REPO_ROOT" "$1" "$2" "$3" 2>&1
+  }
+  fd_state() (
+    cd -- "$home" || exit 1
+    find . -path ./.local -prune -o ! -path . ! -name '*.lightxdm.bak' -printf '%p %y %m %l\n' | sort
+    find . -path ./.local -prune -o -type f ! -name '*.lightxdm.bak' -print0 | sort -z | xargs -0r sha256sum
+  )
+
+  # What stands in the home before the run.
+  case "$kind" in
+    unchanged | edited | pending) fd_run hard install "$old" >/dev/null || return 1 ;;&
+    edited)
+      printf '# my edit\n' >>"$target" && cp -- "$old" "$target.lightxdm-new" || return 1
+      written="$target.lightxdm-new"
+      ;;
+    pending | pending-missing) cp -- "$new" "$target.lightxdm-new" || return 1 ;;
+    user-file) printf '# mine\n' >"$target" && chmod 600 -- "$target" || return 1 ;;
+    symlink) printf '# mine\n' >"$home/own/profile" && ln -s own/profile "$target" || return 1 ;;
+  esac
+
+  before="$(fd_state)" || return 1
+  out="$(fd_run 1 "$action" "$new")" || rc=$?
+  after="$(fd_state)" || return 1
+  if [[ "$after" != "$before" ]]; then
+    echo "failed write changed the home: before=[$before] after=[$after] out=[$out]"
+    return 1
+  elif [[ $rc -ne 1 || "$out" != *"ERROR: Could not write $written;"* ]]; then
+    echo "failed write: rc=$rc out=[$out]"
+    return 1
+  fi
+
+  rc=0
+  out="$(fd_run hard "$action" "$new")" || rc=$?
+  if [[ $rc -ne 0 || -L "$written" || "$(stat -c %a -- "$written")" != 644 ]] || ! cmp -s -- "$new" "$written"; then
+    echo "next run: rc=$rc out=[$out] home=[$(fd_state)]"
+    return 1
+  elif [[ "$kind" == edited ]]; then
+    [[ "$(tail -n 1 -- "$target")" == "# my edit" ]] || { echo "next run lost the edit"; return 1; }
+  elif [[ -e "$target.lightxdm-new" ]]; then
+    echo "next run left $target.lightxdm-new"
+    return 1
+  fi
+  case "$kind" in
+    user-file) [[ "$(<"$target.lightxdm.bak")" == "# mine" && ! -e "$target.lightxdm.absent" ]] ;;
+    symlink) [[ "$(readlink -- "$target.lightxdm.bak")" == own/profile && "$(<"$home/own/profile")" == "# mine" ]] ;;
+    *) [[ -f "$target.lightxdm.absent" && ! -e "$target.lightxdm.bak" ]] ;;
+  esac || { echo "next run: wrong backup or marker: $(ls -lA -- "$home")"; return 1; }
+}
+while read -r fd_action fd_kind fd_title; do
+  if output="$(dotfile_full_disk_case "$fd_kind" "$fd_action" 2>&1)"; then
+    pass "a full disk during $fd_title leaves the home as it was, and the next run finishes the job"
+  else
+    fail "a full disk during $fd_title: $output"
+  fi
+done <<'EOF'
+update unchanged --update of an unchanged dotfile
+update missing --update that adds a dotfile
+update edited --update beside an edited dotfile
+install unchanged an install over lightXDM's own dotfile
+install missing an install without an earlier dotfile
+install user-file an install over the user's dotfile
+install symlink an install over a symlinked dotfile
+accept pending --dotfile-updates accept over an unchanged dotfile
+accept pending-missing --dotfile-updates accept of a missing dotfile
+EOF
+rm -rf "$TMP_DIR/dotfile_full_disk"
