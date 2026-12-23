@@ -9,6 +9,7 @@ import json
 import multiprocessing
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -1148,6 +1149,144 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.results[-1],
             "PASS: plasma+relogin: relogin: keyring collection 'kdewallet' is locked before logout",
         )
+
+    LEADER_ENV = {
+        "XDG_SESSION_ID": "3", "XDG_RUNTIME_DIR": "/run/user/1000",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "HOME": "/home/tester", "USER": "tester",
+        "LOGNAME": "tester", "PATH": "/usr/local/bin:/usr/bin", "LANG": "C.UTF-8",
+    }
+    CLIENT_ENV = {
+        **LEADER_ENV, "XDG_CURRENT_DESKTOP": "XFCE", "SSH_AUTH_SOCK": "/run/user/1000/gnupg/S.gpg-agent.ssh",
+        "DISPLAY": ":0", "XAUTHORITY": "/tmp/serverauth.x y",
+    }
+
+    def _run_in_session(self, spec, cmd="true", *, leader_env=LEADER_ENV, client_env=CLIENT_ENV, replies=()):
+        """Return run_in_session()'s result and its ssh commands against a guest with a healthy TTY1 session."""
+        self._use_spec(spec)
+        guest = {
+            "pgrep -o -u tester -t tty1": "700\n",
+            "cat /proc/700/comm /proc/700/cgroup": "launcher\n0::/user.slice/user-1000.slice/session-3.scope\n",
+            "cat /proc/700/environ": "".join(f"{name}={value}\0" for name, value in leader_env.items()),
+            "loginctl show-session 3 -p TTY -p Active": "TTY=tty1\nActive=yes\n",
+            "ls -1 -- /run/user/1000": "bus\nwayland-1\nwayland-1.lock\n",
+            "pgrep -o -u tester -t tty1 -x xinit": "710\n",
+            "ps -o pid=,comm= --ppid 710": "    711 Xorg\n    720 xfce4-session\n",
+            "cat /proc/720/environ": "".join(f"{name}={value}\0" for name, value in client_env.items()),
+            **dict(replies),
+        }
+        calls = []
+
+        def session_ssh(cmd, timeout=600, stdin=None):
+            calls.append(cmd)
+            if cmd.startswith("sudo -u tester "):
+                return (7, "out\n", "err\n")
+            if cmd not in guest:
+                raise AssertionError(f"unexpected run_in_session cmd: {cmd}")
+            return (0 if guest[cmd] else 1, guest[cmd], "")
+
+        with mock.patch("vmtest.ssh", side_effect=session_ssh):
+            return vmtest.run_in_session(cmd), calls
+
+    def _session_command(self, call):
+        """Split the final ssh command into the variables given to env -i and the command after them."""
+        words = shlex.split(call.split(" env -i ", 1)[1])
+        command = words.index("bash")
+        return dict(word.split("=", 1) for word in words[:command]), words[command:]
+
+    def test_run_in_session_passes_the_login_session_environment(self):
+        leader_env = {**self.LEADER_ENV, "XDG_CURRENT_DESKTOP": "KDE", "SSH_AUTH_SOCK": "/run/agent sock",
+                      "DISPLAY": ":9", "XAUTHORITY": "/stale", "SSH_CONNECTION": "10.0.2.2 1 10.0.2.15 22",
+                      "SSH_TTY": "/dev/pts/0"}
+        result, calls = self._run_in_session("plasma", "id", leader_env=leader_env)
+        self.assertEqual(result, (7, "out\n", "err\n"))
+        self.assertTrue(calls[-1].startswith(
+            "sudo -u tester XDG_RUNTIME_DIR=/run/user/$(id -u tester) "
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u tester)/bus "
+            "systemd-run --user --wait --pipe --collect --expand-environment=no env -i "), calls[-1])
+        self.assertNotIn("SSH_CONNECTION", calls[-1])
+        self.assertNotIn("SSH_TTY", calls[-1])
+        self.assertEqual(self._session_command(calls[-1]), (
+            {**self.LEADER_ENV, "XDG_CURRENT_DESKTOP": "KDE", "SSH_AUTH_SOCK": "/run/agent sock",
+             "WAYLAND_DISPLAY": "wayland-1"}, ["bash", "-c", "id"]))
+        with open(os.path.join(vmtest.RUN, "driver.log"), encoding="utf-8") as f:
+            self.assertIn("launcher (pid 700)", f.read())
+
+    def test_run_in_session_keeps_a_compound_command_in_one_argument(self):
+        _, calls = self._run_in_session("plasma", "echo 'a b' && id | cat; echo $$")
+        self.assertEqual(self._session_command(calls[-1])[1], ["bash", "-c", "echo 'a b' && id | cat; echo $$"])
+
+    def test_run_in_session_takes_the_wayland_display_from_the_socket(self):
+        _, calls = self._run_in_session("plasma", leader_env={**self.LEADER_ENV, "WAYLAND_DISPLAY": "wayland-0"})
+        self.assertEqual(self._session_command(calls[-1])[0]["WAYLAND_DISPLAY"], "wayland-1")
+        for call in calls:
+            self.assertNotIn("show-environment", call)
+            self.assertNotIn("-x plasmashell", call)
+
+    def test_run_in_session_needs_exactly_one_wayland_socket(self):
+        for listing, found in (("bus\nwayland-0.lock\n", "[]"),
+                               ("wayland-0\nwayland-1\n", "['wayland-0', 'wayland-1']")):
+            with self.subTest(listing=listing):
+                result, calls = self._run_in_session("plasma", replies={"ls -1 -- /run/user/1000": listing})
+                self.assertEqual(result, (-1, "", f"expected one Wayland socket in '/run/user/1000', found {found}"))
+                self.assertFalse(any(call.startswith("sudo") for call in calls), calls)
+
+    def test_run_in_session_takes_x11_variables_from_the_xinit_client(self):
+        leader_env = {**self.LEADER_ENV, "WAYLAND_DISPLAY": "wayland-0"}
+        _, calls = self._run_in_session("xfce", leader_env=leader_env,
+                                        client_env={**self.CLIENT_ENV, "WAYLAND_DISPLAY": "wayland-0"})
+        self.assertEqual(self._session_command(calls[-1])[0], self.CLIENT_ENV)
+        with open(os.path.join(vmtest.RUN, "driver.log"), encoding="utf-8") as f:
+            self.assertIn("launcher (pid 700), X11 client xfce4-session (pid 720)", f.read())
+
+    def test_run_in_session_needs_exactly_one_xinit_client(self):
+        for children, found in (("    711 Xorg\n", "[]"), ("711 Xorg\n720 a\n721 b\n", "[('720', 'a'), ('721', 'b')]")):
+            with self.subTest(children=children):
+                result, calls = self._run_in_session("xfce", replies={"ps -o pid=,comm= --ppid 710": children})
+                self.assertEqual(result, (-1, "", f"expected one client of tester's xinit on tty1, found {found}"))
+                self.assertFalse(any(call.startswith("sudo") for call in calls), calls)
+
+    def test_run_in_session_omits_variables_missing_at_their_source(self):
+        # The leader has the two desktop variables that the X11 client lacks: they must not stand in.
+        client_env = {name: value for name, value in self.CLIENT_ENV.items()
+                      if name not in ("SSH_AUTH_SOCK", "XAUTHORITY")}
+        leader_env = {name: value for name, value in self.LEADER_ENV.items() if name != "LANG"}
+        _, calls = self._run_in_session("xfce", client_env=client_env, leader_env={
+            **leader_env, "SSH_AUTH_SOCK": "/leader", "XAUTHORITY": "/leader"})
+        self.assertEqual(self._session_command(calls[-1])[0],
+                         {**leader_env, "XDG_CURRENT_DESKTOP": "XFCE", "DISPLAY": ":0"})
+
+    def test_run_in_session_fails_without_a_process_on_tty1(self):
+        result, calls = self._run_in_session("plasma", replies={"pgrep -o -u tester -t tty1": ""})
+        self.assertEqual(result, (-1, "", "no process of tester on tty1"))
+        self.assertEqual(len(calls), 1)
+
+    def test_run_in_session_rejects_a_leader_outside_the_active_tty1_session(self):
+        no_id = {name: value for name, value in self.LEADER_ENV.items() if name != "XDG_SESSION_ID"}
+        manager = "/user.slice/user-1000.slice/user@1000.service/session.slice/a.service"
+        session = "loginctl show-session 3 -p TTY -p Active"
+        for case, leader_env, replies, cgroup in (
+                ("user manager", self.LEADER_ENV,
+                 {"cat /proc/700/comm /proc/700/cgroup": f"launcher\n0::{manager}\n"}, manager),
+                ("no session id", no_id, {"loginctl show-session '' -p TTY -p Active": "TTY=tty1\nActive=yes\n"},
+                 "session-3.scope"),
+                ("other tty", self.LEADER_ENV, {session: "TTY=tty2\nActive=yes\n"}, "session-3.scope"),
+                ("inactive", self.LEADER_ENV, {session: "TTY=tty1\nActive=no\n"}, "session-3.scope")):
+            with self.subTest(case=case):
+                (rc, out, err), calls = self._run_in_session("plasma", leader_env=leader_env, replies=replies)
+                self.assertEqual((rc, out), (-1, ""))
+                self.assertIn("launcher (pid 700) is not in the active tty1 login session", err)
+                self.assertIn(cgroup, err)
+                self.assertFalse(any(call.startswith("sudo") for call in calls), calls)
+
+    def test_run_in_session_reports_a_timeout_at_any_step(self):
+        self._use_spec("plasma")
+        steps = [(0, "700\n", ""), (0, "launcher\n0::/session-3.scope\n", ""), (0, "XDG_SESSION_ID=3\0", ""),
+                 (0, "TTY=tty1\nActive=yes\n", ""), (0, "wayland-1\n", "")]
+        for done in (0, len(steps)):
+            with self.subTest(done=done), \
+                    mock.patch("vmtest.ssh", side_effect=[*steps[:done], subprocess.TimeoutExpired("ssh", 9)]) as ssh_mock:
+                self.assertEqual(vmtest.run_in_session("true", timeout=9), (-1, "", "timed out after 9s"))
+                self.assertEqual([call.kwargs["timeout"] for call in ssh_mock.call_args_list], [9] * (done + 1))
 
     def test_wait_proc_stops_at_its_deadline_when_ssh_hangs(self):
         self._use_spec("plasma")

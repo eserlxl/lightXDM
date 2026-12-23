@@ -24,6 +24,7 @@ import errno
 import fcntl
 import json
 import os
+import shlex
 import signal
 import socket
 import stat
@@ -483,6 +484,66 @@ def wait_proc(name, limit=240):
 
 def user_bus(cmd):
     return ssh(f"sudo -u {USER} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus {cmd}")
+
+
+def process_environ(pid, timeout):
+    _, out, _ = ssh(f"cat /proc/{pid}/environ", timeout=timeout)
+    return dict(entry.split("=", 1) for entry in out.split("\0") if "=" in entry)
+
+
+def run_in_session(cmd, timeout=600):
+    """Run a shell command as USER with the environment of the TTY1 login session."""
+    # Every variable comes from a process of the login session. The user manager holds its own copy, which
+    # --verify-session compares with the session's: reading that copy here would hide a difference.
+    try:
+        _, out, _ = ssh(f"pgrep -o -u {USER} -t tty1", timeout=timeout)
+        leader = out.strip()
+        if not leader:
+            return -1, "", f"no process of {USER} on tty1"
+        _, out, _ = ssh(f"cat /proc/{leader}/comm /proc/{leader}/cgroup", timeout=timeout)
+        name, _, cgroup = out.strip().partition("\n")
+        env = process_environ(leader, timeout)
+        session_id = env.get("XDG_SESSION_ID", "")
+        _, session, _ = ssh(f"loginctl show-session {shlex.quote(session_id)} -p TTY -p Active", timeout=timeout)
+        if not (cgroup.endswith(f"/session-{session_id}.scope")
+                and {"TTY=tty1", "Active=yes"}.issubset(session.splitlines())):
+            return -1, "", (f"{name} (pid {leader}) is not in the active tty1 login session: cgroup {cgroup!r}, "
+                            f"XDG_SESSION_ID={session_id!r}, loginctl {session.split()}")
+        source = f"{name} (pid {leader})"
+        names = ["XDG_SESSION_ID", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HOME", "USER", "LOGNAME", "PATH", "LANG"]
+        passed = {var: env[var] for var in names if var in env}
+        desktop_names = ["XDG_CURRENT_DESKTOP", "SSH_AUTH_SOCK"]
+        if SESSION_TYPE == "wayland":
+            # The leader starts before the compositor, so only the socket itself tells the display's name.
+            runtime_dir = env.get("XDG_RUNTIME_DIR", "")
+            _, out, _ = ssh(f"ls -1 -- {shlex.quote(runtime_dir)}", timeout=timeout)
+            sockets = [entry for entry in out.splitlines() if entry.startswith("wayland-") and not entry.endswith(".lock")]
+            if len(sockets) != 1:
+                return -1, "", f"expected one Wayland socket in {runtime_dir!r}, found {sockets}"
+            passed["WAYLAND_DISPLAY"] = sockets[0]
+        else:
+            # startx sets DISPLAY and XAUTHORITY, and ~/.xinitrc the rest, below the leader: read xinit's client.
+            _, out, _ = ssh(f"pgrep -o -u {USER} -t tty1 -x xinit", timeout=timeout)
+            _, out, _ = ssh(f"ps -o pid=,comm= --ppid {out.strip()}", timeout=timeout)
+            children = [line.strip().partition(" ") for line in out.splitlines()]
+            clients = [(pid, comm) for pid, _, comm in children if comm != "Xorg"]
+            if len(clients) != 1:
+                return -1, "", f"expected one client of {USER}'s xinit on tty1, found {clients}"
+            env = process_environ(clients[0][0], timeout)
+            source += f", X11 client {clients[0][1]} (pid {clients[0][0]})"
+            desktop_names += ["DISPLAY", "XAUTHORITY"]
+        passed.update((var, env[var]) for var in desktop_names if var in env)
+        log(f"in-session command: environment from {source}")
+        assignments = " ".join(f"{var}={shlex.quote(value)}" for var, value in passed.items())
+        # Measured on plasma and xfce: polkit counts this user unit as part of the active TTY1 session, while the
+        # same power-off check from an SSH shell needs authentication.
+        # env -i drops the user manager's variables and SSH_*; bash -c keeps "a && b" out of the root shell.
+        return ssh(f"sudo -u {USER} XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) "
+                   f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus "
+                   "systemd-run --user --wait --pipe --collect --expand-environment=no "
+                   f"env -i {assignments} bash -c {shlex.quote(cmd)}", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timed out after {timeout}s"
 
 
 def launcher_stdout():
