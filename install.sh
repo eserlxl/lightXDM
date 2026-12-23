@@ -2416,9 +2416,13 @@ install_main() {
       log "Unsupported desktop environment: $de (valid ids: $(builtin_de_ids))"
       if is_valid_de_id "$de"; then
         if [[ ! -f "$custom_template" ]]; then
-          local init_wayland_flag=""
-          [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
-          log "For a custom session, create its template first: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $de"
+          local init_wayland_flag="" init_wayland_note=" (add --wayland for a Wayland compositor)" RESOLVED_SESSION_ENTRY=""
+          if [[ "${custom_template##*/}" == .wayland-session-* ]] ||
+            { resolve_session_name_arg "$de" >/dev/null 2>&1 && session_entry_is_wayland "$RESOLVED_SESSION_ENTRY"; }; then
+            init_wayland_flag=" --wayland"
+            init_wayland_note=""
+          fi
+          log "For a custom session, create its template first: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $de$init_wayland_note"
         else
           log "Custom sessions need --no-packages (install their packages yourself): $(script_cmd install.sh) --no-packages --de $de"
         fi

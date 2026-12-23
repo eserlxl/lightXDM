@@ -292,6 +292,20 @@ if grep -A1 -E 'Missing Try|Bad Field|Missing Cmd' <<<"$full_ls_out" | grep -q '
   ls_report+=" [unexpected init line on non-ready entry]"
 fi
 
+# --de <custom id> without a template names --wayland: in the command when the id's only session entry is a Wayland one,
+# otherwise in words behind it.
+for ls_init_case in "missingcmd| --wayland --de missingcmd" "openbox| --de openbox (add --wayland for a Wayland compositor)" \
+  "no-such-wm| --de no-such-wm (add --wayland for a Wayland compositor)"; do
+  ls_init_rc=0
+  ls_init_out="$(HOME="$ls_dir/home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C \
+    bash "$REPO_ROOT/install.sh" --de "${ls_init_case%%|*}" --no-packages 2>&1)" || ls_init_rc=$?
+  if [[ $ls_init_rc -ne 1 || -s "$STUB_LOG" || -e "$ls_dir/home/.config" ||
+    "$ls_init_out" == *"No session entry named"* ||
+    "$ls_init_out"$'\n' != *"=> For a custom session, create its template first: $CMD_INSTALL --init-template${ls_init_case#*|}"$'\n'* ]]; then
+    ls_report+=" [missing template for ${ls_init_case%%|*}: rc=$ls_init_rc, out=$ls_init_out]"
+  fi
+done
+
 # 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one
 # keeps its --de hint) and a missing Plasma wrapper target makes a Wayland entry unavailable
 ls_nostartx_bin="$ls_dir/nostartx_bin"
