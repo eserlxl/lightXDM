@@ -86,7 +86,7 @@ bash install.sh
 # Or create a custom Wayland template, edit it, then configure an installed compositor:
 # bash install.sh --init-template --wayland --de sway
 # bash install.sh --no-packages --de sway
-# Or use KWallet for that custom session instead of GNOME Keyring:
+# Or use KWallet for that custom session instead of GNOME Keyring (Sway must also run /usr/lib/pam_kwallet_init, see kwallet-autounlock.md):
 # bash install.sh --no-packages --de sway --keyring kwallet
 # Every script has a read-only help: bash install.sh --help, bash uninstall.sh --help, bash enable-autologin.sh --help
 # Or inspect installed freedesktop session entries or current lightXDM state without sudo or changes:
@@ -195,6 +195,7 @@ bash install.sh --no-packages --de sway
 # To unlock KWallet for KDE applications in this session (install kwallet-pam first):
 bash install.sh --dry-run --no-packages --de sway --keyring kwallet
 bash install.sh --no-packages --de sway --keyring kwallet
+# Then let Sway run /usr/lib/pam_kwallet_init (see kwallet-autounlock.md), or the wallet stays locked.
 ```
 
 `--wayland` is accepted only with `--init-template` and a custom id, or with `--install-session`. Plasma, GNOME, and Budgie already have Wayland templates; the six built-in X11 ids also refuse this flag. The generated file has mode `755`, loads `~/.config/environment.d` variables via systemd's `30-systemd-environment-d-generator` when available (without passing on `environment.d` values for `DISPLAY`, `XAUTHORITY` or `WAYLAND_DISPLAY`, keeping the TTY's display variables), exports `DESKTOP_SESSION=<id>`, `XDG_CURRENT_DESKTOP=<id>` and `XDG_SESSION_TYPE=wayland`, sources `~/.gpg-agent-gnome` when present, exports `XDG_CURRENT_DESKTOP`, `DESKTOP_SESSION`, `XDG_SESSION_TYPE` (and `SSH_AUTH_SOCK` when set) to the D-Bus and systemd user activation environment via `dbus-update-activation-environment --systemd` when available, and ends with `exec <id>` (with `--uwsm`, it omits the `environment.d` generator and activation-environment update because uwsm runs the compositor as a systemd user unit, and ends with `exec uwsm start -- <id>`). Existing `~/.config/lightxdm/.wayland-session-<id>` templates are user files that lightXDM never overwrites, so they only gain this display-variable guard and activation-environment block when removed and re-created with `--init-template` (or edited by hand). A compositor that does not run XDG autostart entries needs `gpg-connect-agent updatestartuptty /bye` in its own startup, or SSH passphrase prompts go to TTY1 ([gpg-agent.md](gpg-agent.md)). Edit the `exec` line if the executable differs from your id, for example `exec Hyprland` for a `hyprland` id. A missing plain command stops installation before configuration. For custom X11, use `--init-template --de dwm` and then `--no-packages --de dwm` instead.
