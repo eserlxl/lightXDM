@@ -2870,6 +2870,79 @@ class MainModeOrchestrationTests(unittest.TestCase):
         group_change = r"usermod|gpasswd|groupmems|wheel|useradd .*(-G|--groups)"
         self.assertEqual([step for step in steps if re.search(group_change, step)], [])
 
+    def test_lane_fail_path_entry_not_listed(self):
+        guest = _custom_guest("custom", {"--list-sessions'": (
+            0, "[x11] Xfce Session (/usr/share/xsessions/xfce.desktop) — ready\n", "")})
+        self._lane_fail_path("xfce+custom", guest, "--list-sessions names /usr/share/xsessions/openbox.desktop")
+
+    def test_lane_fail_path_dry_run_writes_the_template(self):
+        def write(cmd, stdin):
+            guest.replies["--keyring gnome --non-interactive'"](cmd, stdin)
+            guest.state["launcher"] = None
+            return guest.replies["--keyring gnome --dry-run'"]
+
+        guest = _custom_guest("custom", {"--keyring gnome --dry-run'": write})
+        self._lane_fail_path("xfce+custom", guest,
+                             "--install-session --dry-run previews the new template and writes nothing")
+
+    def test_lane_fail_path_template_overwritten(self):
+        key = "--keyring gnome --non-interactive'"
+
+        def overwrite(cmd, stdin):
+            if guest.state["template"] is not None:
+                guest.state["template"] = guest.state["launcher"]
+            return guest.replies[key](cmd, stdin)
+
+        guest = _custom_guest("custom", {key: overwrite})
+        self._lane_fail_path("xfce+custom", guest, "a second --install-session keeps the edited template")
+
+    def test_lane_fail_path_second_uwsm_install_accepted(self):
+        key = "--uwsm --keyring gnome --non-interactive'"
+
+        def accept(cmd, stdin):
+            if guest.state["template"] is None:
+                return guest.replies["--keyring gnome --non-interactive'"](cmd, stdin)
+            return (0, "", "=> Using existing session template (preserving customizations).\n")
+
+        guest = _custom_guest("uwsm", {key: accept})
+        self._lane_fail_path("budgie+uwsm", guest, "--uwsm on an existing template is refused and changes nothing")
+
+    def test_lane_fail_path_graphical_session_inactive(self):
+        guest = _custom_guest("uwsm", {"is-active graphical-session.target": (3, "inactive\n", "")})
+        steps, fails = self._run_lane("budgie+uwsm", guest)
+        self.assertEqual([line.partition(" (")[0] for line in fails], [
+            f"FAIL: budgie+uwsm: {tag}: graphical-session.target is active" for tag in ("login1", "login2")])
+        self.assertEqual(sum("journalctl -b _UID=" in step for step in steps), 2)
+
+    def test_lane_fail_path_shared_file_changed(self):
+        key = "--pam-only --de xfce --non-interactive'"
+
+        def write(cmd, stdin):
+            guest.state["shared"] = "changed"
+            return next(reply for part, reply in guest.replies.items() if part.endswith(key))
+
+        guest = _multiuser_guest({key: write})
+        _, fails = self._run_lane("xfce+multiuser", guest)
+        self.assertEqual([line.partition(" (")[0] for line in fails], [
+            f"FAIL: xfce+multiuser: tester2's {step} leaves the shared login files unchanged"
+            for step in ("--pam-only", "--login-mode", "login", "uninstall")])
+
+    def test_lane_fail_path_refusal_without_the_owner_message(self):
+        guest = _multiuser_guest({"--pam-only --de xfce --non-interactive'": (1, "", "=> Failed\n")})
+        self._lane_fail_path("xfce+multiuser", guest, "tester2's --pam-only is refused with the owner message")
+
+    def test_lane_fail_path_tree_copy_fails(self):
+        guest = _multiuser_guest({"cp -a /home/tester/lightXDM": (1, "", "cp: No space left on device\n")})
+        self._lane_fail_path("xfce+multiuser", guest, "working tree copied for tester2",
+                             absent="/home/tester2/lightXDM/install.sh")
+        self.assertEqual(guest.logins, [])
+
+    def test_lane_fail_path_second_install_times_out(self):
+        guest = _multiuser_guest({"--no-packages --de xfce --non-interactive'": subprocess.TimeoutExpired("ssh", 1800)})
+        line = self._lane_fail_path("xfce+multiuser", guest,
+                                    "install.sh --no-packages --de xfce --non-interactive exits 0")
+        self.assertIn("timed out after", line)
+
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
         cmds_abort = []
