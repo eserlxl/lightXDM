@@ -2460,7 +2460,7 @@ doctor_pause_session_log_hint_case() (
   local sudo_log="$root/sudo.log" jctl_log="$root/journalctl.log" err_file="$root/json.err"
   local empty_cmdline="$root/empty_cmdline"
   local caller_uid="$((EUID == 0 ? 1000 : EUID))"
-  local home_mode="" now_ts=""
+  local home_mode=""
   local doc_out="" doc_js="" doc_rc=0 js_rc=0 sl_out="" sl_rc=0
   # shellcheck disable=SC2088 # literal home-relative display path in expected doctor output
   local want_detail="" pause_head='~/.config/lightxdm/no-autostart disables TTY1 auto-start'
@@ -2644,6 +2644,13 @@ EOF
       bash "$REPO_ROOT/install.sh" "$@"
   }
 
+  # Every row takes the time again: a loaded host needs more than the 30-second window for all of them.
+  stamp_psl_attempts() {
+    local now_ts
+    printf -v now_ts '%(%s)T' -1
+    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  }
+
   assert_psl_row() {
     local label="$1" row_name="$2" want_status="$3" want_rc="$4" want_detail="$5"
     local text_tag="FAIL"
@@ -2717,42 +2724,41 @@ PY
 
   # 2. Recent-attempts warn rows (exit 0, 1 warning): user-journal, journal capture, X11 (default and custom XDG_DATA_HOME),
   #    and Wayland kind=none (sway and uwsm app, without --session-log).
-  printf -v now_ts '%(%s)T' -1
   for kind in gnome plasma uwsm; do
     setup_psl_fixture "$kind"
-    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    stamp_psl_attempts
     want_detail="2 launch attempt(s) in last 30s — ${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)${log_alt}"
     assert_psl_row "recent-$kind" "Auto-start status" "warn" 0 "$want_detail" || return 1
   done
 
   setup_psl_fixture gnome
   : >"$home/.config/lightxdm/session-journal"
-  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  stamp_psl_attempts
   want_detail="2 launch attempt(s) in last 30s — ${user_hint}check logs: journalctl -b -t lightxdm${log_alt}"
   assert_psl_row "recent-gnome-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
 
   for kind in xfce sway; do
     setup_psl_fixture "$kind"
     : >"$home/.config/lightxdm/session-journal"
-    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    stamp_psl_attempts
     want_detail="2 launch attempt(s) in last 30s — check logs: journalctl -b -t lightxdm${log_alt}"
     assert_psl_row "recent-$kind-journal" "Auto-start status" "warn" 0 "$want_detail" || return 1
   done
 
   setup_psl_fixture xfce
-  printf -v now_ts '%(%s)T' -1
-  printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+  stamp_psl_attempts
   want_detail="2 launch attempt(s) in last 30s — check ~/.local/share/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
   assert_psl_row "recent-x11" "Auto-start status" "warn" 0 "$want_detail" || return 1
 
   psl_xdg_data="$custom_xdg"
+  stamp_psl_attempts
   want_detail="2 launch attempt(s) in last 30s — check $custom_xdg/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
   assert_psl_row "recent-x11-custom-xdg" "Auto-start status" "warn" 0 "$want_detail" || return 1
   psl_xdg_data=""
 
   for kind in sway uwsm-app; do
     setup_psl_fixture "$kind"
-    printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+    stamp_psl_attempts
     want_detail="2 launch attempt(s) in last 30s — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
     assert_psl_row "recent-$kind-none" "Auto-start status" "warn" 0 "$want_detail" || return 1
   done
@@ -2769,13 +2775,11 @@ PY
         : >"$home/.config/lightxdm/session-journal"
         ;;
       recent)
-        printf -v now_ts '%(%s)T' -1
-        printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+        stamp_psl_attempts
         ;;
       recent-journal)
         : >"$home/.config/lightxdm/session-journal"
-        printf -v now_ts '%(%s)T' -1
-        printf '%s\n%s\n' "$((now_ts - 1))" "$now_ts" >"$home/.local/state/lightxdm/startx-attempts"
+        stamp_psl_attempts
         ;;
     esac
     home_mode="$(stat -c %a -- "$root")"
