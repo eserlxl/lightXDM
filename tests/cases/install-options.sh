@@ -595,6 +595,13 @@ echo "# post-install xinit edit 2" >"$reinstall_edit_home/.xinitrc"
   export USER="${USER:-testuser}"
   copy_dotfiles "i3" 2>/dev/null
 )
+echo "# post-install bash edit 3" >"$reinstall_edit_home/.bash_profile"
+echo "# post-install xinit edit 3" >"$reinstall_edit_home/.xinitrc"
+(
+  export HOME="$reinstall_edit_home"
+  export USER="${USER:-testuser}"
+  copy_dotfiles "lxqt" 2>/dev/null
+)
 if [[ "$(cat "$reinstall_edit_home/.bash_profile.lightxdm.bak")" == "# skel bash_profile" ]] &&
   [[ "$(cat "$reinstall_edit_home/.xinitrc.lightxdm.bak")" == "# orig xinitrc" ]] &&
   [[ -f "$reinstall_edit_home/.bash_profile.lightxdm-edited" && "$(cat "$reinstall_edit_home/.bash_profile.lightxdm-edited")" == "$expected_bash_edit1" ]] &&
@@ -602,8 +609,10 @@ if [[ "$(cat "$reinstall_edit_home/.bash_profile.lightxdm.bak")" == "# skel bash
   [[ $no_dup_after_bak_match -eq 1 ]] &&
   [[ -f "$reinstall_edit_home/.bash_profile.lightxdm-edited.1" && "$(cat "$reinstall_edit_home/.bash_profile.lightxdm-edited.1")" == "# post-install bash edit 2" ]] &&
   [[ -f "$reinstall_edit_home/.xinitrc.lightxdm-edited.1" && "$(cat "$reinstall_edit_home/.xinitrc.lightxdm-edited.1")" == "# post-install xinit edit 2" ]] &&
+  [[ -f "$reinstall_edit_home/.bash_profile.lightxdm-edited.2" && "$(cat "$reinstall_edit_home/.bash_profile.lightxdm-edited.2")" == "# post-install bash edit 3" ]] &&
+  [[ -f "$reinstall_edit_home/.xinitrc.lightxdm-edited.2" && "$(cat "$reinstall_edit_home/.xinitrc.lightxdm-edited.2")" == "# post-install xinit edit 3" ]] &&
   [[ "$(sha256sum < "$reinstall_edit_home/.bash_profile")" == "$(sha256sum < "$REPO_ROOT/dotfiles/.bash_profile")" ]] &&
-  [[ "$(sha256sum < "$reinstall_edit_home/.xinitrc")" == "$(sha256sum < "$REPO_ROOT/dotfiles/.xinitrc-i3")" ]]; then
+  [[ "$(sha256sum < "$reinstall_edit_home/.xinitrc")" == "$(sha256sum < "$REPO_ROOT/dotfiles/.xinitrc-lxqt")" ]]; then
   pass "copy_dotfiles saves post-install edits to .lightxdm-edited without clobbering backups or prior saved edits"
 else
   fail "copy_dotfiles post-install edits preservation"
