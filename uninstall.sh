@@ -286,10 +286,11 @@ check_login_pam_before_polkit_error() {
       else
         pipe_status=("${PIPESTATUS[@]}")
       fi
-      if [[ ${pipe_status[0]} -ne 0 ]]; then
-        return 1
-      elif [[ ${pipe_status[1]} -ne 0 && ${pipe_status[1]} -ne 1 ]]; then
+      # The comparison first: when it stops early, the program writing to it dies of SIGPIPE.
+      if [[ ${pipe_status[1]} -ne 0 && ${pipe_status[1]} -ne 1 ]]; then
         echo "Error: Cannot compare $LOGIN_FILE against $backup_file." >&2
+        return 1
+      elif [[ ${pipe_status[0]} -ne 0 ]]; then
         return 1
       fi
     fi

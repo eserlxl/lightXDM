@@ -542,7 +542,17 @@ EOF
 #!/usr/bin/env bash
 exit 2
 EOF
-          chmod +x "$bin_dir/sha256sum"
+          # Late, so that the comparison has always stopped before sed writes to it.
+          cat >"$bin_dir/sed" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "$case_dir/login" ]]; then
+    sleep 0.3
+  fi
+done
+exec "$real_sed" "\$@"
+EOF
+          chmod +x "$bin_dir/sha256sum" "$bin_dir/sed"
           fail_expect="Cannot compare $case_dir/login against $case_dir/login.lightxdm.bak"
           ;;
         sed-producer)
