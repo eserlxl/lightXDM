@@ -361,6 +361,14 @@ class RepoIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _create_valid_fixture(root)
+            launcher = root / "bin" / "lightxdm-install"
+            launcher_text = launcher.read_text(encoding="utf-8")
+            launcher.write_text(launcher_text.replace("LIGHTXDM_DIR:-", "OTHER_DIR:-"), encoding="utf-8")
+            unreadable = _run_integrity(root)
+            self.assertNotEqual(unreadable.returncode, 0)
+            self.assertIn("Cannot determine the runtime path for install.sh from bin/lightxdm-install", unreadable.stderr)
+            launcher.write_text(launcher_text, encoding="utf-8")
+
             yaml_path = root / "aur" / "aurgen.install.yaml"
             moved = BASE_YAML.replace('"$pkgdir/usr/share/$pkgname"', '"$pkgdir/usr/share/doc/$pkgname"')
             yaml_path.write_text(moved, encoding="utf-8")
@@ -1260,6 +1268,8 @@ class RepoIntegrityTests(unittest.TestCase):
                     "`lib/common.sh` is listed",
                 ),
                 "has no '### `lib/status.sh`' section": ("### `lib/status.sh`", "### lib status"),
+                "Project Structure has no commented lib/ line": ("# modules sourced", "modules sourced"),
+                "has no '- **Lint entries:**' bullet": ("- **Lint entries:**", "- Lint entries:"),
             }
             for expected, (old, new) in dropped.items():
                 with self.subTest(expected=expected):
@@ -1758,6 +1768,32 @@ lightXDM/
                 "message does not": ("docs/installation.md", "`--autologin` or", "`--autologin`, `--gpg-ssh` or"),
                 "install.sh --pam-only refusal message names --de, which its only_options_seen --pam-only call "
                 "accepts": ("install.sh", refusal, "cannot be combined with --autologin, --de or"),
+                # A text the check starts from is gone.
+                "install.sh has no only_options_seen --pam-only call": (
+                    "install.sh",
+                    "only_options_seen --pam-only",
+                    "other_options_seen --pam-only",
+                ),
+                'install.sh has no log "--pam-only ..." refusal line after its only_options_seen --pam-only call': (
+                    "install.sh",
+                    'log "--pam-only changes',
+                    'log "This changes',
+                ),
+                'install.sh --pam-only refusal message has no "cannot be combined with" clause': (
+                    "install.sh",
+                    refusal,
+                    "excludes --autologin or",
+                ),
+                "docs/installation.md has no bullet starting - Pass `--pam-only`": (
+                    "docs/installation.md",
+                    "- Pass `--pam-only`",
+                    "- Use `--pam-only`",
+                ),
+                f'docs/installation.md {bullet} has no "cannot be combined with" clause': (
+                    "docs/installation.md",
+                    "cannot be combined with `--autologin`",
+                    "excludes `--autologin`",
+                ),
             }
         )
 
@@ -1778,6 +1814,11 @@ lightXDM/
                 ),
                 "install.sh has no `elif [[ -n \"$install_session\" ]]; then` line for the --install-session "
                 "--dry-run row": ("install.sh", 'elif [[ -n "$install_session" ]]; then', "else"),
+                'docs/installation.md --dry-run bullet has no "pair `--dry-run` with ...)" clause': (
+                    "docs/installation.md",
+                    "(or pair `--dry-run` with",
+                    "(or use `--dry-run` with",
+                ),
             }
         )
 
@@ -1807,6 +1848,12 @@ lightXDM/
                     " and `--wayland`.",
                     ", `--wayland` and `--uwsm`.",
                 ),
+                'install.sh has no "  --install-session <path>" help entry': (
+                    "install.sh",
+                    "  --install-session <path> validate",
+                    "  --install-session FILE validate",
+                ),
+                f'{help_entry} has no "optional ...)" clause': ("install.sh", "(optional --de", "(with --de"),
             }
         )
 
@@ -1900,6 +1947,27 @@ lightXDM/
                     "docs/cli-reference.md",
                     "work without the root check; `--session-log` refuses root;",
                     "and `--session-log` work without the root check;",
+                ),
+                f"{rules} names --recover, which matches no root guard": (
+                    "install.sh",
+                    "  if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then\n"
+                    '    log "Do not run --recover as root or with sudo; run it as the user who logs in."\n  fi\n',
+                    "",
+                ),
+                f"{rules} does not list `--recover --dry-run` as root-exempt (regular-user rule)": (
+                    "docs/cli-reference.md",
+                    "`--recover --dry-run`, ",
+                    "",
+                ),
+                "docs/cli-reference.md has no ## Root and user rules section": (
+                    "docs/cli-reference.md",
+                    "## Root and user rules",
+                    "## Root rules",
+                ),
+                "install.sh and lib/*.sh define run_login_mode 0 times, not once": (
+                    "install.sh",
+                    "run_login_mode() {",
+                    "login_mode() {",
                 ),
             }
         )
