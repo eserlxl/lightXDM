@@ -599,6 +599,12 @@ def session_checks(tag, qmp, *, autologin=False):
             mismatch = f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
         check(name, not mismatch, mismatch)
 
+    def run_doctor(cmd):
+        try:
+            return ssh(cmd)
+        except subprocess.TimeoutExpired as exc:
+            return -1, "", f"timed out after {exc.timeout}s"
+
     check(f"{tag}: {PROCS[0]} runs for {USER}", wait_proc(PROCS[0]))
     if tag in ("login1", "recovery") and TARGET in FIRST_LOGIN_KEYS:
         time.sleep(8)
@@ -695,6 +701,28 @@ def session_checks(tag, qmp, *, autologin=False):
         if not synced and saved:
             # Later checks need a clean session.
             user_manager(f"set-environment {var}={shlex.quote(saved)}")
+    # --doctor reads the user's files and the system, not the desktop session, so a plain login shell is enough.
+    rc, out, err = run_doctor(f"su - {USER} -c '{INSTALLER} --doctor' 2>&1")
+    log(f"{tag}: --doctor: rc={rc}\n{out}{err}")
+    summary = ((out + err).strip().splitlines() or ["no output"])[-1]
+    check(f"{tag}: {tool} --doctor reports Doctor: PASS", rc == 0 and summary.startswith("Doctor: PASS"),
+          f"rc={rc}, {summary}")
+    rc, out, err = run_doctor(f"su - {USER} -c '{INSTALLER} --doctor --json'")
+    try:
+        report = json.loads(out)
+        details = {"warn": [], "fail": []}
+        for item in report["checks"]:
+            if item["status"] in details:
+                details[item["status"]].append(f"{item['name']}: {item['detail']}")
+        for detail in details["warn"]:
+            log(f"{tag}: --doctor warning: {detail}")
+        healthy = (rc == 0 and report["healthy"] is True and report["issues"] == 0 and report["de"] == TARGET
+                   and not details["fail"])
+        reason = (f"rc={rc}, healthy={report['healthy']!r}, issues={report['issues']!r}, de={report['de']!r}, "
+                  f"failed checks: {details['fail']}")
+    except (ValueError, KeyError, TypeError) as exc:
+        healthy, reason = False, f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
+    check(f"{tag}: --doctor --json reports a healthy {TARGET} setup", healthy, reason)
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
 

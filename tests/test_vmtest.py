@@ -136,6 +136,27 @@ class _FakeSession:
         raise AssertionError(f"unexpected in-session cmd: {cmd}")
 
 
+def _doctor_report(desktop):
+    """Return a passing --doctor --json document with one warning."""
+    return {
+        "mode": "doctor", "healthy": True, "status": "warn", "issues": 0, "warnings": 1, "de": desktop,
+        "summary": "Doctor: PASS (0 issue(s), 1 warning(s))",
+        "checks": [{"name": "Autologin", "status": "ok", "detail": ""},
+                   {"name": "Keymap", "status": "warn", "detail": "no console keymap"}],
+    }
+
+
+def _doctor_reply(cmd, desktop):
+    """Answer the prose and the --json --doctor command as a healthy guest does."""
+    prefix = f"su - {vmtest.USER} -c '{vmtest.INSTALLER} --doctor"
+    report = _doctor_report(desktop)
+    if cmd == f"{prefix}' 2>&1":
+        return (0, f"Autologin: ok\nKeymap: WARN (no console keymap)\n{report['summary']}\n", "")
+    if cmd == f"{prefix} --json'":
+        return (0, json.dumps(report), "")
+    raise AssertionError(f"unexpected --doctor cmd: {cmd}")
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -1390,6 +1411,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "polkit-kde-authentication-agent-1\n", "")
             if "systemctl --user" in cmd:
                 return session.user_manager(cmd)
+            if "--doctor" in cmd:
+                return _doctor_reply(cmd, "plasma")
             raise AssertionError(f"unexpected plasma session_checks cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
@@ -1399,7 +1422,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.session_checks("login1", qmp)
 
         self.assertTrue(all(r.startswith("PASS: plasma: ") for r in vmtest.results), vmtest.results)
-        self.assertEqual(len(vmtest.results), 15)
+        self.assertEqual(len(vmtest.results), 17)
         qmp.checked_cmd.assert_called_once_with(
             "screendump", filename=os.path.join(vmtest.RUN, "login1.png"), format="png"
         )
@@ -1432,6 +1455,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "lxqt-policykit-agent\n", "")
             if "systemctl --user" in cmd:
                 return session.user_manager(cmd)
+            if "--doctor" in cmd:
+                return _doctor_reply(cmd, "lxqt")
             raise AssertionError(f"unexpected lxqt cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", side_effect=fake_wait_proc), \
@@ -1462,6 +1487,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "polkit-gnome-authentication-agent-1\n", "")
             if "systemctl --user" in cmd:
                 return session.user_manager(cmd)
+            if "--doctor" in cmd:
+                return _doctor_reply(cmd, "xfce")
             raise AssertionError(f"unexpected autologin cmd: {cmd}")
 
         with mock.patch("vmtest.wait_proc", return_value=True), \
@@ -1473,7 +1500,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                         "TTY=tty2\nService=login\nActive=no\n")
             vmtest.session_checks("login1", qmp, autologin=True)
             self.assertTrue(all(r.startswith("PASS: xfce+autologin: ") for r in vmtest.results), vmtest.results)
-            self.assertEqual(len(vmtest.results), 11)
+            self.assertEqual(len(vmtest.results), 13)
 
             sessions = "TTY=tty1\nService=login\nActive=no\n\nService=login\nActive=yes\n"
             vmtest.session_checks("login2", qmp, autologin=True)
@@ -1587,6 +1614,56 @@ class VmPhaseHelpersTests(unittest.TestCase):
                         1, "would run: dbus-update-activation-environment --systemd DISPLAY\n", ""),
                         " --sync-env": (0, "synced: activation_display (...)\n", "")})
                 self.assertEqual([r[:4] for r in results], ["PASS", "PASS", "FAIL", "PASS", "PASS"])
+
+    def test_session_checks_fails_on_a_wrong_doctor_result(self):
+        self._use_spec("xfce")
+        prose, report = "Doctor: PASS\n\n", _doctor_report("xfce")
+        failed = {"name": "PAM login", "status": "fail", "detail": "line missing"}
+
+        def results(prose_reply, json_reply):
+            def ssh(cmd, timeout=600, stdin=None):
+                if "--doctor" not in cmd:
+                    return (0, "", "")
+                reply = json_reply if "--json" in cmd else prose_reply
+                if reply is None:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return (*reply, "")
+
+            vmtest.results.clear()
+            with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
+                    mock.patch("vmtest.ssh", side_effect=ssh), \
+                    mock.patch("vmtest.run_in_session", return_value=(0, "", "")):
+                vmtest.session_checks("login2", mock.Mock())
+            return [r for r in vmtest.results if "--doctor" in r]
+
+        self.assertEqual([r[:4] for r in results((0, prose), (0, json.dumps(report)))], ["PASS", "PASS"])
+        with open(os.path.join(vmtest.RUN, "driver.log"), encoding="utf-8") as f:
+            self.assertIn("login2: --doctor warning: Keymap: no console keymap\n", f.read())
+        for reply, detail in (
+            ((1, prose), "(rc=1, Doctor: PASS)"),
+            ((0, "Doctor: PASS\nDoctor: FAIL (1 issue(s) found above)\n"), "(rc=0, Doctor: FAIL (1 issue(s) found above))"),
+            ((0, ""), "(rc=0, no output)"),
+            (None, "(rc=-1, timed out after 600s)"),
+        ):
+            with self.subTest(prose=reply):
+                prose_result, json_result = results(reply, (0, json.dumps(report)))
+                self.assertEqual((prose_result[:4], json_result[:4]), ("FAIL", "PASS"))
+                self.assertIn(detail, prose_result)
+        for reply, detail in (
+            ((1, json.dumps(report)), "(rc=1, healthy=True, issues=0, de='xfce', failed checks: [])"),
+            ((0, json.dumps({**report, "healthy": 1})), "healthy=1,"),
+            ((0, json.dumps({**report, "issues": 1})), "issues=1,"),
+            ((0, json.dumps({**report, "de": "lxqt"})), "de='lxqt',"),
+            ((0, json.dumps({**report, "checks": [failed]})), "failed checks: ['PAM login: line missing']"),
+            ((0, "no json"), "(rc=0, unusable report: JSONDecodeError("),
+            ((0, "{}"), "unusable report: KeyError('checks')"),
+            ((0, "[]"), "unusable report: TypeError("),
+            (None, "; timed out after 600s)"),
+        ):
+            with self.subTest(json=reply):
+                prose_result, json_result = results((0, prose), reply)
+                self.assertEqual((prose_result[:4], json_result[:4]), ("PASS", "FAIL"))
+                self.assertIn(detail, json_result)
 
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
@@ -1707,6 +1784,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
                 def guest_ssh(cmd, **kwargs):
                     nonlocal boot_id
+                    if "--doctor" in cmd:
+                        return _doctor_reply(cmd, desktop)
                     if cmd.startswith(installer):
                         steps.append(cmd)
                     elif cmd == "cat /proc/sys/kernel/random/boot_id":
