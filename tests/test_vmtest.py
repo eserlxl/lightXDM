@@ -1364,6 +1364,207 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(vmtest.results, ["FAIL: gnome+recovery: recovery: failing launcher installed as the user (perm denied)"])
         qmp.type.assert_not_called()
 
+    def _recovery_fail_path(self, guest, name, *, reached=True):
+        """Expect the check called name to be the only failure on guest; reached tells whether session_checks() ran."""
+        _, reboot_mock, session_mock = self._run_recovery(guest)
+        fails = [r for r in vmtest.results if r.startswith("FAIL:")]
+        self.assertEqual(len(fails), 1, fails)
+        self.assertTrue(fails[0].startswith(f"FAIL: {vmtest.DESKTOP}: recovery: {name} ("), fails)
+        self.assertEqual(session_mock.called, reached)
+        return reboot_mock
+
+    def test_recovery_fail_path_session_journal(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({
+            _as_user("--session-journal on"): (1, "", "=> Failed creating the session journal file.\n")})
+        self._recovery_fail_path(guest, "--session-journal on exits 0", reached=False).assert_not_called()
+
+    def test_recovery_fail_path_doctor_healthy(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--doctor --json"): (0, json.dumps(_doctor_report("gnome")), "")})
+        self._recovery_fail_path(guest, "--doctor --json reports the auto-start pause as failed")
+
+    def test_recovery_fail_path_doctor_not_json(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--doctor --json"): (1, "not json\n", "")})
+        self._recovery_fail_path(guest, "--doctor --json reports the auto-start pause as failed")
+
+    def test_recovery_fail_path_session_log_without_the_probe(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--session-log"): (
+            0, "Session log: journalctl -t lightxdm (window A..B, anchored on "
+               "/home/tester/.config/lightxdm/no-autostart, crash window 30s)\n-- No entries --\n", "")})
+        self._recovery_fail_path(guest, "--session-log prints the crash line from the journal")
+
+    def test_recovery_fail_path_resume_accepts_the_broken_launcher(self):
+        self._use_spec("gnome+recovery")
+        key = _as_user("--resume-autostart")
+
+        def accept(cmd, stdin):
+            # The lane sends this command again after --recover; only the first answer is wrong.
+            if sum(key in step for step, _ in guest.calls) > 1:
+                return guest.replies[key](cmd, stdin)
+            guest.state["marker"] = False
+            return (0, "", "=> Removed auto-start pause marker\n")
+
+        guest = _recovery_guest({key: accept})
+        self._recovery_fail_path(guest, "--resume-autostart refuses the broken launcher and names --recover")
+
+    def test_recovery_fail_path_dry_run_changes_the_launcher(self):
+        self._use_spec("gnome+recovery")
+
+        def write(cmd, stdin):
+            guest.state[".wayland-session"] = "changed"
+            return (0, "", "")
+
+        guest = _recovery_guest({_as_user("--recover --dry-run"): write})
+        self._recovery_fail_path(guest, "--recover --dry-run changes nothing")
+
+    def test_recovery_fail_path_recover_exits_nonzero(self):
+        self._use_spec("gnome+recovery")
+        key = _as_user("--recover")
+
+        def recover(cmd, stdin):
+            guest.replies[key](cmd, stdin)
+            return (1, "", "=> Failed\n")
+
+        guest = _recovery_guest({key: recover})
+        self._recovery_fail_path(guest, "--recover exits 0 and removes the auto-start pause", reached=False)
+
+    def test_recovery_fail_path_recover_leaves_the_marker(self):
+        self._use_spec("gnome+recovery")
+
+        def recover(cmd, stdin):
+            guest.state[".wayland-session"] = "template"
+            return (0, "", "=> Home recovery complete for gnome.\n")
+
+        guest = _recovery_guest({_as_user("--recover"): recover})
+        self._recovery_fail_path(guest, "--recover exits 0 and removes the auto-start pause", reached=False)
+
+    def test_recovery_fail_path_x11_wayland_session_left(self):
+        self._use_spec("xfce+recovery")
+
+        def recover(cmd, stdin):
+            guest.state["marker"] = False
+            return (0, "", "=> Home recovery complete for xfce.\n")
+
+        guest = _recovery_guest({_as_user("--recover"): recover})
+        self._recovery_fail_path(guest, "--recover restored the active launcher", reached=False)
+
+    def test_recovery_fail_path_guest_command_times_out(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--session-log"): subprocess.TimeoutExpired("--session-log", 120)})
+        self._recovery_fail_path(guest, "--session-log prints the crash line from the journal")
+
+    def test_recovery_fail_path_doctor_json_misses_the_pause(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--doctor --json"): _failed_doctor("gnome", "Session command")})
+        self._recovery_fail_path(guest, "--doctor --json reports the auto-start pause as failed")
+
+    def test_recovery_fail_path_doctor_prose_misses_the_pause(self):
+        self._use_spec("gnome+recovery")
+        guest = _recovery_guest({_as_user("--doctor"): (
+            1, "Session command: FAIL (broken)\nAuto-start status: ok (not paused)\n"
+               "Doctor: FAIL (1 issue(s) found above)\n", "")})
+        self._recovery_fail_path(guest, "--doctor fails and names the auto-start pause")
+
+    def test_recovery_fail_path_resume_leaves_the_marker(self):
+        self._use_spec("gnome+recovery")
+        key = _as_user("--resume-autostart")
+
+        def keep(cmd, stdin):
+            # Only the call after --recover is wrong: it reports the removal and leaves the marker.
+            if guest.state.get(".wayland-session") == "broken":
+                return guest.replies[key](cmd, stdin)
+            return (0, "", "=> Removed auto-start pause marker\n")
+
+        guest = _recovery_guest({key: keep})
+        self._recovery_fail_path(guest, "--resume-autostart removes the auto-start pause", reached=False)
+
+    def test_recovery_fail_path_one_wrong_detail(self):
+        # Each row gets one detail of one answer wrong; the check that reads it must be the only failure.
+        marker = "/home/tester/.config/lightxdm/no-autostart"
+        log = (f"Session log: journalctl -t lightxdm (window A..B, anchored on {marker}, crash window 30s)\n",
+               f"2026-12-23T12:00:00+00:00 vm lightxdm[812]: {vmtest.RECOVERY_PROBE}\n")
+        report = json.loads(_failed_doctor("gnome", "Session command", "Auto-start pause")[1])
+        resume, pause = _as_user("--resume-autostart"), f"su - tester -c ': > {marker}'"
+
+        def nth(key, turn, wrong):
+            """Answer call number turn of key with wrong(guest); the stand-in answers the others."""
+            def reply(cmd, stdin):
+                if sum(key in step for step, _ in guest.calls) != turn:
+                    return guest.replies[key](cmd, stdin)
+                return wrong(guest)
+            return reply
+
+        def unpaused(reply):
+            def wrong(guest):
+                guest.state["marker"] = False
+                return reply
+            return wrong
+
+        doctor_prose = "--doctor fails and names the auto-start pause"
+        doctor_json = "--doctor --json reports the auto-start pause as failed"
+        session_log = "--session-log prints the crash line from the journal"
+        refusal = "--resume-autostart refuses the broken launcher and names --recover"
+        resume_dry = "--resume-autostart --dry-run changes nothing"
+        resume_live = "--resume-autostart removes the auto-start pause"
+        rows = (
+            ("--doctor exits 0", _as_user("--doctor"),
+             (0, "Auto-start pause: FAIL (paused)\nDoctor: FAIL (1 issue(s) found above)\n", ""), doctor_prose, True),
+            ("--doctor ends with PASS", _as_user("--doctor"),
+             (1, "Auto-start pause: FAIL (paused)\nDoctor: PASS\n", ""), doctor_prose, True),
+            ("--doctor --json exits 0", _as_user("--doctor --json"), (0, json.dumps(report), ""), doctor_json, True),
+            ("--doctor --json says healthy", _as_user("--doctor --json"),
+             (1, json.dumps(dict(report, healthy=True)), ""), doctor_json, True),
+            ("--doctor --json counts no issue", _as_user("--doctor --json"),
+             (1, json.dumps(dict(report, issues=0)), ""), doctor_json, True),
+            ("journalctl --sync fails", "journalctl --sync", (1, "", "sync failed\n"), session_log, True),
+            ("--session-log exits 1", _as_user("--session-log"), (1, "".join(log), ""), session_log, True),
+            ("--session-log is not anchored on the marker", _as_user("--session-log"),
+             (0, "Session log: journalctl -t lightxdm (this boot)\n" + log[1], ""), session_log, True),
+            ("refusal exits 0", resume, nth(resume, 1, lambda guest: (0, "", "=> restore it: install.sh --recover\n")),
+             refusal, True),
+            ("refusal does not name --recover", resume,
+             nth(resume, 1, lambda guest: (1, "", "=> Active launcher fails its check\n")), refusal, True),
+            ("refusal removes the marker", resume,
+             nth(resume, 1, unpaused((1, "", "=> restore it: install.sh --recover\n"))), refusal, True),
+            ("--recover --dry-run exits 1", _as_user("--recover --dry-run"), (1, "", "=> failed\n"),
+             "--recover --dry-run changes nothing", True),
+            ("--resume-autostart --dry-run exits 1", _as_user("--resume-autostart --dry-run"), (1, "", "=> failed\n"),
+             resume_dry, True),
+            ("the second pause cannot be made", pause, (1, "", "Permission denied\n"), resume_dry, False),
+            ("--resume-autostart exits 1", resume,
+             nth(resume, 2, unpaused((1, "", "=> Removed auto-start pause marker\n"))), resume_live, False),
+            ("--resume-autostart does not report the removal", resume, nth(resume, 2, unpaused((0, "", ""))),
+             resume_live, False),
+        )
+        for what, key, answer, name, reached in rows:
+            with self.subTest(what=what):
+                self._use_spec("gnome+recovery")
+                guest = _recovery_guest({key: answer})
+                self._recovery_fail_path(guest, name, reached=reached)
+
+    def test_recovery_fail_path_resume_dry_run_changes_the_launcher(self):
+        self._use_spec("gnome+recovery")
+
+        def write(cmd, stdin):
+            guest.state[".wayland-session"] = "changed"
+            return (0, "", "")
+
+        guest = _recovery_guest({_as_user("--resume-autostart --dry-run"): write})
+        self._recovery_fail_path(guest, "--resume-autostart --dry-run changes nothing")
+
+    def test_recovery_fail_path_resume_dry_run_removes_the_marker(self):
+        self._use_spec("gnome+recovery")
+
+        def resume(cmd, stdin):
+            guest.state["marker"] = False
+            return (0, "", "")
+
+        guest = _recovery_guest({_as_user("--resume-autostart --dry-run"): resume})
+        self._recovery_fail_path(guest, "--resume-autostart --dry-run changes nothing", reached=False)
+
     def test_wait_proc_user_bus_and_lock_keyring(self):
         self._use_spec("plasma+relogin")
         with mock.patch("vmtest.ssh", side_effect=[(1, "", ""), (0, "100\n", "")]), _stub_clock():
@@ -1989,6 +2190,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
             with self.subTest(desktop=desktop):
                 steps, fails = self._run_lane(f"{desktop}+fix", _fix_guest(desktop))
                 self.assertEqual(fails, [])
+                with open(os.path.join(vmtest.RUN, "fix.log")) as f:
+                    self.assertEqual(f.read(), "Session launcher: ok\nDoctor: PASS\n=> Home recovery complete.\n")
                 left_out = ("echo sha256=", "cmp /home/", "journalctl ", "/session-journal", "systemctl poweroff")
                 self.assertEqual([step for step in steps if not any(part in step for part in left_out)], [
                     _as_user(f"--de {desktop}") + " 2>&1", "login1",
@@ -1996,6 +2199,89 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     _as_user("--doctor --json"), _as_user("--fix --dry-run"), _as_user("--fix --non-interactive"),
                     "login2",
                 ])
+
+    def _fix_fail_path(self, guest, name):
+        """Expect the check called name to be the only failure of gnome+fix, and no login on the broken system."""
+        steps, fails = self._run_lane("gnome+fix", guest)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertTrue(fails[0].startswith(f"FAIL: gnome+fix: fix: {name} ("), fails)
+        self.assertNotIn("login2", steps)
+
+    def test_fix_fail_path_drift_not_in_place(self):
+        guest = _fix_guest("gnome", {"rm -f /home/tester/.wayland-session && ": (0, "", "")})
+        self._fix_fail_path(guest, "launcher, PAM lines and display manager are broken on purpose")
+
+    def test_fix_fail_path_doctor_misses_a_fault(self):
+        guest = _fix_guest("gnome", {_as_user("--doctor --json"): _failed_doctor("gnome", "PAM keyring")})
+        self._fix_fail_path(guest, "--doctor --json names every fault")
+
+    def test_fix_fail_path_doctor_misses_one_fault(self):
+        faults = ("Session launcher", "PAM keyring", "Display managers", "PAM GNOME session type")
+        for missed in faults:
+            with self.subTest(missed=missed):
+                guest = _fix_guest("gnome", {_as_user("--doctor --json"): _failed_doctor(
+                    "gnome", *(name for name in faults if name != missed))})
+                self._fix_fail_path(guest, "--doctor --json names every fault")
+
+    def test_fix_fail_path_one_wrong_detail(self):
+        # Each row gets one detail of one answer wrong; the check that reads it must be the only failure.
+        break_key = "rm -f /home/tester/.wayland-session && "
+        dry, fix = _as_user("--fix --dry-run"), _as_user("--fix --non-interactive")
+        report = _failed_doctor("gnome", "Session launcher", "PAM keyring", "Display managers",
+                                "PAM GNOME session type")
+
+        def applied(key, reply):
+            """Let the stand-in do what the command does, then answer with reply."""
+            def wrong(cmd, stdin):
+                guest.replies[key](cmd, stdin)
+                return reply
+            return wrong
+
+        rows = (
+            ("the break command exits 1", break_key, applied(break_key, (1, "", "sed: failed\n")),
+             "launcher, PAM lines and display manager are broken on purpose"),
+            ("--doctor --json exits 0", _as_user("--doctor --json"), (0, report[1], ""),
+             "--doctor --json names every fault"),
+            ("--fix --dry-run exits 1", dry, (1, "Fix plan for de=gnome (dry run; no files changed):\n", ""),
+             "--fix --dry-run prints the plan and changes nothing"),
+            ("--fix --dry-run prints no plan", dry, (0, "", ""), "--fix --dry-run prints the plan and changes nothing"),
+            ("--fix exits 1 after Doctor: PASS", fix, applied(fix, (1, "Doctor: PASS\n", "")),
+             "--fix --non-interactive ends with Doctor: PASS"),
+            ("--fix exits 0 after Doctor: FAIL", fix, applied(fix, (0, "Doctor: FAIL (1 issue(s) found above)\n", "")),
+             "--fix --non-interactive ends with Doctor: PASS"),
+        )
+        for what, key, answer, name in rows:
+            with self.subTest(what=what):
+                guest = _fix_guest("gnome", {key: answer})
+                self._fix_fail_path(guest, name)
+
+    def test_fix_fail_path_dry_run_changes_a_file(self):
+        key = _as_user("--fix --dry-run")
+
+        def write(cmd, stdin):
+            guest.state["sha256"] = "changed  -"
+            return guest.replies[key]
+
+        guest = _fix_guest("gnome", {key: write})
+        self._fix_fail_path(guest, "--fix --dry-run prints the plan and changes nothing")
+
+    def test_fix_fail_path_fix_exits_nonzero(self):
+        guest = _fix_guest("gnome", {
+            _as_user("--fix --non-interactive"): (1, "Doctor: FAIL (1 issue(s) found above)\n", "")})
+        self._fix_fail_path(guest, "--fix --non-interactive ends with Doctor: PASS")
+
+    def test_fix_fail_path_repair_is_incomplete(self):
+        key = _as_user("--fix --non-interactive")
+        for left in ({"launcher": "absent"}, {"pam": "1"}, {"gnome": "0"}, {"dm": "enabled"}, {"getty": "disabled"},
+                     {"recorded": False}):
+            with self.subTest(left=left):
+                def fix(cmd, stdin, left=left):
+                    reply = guest.replies[key](cmd, stdin)
+                    guest.state.update(left)
+                    return reply
+
+                guest = _fix_guest("gnome", {key: fix})
+                self._fix_fail_path(guest, "launcher, PAM lines and display manager are repaired")
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
