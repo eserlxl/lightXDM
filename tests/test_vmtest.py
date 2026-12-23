@@ -534,6 +534,100 @@ def _multiuser_guest(answers=None):
     return guest
 
 
+def _lightdm_guest(answers=None):
+    """Return the stand-in guest of run_vm() for xfce+lightdm; answers replace single replies."""
+    state = {"enabled": False, "recorded": False}
+
+    def change(**changes):
+        def reply(cmd, stdin):
+            state.update(changes)
+            return (0, "", "")
+        return reply
+
+    return _LaneGuest({
+        "systemctl enable lightdm.service": change(enabled=True),
+        "systemctl is-enabled lightdm.service":
+            lambda cmd, stdin: (0, "enabled\n", "") if state["enabled"] else (1, "disabled\n", ""),
+        _as_user("--de xfce"): change(enabled=False, recorded=True),
+        "sudo bash uninstall.sh'": change(enabled=True, recorded=False),
+        "readlink -f /etc/systemd/system/display-manager.service": (0, "/etc/systemd/system/lightdm.service\n", ""),
+        "grep -Fxq lightdm.service /etc/lightxdm/disabled-display-managers":
+            lambda cmd, stdin: (0 if state["recorded"] else 1, "", ""),
+        "test ! -e /etc/lightxdm/disabled-display-managers":
+            lambda cmd, stdin: (1 if state["recorded"] else 0, "", ""),
+        **_LOGIN_REPLIES,
+    }, answers)
+
+
+def _package_guest(desktop, answers=None):
+    """Return the stand-in guest of run_vm() for +package on a Wayland desktop; answers replace single replies.
+
+    Its state holds the PAM lines in place, whether the package is installed and whether a .pacnew merge is new.
+    """
+    gnome = desktop == "gnome"
+    in_place = {"keyring_lines": "2", "gnome_blocks": "1" if gnome else "0"}
+    state = {"installed": False, "merged": False, **in_place}
+    session, choices = "/home/tester/.wayland-session", "/home/tester/.local/state/lightxdm/install-choices"
+
+    def change(**changes):
+        def reply(cmd, stdin):
+            state.update(changes)
+            return (0, "", "")
+        return reply
+
+    def install_package(cmd, stdin):
+        if not state["installed"]:
+            state["installed"] = True
+            return (0, "==> After install, run: lightxdm-install\n", "")
+        return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n"
+                   "==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
+
+    def update(cmd, stdin):
+        if state["merged"]:
+            state.update(in_place, merged=False)
+            return (0, f"Updating with the saved choices: --de {desktop}\n"
+                       "lightXDM's keyring lines are missing from /etc/pam.d/login\n", "")
+        if state["keyring_lines"] == "0":
+            return (0, f"/etc/pam.d/login, which has your own edits; pass --pam-only --de {desktop},\n" + (
+                "GNOME session-type block is not in /etc/pam.d/login; pass --pam-only --de gnome --no-keyring\n"
+                if gnome else ""), "")
+        return (0, "~/.wayland-session has your own edits, so --update leaves it alone\n"
+                   "Run sudo systemctl disable lxdm.service to disable it.\n", "")
+
+    return _LaneGuest({
+        "cat > /root/lightxdm.pkg.tar.zst": (0, "", ""),
+        "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst": install_package,
+        "'lightxdm-install --de ": (0, "installed\n", ""),
+        f"stat -c %a {session}": (0, "755\n", ""),
+        "echo '# a line an older util-linux shipped'": change(merged=True),
+        "pacman -Q util-linux | cut -d' ' -f2": (0, "2.40.2-1\n", ""),
+        "cat > /root/util-linux.pkg.tar.zst": (0, "", ""),
+        "cp /etc/pam.d/login /etc/pam.d/login.pacnew": (0, "login.pacnew is waiting; run lightxdm-update\n", ""),
+        "pacman -U --noconfirm /root/util-linux.pkg.tar.zst": (
+            0, ":: Running post-transaction hooks...\n(1/1) Note (lightXDM)...\n", ""),
+        **_LOGIN_REPLIES,
+        f"echo '# a line the user wrote' >> {session}": (0, "deadbeef  -\n", ""),
+        f"sha256sum < {session}": (0, "deadbeef  -\n", ""),
+        f"sha256sum < {choices}": (0, "c0ffee  -\n", ""),
+        "'lightxdm-update'": update,
+        f"cmp -s {session}.lightxdm-new /usr/share/lightxdm/dotfiles/.wayland-session-{desktop}": (0, "", ""),
+        "systemctl is-enabled lxdm.service": (0, "enabled\n", ""),
+        "systemctl disable lxdm.service": (0, "", ""),
+        "sed -i -E": change(keyring_lines="0", gnome_blocks="0"),
+        "grep -cE ": lambda cmd, stdin: (0, f"{state['keyring_lines']}\n", ""),
+        "grep -c 'lightXDM: GNOME on TTY1'": lambda cmd, stdin: (0, f"{state['gnome_blocks']}\n", ""),
+        f"'lightxdm-install --pam-only --de {desktop}'": change(**in_place),
+        "test -s /etc/lightxdm/pam-login-base": (0, "", ""),
+        "'sudo lightxdm-uninstall'": change(keyring_lines="0", gnome_blocks="0"),
+        f"test ! -e {choices}": (0, "", ""),
+        f"test ! -e {session}.lightxdm-new": (0, "", ""),
+        "test ! -e /etc/lightxdm/pam-login-base": (0, "", ""),
+        "pacman -R --noconfirm lightxdm": (
+            0, "To remove lightXDM completely, run sudo lightxdm-uninstall first.\n", ""),
+        "test ! -e /usr/share/lightxdm": (0, "", ""),
+    }, answers)
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -2654,12 +2748,13 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.port = "2231"
         _stub_host_ports(self)
 
-    def _run_lane(self, spec, guest, keep="0", stdout=("/dev/tty1", "socket:[1]")):
+    def _run_lane(self, spec, guest, keep="0", stdout=("/dev/tty1", "socket:[1]"), boots=True, copied=True):
         """Run vmtest.main() for spec on guest; return the ordered steps (commands and login tags) and the FAIL results.
 
         guest.logins lists the logins and session checks, each with its tag and the account it was for. keep is
         LIGHTXDM_VM_KEEP: only "1" may leave the VM running. guest.autologin lists the autologin flag of each entry of
-        guest.logins, and stdout is where the launcher writes after each login.
+        guest.logins, and stdout is where the launcher writes after each login. boots and copied tell whether SSH answers
+        and whether the working tree arrives.
         """
         guest.logins, guest.autologin = [], []
 
@@ -2675,8 +2770,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
         with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": None})), \
                 mock.patch("vmtest.Qmp"), \
-                mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
+                mock.patch("vmtest.wait_ssh", return_value=boots), \
+                mock.patch("vmtest.copy_working_tree", return_value=(copied, "")), \
                 mock.patch("vmtest.ssh", guest), \
                 mock.patch("vmtest.reboot_and_login", side_effect=login), \
                 mock.patch("vmtest.session_checks", side_effect=session_checks), \
@@ -2855,6 +2950,59 @@ class MainModeOrchestrationTests(unittest.TestCase):
         if absent:
             self.assertEqual([step for step in steps if absent in step], [])
         return fails[0]
+
+    def _assert_every_check_can_fail(self, spec, make_guest, others=None):
+        """Expect every check that passes in the healthy run of spec to fail in some run with one wrong answer.
+
+        make_guest(answers) returns the lane's stand-in guest. Each of its replies in turn becomes a failed command;
+        others maps a check that needs another wrong answer to the arguments of its run: the guest's answers, or what
+        else _run_lane() takes.
+        """
+        self.assertEqual(self._run_lane(spec, make_guest())[1], [])
+        passed = [line.removeprefix("PASS: ") for line in vmtest.results]
+        runs = [{"answers": {key: (1, "", "")}} for key in make_guest().replies]
+        runs += [run for name, run in {
+            "VM boots and answers SSH": {"boots": False},
+            "working tree copied into the VM": {"copied": False},
+            "login1: the default session launcher writes to /dev/tty1": {"stdout": ("socket:[1]", "socket:[1]")},
+            "login2: with session-journal the session launcher writes to a journal stream":
+                {"stdout": ("/dev/tty1", "/dev/tty1")},
+            **(others or {}),
+        }.items() if f"{spec}: {name}" in passed]
+        failed = set()
+        for run in runs:
+            fails = self._run_lane(spec, make_guest(run.pop("answers", None)), **run)[1]
+            failed.update(name for name in passed for line in fails if f"{line} (".startswith(f"FAIL: {name} ("))
+        self.assertEqual([name for name in passed if name not in failed], [], "checks that no wrong answer fails")
+
+    def test_every_check_of_a_lane_can_fail(self):
+        self._seed_packages()
+
+        def recovery(answers=None):
+            # _recovery_guest() reads the target and the session type, which vmtest.main() sets later.
+            vmtest.configure(vmtest.parse_args(["gnome+recovery", self.repo_dir, self.vm_dir, self.port]))
+            guest = _recovery_guest(answers)
+            guest.replies.update({_as_user("--no-keyring --autologin --de gnome"): (0, "", ""),
+                                  "enable-autologin.sh --status": (0, "enabled for tester\n", ""),
+                                  "systemctl poweroff": (0, "", "")})
+            return guest
+
+        # Only the first read answers: that one records the files, and the lane stops when it fails.
+        shared = iter([(0, "installed  /etc/pam.d/login\n", "")])
+        for spec, make_guest, *others in (
+            ("gnome+package", lambda answers=None: _package_guest("gnome", answers)),
+            ("xfce+lightdm", _lightdm_guest),
+            ("gnome+recovery", recovery),
+            ("xfce+custom", lambda answers=None: _custom_guest("custom", answers)),
+            ("budgie+uwsm", lambda answers=None: _custom_guest("uwsm", answers)),
+            ("xfce+multiuser", _multiuser_guest, {
+                # The same wrong answer fails this check after every later step.
+                "tester2's install leaves the shared login files unchanged":
+                    {"answers": {"sha256sum /etc/pam.d/login ": lambda cmd, stdin: next(shared, (1, "", ""))}},
+            }),
+        ):
+            with self.subTest(spec=spec):
+                self._assert_every_check_can_fail(spec, make_guest, *others)
 
     def test_lane_checks_reject_wrong_guest_answers(self):
         seed = "export LIGHTXDM_VM_LOGIN_SHELL=zsh\n"
@@ -3221,45 +3369,10 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
     def test_main_lightdm_and_relogin_modes(self):
         fake_proc = mock.MagicMock(pid=5002, **{"poll.return_value": None})
-        lightdm_enabled = False
-        lightdm_cmds = []
-
-        def lightdm_ssh(cmd, timeout=600, stdin=None):
-            nonlocal lightdm_enabled
-            lightdm_cmds.append(cmd)
-            if cmd == "systemctl enable lightdm.service":
-                lightdm_enabled = True
-                return (0, "", "")
-            if cmd == "systemctl is-enabled lightdm.service":
-                return (0 if lightdm_enabled else 1, "enabled\n" if lightdm_enabled else "disabled\n", "")
-            if "install.sh --de xfce" in cmd:
-                lightdm_enabled = False
-                return (0, "", "")
-            if "uninstall.sh" in cmd:
-                lightdm_enabled = True
-                return (0, "", "")
-            if cmd == "readlink -f /etc/systemd/system/display-manager.service":
-                return (0, "/etc/systemd/system/lightdm.service\n", "")
-            if "journalctl -b -q -t lightxdm -o cat | wc -l" in cmd:
-                return (0, "1\n", "")
-            if "journalctl -b -q -t lightxdm -o cat" in cmd:
-                return (0, "", "")
-            return (0, "", "")
-
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
-                mock.patch("vmtest.Qmp"), \
-                mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.copy_working_tree", return_value=(True, "")), \
-                mock.patch("vmtest.ssh", side_effect=lightdm_ssh), \
-                mock.patch("vmtest.reboot_and_login", return_value=True), \
-                mock.patch("vmtest.session_checks"), \
-                mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[456]"]), \
-                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["xfce+lightdm", self.repo_dir, self.vm_dir, self.port])
-
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c == "systemctl enable lightdm.service" for c in lightdm_cmds))
-        self.assertTrue(any("uninstall.sh" in c for c in lightdm_cmds))
+        steps, fails = self._run_lane("xfce+lightdm", _lightdm_guest())
+        self.assertEqual(fails, [])
+        self.assertIn("systemctl enable lightdm.service", steps)
+        self.assertTrue(any("uninstall.sh" in step for step in steps))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "uninstall.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=14 fail=0")
@@ -3295,7 +3408,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=5 fail=0")
 
-    def test_main_package_mode_exercises_install_pacnew_update_and_uninstall(self):
+    def _seed_packages(self):
+        """Put the two packages the +package lane copies into the VM where it reads them."""
         pkgcache = os.path.join(self.vm_dir, "pkgcache")
         os.makedirs(pkgcache, exist_ok=True)
         with open(os.path.join(self.vm_dir, "lightxdm.pkg.tar.zst"), "wb") as f:
@@ -3303,101 +3417,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(os.path.join(pkgcache, "util-linux-2.40.2-1-x86_64.pkg.tar.zst"), "wb") as f:
             f.write(b"fake-util-linux-pkg")
 
-        fake_proc = mock.MagicMock(pid=5003, **{"poll.return_value": None})
-        state = {
-            "install_count": 0,
-            "update_count": 0,
-            "keyring_lines": "2",
-            "gnome_blocks": "1",
-        }
-
-        def pkg_ssh(cmd, timeout=600, stdin=None):
-            if cmd == "cat > /root/lightxdm.pkg.tar.zst":
-                return (0, "", "")
-            if cmd == "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1":
-                state["install_count"] += 1
-                if state["install_count"] == 1:
-                    return (0, "==> After install, run: lightxdm-install\n", "")
-                return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
-            if "su - tester -s /bin/bash -c 'lightxdm-install --de gnome'" in cmd:
-                return (0, "installed\n", "")
-            if cmd == "stat -c %a /home/tester/.wayland-session":
-                return (0, "755\n", "")
-            if cmd == "pacman -Q util-linux | cut -d' ' -f2":
-                return (0, "2.40.2-1\n", "")
-            if cmd == "cat > /root/util-linux.pkg.tar.zst":
-                return (0, "", "")
-            if cmd == "pacman -U --noconfirm /root/util-linux.pkg.tar.zst 2>&1":
-                return (0, ":: Running post-transaction hooks...\n(1/1) Note (lightXDM)...\n", "")
-            if "cp /etc/pam.d/login /etc/pam.d/login.pacnew" in cmd:
-                return (0, "login.pacnew is waiting; run lightxdm-update\n", "")
-            if "journalctl -b -q -t lightxdm -o cat | wc -l" in cmd:
-                return (0, "1\n", "")
-            if "journalctl -b -q -t lightxdm -o cat" in cmd:
-                return (0, "", "")
-            if "sha256sum < /home/tester/.wayland-session" in cmd:
-                return (0, "deadbeef  -\n", "")
-            if "su - tester -s /bin/bash -c 'lightxdm-update'" in cmd:
-                state["update_count"] += 1
-                if state["update_count"] == 1:
-                    return (
-                        0,
-                        "~/.wayland-session has your own edits, so --update leaves it alone\n"
-                        "Run sudo systemctl disable lxdm.service to disable it.\n",
-                        "",
-                    )
-                if state["update_count"] in (2, 4):
-                    return (
-                        0,
-                        "/etc/pam.d/login, which has your own edits; pass --pam-only --de gnome,\n"
-                        "GNOME session-type block is not in /etc/pam.d/login; pass --pam-only --de gnome --no-keyring\n",
-                        "",
-                    )
-                state["keyring_lines"] = "2"
-                state["gnome_blocks"] = "1"
-                return (
-                    0,
-                    "Updating with the saved choices: --de gnome\n"
-                    "lightXDM's keyring lines are missing from /etc/pam.d/login\n",
-                    "",
-                )
-            if cmd == "cmp -s /home/tester/.wayland-session.lightxdm-new /usr/share/lightxdm/dotfiles/.wayland-session-gnome":
-                return (0, "", "")
-            if cmd == "systemctl is-enabled lxdm.service":
-                return (0, "enabled\n", "")
-            if "sed -i -E" in cmd:
-                state["keyring_lines"] = "0"
-                state["gnome_blocks"] = "0"
-                return (0, "", "")
-            if "grep -cE" in cmd and "/etc/pam.d/login" in cmd:
-                return (0, f"{state['keyring_lines']}\n", "")
-            if "grep -c 'lightXDM: GNOME on TTY1'" in cmd:
-                return (0, f"{state['gnome_blocks']}\n", "")
-            if "lightxdm-install --pam-only --de gnome" in cmd:
-                state["keyring_lines"] = "2"
-                state["gnome_blocks"] = "1"
-                return (0, "", "")
-            if "echo '# a line an older util-linux shipped'" in cmd or cmd == "test -s /etc/lightxdm/pam-login-base":
-                return (0, "", "")
-            if "sudo lightxdm-uninstall" in cmd:
-                state["keyring_lines"] = "0"
-                state["gnome_blocks"] = "0"
-                return (0, "", "")
-            if cmd == "pacman -R --noconfirm lightxdm 2>&1":
-                return (0, "To remove lightXDM completely, run sudo lightxdm-uninstall first.\n", "")
-            return (0, "", "")
-
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
-                mock.patch("vmtest.Qmp"), \
-                mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.ssh", side_effect=pkg_ssh), \
-                mock.patch("vmtest.reboot_and_login", return_value=True), \
-                mock.patch("vmtest.session_checks"), \
-                mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[789]"]), \
-                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc = vmtest.main(["gnome+package", self.repo_dir, self.vm_dir, self.port])
-
-        self.assertEqual(rc, 0)
+    def test_main_package_mode_exercises_install_pacnew_update_and_uninstall(self):
+        self._seed_packages()
+        self._run_lane("gnome+package", _package_guest("gnome"))
         for log_name in ("install.log", "update-user-changes.log", "update-hand-edit.log", "update.log", "pam-only.log", "uninstall.log"):
             self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, log_name)), log_name)
         with open(vmtest.RESULT, encoding="utf-8") as f:
@@ -3407,32 +3429,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
             self.assertIn(f"PASS: gnome+package: {name}", lines)
 
     def test_main_upgrade_package_mode(self):
-        pkgcache = os.path.join(self.vm_dir, "pkgcache")
-        os.makedirs(pkgcache, exist_ok=True)
-        with open(os.path.join(self.vm_dir, "lightxdm.pkg.tar.zst"), "wb") as f:
-            f.write(b"fake-lightxdm-pkg")
-        with open(os.path.join(pkgcache, "util-linux-2.40.2-1-x86_64.pkg.tar.zst"), "wb") as f:
-            f.write(b"fake-util-linux-pkg")
-
-        fake_proc = mock.MagicMock(pid=5004, **{"poll.return_value": None})
-        cmds_abort = []
-
-        def abort_pkg_ssh(cmd, timeout=600, stdin=None):
-            cmds_abort.append(cmd)
-            if cmd == "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1":
-                return (0, "==> After install, run: lightxdm-install\n==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
-            if "su - tester -s /bin/bash -c 'lightxdm-install --de xfce'" in cmd:
-                return (1, "xfce pkg install failed", "")
-            return (0, "", "")
-
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
-                mock.patch("vmtest.Qmp"), \
-                mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.ssh", side_effect=abort_pkg_ssh), \
-                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc_abort = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, self.port])
-
-        self.assertEqual(rc_abort, 0)
+        self._seed_packages()
+        cmds_abort, _ = self._run_lane("xfce:plasma+package", _package_guest("plasma", {
+            "'lightxdm-install --de xfce'": (1, "xfce pkg install failed", "")}))
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_abort))
         self.assertFalse(any("lightxdm-install --de plasma" in c for c in cmds_abort))
         self.assertIn(
@@ -3440,86 +3439,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             vmtest.results,
         )
 
-        cmds_ok = []
-        state = {
-            "install_count": 0,
-            "update_count": 0,
-            "keyring_lines": "2",
-        }
-
-        def ok_pkg_ssh(cmd, timeout=600, stdin=None):
-            cmds_ok.append(cmd)
-            if cmd == "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1":
-                state["install_count"] += 1
-                if state["install_count"] == 1:
-                    return (0, "==> After install, run: lightxdm-install\n", "")
-                return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
-            if cmd == "stat -c %a /home/tester/.wayland-session":
-                return (0, "755\n", "")
-            if cmd == "pacman -Q util-linux | cut -d' ' -f2":
-                return (0, "2.40.2-1\n", "")
-            if cmd == "pacman -U --noconfirm /root/util-linux.pkg.tar.zst 2>&1":
-                return (0, ":: Running post-transaction hooks...\n(1/1) Note (lightXDM)...\n", "")
-            if "cp /etc/pam.d/login /etc/pam.d/login.pacnew" in cmd:
-                return (0, "login.pacnew is waiting; run lightxdm-update\n", "")
-            if "journalctl -b -q -t lightxdm -o cat | wc -l" in cmd:
-                return (0, "1\n", "")
-            if "journalctl -b -q -t lightxdm -o cat" in cmd:
-                return (0, "", "")
-            if "sha256sum < /home/tester/.wayland-session" in cmd:
-                return (0, "deadbeef  -\n", "")
-            if "su - tester -s /bin/bash -c 'lightxdm-update'" in cmd:
-                state["update_count"] += 1
-                if state["update_count"] == 1:
-                    return (
-                        0,
-                        "~/.wayland-session has your own edits, so --update leaves it alone\n"
-                        "Run sudo systemctl disable lxdm.service to disable it.\n",
-                        "",
-                    )
-                if state["update_count"] in (2, 4):
-                    return (
-                        0,
-                        "/etc/pam.d/login, which has your own edits; pass --pam-only --de plasma,\n",
-                        "",
-                    )
-                state["keyring_lines"] = "2"
-                return (
-                    0,
-                    "Updating with the saved choices: --de plasma\n"
-                    "lightXDM's keyring lines are missing from /etc/pam.d/login\n",
-                    "",
-                )
-            if cmd == "systemctl is-enabled lxdm.service":
-                return (0, "enabled\n", "")
-            if "sed -i -E" in cmd:
-                state["keyring_lines"] = "0"
-                return (0, "", "")
-            if "grep -cE" in cmd and "/etc/pam.d/login" in cmd:
-                return (0, f"{state['keyring_lines']}\n", "")
-            if "grep -c 'lightXDM: GNOME on TTY1'" in cmd:
-                return (0, "0\n", "")
-            if "lightxdm-install --pam-only --de plasma" in cmd:
-                state["keyring_lines"] = "2"
-                return (0, "", "")
-            if "sudo lightxdm-uninstall" in cmd:
-                state["keyring_lines"] = "0"
-                return (0, "", "")
-            if cmd == "pacman -R --noconfirm lightxdm 2>&1":
-                return (0, "To remove lightXDM completely, run sudo lightxdm-uninstall first.\n", "")
-            return (0, "", "")
-
-        with mock.patch("vmtest.boot", return_value=fake_proc), \
-                mock.patch("vmtest.Qmp"), \
-                mock.patch("vmtest.wait_ssh", return_value=True), \
-                mock.patch("vmtest.ssh", side_effect=ok_pkg_ssh), \
-                mock.patch("vmtest.reboot_and_login", return_value=True), \
-                mock.patch("vmtest.session_checks"), \
-                mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[789]"]), \
-                mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
-            rc_ok = vmtest.main(["xfce:plasma+package", self.repo_dir, self.vm_dir, self.port])
-
-        self.assertEqual(rc_ok, 0)
+        cmds_ok, _ = self._run_lane("xfce:plasma+package", _package_guest("plasma"))
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_ok))
         self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de xfce' 2>&1", cmds_ok)
         self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de plasma' 2>&1", cmds_ok)
