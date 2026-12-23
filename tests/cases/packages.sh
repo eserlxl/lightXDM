@@ -2218,6 +2218,22 @@ EOF
   local qemu_vm_home="$TMP_DIR/qemu_rebuild/vmdirs/home" qemu_vm_h="$TMP_DIR/qemu_rebuild/vmdirs/home-parent/home"
   local qemu_vm_foreign="$TMP_DIR/qemu_rebuild/vmdirs/foreign" qemu_vm_sticky="$TMP_DIR/qemu_rebuild/vmdirs/sticky"
   mkdir -p "$qemu_vm_home" "$qemu_vmdirs/mountpoint-bin"
+  # Own VM directories keep the image above current; as for +zsh, the exit status of a +mode run says nothing.
+  mode_pkgs=()
+  set +e
+  for mode_spec in xfce xfce+custom xfce+uwsm; do
+    PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_vmdirs/pkgs-$mode_spec" \
+      bash "$qemu_fixture/tests/qemu-arch.sh" "$mode_spec" >/dev/null 2>&1
+    mode_pkgs+=(" $(<"$qemu_vmdirs/pkgs-$mode_spec/pkgs.txt") ")
+  done
+  set -e
+  if [[ "${mode_pkgs[0]}" == *" xfce4-session "* && ! "${mode_pkgs[0]}" =~ \ (openbox|labwc|uwsm)\  &&
+    "${mode_pkgs[1]}" == *" openbox "* && ! "${mode_pkgs[1]}" =~ \ (labwc|uwsm)\  &&
+    "${mode_pkgs[2]}" == *" labwc "* && "${mode_pkgs[2]}" == *" uwsm "* && "${mode_pkgs[2]}" != *" openbox "* ]]; then
+    pass "qemu-arch.sh adds openbox only for +custom, labwc and uwsm only for +uwsm"
+  else
+    fail "qemu-arch.sh adds openbox only for +custom, labwc and uwsm only for +uwsm (plain=${mode_pkgs[0]}, custom=${mode_pkgs[1]}, uwsm=${mode_pkgs[2]})"
+  fi
   # Runs the fixture wrapper: <HOME, or - to unset it> <LIGHTXDM_VM_DIR> [PATH prefix].
   qemu_vm_run() {
     local -a vm_env=(env HOME="$1")
@@ -2800,7 +2816,7 @@ fi
 
 qemu_spec_ok=1
 qemu_spec_report=""
-for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery xfce:plasma+fix xfce:plasma+zsh xfce:plasma+fish xfce:plasma+gpg; do
+for valid_spec in xfce:plasma+package xfce:plasma+lightdm xfce:plasma+autologin xfce:plasma+loginmode xfce:plasma+relogin xfce:plasma+recovery xfce:plasma+fix xfce:plasma+zsh xfce:plasma+fish xfce:plasma+gpg xfce:plasma+custom xfce:plasma+uwsm; do
   set +e
   spec_out="$("${strict_int_env[@]}" bash "$REPO_ROOT/tests/qemu-arch.sh" "$valid_spec" 2>&1)"
   spec_rc=$?

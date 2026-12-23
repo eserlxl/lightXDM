@@ -412,6 +412,76 @@ def _gpg_guest(desktop, answers=None):
     }, answers)
 
 
+def _custom_guest(mode, answers=None):
+    """Return the stand-in guest of run_vm() for +custom or +uwsm; answers replace single replies.
+
+    Its attribute state holds the text of the template and of the launcher, None while there is no such file.
+    """
+    # vmtest.main() sets vmtest.TARGET only after this stand-in exists.
+    name, kind, launcher, entry, exec_line = {
+        "custom": ("openbox", "x11", ".xinitrc", "/usr/share/xsessions/openbox.desktop", "exec /usr/bin/openbox-session"),
+        "uwsm": ("labwc", "wayland", ".wayland-session", "/usr/share/wayland-sessions/labwc.desktop",
+                 "exec uwsm start -- labwc"),
+    }[mode]
+    template_path = f"/home/tester/.config/lightxdm/{launcher}-{name}"
+    launcher_path = f"/home/tester/{launcher}"
+    choices_path = "/home/tester/.local/state/lightxdm/install-choices"
+    state = {"template": None, "launcher": None}
+
+    def files():
+        return {template_path: state["template"], launcher_path: state["launcher"],
+                choices_path: None if state["launcher"] is None else f"de={name}\nno_packages=1\n"}
+
+    def checksums(cmd, stdin):
+        lines = [f"sha256sum: {path}: No such file or directory\n" if text is None else
+                 f"{hashlib.sha256(text.encode()).hexdigest()}  {path}\n"
+                 for path, text in files().items() if path in cmd]
+        return (0 if None not in files().values() else 1, "".join(lines), "")
+
+    def read(cmd, stdin):
+        text = files()[cmd.removeprefix("cat ")]
+        return (1, "", "cat: No such file or directory\n") if text is None else (0, text, "")
+
+    def edit(cmd, stdin):
+        state["template"] = (state["template"] or "") + "# a line the user wrote\n"
+        return checksums(cmd, stdin)
+
+    def install(cmd, stdin):
+        if state["template"] is None:
+            state["template"] = f"#!/bin/bash\n# lightXDM source entry: {entry}\n\n{exec_line}\n"
+            message = f"Created session template {template_path} from {entry}."
+        elif "--uwsm" in cmd:
+            return (1, "", f"=> --uwsm only shapes a new template, and {template_path} already exists; "
+                           "rerun with --wayland instead of --uwsm to use it as it is\n")
+        else:
+            message = f"Using existing session template {template_path} (preserving customizations)."
+        state["launcher"] = state["template"]
+        return (0, "", f"=> {message}\n")
+
+    guest = _LaneGuest({
+        "--list-sessions'": (0, f"[x11] Xfce Session (/usr/share/xsessions/xfce.desktop) — ready\n"
+                                f"[{kind}] {name} ({entry}) — ready\n", ""),
+        "--list-sessions --json'": (0, json.dumps({"mode": "list-sessions", "sessions": [
+            {"file": "/usr/share/xsessions/xfce.desktop", "ready": True, "suggested_id": "xfce-custom"},
+            {"file": entry, "ready": True, "suggested_id": name}]}), ""),
+        "--keyring gnome --dry-run'": (
+            0, f"Session entry: {entry} (de={name}, mode={kind}, template=create {template_path})\n", ""),
+        "--keyring gnome --non-interactive'": install,
+        "echo '# a line the user wrote' >> ": edit,
+        "sha256sum ": checksums,
+        "cat /home/tester/": read,
+        f"test ! -e {template_path}": lambda cmd, stdin: (0 if state["template"] is None else 1, "", ""),
+        f"stat -c %a {launcher_path}": (0, "755\n", ""),
+        f"cmp {template_path} {launcher_path}":
+            lambda cmd, stdin: (0, "", "") if state["template"] == state["launcher"] else (1, "files differ\n", ""),
+        "systemctl --user is-active graphical-session.target": (0, "active\n", ""),
+        "journalctl -b _UID=": (0, "labwc: a line of the journal\n", ""),
+        "systemctl poweroff": (0, "", ""),
+    }, answers)
+    guest.state = state
+    return guest
+
+
 def _package_only_check_names(session, gnome):
     """Names of the checks vmtest.main runs only in its MODE == "package" branches."""
     names = [
@@ -494,7 +564,8 @@ class SpecAndArgParsingTests(unittest.TestCase):
 
     def test_parse_spec_upgrade_and_modes(self):
         self.assertEqual(vmtest.parse_spec("xfce:plasma"), ("xfce", "plasma", ""))
-        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg", "package"):
+        for mode in ("autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg", "custom",
+                     "uwsm", "package"):
             with self.subTest(mode=mode):
                 self.assertEqual(vmtest.parse_spec(f"plasma+{mode}"), (None, "plasma", mode))
                 self.assertEqual(vmtest.parse_spec(f"xfce:plasma+{mode}"), ("xfce", "plasma", mode))
@@ -583,6 +654,12 @@ class SpecAndArgParsingTests(unittest.TestCase):
         self.assertEqual(vmtest.KEYRING, "gnome")
         self.assertEqual(vmtest.INSTALLER, f"bash /home/{vmtest.USER}/lightXDM/install.sh")
 
+    def test_custom_session_lane_takes_the_session_from_the_mode(self):
+        for spec, session in (("plasma+custom", ("openbox", "x11", ["openbox"], "gnome")),
+                              ("xfce+uwsm", ("labwc", "wayland", ["labwc"], "gnome"))):
+            vmtest.configure(vmtest.parse_args([spec, "/tmp/repo", "/tmp/vm", "2232"]))
+            self.assertEqual((vmtest.TARGET, vmtest.SESSION_TYPE, vmtest.PROCS, vmtest.KEYRING), session)
+
 
 class RegistryParityTests(unittest.TestCase):
     def _parse_qemu_arch_case(self, func_name):
@@ -596,7 +673,7 @@ class RegistryParityTests(unittest.TestCase):
         sh_desktops = self._parse_qemu_arch_case("is_desktop")
         sh_modes = self._parse_qemu_arch_case("is_mode")
         self.assertEqual(len(sh_desktops), 9)
-        self.assertEqual(len(sh_modes), 10)
+        self.assertEqual(len(sh_modes), 12)
         self.assertEqual(set(vmtest.DESKTOPS.keys()), sh_desktops)
         self.assertEqual({m for m in vmtest.VALID_MODES if m}, sh_modes)
 
@@ -2382,6 +2459,24 @@ class VmPhaseHelpersTests(unittest.TestCase):
             self.assertRegex(text, r"\A[a-z0-9-]+\Z")
         self.assertNotEqual(vmtest.SECOND_USER, vmtest.USER)
 
+    def test_custom_session_lane_skips_only_the_agent_probe_for_uwsm(self):
+        self._use_spec("budgie+uwsm")
+        guest = self._run_session_checks(_FakeSession("labwc", "wayland", "ok"), "login2")
+        self.assertEqual([cmd for cmd, _ in guest.calls if "pkcheck" in cmd], [])
+        self.assertEqual([r for r in vmtest.results if not r.startswith("PASS:")], [])
+        without_probe = list(vmtest.results)
+        vmtest.results.clear()
+        with mock.patch("vmtest.MODE", ""):
+            self._run_session_checks(_FakeSession("labwc", "wayland", "ok"), "login2")
+        probe = "PASS: budgie+uwsm: login2: a polkit authentication agent answers in the session"
+        self.assertEqual([r for r in vmtest.results if not r.startswith(probe)], without_probe)
+        self.assertEqual(len(vmtest.results), len(without_probe) + 1)
+
+        self._use_spec("xfce+custom")
+        guest = self._run_session_checks(_FakeSession("openbox", "x11", "ok"), "login2")
+        self.assertEqual(sum("pkcheck" in cmd for cmd, _ in guest.calls), 1)
+        self.assertEqual([r for r in vmtest.results if not r.startswith("PASS:")], [])
+
     def test_loginmode_stops_when_the_password_switch_exits_nonzero(self):
         self._use_spec("xfce+loginmode")
         with mock.patch("vmtest.ssh", return_value=(1, "", "owner lock busy")) as ssh_mock:
@@ -2442,6 +2537,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 mock.patch("vmtest.reboot_and_login", side_effect=login), \
                 mock.patch("vmtest.session_checks"), \
                 mock.patch("vmtest.launcher_stdout", side_effect=["/dev/tty1", "socket:[1]"]), \
+                _stub_clock(), \
                 mock.patch.dict(os.environ, {"LIGHTXDM_VM_KEEP": "0"}):
             self.assertEqual(vmtest.main([spec, self.repo_dir, self.vm_dir, self.port]), 0)
         steps = [step for step, _ in guest.calls]
@@ -2663,6 +2759,26 @@ class MainModeOrchestrationTests(unittest.TestCase):
     def test_main_lane_fail_path_gpg_remove(self):
         guest = _gpg_guest("xfce", {"--setup-gpg remove": (0, "", "")})
         self._lane_fail_path("xfce+gpg", guest, "--setup-gpg remove restores the user's line in ~/.gnupg/gpg-agent.conf")
+
+    def _custom_session_order(self, spec, args, reuse_args, *refused):
+        """Expect the lane to pass, and its installer commands and logins to be these, in this order."""
+        steps, fails = self._run_lane(spec, _custom_guest(spec.partition("+")[2]))
+        self.assertEqual(fails, [])
+        self.assertEqual([step for step in steps if "install.sh" in step or step in ("login1", "login2")], [
+            _as_user("--list-sessions"), _as_user("--list-sessions --json"), _as_user(f"{args} --dry-run"),
+            _as_user(f"{args} --non-interactive") + " 2>&1", "login1",
+            _as_user(f"{reuse_args} --non-interactive"), *refused, "login2"])
+
+    def test_custom_session_lane_order_openbox(self):
+        args = "--install-session openbox --keyring gnome"
+        self._custom_session_order("xfce+custom", args, args)
+
+    def test_custom_session_lane_order_uwsm(self):
+        args = "--install-session labwc --uwsm --keyring gnome"
+        self._custom_session_order("budgie+uwsm", args, "--install-session labwc --wayland --keyring gnome",
+                                   _as_user(f"{args} --non-interactive"))
+        for tag in ("login1", "login2"):
+            self.assertIn(f"PASS: budgie+uwsm: {tag}: graphical-session.target is active", vmtest.results)
 
     def test_main_from_upgrade_early_abort_and_target_install(self):
         fake_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})

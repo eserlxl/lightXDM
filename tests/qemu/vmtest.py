@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real TTY1 login test for one desktop in a QEMU VM (driven by tests/qemu-arch.sh).
 
-Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+zsh|desktop+fish|desktop+gpg|desktop+package> <repo> <vm-dir> <ssh-port|auto>
+Usage: vmtest.py <desktop|from:to|desktop+autologin|desktop+loginmode|desktop+lightdm|desktop+relogin|desktop+recovery|desktop+fix|desktop+zsh|desktop+fish|desktop+gpg|desktop+custom|desktop+uwsm|desktop+package> <repo> <vm-dir> <ssh-port|auto>
 Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the repo's
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
@@ -16,13 +16,17 @@ With +zsh or +fish that shell is the user's login shell: install.sh --setup-shel
 hook to its startup file, and --setup-shell remove and uninstall.sh must leave the user's own line there.
 With +gpg it installs with --setup-gpg auto --gpg-ssh --gpg-replace-pinentry, checks gpg-agent's SSH socket
 and display inside both sessions, and takes the setup back with --setup-gpg remove.
+With +custom (openbox on X11) or +uwsm (labwc through uwsm) it sets that session up with --install-session
+instead of --de <desktop>, whose packages the image holds, logs in to it, and installs it once more over an
+edited template before the second login.
 With +package it copies <vm-dir>/lightxdm.pkg.tar.zst instead, installs it with pacman, sets up
 with lightxdm-install, and after the two logins runs lightxdm-update, a third login,
 sudo lightxdm-uninstall and pacman -R.
 Writes <vm-dir>/run-<spec>/result: one PASS/FAIL line per check, then 'DONE pass=N fail=M'.
 LIGHTXDM_VM_KEEP=1 leaves the VM running after the first login for debugging (ssh -p <port>
-root@127.0.0.1 with <vm-dir>/id_vm and the port in driver.log). Outside +recovery the checks
-after that login never run, so such a run records a failing 'scenario finished' check. A later run
+root@127.0.0.1 with <vm-dir>/id_vm and the port in driver.log). +recovery, +custom and +uwsm keep it after
+all their checks. In every other mode the checks after that login never run, so such a run records a
+failing 'scenario finished' check. A later run
 requesting the kept VM's port or sharing its run-<spec> directory records a failing check and stops
 before touching the VM or its files.
 """
@@ -59,7 +63,12 @@ DESKTOPS = {
     "i3": ("x11", ["i3"], "gnome"),
 }
 VALID_MODES = ("", "autologin", "loginmode", "lightdm", "relogin", "recovery", "fix", "zsh", "fish", "gpg",
-               "package")
+               "custom", "uwsm", "package")
+# mode -> the custom session it installs: its id, then as in DESKTOPS.
+CUSTOM_SESSIONS = {
+    "custom": ("openbox", "x11", ["openbox"], "gnome"),
+    "uwsm": ("labwc", "wayland", ["labwc"], "gnome"),
+}
 # Keys a user presses once on the first login: LXQt asks for a default window manager before it
 # runs its autostart entries (the polkit agent among them); Enter accepts the highlighted one.
 FIRST_LOGIN_KEYS = {"lxqt": "\n"}
@@ -184,6 +193,9 @@ def configure(args):
     QMP_SOCK = os.path.join(RUN, "qmp.sock")
     KNOWN_HOSTS = os.path.join(RUN, "known_hosts")
     SESSION_TYPE, PROCS, KEYRING = DESKTOPS[TARGET]
+    if MODE in CUSTOM_SESSIONS:
+        # The desktop of the spec only picks the packages of the image there.
+        TARGET, SESSION_TYPE, PROCS, KEYRING = CUSTOM_SESSIONS[MODE]
     # The package lane runs the installed lightxdm-* commands; every other lane the copied tree.
     INSTALLER = "lightxdm-install" if MODE == "package" else f"bash /home/{USER}/lightXDM/install.sh"
     PACKAGE = os.path.join(VM_DIR, "lightxdm.pkg.tar.zst")
@@ -756,23 +768,25 @@ def session_checks(tag, qmp, *, autologin=False):
         rc, out, err = user_bus(f"{INSTALLER} --check-keyring {'kwallet' if KEYRING == 'kwallet' else 'gnome'}")
         check(f"{tag}: --check-keyring reports collection '{collection}' as unlocked",
               rc == 0 and f"collection '{collection}' is unlocked" in out, (out + err).strip())
-    # Ask polkitd for an action that needs authentication on behalf of a session process: with an
-    # agent registered for the session it opens a dialog and pkcheck waits (timeout -> 124); without
-    # one polkitd answers at once "no agent is available" (exit 2). Shell-integrated agents
-    # (GNOME Shell, Cinnamon) have no process of their own, so the process list only names extras.
-    # Some sessions start their agent from autostart a little later (LXQt): retry for up to a minute.
-    probe = ""
-    for _ in range(6):
-        _, probe, _ = ssh(f"timeout 8 pkcheck --action-id org.freedesktop.policykit.exec --process "
-                          f"$(pgrep -u {USER} -x {PROCS[-1]} | head -1) --allow-user-interaction >/dev/null 2>&1; echo rc=$?")
-        if probe.strip() == "rc=124":
-            break
-        time.sleep(4)
-    _, names, _ = ssh(f"ps -u {USER} -o comm= | grep -E 'polkit|policykit|lxpolkit' | sort -u | tr '\\n' ' '")
-    agent = names.strip() or "built into the session"
-    log(f"{tag}: polkit probe {probe.strip()}; agent processes: {agent}")
-    check(f"{tag}: a polkit authentication agent answers in the session ({agent})", probe.strip() == "rc=124",
-          probe.strip())
+    if MODE != "uwsm":  # the template of a custom Wayland session starts no agent
+        # Ask polkitd for an action that needs authentication on behalf of a session process: with an
+        # agent registered for the session it opens a dialog and pkcheck waits (timeout -> 124); without
+        # one polkitd answers at once "no agent is available" (exit 2). Shell-integrated agents
+        # (GNOME Shell, Cinnamon) have no process of their own, so the process list only names extras.
+        # Some sessions start their agent from autostart a little later (LXQt): retry for up to a minute.
+        probe = ""
+        for _ in range(6):
+            _, probe, _ = ssh(f"timeout 8 pkcheck --action-id org.freedesktop.policykit.exec --process "
+                              f"$(pgrep -u {USER} -x {PROCS[-1]} | head -1) --allow-user-interaction >/dev/null 2>&1; "
+                              "echo rc=$?")
+            if probe.strip() == "rc=124":
+                break
+            time.sleep(4)
+        _, names, _ = ssh(f"ps -u {USER} -o comm= | grep -E 'polkit|policykit|lxpolkit' | sort -u | tr '\\n' ' '")
+        agent = names.strip() or "built into the session"
+        log(f"{tag}: polkit probe {probe.strip()}; agent processes: {agent}")
+        check(f"{tag}: a polkit authentication agent answers in the session ({agent})", probe.strip() == "rc=124",
+              probe.strip())
     tool = INSTALLER.rpartition("/")[2]  # lightxdm-install in the +package lane
     rc, out, err = run_in_session(f"{INSTALLER} --verify-session")
     check(f"{tag}: {tool} --verify-session exits 0", rc == 0, f"rc={rc}, {(out + err).strip()}")
@@ -853,7 +867,7 @@ def as_user(user, password):
 
 
 def copy_tree_for(user):
-    """Give user a copy of the working tree, since USER's home is closed to other accounts; return whether that worked."""
+    """Copy the working tree out of USER's home, which other accounts cannot read; return whether that worked."""
     rc, out, err = guest(f"cp -a /home/{USER}/lightXDM /home/{user}/ && chown -R {user}: /home/{user}/lightXDM")
     check(f"working tree copied for {user}", rc == 0, f"rc={rc}, {(out + err).strip()}")
     return rc == 0
@@ -1090,6 +1104,96 @@ def fix_checks():
     return ok
 
 
+def login_and_check(qmp, tag):
+    """Reboot, log in on TTY1 and run the session checks; return whether the login was typed."""
+    if not reboot_and_login(qmp, tag):
+        return False
+    session_checks(tag, qmp)
+    return True
+
+
+def custom_session_checks(qmp):
+    """Set the mode's session up through --install-session, log in to it, and install again over an edited template."""
+    uwsm = MODE == "uwsm"
+    launcher = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
+    entry = f"/usr/share/{'wayland-sessions' if SESSION_TYPE == 'wayland' else 'xsessions'}/{TARGET}.desktop"
+    template, choices = f".config/lightxdm/{launcher}-{TARGET}", ".local/state/lightxdm/install-choices"
+    template_path, launcher_path = f"/home/{USER}/{template}", f"/home/{USER}/{launcher}"
+    args = f"--install-session {TARGET}{' --uwsm' if uwsm else ''} --keyring gnome"
+    # --uwsm only shapes a new template; --wayland reuses it.
+    reuse_args = args.replace("--uwsm", "--wayland")
+
+    def starts_session(text):
+        if uwsm:
+            return f"exec uwsm start -- {TARGET}" in text.splitlines()
+        return any(line.startswith("exec ") and "openbox-session" in line for line in text.splitlines())
+
+    def login(tag):
+        if not login_and_check(qmp, tag):
+            return False
+        if uwsm:
+            active = poll_ssh(f"sudo -u {USER} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus "
+                              "systemctl --user is-active graphical-session.target", 60, interval=2,
+                              expected_output="active")
+            check(f"{tag}: graphical-session.target is active", active, "not active within 60s; see driver.log")
+            if not active:
+                _, journal, err = guest(f"journalctl -b _UID=$(id -u {USER}) -o cat | tail -n 60", timeout=60)
+                log(f"{tag}: the user's journal:\n{journal}{err}")
+        return True
+
+    rc, out, err = installer_as_user("--list-sessions")
+    check(f"--list-sessions names {entry}", rc == 0 and f"({entry})" in out + err, f"rc={rc}, {(out + err).strip()}")
+    rc, out, err = installer_as_user("--list-sessions --json")
+    try:
+        found = [session for session in json.loads(out)["sessions"] if session["file"] == entry]
+        ready = rc == 0 and len(found) == 1 and found[0]["ready"] is True and found[0]["suggested_id"] == TARGET
+        detail = f"rc={rc}, {found}"
+    except (ValueError, KeyError, TypeError) as exc:
+        ready, detail = False, f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
+    check(f"--list-sessions --json reports {TARGET} as ready", ready, detail)
+
+    # A missing file is an error line here, so the output is empty only when the guest did not answer.
+    sums = f"sha256sum {template_path} {launcher_path} /home/{USER}/{choices} 2>&1"
+    _, before, _ = guest(sums, timeout=60)
+    rc, out, err = installer_as_user(f"{args} --dry-run")
+    _, after, _ = guest(sums, timeout=60)
+    absent, _, _ = guest(f"test ! -e {template_path}", timeout=60)
+    check("--install-session --dry-run previews the new template and writes nothing",
+          rc == 0 and "template=create" in out + err and before != "" and after == before and absent == 0,
+          f"rc={rc}, before {before!r}, after {after!r}, {(out + err).strip()}")
+
+    if not install_as_user(f"{args} --non-interactive", "install.log"):
+        return
+    text = user_file(template)
+    check("the template names its session entry and starts the session",
+          f"# lightXDM source entry: {entry}" in text.splitlines() and starts_session(text), repr(text))
+    _, out, err = guest(f"stat -c %a {launcher_path}", timeout=60)
+    check("the launcher has mode 755", out.strip() == "755", (out + err).strip())
+    text = user_file(choices)
+    check(f"install-choices records de={TARGET}", f"de={TARGET}" in text.splitlines(), repr(text))
+    if not login("login1"):
+        return
+
+    edit_rc, edited, edit_err = guest(f"echo '# a line the user wrote' >> {template_path} && sha256sum {template_path}",
+                                      timeout=60)
+    rc, out, err = installer_as_user(f"{reuse_args} --non-interactive", timeout=600)
+    _, after, _ = guest(f"sha256sum {template_path}", timeout=60)
+    check("a second --install-session keeps the edited template",
+          edit_rc == rc == 0 and "Using existing session template" in out + err and after == edited,
+          f"rc={rc}, edited {edited!r}, after {after!r}, {(edit_err + out + err).strip()}")
+    rc, out, err = guest(f"cmp {template_path} {launcher_path}", timeout=60)
+    text = user_file(template)
+    check("the launcher equals the template after the second install", rc == 0 and starts_session(text),
+          f"rc={rc}, {(out + err).strip()}, template {text!r}")
+    if uwsm:
+        rc, out, err = installer_as_user(f"{args} --non-interactive", timeout=600)
+        _, after, _ = guest(f"sha256sum {template_path}", timeout=60)
+        check("--uwsm on an existing template is refused and changes nothing",
+              rc > 0 and "--uwsm only shapes a new template" in out + err and edit_rc == 0 and after == edited,
+              f"rc={rc}, edited {edited!r}, after {after!r}, {(out + err).strip()}")
+    login("login2")
+
+
 def stop(signum, _frame):
     # QEMU runs in its own session. Raise into the driver's shutdown handler.
     raise RuntimeError(f"stopped by signal {signum}")
@@ -1204,7 +1308,7 @@ def run_vm(port_lock):
             install_args += " --setup-shell auto"
         if MODE == "gpg":
             install_args += f" {GPG_ARGS}"
-        if not install_as_user(install_args, "install.log"):
+        if MODE not in CUSTOM_SESSIONS and not install_as_user(install_args, "install.log"):
             return 0
         if MODE in LOGIN_SHELLS and not shell_hook_checks():
             return 0  # without the hook both logins would only wait for their timeouts
@@ -1242,8 +1346,10 @@ def run_vm(port_lock):
             rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
             check(f"enable-autologin.sh --status reports enabled for {USER}",
                   rc == 0 and out.startswith(f"enabled for {USER}"), (out + err).strip())
-        if MODE == "recovery":
-            recovery_checks(qmp)
+        lane_checks = {"recovery": recovery_checks, "custom": custom_session_checks,
+                       "uwsm": custom_session_checks}.get(MODE)
+        if lane_checks:
+            lane_checks(qmp)
             if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
                 kept = True
                 log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid}, SSH port {PORT})")
