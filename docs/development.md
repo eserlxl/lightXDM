@@ -2151,15 +2151,16 @@ Every booted login also runs lightXDM's own diagnostics (`session_checks()` in `
 
 It needs Docker, `qemu-system-x86_64`, read/write access to `/dev/kvm`, `python3` and `ssh`, and prints `SKIP` when one is missing. Add `--strict` or set `LIGHTXDM_STRICT_TESTS=1` to exit 1 on a `SKIP`; the default is exit 0. The image is reused while the package set, `build-image.sh` and the harness SSH key `id_vm.pub` are unchanged (a missing `id_vm` or `id_vm.pub` makes a new key pair, so the next run rebuilds the image), and `--rebuild-image` forces a fresh image with current Arch packages. Images, the package cache and per-desktop logs and screenshots live in `${XDG_CACHE_HOME:-~/.cache}/lightxdm-vm` (`LIGHTXDM_VM_DIR`). That directory is created `0700`; an existing one is used only when it is yours and is empty or holds `.run.lock` from an earlier run, and is then made `0700`. `$HOME`, sticky directories such as `/tmp`, mount points and ancestors of the checkout are refused before anything is written. A cache from before `.run.lock` is refused too, until you keep it by creating that marker (`touch <dir>/.run.lock`) or move it aside. `LIGHTXDM_VM_JOBS` sets how many VMs run at once (4 GiB each, default 2), and `LIGHTXDM_VM_KEEP=1` leaves each VM running after its first login for debugging. The test copies the working tree, so uncommitted changes are tested as they are.
 
-The full live matrix is these three commands:
+The full live matrix is these four commands:
 
 ```sh
 bash tests/docker-arch.sh --strict
 bash tests/qemu-arch.sh --strict plasma gnome xfce xfce+autologin
 bash tests/qemu-arch.sh --strict plasma+recovery gnome+recovery xfce+recovery gnome+fix xfce+fix xfce+zsh plasma+fish plasma+gpg gnome+gpg xfce+gpg xfce+custom budgie+uwsm xfce+multiuser plasma+multiuser
+bash tests/qemu-arch.sh --strict i3:xfce+loginmode xfce+lightdm plasma+relogin plasma+package
 ```
 
-The last one builds one image with the packages of all its lanes; it can be split over several runs, each with its own `LIGHTXDM_VM_DIR`. A run of `tests/qemu-arch.sh` without arguments covers only `plasma xfce`.
+Each of the last two builds one image with the packages of all its lanes and can be split over several runs, each with its own `LIGHTXDM_VM_DIR`. `+package` also needs `aurgen` and `makepkg`. A run of `tests/qemu-arch.sh` without arguments covers only `plasma xfce`.
 
 ## Release
 
