@@ -6,6 +6,8 @@
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
 # --- install.sh --setup-shell and uninstall.sh hook cleanup ---
+# The host's /etc/zsh/zshenv must not decide a row.
+export ZSHENV_FILE=/nonexistent
 setup_shell_dir="$TMP_DIR/setup_shell_test"
 setup_shell_home="$setup_shell_dir/home"
 setup_shell_state="$setup_shell_dir/state"
@@ -305,6 +307,21 @@ if [[ $ss_rc -ne 0 ||
   "$(cat "$setup_shell_home/.zprofile")" != "$ss_agent_line"$'\n'"# >>> lightXDM TTY1 auto-start >>>"$'\n'"$zsh_snip"$'\n'"# <<< lightXDM TTY1 auto-start <<<" ]]; then
   ss_ok=0
   ss_report+=" zsh-ssh-agent rc=$ss_rc out=[$ss_out];"
+fi
+
+# A ~/.zshenv that sets ZDOTDIR without export: setup warns that zsh reads another .zprofile and goes on.
+reset_setup_shell_fixture
+printf 'ZDOTDIR=~/.config/zsh\n' >"$setup_shell_home/.zshenv"
+ss_zdotdir_note="WARNING: $setup_shell_home/.zshenv sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: "
+ss_rc=0
+ss_dry_out="$(run_setup_shell_cmd --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
+ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+ss_seen_out="$(ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_dry_out" != *"$ss_zdotdir_note"*"--setup-shell zsh"* || "$ss_out" != *"$ss_zdotdir_note"*"--setup-shell zsh"* ||
+  "$ss_out" != *"Installed lightXDM shell hook (zsh) in $setup_shell_home/.zprofile."* || "$ss_seen_out" == *"WARNING"* ||
+  "$ss_seen_out" != *"Installed lightXDM shell hook (zsh) in $setup_shell_home/.config/zsh/.zprofile."* ]]; then
+  ss_ok=0
+  ss_report+=" zshenv-zdotdir rc=$ss_rc dry=[$ss_dry_out] out=[$ss_out] seen=[$ss_seen_out];"
 fi
 
 # A fish abbreviation only expands at an interactive prompt.

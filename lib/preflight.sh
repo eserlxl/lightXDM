@@ -252,8 +252,14 @@ run_preflight_checks() {
       if [[ "$hook_kind" == "fish" ]]; then
         hook_env_name="XDG_CONFIG_HOME"
         hook_env_val="${XDG_CONFIG_HOME:-}"
+      elif diag_msg="$(unseen_zdotdir_note)"; then
+        SHELL_HOOK_STATUS_STATE="unseen-zdotdir"
       fi
       case "$SHELL_HOOK_STATUS_STATE" in
+        unseen-zdotdir)
+          diag_record_check "$json_mode" "Login shell" "warn" "$login_shell — $diag_msg$home_wait"
+          warnings=$((warnings + 1))
+          ;;
         outside-home)
           printf -v diag_msg '%s uses %s (%s) outside HOME — move %s inside HOME to manage or detect automatically' "$login_shell" "$hook_env_name" "$hook_env_val" "$hook_env_name"
           diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"

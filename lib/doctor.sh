@@ -751,12 +751,18 @@ doctor_check_login_hooks() {
     # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
     if [[ -n "$home_wait" ]]; then
       doc_hook_kind="refused-home"
+    elif [[ "$doc_hook_kind" == zsh ]] && diag_msg="$(unseen_zdotdir_note)"; then
+      doc_hook_kind="unseen-zdotdir"
     elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
       doc_hook_kind="ambiguous"
     fi
     case "$doc_hook_kind" in
       refused-home)
         diag_record_check "$json_mode" "Login shell auto-start" "skipped" "home directory refused; see Home directory"
+        ;;
+      unseen-zdotdir)
+        diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
         ;;
       ambiguous)
         # A second block would not help: the user's own one runs first, or the setup refuses the file.

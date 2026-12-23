@@ -28,6 +28,21 @@ shell_hook_display_path() {
   esac
 }
 
+# zsh reads .zprofile from ZDOTDIR, which a zshenv file can set without exporting it. True when such a file assigns the
+# variable while the environment lacks it; prints the way on. The value stays unread, because only zsh can expand it.
+unseen_zdotdir_note() {
+  local file
+  [[ -z "${ZDOTDIR:-}" ]] || return 1
+  for file in "${HOME:+${HOME%/}/.zshenv}" "${ZSHENV_FILE:-/etc/zsh/zshenv}"; do
+    [[ -f "$file" && -r "$file" ]] || continue
+    grep -Eq '^[[:space:]]*((export|typeset|declare)([[:space:]]+-[[:alpha:]]+)*[[:space:]]+)?ZDOTDIR=' "$file" || continue
+    printf '%s sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: %s --setup-shell zsh\n' \
+      "$file" "$(script_cmd install.sh)"
+    return 0
+  done
+  return 1
+}
+
 shell_hook_record_file() {
   user_state_file installed-shell-hooks
 }
@@ -830,7 +845,10 @@ apply_shell_hook() {
   [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
   parent_dir="${target%/*}"
 
-  local block_file tmp="" dest_tmp=""
+  local block_file tmp="" dest_tmp="" zdotdir_note=""
+  if [[ "$resolved" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
+    log "WARNING: $zdotdir_note"
+  fi
   block_file="$(mktemp)" || return 1
   if ! {
     printf '%s\n' "$SHELL_HOOK_BEGIN" &&

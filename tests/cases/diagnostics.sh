@@ -5,6 +5,8 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
+# The host's /etc/zsh/zshenv must not decide a row.
+export ZSHENV_FILE=/nonexistent
 doctor_dir="$TMP_DIR/doctor_test"
 doctor_home="$doctor_dir/home"
 doctor_state="$doctor_dir/state"
@@ -375,6 +377,30 @@ doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/zsh via ~/.zprofile)"* ]]; then
   doctor_ok=0
   doctor_report+=" valid-zsh rc=$doc_rc out=[$doc_out];"
+fi
+
+# A zshenv file that sets ZDOTDIR sends zsh to another .zprofile, which this shell cannot see unless it is exported.
+for doc_zshenv in 'ZDOTDIR=~/.config/zsh' '  typeset -g ZDOTDIR=~/.config/zsh' 'export ZDOTDIR=~/.config/zsh'; do
+  for doc_zshenv_file in "$doctor_home/.zshenv" "$doctor_dir/etc-zshenv"; do
+    printf '%s\n' '# zsh environment' "$doc_zshenv" >"$doc_zshenv_file"
+    doc_rc=0
+    doc_out="$(FAKE_SHELL=/usr/bin/zsh ZSHENV_FILE="$doctor_dir/etc-zshenv" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    doc_env_out="$(ZDOTDIR="$doctor_home" FAKE_SHELL=/usr/bin/zsh ZSHENV_FILE="$doctor_dir/etc-zshenv" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    rm -f -- "$doc_zshenv_file"
+    if [[ $doc_rc -ne 0 || "$doc_env_out" != *"Login shell auto-start: ok (/usr/bin/zsh via ~/.zprofile)"* ||
+      "$doc_out" != *"Login shell auto-start: WARN ($doc_zshenv_file sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: $CMD_INSTALL --setup-shell zsh)"* ]]; then
+      doctor_ok=0
+      doctor_report+=" zshenv-zdotdir ($doc_zshenv_file: $doc_zshenv) rc=$doc_rc out=[$doc_out] env=[$doc_env_out];"
+    fi
+  done
+done
+printf '%s\n' '# ZDOTDIR=~/.config/zsh' 'export EDITOR=vim' >"$doctor_home/.zshenv"
+doc_rc=0
+doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+rm -f -- "$doctor_home/.zshenv"
+if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/zsh via ~/.zprofile)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" zshenv-no-zdotdir rc=$doc_rc out=[$doc_out];"
 fi
 
 mkdir -p "$doctor_home/.config/fish"

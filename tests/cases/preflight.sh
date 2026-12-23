@@ -7,6 +7,9 @@
 
 # --- install.sh --preflight ---
 init_preflight_fixture
+# The host's /etc/zsh/zshenv must not decide a row.
+export ZSHENV_FILE=/nonexistent
+preflight_env+=(ZSHENV_FILE=/nonexistent)
 preflight_ok=1
 preflight_report=""
 set +e
@@ -361,6 +364,26 @@ if [[ $pf_zsh_hook_rc -ne 0 || "$pf_zsh_hook" != *"Login shell: ok (/usr/bin/zsh
   "$pf_fish_nohook" != *"--shell-snippet fish >> ~/.config/fish/config.fish"* ]]; then
   preflight_ok=0
   preflight_report+=" [hook zsh/fish rc=$pf_zsh_hook_rc/$pf_fish_hook_rc/$pf_fish_nohook_rc out=$pf_zsh_hook | $pf_fish_hook | $pf_fish_nohook]"
+fi
+
+# A zshenv file that sets ZDOTDIR sends zsh to another .zprofile than the one with the hook, unless this shell has it too.
+pf_zshenv_home="$TMP_DIR/preflight_zshenv_home"
+cp -a -- "$preflight_hook_home" "$pf_zshenv_home"
+printf 'ZDOTDIR=~/.config/zsh\n' >"$pf_zshenv_home/.zshenv"
+pf_zshenv_rc=0
+pf_zshenv="$(env -i HOME="$pf_zshenv_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_zshenv_rc=$?
+pf_zshenv_seen="$(env -i HOME="$pf_zshenv_home" ZDOTDIR="$pf_zshenv_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_zshenv_rc=$?
+if [[ $pf_zshenv_rc -ne 0 ||
+  "$pf_zshenv" != *"Login shell: WARN (/usr/bin/zsh — $pf_zshenv_home/.zshenv sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: $CMD_INSTALL --setup-shell zsh)"* ||
+  "$pf_zshenv_seen" != *"Login shell: ok (/usr/bin/zsh — TTY1 hook present in ~/.zprofile)"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [zshenv ZDOTDIR rc=$pf_zshenv_rc out=$pf_zshenv | $pf_zshenv_seen]"
 fi
 
 # A start block of the user's own is not cleared by a second one: the advice names the file and what to remove first.
