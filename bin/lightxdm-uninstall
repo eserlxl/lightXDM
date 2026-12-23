@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# lightxdm-uninstall: run lightXDM's uninstall.sh from the packaged copy (run it with sudo)
+# lightxdm-uninstall: run lightXDM's uninstall.sh from the packaged copy
+# (rolling back the shared login settings needs sudo; --dry-run and other accounts' own cleanup do not)
 exec bash "${LIGHTXDM_DIR:-/usr/share/lightxdm}/uninstall.sh" "$@"

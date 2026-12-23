@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# lightxdm-update: rerun the last lightXDM install with its saved choices (install.sh --update)
+# lightxdm-update: rerun the last finished lightXDM install with its saved choices (install.sh --update)
 expect_dotfile_action=0
 for arg in "$@"; do
   if [ "$expect_dotfile_action" -eq 1 ]; then
@@ -16,9 +16,9 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: lightxdm-update [-h|--help] [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]
 
-Rerun the last lightXDM install with its saved choices (install.sh --update), changing only what
-lightXDM installed and you left as it was: edited dotfiles stay (the new template goes beside
-them as *.lightxdm-new), removed packages stay removed, display managers you enabled stay
+Rerun the last finished lightXDM install with its saved choices (install.sh --update), changing
+only what lightXDM installed and you left as it was: edited dotfiles stay (the new template goes
+beside them as *.lightxdm-new), removed packages stay removed, display managers you enabled stay
 enabled, and PAM lines you removed stay removed (ones a .pacnew merge removed come back);
 autologin stays as it is.
 

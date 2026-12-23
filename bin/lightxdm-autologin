@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# lightxdm-autologin: run lightXDM's enable-autologin.sh from the packaged copy (run it with sudo)
+# lightxdm-autologin: run lightXDM's enable-autologin.sh from the packaged copy
+# (changes need sudo; --status and --help do not)
 exec bash "${LIGHTXDM_DIR:-/usr/share/lightxdm}/enable-autologin.sh" "$@"
