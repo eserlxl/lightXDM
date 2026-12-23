@@ -1450,6 +1450,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             (0, "inactive\n", ""),
             (255, "active\n", "connection closed"),
             (0, "active\n", ""),
+            (1, "", ""),  # the unit is active before agetty runs
+            (0, "812\n", ""),
         ]
         with mock.patch("vmtest.ssh", side_effect=ssh_replies) as ssh_mock, \
                 mock.patch("vmtest.time.time", side_effect=[0.0, 1.0, 2.0, 3.0, 4.0]), \
@@ -1496,6 +1498,29 @@ class VmPhaseHelpersTests(unittest.TestCase):
                     f"FAIL: {spec}: login1: TTY1 login is ready (getty@tty1 did not report active within 120s)",
                 )
 
+    def test_no_login_is_typed_while_getty_is_active_without_agetty(self):
+        boot_ids = iter(("before", "after"))
+        replies = {
+            "/random/boot_id": lambda cmd, stdin: (0, next(boot_ids), ""),
+            "systemctl is-active getty@tty1": (0, "active\n", ""),
+            "pgrep -x -t tty1 agetty": (1, "", ""),
+            "pgrep -u tester -x kwin_wayland": (1, "", ""),
+            "": (0, "", ""),
+        }
+        for login, fail in (
+            (vmtest.reboot_and_login, "TTY1 login is ready (no agetty waits on tty1 within 120s)"),
+            (vmtest.relogin, "logged out through the desktop and the login prompt is back "
+                             "(kwin_wayland: exited; agetty on tty1: not running)"),
+        ):
+            with self.subTest(login=login.__name__):
+                self._use_spec("plasma+relogin")
+                qmp = mock.Mock()
+                with mock.patch("vmtest.ssh", _LaneGuest(replies)), _stub_clock() as clock:
+                    self.assertFalse(login(qmp, "relogin"))
+                self.assertEqual(vmtest.results[-1], f"FAIL: plasma+relogin: relogin: {fail}")
+                self.assertEqual(clock.now, 120)
+                qmp.type.assert_not_called()
+
     def test_relogin_uses_dbus_or_loginctl_and_checks_display_exit(self):
         self._use_spec("plasma+relogin")
         qmp = mock.MagicMock()
@@ -1507,8 +1532,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == f"pgrep -u {vmtest.USER} -x kwin_wayland":
                 return (1, "", "")
-            if cmd == "systemctl is-active getty@tty1":
-                return (0, "active\n", "")
+            if cmd == "pgrep -x -t tty1 agetty":
+                return (0, "812\n", "")
             if "ps -u " in cmd:
                 return (0, "gpg-agent\n", "")
             raise AssertionError(f"unexpected ssh cmd: {cmd}")
@@ -1529,8 +1554,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == "pgrep -x Xorg":
                 return (0, "123\n", "")
-            if cmd == "systemctl is-active getty@tty1":
-                return (3, "inactive\n", "")
+            if cmd == "pgrep -x -t tty1 agetty":
+                return (1, "", "")
             if "ps -u " in cmd:
                 return (0, "Xorg\n", "")
             raise AssertionError(f"unexpected ssh cmd: {cmd}")
@@ -1540,7 +1565,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 mock.patch("vmtest.time.sleep"):
             self.assertFalse(vmtest.relogin(qmp, "relogin"))
         self.assertIn("relogin: forced logout (loginctl terminate-user)", vmtest.results[-1])
-        self.assertIn("Xorg: running; getty@tty1: inactive", vmtest.results[-1])
+        self.assertIn("Xorg: running; agetty on tty1: not running", vmtest.results[-1])
         qmp.type.assert_not_called()
 
         self._use_spec("i3+relogin")

@@ -76,6 +76,9 @@ CUSTOM_SESSIONS = {
 # then takes without a question: save that choice beforehand.
 LXQT_CONF = ".config/lxqt/session.conf"
 LXQT_SEED = "[General]\nwindow_manager=openbox\n"
+# getty@tty1 is active during the whole session, because login runs inside that unit, and also before agetty runs
+# (Type=idle). Only agetty reads a typed user name.
+LOGIN_PROMPT = "pgrep -x -t tty1 agetty"
 RECOVERY_PROBE = "lightxdm-recovery-probe: the session launcher failed on purpose"
 # The missing command makes --resume-autostart refuse this launcher on Wayland too, where a plain "exit 1" passes its
 # check. The shell's own error names the path but never holds the whole probe line.
@@ -389,12 +392,16 @@ def reboot_and_login(qmp, tag, *, autologin=False):
         return False
 
     getty_timeout = 120
+    getty_end = time.monotonic() + getty_timeout
     if not poll_ssh("systemctl is-active getty@tty1", getty_timeout, interval=2, expected_output="active"):
         check(f"{tag}: TTY1 login is ready", False, f"getty@tty1 did not report active within {getty_timeout}s")
         return False
     if autologin:
         return True
-    time.sleep(5)
+    if not poll_ssh(LOGIN_PROMPT, getty_end - time.monotonic(), interval=1):
+        check(f"{tag}: TTY1 login is ready", False, f"no agetty waits on tty1 within {getty_timeout}s")
+        return False
+    time.sleep(3)
     qmp.type(USER + "\n")
     time.sleep(3)
     qmp.type(PASSWORD + "\n")
@@ -442,9 +449,10 @@ def relogin(qmp, tag):
             if remaining <= 0:
                 break
             getty_state = "unknown (ssh timed out)"
-            getty_rc, getty, getty_err = ssh("systemctl is-active getty@tty1", timeout=min(15, remaining))
-            getty_state = (getty + getty_err).strip() or f"rc={getty_rc}"
-            ok = rc == 1 and getty_rc == 0 and getty.strip() == "active"
+            getty_rc, _, err = ssh(LOGIN_PROMPT, timeout=min(15, remaining))
+            getty_state = ("waiting" if getty_rc == 0 else "not running" if getty_rc == 1 else
+                           f"unknown: {err.strip()} (rc={getty_rc})")
+            ok = rc == 1 and getty_rc == 0
             if ok:
                 break
         except subprocess.TimeoutExpired:
@@ -456,7 +464,7 @@ def relogin(qmp, tag):
         log(f"{tag}: still running after logout: {left.strip() or 'nothing'}")
     except subprocess.TimeoutExpired:
         log(f"{tag}: still running after logout: unavailable (ssh timed out)")
-    check(name, ok, f"{display_server}: {display_state}; getty@tty1: {getty_state}")
+    check(name, ok, f"{display_server}: {display_state}; agetty on tty1: {getty_state}")
     if not ok:
         return False
     time.sleep(3)
