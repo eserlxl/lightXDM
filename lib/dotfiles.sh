@@ -458,6 +458,16 @@ copy_gpg_dotfiles() {
   done
 }
 
+# Print the mode of a start file made from session script $1: 700 when $1 gives group and others nothing, as its text may
+# hold a private setting, else 755.
+start_file_mode() {
+  if [[ "$(stat -Lc %a -- "$1" 2>/dev/null)" == *00 ]]; then
+    printf '700\n'
+  else
+    printf '755\n'
+  fi
+}
+
 # Copy dotfiles to the user's home directory (or print destinations with preview=1).
 copy_dotfiles() {
   local de preview="${2:-0}"
@@ -474,9 +484,11 @@ copy_dotfiles() {
   # The helper runs before a Wayland compositor starts; this re-runs its refresh inside the session.
   copy_gpg_dotfiles "$preview" "$(gpg_helper_file "$de")" "$gpg_entry" || return
 
-  local template base
+  local template base start_mode=755
   template="$(xinitrc_template "$de")" || return
   base="${template##*/}"
+  # Only the user's own template: the mode of a bundled one is the umask of the checkout.
+  [[ "$template" != "$user_home/.config/lightxdm/"* ]] || start_mode="$(start_file_mode "$template")"
   if [[ -f "$template" ]]; then
     if [[ $preview -eq 0 && "$template" == "$user_home/.config/lightxdm/"* ]]; then
       log "Using your session template $template"
@@ -487,7 +499,7 @@ copy_dotfiles() {
         -e "$user_home/.wayland-session.lightxdm.absent" || -L "$user_home/.wayland-session.lightxdm.absent" ]]; then
         wayland_templates=("$user_home"/.config/lightxdm/.wayland-session-* "${wayland_templates[@]}")
       fi
-      copy_dotfile "$preview" 755 "$template" "$user_home/.wayland-session" "${wayland_templates[@]}" || return
+      copy_dotfile "$preview" "$start_mode" "$template" "$user_home/.wayland-session" "${wayland_templates[@]}" || return
       # An explicit install drops the pending update of ~/.xinitrc, which starts no session now. ~/.xinitrc itself stays.
       if [[ "${UPDATE_RUN:-0}" != 1 && $preview -eq 0 ]]; then
         rm -f -- "$user_home/.xinitrc.lightxdm-new" || log "WARNING: could not remove $user_home/.xinitrc.lightxdm-new; remove it by hand."
@@ -498,7 +510,7 @@ copy_dotfiles() {
         -e "$user_home/.xinitrc.lightxdm.absent" || -L "$user_home/.xinitrc.lightxdm.absent" ]]; then
         xinitrc_templates=("$HOME"/.config/lightxdm/.xinitrc-* "${xinitrc_templates[@]}")
       fi
-      copy_dotfile "$preview" 755 "$template" "$user_home/.xinitrc" "${xinitrc_templates[@]}" || return
+      copy_dotfile "$preview" "$start_mode" "$template" "$user_home/.xinitrc" "${xinitrc_templates[@]}" || return
 
       local wl_session="$user_home/.wayland-session"
       # An executable ~/.wayland-session would start instead of startx, so move it aside like
@@ -747,7 +759,7 @@ run_dotfile_updates() {
       continue
     fi
     case "${target##*/}" in
-      .xinitrc | .wayland-session) mode=755 ;;
+      .xinitrc | .wayland-session) mode="$(start_file_mode "$new_file")" ;;
       .gpg-agent-*) mode=744 ;;
       *) mode=644 ;;
     esac

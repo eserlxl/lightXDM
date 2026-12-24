@@ -323,10 +323,10 @@ done
 # has its text any more. An update that waits beside the start file comes first. Every other file keeps the --init-template text.
 ls_start_home="$ls_dir/start home"
 mkdir -p "$ls_start_home"
-for ls_start_case in own waiting unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
+for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
   no-entry-own-xinitrc no-entry-unnamed link unreadable other-desktop not-saved other-name other-name-waiting bundled \
   other-template unnamed-other-template stopped-switch; do
-  ls_start_id=openbox ls_start_saved="" ls_start_file=.xinitrc ls_start_text=""
+  ls_start_id=openbox ls_start_saved="" ls_start_mode_bits=755 ls_start_file=.xinitrc ls_start_text=""
   ls_start_modes=("--recover") ls_start_own=""
   rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.wayland-session" "$ls_start_home/.config/lightxdm/.xinitrc-dwm"
   rm -f -- "$ls_dir/state/lightxdm/"{installed-dotfiles,install-pending}
@@ -342,9 +342,14 @@ for ls_start_case in own waiting unnamed unnamed-not-recorded unnamed-wrong-type
   printf '  export DESKTOP_SESSION=%s\r\n# my line\n' "$ls_start_id" >"$ls_start_home/.xinitrc"
   case "$ls_start_case" in
     own) ls_start_modes=("--no-packages" "--recover" "--fix" "--login-mode password" "--doctor") ;;
+    own-private)
+      ls_start_mode_bits=700
+      chmod 600 "$ls_start_home/.xinitrc"
+      ;;
     waiting)
-      ls_start_file=.xinitrc.lightxdm-new
-      printf '# the newer template\n' >"$ls_start_home/$ls_start_file"
+      ls_start_file=.xinitrc.lightxdm-new ls_start_mode_bits=700
+      printf '# the newer template, private\n' >"$ls_start_home/$ls_start_file"
+      chmod 700 "$ls_start_home/$ls_start_file"
       ;;
     unnamed*)
       printf '# my line\n' >"$ls_start_home/.xinitrc"
@@ -419,7 +424,7 @@ for ls_start_case in own waiting unnamed unnamed-not-recorded unnamed-wrong-type
   if [[ -n "$ls_start_text" ]]; then
     ls_start_text="$CMD_INSTALL $ls_start_text"
   else
-    printf -v ls_start_text 'install -Dm755 -- %q %q' "$ls_start_home/$ls_start_file" \
+    printf -v ls_start_text 'install -Dm%s -- %q %q' "$ls_start_mode_bits" "$ls_start_home/$ls_start_file" \
       "$ls_start_home/.config/lightxdm/${ls_start_file%.lightxdm-new}-$ls_start_id"
   fi
   printf 'de=%s\nno_packages=1\n' "${ls_start_saved:-$ls_start_id}" >"$ls_dir/state/lightxdm/install-choices"

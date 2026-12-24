@@ -3388,6 +3388,17 @@ if [[ $du_acc_rc -ne 0 ||
   du_report+=" [accept-live rc=$du_acc_rc out=$du_acc_out]"
 fi
 
+# A waiting update closed to group and others stays closed when it is accepted.
+printf '#!/bin/bash\n# private template\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+chmod 700 "$du_case/home/.xinitrc.lightxdm-new"
+du_priv_rc=0
+du_priv_out="$(run_du_cmd --dotfile-updates accept 2>&1)" || du_priv_rc=$?
+if [[ $du_priv_rc -ne 0 || "$du_priv_out" != *"(mode 700)"* || "$(stat -c %a "$du_case/home/.xinitrc")" != 700 ]] ||
+  ! grep -Fxq '# private template' "$du_case/home/.xinitrc"; then
+  du_ok=0
+  du_report+=" [accept-private rc=$du_priv_rc out=$du_priv_out]"
+fi
+
 # Dismiss --dry-run and live dismiss
 printf '# custom bp\n' >"$du_case/home/.bash_profile"
 printf '# new bp\n' >"$du_case/home/.bash_profile.lightxdm-new"

@@ -1175,7 +1175,7 @@ init_template_command() {
           fi
           ! holds_template_text "$HOME/$file" "$start" || continue
         fi
-        printf 'install -Dm755 -- %q %q\n' "$HOME/$file" "$HOME/.config/lightxdm/$start-$2"
+        printf 'install -Dm%s -- %q %q\n' "$(start_file_mode "$HOME/$file")" "$HOME/$file" "$HOME/.config/lightxdm/$start-$2"
         return 0
       done
     fi

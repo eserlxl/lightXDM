@@ -5554,6 +5554,60 @@ else
   fail "install.sh --fix:$fix_report"
 fi
 
+# A custom template closed to group and others gives a start file only its owner can read, also over the 755 one of an older
+# version. The other modes, and a bundled script in a checkout made under umask 077, keep 755.
+tmode_report=""
+tmode_check() {
+  local rc=0 out="" got=""
+  out="$(run_fix_cmd "${@:3}" 2>&1)" || rc=$?
+  got="$(stat -c %a -- "$2" 2>/dev/null || true)"
+  [[ $rc -eq 0 && "$got" == "$1" ]] || tmode_report+=" [$tmode_case, ${*:3}: rc=$rc mode=$got want=$1 out=$out]"
+}
+for tmode_case in ".xinitrc 600 700" ".xinitrc 644 755" ".wayland-session 600 700" ".wayland-session 644 755" \
+  ".xinitrc 700 700" ".xinitrc 750 755" ".wayland-session 700 700" ".wayland-session 755 755"; do
+  read -r tmode_name tmode_mode tmode_want <<<"$tmode_case"
+  reset_fix_fixture i3
+  tmode_start="$fix_home/$tmode_name"
+  mkdir -p "$fix_home/.config/lightxdm"
+  printf '#!/bin/bash\necho desktop\nexec i3\n' >"$fix_home/.config/lightxdm/$tmode_name-mydesk"
+  chmod "$tmode_mode" "$fix_home/.config/lightxdm/$tmode_name-mydesk"
+  if [[ "$tmode_mode" == 700 ]]; then
+    # The file behind a link counts, not the link.
+    mv -- "$fix_home/.config/lightxdm/$tmode_name-mydesk" "$fix_home/linked-template"
+    ln -s ../../linked-template "$fix_home/.config/lightxdm/$tmode_name-mydesk"
+  fi
+  tmode_check "$tmode_want" "$tmode_start" --no-packages --non-interactive --de mydesk
+  [[ "$tmode_mode" == 6* ]] || continue
+  chmod 755 "$tmode_start"
+  tmode_check "$tmode_want" "$tmode_start" --recover
+  chmod 755 "$tmode_start"
+  tmode_check "$tmode_want" "$tmode_start" --update --non-interactive
+  chmod 755 "$tmode_start"
+  printf 'if true; then\n' >>"$fix_home/.bash_profile"
+  tmode_check "$tmode_want" "$tmode_start" --fix
+  tmode_out="$(HOME="$fix_home" PATH="$fix_bin:$PATH" "$tmode_start" 2>&1)" || tmode_out+=" failed"
+  [[ "$tmode_out" == desktop ]] || tmode_report+=" [$tmode_case does not start: $tmode_out]"
+  printf '# my line\n' >>"$tmode_start"
+  tmode_check "$tmode_want" "$tmode_start.lightxdm-new" --update --non-interactive
+  chmod 755 "$tmode_start"
+  tmode_check "$tmode_want" "$tmode_start" --dotfile-updates accept
+done
+mkdir -p "$fix_dir/closed/home"
+cp -R -- "$REPO_ROOT/dotfiles" "$fix_dir/closed/dotfiles"
+chmod 600 "$fix_dir/closed/dotfiles/".{xinitrc,wayland-session}-*
+for tmode_case in "i3 .xinitrc" "gnome .wayland-session"; do
+  # shellcheck disable=SC2016  # expand inside the child shell
+  tmode_out="$(HOME="$fix_dir/closed/home" bash -c 'source "$1/install.sh" && SCRIPT_DIR="$2" && copy_dotfiles "$3"' \
+    _ "$REPO_ROOT" "$fix_dir/closed" "${tmode_case% *}" 2>&1)" || tmode_out+=" failed"
+  tmode_got="$(stat -c %a -- "$fix_dir/closed/home/${tmode_case#* }" 2>/dev/null || true)"
+  [[ "$tmode_got" == 755 ]] || tmode_report+=" [bundled $tmode_case: mode=$tmode_got out=$tmode_out]"
+done
+if [[ -z "$tmode_report" ]]; then
+  pass "a custom template closed to other accounts gives a start file and a waiting update with mode 700, every other template 755"
+else
+  fail "start file mode by template:$tmode_report"
+fi
+
 # Password-less PAM auth rules before the keyring line note on --fix --dry-run and log WARNING on live --fix
 # on a partial-keyring fixture; optional rules print nothing on either path.
 fix_passwordless_case() (
