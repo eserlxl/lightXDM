@@ -3714,7 +3714,7 @@ owner_state_caller="$((EUID == 0 ? 1000 : EUID))"
 owner_state_other="$((owner_state_caller + 1))"
 
 # Put the doctor fixture and the per-case owner record in state $1: owner, secondary, unassigned, fresh,
-# unsafe, invalid or unreadable. Exports FAKE_SDDM_STATE: the callers run in a subshell.
+# unsafe (directory), unsafe-record, invalid or unreadable. Exports FAKE_SDDM_STATE: the callers run in a subshell.
 owner_state_setup() {
   reset_doctor_gnome_fixture
   rm -rf -- "$owner_state_dir"
@@ -3722,13 +3722,13 @@ owner_state_setup() {
   chmod 755 "${owner_state_file%/*}"
   export FAKE_SDDM_STATE=disabled
   case "$1" in
-    owner) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
-    secondary | unassigned)
-      if [[ "$1" == secondary ]]; then
-        printf '%s\n' "$owner_state_other" >"$owner_state_file"
-      else
-        FAKE_SDDM_STATE=enabled
-      fi
+    owner | unsafe | unsafe-record | unreadable) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
+    secondary) printf '%s\n' "$owner_state_other" >"$owner_state_file" ;;
+    invalid) printf 'abc\n' >"$owner_state_file" ;;
+  esac
+  case "$1" in
+    secondary | unassigned | unsafe | unsafe-record | invalid | unreadable)
+      [[ "$1" == secondary ]] || FAKE_SDDM_STATE=enabled
       # A broken shared PAM keyring line, a home-only Default keyring warning and a symlinked rollback copy.
       sed -i '/pam_gnome_keyring\.so auto_start/d' "$doctor_etc/pam.d/login"
       mkdir -p "$doctor_home/.local/share/keyrings"
@@ -3742,10 +3742,9 @@ owner_state_setup() {
       printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\n' \
         >"$doctor_etc/pam.d/login"
       ;;
-    unsafe | unreadable) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
-    invalid) printf 'abc\n' >"$owner_state_file" ;;
   esac
   [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
+  [[ "$1" != unsafe-record ]] || chmod 666 "$owner_state_file"
   [[ "$1" != unreadable ]] || chmod 000 "$owner_state_file"
 }
 
@@ -3785,6 +3784,8 @@ lines = txt.splitlines()
 scopes = {
     "secondary": f" — owner-managed: only the machine login owner (UID {other}) can apply this",
     "unassigned": " — see Machine login owner first: lightXDM changes no shared login settings until an owner is recorded",
+    **dict.fromkeys(("unsafe", "unsafe-record", "invalid", "unreadable"),
+                    " — see Machine login owner first: lightXDM changes no shared login settings until that check passes"),
 }
 
 if mode == "status":
@@ -3796,12 +3797,14 @@ if mode == "status":
         assert note == {
             "unassigned": f"Machine login owner: unassigned. To adopt the shared configuration, run sudo {cmd} --set-owner <user>.",
             "unsafe": f"Unsafe machine login owner directory {dirname}. It must be a real directory controlled by root.",
+            "unsafe-record": f"Unsafe machine login owner record {f}. It must be a regular file controlled by root.",
             "invalid": f"Cannot read a single non-root UID from {f}.",
             "unreadable": f"Machine login owner: unknown (needs root to inspect {f}).",
         }[state], note
     want = {
         "file": f,
         "state": {"owner": "assigned", "secondary": "assigned", "unassigned": "unassigned", "unsafe": "unsafe-directory",
+                  "unsafe-record": "unsafe-record",
                   "invalid": "invalid-record", "unreadable": "unknown-needs-root"}[state],
         "uid": uid,
         "caller": {"owner": "owner", "secondary": "secondary"}.get(state, "unknown"),
@@ -3824,6 +3827,9 @@ else:
         "unsafe": ("fail", f"Unsafe machine login owner directory {dirname}. It must be a real directory controlled by root."
                    f" Fix it with: sudo chown root:root -- {q_dir} && sudo chmod go-w -- {q_dir},"
                    f" then check it with: sudo {cmd} --set-owner <user> --dry-run"),
+        "unsafe-record": ("fail", f"Unsafe machine login owner record {f}. It must be a regular file controlled by root."
+                          f" Fix it with: sudo chown root:root -- {q_file} && sudo chmod go-w -- {q_file},"
+                          f" then check it with: sudo {cmd} --set-owner <user> --dry-run"),
         "invalid": ("fail", f"Cannot read a single non-root UID from {f}. Remove it with: sudo rm -- {q_file},"
                     f" then run: sudo {cmd} --set-owner <user>"),
         "unreadable": ("warn", f"unknown (needs root to inspect {f}); check it with: sudo {cmd} --set-owner <user> --dry-run;"
@@ -3847,11 +3853,11 @@ else:
     for c in shared_rows:
         gated = c["name"] in ("Display managers", "Autologin") or (
             c["name"].startswith("PAM ") and c["name"] not in ("PAM rollback copy", "PAM earlier rollback copy"))
-        for scoped, scope in scopes.items():
-            assert c["detail"].endswith(scope) == (state == scoped and gated), c
-    for scoped, scope in scopes.items():
-        assert (scope in txt) == (state == scoped), txt
-    if state == "unassigned":
+        for scope in scopes.values():
+            assert c["detail"].endswith(scope) == (scope == scopes.get(state) and gated), c
+    for scope in scopes.values():
+        assert (scope in txt) == (scope == scopes.get(state)), txt
+    if state in scopes and state != "secondary":
         dms = [c for c in d["checks"] if c["name"] == "Display managers" and c["status"] == "fail"]
         assert len(dms) == 1 and f"Display managers: FAIL ({dms[0]['detail']})" in lines, dms
     if state in scopes:
@@ -3870,7 +3876,7 @@ PY
 status_owner_state_case() (
   local state
   owner_state_actor
-  for state in owner secondary unassigned unsafe invalid unreadable; do
+  for state in owner secondary unassigned unsafe unsafe-record invalid unreadable; do
     [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
     owner_state_setup "$state"
     owner_state_run "$state" --status || return 1
@@ -3897,7 +3903,7 @@ fi
 doctor_owner_state_case() (
   local state want_rc
   owner_state_actor
-  for state in owner secondary unassigned fresh unsafe invalid unreadable; do
+  for state in owner secondary unassigned fresh unsafe unsafe-record invalid unreadable; do
     [[ "$state" != unreadable || $EUID -ne 0 ]] || continue
     owner_state_setup "$state"
     owner_state_run "$state" --doctor || return 1
@@ -3905,7 +3911,7 @@ doctor_owner_state_case() (
     owner_state_run "$state" --doctor --json || return 1
     [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
     case "$state" in
-      owner | fresh | unreadable) want_rc=0 ;;
+      owner | fresh) want_rc=0 ;;
       *) want_rc=1 ;;
     esac
     if [[ $txt_rc -ne $want_rc || $residue_rc -ne $want_rc ]] ||
