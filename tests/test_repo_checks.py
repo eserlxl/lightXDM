@@ -403,6 +403,7 @@ class RepoIntegrityTests(unittest.TestCase):
                     for message in messages:
                         self.assertIn(f"Error: {message.format(rel)}", proc.stderr.splitlines())
 
+    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
     def test_failing_git_is_reported_by_each_check_that_lists_files(self):
         with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as stub_dir:
             root = Path(tmpdir)
@@ -2290,6 +2291,7 @@ lightXDM/
                         self.assertNotEqual(proc.returncode, 0)
                         self.assertIn(expected, proc.stderr)
 
+    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
     def test_bytecode_artifacts_fail_unless_excluded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

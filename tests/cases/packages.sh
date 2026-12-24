@@ -1973,11 +1973,14 @@ while [[ $# -gt 0 ]]; do
 done
 exit 0
 EOF
-cat >"$qemu_stale_bin/python3" <<'EOF'
+# qemu-arch.sh only looks git up here: just a +package lane runs it.
+for qemu_stale_tool in python3 git; do
+  cat >"$qemu_stale_bin/$qemu_stale_tool" <<'EOF'
 #!/usr/bin/env bash
 exit 1
 EOF
-chmod +x "$qemu_stale_bin/docker" "$qemu_stale_bin/qemu-system-x86_64" \
+done
+chmod +x "$qemu_stale_bin/docker" "$qemu_stale_bin/qemu-system-x86_64" "$qemu_stale_bin/git" \
   "$qemu_stale_bin/ssh" "$qemu_stale_bin/ssh-keygen" "$qemu_stale_bin/python3"
 
 set +e
@@ -2172,7 +2175,9 @@ EOF
 #!/usr/bin/env bash
 printf 'PASS: %s: stub guest\nDONE pass=1 fail=0\n' "$3" >"$5/run-$3/result"
 EOF
-  chmod +x "$qemu_rebuild_bin/docker" "$qemu_rebuild_bin/qemu-system-x86_64" \
+  # qemu-arch.sh only looks git up here: just a +package lane runs it.
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$qemu_rebuild_bin/git"
+  chmod +x "$qemu_rebuild_bin/docker" "$qemu_rebuild_bin/qemu-system-x86_64" "$qemu_rebuild_bin/git" \
     "$qemu_rebuild_bin/ssh" "$qemu_rebuild_bin/ssh-keygen" "$qemu_rebuild_bin/python3"
 
   local -a wrapper=(env PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_rebuild_vm"

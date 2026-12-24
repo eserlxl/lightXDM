@@ -1309,6 +1309,7 @@ exit "$VMTEST_SSH_RC"''',
     QEMU_TOOL_STUBS = {
         "qemu-system-x86_64": "exit 0",
         "ssh": "exit 0",
+        "git": "exit 1",  # only looked up: just a +package lane runs it
         "ssh-keygen": 'while [[ $# -gt 0 ]]; do [[ "$1" != -f ]] || touch "$2" "$2.pub"; shift; done',
     }
     # The real docker CLI hands INT, TERM and HUP to the container, whose PID 1 ignores them, so this run
