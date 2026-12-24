@@ -212,13 +212,13 @@ autologin_note_needs_root() {
 # An alias or abbr definition starts nothing.
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
-  local file="$1" profile own bundled="" named=0 begin end rest block
+  local file="$1" profile own bundled="" named=0 begin end rest block old_begin="" old_end="fi" old_sum="" parse=()
   profile=$'\n'"$(<"$file")"$'\n' || return 2
   own="$profile"
   # The shipped hooks dispatch through a variable (an array or list since the session wrapper). Treat a complete
   # copy as a launch at its original position so a copy inside a string, function or here-document still has that context.
   if [[ "$profile" == *'exec "$_lightxdm_launcher"'* || "$profile" == *'exec "${_lightxdm_command[@]}"'* ||
-    "$profile" == *'exec $_lightxdm_command'* ]]; then
+    "$profile" == *'exec $_lightxdm_command'* || "$profile" == *'exec ~/.wayland-session'* ]]; then
     case "${file##*/}" in
       .bash_profile)
         # Only the start block has to be whole: the lines around it are the user's to change.
@@ -226,28 +226,45 @@ shell_file_has_trigger() {
         begin='_lightxdm_record_attempt() (' end='unset -f _lightxdm_record_attempt'
         bundled="$begin"$'\n'"${bundled#*$'\n'"$begin"$'\n'}"
         bundled="${bundled%%$'\n'"$end"$'\n'*}"$'\n'"$end"
+        old_begin='if [[ $- == *i* && -z $DISPLAY' old_sum=ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537
+        parse=(bash -n)
+        [[ "$profile" != *extglob* ]] || parse=(bash -O extglob -n)
         ;;
-      .zprofile) bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled="" ;;
-      config.fish) bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled="" ;;
+      .zprofile)
+        bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled=""
+        old_begin='if [[ -o interactive && -z $DISPLAY' old_sum=df497c8fd8b98e4b1ffaf35a2e852919ea43dc0fd2281c5cc0cd6399d62c2ec7
+        parse=(zsh -f -n)
+        ;;
+      config.fish)
+        bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled=""
+        old_begin='if status is-login; and status is-interactive; and test -z' old_end=end
+        old_sum=9078abc8f617ff50cffb37934228cd5eb56969a6ae0ab31c6b405e9f01a81014
+        parse=(fish --no-config -n)
+        ;;
     esac
+    # Without the shell of the file nothing can tell what stands around an old block.
+    command -v "${parse[0]:-}" >/dev/null 2>&1 || old_begin="" parse=()
     if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
       own="${profile//$'\n'"$bundled"$'\n'/$'\n'}"
       profile="${profile//$'\n'"$bundled"$'\n'/$'\n'startx$'\n'}"
     elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
       return 0
     fi
-    if [[ "${file##*/}" == .bash_profile ]]; then
-      # --update leaves an edited file alone, so it can still hold the start block of v1.0.0, v1.0.1, v1.0.2 and v1.1.0
-      # (the same text in all four), pinned here by its hash. Whoever changes a released block pins the old one here too.
-      begin='if [[ $- == *i* && -z $DISPLAY' rest="$profile"
-      while [[ "$rest" == *$'\n'"$begin"*$'\n'fi$'\n'* ]]; do
-        rest="$begin${rest#*$'\n'"$begin"}"
-        block="${rest%%$'\n'fi$'\n'*}"$'\n'fi
-        [[ "$(sha256sum <<<"$block")" == ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537* ]] || continue
-        own="${own//$'\n'"$block"$'\n'/$'\n'}"
-        profile="${profile//$'\n'"$block"$'\n'/$'\n'startx$'\n'}"
-        break
-      done
+    # --update leaves an edited ~/.bash_profile alone, and nothing ever changed a pasted zsh or fish block, so a file can still
+    # hold the start block of v1.0.0, v1.0.1, v1.0.2 and v1.1.0 (the same text in all four), pinned above by its hash. Whoever
+    # changes a released block pins the old one here too.
+    rest="$profile"
+    while [[ -n "$old_begin" && "$rest" == *$'\n'"$old_begin"*$'\n'"$old_end"$'\n'* ]]; do
+      rest="$old_begin${rest#*$'\n'"$old_begin"}"
+      block="${rest%%$'\n'"$old_end"$'\n'*}"$'\n'"$old_end"
+      [[ "$(sha256sum <<<"$block")" == "$old_sum"* ]] || continue
+      own="${own//$'\n'"$block"$'\n'/$'\n'}"
+      profile="${profile//$'\n'"$block"$'\n'/$'\n'startx$'\n'}"
+      break
+    done
+    # fish runs nothing of a file with a syntax error (status 127), wherever the error stands.
+    if [[ "${parse[0]:-}" == fish && "$own" != "$profile" ]]; then
+      "${parse[@]}" <"$file" >/dev/null 2>&1 || [[ $? -ne 127 ]] || return 2
     fi
   fi
 
@@ -261,11 +278,14 @@ shell_file_has_trigger() {
     [[ "$line" =~ ^[[:space:]]*# || ! "$line" =~ $mention ]] || named=1
   done <<<"$own"
   [[ $named -eq 1 || "$own" != "$profile" ]] || return 1
-  # Then lightXDM's block alone decides, and it runs at the top level: where the text before it, here with a subshell in
-  # place of the block, parses as a whole.
-  if [[ $named -eq 0 && "${file##*/}" == .bash_profile &&
-    -z "$(bash -n <<<"${profile%%$'\n'startx$'\n'*}"$'\n(:)' 2>&1)" ]]; then
-    return 0
+  # Then lightXDM's block alone decides, and it runs at the top level: where the text before it parses as a whole, has no open
+  # here-document (zsh reports none, but then takes a stray ) too), and does not go on in the block (zsh reports none of these).
+  local goes_on=$'(\\\\|&&|[|][|]|\nfunction[[:blank:]]+[^[:space:](){}]+)[[:blank:]]*\n$'
+  if [[ $named -eq 0 && ${#parse[@]} -gt 0 ]]; then
+    rest="${profile%%$'\n'startx$'\n'*}"$'\n'
+    if [[ ! "$rest" =~ $goes_on && -z "$("${parse[@]}" <<<"$rest" 2>&1)" && -n "$("${parse[@]}" <<<"$rest)" 2>&1)" ]]; then
+      return 0
+    fi
   fi
   local single="'[^']*'" escaped_single="'([^'\\\\]|\\\\.)*'" double='"([^"\\]|\\.)*"'
   [[ "${file##*/}" != config.fish ]] || single="$escaped_single"

@@ -353,7 +353,8 @@ if [[ $ss_rc -ne 0 || "$ss_status" != *"Login shell: /usr/bin/fish — missing T
   ss_report+=" fish-abbr-startx rc=$ss_rc status=[$ss_status] out=[$ss_out];"
 fi
 
-# The fish block of the v1.1.0 guide, verbatim: setup names the way on and works once the block is removed.
+# The fish block of the v1.1.0 guide, verbatim, starts the desktop, so setup leaves it alone and --doctor and --fix accept it.
+# With no fish to check the file, setup names the way on and works once the block is removed.
 ss_fish_config="$setup_shell_home/.config/fish/config.fish"
 cat >"$ss_fish_config" <<'EOF'
 if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e ~/.config/lightxdm/no-autostart
@@ -366,15 +367,40 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
 end
 EOF
 cp -- "$ss_fish_config" "$setup_shell_dir/v110.fish"
+if command -v fish >/dev/null 2>&1; then
+  ss_rc=0
+  ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+  printf 'exec i3\n' >"$setup_shell_home/.xinitrc" # --doctor checks a login only once something is installed
+  ss_doctor="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --doctor 2>&1)" || :
+  ss_fix_rc=0
+  ss_fix="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --fix --de i3 --dry-run 2>&1)" || ss_fix_rc=$?
+  rm -f "$setup_shell_home/.xinitrc"
+  if [[ $ss_rc -ne 0 || "$ss_out" != *"leaving untouched"* ||
+    "$ss_doctor" != *"Login shell auto-start: ok (/usr/bin/fish via ~/.config/fish/config.fish)"* ||
+    $ss_fix_rc -ne 0 || "$ss_fix" == *mbiguous* ]] || ! cmp -s -- "$ss_fish_config" "$setup_shell_dir/v110.fish"; then
+    ss_ok=0
+    ss_report+=" fish-v110-custom rc=$ss_rc out=[$ss_out] doctor=[$ss_doctor] fix_rc=$ss_fix_rc fix=[$ss_fix];"
+  fi
+else
+  skip "install.sh --setup-shell fish beside the block of the v1.1.0 guide (fish missing)"
+fi
 for ss_flag in --dry-run ""; do
   ss_rc=0
-  ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish ${ss_flag:+"$ss_flag"} 2>&1)" || ss_rc=$?
+  ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish ${ss_flag:+"$ss_flag"} 2>&1)" || ss_rc=$?
   if [[ $ss_rc -ne 1 || "$ss_out" != *"Ambiguous TTY1 trigger in $ss_fish_config. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."* ]] ||
     ! cmp -s -- "$ss_fish_config" "$setup_shell_dir/v110.fish"; then
     ss_ok=0
     ss_report+=" fish-v110-block ($ss_flag) rc=$ss_rc out=[$ss_out];"
   fi
 done
+# This version's block of --shell-snippet counts as a start without fish too.
+run_setup_shell_cmd --shell-snippet fish >"$ss_fish_config"
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 0 || "$ss_out" != *"leaving untouched"* ]]; then
+  ss_ok=0
+  ss_report+=" fish-snippet-no-fish rc=$ss_rc out=[$ss_out];"
+fi
 : >"$ss_fish_config"
 ss_rc=0
 ss_out="$(FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish 2>&1)" || ss_rc=$?

@@ -3059,6 +3059,8 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   "v110-path|configured|${js_v110/export PATH=*:\$PATH\"/"$js_own_path"}" \
   "current-path|configured|${js_current/export PATH=*:\$PATH\}\"/"$js_own_path"}" \
   $'v110-case|configured|case $TERM in\n  linux) export EDITOR=vim ;;\nesac\n'"$js_v110" \
+  $'current-extglob|configured|shopt -s extglob\ncase $TERM in\n  @(linux|xterm)) export EDITOR=vim ;;\nesac\n'"$js_current" \
+  $'current-extglob-unset|ambiguous|case $TERM in\n  @(linux|xterm)) export EDITOR=vim ;;\nesac\n'"$js_current" \
   $'current-function|configured|editor() {\n  export EDITOR=vim\n}\n'"$js_current" \
   $'current-here-document|configured|cat <<EOF\nEDITOR=vim\nEOF\n'"$js_current" \
   $'current-in-function|ambiguous|editor() {\nexport EDITOR=vim\n'"$js_current"$'\n}' \
@@ -3073,6 +3075,71 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
     js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
     check_js_shell "bash-$js_label$js_own_start" $? "$js_sh_out" "$js_dir/sh_bash.err" \
       "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "$js_trigger_state"
+  done
+done
+
+# The same for zsh and fish: the start block that the guides of v1.0.0 to v1.1.0 showed, and the present --shell-snippet.
+cat >"$js_dir/v110.zsh" <<'EOF'
+if [[ -o interactive && -z $DISPLAY && -z $WAYLAND_DISPLAY && $(tty) == /dev/tty1 && ! -e ~/.config/lightxdm/no-autostart ]]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if [[ -f ~/.wayland-session && -x ~/.wayland-session ]]; then
+    exec ~/.wayland-session
+  elif command -v startx >/dev/null 2>&1; then
+    exec startx
+  fi
+fi
+EOF
+cat >"$js_dir/v110.fish" <<'EOF'
+if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e ~/.config/lightxdm/no-autostart
+  set -gx PATH $HOME/.local/bin $PATH
+  if test -f ~/.wayland-session; and test -x ~/.wayland-session
+    exec ~/.wayland-session
+  else if command -q startx
+    exec startx
+  end
+end
+EOF
+js_zsh_function=$'ll() {\n  ls -l\n}\n'
+js_fish_function=$'function ll\n  ls -l\nend\n'
+# shellcheck disable=SC2016  # The profiles hold literal shell text.
+js_zsh_own=$'eval "$(ssh-agent -s)"\n'"$js_zsh_function"$'case $TERM in\n  linux) export EDITOR=vim ;;\nesac\n'
+js_fish_own=$'eval (ssh-agent -c)\n'"$js_fish_function"$'switch $TERM\n  case linux\n    set -gx EDITOR vim\nend\n'
+for js_shell in zsh fish; do
+  if ! command -v "$js_shell" >/dev/null 2>&1; then
+    skip "install.sh --status --json $js_shell start block beside the user's own lines ($js_shell missing)"
+    continue
+  fi
+  js_old="$(<"$js_dir/v110.$js_shell")"
+  js_new="$(bash "$REPO_ROOT/install.sh" --shell-snippet "$js_shell")"
+  if [[ "$js_shell" == zsh ]]; then
+    js_rel=.zprofile
+    js_rows=("now-function|custom|$js_zsh_function$js_new" "now-own-lines|custom|$js_zsh_own$js_new"
+      "v110|custom|$js_old" "v110-own-lines|custom|$js_zsh_own$js_old"$'\n'"$js_zsh_own"
+      $'v110-agent|custom|eval "$(ssh-agent -s)"\n'"$js_old" "v110-function|custom|$js_zsh_function$js_old"
+      "v110-changed|ambiguous|$js_zsh_function${js_old/exec startx/exec  startx}"
+      "v110-operator|ambiguous|$js_zsh_function"$'true && \n'"$js_old" "v110-continued|missing-trigger|$js_zsh_function"$'export A=1 \\\n'"$js_old")
+    for js_block in "$js_old" "$js_new"; do
+      js_rows+=($'here-document|ambiguous|cat <<\'EOT\' >/dev/null\n'"$js_block"$'\nEOT' $'uncalled-function|ambiguous|f() {\n'"$js_block"$'\n}'
+        $'function-name|ambiguous|function f\n'"$js_block")
+    done
+  else
+    js_rel=.config/fish/config.fish
+    js_rows=("now-function|custom|$js_fish_function$js_new" "now-own-lines|custom|$js_fish_own$js_new"
+      "v110|custom|$js_old" "v110-own-lines|custom|$js_fish_own$js_old"$'\n'"$js_fish_own"
+      $'v110-agent|custom|eval (ssh-agent -c)\n'"$js_old" "v110-function|custom|$js_fish_function$js_old"
+      "v110-changed|ambiguous|${js_old/exec startx/exec  startx}")
+    # A syntax error anywhere in the file keeps fish from running any of it.
+    for js_block in "$js_old" "$js_new"; do
+      js_rows+=($'uncalled-function|ambiguous|function f\n'"$js_block"$'\nend' "syntax-error|ambiguous|$js_block"$'\nend')
+    done
+  fi
+  mkdir -p "$js_dir/sh_own_home/.config/fish"
+  for js_own_lines in "${js_rows[@]}"; do
+    IFS='|' read -r js_label js_trigger_state _ <<<"$js_own_lines"
+    printf '%s\n' "${js_own_lines#*|*|}" >"$js_dir/sh_own_home/$js_rel"
+    js_sh_out="$(run_js_shell "$js_dir/sh_own_home" jsuser "/usr/bin/$js_shell" "" "" "$js_dir/sh_own.err")"
+    check_js_shell "$js_shell-$js_label" $? "$js_sh_out" "$js_dir/sh_own.err" \
+      "/usr/bin/$js_shell" "$js_shell" "$js_dir/sh_own_home/$js_rel" "$js_rel" "$js_trigger_state"
   done
 done
 
