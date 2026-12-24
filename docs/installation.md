@@ -45,6 +45,8 @@ sudo lightxdm-install --set-owner <user>
 
 Once `/etc/lightxdm/owner-uid` exists, skip `--set-owner` during routine upgrades. To transfer ownership deliberately later, run the same `sudo` command with the new owner's username. The assignment changes only the UID. The new owner inherits the original PAM backup, the current autologin setting, and the display-manager rollback record. Select `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
 
+To go back to an older version, run `sudo lightxdm-uninstall` while the newer version is still installed. Then install the older version and run its `lightxdm-install`. An older `lightxdm-uninstall` does not know what a newer version added to `/etc/pam.d/login` and to the login file of your shell, and leaves it behind. If that has already happened, install the newer version again and run its `sudo lightxdm-uninstall`.
+
 ### Shared login settings
 
 The first full install on a clean machine records the desktop account's numeric UID in the root-owned `/etc/lightxdm/owner-uid`. That account manages login PAM, the TTY1 getty and autologin, and the record of disabled display managers. Run `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run` to see who owns these settings and which changes your account would make.
