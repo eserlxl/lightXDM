@@ -475,8 +475,9 @@ doctor_check_autostart() {
       pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
     fi
     # The advice keeps its own order (journal capture, then X11's Xorg log); --session-log prefers the user journal.
+    # --resume-autostart checks the launcher of the saved desktop, so it stops when none is saved.
     local pause_resume_alt=""
-    if [[ -f "$HOME/.config/lightxdm/no-autostart" && ! -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+    if [[ -n "$saved_de" && -f "$HOME/.config/lightxdm/no-autostart" && ! -L "$HOME/.config/lightxdm/no-autostart" ]]; then
       pause_resume_alt=" (or: $install_cmd --resume-autostart$home_wait, which checks the launcher first)"
     fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then

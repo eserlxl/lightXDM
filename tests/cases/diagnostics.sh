@@ -857,8 +857,11 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
     elif [[ $doc_pause_case == read-only ]]; then
       : >"$doc_pause_marker"
       chmod 555 "${doc_pause_marker%/*}"
-      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart (or: %s --resume-autostart, which checks the launcher first))' \
-        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log" "$CMD_INSTALL"
+      # --resume-autostart stops when no desktop is saved, so the row does not offer it then.
+      doc_pause_resume_alt=" (or: $CMD_INSTALL --resume-autostart, which checks the launcher first)"
+      [[ $doc_pause_branch != *-nodesk ]] || doc_pause_resume_alt=""
+      printf -v doc_pause_want 'Auto-start pause: FAIL (~/.config/lightxdm/no-autostart disables TTY1 auto-start and %s is not writable — first fix permissions on %s (chmod u+rwx -- %q); %s, then resume: rm ~/.config/lightxdm/no-autostart%s)' \
+        "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "${doc_pause_marker%/*}" "$doc_pause_log" "$doc_pause_resume_alt"
     else
       printf -v doc_pause_now '%(%s)T' -1
       printf '%s\n' "$((doc_pause_now - 1))" "$doc_pause_now" >"$doctor_state/lightxdm/startx-attempts"

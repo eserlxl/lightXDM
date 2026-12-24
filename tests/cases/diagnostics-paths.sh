@@ -247,7 +247,8 @@ EOF
   done
 
   # (g) A --doctor pause row containing --resume-autostart while keeping PAUSE_RESUME,
-  # and omitting --resume-autostart when the pause marker is a symlink to an existing regular file.
+  # and omitting --resume-autostart when no desktop is saved (that command stops then) or when the pause marker
+  # is a symlink to an existing regular file.
   reset_ra_xfce
   rc=0
   out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
@@ -271,6 +272,23 @@ PY
     echo "(g) --doctor --json regular marker failed: rc=$rc err=$(cat "$ra_dir/doc_reg.err") out=[$js_out]"
     return 1
   fi
+
+  mv -- "$doctor_state/lightxdm/install-choices" "$ra_dir/saved-choices"
+  rc=0
+  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
+  if [[ $EUID -ne 0 && ( $rc -ne 1 || "$out" != *"No saved install choices"* || ! -e "$ra_marker" ) ]]; then
+    echo "(g) --resume-autostart without a saved desktop did not stop: rc=$rc out=[$out]"
+    return 1
+  fi
+  rc=0
+  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
+  js_out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor --json 2>&1)" || true
+  if [[ $rc -ne 1 || "$out" != *"Auto-start pause: FAIL"*", then resume: rm ~/.config/lightxdm/no-autostart)"* ||
+    "$js_out" != *", then resume: rm ~/.config/lightxdm/no-autostart\""* || "$out$js_out" == *"--resume-autostart"* ]]; then
+    echo "(g) --doctor pause row without a saved desktop failed: rc=$rc out=[$out] json=[$js_out]"
+    return 1
+  fi
+  mv -- "$ra_dir/saved-choices" "$doctor_state/lightxdm/install-choices"
 
   # Symlinked pause marker (pointing to an existing regular file) keeps PAUSE_RESUME without --resume-autostart.
   rm -f -- "$ra_marker"

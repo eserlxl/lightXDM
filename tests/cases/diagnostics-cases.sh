@@ -2189,6 +2189,18 @@ PY
   printf 'de=sway\nupdate=0\nstarted=1700000005\n' >"$pending"
   check_dip_rows "Session launcher: FAIL (missing $home/.wayland-session or $home/.xinitrc — re-run $CMD_INSTALL --no-packages --de sway $pending_note)" || return 1
 
+  # A pause marker there: the row names no --resume-autostart, which needs a saved desktop, and its command works.
+  dip_case="first install, paused"
+  mkdir -p "$home/.config/lightxdm"
+  : >"$home/.config/lightxdm/no-autostart"
+  check_dip_rows || return 1
+  if [[ "$doc_out" != *"Auto-start pause: FAIL ("*", then resume: rm ~/.config/lightxdm/no-autostart)"* || "$doc_out$doc_js" == *"--resume-autostart"* ]]; then
+    echo "$dip_case: out=[$doc_out]"
+    return 1
+  fi
+  rm -- "$home/.config/lightxdm/no-autostart"
+  check_dip_rows "Auto-start status: ok (not paused)" || return 1
+
   # 6. Once i3 runs, --recover and --fix work with its id, and the rows go away after them.
   printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
   cp "$bin/startxfce4" "$bin/i3"
