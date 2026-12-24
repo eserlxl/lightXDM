@@ -1086,6 +1086,88 @@ else
   fail "settings that an old ~/.bash_profile does not read:$old_block_report"
 fi
 
+# The same for the zsh and fish start blocks of the v1.1.0 guide and for a start of the user's own. The note names the file and
+# the way on, which leads to a hook that reads the setting; a file that reads it or starts nothing gets no note.
+old_hook_home="$TMP_DIR/old_hook_home"
+old_hook_report=""
+mkdir -p "$old_hook_home/blocks" "$old_hook_home/.config/fish"
+cat >"$old_hook_home/blocks/zsh.guide" <<'EOF'
+if [[ -o interactive && -z $DISPLAY && -z $WAYLAND_DISPLAY && $(tty) == /dev/tty1 && ! -e ~/.config/lightxdm/no-autostart ]]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if [[ -f ~/.wayland-session && -x ~/.wayland-session ]]; then
+    exec ~/.wayland-session
+  elif command -v startx >/dev/null 2>&1; then
+    exec startx
+  fi
+fi
+EOF
+cat >"$old_hook_home/blocks/fish.guide" <<'EOF'
+if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e ~/.config/lightxdm/no-autostart
+  set -gx PATH $HOME/.local/bin $PATH
+  if test -f ~/.wayland-session; and test -x ~/.wayland-session
+    exec ~/.wayland-session
+  else if command -q startx
+    exec startx
+  end
+end
+EOF
+old_hook_run() {
+  run_hook_upd_with_stubs "$old_hook_stub:$sudo_pw_dir" "$old_hook_home" "$@" 2>&1
+}
+for old_hook_shell in zsh fish; do
+  if [[ "$old_hook_shell" == zsh ]]; then
+    old_hook_stub="$zsh_stub_dir" old_hook_file=.zprofile
+  else
+    old_hook_stub="$fish_stub_dir" old_hook_file=.config/fish/config.fish
+  fi
+  printf 'exec startx\n' >"$old_hook_home/blocks/$old_hook_shell.own"
+  printf 'echo hello\n' >"$old_hook_home/blocks/$old_hook_shell.none"
+  bash "$REPO_ROOT/install.sh" --shell-snippet "$old_hook_shell" >"$old_hook_home/blocks/$old_hook_shell.snippet"
+  for old_hook_case in guide own none snippet managed; do
+    rm -rf "$old_hook_home/.config/lightxdm"
+    if [[ "$old_hook_case" == managed ]]; then
+      # What the note says: the start block goes, then --setup-shell.
+      : >"$old_hook_home/$old_hook_file"
+      old_hook_run --setup-shell "$old_hook_shell" >/dev/null || old_hook_report+=" [$old_hook_shell --setup-shell failed]"
+    else
+      cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/$old_hook_file"
+    fi
+    for old_hook_row in "autostart-delay|5" "crash-window|60"; do
+      IFS='|' read -r old_hook_name old_hook_value <<<"$old_hook_row"
+      old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove the start block there, then run: bash $REPO_ROOT/install.sh --setup-shell $old_hook_shell"
+      old_hook_rc=0
+      old_hook_out="$(old_hook_run "--$old_hook_name" "$old_hook_value")" || old_hook_rc=$?
+      case "$old_hook_case" in
+        guide | own) [[ "$old_hook_out" == *"$old_hook_note"* ]] || old_hook_rc="no note" ;;
+        *) [[ "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note" ;;
+      esac
+      [[ "$(cat "$old_hook_home/.config/lightxdm/$old_hook_name")" == "$old_hook_value" ]] || old_hook_rc="unset"
+      [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell $old_hook_case --$old_hook_name: rc=$old_hook_rc out=$old_hook_out]"
+    done
+    old_hook_rc=0
+    old_hook_out="$(HOME="$old_hook_home" USER=testuser run_main_with_stubs "$old_hook_stub:$sudo_pw_dir" --no-packages --de i3 2>&1)" || old_hook_rc=$?
+    old_hook_got=neither
+    [[ "$old_hook_out" != *"TTY1 auto-start waits 5 s for a key press"* ]] || old_hook_got=waits
+    [[ "$old_hook_out" != *"Note: ~/$old_hook_file does not read ~/.config/lightxdm/autostart-delay yet"* ]] || old_hook_got="note${old_hook_got#neither}"
+    old_hook_expect=waits
+    [[ "$old_hook_case" != @(guide|own) ]] || old_hook_expect=note
+    if [[ $old_hook_rc -ne 0 || "$old_hook_got" != "$old_hook_expect" ]]; then
+      old_hook_report+=" [$old_hook_shell $old_hook_case summary: rc=$old_hook_rc got=$old_hook_got out=$old_hook_out]"
+    fi
+  done
+done
+# --setup-shell cannot help with a file outside the home folder.
+mkdir -p "$TMP_DIR/old_hook_zdot"
+printf 'exec startx\n' | tee "$TMP_DIR/old_hook_zdot/.zprofile" >"$old_hook_home/.zprofile"
+old_hook_stub="$zsh_stub_dir"
+old_hook_out="$(ZDOTDIR="$TMP_DIR/old_hook_zdot" old_hook_run --autostart-delay 5)" || old_hook_report+=" [outside home failed]"
+[[ "$old_hook_out" != *"does not read"* ]] || old_hook_report+=" [outside home: out=$old_hook_out]"
+if [[ -z "$old_hook_report" ]]; then
+  pass "--autostart-delay, --crash-window and the install summary say when a zsh or fish start block does not read the setting"
+else
+  fail "settings that a zsh or fish start block does not read:$old_hook_report"
+fi
+
 # A custom shell hook record the state directory cannot take names that directory and its remedy, as the other state
 # writers do: --setup-shell zsh (apply_shell_hook, run as the standalone option does after its home check) keeps the
 # hook and warns, and --setup-shell remove refuses before touching the hook. A directory that is fine keeps the plain
