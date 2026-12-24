@@ -284,6 +284,29 @@ uninstall_login_pam() {
   done
 }
 
+# Without a backup at $1 nothing tells whether lightXDM's exact keyring lines in LOGIN_FILE predate the install, so
+# they stay: print a warning that names them, or nothing. $2 is the verb, "keeps" or "would keep" for the preview.
+unproven_keyring_lines_warning() {
+  local backup="$1" verb="$2" line found=""
+  if [[ ! -f "$LOGIN_FILE" || ( -f "$backup" && ! -L "$backup" ) ]]; then
+    return 0
+  fi
+  for line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+    if grep -Fxq -- "$line" "$LOGIN_FILE" 2>/dev/null; then
+      found+="${found:+, }'$line'"
+    fi
+  done
+  if [[ -n "$found" ]]; then
+    printf 'Warning: %s %s the keyring lines %s: without a backup lightXDM cannot tell whether they were there before; delete them by hand if lightXDM added them.\n' "$LOGIN_FILE" "$verb" "$found"
+  fi
+}
+
+# machine_login_is_fresh (lib/owner.sh) and shared_login_state_present (uninstall.sh) take the kept backup $1 for shared
+# login settings of an unknown owner. The full uninstall and its preview both print this.
+kept_login_backup_hint() {
+  printf 'While %s exists, a new install leaves the shared login settings alone: compare it with %s, then remove it with: sudo rm -- %q\n' "$1" "$LOGIN_FILE" "$1"
+}
+
 warn_remaining_keyring_pam() {
   if [[ -f "$LOGIN_FILE" ]] && pam_has_keyring_rule <"$LOGIN_FILE"; then
     echo "Warning: $LOGIN_FILE still configures PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin." >&2

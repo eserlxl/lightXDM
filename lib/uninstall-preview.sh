@@ -113,7 +113,7 @@ preview_shared_uninstall() {
 
   local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
   local keyring_pam_sed=() keyring_pam_issue=""
-  local pam_plan="none" pam_residual_stream_cmd=() pam_residual_target="" has_residual_keyring=0
+  local pam_plan="none" pam_residual_stream_cmd=() pam_residual_target="" has_residual_keyring=0 unproven_lines=""
   if [[ $pam_unknown -eq 0 ]]; then
     if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file" 2>/dev/null; then
       preview_pam_needs_review "$gnome_pam_issue"
@@ -261,10 +261,15 @@ preview_shared_uninstall() {
     elif [[ "$pam_plan" == skip-no-backup ]]; then
       pam_status="skip-no-backup"
       dry_action "No $backup_file found; would skip PAM restore."
+      unproven_lines="$(unproven_keyring_lines_warning "$backup_file" "would keep")"
+      [[ -z "$unproven_lines" ]] || dry_warn_err "$unproven_lines"
+    fi
+    if [[ $keyring_only -eq 0 && "$pam_keep_backup" == true ]]; then
+      dry_note "$(kept_login_backup_hint "$backup_file")"
     fi
     if [[ $has_residual_keyring -eq 1 ]]; then
       pam_residual_warning=true
-      dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
+      [[ -n "$unproven_lines" ]] || dry_warn_err "Warning: $LOGIN_FILE would still configure PAM keyring unlock (lines lightXDM did not add); remove them by hand if you use autologin."
     fi
   fi
 

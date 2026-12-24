@@ -2659,16 +2659,25 @@ else
   else
     fail "uninstall.sh --keyring-only foreign autologin hint (status=$status, output=$output)"
   fi
-  # A keyring line lightXDM did not add stays, with a warning
-  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$ko_dir/login"
+  # A keyring line lightXDM did not add stays, with a warning: the backup, kept because of a later edit, has it too
+  printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$ko_dir/login.lightxdm.bak"
+  { cat "$ko_dir/login.lightxdm.bak"; printf '# later edit\n'; } >"$ko_dir/login"
   set +e
   output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$ko_dir/login" OVERRIDE_DIR="$ko_dir/getty.d" POLKIT_RULE="$ko_dir/polkit.rules" DM_STATE_FILE="$ko_dir/dm" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
   status=$?
+  # The backup is still needed here: only the full uninstall says how to remove it.
+  dry_output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$ko_dir/login" OVERRIDE_DIR="$ko_dir/getty.d" POLKIT_RULE="$ko_dir/polkit.rules" DM_STATE_FILE="$ko_dir/dm" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only --dry-run 2>&1)"
+  # Restoring an equal backup removes it; the run still knew that the line was there before.
+  cp "$ko_dir/login.lightxdm.bak" "$ko_dir/login"
+  restore_output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$ko_dir/login" OVERRIDE_DIR="$ko_dir/getty.d" POLKIT_RULE="$ko_dir/polkit.rules" DM_STATE_FILE="$ko_dir/dm" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
   set -e
-  if [[ $status -eq 0 && "$output" == *"still configures PAM keyring unlock"* ]] && grep -q pam_kwallet5 "$ko_dir/login"; then
+  if [[ $status -eq 0 && ! -e "$ko_dir/login.lightxdm.bak" && "$restore_output" == *"(lines lightXDM did not add)"* &&
+    "$output" == *"still configures PAM keyring unlock (lines lightXDM did not add)"* &&
+    "$dry_output" == *"would still configure PAM keyring unlock (lines lightXDM did not add)"* &&
+    "$output$dry_output" != *"a new install leaves"* ]] && grep -q pam_kwallet5 "$ko_dir/login"; then
     pass "uninstall.sh --keyring-only warns about keyring lines it did not add and keeps them"
   else
-    fail "uninstall.sh --keyring-only foreign keyring line (status=$status, output=$output)"
+    fail "uninstall.sh --keyring-only foreign keyring line (status=$status, output=$output, dry=$dry_output, restore=$restore_output)"
   fi
 fi
 

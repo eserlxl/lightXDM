@@ -587,10 +587,17 @@ main() {
     fi
   fi
 
+  # Judged first: uninstall_login_pam removes a backup it has restored.
+  local unproven_lines
+  unproven_lines="$(unproven_keyring_lines_warning "$BACKUP_FILE" keeps)"
   uninstall_login_pam "$keyring_only" "$BACKUP_FILE" || return 1
+  if [[ -n "$unproven_lines" ]]; then
+    echo "$unproven_lines" >&2
+  elif [[ $keyring_only -eq 1 ]]; then
+    warn_remaining_keyring_pam
+  fi
 
   if [[ $keyring_only -eq 1 ]]; then
-    warn_remaining_keyring_pam
     echo "Done (--keyring-only): dotfiles, autologin, the Polkit rule and display managers are unchanged."
     local autologin_status
     autologin_status="$(OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"
@@ -676,6 +683,9 @@ main() {
     echo "Uninstall complete. Reboot to return to ${re_enabled[*]}: they are enabled for the next boot, not started now."
   else
     echo "Uninstall complete. Changes will take effect at the next login or reboot."
+  fi
+  if [[ -f "$BACKUP_FILE" && ! -L "$BACKUP_FILE" ]]; then
+    kept_login_backup_hint "$BACKUP_FILE"
   fi
 }
 

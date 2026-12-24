@@ -1631,6 +1631,7 @@ auth required pam_u2f.so'
   configure_pam "gnome" 2>/dev/null
   printf '%s' "$pam_edits" >>"$LOGIN_FILE"
   set +e
+  dry_output="$(TARGET_HOME="$uninstall_home" OVERRIDE_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)"
   output="$(TARGET_HOME="$uninstall_home" OVERRIDE_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
   status=$?
   set -e
@@ -1641,6 +1642,28 @@ auth required pam_u2f.so'
   else
     fail "uninstall.sh PAM edit preservation (status=$status, output=$output)"
   fi
+  # Both runs name the command that removes the kept backup; only then does the next install set up the login again.
+  pam_review_bak="${LOGIN_FILE}.lightxdm.bak"
+  printf -v pam_review_hint 'While %s exists, a new install leaves the shared login settings alone: compare it with %s, then remove it with: sudo rm -- %q' \
+    "$pam_review_bak" "$LOGIN_FILE" "$pam_review_bak"
+  pam_review_fresh() {
+    # shellcheck disable=SC2016  # the bash -c body expands in the child shell
+    env HOME="$uninstall_home" AUTOLOGIN_DROPIN_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" \
+      bash -c 'source "$1/install.sh"; machine_login_is_fresh 0' _ "$REPO_ROOT"
+  }
+  cp -- "$pam_review_bak" "$TMP_DIR/pam_review_bak"
+  kept_rc=0 fresh_rc=0 status=0
+  pam_review_fresh || kept_rc=$?
+  unshare -r rm -- "$pam_review_bak"
+  pam_review_fresh || fresh_rc=$?
+  again_output="$(TARGET_HOME="$uninstall_home" OVERRIDE_DIR="$uninstall_dir" POLKIT_RULE="$uninstall_polkit" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)" || status=$?
+  if [[ $'\n'"$output"$'\n' == *$'\n'"$pam_review_hint"$'\n'* && $'\n'"$dry_output"$'\n' == *$'\n'"$pam_review_hint"$'\n'* &&
+    $kept_rc -eq 1 && $fresh_rc -eq 0 && $status -eq 0 && "$again_output" != *"a new install leaves"* ]]; then
+    pass "uninstall.sh and its preview name the command that removes the kept backup, and a fresh install or uninstall works after it"
+  else
+    fail "uninstall.sh kept backup hint (kept=$kept_rc fresh=$fresh_rc status=$status, dry=$dry_output, output=$output, again=$again_output)"
+  fi
+  cp -- "$TMP_DIR/pam_review_bak" "$pam_review_bak"
   cp "${LOGIN_FILE}.lightxdm.bak" "$LOGIN_FILE"
   rm -f "${LOGIN_FILE}.lightxdm.bak"
 fi

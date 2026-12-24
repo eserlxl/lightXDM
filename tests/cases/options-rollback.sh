@@ -3336,6 +3336,21 @@ printf '%s\n' \
   'auth       [default=ignore]   pam_gnome_keyring.so' \
   'session    optional   pam_gnome_keyring.so auto_start' >>"$uopm_owned_dir/shared/login"
 uopm_owned_login_before="$(sha256sum -- "$uopm_owned_dir/shared/login")"
+# Without a backup every run names both lines and none says that lightXDM did not add them.
+uopm_owned_warn="the keyring lines 'auth       [default=ignore]   pam_gnome_keyring.so', 'session    optional   pam_gnome_keyring.so auto_start': without a backup lightXDM cannot tell whether they were there before; delete them by hand if lightXDM added them."
+for uopm_owned_args in "--dry-run" "--keyring-only --dry-run" "--keyring-only"; do
+  read -r -a uopm_owned_argv <<<"$uopm_owned_args"
+  uopm_owned_verb=keeps
+  [[ "$uopm_owned_args" != *--dry-run ]] || uopm_owned_verb="would keep"
+  uopm_owned_rc=0
+  uopm_owned_out="$(uopm_run_root "$uopm_owned_dir" "$uopm_owned_file" "$uopm_owned_dir/home" "$uopm_owned_dir/lines.err" "${uopm_owned_argv[@]}")" || uopm_owned_rc=$?
+  uopm_owned_out+=$'\n'"$(cat -- "$uopm_owned_dir/lines.err")"
+  if [[ $uopm_owned_rc -ne 0 || "$uopm_owned_out" != *"Warning: $uopm_owned_dir/shared/login $uopm_owned_verb $uopm_owned_warn"* ||
+    "$uopm_owned_out" == *"lines lightXDM did not add"* ||
+    "$(sha256sum -- "$uopm_owned_dir/shared/login")" != "$uopm_owned_login_before" ]]; then
+    uopm_report+=" [ctrl-owned $uopm_owned_args: rc=$uopm_owned_rc out=$uopm_owned_out]"
+  fi
+done
 
 : >"$STUB_LOG"
 set +e
@@ -3345,6 +3360,8 @@ set -e
 uopm_owned_live_err="$(cat -- "$uopm_owned_dir/live.err")"
 if [[ $uopm_owned_live_rc -ne 0 || -s "$STUB_LOG" ]] ||
   [[ "$uopm_owned_live_err" == *"Shared login settings are still installed"* ]] ||
+  [[ "$uopm_owned_live_err" != *"Warning: $uopm_owned_dir/shared/login keeps $uopm_owned_warn"* ||
+    "$uopm_owned_live_err" == *"lines lightXDM did not add"* ]] ||
   [[ "$uopm_owned_live" != *"No $uopm_owned_dir/shared/login.lightxdm.bak found; skipping PAM restore."* ]] ||
   [[ "$uopm_owned_live" != *"Uninstall complete."* ]] ||
   [[ -e "$uopm_owned_file" || -e "$uopm_owned_dir/home/.bash_profile" ||
