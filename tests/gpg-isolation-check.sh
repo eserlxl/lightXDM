@@ -14,7 +14,8 @@ gpg-connect-agent. Read-only gpgconf calls (--list-*, --version) reach the host 
 call does nothing and is counted, with the last output line printed before it to name the case.
 Rows that need a root-owned / fail inside the sandbox; tests/run.sh outside it is the suite gate.
 
-Exit status: 0 no counted call, 1 counted calls, 2 cannot run (no bwrap or gpgconf).
+Exit status: 0 no counted call, 1 counted calls, 2 cannot run (no bwrap or gpgconf, or the
+default command ended before its SUMMARY line; red rows alone do not matter here).
 EOF
 }
 
@@ -80,14 +81,23 @@ sandbox=(--dev-bind / / --tmpfs "$socket_dir"
   --ro-bind "$work/gpgconf" "$host_gpgconf")
 [[ -z "$host_gca" ]] || sandbox+=(--ro-bind "$work/gpg-connect-agent" "$host_gca")
 
-(($# > 0)) || set -- bash tests/run.sh
+suite=0
+if (($# == 0)); then
+  suite=1
+  set -- bash tests/run.sh
+fi
 cd "$REPO_ROOT"
 rc=0
 bwrap "${sandbox[@]}" "$@" </dev/null >"$out" 2>&1 || rc=$?
 
-summary="$(grep -E '^SUMMARY:' "$out" | tail -n 1 || true)"
+summary="$(grep -aE '^SUMMARY:' "$out" | tail -n 1 || true)"
 counted="$(grep -c '' "$calls" || true)"
 echo "Command: $* (exit $rc${summary:+; $summary})"
+if [[ $suite -eq 1 && -z "$summary" ]]; then
+  echo "gpg-isolation-check: the suite ended before its summary, so there is no verdict; its last lines:" >&2
+  tail -n 20 "$out" | sed 's/^/  /' >&2
+  exit 2
+fi
 if [[ "$counted" -eq 0 ]]; then
   echo "No call reached the host gpgconf or gpg-connect-agent beyond read-only listings."
   exit 0

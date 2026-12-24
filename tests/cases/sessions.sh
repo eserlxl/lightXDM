@@ -558,6 +558,23 @@ if command -v bwrap >/dev/null 2>&1 && PATH="${PATH#"$STUB_BIN:"}" command -v gp
   else
     fail "tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call and lets read-only listings through (bad rc=$gic_bad_rc out=$gic_bad_out; ok rc=$gic_ok_rc out=$gic_ok_out)"
   fi
+
+  # Without a command it judges tests/run.sh, here a stand-in: one that stops early, then one with a red row.
+  gic_copy="$TMP_DIR/gic_copy"
+  mkdir -p "$gic_copy/tests"
+  cp -- "$REPO_ROOT/tests/gpg-isolation-check.sh" "$gic_copy/tests/"
+  echo 'echo "PASS: first row"' >"$gic_copy/tests/run.sh"
+  gic_early_rc=0
+  gic_early_out="$(bash "$gic_copy/tests/gpg-isolation-check.sh" 2>&1)" || gic_early_rc=$?
+  printf '%s\n' 'echo "FAIL: first row"' 'echo "SUMMARY: PASS=0 SKIP=0 FAIL=1"' 'exit 1' >"$gic_copy/tests/run.sh"
+  gic_red_rc=0
+  gic_red_out="$(bash "$gic_copy/tests/gpg-isolation-check.sh" 2>&1)" || gic_red_rc=$?
+  if [[ $gic_early_rc -eq 2 && "$gic_early_out" == *"ended before its summary"*$'\n'"  PASS: first row" &&
+    $gic_red_rc -eq 0 && "$gic_red_out" == *"(exit 1; SUMMARY: PASS=0 SKIP=0 FAIL=1)"$'\n'"No call reached the host"* ]]; then
+    pass "tests/gpg-isolation-check.sh gives no verdict when the suite ends before its summary, and allows red rows"
+  else
+    fail "tests/gpg-isolation-check.sh gives no verdict when the suite ends before its summary, and allows red rows (early rc=$gic_early_rc out=$gic_early_out; red rc=$gic_red_rc out=$gic_red_out)"
+  fi
 else
   skip "tests/gpg-isolation-check.sh self-test (bwrap or gpgconf unavailable)"
 fi
