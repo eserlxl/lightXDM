@@ -1346,6 +1346,8 @@ print_install_summary() {
   elif [[ "$install_login" == --password-login ]]; then
     [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
     unlock_summary+="; TTY1 requires a password"
+  elif [[ $autologin_active -eq 1 ]]; then
+    unlock_summary="The keyring lines are set, but TTY1 autologin cannot unlock the keyring"
   fi
 
   local summary_delay="" summary_delay_file="$HOME/.config/lightxdm/autostart-delay" summary_delay_line=""
@@ -2279,6 +2281,7 @@ install_main() {
   local DESKTOP_USER="$DESKTOP_USER" set_owner=""
   local installing_template=""
   local display_manager_disabled=0
+  local autologin_active=0
   local de=""
   local de_specified=0
   local list_only=0

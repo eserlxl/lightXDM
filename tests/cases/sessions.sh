@@ -4343,6 +4343,50 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
   fi
 done
 
+# The install summary follows that warning: the keyring lines are set, but no promise of auto-unlock. A run without a drop-in,
+# without the keyring step or with a login option of its own keeps its text. Only here does the stubbed main run configure_pam.
+autologin_sum_main="$(declare -f run_main_with_stubs)"
+autologin_sum_run() {
+  # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
+  env -u SHELLOPTS -u SUDO_USER USER=testuser STUB_LOG="$STUB_LOG" LOGIN_FILE="$autologin_pam_dir/login" \
+    AUTOLOGIN_DROPIN_DIR="$autologin_pam_dir/getty.d" PAM_KEYRING_STATE="$autologin_pam_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$autologin_pam_dir/state/pam-login-base" \
+    bash -c '
+      source "$1/install.sh"
+      configure_password_login() { :; }
+      eval "$2"
+      run_main_with_stubs "$3" --no-packages "${@:4}"
+    ' bash "$REPO_ROOT" "${autologin_sum_main//configure_pam ()/unused_configure_pam ()}" "$bash_stub_dir:$sudo_pw_dir" "$@" 2>&1
+}
+autologin_sum_report=""
+for autologin_sum_case in "with||The keyring lines are set, but TTY1 autologin cannot unlock the keyring" "without||Auto-unlock is set" \
+  "with|--no-keyring|Keyring setup skipped" \
+  "with|--no-keyring --autologin|Keyring setup skipped; TTY1 autologin is enabled (sudo $CMD_AUTOLOGIN --disable reverts it)" \
+  "with|--password-login|Auto-unlock is set; TTY1 requires a password" \
+  "with|--no-keyring --password-login|lightXDM keyring unlock is off; TTY1 requires a password"; do
+  IFS='|' read -r autologin_sum_dropin autologin_sum_flags autologin_sum_want <<<"$autologin_sum_case"
+  read -ra autologin_sum_args <<<"$autologin_sum_flags"
+  rm -rf "$autologin_pam_dir/getty.d" "$autologin_pam_dir/state" "$autologin_pam_dir/login.lightxdm.bak"
+  mkdir -p "$autologin_pam_dir/getty.d"
+  write_stock_login "$autologin_pam_dir/login"
+  autologin_sum_warns=0
+  if [[ "$autologin_sum_dropin" == with ]]; then
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin someone --noclear %%I xterm-256color\n' >"$autologin_pam_dir/getty.d/lightxdm-autologin.conf"
+    [[ -n "$autologin_sum_flags" ]] || autologin_sum_warns=1
+  fi
+  status=0
+  output="$(autologin_sum_run "${autologin_sum_args[@]}")" || status=$?
+  if [[ $status -ne 0 || "$(grep -c 'it cannot unlock the keyring' <<<"$output")" != "$autologin_sum_warns" ]] ||
+    ! grep -Fxq -- "- $autologin_sum_want" <<<"$output"; then
+    autologin_sum_report+=" [$autologin_sum_case status=$status out=$output]"
+  fi
+done
+if [[ -z "$autologin_sum_report" ]]; then
+  pass "the install summary promises no auto-unlock beside an autologin drop-in and keeps every other text"
+else
+  fail "install summary beside an autologin drop-in:$autologin_sum_report"
+fi
+
 # A missing LOGIN_FILE is never created, even when an earlier backup exists
 missing_pam_dir="$TMP_DIR/missing_pam"
 mkdir -p "$missing_pam_dir"

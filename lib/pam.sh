@@ -831,6 +831,8 @@ configure_pam() {
         *) disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
       esac
       log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with '$disable_cmd', or keep autologin and remove the keyring lines with 'sudo $(script_cmd uninstall.sh) --keyring-only'."
+      # shellcheck disable=SC2034  # install_main's local, read only in install.sh
+      autologin_active=1
       break
     fi
   done
