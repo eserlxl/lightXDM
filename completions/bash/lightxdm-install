@@ -151,6 +151,14 @@ _lightxdm_complete() {
       fi
     done < <(compgen -d -- "$cur" || true; compgen -f -X '!*.desktop' -- "$cur" || true)
 
+    # The word as the shell will read it: readline writes "My Wm" as My\ Wm. compgen above removes the backslashes
+    # itself; after an opening quote readline writes the space as it is.
+    local word="$cur"
+    if [[ "${COMP_WORDS[cword]:-}" != [\"\']* ]]; then
+      # shellcheck disable=SC2162  # without -r on purpose: read removes the escaping backslashes
+      IFS= read word <<<"$cur" || true
+    fi
+
     local session_root="${SESSION_ROOT:-}"
     while [[ "$session_root" == */ && "$session_root" != "/" ]]; do
       session_root="${session_root%/}"
@@ -213,7 +221,7 @@ _lightxdm_complete() {
       for f in "${dir%/}"/*.desktop; do
         [[ -f "$f" ]] || continue
         base="${f##*/}"
-        if [[ "$base" != .* && "$base" == "$cur"* && -z "${match_seen["$base"]+x}" ]]; then
+        if [[ "$base" != .* && "$base" == "$word"* && -z "${match_seen["$base"]+x}" ]]; then
           matches+=("$base")
           match_seen["$base"]=1
         fi

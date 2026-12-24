@@ -196,6 +196,11 @@ mkdir -p "$comp_dir/home/.config/lightxdm"
 : >"$comp_dir/cwd/notes.txt"
 mkdir -p "$comp_dir/cwd/sub"
 : >"$comp_dir/cwd/sub/nested-wm.desktop"
+mkdir -p "$comp_dir/esc"
+: >"$comp_dir/esc/My Wm.desktop"
+: >"$comp_dir/esc/My Other.desktop"
+: >"$comp_dir/esc/It's (1).desktop"
+: >"$comp_dir/esc/A\\B.desktop"
 
 comp_b_report=""
 set +e
@@ -260,6 +265,14 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install "" --de
   printf '|%s\n' "${COMPREPLY[*]}"
+  # Without an opening quote readline writes the backslashes itself, and COMP_WORDS and $2 both keep them;
+  # after a single quote a backslash is part of the name.
+  for comp_word in 'My\ W' 'My\ ' "It\\'s\\ \\(" 'A\\B' "'A\\B."; do
+    COMP_WORDS=(lightxdm-install --install-session "$comp_word")
+    (XSESSIONS_DIR="$comp_dir/esc"
+      _lightxdm_complete lightxdm-install "${comp_word#\'}" --install-session
+      printf 'ESCAPED:%s\n' "$(IFS='|'; printf '%s' "${COMPREPLY[*]}")")
+  done
   # compopt works only inside a real completion: this stand-in prints what it is asked for.
   # shellcheck disable=SC2317,SC2329  # _lightxdm_complete calls it
   compopt() { printf '%s' "$*"; }
@@ -283,6 +296,7 @@ comp_b_sess=""
 comp_b_sess_sub=""
 comp_b_from=""
 comp_b_quoted=""
+comp_b_escaped=""
 comp_b_compopt=""
 while IFS= read -r comp_b_line; do
   case "$comp_b_line" in
@@ -296,6 +310,7 @@ while IFS= read -r comp_b_line; do
     SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
     FROM:*) comp_b_from="${comp_b_line#FROM:}" ;;
     QUOTED:*) comp_b_quoted="${comp_b_line#QUOTED:}" ;;
+    ESCAPED:*) comp_b_escaped+="${comp_b_line#ESCAPED:};" ;;
     COMPOPT:*) comp_b_compopt="${comp_b_line#COMPOPT:}" ;;
   esac
 done <<<"$comp_b_out"
@@ -349,6 +364,10 @@ if [[ "$comp_b_from" != "sway.desktop" ]]; then
 fi
 if [[ "$comp_b_quoted" != "sway.desktop|plasma|off|--setup-gpg|" ]]; then
   comp_b_report+=" [words with an opening quote, then --de= got '$comp_b_quoted', expected 'sway.desktop|plasma|off|--setup-gpg|']"
+fi
+comp_b_want="My Wm.desktop;My Other.desktop|My Wm.desktop;It's (1).desktop;A\\B.desktop;A\\B.desktop;"
+if [[ "$comp_b_escaped" != "$comp_b_want" ]]; then
+  comp_b_report+=" [session names after a backslash got '$comp_b_escaped', expected '$comp_b_want']"
 fi
 # Without it bash adds a space after a folder and leaves a space in a name without a backslash.
 if [[ "$comp_b_compopt" != "-o filenames|-o filenames|" ]]; then
