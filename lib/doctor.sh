@@ -194,6 +194,10 @@ doctor_check_environment() {
     diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi
+  # Info, not warn: an installed light-locker need not be the locker in use.
+  if light_locker_target "$de" && light_locker_note diag_msg; then
+    diag_record_check "$json_mode" "Screen lock note" "info" "$diag_msg" "$diag_msg"
+  fi
 }
 
 # Resolve which log source the TTY1 desktop setup writes to:

@@ -645,6 +645,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# install.sh --doctor names an installed light-locker on an X11 desktop as information: the exit status and the summary
+# stay as without it. Plasma, which has its own locker, and a system without light-locker get no row.
+# ---------------------------------------------------------------------------
+doctor_ll_report=""
+printf '#!/bin/sh\nexit 0\n' >"$doctor_dir/light-locker"
+chmod +x "$doctor_dir/light-locker"
+for doctor_ll_de in xfce plasma; do
+  reset_doctor_gnome_fixture
+  printf 'de=%s\nno_packages=1\n' "$doctor_ll_de" >"$doctor_state/lightxdm/install-choices"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_ll_rc=0
+  doc_ll_out="$(LIGHT_LOCKER_BIN="$doctor_dir/light-locker" run_doctor_cmd --doctor 2>&1)" || doc_ll_rc=$?
+  doc_ll_row="$(grep '^Screen lock note: ' <<<"$doc_ll_out" || true)"
+  if [[ "$doctor_ll_de" == xfce ]]; then
+    [[ "$doc_ll_row" == "Screen lock note: light-locker locks the screen only under LightDM"* ]] || doctor_ll_report+=" xfce: no row;"
+    doc_ll_out="$(grep -v '^Screen lock note: ' <<<"$doc_ll_out")"
+  fi
+  # Everything but the row, the summary included, is the run without light-locker.
+  if [[ $doc_ll_rc -ne $doc_rc || "$doc_out" != *"Doctor: "* || "$doc_out" == *"Screen lock note"* || "$doc_ll_out" != "$doc_out" ]]; then
+    doctor_ll_report+=" $doctor_ll_de rc=$doc_rc/$doc_ll_rc without=[$doc_out] with=[$doc_ll_out];"
+  fi
+done
+if [[ -z "$doctor_ll_report" ]]; then
+  pass "install.sh --doctor names light-locker on an X11 desktop as information, without changing its result"
+else
+  fail "install.sh --doctor light-locker note:$doctor_ll_report"
+fi
+
+# ---------------------------------------------------------------------------
 # preserve_dotfile / dotfile_unchanged unreadable-file safety and run_recover parent-symlink guards
 # ---------------------------------------------------------------------------
 dot_guard_ok=1

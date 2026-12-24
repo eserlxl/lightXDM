@@ -424,7 +424,7 @@ export VCONSOLE_CONF=/nonexistent
 export X11_KEYBOARD_CONF=/nonexistent
 export KXKB_CONF=/nonexistent
 export GSETTINGS_BIN=/nonexistent
-# --preflight, --guided and the install summary note an installed light-locker; keep every run off the host's.
+# --preflight, --guided, --doctor and the install summary note an installed light-locker; keep every run off the host's.
 export LIGHT_LOCKER_BIN=/nonexistent
 export XFCE_KEYBOARD_CONF=/nonexistent
 export LXQT_KEYBOARD_CONF=/nonexistent
