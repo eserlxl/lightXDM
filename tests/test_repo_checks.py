@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -357,6 +358,95 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("enable-autologin.sh", proc.stderr)
 
+    def test_missing_checked_file_is_named(self):
+        cross_doc = "{} is missing, so its --install-session and --guided option lists cannot be checked"
+        root_rules = "{} is missing, so the Root and user rules cannot be checked"
+        cases = {
+            "aur/aurgen.install.yaml": ("Missing packaging manifest: {}",),
+            "alpm/lightxdm-login-pacnew.hook": ("Missing ALPM hook: {}",),
+            "polkit/49-nopasswd.rules": ("Missing frozen file: {}",),
+            "LICENSE": ("Missing frozen file: {}",),
+            "lib/common.sh": ("Missing {} for LIGHTXDM_OLD_POLKIT_HASHES verification",),
+            "lint.sh": ("Missing shell runner for Python -B check: {}",),
+            "install.sh": ("{} is missing", cross_doc, root_rules),
+            "docs/installation.md": ("{} is missing", cross_doc),
+            "docs/cli-reference.md": (cross_doc, root_rules),
+            "docs/features.md": (cross_doc,),
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            for rel, messages in cases.items():
+                with self.subTest(missing=rel):
+                    content = (root / rel).read_bytes()
+                    (root / rel).unlink()
+                    proc = _run_integrity(root)
+                    (root / rel).write_bytes(content)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    # Whole lines: one message is the start of another.
+                    for message in messages:
+                        self.assertIn(f"Error: {message.format(rel)}", proc.stderr.splitlines())
+
+    def test_failing_git_is_reported_by_each_check_that_lists_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as stub_dir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            _init_fixture_git(root)
+            stub = Path(stub_dir) / "git"
+            stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            stub.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}"}):
+                proc = _run_integrity(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            for label in (
+                "package source files",
+                "lib modules",
+                "docs",
+                "lib/*.sh for the Root and user rules",
+                "tracked files",
+            ):
+                with self.subTest(label=label):
+                    self.assertIn(f"Error: Cannot list {label}: ", proc.stderr)
+
+    def test_broken_manifest_entries_fail(self):
+        manifest = "aur/aurgen.install.yaml"
+        lib_section = "lib:\n  source: lib\n  destination: usr/share/$pkgname/lib\n"
+        self._assert_install_option_cases(
+            {
+                f"{manifest} section 'lib' has invalid source path: '../lib'": (
+                    manifest,
+                    "  source: lib\n",
+                    "  source: ../lib\n",
+                ),
+                f"{manifest} section 'executables' has empty destination": (
+                    manifest,
+                    "  destination: usr/bin\n",
+                    "  destination: /\n",
+                ),
+                f"{manifest} has duplicate copy source: lib": (
+                    manifest,
+                    lib_section,
+                    f"{lib_section}\nsecond_{lib_section}",
+                ),
+                f"{manifest} section 'lib' exclude is not a list: 'notes.txt'": (
+                    manifest,
+                    lib_section,
+                    f"{lib_section}  exclude: notes.txt\n",
+                ),
+                f"{manifest} package.post_package missing target: enable-autologin.sh": (
+                    manifest,
+                    " enable-autologin.sh'",
+                    "'",
+                ),
+                # Without a pam section the hook's script path is looked up as it stands.
+                f"{manifest} missing ALPM hook Exec = target: /usr/share/lightxdm/pam/login-pacnew-note.sh\n": (
+                    manifest,
+                    "pam:\n  source: pam\n  destination: usr/share/$pkgname/pam\n",
+                    "",
+                ),
+            }
+        )
+
     def test_runtime_scripts_must_be_installed_where_launchers_look(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -616,6 +706,11 @@ class RepoIntegrityTests(unittest.TestCase):
             missing = _run_integrity(root)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("package.keep is missing", missing.stderr)
+
+            yaml_path.write_text(BASE_YAML.replace(full_keep, "  keep: README.md\n"), encoding="utf-8")
+            scalar = _run_integrity(root)
+            self.assertNotEqual(scalar.returncode, 0)
+            self.assertIn("package.keep is not a list: 'README.md'", scalar.stderr)
 
             block_keep = "  keep:\n    - README.md\n    - 'docs/'\n    - dotfiles/\n"
             yaml_path.write_text(BASE_YAML.replace(full_keep, block_keep), encoding="utf-8")
@@ -1124,6 +1219,30 @@ class RepoIntegrityTests(unittest.TestCase):
                     + "Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh\n",
                     "[Action] has duplicate Exec = lines",
                 ),
+                "malformed_key": (
+                    VALID_ALPM_HOOK.replace("Type = Path", "Type = Path\nOld Type = Path"),
+                    "malformed key: 'Old Type = Path'",
+                ),
+                "unexpected_trigger_key": (
+                    VALID_ALPM_HOOK.replace("Type = Path", "Type = Path\nDepends = pam"),
+                    "[Trigger] has unexpected key 'Depends'",
+                ),
+                "unexpected_action_key": (
+                    VALID_ALPM_HOOK + "AbortOnFail = yes\n",
+                    "[Action] has unexpected key 'AbortOnFail'",
+                ),
+                "empty_exec": (
+                    VALID_ALPM_HOOK.replace("/usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh", ""),
+                    "[Action] Exec = is empty",
+                ),
+                "unclosed_quote_in_exec": (
+                    VALID_ALPM_HOOK.replace("/usr/bin/sh /usr", "/usr/bin/sh '/usr"),
+                    "Exec = parse failure: ",
+                ),
+                "exec_without_script": (
+                    VALID_ALPM_HOOK.replace(" /usr/share/lightxdm/pam/login-pacnew-note.sh", ""),
+                    "Exec = missing script path: /usr/bin/sh",
+                ),
             }
             for name, (content, expected_error) in invalid_cases.items():
                 with self.subTest(invalid_case=name):
@@ -1156,6 +1275,11 @@ class RepoIntegrityTests(unittest.TestCase):
             proc_common = _run_integrity(root)
             self.assertNotEqual(proc_common.returncode, 0)
             self.assertIn("lib/common.sh LIGHTXDM_OLD_POLKIT_HASHES missing current frozen hash", proc_common.stderr)
+
+            (root / "lib" / "common.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            proc_no_array = _run_integrity(root)
+            self.assertNotEqual(proc_no_array.returncode, 0)
+            self.assertIn("lib/common.sh missing LIGHTXDM_OLD_POLKIT_HASHES=(...) array", proc_no_array.stderr)
 
     def test_unflagged_python_invocations_fail(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1497,6 +1621,22 @@ lightXDM/
             doc.write_text(valid_doc, encoding="utf-8")
             ok = _run_integrity(root)
             self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # Rows that name no function or have no second column fail.
+            helper_row = "| `helper_a` | `sub_helper`, `one_line_helper` | None |\n"
+            for bad_row, expected in (
+                ("| `helper_a` |\n", "lib/common.sh table row is missing Callers column"),
+                (
+                    helper_row.replace("`helper_a`", "`helper-a`"),
+                    "lib/common.sh table row has invalid function name '`helper-a`'",
+                ),
+            ):
+                with self.subTest(bad_row=bad_row):
+                    self.assertIn(helper_row, valid_doc)
+                    doc.write_text(valid_doc.replace(helper_row, bad_row), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(expected, proc.stderr)
 
             # Missing row in table fails.
             with self.subTest(case="missing_row"):
@@ -2041,6 +2181,14 @@ lightXDM/
                 "<!-- dated-record: line numbers as of the commit that wrote it -->\nSee `:5`.",
                 "dated record is never closed",
             ),
+            "dated record inside another": (
+                dated.format("<!-- dated-record: a second one -->"),
+                "dated record opened inside the one at line ",
+            ),
+            "close without a dated record": (
+                "<!-- /dated-record -->",
+                "<!-- /dated-record --> without an open dated record",
+            ),
         }
         for label, (snippet, expected) in cases.items():
             with self.subTest(label):
@@ -2074,6 +2222,10 @@ lightXDM/
 
             bad_cache = root / "tests" / "__pycache__"
             bad_cache.mkdir(parents=True)
+            proc_empty = _run_integrity(root)
+            self.assertNotEqual(proc_empty.returncode, 0)
+            self.assertIn("Unexpected __pycache__ directory present: tests/__pycache__", proc_empty.stderr)
+
             (bad_cache / "stale.pyc").write_bytes(b"pyc")
             proc_dirty = _run_integrity(root)
             self.assertNotEqual(proc_dirty.returncode, 0)
