@@ -2184,6 +2184,21 @@ if grep -Fq 'startx-attempts' "$fish_snippet_check" &&
 else
   fail "fish TTY1 snippet crash-loop/lightxdm.autostart=0/autostart-delay/hints/session-journal/return-to-shell/session-wrapper contract"
 fi
+# The fish block says what .bash_profile says. Its helper runs in bash -c '...', where \n is \\n and a quote is '\'';
+# a message is the quoted text after the "%s\n" of a printf call, or the format itself.
+hook_messages() {
+  sed -n -e "s/'\\\\''/'/g" -e 's/\\\\n/\\n/g' -e 's/^[[:blank:]]*printf \("%s\\n" \)\{0,1\}"\([^"]*\)".*/\2/p' -- "$1" | LC_ALL=C sort
+}
+hook_messages "$REPO_ROOT/dotfiles/.bash_profile" >"$TMP_DIR/messages_bash"
+hook_messages "$fish_snippet_check" >"$TMP_DIR/messages_fish"
+messages_bash_count="$(wc -l <"$TMP_DIR/messages_bash")"
+messages_fish_count="$(wc -l <"$TMP_DIR/messages_fish")"
+if ((messages_bash_count >= 4 && messages_fish_count >= 4)) && cmp -s -- "$TMP_DIR/messages_bash" "$TMP_DIR/messages_fish"; then
+  pass "the fish TTY1 start block prints the messages of .bash_profile"
+else
+  fail "the messages of the fish TTY1 start block ($messages_fish_count) and of .bash_profile ($messages_bash_count) differ:"$'\n'"$(
+    diff -- "$TMP_DIR/messages_bash" "$TMP_DIR/messages_fish" 2>&1)"
+fi
 if fish_path="$(command -v fish)"; then
   if "$fish_path" --no-config -n "$fish_snippet_check"; then
     pass "fish TTY1 snippet passes fish -n syntax check"
