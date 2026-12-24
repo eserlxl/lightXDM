@@ -377,7 +377,7 @@ main() {
         json_mode=1
         ;;
       *)
-        echo "Unknown option: $*" >&2
+        echo "Unknown option: $arg" >&2
         echo "$usage" >&2
         exit 1
         ;;

@@ -2988,6 +2988,7 @@ guard_cases=(
   "Duplicate option: --keyring-only|--keyring-only --keyring-only"
   "Duplicate option: --json|--dry-run --json --json"
   "Unknown option: --help --dry-run|--help --dry-run"
+  "Unknown option: --keyring-ony|--dry-run --keyring-ony"
 )
 for guard_case in "${guard_cases[@]}"; do
   guard_message="${guard_case%%|*}"
