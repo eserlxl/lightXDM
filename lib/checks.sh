@@ -442,9 +442,12 @@ nvidia_drm_modeset_is_off() {
   return 1
 }
 
-# XAUTHORITY_FILE overrides the path X clients select from XAUTHORITY and HOME.
+# Name the file of the next TTY1 login; XAUTHORITY_FILE overrides it. Inside a graphical session an XAUTHORITY outside
+# HOME belongs to that session. Limit: such a path set in the user's own profile then counts only outside the desktop.
 resolve_xauthority_file() {
-  printf -v "$1" '%s' "${XAUTHORITY_FILE:-${XAUTHORITY:-$HOME/.Xauthority}}"
+  local from_env="${XAUTHORITY:-}"
+  [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" || "$from_env" == "${HOME%/}"/* ]] || from_env=""
+  printf -v "$1" '%s' "${XAUTHORITY_FILE:-${from_env:-$HOME/.Xauthority}}"
 }
 
 # Return 0 when $1 is owned by the current effective user.

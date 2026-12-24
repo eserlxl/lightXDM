@@ -1104,7 +1104,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   directly; reads `EUID`, `EPOCHSECONDS`, and env overrides `HOME`, `XDG_CONFIG_HOME`,
   `X11_KEYBOARD_CONF`, `KXKB_CONF`, `GSETTINGS_BIN`, `XFCE_KEYBOARD_CONF`, `LXQT_KEYBOARD_CONF`,
   `SWAY_CONF`, `HYPRLAND_CONF`, `VCONSOLE_CONF`, `KBD_MODEL_MAP`, `KBD_KEYMAPS_DIR`, `LOCALE_CONF`,
-  `LIGHT_LOCKER_BIN`, `KERNEL_MODULES_DIR`, `NVIDIA_DRM_MODESET`, `XAUTHORITY_FILE`, `XAUTHORITY`.
+  `LIGHT_LOCKER_BIN`, `KERNEL_MODULES_DIR`, `NVIDIA_DRM_MODESET`, `XAUTHORITY_FILE`, `XAUTHORITY`, `DISPLAY`, `WAYLAND_DISPLAY`.
 - **Preview outputs & privileges:** Read-only and never runs `sudo`, except
   `clear_xauthority_locks`, which is called only by `fix_apply_xauthority` (`lib/repair.sh`), on live
   `--fix` after any `sudo` authentication, and removes stale `${file}-c`/`${file}-l` locks (via `xauth -f "$file" quit` or
@@ -1133,14 +1133,14 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `light_locker_note` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`), `run_guided_wizard` (`lib/guided.sh`), `warn_screen_lock` (`install.sh`) | Reads `LIGHT_LOCKER_BIN`; writes caller variable named in `$1` (`printf -v`); calls `doc_path` (`lib/common.sh`) |
 | `check_kernel_modules` | `diag_kernel_modules` (`lib/doctor.sh`) | Reads `KERNEL_MODULES_DIR`; writes caller variable named in `$1` (`printf -v`) or stdout |
 | `nvidia_drm_modeset_is_off` | `diag_nvidia_drm_modeset` (`lib/doctor.sh`) | Reads `NVIDIA_DRM_MODESET` |
-| `resolve_xauthority_file` | `check_xauthority`, `fix_inspect_xauthority` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`; writes caller variable named in `$1` (`printf -v`) |
+| `resolve_xauthority_file` | `check_xauthority`, `fix_inspect_xauthority` (`lib/repair.sh`) | Reads `XAUTHORITY_FILE`, `XAUTHORITY`, `HOME`, `DISPLAY`, `WAYLAND_DISPLAY`; writes caller variable named in `$1` (`printf -v`) |
 | `xauthority_file_is_owned` | `check_xauthority`, `fix_inspect_xauthority`, `fix_apply_xauthority` (`lib/repair.sh`) (`tests/cases/home-files.sh` overrides after sourcing `install.sh`) | None |
 | `xauthority_permissions_ok` | `check_xauthority`, `fix_inspect_xauthority`, `fix_apply_xauthority` (`lib/repair.sh`) | None |
 | `xauthority_can_chown` | `check_xauthority`, `fix_inspect_xauthority`, `fix_apply_xauthority` (`lib/repair.sh`) | Reads `HOME` |
 | `xauthority_lock_stat` | `inspect_xauthority_locks`, `clear_xauthority_locks` | None |
 | `inspect_xauthority_locks` | `clear_xauthority_locks`, `check_xauthority`, `fix_inspect_xauthority` (`lib/repair.sh`) | Reads `EPOCHSECONDS`; writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS`; calls `xauthority_lock_stat` (`lib/checks.sh`), `move_aside_cmd` (`lib/paths.sh`) |
 | `clear_xauthority_locks` | `fix_apply_xauthority` (`lib/repair.sh`) | Reads and writes caller-local `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` via `inspect_xauthority_locks`; calls `xauthority_lock_stat` |
-| `check_xauthority` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`), `fix_report_xauthority_advice` (`lib/repair.sh`) | Reads `EUID`, `HOME` (plus `XAUTHORITY_FILE`/`XAUTHORITY` via `resolve_xauthority_file`); scopes `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` local; writes caller variable named in `$1` (`printf -v`) or stdout; calls `desktop_user` (`lib/owner.sh`), `move_aside_cmd` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`); carries `SC2016` |
+| `check_xauthority` | `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_environment` (`lib/doctor.sh`), `fix_report_xauthority_advice` (`lib/repair.sh`) | Reads `EUID`, `HOME` (plus `XAUTHORITY_FILE`/`XAUTHORITY`/`DISPLAY`/`WAYLAND_DISPLAY` via `resolve_xauthority_file`); scopes `XAUTH_LOCK_STAMPS`, `XAUTH_LOCK_ADVICE`, `XAUTH_LOCK_BUSY`, `XAUTH_STALE_LOCKS` local; writes caller variable named in `$1` (`printf -v`) or stdout; calls `desktop_user` (`lib/owner.sh`), `move_aside_cmd` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`); carries `SC2016` |
 
 ### `lib/preflight.sh` (pre-install readiness checks)
 

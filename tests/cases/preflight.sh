@@ -2179,6 +2179,51 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
+# A graphical session's own credential file says nothing about the file of the next TTY1 login.
+pf_xauth_session_case() (
+  local home="$preflight_xauth_dir/session_home" away="$preflight_xauth_dir/session_home.auth" session out rc
+  mkdir -p "$home" || return 1
+  # expect <file named in the warning, or empty> <XAUTHORITY> <detected package> [NAME=value]
+  expect() {
+    local want="$1" auth="$2" pkg="$3"
+    shift 3
+    rc=0
+    out="$(env -i HOME="$home" USER=testuser PATH="$preflight_bin" \
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="$pkg" PREFLIGHT_DM= \
+      "${preflight_env[@]}" XAUTHORITY="$auth" "$@" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Preflight: PASS"* ]] ||
+      { [[ -n "$want" ]] && [[ "$out" != *"Xauthority: WARN ($want needs owner"*"chmod 600 $want)"* ]]; } ||
+      { [[ -z "$want" ]] && [[ "$out" == *"Xauthority"* ]]; }; then
+      echo "want=$want auth=$auth pkg=$pkg $*: rc=$rc out=$out"
+      return 1
+    fi
+  }
+  : >"$home/.Xauthority"
+  : >"$home/own_auth"
+  : >"$away"
+  chmod 644 "$home/.Xauthority"
+  chmod 600 "$home/own_auth" "$away"
+  for session in DISPLAY=:0 WAYLAND_DISPLAY=wayland-0; do
+    expect "$home/.Xauthority" "$away" xfce4-session "$session" || return 1
+    expect "" "$home/own_auth" xfce4-session "$session" || return 1
+    expect "" "$away" plasma-desktop "$session" || return 1
+    expect "" "$home/.Xauthority" xfce4-session "$session" XAUTHORITY_FILE="$away" || return 1
+  done
+  expect "" "$away" xfce4-session || return 1
+  chmod 600 "$home/.Xauthority"
+  chmod 644 "$home/own_auth" "$away"
+  for session in DISPLAY=:0 WAYLAND_DISPLAY=wayland-0; do
+    expect "$home/own_auth" "$home/own_auth" xfce4-session "$session" || return 1
+    expect "" "$away" xfce4-session "$session" || return 1
+  done
+  expect "$away" "$away" xfce4-session || return 1
+)
+if [[ $EUID -ne 0 ]] && ! pf_xauth_session_out="$(pf_xauth_session_case 2>&1)"; then
+  preflight_ok=0
+  preflight_report+=" [xauthority of the next TTY1 login: $pf_xauth_session_out]"
+fi
+
 # Apply each printed directory move twice under a HOME with a space, using the fixture's sudo.
 check_xauth_dir_move() {
   local dir="$1" sudo_prefix="$2" cmd="$3" expected

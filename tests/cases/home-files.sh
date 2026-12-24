@@ -3781,7 +3781,7 @@ EOF
 chmod +x "$fix_root/usr/bin/gnome-session" "$fix_bin/"{i3,getent,systemctl,sudo}
 
 run_fix_cmd() {
-  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
+  env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY ${FIX_SESSION:+"$FIX_SESSION"} \
     HOME="$fix_home" \
     USER="testuser" \
     XDG_STATE_HOME="$fix_state" \
@@ -5085,6 +5085,24 @@ EOF
     fix_ok=0
     fix_report+=" xauth-active-live rc=$fx_rc out=[$fx_out];"
   fi
+
+  # Inside a graphical session a credential file outside HOME is the session's own: the home file is judged and repaired.
+  for fx_session in DISPLAY=:0 WAYLAND_DISPLAY=wayland-0; do
+    chmod 600 "$fx_active_auth"
+    chmod 644 "$fix_home/.Xauthority"
+    fx_rc=0
+    fx_out="$(FIX_SESSION="$fx_session" XAUTHORITY="$fx_active_auth" run_fix_cmd --doctor 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || "$fx_out" != *"Xauthority: WARN"* || "$fx_out" != *"chmod 600 $fix_home/.Xauthority"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-session-doctor $fx_session rc=$fx_rc out=[$fx_out];"
+    fi
+    fx_rc=0
+    fx_out="$(FIX_SESSION="$fx_session" XAUTHORITY="$fx_active_auth" run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+    if [[ $fx_rc -ne 0 || "$fx_out" != *"Xauthority: fix permissions (chmod 600 $fix_home/.Xauthority)"* ]]; then
+      fix_ok=0
+      fix_report+=" xauth-session-dry $fx_session rc=$fx_rc out=[$fx_out];"
+    fi
+  done
 
   # 11d. Unowned regular non-symlink file: dry-run previews sudo chown; failed --non-interactive sudo leaves $HOME untouched;
   # live --fix runs sudo chown (plus chmod 600 if lacking u+rw) and passes check_xauthority
