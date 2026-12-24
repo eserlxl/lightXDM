@@ -2694,9 +2694,10 @@ EOF
     fi
   done
 
-  # 2. Each readable legacy artifact alone requires explicit adoption before either login change.
-  local legacy_case artifact
-  for legacy_case in pam-backup polkit-rule polkit-bak polkit-absent; do
+  # 2. Each readable trace of an earlier install alone requires explicit adoption before either login change.
+  local legacy_case artifact home_before
+  for legacy_case in pam-backup polkit-rule polkit-bak polkit-absent dm-record pam-keyring pam-login-base \
+    gnome-session-type autologin-dropin legacy-override lightxde-backup install-choices; do
     c="$root/unowned_$legacy_case"
     mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
     chmod 755 -- "$c/etc/lightxdm" || return 1
@@ -2714,8 +2715,39 @@ EOF
         artifact="$c/polkit.lightxdm.${legacy_case#polkit-}"
         : >"$artifact" || return 1
         ;;
+      dm-record)
+        artifact="$c/etc/lightxdm/disabled-display-managers"
+        printf 'sddm.service\n' >"$artifact" || return 1
+        ;;
+      pam-keyring)
+        artifact="$c/etc/lightxdm/pam-keyring"
+        printf 'gnome\n' >"$artifact" || return 1
+        ;;
+      pam-login-base)
+        artifact="$c/etc/lightxdm/pam-login-base"
+        sha256sum <"$c/etc/pam.d/login" >"$artifact" || return 1
+        ;;
+      gnome-session-type)
+        artifact="$c/etc/lightxdm/gnome-session-type.conf"
+        cp -- "$REPO_ROOT/pam/gnome-session-type.conf" "$artifact" || return 1
+        ;;
+      autologin-dropin | legacy-override)
+        artifact="$c/getty.d/lightxdm-autologin.conf"
+        [[ "$legacy_case" == autologin-dropin ]] || artifact="$c/getty.d/override.conf"
+        cp -- "$root/owned_by_other/getty.d/lightxdm-autologin.conf" "$artifact" || return 1
+        ;;
+      lightxde-backup)
+        artifact="$c/etc/pam.d/login.lightxde.bak.1751000000"
+        cp -- "$c/etc/pam.d/login" "$artifact" || return 1
+        ;;
+      install-choices)
+        artifact="$c/home/.local/state/lightxdm/install-choices"
+        mkdir -p "${artifact%/*}" || return 1
+        printf 'de=xfce\nno_packages=1\n' >"$artifact" || return 1
+        ;;
     esac
     printf 'unchanged\n' >"$c/home/sentinel" || return 1
+    home_before="$(cd "$c/home" && find . | LC_ALL=C sort)" || return 1
     before="$(sha256sum -- "$c/etc/pam.d/login" "$artifact" "$c/home/sentinel")" || return 1
 
     for flag_set in \
@@ -2726,7 +2758,7 @@ EOF
       if [[ $rc -ne 1 || -n "$out" ||
         "$err" != *"Machine login owner: unassigned."* || "$err" != *"--set-owner <user>"* ||
         "$err" != *"Shared login configuration is skipped for testuser (UID $actor_uid). The requested login change requires the machine login owner."* ||
-        -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || -e "$c/home/.xinitrc" || -e "$c/home/.local" ]] ||
+        -s "$sudo_log" || -e "$c/etc/lightxdm/owner-uid" || "$(cd "$c/home" && find . | LC_ALL=C sort)" != "$home_before" ]] ||
         [[ "$(sha256sum -- "$c/etc/pam.d/login" "$artifact" "$c/home/sentinel" 2>/dev/null)" != "$before" ]]; then
         echo "$legacy_case ($flag_set): rc=$rc out=$out err=$err sudo=$(<"$sudo_log")"
         return 1
