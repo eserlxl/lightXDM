@@ -1444,15 +1444,15 @@ if [[ ${#pam_tp_fnk_live_args[@]} -gt 0 ]]; then
   fi
 fi
 if [[ $pam_tp_fnk_note_rc -eq 0 &&
-  "$pam_tp_fnk_cmd" == "lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+  "$pam_tp_fnk_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_fnk_dry_ok -eq 1 && $pam_tp_fnk_live_ok -eq 1 ]]; then
-  pass "--pam-only --take-pacnew --no-keyring (from GNOME-only hook reminder) preserves no_keyring=1, restores GNOME block, and creates no keyring state or rules"
+  pass "--pam-only --take-pacnew (from GNOME-only hook reminder) preserves no_keyring=1, restores GNOME block, and creates no keyring state or rules"
 else
-  fail "--pam-only --take-pacnew --no-keyring GNOME-only (note_rc=$pam_tp_fnk_note_rc cmd=$pam_tp_fnk_cmd dry_ok=$pam_tp_fnk_dry_ok dry_rc=$pam_tp_fnk_dry_rc live_ok=$pam_tp_fnk_live_ok live_rc=$pam_tp_fnk_live_rc base=$pam_tp_fnk_base vs $pam_tp_fnk_v2_sum choices=$pam_tp_fnk_choices dry=$pam_tp_fnk_dry_out live=$pam_tp_fnk_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, GNOME-only (note_rc=$pam_tp_fnk_note_rc cmd=$pam_tp_fnk_cmd dry_ok=$pam_tp_fnk_dry_ok dry_rc=$pam_tp_fnk_dry_rc live_ok=$pam_tp_fnk_live_ok live_rc=$pam_tp_fnk_live_rc base=$pam_tp_fnk_base vs $pam_tp_fnk_v2_sum choices=$pam_tp_fnk_choices dry=$pam_tp_fnk_dry_out live=$pam_tp_fnk_live_out)"
 fi
 
 # (f3) Stale pam-keyring record on a non-GNOME --no-keyring setup (e.g. after a --no-keyring --autologin reinstall):
-# the pacnew hook offers the --no-keyring takeover variant whose preview and live runs preserve no_keyring=1
+# the preview the pacnew hook prints and its live equivalent preserve no_keyring=1
 # and leave no keyring rules or GNOME session-type block in login.
 reset_pam_tp_fixture
 printf 'gnome\n' >"$pam_tp_etc/lightxdm/pam-keyring"
@@ -1467,22 +1467,14 @@ pam_tp_f3_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
   PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
   GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
   sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_f3_note_rc=$?
-pam_tp_f3_kr_cmd=""
-pam_tp_f3_nk_cmd=""
-while IFS= read -r pam_tp_f3_line; do
-  if [[ "$pam_tp_f3_line" == *"with: lightxdm-install "* ]]; then
-    pam_tp_f3_cmd="${pam_tp_f3_line##*with: }"
-    if [[ "$pam_tp_f3_cmd" == *" --no-keyring "* ]]; then
-      pam_tp_f3_nk_cmd="$pam_tp_f3_cmd"
-    else
-      pam_tp_f3_kr_cmd="$pam_tp_f3_cmd"
-    fi
-  fi
-done <<<"$pam_tp_f3_note_out"
+pam_tp_f3_cmd=""
+if [[ "$pam_tp_f3_note_out" == *"with: lightxdm-install "* ]]; then
+  pam_tp_f3_cmd="${pam_tp_f3_note_out##*with: }"
+fi
 pam_tp_f3_preview_args=()
 pam_tp_f3_live_args=()
-if [[ "$pam_tp_f3_nk_cmd" == "lightxdm-install "* ]]; then
-  read -r -a pam_tp_f3_preview_args <<<"${pam_tp_f3_nk_cmd#lightxdm-install }" || true
+if [[ "$pam_tp_f3_cmd" == "lightxdm-install "* ]]; then
+  read -r -a pam_tp_f3_preview_args <<<"${pam_tp_f3_cmd#lightxdm-install }" || true
   for pam_tp_f3_arg in "${pam_tp_f3_preview_args[@]}"; do
     if [[ "$pam_tp_f3_arg" != --dry-run ]]; then
       pam_tp_f3_live_args+=("$pam_tp_f3_arg")
@@ -1532,16 +1524,15 @@ if [[ ${#pam_tp_f3_live_args[@]} -gt 0 ]]; then
   fi
 fi
 if [[ $pam_tp_f3_note_rc -eq 0 &&
-  "$pam_tp_f3_kr_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
-  "$pam_tp_f3_nk_cmd" == "lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+  "$pam_tp_f3_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_f3_dry_ok -eq 1 && $pam_tp_f3_live_ok -eq 1 ]]; then
-  pass "--pam-only --take-pacnew --no-keyring (from stale-record non-GNOME hook reminder) preserves no_keyring=1 and adds no keyring rules"
+  pass "--pam-only --take-pacnew (from stale-record non-GNOME hook reminder) preserves no_keyring=1 and adds no keyring rules"
 else
-  fail "--pam-only --take-pacnew --no-keyring stale-record non-GNOME (note_rc=$pam_tp_f3_note_rc kr_cmd=$pam_tp_f3_kr_cmd nk_cmd=$pam_tp_f3_nk_cmd dry_ok=$pam_tp_f3_dry_ok dry_rc=$pam_tp_f3_dry_rc live_ok=$pam_tp_f3_live_ok live_rc=$pam_tp_f3_live_rc base=$pam_tp_f3_base vs $pam_tp_f3_v2_sum choices=$pam_tp_f3_choices dry=$pam_tp_f3_dry_out live=$pam_tp_f3_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, stale-record non-GNOME (note_rc=$pam_tp_f3_note_rc cmd=$pam_tp_f3_cmd dry_ok=$pam_tp_f3_dry_ok dry_rc=$pam_tp_f3_dry_rc live_ok=$pam_tp_f3_live_ok live_rc=$pam_tp_f3_live_rc base=$pam_tp_f3_base vs $pam_tp_f3_v2_sum choices=$pam_tp_f3_choices dry=$pam_tp_f3_dry_out live=$pam_tp_f3_live_out)"
 fi
 
 # (f4) Stale pam-keyring record on a GNOME --no-keyring setup (both pam-keyring and gnome-session-type.conf exist):
-# the pacnew hook offers the --no-keyring takeover variant whose preview and live runs preserve no_keyring=1,
+# the preview the pacnew hook prints and its live equivalent preserve no_keyring=1,
 # restore the 4-line GNOME block, and add no keyring rules.
 reset_pam_tp_fixture
 cat >"$pam_tp_etc/pam.d/login" <<EOF
@@ -1571,22 +1562,14 @@ pam_tp_f4_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
   PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
   GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
   sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_f4_note_rc=$?
-pam_tp_f4_kr_cmd=""
-pam_tp_f4_nk_cmd=""
-while IFS= read -r pam_tp_f4_line; do
-  if [[ "$pam_tp_f4_line" == *"with: lightxdm-install "* ]]; then
-    pam_tp_f4_cmd="${pam_tp_f4_line##*with: }"
-    if [[ "$pam_tp_f4_cmd" == *" --no-keyring "* ]]; then
-      pam_tp_f4_nk_cmd="$pam_tp_f4_cmd"
-    else
-      pam_tp_f4_kr_cmd="$pam_tp_f4_cmd"
-    fi
-  fi
-done <<<"$pam_tp_f4_note_out"
+pam_tp_f4_cmd=""
+if [[ "$pam_tp_f4_note_out" == *"with: lightxdm-install "* ]]; then
+  pam_tp_f4_cmd="${pam_tp_f4_note_out##*with: }"
+fi
 pam_tp_f4_preview_args=()
 pam_tp_f4_live_args=()
-if [[ "$pam_tp_f4_nk_cmd" == "lightxdm-install "* ]]; then
-  read -r -a pam_tp_f4_preview_args <<<"${pam_tp_f4_nk_cmd#lightxdm-install }" || true
+if [[ "$pam_tp_f4_cmd" == "lightxdm-install "* ]]; then
+  read -r -a pam_tp_f4_preview_args <<<"${pam_tp_f4_cmd#lightxdm-install }" || true
   for pam_tp_f4_arg in "${pam_tp_f4_preview_args[@]}"; do
     if [[ "$pam_tp_f4_arg" != --dry-run ]]; then
       pam_tp_f4_live_args+=("$pam_tp_f4_arg")
@@ -1639,12 +1622,11 @@ if [[ ${#pam_tp_f4_live_args[@]} -gt 0 ]]; then
   fi
 fi
 if [[ $pam_tp_f4_note_rc -eq 0 &&
-  "$pam_tp_f4_kr_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
-  "$pam_tp_f4_nk_cmd" == "lightxdm-install --pam-only --take-pacnew --no-keyring --dry-run" &&
+  "$pam_tp_f4_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_f4_dry_ok -eq 1 && $pam_tp_f4_live_ok -eq 1 ]]; then
-  pass "--pam-only --take-pacnew --no-keyring (from stale-record GNOME hook reminder) preserves no_keyring=1, restores GNOME block, and adds no keyring rules"
+  pass "--pam-only --take-pacnew (from stale-record GNOME hook reminder) preserves no_keyring=1, restores GNOME block, and adds no keyring rules"
 else
-  fail "--pam-only --take-pacnew --no-keyring stale-record GNOME (note_rc=$pam_tp_f4_note_rc kr_cmd=$pam_tp_f4_kr_cmd nk_cmd=$pam_tp_f4_nk_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, stale-record GNOME (note_rc=$pam_tp_f4_note_rc cmd=$pam_tp_f4_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out)"
 fi
 
 # (f5) Keyring-enabled owner retains the existing takeover route from the record-present hook reminder.

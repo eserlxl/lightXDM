@@ -898,7 +898,7 @@ Options:
                     lightXDM's lines back and remove the .pacnew last, only when the login file differs
                     from its original backup (or recorded base) solely by lightXDM's lines; refuses with
                     a diff or reason otherwise (preview with --pam-only --take-pacnew --dry-run).
-                    Keyring unlock stays off when the saved choices of that desktop hold --no-keyring
+                    For the saved desktop, keyring unlock stays off while it is switched off
                     Verifies .pacnew against the owning package's mtree sha256 and keeps the previous login file at /etc/pam.d/login.lightxdm-pre-pacnew
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
                     stale-non-gnome in --json when a current-user GNOME block remains on a non-GNOME desktop), disabled
