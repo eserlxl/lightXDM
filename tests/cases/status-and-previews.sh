@@ -64,6 +64,7 @@ status_fresh_rc=$?
 set -e
 status_cmd_report=""
 if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
+  -n "$(find "$status_cmd_dir/fresh_home" -mindepth 1 -print -quit)" ||
   "$status_fresh_out" != *"Install choices: not recorded"* ||
   "$status_fresh_out" != *"TTY1 auto-start: not paused"* ||
   "$status_fresh_out" == *"TTY1 auto-start: active"* ||
@@ -78,7 +79,7 @@ if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" == *"PAM pacnew:"* ||
   "$status_fresh_out" == *"Unfinished install:"* ||
   "$status_fresh_out" == *"Reproduce with:"* ]]; then
-  status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), out=$status_fresh_out]"
+  status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), home=[$(ls -A "$status_cmd_dir/fresh_home")], out=$status_fresh_out]"
 fi
 
 # 1b) A symlinked ~/.config is never traversed, so the markers inside its target leave pause and journal unknown.
@@ -2441,7 +2442,8 @@ for js_args in "--status --json" "--json --status"; do
   )"
   empty_js_rc=$?
   set -e
-  if [[ $empty_js_rc -ne 0 || -s "$js_dir/empty.err" || -s "$STUB_LOG" ]] ||
+  if [[ $empty_js_rc -ne 0 || -s "$js_dir/empty.err" || -s "$STUB_LOG" ||
+    -n "$(find "$js_dir/home_empty" -mindepth 1 -print -quit)" ]] ||
     ! JSON_OUT="$empty_js_out" python3 - "$js_dir" <<'PY'
 import json, os, sys
 js_dir = sys.argv[1]
