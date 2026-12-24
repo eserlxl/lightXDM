@@ -1331,6 +1331,7 @@ printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    inclu
 cp "$lm_case/etc/pam.d/login" "$lm_case/etc/pam.d/login.lightxdm.bak"
 printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
 
+# "<arguments>|<part of the refusal>": the text where a later check of the fixture would refuse as well.
 for bad_lm in \
   "--login-mode" \
   "--login-mode bogus" \
@@ -1338,7 +1339,7 @@ for bad_lm in \
   "--login-mode autologin --de xfce" \
   "--login-mode autologin --keyring gnome" \
   "--login-mode autologin --no-keyring" \
-  "--login-mode password --keyring gnome --no-keyring" \
+  "--login-mode password --keyring gnome --no-keyring|--keyring cannot be combined with --no-keyring." \
   "--login-mode password --autologin" \
   "--login-mode password --password-login" \
   "--de xfce --dry-run --no-keyring --password-login --autologin" \
@@ -1356,12 +1357,13 @@ for bad_lm in \
   "--update --login-mode password" \
   "--login-mode password --de xfce --keyring gnome"; do
   : >"$lm_sudo_log"
+  IFS='|' read -r bad_lm bad_lm_want <<<"$bad_lm"
   read -r -a bad_lm_argv <<<"$bad_lm"
   set +e
   bad_lm_out="$(run_lm_cmd "${bad_lm_argv[@]}" 2>&1)"
   bad_lm_rc=$?
   set -e
-  if [[ $bad_lm_rc -eq 0 || -s "$lm_sudo_log" ]]; then
+  if [[ $bad_lm_rc -eq 0 || -s "$lm_sudo_log" || "$bad_lm_out" != *"$bad_lm_want"* ]]; then
     lm_ok=0
     lm_report+=" [bad_combo($bad_lm) rc=$bad_lm_rc sudo=$(cat "$lm_sudo_log") out=$bad_lm_out]"
   fi
@@ -4010,6 +4012,7 @@ run_sg_cmd() {
     bash "$REPO_ROOT/install.sh" "$@"
 }
 
+# "<arguments>|<part of the refusal>": the text where a later check of the fixture would refuse as well.
 for bad_sg in \
   "--setup-gpg" \
   "--setup-gpg bogus" \
@@ -4020,14 +4023,15 @@ for bad_sg in \
   "--setup-shell zsh --setup-gpg gnome" \
   "--pam-only --de i3 --setup-gpg gnome" \
   "--list-packages --de plasma --setup-gpg gnome" \
-  "--de i3 --setup-gpg remove" \
-  "--de i3 --no-keyring --setup-gpg auto"; do
+  "--de i3 --setup-gpg remove|--setup-gpg remove must be run standalone" \
+  "--de i3 --no-keyring --setup-gpg auto|--setup-gpg auto cannot be combined with --no-keyring"; do
+  IFS='|' read -r bad_sg bad_sg_want <<<"$bad_sg"
   read -r -a bad_sg_argv <<<"$bad_sg"
   set +e
   bad_sg_out="$(run_sg_cmd "${bad_sg_argv[@]}" 2>&1)"
   bad_sg_rc=$?
   set -e
-  if [[ $bad_sg_rc -eq 0 ]]; then
+  if [[ $bad_sg_rc -eq 0 || "$bad_sg_out" != *"$bad_sg_want"* ]]; then
     sg_ok=0
     sg_report+=" [bad_combo($bad_sg) rc=$bad_sg_rc out=$bad_sg_out]"
   fi
