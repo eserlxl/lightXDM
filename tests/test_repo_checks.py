@@ -1713,6 +1713,12 @@ lightXDM/
                     "uninstall.sh table lists 'gone_main', which is not defined there",
                 ),
                 (
+                    "script_extra_name_beside_nested_note",
+                    "| `main` | None |\n",
+                    "| `main` (with nested `_x`) / `gone_main` (with nested `_y`) | None |\n",
+                    "uninstall.sh table lists 'gone_main', which is not defined there",
+                ),
+                (
                     "script_table_gone",
                     "#### Functions in `uninstall.sh`",
                     "#### The rest of `uninstall.sh`",
@@ -1726,6 +1732,15 @@ lightXDM/
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(expected, proc.stderr)
                     self.assertEqual(proc.stderr.count("docs/development.md"), 1, proc.stderr)
+
+            # Both tables accept the note about nested helpers that the module tables use.
+            for script, row in (("install.sh", "| `run_login_mode` | None |"), ("uninstall.sh", "| `main` | None |")):
+                with self.subTest(case="script_nested_note", script=script):
+                    self.assertEqual(valid_doc.count(row), 1)
+                    noted = row.replace("` |", "` (with nested `_x`, `_y`) |")
+                    doc.write_text(valid_doc.replace(row, noted), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
 
             # Missing caller fails (even when parenthesized file qualifier stays behind).
             with self.subTest(case="missing_caller"):

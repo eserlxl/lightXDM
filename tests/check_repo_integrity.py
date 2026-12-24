@@ -123,6 +123,7 @@ SHELL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 CMD_PREFIX_KEYWORDS = {"!", "if", "elif", "while", "until", "then", "do", "else", "{", "time"}
 BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+NESTED_HELPERS_NOTE_RE = re.compile(r"\(with nested [^)]*\)")
 INDIRECT_MARKER_RE = re.compile(r"\((?:[^()]*,\s*)?indirect(?:\b[^()]*)?\)")
 TABLE_SEP_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
@@ -1450,8 +1451,12 @@ def _check_module_function_tables(
         if script not in module_tables:
             errors.append(f"{MODULE_DOCS_PATH} has no '#### Functions in `{script}`' section")
             continue
-        # One row may name several functions.
-        listed = {fn: line_no for line_no, col1, _ in module_tables[script] for fn in BACKTICK_SPAN_RE.findall(col1)}
+        # One row may name several functions; a nested helper is not defined at the top level.
+        listed = {
+            fn: line_no
+            for line_no, col1, _ in module_tables[script]
+            for fn in BACKTICK_SPAN_RE.findall(NESTED_HELPERS_NOTE_RE.sub("", col1))
+        }
         for fn, line_no in listed.items():
             if fn not in funcs_by_file.get(script, ()):
                 errors.append(f"{MODULE_DOCS_PATH}:{line_no}: {script} table lists '{fn}', which is not defined there")
