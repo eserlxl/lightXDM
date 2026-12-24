@@ -2256,7 +2256,7 @@ repair_install_pending_case() (
   local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
   local rc=0 out="" want_rec="" want_fix="" pending_before="" xinit_before=""
   local base_rec_dry="" base_fix_dry="" base_fix_healthy_dry="" base_rec_de_dry="" base_fix_de_dry=""
-  local base_rec_live="" base_fix_de_live="" unchanged_case=""
+  local base_rec_live="" base_fix_de_live="" unchanged_case="" switch_case="" saved_de="" pending_de="" lists_files="" launcher="" starts_de=""
   mkdir -p "$home/.config/lightxdm" "$home/.config/autostart" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$root/dm" "$bin"
   chmod 755 "$etc/lightxdm"
   ln -sf "$STUB_BIN/stat" "$bin/stat"
@@ -2327,6 +2327,11 @@ EOF
     printf '%s\n' "$n"
   }
 
+  # The note of --fix for saved desktop $1, unfinished desktop $2 and the options $3 that finish its install.
+  rip_fix_note() {
+    printf '%s\n' "=> Note: an install for de=$2 did not finish; --fix repairs the saved de=$1: it puts the files of de=$1 back where --fix --dry-run lists them, and otherwise leaves the launcher as it is, even one that starts de=$2; to put them back in any case: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL $3 $pending_note"
+  }
+
   run_rip() {
     rm -f -- "$sudo_log"
     rc=0
@@ -2391,7 +2396,7 @@ EOF
   pending_before="$(<"$pending")"
   xinit_before="$(sha256sum <"$home/.xinitrc")"
   want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
-  want_fix="=> Note: an install for de=i3 did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=i3; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+  want_fix="$(rip_fix_note xfce i3 "--de i3")"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2452,7 +2457,7 @@ EOF
   printf 'de=sway\nupdate=0\nstarted=1700000001\n' >"$pending"
   pending_before="$(<"$pending")"
   want_rec="=> Note: an install for de=sway did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
-  want_fix="=> Note: an install for de=sway did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=sway; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
+  want_fix="$(rip_fix_note xfce sway "--no-packages --de sway")"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2516,7 +2521,7 @@ EOF
     printf 'de=i3\nupdate=0\nstarted=1700000006\n' >"$pending"
     pending_before="$(<"$pending")"
     want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
-    want_fix="=> Note: an install for de=i3 did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=i3; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+    want_fix="$(rip_fix_note xfce i3 "--de i3")"
 
     reset_rip_home 1
     run_rip --recover
@@ -2558,6 +2563,41 @@ EOF
       echo "update=1 live --recover drifted (rc=$rc): out=[$out]"
       return 1
     fi
+
+    # 6. A switch stopped after the home files were copied: --fix does what its note and --fix --dry-run say. It leaves
+    #    only a launcher of the same kind (X11 or Wayland) in a home that needs no other repair.
+    mkdir -p "$root/sess/usr/bin" "$root/sess/usr/lib"
+    cp "$bin/i3" "$root/sess/usr/bin/startplasma-wayland"
+    cp "$bin/i3" "$root/sess/usr/lib/plasma-dbus-run-session-if-needed"
+    for switch_case in "xfce i3 0" "xfce plasma 1" "plasma xfce 1" "xfce i3 1 no-trigger"; do
+      read -r saved_de pending_de lists_files _ <<<"$switch_case"
+      reset_rip_home 0
+      printf 'de=%s\nno_packages=1\nno_keyring=1\n' "$saved_de" >"$choices"
+      printf 'de=%s\nupdate=0\nstarted=1700000008\n' "$pending_de" >"$pending"
+      launcher=.xinitrc
+      [[ "$pending_de" != plasma ]] || launcher=.wayland-session
+      cp "$REPO_ROOT/dotfiles/$launcher-$pending_de" "$home/$launcher"
+      chmod 755 "$home/$launcher"
+      [[ "$switch_case" != *no-trigger ]] || echo '# no trigger' >"$home/.bash_profile"
+      want_fix="$(rip_fix_note "$saved_de" "$pending_de" "--de $pending_de")"
+      SESSION_ROOT="$root/sess" run_rip --fix --dry-run
+      if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != "$want_fix"$'\n'* ||
+        ( $lists_files -eq 1 && "$out" != *"Recovering lightXDM home session for de=$saved_de (dry run"* ) ||
+        ( $lists_files -eq 0 && "$out" != *"Nothing to fix for de=$saved_de (dry run)"* ) ]]; then
+        echo "stopped switch [$switch_case] --fix --dry-run failed (rc=$rc): out=[$out]"
+        return 1
+      fi
+      SESSION_ROOT="$root/sess" run_rip --fix
+      starts_de="$saved_de" launcher=.xinitrc
+      [[ $lists_files -eq 1 ]] || starts_de="$pending_de"
+      [[ "$starts_de" != plasma ]] || launcher=.wayland-session
+      if [[ $rc -ne 1 || -e "$sudo_log" || "$out" != "$want_fix"$'\n'* ||
+        ( "$starts_de" != plasma && -e "$home/.wayland-session" ) ]] ||
+        ! cmp -s "$home/$launcher" "$REPO_ROOT/dotfiles/$launcher-$starts_de"; then
+        echo "stopped switch [$switch_case] live --fix failed (rc=$rc): out=[$out]"
+        return 1
+      fi
+    done
   fi
 )
 if rep_pending_out="$(repair_install_pending_case 2>&1)"; then
