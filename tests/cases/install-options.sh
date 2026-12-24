@@ -1054,12 +1054,25 @@ for old_block_case in "note|$bash_stub_dir|v110" "quiet|$bash_stub_dir|current" 
         [[ "$(cat "$old_block_home/.config/lightxdm/$old_block_name")" == "$old_block_value" ]] || old_block_rc="unset"
       fi
       if [[ $old_block_rc != 0 || $old_block_got != "$old_block_expect" ]] ||
-        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$CMD_INSTALL --update ("*"--dotfile-updates accept;"*"--recover)"* ) ]]; then
+        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$CMD_INSTALL --update ("*"--dotfile-updates accept;"*"--recover --de <id>; <id> is the installed desktop)"* ) ]]; then
         old_block_report+=" [$old_block_case --$old_block_name $old_block_args: rc=$old_block_rc out=$old_block_out]"
       fi
     done
   done
 done
+# Without saved install choices the command in the note, with the desktop filled in, gives a file that reads the setting.
+old_block_rec="$TMP_DIR/old_block_recover"
+mkdir -p "$old_block_rec"
+cp -- "$old_block_home/v110" "$old_block_rec/.bash_profile"
+old_block_out="$(old_block_home="$old_block_rec" old_block_set "$bash_stub_dir" --autostart-delay 5)" || old_block_report+=" [setting before --recover failed]"
+old_block_cmd="${old_block_out##*run instead: }"
+old_block_cmd="${old_block_cmd%%; <id> is*}"
+old_block_rc=0
+old_block_out="$(env -u SUDO_USER HOME="$old_block_rec" USER=testuser PATH="$bash_stub_dir:$sudo_hard_fail_dir:$PATH" \
+  bash -c "${old_block_cmd//<id>/i3}" 2>&1 </dev/null)" || old_block_rc=$?
+if [[ $old_block_rc -ne 0 || "$old_block_cmd" != *" --recover --de <id>" ]] || ! grep -Fq autostart-delay "$old_block_rec/.bash_profile"; then
+  old_block_report+=" [printed command: $old_block_cmd: rc=$old_block_rc out=$old_block_out]"
+fi
 set +e
 HOME="$old_block_home" USER=testuser run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" --no-packages --de i3 >/dev/null 2>&1
 set -e
