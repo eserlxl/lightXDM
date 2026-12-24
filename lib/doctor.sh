@@ -1556,7 +1556,7 @@ doctor_check_pam() {
     case "$pam_record" in
       gnome | kwallet)
         [[ $second -eq 0 ]] || builtin_backend="$pam_record"
-        # A --no-keyring install leaves the record behind; as in saved_install_args, it asks for no lines then.
+        # A --no-keyring install keeps the record while keyring lines stay; as in saved_install_args, it asks for no lines then.
         if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
           :
         elif [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then

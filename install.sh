@@ -180,7 +180,7 @@ preview_pam_only() {
     fi
   fi
   if [[ $no_keyring -eq 1 ]]; then
-    printf 'PAM keyring: skipped (--no-keyring)\n'
+    skip_keyring_pam 1
   else
     configure_pam "$de" 1 "$keyring" || return 1
   fi
@@ -247,7 +247,7 @@ preview_install() {
   if [[ "$install_login" == --password-login ]]; then
     configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 1 || return 1
   elif [[ $no_keyring -eq 1 ]]; then
-    printf 'PAM keyring: skipped (--no-keyring)\n'
+    skip_keyring_pam 1
   else
     configure_pam "$de" 1 "$keyring" || return 1
   fi
@@ -1683,7 +1683,7 @@ apply_install() {
       configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
       completed_steps+=("$install_step")
     elif [[ $no_keyring -eq 1 ]]; then
-      log "Skipping keyring PAM configuration (--no-keyring)."
+      skip_keyring_pam 0
     else
       install_step="configure_pam"
       configure_pam "$de" 0 "$keyring"
@@ -2763,7 +2763,7 @@ install_main() {
       UPDATE_LOGIN_SUM="$pacnew_sum"
     fi
     if [[ $no_keyring -eq 1 ]]; then
-      log "Skipping keyring PAM configuration (--no-keyring)."
+      skip_keyring_pam 0
     else
       configure_pam "$de" 0 "$keyring"
       update_install_choices_keyring "$keyring" 0 "$de" || return 1

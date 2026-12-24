@@ -1205,6 +1205,40 @@ keyring_record_absent() {
   ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
 }
 
+# Say that --no-keyring leaves the keyring lines of $LOGIN_FILE alone ($1 == 1 for a preview). While lightXDM's record
+# exists, name the lines that stay, or drop the record of lines that are gone: --doctor of a second account trusts it.
+skip_keyring_pam() {
+  local preview="$1" login_content rc=0 note
+  if [[ $preview -eq 1 ]]; then
+    printf 'PAM keyring: skipped (--no-keyring)\n'
+  else
+    log "Skipping keyring PAM configuration (--no-keyring)."
+  fi
+  [[ -f "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" && ! -L "$(dirname -- "$PAM_KEYRING_STATE")" ]] || return 0
+  # --update passes --no-keyring for one run when the user's edits lost the lines (saved_install_args). While the saved
+  # choice has keyring unlock on, --doctor and --fix need the record to notice that.
+  [[ "${UPDATE_RUN:-0}" != 1 || -n "$(keyring_off_opt)" ]] || return 0
+  login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 0
+  pam_has_keyring_rule <<<"$login_content" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    note="The keyring lines in $LOGIN_FILE stay active; to remove the ones lightXDM added, run: sudo $(script_cmd uninstall.sh) --keyring-only"
+    if [[ $preview -eq 1 ]]; then
+      printf '  note: %s\n' "$note"
+    # enable-autologin.sh names the lines and this command itself, at the end of an --autologin run.
+    elif [[ "${install_login:-}" != --autologin ]]; then
+      log "$note"
+    fi
+  elif [[ $rc -eq 1 && $preview -eq 1 ]]; then
+    printf '  remove record: %s (no keyring lines in the login file)\n' "$PAM_KEYRING_STATE"
+  elif [[ $rc -eq 1 ]]; then
+    if sudo rm -f -- "$PAM_KEYRING_STATE"; then
+      log "Removed the keyring record $PAM_KEYRING_STATE: $LOGIN_FILE has no keyring lines."
+    else
+      log "WARNING: Could not remove $PAM_KEYRING_STATE."
+    fi
+  fi
+}
+
 # Look up the packaged sha256 digest for $LOGIN_FILE from pacman's local mtree database.
 # Sets PACKAGED_LOGIN_SHA256 and PACKAGED_LOGIN_MTREE on success (return 0), or
 # PACKAGED_LOGIN_REASON on failure (return 1). Reads world-readable files without sudo.

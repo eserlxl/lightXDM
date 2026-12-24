@@ -1453,7 +1453,7 @@ fi
 
 # (f3) Stale pam-keyring record on a non-GNOME --no-keyring setup (e.g. after a --no-keyring --autologin reinstall):
 # the preview the pacnew hook prints and its live equivalent preserve no_keyring=1
-# and leave no keyring rules or GNOME session-type block in login.
+# and leave no keyring rules or GNOME session-type block in login. The live run drops the stale record.
 reset_pam_tp_fixture
 printf 'gnome\n' >"$pam_tp_etc/lightxdm/pam-keyring"
 rm -f -- "$pam_tp_etc/lightxdm/gnome-session-type.conf"
@@ -1490,7 +1490,8 @@ if [[ ${#pam_tp_f3_preview_args[@]} -gt 0 ]]; then
   if [[ $pam_tp_f3_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
     "$pam_tp_f3_dry_out" == *"Desktop: xfce (--pam-only:"* &&
     "$pam_tp_f3_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
-    "$pam_tp_f3_dry_out" == *"PAM keyring: skipped (--no-keyring)"* &&
+    "$pam_tp_f3_dry_out" == *$'\n'"PAM keyring: skipped (--no-keyring)"$'\n'"  remove record: $pam_tp_etc/lightxdm/pam-keyring (no keyring lines in the login file)"$'\n'* &&
+    -e "$pam_tp_etc/lightxdm/pam-keyring" &&
     "$pam_tp_f3_dry_out" != *"pam_gnome_keyring.so"* &&
     "$pam_tp_f3_dry_out" != *"pam_kwallet5.so"* &&
     "$pam_tp_f3_dry_out" != *"$GNOME_PAM_MARKER"* &&
@@ -1516,6 +1517,8 @@ if [[ ${#pam_tp_f3_live_args[@]} -gt 0 ]]; then
   if [[ $pam_tp_f3_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
     "$pam_tp_f3_base" == "$pam_tp_f3_v2_sum" &&
     ! -e "$pam_tp_etc/lightxdm/gnome-session-type.conf" &&
+    ! -e "$pam_tp_etc/lightxdm/pam-keyring" &&
+    "$pam_tp_f3_live_out" == *"=> Removed the keyring record $pam_tp_etc/lightxdm/pam-keyring: $pam_tp_etc/pam.d/login has no keyring lines."* &&
     "$pam_tp_f3_choices" == $'de=xfce\nno_packages=1\nno_keyring=1' ]] &&
     cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/f3_login_orig" &&
     cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f3_v2" &&
@@ -1533,7 +1536,8 @@ fi
 
 # (f4) Stale pam-keyring record on a GNOME --no-keyring setup (both pam-keyring and gnome-session-type.conf exist):
 # the preview the pacnew hook prints and its live equivalent preserve no_keyring=1,
-# restore the 4-line GNOME block, and add no keyring rules.
+# restore the 4-line GNOME block, and add no keyring rules. The live run drops the stale record, so --doctor of a second
+# account misses no keyring lines.
 reset_pam_tp_fixture
 cat >"$pam_tp_etc/pam.d/login" <<EOF
 #%PAM-1.0
@@ -1585,7 +1589,8 @@ if [[ ${#pam_tp_f4_preview_args[@]} -gt 0 ]]; then
   if [[ $pam_tp_f4_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
     "$pam_tp_f4_dry_out" == *"Desktop: gnome (--pam-only:"* &&
     "$pam_tp_f4_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
-    "$pam_tp_f4_dry_out" == *"PAM keyring: skipped (--no-keyring)"* &&
+    "$pam_tp_f4_dry_out" == *$'\n'"PAM keyring: skipped (--no-keyring)"$'\n'"  remove record: $pam_tp_etc/lightxdm/pam-keyring (no keyring lines in the login file)"$'\n'* &&
+    -e "$pam_tp_etc/lightxdm/pam-keyring" &&
     "$pam_tp_f4_dry_out" == *"$GNOME_PAM_MARKER"* &&
     "$pam_tp_f4_dry_out" != *"pam_gnome_keyring.so"* &&
     "$pam_tp_f4_dry_out" != *"pam_kwallet5.so"* &&
@@ -1610,6 +1615,8 @@ if [[ ${#pam_tp_f4_live_args[@]} -gt 0 ]]; then
   if [[ $pam_tp_f4_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
     "$pam_tp_f4_base" == "$pam_tp_f4_v2_sum" &&
     -f "$pam_tp_etc/lightxdm/gnome-session-type.conf" &&
+    ! -e "$pam_tp_etc/lightxdm/pam-keyring" &&
+    "$pam_tp_f4_live_out" == *"=> Removed the keyring record $pam_tp_etc/lightxdm/pam-keyring: $pam_tp_etc/pam.d/login has no keyring lines."* &&
     "$pam_tp_f4_choices" == $'de=gnome\nno_packages=1\nno_keyring=1' ]] &&
     cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/f4_login_orig" &&
     grep -Fq -- '# updated util-linux v2' "$pam_tp_etc/pam.d/login" &&
@@ -1621,12 +1628,16 @@ if [[ ${#pam_tp_f4_live_args[@]} -gt 0 ]]; then
     pam_tp_f4_live_ok=1
   fi
 fi
+printf '54321\n' >"$pam_tp_etc/lightxdm/owner-uid"
+rm -f -- "$pam_tp_state/lightxdm/install-choices"
+pam_tp_f4_doctor="$(run_pam_tp_install --doctor 2>&1 || true)"
+[[ "$pam_tp_f4_doctor" == *"Machine login owner: UID 54321."* && "$pam_tp_f4_doctor" != *"keyring lines missing"* ]] || pam_tp_f4_live_ok=0
 if [[ $pam_tp_f4_note_rc -eq 0 &&
   "$pam_tp_f4_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_f4_dry_ok -eq 1 && $pam_tp_f4_live_ok -eq 1 ]]; then
   pass "--pam-only --take-pacnew (from stale-record GNOME hook reminder) preserves no_keyring=1, restores GNOME block, and adds no keyring rules"
 else
-  fail "--pam-only --take-pacnew without keyring unlock, stale-record GNOME (note_rc=$pam_tp_f4_note_rc cmd=$pam_tp_f4_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, stale-record GNOME (note_rc=$pam_tp_f4_note_rc cmd=$pam_tp_f4_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out doctor=$pam_tp_f4_doctor)"
 fi
 
 # (f5) Keyring-enabled owner retains the existing takeover route from the record-present hook reminder.
@@ -1793,6 +1804,84 @@ if [[ -z "$pam_tp_f6_report" ]]; then
   pass "--pam-only --take-pacnew keeps keyring unlock off for the saved desktop while it is off, and only then"
 else
   fail "--pam-only --take-pacnew while keyring unlock is off or on:$pam_tp_f6_report"
+fi
+
+# (f7) --no-keyring touches no keyring line in the login file. While lightXDM's record exists, a run and its preview name
+# the lines that stay, or drop the record of lines that are gone; without a record they say and do nothing more.
+pam_tp_f7_report=""
+pam_tp_f7_login="$pam_tp_etc/pam.d/login"
+pam_tp_f7_rec="$pam_tp_etc/lightxdm/pam-keyring"
+pam_tp_f7_kwallet="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION"
+pam_tp_f7_stay="The keyring lines in $pam_tp_f7_login stay active; to remove the ones lightXDM added, run: sudo $CMD_UNINSTALL --keyring-only"
+pam_tp_f7_gone="Removed the keyring record $pam_tp_f7_rec: $pam_tp_f7_login has no keyring lines."
+# Each row: name|options of the run|record (none, link or present)|keyring lines|what follows (stay, gone or nothing)
+for pam_tp_f7_row in "switch|--no-packages --de gnome|present|yes|stay" "switch, --pam-only|--pam-only --de gnome|present|yes|stay" \
+  "lines gone|--no-packages --de xfce|present|no|gone" "lines gone, --pam-only|--pam-only --de xfce|present|no|gone" \
+  "own lines|--no-packages --de xfce|none|yes|" "own lines, --pam-only|--pam-only --de xfce|none|yes|" \
+  "nothing left|--pam-only --de xfce|none|no|" "linked record|--pam-only --de xfce|link|no|"; do
+  IFS='|' read -r pam_tp_f7_case pam_tp_f7_opts pam_tp_f7_record pam_tp_f7_lines pam_tp_f7_then <<<"$pam_tp_f7_row"
+  read -r -a pam_tp_f7_args <<<"--no-keyring $pam_tp_f7_opts"
+  reset_pam_tp_fixture
+  cp -- "$pam_tp_f7_login.lightxdm.bak" "$pam_tp_f7_login"
+  [[ "$pam_tp_f7_lines" == no ]] || printf '%s\n' "$pam_tp_f7_kwallet" >>"$pam_tp_f7_login"
+  case "$pam_tp_f7_record" in
+    present) printf 'kwallet\n' >"$pam_tp_f7_rec" ;;
+    link)
+      printf 'kwallet\n' >"$pam_tp_dir/f7_linked"
+      ln -s -- "$pam_tp_dir/f7_linked" "$pam_tp_f7_rec"
+      ;;
+  esac
+  cp -- "$pam_tp_f7_login" "$pam_tp_dir/f7_login"
+  pam_tp_f7_rc=0
+  pam_tp_f7_dry="$(run_pam_tp_install "${pam_tp_f7_args[@]}" --dry-run 2>&1)" || pam_tp_f7_rc=$?
+  [[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_f7_rc+=", preview used sudo"
+  cmp -s -- "$pam_tp_f7_login" "$pam_tp_dir/f7_login" || pam_tp_f7_rc+=", preview changed the login file"
+  [[ "$pam_tp_f7_record" == none || -e "$pam_tp_f7_rec" ]] || pam_tp_f7_rc+=", preview removed the record"
+  pam_tp_f7_out="$(run_pam_tp_install "${pam_tp_f7_args[@]}" 2>&1)" || pam_tp_f7_rc+=", live $?"
+  pam_tp_f7_dry_want=$'\nPAM keyring: skipped (--no-keyring)\n'
+  pam_tp_f7_want=$'\n=> Skipping keyring PAM configuration (--no-keyring).\n'
+  case "$pam_tp_f7_then" in
+    stay)
+      pam_tp_f7_dry_want+="  note: $pam_tp_f7_stay"$'\n'
+      pam_tp_f7_want+="=> $pam_tp_f7_stay"$'\n'
+      ;;
+    gone)
+      pam_tp_f7_dry_want+="  remove record: $pam_tp_f7_rec (no keyring lines in the login file)"$'\n'
+      pam_tp_f7_want+="=> $pam_tp_f7_gone"$'\n'
+      ;;
+    *)
+      [[ "$pam_tp_f7_dry$pam_tp_f7_out" != *"stay active"* && "$pam_tp_f7_dry$pam_tp_f7_out" != *"$pam_tp_f7_rec"* ]] ||
+        pam_tp_f7_rc+=", more than the present text"
+      ;;
+  esac
+  [[ $'\n'"$pam_tp_f7_dry"$'\n' == *"$pam_tp_f7_dry_want"* && $'\n'"$pam_tp_f7_out"$'\n' == *"$pam_tp_f7_want"* ]] ||
+    pam_tp_f7_rc+=", wrong message"
+  [[ "$pam_tp_f7_then" == gone ]] || ! grep -Fq -- "$pam_tp_f7_rec" "$pam_tp_sudo_log" || pam_tp_f7_rc+=", needless sudo"
+  case "$pam_tp_f7_record$pam_tp_f7_then" in
+    presentgone | none) [[ ! -e "$pam_tp_f7_rec" ]] || pam_tp_f7_rc+=", record kept" ;;
+    *) [[ "$(cat -- "$pam_tp_f7_rec" 2>&1)" == kwallet ]] || pam_tp_f7_rc+=", record lost" ;;
+  esac
+  [[ "$(grep -E 'pam_(gnome_keyring|kwallet5)[.]so' "$pam_tp_f7_login" || true)" == "$(grep -E 'pam_(gnome_keyring|kwallet5)[.]so' "$pam_tp_dir/f7_login" || true)" ]] ||
+    pam_tp_f7_rc+=", keyring lines changed"
+  if [[ "$pam_tp_f7_rc" != 0 ]]; then
+    pam_tp_f7_report+=" [$pam_tp_f7_case: rc=$pam_tp_f7_rc dry=$pam_tp_f7_dry live=$pam_tp_f7_out sudo=$(cat -- "$pam_tp_sudo_log" 2>&1 || true)]"
+  fi
+done
+# A takeover that fails after it dropped the record puts the record back.
+reset_pam_tp_fixture
+printf 'gnome\n' >"$pam_tp_f7_rec"
+cp -- "$pam_tp_f7_login" "$pam_tp_dir/f7_login"
+pam_tp_f7_rc=0
+pam_tp_f7_out="$(PAM_TP_SUDO_FAIL="mv *pam-login-base" run_pam_tp_install --pam-only --take-pacnew --no-keyring --de xfce 2>&1)" || pam_tp_f7_rc=$?
+if [[ $pam_tp_f7_rc -ne 1 || $'\n'"$pam_tp_f7_out"$'\n' != *$'\n'"=> $pam_tp_f7_gone"$'\n'* ||
+  "$pam_tp_f7_out" != *"ERROR: --take-pacnew stopped after replacing $pam_tp_f7_login; restored it from "* ||
+  "$(cat -- "$pam_tp_f7_rec" 2>&1)" != gnome || ! -e "$pam_tp_f7_login.pacnew" ]] || ! cmp -s -- "$pam_tp_f7_login" "$pam_tp_dir/f7_login"; then
+  pam_tp_f7_report+=" [failed takeover: rc=$pam_tp_f7_rc record=$(cat -- "$pam_tp_f7_rec" 2>&1 || true) live=$pam_tp_f7_out]"
+fi
+if [[ -z "$pam_tp_f7_report" ]]; then
+  pass "--no-keyring names the keyring lines that stay, drops the record of lines that are gone, and leaves lines without a record alone"
+else
+  fail "--no-keyring with keyring lines or a keyring record:$pam_tp_f7_report"
 fi
 
 # (g) .pacnew sha256 differs from packaged mtree digest: refuses live and in --dry-run, files byte-identical, no rollback copy

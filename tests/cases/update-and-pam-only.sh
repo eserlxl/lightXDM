@@ -248,9 +248,23 @@ set -e
 if [[ $status -ne 0 || "$output" != *"Updating with the saved choices: --de i3 --no-packages --no-keyring --dry-run"* ||
   "$output" != *"of lightXDM's gnome keyring lines are not in $update_login (removed or commented out), which has your own edits"* ||
   "$output" != *"$CMD_INSTALL --pam-only --de i3, or turn keyring unlock off"* ||
-  "$output" != *"PAM keyring: skipped (--no-keyring)"* ]]; then
+  "$output" != *"PAM keyring: skipped (--no-keyring)"* || "$output" == *"remove record"* ]]; then
   record_ok=0
   record_report+=" [gnome record, hand-edited file without lines: status=$status, output=$output]"
+fi
+# The saved choice still has keyring unlock on, so a real --update keeps the record: --doctor names the missing lines.
+set +e
+output="$(STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$update_login [modified]" PATH="$sudo_pw_dir:$PATH" \
+  update_run "$update_home" --update)"
+status=$?
+doctor_out="$(update_run "$update_home" --doctor)"
+record_now="$(cat "$update_record" 2>&1)"
+set -e
+if [[ $status -ne 0 || "$output" != *"--de i3 --no-packages --no-keyring"* || "$output" == *"keyring record"* ||
+  "$record_now" != gnome ||
+  "$doctor_out" != *"PAM keyring: FAIL (recorded gnome keyring lines missing from $update_login"* ]]; then
+  record_ok=0
+  record_report+=" [--update over a hand-edited file without lines: status=$status, record=$record_now, output=$output, doctor=$doctor_out]"
 fi
 printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >"$update_login"
 set +e
@@ -1001,9 +1015,9 @@ if [[ "$nk_upd_out" != *"Updating with the saved choices: --de xfce --no-keyring
   [[ -e "$nk_upd_record" ]]; then
   pkg_report+=" [nk update with user pam_gnome_keyring: out=$nk_upd_out log=$(cat "$nk_upd_log") choices=$(cat "$nk_upd_choices" 2>&1)]"
 fi
-# A keyring install followed by an explicit --no-keyring --autologin reinstall leaves the old pam-keyring
-# record in place, yet --update still passes --no-keyring, installs no keyring package, and restores no
-# keyring lines after a .pacnew merge replaces the login file.
+# A keyring install followed by an explicit --no-keyring --autologin reinstall leaves the keyring lines and their
+# record in place, which enable-autologin.sh alone names. After a .pacnew merge replaces the login file, --update still
+# passes --no-keyring, installs no keyring package, restores no keyring lines and drops the record of the lines.
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$nk_upd_login"
 rm -f -- "$nk_upd_login.lightxdm.bak" "$nk_upd_record" "$nk_upd_dir/pam-login-base"
 nk_kr_out="$(nk_upd_run --de xfce)" || pkg_report+=" [kr install before autologin reinstall failed: $nk_kr_out]"
@@ -1012,13 +1026,15 @@ if [[ "$(cat "$nk_upd_record" 2>/dev/null)" != "gnome" ]] ||
   ! grep -Fxq -- 'no_keyring=1' "$nk_upd_choices" ||
   grep -q -- '^keyring=' "$nk_upd_choices" ||
   grep -Fq -- 'gnome-keyring' "$nk_upd_choices" ||
+  [[ "$nk_reinst_out" != *"Skipping keyring PAM configuration (--no-keyring)."* || "$nk_reinst_out" == *"stay active"* ]] ||
   ! grep -Fxq -- 'enable_autologin tester' "$nk_upd_log"; then
-  pkg_report+=" [nk autologin reinstall state: rec=$(cat "$nk_upd_record" 2>&1) choices=$(cat "$nk_upd_choices" 2>&1) log=$(cat "$nk_upd_log")]"
+  pkg_report+=" [nk autologin reinstall state: out=$nk_reinst_out rec=$(cat "$nk_upd_record" 2>&1) choices=$(cat "$nk_upd_choices" 2>&1) log=$(cat "$nk_upd_log")]"
 fi
 printf '%s\n' '#%PAM-1.0' '# stock login stack after a .pacnew merge' 'auth       include      system-local-login' 'session    include      system-local-login' >"$nk_upd_login"
 nk_reinst_upd_out="$(STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$nk_upd_login [unmodified]" \
   STUB_PACMAN_MISSING="gnome-keyring" nk_upd_run --update)" || pkg_report+=" [nk autologin update failed: $nk_reinst_upd_out]"
-if [[ "$nk_reinst_upd_out" != *"Updating with the saved choices: --de xfce --no-keyring"* ]] ||
+if [[ "$nk_reinst_upd_out" != *"Updating with the saved choices: --de xfce --no-keyring"* || -e "$nk_upd_record" ||
+  $'\n'"$nk_reinst_upd_out"$'\n' != *$'\n'"=> Removed the keyring record $nk_upd_record: $nk_upd_login has no keyring lines."$'\n'* ]] ||
   grep -Fq -- 'gnome-keyring' "$nk_upd_log" ||
   grep -Fq -- 'gnome-keyring' "$nk_upd_choices" ||
   ! grep -Fxq -- 'no_keyring=1' "$nk_upd_choices" ||
