@@ -80,8 +80,8 @@ check_pacnew_rollback_copy() {
 
 # --pam-only --take-pacnew progress, global because the EXIT trap runs after install_main's locals are gone:
 # 1 this run's rollback copy may stand at its path, 2 $LOGIN_FILE may hold the .pacnew, 3 only the .pacnew removal is left.
-# TAKE_PACNEW_KEYRING is the run's own --no-keyring, for the command a stopped run names.
-TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_STAGED="" TAKE_PACNEW_PREV="" TAKE_PACNEW_KEYRING=""
+# TAKE_PACNEW_ARGS is the run's own desktop and keyring choice, for the command a stopped run names.
+TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_STAGED="" TAKE_PACNEW_PREV="" TAKE_PACNEW_ARGS=""
 TAKE_PACNEW_RECORDS=("$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST")
 
 # Undo a --take-pacnew run up to TAKE_PACNEW_STAGE: from stage 2 put the rollback copy back at $LOGIN_FILE, then
@@ -141,7 +141,7 @@ take_pacnew_exit() {
   trap '' HUP INT TERM
   if [[ $TAKE_PACNEW_STAGE -eq 2 ]]; then
     if take_pacnew_restore; then
-      log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE; restored it from $rollback_copy and kept ${LOGIN_FILE}.pacnew. Fix the error above, then run $(script_cmd install.sh) --pam-only --take-pacnew$TAKE_PACNEW_KEYRING again."
+      log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE; restored it from $rollback_copy and kept ${LOGIN_FILE}.pacnew. Fix the error above, then run $(script_cmd install.sh) $TAKE_PACNEW_ARGS --take-pacnew again."
     else
       log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE, and restoring it from $rollback_copy failed; ${LOGIN_FILE}.pacnew and $rollback_copy were kept."
       take_pacnew_keep_prev
@@ -2626,7 +2626,7 @@ install_main() {
       check_install_pam_state_target "$PAM_LOGIN_BASE_STATE" || return 1
       check_install_login_paths "$de" "$no_keyring" "$install_login" "$real_user" "$keyring" || exit 1
       check_pacnew_rollback_copy 1 || return 1
-      [[ $no_keyring -eq 0 ]] || TAKE_PACNEW_KEYRING=" --no-keyring"
+      TAKE_PACNEW_ARGS="$(pam_restore_hint "$de" "$keyring")"
       TAKE_PACNEW_TMP="$(mktemp -d)" || return 1
       trap take_pacnew_exit EXIT
       trap 'exit 1' HUP INT TERM

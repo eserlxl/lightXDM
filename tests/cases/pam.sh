@@ -2244,43 +2244,62 @@ else
   fail "--pam-only --take-pacnew failed-step rollback ($pam_tp_o_report)"
 fi
 
-# (o2) The command a stopped takeover names has --no-keyring whenever the stopped run had it, and ends well as printed.
+# (o2) The command a stopped takeover names has the desktop and the keyring choice of the stopped run, whatever the saved
+# choices say, and typed as printed it ends with the login file and GNOME's session type of a run that nothing stopped.
 pam_tp_o2_report=""
-for pam_tp_o2_case in "saved no-keyring" "unsaved no-keyring" "unsaved keyring"; do
-  reset_pam_tp_fixture
-  mkdir -p "$pam_tp_state/lightxdm"
-  pam_tp_o2_choices=$'de=i3\nno_packages=1'
-  [[ "$pam_tp_o2_case" != saved* ]] || pam_tp_o2_choices+=$'\nno_keyring=1'
-  printf '%s\n' "$pam_tp_o2_choices" >"$pam_tp_state/lightxdm/install-choices"
-  pam_tp_o2_args=(--pam-only --take-pacnew)
-  [[ "$pam_tp_o2_case" != *no-keyring ]] || pam_tp_o2_args+=(--no-keyring)
-  rm -f -- "$pam_tp_dir/o2_mark"
+pam_tp_o2_take() { # the exit status and the output go to pam_tp_o2_rc and pam_tp_o2_out
   pam_tp_o2_rc=0
   # shellcheck disable=SC2016  # the bash -c body expands in the child shell
-  pam_tp_o2_out="$(run_pam_tp_env env PAM_TP_FAIL=one-signal PAM_TP_MARK="$pam_tp_dir/o2_mark" bash -c '
+  pam_tp_o2_out="$(run_pam_tp_env env PAM_TP_FAIL="$1" PAM_TP_MARK="$pam_tp_dir/o2_mark" bash -c '
     export PAM_TP_INSTALLER=$$
     exec bash "$@"
-  ' _ "$REPO_ROOT/install.sh" "${pam_tp_o2_args[@]}" </dev/null 2>&1)" || pam_tp_o2_rc=$?
-  if [[ $pam_tp_o2_rc -ne 1 || "$pam_tp_o2_out" != *"Fix the error above, then run $CMD_INSTALL ${pam_tp_o2_args[*]} again."* ]]; then
+  ' _ "$REPO_ROOT/install.sh" "${@:2}" </dev/null 2>&1)" || pam_tp_o2_rc=$?
+}
+# Each row: name|saved choices|options of the run|options of the named command|backend whose lines the login file ends with
+for pam_tp_o2_row in "saved no-keyring|de=i3 no_packages=1 no_keyring=1|--no-keyring|--de i3 --no-keyring|" \
+  "unsaved no-keyring|de=i3 no_packages=1|--no-keyring|--de i3 --no-keyring|" "unsaved keyring|de=i3 no_packages=1||--de i3|gnome" \
+  "other desktop|de=i3 no_packages=1|--de plasma|--de plasma|kwallet" "GNOME, no saved choices||--de gnome --no-keyring|--de gnome --no-keyring|" \
+  "custom desktop|de=i3 no_packages=1|--de my-wm --keyring kwallet|--de my-wm --keyring kwallet|kwallet" \
+  "saved custom desktop|de=my-wm no_packages=1 keyring=kwallet||--de my-wm --keyring kwallet|kwallet"; do
+  IFS='|' read -r pam_tp_o2_case pam_tp_o2_choices pam_tp_o2_opts pam_tp_o2_named pam_tp_o2_backend <<<"$pam_tp_o2_row"
+  read -r -a pam_tp_o2_args <<<"--pam-only --take-pacnew $pam_tp_o2_opts"
+  for pam_tp_o2_fail in "" one-signal; do
+    reset_pam_tp_fixture
+    mkdir -p "$pam_tp_state/lightxdm" "$pam_tp_home/.config/lightxdm"
+    printf 'exec my-wm\n' >"$pam_tp_home/.config/lightxdm/.xinitrc-my-wm"
+    [[ -z "$pam_tp_o2_choices" ]] || tr ' ' '\n' <<<"$pam_tp_o2_choices" >"$pam_tp_state/lightxdm/install-choices"
+    rm -f -- "$pam_tp_dir/o2_mark"
+    pam_tp_o2_take "$pam_tp_o2_fail" "${pam_tp_o2_args[@]}"
+    if [[ -z "$pam_tp_o2_fail" ]]; then
+      [[ $pam_tp_o2_rc -eq 0 ]] || pam_tp_o2_report+=" [$pam_tp_o2_case, not stopped: rc=$pam_tp_o2_rc out=$pam_tp_o2_out]"
+      cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/o2_login"
+    fi
+  done
+  if [[ $pam_tp_o2_rc -ne 1 || "$pam_tp_o2_out" != *"Fix the error above, then run $CMD_INSTALL --pam-only $pam_tp_o2_named --take-pacnew again."* ]]; then
     pam_tp_o2_report+=" [$pam_tp_o2_case: rc=$pam_tp_o2_rc out=$pam_tp_o2_out]"
     continue
   fi
   pam_tp_o2_cmd="${pam_tp_o2_out##*"then run $CMD_INSTALL "}"
   read -r -a pam_tp_o2_args <<<"${pam_tp_o2_cmd%% again.*}"
-  pam_tp_o2_rc=0
-  pam_tp_o2_out="$(run_pam_tp_install "${pam_tp_o2_args[@]}" </dev/null 2>&1)" || pam_tp_o2_rc=$?
-  pam_tp_o2_lines="$(grep pam_gnome_keyring "$pam_tp_etc/pam.d/login")" || true
-  pam_tp_o2_want="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION"
-  if [[ "$pam_tp_o2_case" == *no-keyring ]]; then
-    pam_tp_o2_want=""
-    [[ "$(<"$pam_tp_state/lightxdm/install-choices")" == "$pam_tp_o2_choices" ]] || pam_tp_o2_rc="$pam_tp_o2_rc, choices changed"
-  fi
-  if [[ "$pam_tp_o2_rc" != 0 || "$pam_tp_o2_lines" != "$pam_tp_o2_want" || -e "$pam_tp_etc/pam.d/login.pacnew" ]]; then
+  pam_tp_o2_take "" "${pam_tp_o2_args[@]}"
+  case "$pam_tp_o2_backend" in
+    gnome) pam_tp_o2_want="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION" ;;
+    kwallet) pam_tp_o2_want="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" ;;
+    *)
+      pam_tp_o2_want=""
+      [[ -z "$pam_tp_o2_choices" || "$(<"$pam_tp_state/lightxdm/install-choices")" == "${pam_tp_o2_choices// /$'\n'}" ]] ||
+        pam_tp_o2_rc="$pam_tp_o2_rc, choices changed"
+      ;;
+  esac
+  pam_tp_o2_lines="$(grep -E 'pam_gnome_keyring|pam_kwallet5' "$pam_tp_etc/pam.d/login")" || true
+  [[ "$pam_tp_o2_case" != GNOME* || -f "$pam_tp_etc/lightxdm/gnome-session-type.conf" ]] || pam_tp_o2_rc="$pam_tp_o2_rc, no GNOME session type"
+  if [[ "$pam_tp_o2_rc" != 0 || "$pam_tp_o2_lines" != "$pam_tp_o2_want" || -e "$pam_tp_etc/pam.d/login.pacnew" ]] ||
+    ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/o2_login"; then
     pam_tp_o2_report+=" [$pam_tp_o2_case, ${pam_tp_o2_args[*]}: rc=$pam_tp_o2_rc lines=$pam_tp_o2_lines out=$pam_tp_o2_out]"
   fi
 done
 if [[ -z "$pam_tp_o2_report" ]]; then
-  pass "a stopped --pam-only --take-pacnew names the command that finishes it, with --no-keyring when the stopped run had it"
+  pass "a stopped --pam-only --take-pacnew names the command that finishes it, with the desktop and the keyring choice of the stopped run"
 else
   fail "--pam-only --take-pacnew command named by a stopped run:$pam_tp_o2_report"
 fi
