@@ -252,7 +252,7 @@ is_last_start_script() {
   done
   saved_de="$(saved_install_de 2>/dev/null)" || return 0
   file="$HOME/.config/lightxdm/$rel-$saved_de"
-  [[ ! -e "$file" || "$(start_script_de "$1")" != "$(start_script_de "$file" 2>/dev/null)" ]]
+  [[ ! -e "$file" || "$file" -ef "$1" || "$(start_script_de "$1")" != "$(start_script_de "$file" 2>/dev/null)" ]]
 }
 
 # Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat
