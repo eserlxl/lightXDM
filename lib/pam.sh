@@ -1162,9 +1162,11 @@ configure_gnome_session_type() (
   fi
   if [[ $changed -eq 1 ]]; then
     publish_login_pam_file edit "$tmp" sudo || { pam_write_failed; return 1; }
-    log "Configured GNOME session type in $LOGIN_FILE for $de."
     if [[ $needs_gnome -eq 1 ]]; then
+      log "Configured GNOME session type in $LOGIN_FILE for $de."
       record_login_base || return 1
+    else
+      log "Removed the lightXDM GNOME block from $LOGIN_FILE; $de does not use it."
     fi
   fi
   if [[ $needs_gnome -eq 0 && ( -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ) ]]; then

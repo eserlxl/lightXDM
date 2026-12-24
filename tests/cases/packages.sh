@@ -1418,6 +1418,21 @@ if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-original" &&
 else
   fail "Switching to XFCE did not clean up GNOME session-type configuration (output=$output)"
 fi
+# Each change names the block once, going in or coming out, and the preview of the same change agrees.
+gnome_switch_report=""
+for gnome_switch in "gnome|Session-type file: |Configured GNOME session type in $LOGIN_FILE for gnome." \
+  "xfce|  remove the lightXDM GNOME block|Removed the lightXDM GNOME block from $LOGIN_FILE; xfce does not use it."; do
+  IFS='|' read -r gnome_switch_de gnome_switch_plan gnome_switch_log <<<"$gnome_switch"
+  output="$(configure_gnome_session_type "$gnome_switch_de" "$gnome_user" 1 2>&1)" || gnome_switch_report+=" [$gnome_switch_de preview failed]"
+  [[ "$output" == *$'\n'"$gnome_switch_plan"* ]] || gnome_switch_report+=" [$gnome_switch_de preview: $output]"
+  output="$(configure_gnome_session_type "$gnome_switch_de" "$gnome_user" 2>&1)" || gnome_switch_report+=" [$gnome_switch_de failed]"
+  [[ "$(grep GNOME <<<"$output")" == "=> $gnome_switch_log" ]] || gnome_switch_report+=" [$gnome_switch_de: $output]"
+done
+if [[ -z "$gnome_switch_report" ]]; then
+  pass "a change to GNOME and away from it names the session-type block once each, as the preview does"
+else
+  fail "GNOME session-type block messages:$gnome_switch_report"
+fi
 
 # An inserted line inside the marked block must stop both a rewrite and removal.
 configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
