@@ -676,6 +676,127 @@ else
   fail "install.sh --setup-shell / uninstall hook cleanup:$ss_report"
 fi
 
+# A start block the uninstall may not take out of a linked or damaged login file still starts a desktop at the next
+# login: preview and live run name the file and the way out, and the live run fails until the file is repaired.
+uninstall_left_block_case() (
+  root="$setup_shell_dir/left-block"
+  begin='# >>> lightXDM TTY1 auto-start >>>'
+  end='# <<< lightXDM TTY1 auto-start <<<'
+  link_file="Refusing symlinked shell config"
+  link_dir="Refusing symlinked directory along"
+  run_un() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
+      HOME="$home" TARGET_HOME="$home" MACHINE_OWNER_FILE="$root/owner-uid" bash "$REPO_ROOT/uninstall.sh" "$@" 2>&1
+  }
+  mkdir -p "$root"
+  printf '%s\n' "$((EUID + 2000))" >"$root/owner-uid"
+  shapes=(link-zsh link-fish link-fish-dir link-recorded damaged plain plain-dir dangling dangling-recorded other-login-file)
+  [[ $EUID -eq 0 ]] || shapes+=(unreadable locked locked-dir)
+  for shape in "${shapes[@]}"; do
+    home="$root/$shape"
+    dots="$home/dots"
+    file="$home/.zprofile"
+    record="$home/.local/state/lightxdm/installed-shell-hooks"
+    want_rc=1
+    issue="$link_file"
+    mkdir -p "$home/.config/fish" "$dots"
+    printf '%s\n' '# keep' "$begin" managed "$end" >"$dots/config.fish"
+    if [[ "$shape" == *-recorded ]]; then
+      file="$home/.config/zsh/.zprofile"
+      mkdir -p "${file%/*}" "${record%/*}"
+      printf '%s\n' .config/zsh/.zprofile >"$record"
+    fi
+    case "$shape" in
+      link-zsh | link-recorded) ln -s "$dots/config.fish" "$file" ;;
+      link-fish)
+        file="$home/.config/fish/config.fish"
+        ln -s "$dots/config.fish" "$file"
+        ;;
+      link-fish-dir | locked-dir)
+        file="$home/.config/fish/config.fish"
+        issue="$link_dir"
+        rmdir "$home/.config/fish"
+        ln -s "$dots" "$home/.config/fish"
+        ;;
+      damaged)
+        issue="Malformed lightXDM hook markers in"
+        printf '%s\n' '# keep' "$begin" managed >"$file"
+        ;;
+      plain | plain-dir)
+        want_rc=0
+        printf '# keep\n' >"$dots/config.fish"
+        if [[ "$shape" == plain ]]; then
+          ln -s "$dots/config.fish" "$file"
+        else
+          file="$home/.config/fish/config.fish"
+          issue="$link_dir"
+          rmdir "$home/.config/fish"
+          ln -s "$dots" "$home/.config/fish"
+        fi
+        ;;
+      dangling*)
+        want_rc=0
+        ln -s "$dots/missing" "$file"
+        ;;
+      # The other file's own turn removes the block, so nothing is left behind.
+      other-login-file)
+        want_rc=0
+        cp "$dots/config.fish" "$home/.config/fish/config.fish"
+        ln -s .config/fish/config.fish "$file"
+        ;;
+      unreadable | locked) ln -s "$dots/config.fish" "$file" ;;
+    esac
+    [[ "$shape" == other-login-file ]] || cp -L "$file" "$root/before" 2>/dev/null || : >"$root/before"
+    case "$shape" in
+      unreadable) chmod 000 "$dots/config.fish" ;;
+      locked | locked-dir) chmod 000 "$dots" ;;
+    esac
+    case "$shape" in
+      unreadable | locked*) want="Warning: Cannot read $file; skipping shell hook cleanup." ;;
+      damaged) want="Warning: $issue $file; leaving untouched. *'$begin'*'$end'*by hand, then run the uninstall again." ;;
+      link-*) want="Warning: $issue $file: the file still holds lightXDM's start block. *'$begin'*'$end'*by hand, or replace the link with *, then run the uninstall again." ;;
+      *) want="Warning: $issue $file." ;;
+    esac
+    preview="$(run_un --dry-run)" || { echo "$shape: preview failed: $preview"; return 1; }
+    rc=0
+    out="$(run_un)" || rc=$?
+    chmod 755 "$dots"
+    chmod 644 "$dots/config.fish"
+    warnings="$(grep '^Warning: .*\(hook\|shell\|symlinked\)' <<<"$out")"
+    # shellcheck disable=SC2053  # want is a pattern
+    if [[ $rc -ne $want_rc || "$warnings" != $want || "$(grep '^Warning: .*\(hook\|shell\|symlinked\)' <<<"$preview")" != "$warnings" ]]; then
+      echo "$shape: rc=$rc want=[$want] out=[$out] preview=[$preview]"
+      return 1
+    fi
+    if [[ "$shape" == other-login-file ]]; then
+      [[ -L "$file" && "$(<"$file")" == '# keep' ]] || { echo "$shape: block left in $file: $out"; return 1; }
+      continue
+    fi
+    [[ "$shape" == dangling* ]] || cmp -s "$root/before" "$file" || { echo "$shape: $file changed: $out"; return 1; }
+    if [[ $want_rc -eq 0 ]]; then
+      [[ ! -e "$record" ]] || { echo "$shape: settled path still recorded: $out"; return 1; }
+      continue
+    fi
+    # The way out the warning names: a file of its own, or the lines taken out by hand.
+    case "$shape" in
+      damaged | link-recorded) printf '# keep\n' >"$file" ;;
+      *dir)
+        rm "$home/.config/fish"
+        mkdir "$home/.config/fish"
+        cp "$dots/config.fish" "$file"
+        ;;
+      *) cp --remove-destination "$dots/config.fish" "$file" ;;
+    esac
+    out="$(run_un)" || { echo "$shape: second run failed: $out"; return 1; }
+    [[ "$(<"$file")" == '# keep' && ! -e "$record" ]] || { echo "$shape: second run left the block or the record: $out"; return 1; }
+  done
+)
+if left_out="$(uninstall_left_block_case)"; then
+  pass "uninstall.sh fails and names the way out while a start block stays in a linked, unreadable or damaged login file"
+else
+  fail "uninstall.sh start block left in a login file: $left_out"
+fi
+
 # --- install.sh --setup-shell remove: standalone removal, --dry-run, record cleanup, safety, and unmanaged preservation ---
 ss_rm_ok=1
 ss_rm_report=""

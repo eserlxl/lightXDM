@@ -5233,6 +5233,66 @@ else
   fail "uninstall.sh display-manager rollback rm failure (output=$output)"
 fi
 
+# A start block left in a linked login file keeps the owner record, so the owner can finish the uninstall later.
+uninstall_left_block_owner_case() (
+  local root="$TMP_DIR/uninstall_left_block"
+  local home="$root/home" state_dir="$root/state" owner_file="$root/state/owner-uid" out="" rc=0
+  mkdir -p "$home" "$state_dir" "$root/getty.d" || return 1
+  chmod 755 -- "$state_dir" || return 1
+  printf '%s\n' '#%PAM-1.0' >"$state_dir/login" || return 1
+  printf '1000\n' >"$owner_file" || return 1
+  chmod 644 -- "$owner_file" || return 1
+  printf '%s\n' '# keep' '# >>> lightXDM TTY1 auto-start >>>' managed '# <<< lightXDM TTY1 auto-start <<<' >"$root/dots" || return 1
+  ln -s "$root/dots" "$home/.zprofile" || return 1
+
+  run_left_un() {
+    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      TARGET_HOME="$home" \
+      MACHINE_OWNER_FILE="$owner_file" \
+      LOGIN_FILE="$state_dir/login" \
+      GNOME_SESSION_TYPE_DEST="$state_dir/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$state_dir/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$state_dir/pam-login-base" \
+      DM_STATE_FILE="$state_dir/disabled-display-managers" \
+      DISPLAY_MANAGER_LINK="$root/no-dm-link" \
+      OVERRIDE_DIR="$root/getty.d" \
+      POLKIT_RULE="$state_dir/49-nopasswd.rules" \
+      "${uninstall_runner[@]}" "$@" 2>&1
+  }
+
+  out="$(run_left_un --dry-run)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"$home/.zprofile: the file still holds lightXDM's start block."* ||
+    "$out" == *"Would release machine login ownership"* ]]; then
+    echo "preview: rc=$rc out=$out"
+    return 1
+  fi
+  out="$(run_left_un)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"$home/.zprofile: the file still holds lightXDM's start block."*"Home cleanup did not finish"* ||
+    "$out" == *"Uninstall complete"* || ! -f "$owner_file" || ! -L "$home/.zprofile" ]]; then
+    echo "live: rc=$rc out=$out"
+    return 1
+  fi
+  cp --remove-destination "$root/dots" "$home/.zprofile" || return 1
+  rc=0
+  out="$(run_left_un --dry-run)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Would release machine login ownership"* ]]; then
+    echo "preview after the repair: rc=$rc out=$out"
+    return 1
+  fi
+  out="$(run_left_un)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Uninstall complete"* || -e "$owner_file" || "$(<"$home/.zprofile")" != '# keep' ]]; then
+    echo "after the repair: rc=$rc out=$out"
+    return 1
+  fi
+)
+if [[ $can_unshare -eq 0 ]]; then
+  skip "uninstall.sh keeps the owner record while a linked login file holds the start block (unshare -r unavailable)"
+elif output="$(uninstall_left_block_owner_case 2>&1)"; then
+  pass "uninstall.sh keeps the owner record while a linked login file holds the start block, and finishes after the repair"
+else
+  fail "uninstall.sh owner record with a start block left behind (output=$output)"
+fi
+
 # uninstall.sh preview lists install-pending in state_files and live uninstall removes it.
 uninstall_install_pending_case() (
   local root="$TMP_DIR/uninstall_install_pending"

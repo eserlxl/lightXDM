@@ -313,6 +313,8 @@ dry_caller_is_unprivileged() {
 cleanup_shell_hooks() {
   local dry_run="${1:-0}" home rc rel target marker_info bc ec bl el tmp
   local hooks_file contents current_contents line env_sub env_rel existing failed=0
+  local link_issue link_state link_fix probe in_file
+  local by_hand="Take the block and its marker lines ('$SHELL_HOOK_BEGIN' and '$SHELL_HOOK_END', one may be missing) out by hand"
   local -a hook_rels=(.zprofile .config/fish/config.fish) kept=()
   local -A pending=()
   hook_record_status=absent
@@ -400,11 +402,31 @@ cleanup_shell_hooks() {
     rc=0
     home_parent_is_safe "$rel" || rc=$?
     target="${home%/}/$rel"
+    link_issue=""
     if [[ $rc -eq 2 ]]; then
-      dry_warn_err "Warning: Refusing symlinked directory along $target."
-      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "refused-symlink-dir"
-      continue
-    elif [[ $rc -eq 3 ]]; then
+      link_issue="Refusing symlinked directory along $target"
+      link_state=refused-symlink-dir
+      link_fix="a directory"
+    elif [[ $rc -eq 0 && -L "$target" ]]; then
+      link_issue="Refusing symlinked shell config $target"
+      link_state=refused-symlink-file
+      link_fix="a file"
+    fi
+    if [[ -n "$link_issue" && ! -f "$target" ]]; then
+      # Only an unsearchable directory above the resolved path can hide a file with the block.
+      probe="$(readlink -m -- "$target")"
+      probe="${probe%/*}"
+      while [[ -n "$probe" && ! -e "$probe" ]]; do probe="${probe%/*}"; done
+      if [[ -d "$probe" && ! -x "$probe" ]]; then
+        rc=3
+      else
+        unset 'pending[$rel]'
+        dry_warn_err "Warning: $link_issue."
+        [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "$link_state"
+        continue
+      fi
+    fi
+    if [[ $rc -eq 3 ]]; then
       dry_warn_err "Warning: Cannot read $target; skipping shell hook cleanup."
       failed=1
       if [[ $dry_run -eq 1 ]]; then
@@ -416,11 +438,7 @@ cleanup_shell_hooks() {
         fi
       fi
       continue
-    elif [[ $rc -eq 0 && -L "$target" ]]; then
-      dry_warn_err "Warning: Refusing symlinked shell config $target."
-      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "refused-symlink-file"
-      continue
-    elif [[ $rc -ne 0 || ! -e "$target" ]]; then
+    elif [[ -z "$link_issue" && ( $rc -ne 0 || ! -e "$target" ) ]]; then
       unset 'pending[$rel]'
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "absent"
       continue
@@ -448,13 +466,33 @@ cleanup_shell_hooks() {
       continue
     fi
     read -r bc ec bl el <<<"$marker_info"
+    if [[ -n "$link_issue" ]]; then
+      in_file=$((bc + ec))
+      # A link to another login file of this list: that file's own turn removes the block or reports it.
+      for existing in "${hook_rels[@]}"; do
+        if [[ ! -L "${home%/}/$existing" && "$(realpath -- "$target")" == "$(realpath -m -- "${home%/}/$existing")" ]] &&
+          home_parent_is_safe "$existing"; then
+          in_file=0
+        fi
+      done
+      if [[ $in_file -eq 0 ]]; then
+        unset 'pending[$rel]'
+        dry_warn_err "Warning: $link_issue."
+      else
+        dry_warn_err "Warning: $link_issue: the file still holds lightXDM's start block. $by_hand, or replace the link with $link_fix of its own, then run the uninstall again."
+        failed=1
+      fi
+      [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "$link_state"
+      continue
+    fi
     if [[ $bc -eq 0 && $ec -eq 0 ]]; then
       unset 'pending[$rel]'
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "no-hook"
       continue
     fi
     if [[ $bc -ne 1 || $ec -ne 1 || $bl -ge $el ]]; then
-      dry_warn_err "Warning: Malformed lightXDM hook markers in $target; leaving untouched."
+      dry_warn_err "Warning: Malformed lightXDM hook markers in $target; leaving untouched. The file can still hold lightXDM's start block. $by_hand, then run the uninstall again."
+      failed=1
       [[ $dry_run -eq 1 ]] && append_dry_shell_hook_json "$target" "malformed-markers"
       continue
     fi

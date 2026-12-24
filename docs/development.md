@@ -888,6 +888,12 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `preview_pam_needs_review`, `preview_autologin_refused`), `preview_keep_home_state` in
   `lib/uninstall-preview.sh` still calls `resolve_uninstall_state_dir "$TARGET_HOME"` to set
   `DRY_STATE_DIR` and `DRY_STATE_DIR_STATUS=kept`.
+- **Start block left behind:** `cleanup_shell_hooks` returns 1 for every login file it leaves alone
+  although the block's markers are in it (a linked file, a file below a linked folder, damaged
+  markers) or cannot be ruled out (unreadable), recorded or not, so the owner record stays for a
+  second run. It reads through a link but never writes through one. A link to another login file of
+  its list does not count: that file's own turn removes the block or fails. A recorded link that
+  leads to no block leaves the record, so the second run can finish.
 - **Privilege transition:** `run_in_target_home` reads `target_uid` and `target_gid` from `main`
   (and direct unit-test callers; `SC2154` standalone, as does `preview_home_dotfiles` for
   `target_uid`). When `EUID -eq 0`, it drops privileges with
