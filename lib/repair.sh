@@ -115,6 +115,8 @@ run_recover() {
     resolved_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
   fi
   check_pause_marker_removable || return 1
+  # Without its record --update takes every restored file for an edited one.
+  check_dotfile_dir_writable "$(dotfile_record_file)" || return 1
 
   # Force fresh preservation/restoration semantics in copy_dotfile rather than --update skipping edits.
   local UPDATE_RUN=0
@@ -496,8 +498,8 @@ fix_inspect_home_paths() {
   fix_record_dir="${fix_record%/*}"
   state_path_is_safe "$fix_record" || fix_record_parent_rc=$?
   # Name the path at fault as --doctor does: ~/.local, ~/.local/state, $XDG_STATE_HOME or the lightxdm directory can
-  # be it. A symlink or a non-directory there, and a directory lightXDM cannot search, get the remedy --update and a
-  # bare --fix give.
+  # be it. A symlink or a non-directory there, and a directory lightXDM cannot search or write, get the remedy
+  # --update and a bare --fix give.
   if [[ $fix_record_parent_rc -eq 1 ]]; then
     log "ERROR: $PATH_ISSUE_AT is a symlink; lightXDM keeps its state only in real directories — $(symlinked_state_remedy "$fix_record"), then re-run."
     return 1
@@ -510,7 +512,7 @@ fix_inspect_home_paths() {
   elif [[ $fix_record_parent_rc -eq 2 || ( -e "$fix_record_dir" && ! -d "$fix_record_dir" ) ]]; then
     log "ERROR: ${PATH_ISSUE_AT:-$fix_record_dir} is not a directory; make it a real directory, then re-run."
     return 1
-  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" search 2>&1)"; then
+  elif ! fix_msg="$(check_dotfile_dir_writable "$fix_record" 2>&1)"; then
     log "ERROR: ${fix_msg#=> }"
     return 1
   elif [[ -e "$fix_record" && ! -f "$fix_record" ]]; then

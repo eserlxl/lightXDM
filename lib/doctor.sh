@@ -1213,7 +1213,14 @@ doctor_check_choices() {
     else
       printf -v diag_msg 'de=%s' "$de"
     fi
-    diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
+    if check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
+      diag_record_check "$json_mode" "Install choices" "ok" "$diag_msg"
+    else
+      printf -v diag_msg '%s, but %s is not writable%s, so installs, --update, --recover and --fix stop — %s' \
+        "$diag_msg" "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE"
+      diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
   elif [[ "$choices_kind" == "readable" ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then
     # Every reader stops on a state directory lightXDM cannot write, where an install could not record a desktop either.
     printf -v diag_msg '%s has no desktop recorded and %s is not writable%s, so the install choices cannot be saved — %s, then re-run %s --de <id>%s' \

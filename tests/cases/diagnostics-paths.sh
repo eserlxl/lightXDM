@@ -2377,6 +2377,46 @@ else
   fail "hidden install-choices paths:$state_fault_report"
 fi
 
+# After a finished install a state directory lightXDM cannot write stops --update, --recover and --fix, also with --de:
+# --doctor fails on it, and the command all of them print is enough for --recover and --fix to finish.
+if [[ $EUID -ne 0 ]]; then
+  ro_state_report=""
+  reset_doctor_gnome_fixture
+  ro_state_before="$(run_doctor_cmd --doctor 2>&1)" || ro_state_report+=" before rc=$?;"
+  # A missing helper gives --fix something to write without --recover.
+  rm "$doctor_home/.gpg-agent-gnome"
+  chmod 555 "$doctor_state/lightxdm"
+  printf -v ro_state_cmd 'chmod u+rwx -- %q' "$doctor_state/lightxdm"
+  ro_state_want="de=gnome, --no-packages, but $doctor_state/lightxdm is not writable, so installs, --update, --recover and --fix stop — fix with: $ro_state_cmd"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_js="$(run_doctor_cmd --doctor --json 2>/dev/null)" || true
+  [[ $doc_rc -eq 1 && $'\n'"$doc_out"$'\n' == *$'\n'"Install choices: FAIL ($ro_state_want)"$'\n'* &&
+    "$doc_js" == *"{\"name\": \"Install choices\", \"status\": \"fail\", \"detail\": \"$ro_state_want\"}"* ]] ||
+    ro_state_report+=" [--doctor] rc=$doc_rc out=[$doc_out] json=[$doc_js];"
+  for state_fault_args in "--update --dry-run" --recover "--recover --de gnome" "--recover --dry-run" --fix "--fix --de gnome" "--fix --dry-run"; do
+    up_rc=0
+    # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
+    up_out="$(run_doctor_cmd $state_fault_args 2>&1)" || up_rc=$?
+    [[ $up_rc -eq 1 && "$up_out" == *"Cannot search or write $doctor_state/lightxdm for "*"; fix permissions on $doctor_state/lightxdm ($ro_state_cmd) and re-run."* &&
+      "$up_out" != *mktemp* && "$up_out" != *"Copying dotfiles"* && ! -e "$doctor_home/.gpg-agent-gnome" && ! -e "$doctor_dir/sudo.log" ]] ||
+      ro_state_report+=" [$state_fault_args] rc=$up_rc out=[$up_out];"
+  done
+  bash -c "$ro_state_cmd"
+  up_rc=0
+  up_out="$(run_doctor_cmd --fix 2>&1)" || up_rc=$?
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || true
+  [[ $up_rc -eq 0 && "$up_out" == *"Restoring missing $doctor_home/.gpg-agent-gnome"* && "$doc_out" == "$ro_state_before" ]] ||
+    ro_state_report+=" after the chmod: [--fix] rc=$up_rc out=[$up_out] doctor=[$doc_out] before=[$ro_state_before];"
+  if [[ -z "$ro_state_report" ]]; then
+    pass "--doctor fails on a state directory of a finished install that lightXDM cannot write, --recover and --fix stop on it before they change anything, and the chmod they all name repairs it"
+  else
+    fail "unwritable state directory of a finished install:$ro_state_report"
+  fi
+else
+  skip "a finished install's state directory that lightXDM cannot write (running as root)"
+fi
+
 # --login-mode password --dry-run plans to disable a lightXDM autologin drop-in whose account is missing
 # (getent exit 2) and suppresses the "autologin account" warning because --disable removes the drop-in.
 reset_doctor_gnome_fixture
