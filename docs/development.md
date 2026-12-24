@@ -1412,11 +1412,12 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   publishes the checked `.pacnew` copy, runs the post-write check, puts lightXDM's lines back,
   writes the records and the saved choices, and removes the `.pacnew` last. From the takeover on,
   `take_pacnew_exit` is the EXIT hook (HUP, INT and TERM exit through it, and it ignores them): on a
-  failure or signal after the rollback copy is in place, `take_pacnew_restore` puts the rollback copy
+  failure or signal from the rename of the rollback copy on, `take_pacnew_restore` puts the rollback copy
   back at `$LOGIN_FILE` (from the start of the replacement on), puts back or removes each record, and
-  restores or removes the rollback copy, never touching the `.pacnew`; `take_pacnew_cleanup` then drops the
-  kept-aside copy and the private directory. A failed login restore keeps this run's rollback copy,
-  and `take_pacnew_keep_prev` keeps the kept-aside earlier copy in place and names it.
+  restores or removes the rollback copy, never touching the `.pacnew`; `take_pacnew_cleanup` then drops a
+  staged copy (`TAKE_PACNEW_STAGED`), the kept-aside copy and the private directory. A failed login
+  restore keeps this run's rollback copy, and `take_pacnew_keep_prev` keeps the kept-aside earlier copy
+  in place and names it.
   Install-choices is user state and is not undone; a rerun takes the same `.pacnew` over again.
 
 | Function | Callers | Globals read / written |
@@ -1781,7 +1782,7 @@ already take the markers as arguments.
 | `check_pacnew_rollback_copy` | Shared `--take-pacnew` rollback-copy symlink/type check called by `preview_pam_only` (read-only) and `install_main` (with `sudo` probes) |
 | `take_pacnew_restore` | `--take-pacnew` undo called by `take_pacnew_exit` and `install_main`'s post-write check: puts back the login file (stage 2), the PAM records and the earlier rollback copy; reads the `TAKE_PACNEW_*` globals |
 | `take_pacnew_exit` | EXIT hook `install_main` sets for a live `--take-pacnew` run: undoes an unfinished takeover, names the command to run again (with the run's own `--no-keyring` from `TAKE_PACNEW_KEYRING`), cleans up and keeps the exit status |
-| `take_pacnew_cleanup` | Removes the kept-aside earlier rollback copy and the private `TAKE_PACNEW_TMP` directory (callers: `take_pacnew_exit`, `install_main`) |
+| `take_pacnew_cleanup` | Removes a staged rollback copy (`TAKE_PACNEW_STAGED`), the kept-aside earlier one and the private `TAKE_PACNEW_TMP` directory (callers: `take_pacnew_exit`, `install_main`) |
 | `take_pacnew_keep_prev` | After a failed login restore, keeps the kept-aside earlier rollback copy, names it, and clears `TAKE_PACNEW_PREV` so `take_pacnew_cleanup` leaves it (callers: `take_pacnew_exit`, `install_main`) |
 | `preview_pam_only` | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
 | `preview_install` | Preview collector called only by `install_main`; reads `main`'s `shared_login` and scopes `installing_template` local for `needs_gnome_session_type` (`lib/pam.sh`) |

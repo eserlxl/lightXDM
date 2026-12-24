@@ -79,9 +79,9 @@ check_pacnew_rollback_copy() {
 }
 
 # --pam-only --take-pacnew progress, global because the EXIT trap runs after install_main's locals are gone:
-# 1 this run's rollback copy stands at its path, 2 $LOGIN_FILE may hold the .pacnew, 3 only the .pacnew removal is left.
+# 1 this run's rollback copy may stand at its path, 2 $LOGIN_FILE may hold the .pacnew, 3 only the .pacnew removal is left.
 # TAKE_PACNEW_KEYRING is the run's own --no-keyring, for the command a stopped run names.
-TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_PREV="" TAKE_PACNEW_KEYRING=""
+TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_STAGED="" TAKE_PACNEW_PREV="" TAKE_PACNEW_KEYRING=""
 TAKE_PACNEW_RECORDS=("$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST")
 
 # Undo a --take-pacnew run up to TAKE_PACNEW_STAGE: from stage 2 put the rollback copy back at $LOGIN_FILE, then
@@ -123,12 +123,15 @@ take_pacnew_keep_prev() {
   TAKE_PACNEW_PREV=""
 }
 
-# Remove the earlier rollback copy kept aside and the private temp directory. The last command is an assignment,
-# so a bare caller under set -e sees 0.
+# Remove a staged rollback copy, the earlier one kept aside and the private temp directory. The last command is an
+# assignment, so a bare caller under set -e sees 0.
 take_pacnew_cleanup() {
-  [[ -z "$TAKE_PACNEW_PREV" ]] || sudo rm -f -- "$TAKE_PACNEW_PREV" || log "WARNING: Could not remove $TAKE_PACNEW_PREV."
+  local copy
+  for copy in "$TAKE_PACNEW_STAGED" "$TAKE_PACNEW_PREV"; do
+    [[ -z "$copy" ]] || sudo rm -f -- "$copy" || log "WARNING: Could not remove $copy."
+  done
   [[ -z "$TAKE_PACNEW_TMP" ]] || rm -rf -- "$TAKE_PACNEW_TMP" || log "WARNING: Could not remove $TAKE_PACNEW_TMP."
-  TAKE_PACNEW_PREV="" TAKE_PACNEW_TMP=""
+  TAKE_PACNEW_STAGED="" TAKE_PACNEW_PREV="" TAKE_PACNEW_TMP=""
 }
 
 # EXIT hook of a live --take-pacnew run: undo an unfinished takeover, clean up, and keep the exit status.
@@ -2607,7 +2610,7 @@ install_main() {
     local UPDATE_LOGIN_SUM=""
     if [[ $take_pacnew -eq 1 ]]; then
       local takeover_out="" takeover_rc=0 pacnew_tmp="" pacnew_sum=""
-      local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target="" rollback_staged=""
+      local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target=""
       takeover_out="$(login_pacnew_takeover_check 0)" || takeover_rc=$?
       if [[ $takeover_rc -eq 1 ]]; then
         log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
@@ -2659,13 +2662,13 @@ install_main() {
       [[ "$rollback_dir_target" == */* ]] || rollback_dir_target="./$rollback_dir_target"
       local rollback_sum="" rollback_error=""
       local rollback_create_error="ERROR: Could not create rollback copy at $rollback_copy before changing $LOGIN_FILE."
-      if ! rollback_staged="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
+      if ! TAKE_PACNEW_STAGED="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew.XXXXXX")"; then
         log "$rollback_create_error"
         return 1
       fi
-      if ! sudo cp -p -- "$LOGIN_FILE" "$rollback_staged"; then
+      if ! sudo cp -p -- "$LOGIN_FILE" "$TAKE_PACNEW_STAGED"; then
         rollback_error="$rollback_create_error"
-      elif ! rollback_sum="$(set -o pipefail; read_pam_backup_file "$rollback_staged" 0 | sha256sum)" ||
+      elif ! rollback_sum="$(set -o pipefail; read_pam_backup_file "$TAKE_PACNEW_STAGED" 0 | sha256sum)" ||
         [[ -z "$checked_login_sum" || "${rollback_sum%% *}" != "$checked_login_sum" ]]; then
         rollback_error="Refusing --take-pacnew: $LOGIN_FILE changed during validation or the rollback copy could not be verified."
       # Keep an earlier rollback copy aside: take_pacnew_restore puts it back, take_pacnew_cleanup drops it. The -prev
@@ -2674,16 +2677,17 @@ install_main() {
         { ! TAKE_PACNEW_PREV="$(sudo mktemp -- "${rollback_dir_target%/*}/.lightxdm-pre-pacnew-prev.XXXXXX")" ||
           ! sudo cp -p -- "$rollback_copy" "$TAKE_PACNEW_PREV"; }; then
         rollback_error="$rollback_create_error"
-      elif ! sudo mv -Tf -- "$rollback_staged" "$rollback_copy"; then
+      # Stage 1 starts before the rename, for the same reason as stage 2 below.
+      elif ! { TAKE_PACNEW_STAGE=1 && sudo mv -Tf -- "$TAKE_PACNEW_STAGED" "$rollback_copy"; }; then
+        TAKE_PACNEW_STAGE=0
         rollback_error="$rollback_create_error"
       fi
       if [[ -n "$rollback_error" ]]; then
-        sudo rm -f -- "$rollback_staged" 2>/dev/null || true
         log "$rollback_error"
         return 1
       fi
       # Stage 2 starts before the replacement: a signal during the call runs its trap as soon as the call returns.
-      TAKE_PACNEW_STAGE=2
+      TAKE_PACNEW_STAGE=2 TAKE_PACNEW_STAGED=""
       if ! publish_login_pam_file edit "$pacnew_tmp" sudo; then
         TAKE_PACNEW_STAGE=1
         pam_write_failed

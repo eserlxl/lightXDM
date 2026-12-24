@@ -961,6 +961,16 @@ if [[ "${PAM_TP_FAIL:-}" == failed-check && "${1:-}" == mv && "$*" == *"/.lightx
   kill -s TERM "$PAM_TP_INSTALLER"
   exit 0
 fi
+# Case (o3): TERM reaches the installer right after the PAM_TP_TERM_AT-th command on a staged, kept-aside or final rollback copy.
+if [[ -n "${PAM_TP_TERM_AT:-}" && "$*" == *lightxdm-pre-pacnew* ]]; then
+  printf '%s\n' "$*" >>"$PAM_TP_MARK"
+  if [[ "$(wc -l <"$PAM_TP_MARK")" -eq "$PAM_TP_TERM_AT" ]]; then
+    "$@"
+    rc=$?
+    kill -s TERM "$PAM_TP_INSTALLER"
+    exit "$rc"
+  fi
+fi
 # PAM_TP_SUDO_FAIL is a glob: the command line it matches fails without doing anything.
 if [[ "$*" == ${PAM_TP_SUDO_FAIL:-} ]]; then
   echo FAILED >>"$PAM_TP_SUDO_LOG"
@@ -2273,6 +2283,39 @@ if [[ -z "$pam_tp_o2_report" ]]; then
   pass "a stopped --pam-only --take-pacnew names the command that finishes it, with --no-keyring when the stopped run had it"
 else
   fail "--pam-only --take-pacnew command named by a stopped run:$pam_tp_o2_report"
+fi
+
+# (o3) TERM after any sudo command up to the rename of the staged rollback copy finds the login file, the rollback copy of an
+# earlier takeover (or none) and the PAM records as before the run, with no new file beside them.
+pam_tp_o3_report=""
+for pam_tp_o3_prev in earlier none; do
+  pam_tp_o3_cmd=""
+  for pam_tp_o3_at in 1 2 3 4 5 6 7 8 9; do
+    pam_tp_o3_row="$pam_tp_dir/o3_$pam_tp_o3_prev$pam_tp_o3_at"
+    mkdir -p "$pam_tp_o3_row/tmp"
+    reset_pam_tp_fixture
+    printf 'gnome\n' >"$pam_tp_etc/lightxdm/pam-keyring"
+    [[ "$pam_tp_o3_prev" == none ]] || printf 'login of an earlier takeover\n' >"$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew"
+    cp -a -- "$pam_tp_etc" "$pam_tp_o3_row/before"
+    pam_tp_o3_rc=0
+    # shellcheck disable=SC2016  # the bash -c body expands in the child shell
+    pam_tp_o3_out="$(run_pam_tp_env env TMPDIR="$pam_tp_o3_row/tmp" PAM_TP_TERM_AT="$pam_tp_o3_at" PAM_TP_MARK="$pam_tp_o3_row/mark" bash -c '
+      export PAM_TP_INSTALLER=$$
+      exec bash "$@"
+    ' _ "$REPO_ROOT/install.sh" --pam-only --take-pacnew --de i3 </dev/null 2>&1)" || pam_tp_o3_rc=$?
+    pam_tp_o3_cmd="$(sed -n "${pam_tp_o3_at}p" "$pam_tp_o3_row/mark" 2>/dev/null)" || :
+    pam_tp_o3_diff="$(diff -r --no-dereference -- "$pam_tp_o3_row/before" "$pam_tp_etc" 2>&1)" || :
+    if [[ $pam_tp_o3_rc -ne 1 || -z "$pam_tp_o3_cmd" || -n "$pam_tp_o3_diff" || -n "$(ls -A -- "$pam_tp_o3_row/tmp")" ]]; then
+      pam_tp_o3_report+=" [$pam_tp_o3_prev copy, TERM after ($pam_tp_o3_cmd): rc=$pam_tp_o3_rc diff=$pam_tp_o3_diff out=$pam_tp_o3_out]"
+    fi
+    [[ -n "$pam_tp_o3_cmd" && "$pam_tp_o3_cmd" != mv* ]] || break
+  done
+  [[ "$pam_tp_o3_cmd" == mv*"/login.lightxdm-pre-pacnew" ]] || pam_tp_o3_report+=" [$pam_tp_o3_prev copy: the rename was not reached]"
+done
+if [[ -z "$pam_tp_o3_report" ]]; then
+  pass "--pam-only --take-pacnew keeps the login file, the rollback copy of an earlier takeover and the PAM records when TERM arrives after any command up to the new rollback copy"
+else
+  fail "--pam-only --take-pacnew stopped in its first steps:$pam_tp_o3_report"
 fi
 
 # (p) A failed read, hash, record or copy stops the takeover before the login file changes: exit 1 with its own message,
