@@ -96,7 +96,8 @@ verify_tty1_login() {
   # Confirm a direct console agetty with ordinary login arguments. A wrapper or custom
   # login program can bypass the password prompt without using --autologin, or request
   # a password or another account despite --autologin.
-  local exec_re='^\{ path=(/usr)?/s?bin/agetty ; argv\[\]=[^ ;]+ ([^;]+) ; ignore_errors=(yes|no) ; [^{}]* \}$'
+  # The getty unit of systemd 263 names agetty without its folder; systemd looks it up in /usr/local/bin and /usr/bin.
+  local exec_re='^\{ path=(/usr/s?bin/|/s?bin/)?agetty ; argv\[\]=[^ ;]+ ([^;]+) ; ignore_errors=(yes|no) ; [^{}]* \}$'
   local pw_option='(--(noclear|noreset|noissue|keep-baud)|-o (-p )?-- \\u)'
   local auto_option='(--(noclear|noreset|noissue|keep-baud)|-o ((-p )?-f|-f -p) -- \\u)'
   local auto_flag='(--autologin[ =]|-a )([^-[:space:]][^[:space:]]*)'

@@ -3289,6 +3289,19 @@ EOF
     return 1
   fi
 
+  # The unit of systemd 263 names agetty without its folder. A program that only ends in that name is another one.
+  local bare_rc=0 bare_exec=""
+  # shellcheck disable=SC2016  # systemd argv contains literal ${TERM}.
+  for bare_exec in 'agetty --noreset --noclear - ${TERM}' 'my-agetty --noreset --noclear - ${TERM}'; do
+    RP_EXEC="$bare_exec" RP_FRAGMENT="$fragment" \
+      run_rp root "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
+    if [[ $rc -ne $bare_rc || ( $rc -eq 0 && -n "$err" ) ]]; then
+      echo "password with a bare program name ($bare_exec): rc=$rc out=$out err=$err log=$log_lines"
+      return 1
+    fi
+    bare_rc=1
+  done
+
   # 4. Remaining foreign autologin drop-in fails with "ExecStart is set in ..." attribution (and falls back when cat fails).
   case_dir="$root/foreign_autologin"
   dropins="$case_dir/getty.d"
