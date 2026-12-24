@@ -4253,6 +4253,101 @@ else
   fail "install.sh --doctor:$doctor_report"
 fi
 
+# GNOME's block serves the machine login owner alone, so --pam-only cannot give it to another account, whoever runs it.
+# --doctor and --status name the transfer to that account, and played as named it ends with the block of that account. The
+# owner, and a caller whose owner record cannot be used, keep the --pam-only remedy.
+doctor_second_account_case() (
+  local actor="$((EUID == 0 ? 1000 : EUID))" login="$doctor_etc/pam.d/login" conf="$doctor_etc/lightxdm/gnome-session-type.conf"
+  local bin="$doctor_dir/second_bin" other state nk head shown old steps played report=""
+  local -a states=(other-user "missing --no-keyring" file-only)
+  other="$((actor + 1))"
+  export MACHINE_OWNER_FILE="$doctor_dir/second_owner/owner-uid" DOCTOR_PATH="$bin:$doctor_bin:/usr/bin:/bin"
+  [[ $EUID -ne 0 ]] || export SUDO_UID="$actor"
+  [[ $EUID -eq 0 ]] || states+=(needs-root)
+  install -d -m755 -- "$bin" "${MACHINE_OWNER_FILE%/*}"
+  # shellcheck disable=SC2016  # the stand-ins expand their own arguments
+  printf '#!/usr/bin/env bash\n[[ "$*" != -v ]] || exit 0\nexec "$@"\n' >"$bin/sudo"
+  # shellcheck disable=SC2016  # as above
+  printf '#!/usr/bin/env bash\n[[ "$1 $2" == "passwd testuser" ]] || exit 2\nprintf "testuser:x:%s:%s::%%s:/bin/bash\\n" "$HOME"\n' \
+    "$actor" "$actor" >"$bin/getent"
+  chmod +x "$bin/sudo" "$bin/getent"
+  # $1: owner UID to record; $2: row of --doctor; $3: row of --status
+  expect_rows() {
+    local got json
+    printf '%s\n' "$1" >"$MACHINE_OWNER_FILE"
+    chmod 644 "$MACHINE_OWNER_FILE"
+    got="$(run_doctor_cmd --doctor 2>&1)" || true
+    [[ $'\n'"$got"$'\n' == *$'\n'"PAM GNOME session type: $2"$'\n'* ]] || report+=" [$state, owner $1: want=$2 doctor=$got]"
+    json="$(run_doctor_cmd --doctor --json 2>&1 | python3 -B -c '
+import json, sys
+for c in json.load(sys.stdin)["checks"]:
+    if c["name"] == "PAM GNOME session type":
+        print(c["status"].upper() + " (" + c["detail"] + ")")
+')" || true
+    [[ "$json" == "$2" || "$json" == "OK (${2#ok (}" ]] || report+=" [$state, owner $1: want=$2 json=$json]"
+    got="$(run_doctor_cmd --status 2>&1)" || true
+    [[ $'\n'"$got"$'\n' == *$'\n'"PAM GNOME session type: $3"$'\n'* ]] || report+=" [$state, owner $1: want=$3 status=$got]"
+  }
+  for state in "${states[@]}"; do
+    nk="${state#"${state%% *}"}"
+    reset_doctor_gnome_fixture
+    [[ -z "$nk" ]] || printf 'no_keyring=1\n' >>"$doctor_state/lightxdm/install-choices"
+    steps="GNOME's block serves the machine login owner (UID $other) alone. Moving it to testuser is a decision for both accounts: UID $other can then no longer change the shared login and loses a GNOME block of their own. If both agree, run: sudo $CMD_INSTALL --set-owner testuser, then as testuser: $CMD_INSTALL --pam-only --de gnome$nk"
+    old="fix with: $CMD_INSTALL --pam-only --de gnome$nk"
+    if [[ "$state" == other-user ]]; then
+      sed -i 's/user != testuser/user != otheruser/' "$login"
+      shown="configured for otheruser ($conf)"
+      head="WARN ($shown"
+      old="rewrite for testuser with: ${old#fix with: }"
+    else
+      sed -i '/^# lightXDM: GNOME on TTY1/,+3d' "$login"
+      head="FAIL (GNOME Wayland session-type PAM block missing from $login"
+      shown="not configured"
+    fi
+    case "$state" in
+      missing*) rm -f -- "$conf" ;;
+      file-only)
+        shown="session-type file present without PAM block ($conf)"
+        head="FAIL ($shown"
+        old="restore PAM block with: ${old#fix with: }"
+        ;;
+      needs-root)
+        chmod 000 "$doctor_etc/lightxdm"
+        shown="unknown (needs root)"
+        head+="; $conf: $shown"
+        ;;
+    esac
+    expect_rows "$other" "$head — $steps)" "$shown — $steps"
+    if [[ "$state" == file-only ]]; then
+      # Without a saved desktop only --doctor names a remedy.
+      mv -- "$doctor_state/lightxdm/install-choices" "$doctor_dir/second_choices"
+      expect_rows "$other" "WARN ($shown — $steps)" "$shown"
+      mv -- "$doctor_dir/second_choices" "$doctor_state/lightxdm/install-choices"
+    fi
+    [[ "$state" != other-user ]] || shown+=" — $old"
+    expect_rows "$actor" "$head — $old)" "$shown"
+    [[ "$state" != missing* ]] || expect_rows "no uid" "$head — $old — see Machine login owner first: lightXDM changes no shared login settings until that check passes)" "$shown"
+    [[ "$state" != needs-root ]] || chmod 755 "$doctor_etc/lightxdm"
+    printf '%s\n' "$other" >"$MACHINE_OWNER_FILE"
+    if [[ $can_unshare -eq 1 ]]; then
+      played="$(HOME="$doctor_home" PATH="$DOCTOR_PATH" unshare -r bash "$REPO_ROOT/install.sh" --set-owner testuser 2>&1)" ||
+        report+=" [$state: --set-owner: $played]"
+    else
+      printf '%s\n' "$actor" >"$MACHINE_OWNER_FILE"
+    fi
+    # shellcheck disable=SC2086  # $nk is one option or nothing
+    played="$(run_doctor_cmd --pam-only --de gnome $nk 2>&1)" || report+=" [$state: --pam-only: $played]"
+    expect_rows "$(<"$MACHINE_OWNER_FILE")" "ok ($conf)" "configured ($conf)"
+  done
+  [[ -z "$report" ]] || printf 'report:%s\n' "$report"
+  [[ -z "$report" ]]
+)
+if doc_out="$(doctor_second_account_case 2>&1)"; then
+  pass "--doctor and --status name the transfer of the machine login to a second GNOME account, and it repairs the row"
+else
+  fail "--doctor and --status for a second GNOME account: ${doc_out##*report:}"
+fi
+
 recover_ok=1
 recover_report=""
 

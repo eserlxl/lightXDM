@@ -104,9 +104,17 @@ read_gnome_pam_session_type() (
   '
 )
 
+# For a caller who is not the recorded owner (inspect_machine_owner_status), print how desktop user $1 with desktop id $2
+# gets GNOME's block: --pam-only writes it for the owner, whoever asks. Print nothing for the owner or without a usable record.
+gnome_pam_transfer_steps() {
+  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" == secondary && -n "$1" ]] || return 0
+  printf "GNOME's block serves the machine login owner (UID %s) alone. Moving it to %s is a decision for both accounts: UID %s can then no longer change the shared login and loses a GNOME block of their own. If both agree, run: sudo %s --set-owner %q, then as %s: %s %s\n" \
+    "$MACHINE_OWNER_UID" "$1" "$MACHINE_OWNER_UID" "$(script_cmd install.sh)" "$1" "$1" "$(script_cmd install.sh)" "$(gnome_pam_restore_cmd "$2")"
+}
+
 # Inspect the GNOME TTY1 block for desktop user $2 and optional DE $3. Only live repair ($4=0) may use sudo.
 inspect_gnome_pam_status() {
-  local login_content="$1" real_user="$2" target_de="${3:-}" preview="${4:-1}" session_type
+  local login_content="$1" real_user="$2" target_de="${3:-}" preview="${4:-1}" session_type transfer
   GNOME_PAM_REQUIRED=0
   needs_gnome_session_type "$target_de" && GNOME_PAM_REQUIRED=1
   local gnome_marker gnome_tty_gate gnome_env_line has_gnome_block=0 gnome_dest_dir=""
@@ -165,7 +173,8 @@ inspect_gnome_pam_status() {
           fi
         elif [[ -n "$real_user" && "$gated_user" != "$real_user" ]]; then
           GNOME_PAM_STATUS_ID="other-user"
-          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd "$target_de")"
+          transfer="$(gnome_pam_transfer_steps "$real_user" "$target_de")"
+          GNOME_PAM_STATUS_MSG="configured for $gated_user ($GNOME_SESSION_TYPE_DEST) — ${transfer:-rewrite for $real_user with: $(script_cmd install.sh) $(gnome_pam_restore_cmd "$target_de")}"
         elif ! gnome_pam_precedes_registration "$gnome_marker" <<<"$login_content"; then
           GNOME_PAM_STATUS_ID="late-block"
           GNOME_PAM_STATUS_MSG="GNOME block in $LOGIN_FILE follows a PAM rule that can perform session registration"
@@ -1463,10 +1472,16 @@ status_collect_pam() {
       keyring_status="partial (missing auth or session line)"
     fi
 
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0 gnome_transfer=""
     inspect_gnome_pam_status "$login_content" "$real_user" "$de"
     gnome_status_id="$GNOME_PAM_STATUS_ID"
     gnome_status="$GNOME_PAM_STATUS_MSG"
+    case "$GNOME_PAM_REQUIRED:$GNOME_PAM_STATUS_ID" in
+      1:not-configured | 1:file-without-block | 1:unknown-needs-root)
+        gnome_transfer="$(gnome_pam_transfer_steps "$real_user" "$de")"
+        gnome_status+="${gnome_transfer:+ — $gnome_transfer}"
+        ;;
+    esac
   elif [[ "$LOGIN_PATH_STATE" == "missing" ]]; then
     keyring_status_id="missing-login-file"
     keyring_status="missing"
@@ -1535,6 +1550,9 @@ show_install_status() {
   local dotfile_sources=("$SCRIPT_DIR/dotfiles/.bash_profile")
   status_collect_dotfiles
 
+  local MACHINE_OWNER_UID="" OWNER_NOTE="" MACHINE_OWNER_STATUS_STATE="" MACHINE_OWNER_STATUS_CALLER=""
+  inspect_machine_owner_status
+
   local pam_record_kind="none" pam_record_raw="" pam_record_state="none"
   local keyring_status_id="none" keyring_status="none"
   local gnome_status_id="not-configured" gnome_status="not configured"
@@ -1551,9 +1569,6 @@ show_install_status() {
   local reproduce_text=""
   local reproduce_args=()
   status_reproduce_args
-
-  local MACHINE_OWNER_UID="" OWNER_NOTE="" MACHINE_OWNER_STATUS_STATE="" MACHINE_OWNER_STATUS_CALLER=""
-  inspect_machine_owner_status
 
   if [[ $json_mode -eq 1 ]]; then
     status_print_json

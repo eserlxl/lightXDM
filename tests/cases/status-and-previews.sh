@@ -649,6 +649,45 @@ then
   status_cmd_report+=" [other-user gnome block: rc=$status_other_gnome_rc/$status_other_gnome_json_rc/$status_other_xfce_rc/$status_other_xfce_json_rc, sudo=$(cat "$status_sudo_log"), out=$status_other_gnome_out, xfce_out=$status_other_xfce_out, json=$status_other_gnome_json, xfce_json=$status_other_xfce_json]"
 fi
 
+# 2f) For an account that is not the recorded owner, --status names the transfer of the ownership instead, for the block of the other
+# account and for a missing one; the ids in --json stay, and it still needs no sudo.
+status_second_owner="$status_cmd_dir/second_owner/owner-uid"
+status_second_other="$(((EUID == 0 ? 1000 : EUID) + 1))"
+install -d -m755 -- "${status_second_owner%/*}"
+printf '%s\n' "$status_second_other" >"$status_second_owner"
+chmod 644 "$status_second_owner"
+sed '/^# lightXDM: GNOME on TTY1/,+3d' "$status_cmd_dir/active_login" >"$status_cmd_dir/no_block_login"
+status_second_steps="GNOME's block serves the machine login owner (UID $status_second_other) alone. Moving it to statususer is a decision for both accounts: UID $status_second_other can then no longer change the shared login and loses a GNOME block of their own. If both agree, run: sudo $CMD_INSTALL --set-owner statususer, then as statususer: $CMD_INSTALL --pam-only --de gnome"
+: >"$status_sudo_log"
+for status_second_row in "other_user_login|other-user|gnome-session-type.conf|configured for otheruser ($status_cmd_dir/state/gnome-session-type.conf)" \
+  "no_block_login|not-configured|no-such.conf|not configured"; do
+  IFS='|' read -r status_second_login status_second_id status_second_conf status_second_text <<<"$status_second_row"
+  status_second_out=()
+  for status_second_opts in "--status" "--status --json"; do
+    # shellcheck disable=SC2086  # one or two options
+    status_second_out+=("$(
+      env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE -u SUDO_USER \
+        SUDO_UID="$((status_second_other - 1))" \
+        HOME="$status_cmd_dir/active_home" \
+        USER=statususer \
+        PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+        STATUS_SUDO_LOG="$status_sudo_log" \
+        MACHINE_OWNER_FILE="$status_second_owner" \
+        LOGIN_FILE="$status_cmd_dir/$status_second_login" \
+        GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/$status_second_conf" \
+        PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+        PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+        DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+        AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+        bash "$REPO_ROOT/install.sh" $status_second_opts 2>&1 || true
+    )")
+  done
+  if [[ -s "$status_sudo_log" || "${status_second_out[0]}"$'\n' != *$'\n'"PAM GNOME session type: $status_second_text — $status_second_steps"$'\n'* ||
+    "${status_second_out[1]}" != *"\"gnome_session_type\": \"$status_second_id\""* ]]; then
+    status_cmd_report+=" [$status_second_login for a second account: sudo=$(cat "$status_sudo_log"), out=${status_second_out[0]}, json=${status_second_out[1]}]"
+  fi
+done
+
 # 3) Unreadable PAM and state files stay read-only without sudo or Permission denied.
 if [[ $EUID -ne 0 ]]; then
   mkdir -p "$status_cmd_dir/priv"

@@ -10,6 +10,8 @@ diag_record_check() {
   # and while an installed machine has no owner or an owner record that lightXDM cannot use, as nobody can apply them then.
   if [[ -n "${DIAG_OWNER_SCOPE:-}" && ( "$status" == warn || "$status" == fail ) ]]; then
     case "$name" in
+      # gnome_pam_transfer_steps names the owner itself, and sudo runs its first step.
+      "PAM GNOME session type") [[ "$detail" == *" --set-owner "* ]] || detail+="$DIAG_OWNER_SCOPE" ;;
       # Their sudo rm / sudo mv remedies are not gated by the owner check.
       "PAM rollback copy" | "PAM earlier rollback copy") ;;
       "PAM "* | "Display managers" | Autologin)
@@ -1852,8 +1854,9 @@ doctor_check_pam() {
       fi
     fi
 
-    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+    local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0 gnome_transfer=""
     inspect_gnome_pam_status "$login_content" "$real_user" "$de"
+    gnome_transfer="$(gnome_pam_transfer_steps "$real_user" "$de")"
     case "$GNOME_PAM_STATUS_ID" in
       configured)
         diag_record_check "$json_mode" "PAM GNOME session type" "ok" "$GNOME_SESSION_TYPE_DEST"
@@ -1910,11 +1913,11 @@ doctor_check_pam() {
         ;;
       file-without-block)
         if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
-          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_msg="$GNOME_PAM_STATUS_MSG — ${gnome_transfer:-restore PAM block with: $install_cmd $(gnome_pam_restore_cmd "$de")}"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         elif [[ -z "$de" ]]; then
-          printf -v diag_msg '%s — restore PAM block with: %s %s' "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_msg="$GNOME_PAM_STATUS_MSG — ${gnome_transfer:-restore PAM block with: $install_cmd $(gnome_pam_restore_cmd "$de")}"
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$diag_msg"
           warnings=$((warnings + 1))
         else
@@ -1925,8 +1928,8 @@ doctor_check_pam() {
         ;;
       unknown-needs-root)
         if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
-          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — fix with: %s %s' \
-            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s; %s: %s — %s' \
+            "$LOGIN_FILE" "$GNOME_SESSION_TYPE_DEST" "$GNOME_PAM_STATUS_MSG" "${gnome_transfer:-fix with: $install_cmd $(gnome_pam_restore_cmd "$de")}"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         else
@@ -1937,7 +1940,7 @@ doctor_check_pam() {
         ;;
       not-configured)
         if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
-          printf -v diag_msg 'GNOME Wayland session-type PAM block missing from %s — fix with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(gnome_pam_restore_cmd "$de")"
+          diag_msg="GNOME Wayland session-type PAM block missing from $LOGIN_FILE — ${gnome_transfer:-fix with: $install_cmd $(gnome_pam_restore_cmd "$de")}"
           diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$diag_msg"
           issues=$((issues + 1))
         fi
