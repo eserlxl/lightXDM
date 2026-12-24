@@ -799,7 +799,7 @@ EOF
   fi
   if [[ "$out" != *"Guided dry run complete; no changes were made."* || -s "$sudo_log" || -e "$c/etc/lightxdm" ||
     "$out" != *"Step 2 — Login and keyring unlock for xfce:"* || "$out" == *"Skipping login and keyring"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]] ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]] ||
     ! grep -Fxq -- "$pending_note" <<<"$out"; then
     echo "c1 guided dry-run used sudo ($(cat "$sudo_log")) or bad output: $out"
     return 1

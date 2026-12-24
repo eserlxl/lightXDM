@@ -646,7 +646,7 @@ if ! cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce
 fi
 [[ "$upd_log" == *"$upd_home/.xinitrc has your own edits, so --update leaves it alone; the current template is in $upd_home/.xinitrc.lightxdm-new (compare: diff -u"* ]] ||
   upd_report+=" [no edited-file note]"
-[[ ! -e "$upd_home/.gpg-agent-gnome" && "$upd_log" == *"$upd_home/.gpg-agent-gnome is gone, so --update leaves it out; to put it back, run: install -Dm744 $REPO_ROOT/dotfiles/.gpg-agent-gnome $upd_home/.gpg-agent-gnome"* ]] ||
+[[ ! -e "$upd_home/.gpg-agent-gnome" && "$upd_log" == *"$upd_home/.gpg-agent-gnome is gone, so --update leaves it out; to put it back, run: install -Dm744 $(printf '%q' "$REPO_ROOT/dotfiles/.gpg-agent-gnome") $upd_home/.gpg-agent-gnome"* ]] ||
   upd_report+=" [removed dotfile recreated or no note]"
 [[ "$(readlink "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop")" == "$TMP_DIR/update_dotfiles_desktop" ]] ||
   upd_report+=" [symlink replaced]"

@@ -435,7 +435,7 @@ guided_ovf_out="$(printf '18446744073709551617\n4\n1\nn\n' | env HOME="$guided_c
 guided_ovf_rc=$?
 set -e
 if [[ $guided_ovf_rc -ne 0 || "$guided_ovf_out" != *"Selection out of range (18446744073709551617)"* ||
-  "$guided_ovf_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+  "$guided_ovf_out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [step1 overflow rc=$guided_ovf_rc out=$guided_ovf_out]"
 fi
@@ -453,7 +453,7 @@ if [[ $guided_sym_rc -ne 0 || "$guided_sym_out" != *"Refusing symlinked shell co
   "$guided_sym_out" != *"--shell-snippet zsh"* ||
   "$guided_sym_out" != *"Guided dry run complete"* ||
   "$guided_sym_out" == *"Configure auto-start hook"* ||
-  "$guided_sym_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
+  "$guided_sym_out" != *"Equivalent command: $CMD_INSTALL --de plasma --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [symlink zprofile fallback rc=$guided_sym_rc out=$guided_sym_out]"
 fi
@@ -470,7 +470,7 @@ if [[ $guided_inc_rc -ne 0 || "$guided_inc_out" != *"Found incomplete lightXDM h
   "$guided_inc_out" != *"--shell-snippet zsh"* ||
   "$guided_inc_out" != *"Guided dry run complete"* ||
   "$guided_inc_out" == *"Configure auto-start hook"* ||
-  "$guided_inc_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ]]; then
+  "$guided_inc_out" != *"Equivalent command: $CMD_INSTALL --de plasma --password-login"$'\n'* ]]; then
   guided_ok=0
   guided_report+=" [incomplete markers fallback rc=$guided_inc_rc out=$guided_inc_out]"
 fi
@@ -490,8 +490,8 @@ guided_ro_steps="$(cat "$guided_ro_log" 2>/dev/null || true)"
 chmod 644 "$guided_case/edge_ro/.zprofile" 2>/dev/null || true
 if [[ $guided_ro_rc -ne 0 || "$guided_ro_out" != *"Cannot write shell configuration file"* ||
   "$guided_ro_out" != *"--shell-snippet zsh"* ||
-  "$guided_ro_out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
-  "$guided_ro_out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+  "$guided_ro_out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
+  "$guided_ro_out" != *"=> Running: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
   "$guided_ro_out" != *"lightXDM install complete!"* ||
   "$guided_ro_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ||
   "$guided_ro_steps" == *"hook:"* ]]; then
@@ -535,7 +535,7 @@ guided_dm_autologin_case() (
       "$out" != *"Display manager autologin: sddm logs testuser in without a password;"* ||
       "$out" != *"Note: sddm currently logs testuser in without a password; pick 3 to keep that on TTY1"* ||
       "$out" != *"  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
-      "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+      "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
       "$out" == *"--autologin"$'\n'* || -s "$guided_case/sudo.log" ]]; then
       echo "builtin default (${choice:-empty}) failed (rc=$rc): $out"
       return 1
@@ -546,7 +546,7 @@ guided_dm_autologin_case() (
   rc=0
   out="$(run_guided_dm '4\n3\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
   if [[ $rc -ne 0 ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --autologin"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --autologin"$'\n'* ||
     -s "$guided_case/sudo.log" ]]; then
     echo "builtin option 3 failed (rc=$rc): $out"
     return 1
@@ -570,7 +570,7 @@ guided_dm_autologin_case() (
   out="$(run_guided_dm '4\n1\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"matches your current"* || "$out" == *"currently logs"* ||
     "$out" == *"Display manager autologin"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "other-user case failed (rc=$rc): $out"
     return 1
   fi
@@ -606,7 +606,7 @@ guided_dm_autologin_case() (
     "$out" != *"  1) xfce (detected built-in desktop) (your current sddm session)"* ||
     "$out" == *"install will disable"* || "$out" == *"--autologin"* ||
     "$out" != *"Skipping login and keyring settings (home files only)."* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
     "$out" != *"Guided dry run complete"* || -s "$guided_case/sudo.log" || -n "$(ls -A "$root/sec/home")" ||
     "$(sha256sum "$root/sec/etc/lightxdm/"* "$root/sec/etc/pam.d/login")" != "$before" ]]; then
     echo "secondary-account case failed (rc=$rc): $out"
@@ -654,7 +654,7 @@ guided_dm_session_case() (
     SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"$want_sddm_menu"* ||
     "$out" != *"Display manager session: sddm starts i3 — suggested --de i3"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de i3 --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de i3 --password-login"$'\n'* ||
     -s "$guided_case/sudo.log" ]]; then
     echo "sddm i3 reorder failed (rc=$rc): $out"
     return 1
@@ -769,7 +769,7 @@ guided_owner_case() (
     "$out" != *"Machine login owner: UID $other_uid"* ||
     "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
     "$out" != *"Skipping login and keyring settings (home files only)."* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
     "$out" != *"Packages: skipped (home files only)"* ||
     "$out" != *"Guided dry run complete; no changes were made."* ||
     -e "$sec/home_dry/.xinitrc" || -s "$guided_case/sudo.log" ]]; then
@@ -784,7 +784,7 @@ guided_owner_case() (
     bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
     "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --setup-shell zsh"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --setup-shell zsh"$'\n'* ||
     "$out" != *"Packages: skipped (home files only)"* ||
     "$out" != *"Shell hook (zsh): would create $sec/home_custom/.zprofile"* ||
     "$out" != *"Guided dry run complete; no changes were made."* ||
@@ -798,8 +798,8 @@ guided_owner_case() (
   out="$(printf '4\ny\n' | "${sec_env[@]}" HOME="$sec/home_live" GUIDED_SHELL=/bin/bash \
     SESSION_ROOT="$guided_case/empty_sess" bash "$REPO_ROOT/install.sh" --guided 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
-    "$out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
+    "$out" != *"=> Running: $CMD_INSTALL --de xfce"$'\n'* ||
     "$out" != *"Configured the xfce home files for testuser."* ||
     ! -f "$sec/home_live/.xinitrc" || ! -f "$sec/home_live/.bash_profile" ||
     ! -f "$sec/home_live/.local/state/lightxdm/install-choices" ||
@@ -830,7 +830,7 @@ guided_owner_case() (
     "$out" != *"Machine login owner: unassigned."* ||
     "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
     "$out" != *"Skipping login and keyring settings (home files only)."* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
     "$out" != *"Packages: skipped (home files only)"* ||
     -e "$unowned/etc/lightxdm/owner-uid" || -s "$guided_case/sudo.log" ]]; then
     echo "unowned dry-run failed (rc=$rc): $out"
@@ -866,7 +866,7 @@ guided_owner_case() (
   if [[ $rc -ne 0 ||
     "$out" != *"Step 2 — Login and keyring unlock for xfce:"* ||
     "$out" == *"Skipping login and keyring"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$out" != *"Machine login owner: this install would assign testuser (UID $EUID)."* ||
     "$out" != *"Guided dry run complete; no changes were made."* ||
     -e "$fresh/etc/lightxdm" || -e "$fresh/etc/lightxdm/owner-uid" || -s "$guided_case/sudo.log" ]]; then
@@ -945,7 +945,7 @@ EOF
   out="$(run_guided_gpg '4\n1\nY\ny\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
     "$out" != *"Step 4 — GPG passphrase prompts:"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_dry/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3 + enable-ssh-support)"* ||
     "$out" != *"Guided dry run complete; no changes were made."* ||
     -e "$root/home_dry/.gnupg/gpg-agent.conf" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
@@ -957,7 +957,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n\n\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
     "$out" == *"enable-ssh-support"* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_dry/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
     echo "row 1b (defaults Y/N) failed (rc=$rc): $out"
@@ -966,7 +966,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\nn\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--gpg-ssh"* || "$out" == *"GPG configuration"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 1b (decline) failed (rc=$rc): $out"
     return 1
   fi
@@ -994,7 +994,7 @@ EOF
     "$(grep -Fc -- '--setup-gpg' <<<"$out")" -ne 1 ||
     "$(grep -Fc -- '--gpg-replace-pinentry' <<<"$out")" -ne 1 ||
     "$err" == *"Step 4"* || "$err" == *"--setup-gpg"* || "$err" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
     echo "row 2a (unmanaged pinentry-program, gnome) failed (rc=$rc err=$err): $out"
     return 1
@@ -1009,7 +1009,7 @@ EOF
     "$(grep -Fc -- '--setup-gpg' <<<"$out")" -ne 1 ||
     "$(grep -Fc -- '--gpg-replace-pinentry' <<<"$out")" -ne 1 ||
     "$err" == *"Step 4"* || "$err" == *"--setup-gpg"* || "$err" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de plasma --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
     echo "row 2a (unmanaged pinentry-program, kwallet) failed (rc=$rc err=$err): $out"
     return 1
@@ -1019,7 +1019,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_no_gnupg" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     -e "$root/home_no_gnupg/.gnupg" ]]; then
     echo "row 2b (no .gnupg) failed (rc=$rc): $out"
     return 1
@@ -1029,7 +1029,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_no_gpg" empty_sess 0 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 2c (no gpg binary) failed (rc=$rc): $out"
     return 1
   fi
@@ -1042,7 +1042,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_same" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2d (managed block already target backend) failed (rc=$rc): $out"
     return 1
@@ -1057,7 +1057,7 @@ EOF
   out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
     "$out" == *"Step 4 skipped"* || "$out" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would update managed block in $conf"* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2e (managed block other backend) failed (rc=$rc): $out"
@@ -1071,7 +1071,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2f (refused line outside block) failed (rc=$rc): $out"
     return 1
@@ -1081,7 +1081,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
     echo "row 2f (malformed config with unmanaged pinentry) failed (rc=$rc): $out"
     return 1
@@ -1090,7 +1090,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n1\n' "$root/home_unsafe" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --password-login"$'\n'* ]]; then
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 2f (symlinked gpg-agent.conf) failed (rc=$rc): $out"
     return 1
   fi
@@ -1099,7 +1099,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
     echo "row 3a (xfce --no-keyring) failed (rc=$rc): $out"
     return 1
@@ -1107,7 +1107,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '4\n3\nY\ny\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de xfce --no-keyring --autologin --setup-gpg gnome --gpg-ssh"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --autologin --setup-gpg gnome --gpg-ssh"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3 + enable-ssh-support)"* ]]; then
     echo "row 3b (xfce --no-keyring --autologin) failed (rc=$rc): $out"
     return 1
@@ -1115,7 +1115,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --de plasma --no-keyring --password-login --setup-gpg kwallet"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de plasma --no-keyring --password-login --setup-gpg kwallet"$'\n'* ||
     "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
     echo "row 3c (plasma --no-keyring) failed (rc=$rc): $out"
     return 1
@@ -1123,7 +1123,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --keyring kwallet --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --keyring kwallet --password-login --setup-gpg auto"$'\n'* ||
     "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
     echo "row 3d (custom --keyring kwallet) failed (rc=$rc): $out"
     return 1
@@ -1131,7 +1131,7 @@ EOF
   rc=0
   out="$(run_guided_gpg '1\n3\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
-    "$out" != *"Equivalent command: bash $REPO_ROOT/install.sh --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
     echo "row 3e (custom --no-keyring) failed (rc=$rc): $out"
     return 1
@@ -1176,7 +1176,7 @@ EOF
   out="$(run_guided_gpg '4\n1\nY\ny\ny\n' "$root/home_live" empty_sess 1 env GUIDED_LOG="$live_log" bash "$root/run_live_gpg.sh" "$REPO_ROOT" 2>&1)" || rc=$?
   steps="$(cat "$live_log" 2>/dev/null || true)"
   if [[ $rc -ne 0 ||
-    "$out" != *"=> Running: bash $REPO_ROOT/install.sh --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
+    "$out" != *"=> Running: $CMD_INSTALL --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
     "$out" != *"lightXDM install complete!"* ||
     "$steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\ngpg:gnome:1:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ||
     ! -f "$conf" || "$(stat -c %a "$conf")" != "600" ]] ||

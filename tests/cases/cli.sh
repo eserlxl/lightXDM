@@ -312,6 +312,7 @@ nx_i3_lines="$(grep -A1 -F -- "[x11] i3 (" <<<"$nx_ls_out" || true)"
 nx_ob_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/xsessions/openbox.desktop\"" <<<"$nx_ls_json" || true)"
 nx_gnome_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/gnome.desktop\"" <<<"$nx_ls_json" || true)"
 nx_sway_json="$(grep -F -- "\"file\": \"$ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop\"" <<<"$nx_ls_json" || true)"
+nx_json_install="${CMD_INSTALL//\\/\\\\}" # JSON doubles the backslashes of an escaped path
 if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_ob_lines" != *"— unavailable (missing command: startx (xorg-xinit)); desktop: OPENBOX:LXDE"* ||
   "$nx_ob_lines" == *"  init: "* || "$nx_ob_lines" == *"  install: "* ||
@@ -319,7 +320,7 @@ if [[ $nx_ls_rc -ne 0 || $nx_ls_json_rc -ne 0 || -e "$ls_dir/home/.config" ||
   "$nx_ls_out" != *"[wayland] Sway Helper ($ls_dir/root/usr/share/wayland-sessions/sway-helper.desktop) — unavailable (missing command: /usr/bin/missing-helper)"* ||
   "$nx_ob_json" != *'"ready": false'* || "$nx_ob_json" != *'"missing_command": "startx"'* ||
   "$nx_gnome_json" != *'"suggested_id": "gnome"'* || "$nx_gnome_json" != *'"suggested_init_command": null'* ||
-  "$nx_gnome_json" != *"\"suggested_install_command\": \"$CMD_INSTALL --de gnome\""* ||
+  "$nx_gnome_json" != *"\"suggested_install_command\": \"$nx_json_install --de gnome\""* ||
   "$nx_sway_json" != *'"ready": false'* || "$nx_sway_json" != *'"missing_command": "/usr/bin/missing-helper"'* ]]; then
   ls_report+=" [no startx or missing wrapped command: rc=$nx_ls_rc/$nx_ls_json_rc, out=$nx_ls_out, json=$nx_ls_json]"
 fi
