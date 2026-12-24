@@ -1540,14 +1540,22 @@ keyring_off_remedy() {
 doctor_check_pam() {
   local pam_record="" pam_mismatch=0 builtin_backend=""
   # The owner decides about the lines in the shared login file: a second account's own --no-keyring still says that it misses
-  # none and which keyring of its own to check, but a row about lines that are there names their repair, not their removal.
+  # none, but a row about lines that are there names their repair, not their removal.
   # So does the row in an unfinished switch that run_doctor judges by its new desktop: that install added the lines.
   local lines_no_keyring="${choices_no_keyring:-0}" lines_expected=""
   [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary && ( -n "$saved_de" || -z "$DIAG_UNFINISHED_DE" ) ]] || lines_no_keyring=0
   builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
+  # For a second account the record alone says which lines belong there, and the owner runs the repairs: neither this home nor
+  # the desktop that this account saved, left unfinished or passed to --fix counts there.
+  local second=0 own_backend="" lines_for="de=$de"
+  if [[ "${MACHINE_OWNER_STATUS_CALLER:-}" == secondary ]]; then
+    second=1 own_backend="${de:+${builtin_backend:-$saved_keyring}}" builtin_backend="" lines_for="the owner's keyring"
+    local saved_keyring="" home_wait="" fix_de_arg="" DIAG_UNFINISHED_DE=""
+  fi
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
+        [[ $second -eq 0 ]] || builtin_backend="$pam_record"
         # A --no-keyring install leaves the record behind; as in saved_install_args, it asks for no lines then.
         if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
           :
@@ -1678,14 +1686,14 @@ doctor_check_pam() {
 
     if [[ -n "$builtin_backend" && $lines_no_keyring -ne 1 ]]; then
       if [[ "$builtin_backend" != gnome && $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; then
-        printf -v diag_msg 'partial gnome PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
-          "$LOGIN_FILE" "$de" "$builtin_backend"
+        printf -v diag_msg 'partial gnome PAM lines in %s do not belong to %s (%s) — remove or complete them manually if unneeded' \
+          "$LOGIN_FILE" "$lines_for" "$builtin_backend"
         diag_record_check "$json_mode" "PAM foreign keyring" "warn" "$diag_msg"
         warnings=$((warnings + 1))
       fi
       if [[ "$builtin_backend" != kwallet && $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; then
-        printf -v diag_msg 'partial kwallet PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
-          "$LOGIN_FILE" "$de" "$builtin_backend"
+        printf -v diag_msg 'partial kwallet PAM lines in %s do not belong to %s (%s) — remove or complete them manually if unneeded' \
+          "$LOGIN_FILE" "$lines_for" "$builtin_backend"
         diag_record_check "$json_mode" "PAM foreign keyring" "warn" "$diag_msg"
         warnings=$((warnings + 1))
       fi
@@ -1712,6 +1720,23 @@ doctor_check_pam() {
       diag_record_check "$json_mode" "PAM keyring module" "fail" "$diag_msg"
       issues=$((issues + 1))
       keyring_issue=1
+    fi
+    local locked_note=""
+    if [[ $second -eq 1 && $keyring_configured -eq 1 ]]; then
+      # From here on pam_expected is the keyring of this account that the lines unlock.
+      if [[ -n "$missing_kwallet" ]]; then
+        pam_expected=gnome
+      elif [[ -n "$missing_gnome" ]]; then
+        pam_expected=kwallet
+      else
+        pam_expected="${own_backend:-$pam_expected}"
+      fi
+      if [[ ${choices_no_keyring:-0} -ne 1 && -n "$own_backend" && "$own_backend" != "$pam_expected" ]]; then
+        local unlocked="GNOME Keyring" locked=KWallet
+        [[ "$pam_expected" == gnome ]] || unlocked=KWallet locked="GNOME Keyring"
+        printf -v locked_note "%s unlocks %s, as the owner's desktop needs, so the %s that de=%s uses stays locked after a TTY1 login" \
+          "$LOGIN_FILE" "$unlocked" "$locked" "$de"
+      fi
     fi
     local keyring_mod="pam_gnome_keyring.so"
     if [[ -z "$missing_kwallet" && ( -n "$missing_gnome" || "${pam_expected:-${saved_keyring:-$builtin_backend}}" == kwallet ) ]]; then
@@ -1752,6 +1777,8 @@ doctor_check_pam() {
         printf -v diag_msg 'the pam_kwallet5.so session line in %s has no force_run, so KWallet stays locked after a TTY1 login — add force_run to that line' "$LOGIN_FILE"
         diag_record_check "$json_mode" "PAM keyring" "warn" "$diag_msg"
         warnings=$((warnings + 1))
+      elif [[ -n "$locked_note" ]]; then
+        diag_record_check "$json_mode" "PAM keyring" "info" "$locked_note" "$locked_note"
       else
         diag_record_check "$json_mode" "PAM keyring" "ok" "$LOGIN_FILE"
       fi

@@ -106,10 +106,11 @@ read_gnome_pam_session_type() (
 
 # For a caller who is not the recorded owner (inspect_machine_owner_status), print how desktop user $1 with desktop id $2
 # gets GNOME's block: --pam-only writes it for the owner, whoever asks. Print nothing for the owner or without a usable record.
+# After the transfer $1 is the owner, so its own desktop and --no-keyring count in the last command.
 gnome_pam_transfer_steps() {
   [[ "${MACHINE_OWNER_STATUS_CALLER:-}" == secondary && -n "$1" ]] || return 0
   printf "GNOME's block serves the machine login owner (UID %s) alone. Moving it to %s is a decision for both accounts: UID %s can then no longer change the shared login and loses a GNOME block of their own. If both agree, run: sudo %s --set-owner %q, then as %s: %s %s\n" \
-    "$MACHINE_OWNER_UID" "$1" "$MACHINE_OWNER_UID" "$(script_cmd install.sh)" "$1" "$1" "$(script_cmd install.sh)" "$(gnome_pam_restore_cmd "$2")"
+    "$MACHINE_OWNER_UID" "$1" "$MACHINE_OWNER_UID" "$(script_cmd install.sh)" "$1" "$1" "$(script_cmd install.sh)" "$(MACHINE_OWNER_STATUS_CALLER="" gnome_pam_restore_cmd "$2")"
 }
 
 # Inspect the GNOME TTY1 block for desktop user $2 and optional DE $3. Only live repair ($4=0) may use sudo.
@@ -1162,7 +1163,8 @@ status_print_prose() {
   if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
     # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
     local pacnew_update_cmd pacnew_de="$de" pacnew_backend=""
-    if [[ -z "$de" || ( "$pending_update" == 0 && -n "$pending_de" && "$pending_de" != "$de" ) ]]; then
+    if [[ "$MACHINE_OWNER_STATUS_CALLER" != secondary &&
+      ( -z "$de" || ( "$pending_update" == 0 && -n "$pending_de" && "$pending_de" != "$de" ) ) ]]; then
       # --update refuses here, so name the repair that --doctor names, for the unfinished desktop once --recover stops
       # for the saved one.
       if [[ -z "$de" ]] || ! (validate_repair_target_de --recover "$de") >/dev/null 2>&1; then

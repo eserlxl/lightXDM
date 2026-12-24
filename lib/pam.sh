@@ -567,9 +567,13 @@ builtin_de_keyring_backend() {
 }
 
 # Format `--pam-only --de <id> [--keyring <backend>]` for remediation hints, keeping built-ins
-# free of --keyring while preserving the backend for custom desktop ids.
+# free of --keyring while preserving the backend for custom desktop ids. For a second account: gnome_pam_restore_cmd.
 pam_restore_hint() {
   local de="${1:-}" backend="${2:-}" target_de="" hint=""
+  if [[ "${MACHINE_OWNER_STATUS_CALLER:-}" == secondary ]]; then
+    gnome_pam_restore_cmd
+    return
+  fi
   if [[ -n "$de" ]]; then
     target_de="$de"
   elif [[ "$backend" == kwallet ]]; then
@@ -589,24 +593,36 @@ pam_restore_hint() {
   printf '%s\n' "$hint"
 }
 
-# Print " --no-keyring" when keyring unlock is off: a hinted command without it would switch keyring unlock on.
+# Print " --no-keyring" when keyring unlock is off: a hinted command without it would switch keyring unlock on. For a second
+# account the shared files alone tell, and without a login file the record: its own choice is not the owner's.
 keyring_off_opt() {
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
-  read_install_choices || true
-  if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed; then
+  local second=0
+  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary ]] || second=1
+  [[ $second -eq 1 ]] || read_install_choices || true
+  if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed ||
+    { [[ $second -eq 1 && ! -f "$LOGIN_FILE" ]] && keyring_record_absent; }; then
     printf ' --no-keyring'
   fi
 }
 
-# Keep the desktop id and its keyring policy in GNOME session-type repair hints.
+# Keep the desktop id and its keyring policy in GNOME session-type repair hints. The owner runs what a second account
+# (inspect_machine_owner_status) is told, so no desktop is named there: the owner's saved one decides.
 gnome_pam_restore_cmd() {
-  printf '%s\n' "--pam-only --de ${1:-gnome}$(keyring_off_opt)"
+  local de_arg=" --de ${1:-gnome}"
+  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary ]] || de_arg=""
+  printf '%s\n' "--pam-only$de_arg$(keyring_off_opt)"
 }
 
 # Options of the takeover preview that --status and --doctor name for a waiting .pacnew. $1 is " --de <id>" while no
-# desktop is saved, because the command stops without one.
+# desktop is saved, because the command stops without one. The owner, who runs it for a second account, has one saved, and
+# the takeover keeps keyring unlock off by itself.
 take_pacnew_preview_opts() {
+  if [[ "${MACHINE_OWNER_STATUS_CALLER:-}" == secondary ]]; then
+    printf '%s\n' "--pam-only --take-pacnew --dry-run"
+    return
+  fi
   printf '%s\n' "--pam-only --take-pacnew${1:-}$(keyring_off_opt) --dry-run"
 }
 
@@ -1182,8 +1198,11 @@ keyring_unlock_removed() {
   [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]] || return 1
   local rc=0
   pam_has_keyring_rule <"$LOGIN_FILE" || rc=$?
-  [[ $rc -eq 1 ]] &&
-    ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
+  [[ $rc -eq 1 ]] && keyring_record_absent
+}
+
+keyring_record_absent() {
+  ! pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 && [[ ! -e "$PAM_KEYRING_STATE" && ! -L "$PAM_KEYRING_STATE" ]]
 }
 
 # Look up the packaged sha256 digest for $LOGIN_FILE from pacman's local mtree database.

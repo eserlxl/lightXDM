@@ -561,6 +561,31 @@ for status_refuse_case in \
       status_cmd_report+=" [pacnew command, $status_refuse_name: $status_refuse_args stops: out=$status_refuse_out]"
   fi
 done
+# The owner runs the command that a second account reads there, so what that account saved or left unfinished does not count.
+status_second_owner="$status_cmd_dir/second_owner/owner-uid"
+status_second_other="$(((EUID == 0 ? 1000 : EUID) + 1))"
+install -d -m755 -- "${status_second_owner%/*}"
+printf '%s\n' "$status_second_other" >"$status_second_owner"
+chmod 644 "$status_second_owner"
+for status_refuse_case in "no desktop saved||" "switch|de=xfce|de=i3 update=0" "keyring off|de=i3 no_keyring=1|"; do
+  IFS='|' read -r status_refuse_name status_refuse_saved status_refuse_pending <<<"$status_refuse_case"
+  rm -f "$status_cmd_dir/refuse_state/lightxdm"/install-*
+  [[ -z "$status_refuse_saved" ]] || printf '%s\n' "${status_refuse_saved// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-choices"
+  [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
+  for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)" \
+    " looks package-replaced (run lightxdm-update)" \
+    ".pacnew waiting (run lightxdm-update after merging if needed, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
+    status_refuse_backup="unmodified"
+    printf '# packaged login.pacnew\n' >"$status_cmd_dir/pacnew_login.pacnew"
+    case "$status_refuse_text" in
+      " looks"*) rm -f "$status_cmd_dir/pacnew_login.pacnew" ;;
+      ".pacnew waiting ("*) status_refuse_backup="modified" ;;
+    esac
+    status_refuse_out="$(SUDO_UID="$((status_second_other - 1))" MACHINE_OWNER_FILE="$status_second_owner" status_refuse_run --status)" || true
+    [[ "$status_refuse_out" == *$'\n'"PAM pacnew: $status_cmd_dir/pacnew_login$status_refuse_text"$'\n'* ]] ||
+      status_cmd_report+=" [pacnew command for a second account, $status_refuse_name: no [$status_refuse_text] in out=$status_refuse_out]"
+  done
+done
 rm -f "$status_cmd_dir/pacnew_login.pacnew"
 
 # A kept .lightxdm.bak with no keyring record (after uninstall or on a --no-keyring install) and a
@@ -714,11 +739,6 @@ fi
 
 # 2f) For an account that is not the recorded owner, --status names the transfer of the ownership instead, for the block of the other
 # account and for a missing one; the ids in --json stay, and it still needs no sudo.
-status_second_owner="$status_cmd_dir/second_owner/owner-uid"
-status_second_other="$(((EUID == 0 ? 1000 : EUID) + 1))"
-install -d -m755 -- "${status_second_owner%/*}"
-printf '%s\n' "$status_second_other" >"$status_second_owner"
-chmod 644 "$status_second_owner"
 sed '/^# lightXDM: GNOME on TTY1/,+3d' "$status_cmd_dir/active_login" >"$status_cmd_dir/no_block_login"
 status_second_steps="GNOME's block serves the machine login owner (UID $status_second_other) alone. Moving it to statususer is a decision for both accounts: UID $status_second_other can then no longer change the shared login and loses a GNOME block of their own. If both agree, run: sudo $CMD_INSTALL --set-owner statususer, then as statususer: $CMD_INSTALL --pam-only --de gnome"
 : >"$status_sudo_log"

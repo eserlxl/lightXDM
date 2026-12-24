@@ -440,8 +440,9 @@ EOF
   local out="" rc=0 bp_sum="" xi_sum="" dry_spec="" dry_args="" dry_expect="" dry_out="" dry_rc=0
 
   # 1. End-to-end --fix --de xfce without matching install-choices: session template, outdated dotfiles,
-  #    symlinked helper, stale non-GNOME PAM, enabled DM, and systemd-homed autologin all print
-  #    remedies with --de xfce (never bare --fix, --recover, --login-mode password, or lightxdm-update).
+  #    symlinked helper, enabled DM, and systemd-homed autologin all print remedies with --de xfce (never
+  #    bare --fix, --recover, --login-mode password, or lightxdm-update). The rows about the login file name
+  #    no desktop: this is a secondary user, and for the owner the owner's saved desktop decides.
   reset_fix_nc_fixture
   printf '\n# older recorded bundled bash_profile version\n' >>"$home/.bash_profile"
   bp_sum="$(sha256sum <"$home/.bash_profile")"
@@ -465,7 +466,7 @@ EOF
     "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: $CMD_INSTALL --no-packages --de xfce)"* ||
     "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $CMD_INSTALL --no-packages --de xfce)"* ||
     "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover --de xfce)"* ||
-    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ||
+    "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ||
     "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service)$owner_scope)"* ||
     "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce$owner_scope)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* || "$out" == *"--de <id>"* ||
@@ -522,7 +523,7 @@ EOF
   rm -f "$gnome_conf"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (missing $gnome_conf referenced by $login_file — fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "block-present-missing-file $case_label failed (rc=$rc): $out"
     return 1
   fi
@@ -538,7 +539,7 @@ EOF
   sed -i '/gnome-session-type\.conf/d' "$login_file"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
+  if [[ $rc -ne 1 || "$out" != *"PAM GNOME session type: FAIL (incomplete GNOME session-type block in $login_file — remove lightXDM's GNOME lines by hand or restore $login_file.lightxdm.bak, then fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "edited-block $case_label failed (rc=$rc): $out"
     return 1
   fi
@@ -554,7 +555,7 @@ EOF
   sed -i '/^# lightXDM: GNOME on TTY1/,/pam_env\.so/d' "$login_file"
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix --de xfce$owner_scope)"* ]]; then
+  if [[ $rc -ne 0 || "$out" != *"PAM GNOME session type: WARN (session-type file present without PAM block ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ]]; then
     echo "file-without-block $case_label failed (rc=$rc): $out"
     return 1
   fi
@@ -577,7 +578,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
-    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only --de xfce$owner_scope)"* ||
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only$owner_scope)"* ||
     "$out" == *"lightxdm-update"* || "$out" == *"--update"* ]]; then
     echo "pacnew $case_label failed (rc=$rc): $out"
     return 1
@@ -595,7 +596,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
-    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only --de xfce$owner_scope)"* ]]; then
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only$owner_scope)"* ]]; then
     echo "pacnew with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -4011,8 +4012,13 @@ else
 fi
 # --- A second account's own --no-keyring and the lines in the owner's login file ---
 # Print the PAM keyring and .pacnew rows of --doctor for state $1 with keyring unlock $2 (on or off) as user $3 of the record.
+# $4 is that account's own desktop, "<id> keyring=<backend>" for a custom one or "none" while none is saved: then the GNOME
+# block names the owner (a late one the account), and an owner with the kwallet record has none. All rows go to
+# $second_rows_file.
+second_rows_file="$doctor_dir/second_rows"
 second_account_rows() {
-  local login="$doctor_etc/pam.d/login" de=gnome record=gnome lines="" content
+  local login="$doctor_etc/pam.d/login" conf="$doctor_etc/lightxdm/gnome-session-type.conf" de=gnome record=gnome lines="" content
+  local block_re='lightXDM: GNOME|pam_succeed_if|pam_env[.]so readenv' block
   local gnome_lines="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION"
   owner_state_setup "$3"
   reset_doctor_gnome_fixture
@@ -4027,6 +4033,21 @@ second_account_rows() {
     half) lines="$PAM_GNOME_KEYRING_SESSION" ;;
     half-custom) de=customwm lines="$PAM_GNOME_KEYRING_SESSION"$'\n'"$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" ;;
     foreign-half) lines="$gnome_lines"$'\n'"$PAM_KWALLET_AUTH" ;;
+    half-kwallet) record=kwallet lines="$PAM_KWALLET_AUTH" ;;
+    foreign-half-kwallet) record=kwallet lines="$PAM_GNOME_KEYRING_SESSION"$'\n'"$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" ;;
+    healthy | late | no-conf | edited) lines="$gnome_lines" ;;
+    healthy-kwallet) record=kwallet lines="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" ;;
+    both | both-kwallet)
+      [[ "$1" == both ]] || record=kwallet
+      lines="$gnome_lines"$'\n'"$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION"
+      ;;
+    healthy-off) record="" lines="$gnome_lines" ;;
+    half-off) record="" lines="$PAM_GNOME_KEYRING_SESSION" ;;
+    pacnew-off)
+      record=""
+      cp -- "$login.lightxdm.bak" "$login.pacnew"
+      ;;
+    *-off) record="" ;;
     no-module)
       lines="$gnome_lines"
       rm -- "$doctor_root/usr/lib/security/pam_gnome_keyring.so"
@@ -4034,29 +4055,55 @@ second_account_rows() {
     no-force-run) de=plasma record=kwallet lines=$'auth optional pam_kwallet5.so\nsession optional pam_kwallet5.so' ;;
     pacnew | replaced)
       lines="$gnome_lines"
-      printf '#%%PAM-1.0\n' >"$login.pacnew"
+      cp -- "$login.lightxdm.bak" "$login.pacnew"
       ;;
   esac
+  de="${4:-$de}"
   printf '%s\n' "$record" >"$doctor_etc/lightxdm/pam-keyring"
-  printf 'de=%s\nno_packages=1\n' "$de" >"$doctor_state/lightxdm/install-choices"
+  [[ -n "$record" ]] || rm -- "$doctor_etc/lightxdm/pam-keyring"
+  printf 'de=%s\nno_packages=1\n' "${de/ /$'\n'}" >"$doctor_state/lightxdm/install-choices"
   [[ "$2" == on ]] || printf 'no_keyring=1\n' >>"$doctor_state/lightxdm/install-choices"
+  [[ "$de" != none ]] || rm -- "$doctor_state/lightxdm/install-choices"
   content="$(grep -v pam_gnome_keyring "$login")"
+  if [[ -n "${4:-}" && "$record" == kwallet ]]; then
+    content="$(grep -vE "$block_re" <<<"$content")"
+    rm -- "$conf"
+  elif [[ -n "${4:-}" && "$1" != late ]]; then
+    content="${content/user != testuser/user != ownername}"
+  fi
+  case "$1" in
+    late)
+      block="$(grep -E "$block_re" <<<"$content")"
+      content="$(grep -vE "$block_re" <<<"$content")"$'\n'"$block"
+      ;;
+    edited) content="$(grep -v 'pam_env[.]so readenv' <<<"$content")" ;;
+    no-conf*) rm -- "$conf" ;;
+    no-block) content="$(grep -vE "$block_re" <<<"$content")" ;;
+  esac
   printf '%s\n' "$content" ${lines:+"$lines"} >"$login"
   # The file as lightXDM left it, unless a package put another one there.
   [[ "$1" == replaced ]] || sha256sum <"$login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
-  { MACHINE_OWNER_FILE="$owner_state_file" run_doctor_cmd --doctor 2>&1 || :; } | grep -E '^PAM (.*keyring|\.pacnew)' || :
+  case "$1" in
+    no-login*) rm -- "$login" ;;
+    dir-login*)
+      rm -- "$login"
+      mkdir -- "$login"
+      ;;
+  esac
+  { MACHINE_OWNER_FILE="$owner_state_file" run_doctor_cmd --doctor 2>&1 || :; } >"$second_rows_file"
+  grep -E '^PAM (.*keyring|\.pacnew)' "$second_rows_file" || :
 }
 doctor_second_account_keyring_case() (
   local state want on off
   owner_state_actor
-  for state in "old|replace it with: $CMD_INSTALL --pam-only --de gnome" \
-    "old-custom|replace it with: $CMD_INSTALL --pam-only --de customwm --keyring gnome" \
-    "old-kwallet|replace it with: $CMD_INSTALL --pam-only --de customwm --keyring kwallet" \
-    "half|restore with: $CMD_INSTALL --pam-only --de gnome" \
-    "half-custom|restore with: $CMD_INSTALL --pam-only --de customwm --keyring gnome" \
+  for state in "old|replace it with: $CMD_INSTALL --pam-only" \
+    "old-custom|replace it with: $CMD_INSTALL --pam-only" \
+    "old-kwallet|replace it with: $CMD_INSTALL --pam-only" \
+    "half|restore with: $CMD_INSTALL --pam-only" \
+    "half-custom|restore with: $CMD_INSTALL --pam-only" \
     "foreign-half|remove or complete them manually if unneeded" "no-module|install gnome-keyring" \
     "no-force-run|add force_run to that line" "pacnew|preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run" \
-    "replaced|or $CMD_INSTALL --pam-only --de gnome"; do
+    "replaced|or $CMD_INSTALL --pam-only"; do
     want="${state#*|} — owner-managed: only the machine login owner (UID $owner_state_other) can apply this)"
     state="${state%%|*}"
     on="$(second_account_rows "$state" on secondary)"
@@ -4088,6 +4135,140 @@ if second_account_out="$(doctor_second_account_keyring_case 2>&1)"; then
 else
   fail "install.sh --doctor for a second account with its own --no-keyring: $second_account_out"
 fi
+# The same rows for each desktop a second account can have beside an owner with GNOME, or with the kwallet record: the record
+# and the login file decide, not that account's choices, and played by a GNOME owner the named repair keeps the block and
+# names no line of KWallet.
+doctor_second_account_desktop_case() (
+  local login="$doctor_etc/pam.d/login" conf="$doctor_etc/lightxdm/gnome-session-type.conf" fix="$CMD_INSTALL --pam-only"
+  local own key state head want got uses ok scope block block_off update pkg="$doctor_dir/second_pkg"
+  local -a args=()
+  owner_state_actor
+  scope=" — owner-managed: only the machine login owner (UID $owner_state_other) can apply this)"
+  # The row of $second_rows_file that starts with $1 holds $2, and only the transfer names a choice of this account.
+  expect_row() {
+    got="$(grep -F -- "$1" "$second_rows_file")" || got=""
+    if [[ "$got" != "$1"*"$2$scope" ]] ||
+      grep -E '^PAM [^:]+: (WARN|FAIL)' "$second_rows_file" | grep -v -- ' --set-owner ' | grep -qE -- ' --(de|keyring)( |$)|de='; then
+      echo "[$state, own=$own keyring=$key] want=[$1 ... $2$scope] got=[$(<"$second_rows_file")]"
+      return 1
+    fi
+  }
+  for own in "gnome|on" "gnome|off" "plasma|on" "plasma|off" "xfce|on" "customwm keyring=kwallet|on" "none|on"; do
+    key="${own#*|}" own="${own%|*}"
+    case "$own" in
+      gnome | xfce) uses="GNOME Keyring" ;;
+      none) uses="" ;;
+      *) uses=KWallet ;;
+    esac
+    for state in "old|PAM keyring: WARN (|replace it with: $fix" "old-kwallet|PAM keyring: WARN (|replace it with: $fix" \
+      "half|PAM keyring: FAIL (|restore with: $fix" "half-kwallet|PAM keyring: FAIL (|restore with: $fix" \
+      "foreign-half|PAM foreign keyring: WARN (partial kwallet|belong to the owner's keyring (gnome) — remove or complete them manually if unneeded" \
+      "foreign-half-kwallet|PAM foreign keyring: WARN (partial gnome|belong to the owner's keyring (kwallet) — remove or complete them manually if unneeded"; do
+      IFS='|' read -r state head want <<<"$state"
+      second_account_rows "$state" "$key" secondary "$own" >/dev/null
+      expect_row "$head" "$want" || return 1
+    done
+    # Healthy lines are no fault; an account that wants the other keyring is told that they leave it locked.
+    for state in healthy healthy-kwallet healthy-off both both-kwallet; do
+      [[ "$state" == healthy || "$state" == healthy-kwallet || "$own $key" == "plasma on" ]] || continue
+      ok="PAM keyring: ok ($login)"
+      case "$key $state $uses" in
+        "on healthy KWallet" | "on healthy-off KWallet") ok="PAM keyring: $login unlocks GNOME Keyring, as the owner's desktop needs, so the KWallet that de=${own%% *} uses stays locked after a TTY1 login" ;;
+        "on healthy-kwallet GNOME Keyring") ok="PAM keyring: $login unlocks KWallet, as the owner's desktop needs, so the GNOME Keyring that de=$own uses stays locked after a TTY1 login" ;;
+      esac
+      second_account_rows "$state" "$key" secondary "$own" >/dev/null
+      got="$(grep -E '^PAM (foreign )?keyring' "$second_rows_file")" || got=""
+      if [[ "$got" != "$ok" ]]; then
+        echo "[$state, own=$own keyring=$key] want=[$ok] got=[$got]"
+        return 1
+      fi
+    done
+    # --no-keyring stands only where the shared files show that keyring unlock is off, whatever this account chose.
+    [[ "$own $key" == "plasma off" || "$own" == none ]] || continue
+    # An account whose desktop needs no block reads --fix, for which the owner's saved desktop decides as well.
+    block="$CMD_INSTALL --fix" block_off="$CMD_INSTALL --fix" update="$doctor_update_cmd or "
+    [[ "$own" != none ]] || block="$fix" block_off="$fix --no-keyring" update=""
+    for state in "no-conf|PAM GNOME session type: FAIL (missing $conf|with: $block" \
+      "no-conf-off|PAM GNOME session type: FAIL (missing $conf|with: $block_off" \
+      "edited|PAM GNOME session type: FAIL (incomplete|with: $block" \
+      "no-login|PAM login: FAIL (|then re-run $fix" "no-login-off|PAM login: FAIL (|then re-run $fix --no-keyring" \
+      "dir-login|PAM login: FAIL (|then re-run $fix" "dir-login-off|PAM login: FAIL (|then re-run $fix --no-keyring" \
+      "half-off|PAM keyring: FAIL (partial|restore with: $fix" \
+      "replaced|PAM .pacnew: FAIL (|restore with: $update$fix" \
+      "pacnew|PAM .pacnew: WARN (|preview automatic takeover with: $fix --take-pacnew --dry-run" \
+      "pacnew-off|PAM .pacnew: WARN (|preview automatic takeover with: $fix --take-pacnew --dry-run"; do
+      IFS='|' read -r state head want <<<"$state"
+      second_account_rows "$state" "$key" secondary "$own" >/dev/null
+      expect_row "$head" "$want" || return 1
+    done
+  done
+  # An unfinished switch of this account does not name its desktop for the owner either.
+  own="plasma, unfinished switch to xfce" key=on state=no-block
+  second_account_rows "$state" "$key" secondary plasma >/dev/null
+  printf 'de=xfce\nupdate=0\n' >"$doctor_state/lightxdm/install-pending"
+  MACHINE_OWNER_FILE="$owner_state_file" run_doctor_cmd --doctor >"$second_rows_file" 2>&1 || :
+  expect_row "PAM GNOME session type: WARN (session-type file present without PAM block" "fix with: $CMD_INSTALL --fix" || return 1
+  # The files of the keyring that the lines unlock are checked, and --json words the row of the locked one as the prose does.
+  own=plasma state=healthy
+  ok="$(second_account_rows "$state" "$key" secondary "$own")"
+  mkdir -p "$doctor_home/.local/share/keyrings"
+  printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+  got="$(MACHINE_OWNER_FILE="$owner_state_file" XDG_DATA_HOME="$doctor_home/.local/share" run_doctor_cmd --doctor --json 2>&1 |
+    python3 -B -c '
+import json, sys
+for c in json.load(sys.stdin)["checks"]:
+    if c["name"] == "PAM keyring":
+        print(c["status"], c["name"] + ": " + c["detail"])
+    elif c["name"] == "Default keyring":
+        print(c["status"], c["name"], "login" in c["detail"])
+')" || :
+  if [[ "$got" != "info $ok"$'\n'"warn Default keyring True" ]]; then
+    echo "[$state --json] want=[info $ok] got=[$got]"
+    return 1
+  fi
+  # Played by the owner, whose saved desktop is GNOME. Healthy lines name no command, so --pam-only itself runs there.
+  # A takeover needs the checksum that the package recorded for the .pacnew.
+  mkdir -p -- "$pkg/bin" "$pkg/local/pambase-1-1"
+  # shellcheck disable=SC2016  # the stand-in expands its own arguments
+  printf '#!/usr/bin/env bash\n[[ "$1" != -Q ]] || { echo "pambase 1-1"; exit 0; }\nexec %q "$@"\n' "$doctor_bin/pacman" >"$pkg/bin/pacman"
+  chmod +x -- "$pkg/bin/pacman"
+  printf '#mtree\n./%s sha256digest=%s\n' "${login#/}" "$(sha256sum <"$login.lightxdm.bak" | awk '{print $1}')" |
+    gzip -c >"$pkg/local/pambase-1-1/mtree"
+  key=off
+  for own in gnome plasma; do
+    for state in old half healthy late pacnew; do
+      # Beside Plasma the late block of this fixture is a leftover of that account.
+      [[ "$own $state" != "plasma late" ]] || continue
+      second_account_rows "$state" "$key" secondary "$own" >/dev/null
+      want="$(grep '^PAM ' "$second_rows_file" | grep -v -- ' --set-owner ' | grep -F -- "$CMD_INSTALL ")" || want=""
+      if [[ "$state" == healthy && -n "$want" || "$state" != healthy && "$want" != *"$CMD_INSTALL --pam-only"* ]]; then
+        echo "[$state, own=$own] command in [$want]"
+        return 1
+      fi
+      want="${want##*"$CMD_INSTALL "}"
+      read -r -a args <<<"${want%% — *}"
+      [[ "$state" != healthy ]] || args=(--pam-only)
+      [[ "$state" == pacnew ]] || args+=(--dry-run)
+      printf '%s\n' "$owner_state_caller" >"$owner_state_file"
+      printf 'de=gnome\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+      sed -i 's/user != ownername/user != testuser/' "$login"
+      sha256sum <"$login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+      if ! got="$(MACHINE_OWNER_FILE="$owner_state_file" PACMAN_DB_DIR="$pkg" DOCTOR_PATH="$pkg/bin:$doctor_bin:/usr/bin:/bin" \
+        run_doctor_cmd "${args[@]}" 2>&1)" ||
+        [[ "$got" != *$'\nsession    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser\n'* ||
+          "$got" == *"remove the lightXDM GNOME block"* || "$got" == *pam_kwallet5* ]]; then
+        echo "[$state, own=$own] the owner runs [${args[*]}]: $got"
+        return 1
+      fi
+    done
+  done
+)
+if second_account_out="$(doctor_second_account_desktop_case 2>&1)"; then
+  pass "install.sh --doctor judges the owner's login file for a second account of any desktop by the file and the record, and the repairs it names work for the owner as they stand"
+else
+  fail "install.sh --doctor for a second account beside the owner's login file: $second_account_out"
+fi
+rm -rf -- "$second_rows_file" "$doctor_dir/second_pkg"
 rm -f -- "$doctor_root/usr/lib/security/pam_kwallet5.so"
 rm -rf -- "$owner_state_dir"
 rm -f -- "$doctor_dir/residue.err"
