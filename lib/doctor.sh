@@ -1231,9 +1231,9 @@ doctor_check_choices() {
         saved_cmd="$(saved_install_command "$install_cmd" "$de")"
         printf -v pending_keep ', or keep de=%s: %s' "$de" "$saved_cmd"
       fi
-      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s%s%s' "$pending_de" "$pending_cmd" "$pending_keep" "${dm_wait:-$home_wait}"
+      printf -v diag_msg 'an install for de=%s did not finish — re-run: %s %s%s%s' "$pending_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$pending_keep" "${dm_wait:-$home_wait}"
     else
-      printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id>%s' "$pending_file" "$install_cmd" "${dm_wait:-$home_wait}"
+      printf -v diag_msg 'an install did not finish (%s) — re-run: %s --de <id> %s%s' "$pending_file" "$install_cmd" "$PENDING_OPTIONS_NOTE" "${dm_wait:-$home_wait}"
     fi
     diag_record_check "$json_mode" "Install state" "fail" "$diag_msg"
     issues=$((issues + 1))

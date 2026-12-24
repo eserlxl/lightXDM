@@ -40,6 +40,8 @@ readonly GNOME_PAM_MARKER='# lightXDM: GNOME on TTY1 needs a wayland session typ
 readonly GNOME_PAM_TTY_GATE='session    [success=2 default=ignore] pam_succeed_if.so quiet tty notin tty1:/dev/tty1'
 readonly GNOME_PAM_ENV_LINE="session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$GNOME_SESSION_TYPE_DEST"
 readonly SESSION_SOURCE_PREFIX='# lightXDM source entry: '
+# Behind the command that finishes an unfinished install: install-pending records no option of that run.
+readonly PENDING_OPTIONS_NOTE="(names only the desktop: add that run's other options again)"
 
 # --- Functions ---
 
@@ -1824,7 +1826,7 @@ run_install_mode() {
       install_cmd="$(script_cmd install.sh)"
       pending_cmd="$(install_de_command "$install_cmd" "$INSTALL_PENDING_DE")"
       saved_cmd="$(saved_install_command "$install_cmd" "$update_saved_de")"
-      log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $pending_cmd, or keep de=$update_saved_de: $saved_cmd"
+      log "An install for de=$INSTALL_PENDING_DE did not finish (saved install choices are still for de=$update_saved_de); refusing --update so it does not overwrite it. Finish it: $pending_cmd $PENDING_OPTIONS_NOTE, or keep de=$update_saved_de: $saved_cmd"
       exit 1
     fi
     check_install_choices_path "$(install_choices_file)" || exit 1

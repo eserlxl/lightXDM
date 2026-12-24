@@ -3048,7 +3048,7 @@ EOF
   }
 
   # 1. Pending de=i3 (update=0) vs saved de=xfce (no_packages=1, no_keyring=1): --update and --update --dry-run refuse naming both remedies without sudo or dotfile edits, and keep keeps both saved flags.
-  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
   local flag_set
   for flag_set in "--update" "--update --dry-run"; do
@@ -3077,7 +3077,7 @@ EOF
   fi
 
   # 1c. Pending custom de=sway (update=0) vs saved de=xfce (no_packages=1, no_keyring=1): finish keeps install_de_command for sway, keep preserves xfce's saved flags.
-  want_refusal="=> An install for de=sway did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
+  want_refusal="=> An install for de=sway did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --no-packages --de sway $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
   printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
   for flag_set in "--update" "--update --dry-run"; do
     local -a argv=()
@@ -3098,7 +3098,7 @@ EOF
   printf '#!/usr/bin/env bash\nexec sway\n' >"$home/.config/lightxdm/.wayland-session-sway"
   printf 'de=sway\nno_packages=1\nno_keyring=1\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --no-keyring"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --no-keyring"
   for flag_set in "--update" "--update --dry-run"; do
     local -a argv=()
     read -r -a argv <<<"$flag_set"
@@ -3117,7 +3117,7 @@ EOF
   # 1e. Saved built-in de=xfce with no flags keeps the exact unchanged string and previews packages + PAM keyring.
   printf 'de=xfce\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+  want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=xfce); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce"
   for flag_set in "--update" "--update --dry-run"; do
     local -a argv=()
     read -r -a argv <<<"$flag_set"
@@ -3138,7 +3138,7 @@ EOF
   for sway_choices in $'de=sway\nkeyring=kwallet\n' $'de=sway\nno_packages=1\nkeyring=kwallet\n'; do
     printf '%s' "$sway_choices" >"$choices"
     printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-    want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
+    want_refusal="=> An install for de=i3 did not finish (saved install choices are still for de=sway); refusing --update so it does not overwrite it. Finish it: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
     for flag_set in "--update" "--update --dry-run"; do
       local -a argv=()
       read -r -a argv <<<"$flag_set"

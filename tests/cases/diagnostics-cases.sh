@@ -1901,7 +1901,7 @@ EOF
 
   # 1. Pending install marker with no dotfiles and no install-choices reports Install state FAIL (not "not installed").
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -1921,9 +1921,19 @@ PY
     return 1
   fi
 
+  # 1a. A marker that names no desktop says the same behind the <id> form.
+  printf 'update=0\n' >"$pending"
+  doc_rc=0
+  doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
+  printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL (an install did not finish ($pending) — re-run: $CMD_INSTALL --de <id> $pending_note)"* ]]; then
+    echo "pending without a desktop failed (rc=$doc_rc): out=[$doc_out]"
+    return 1
+  fi
+
   # 1b. Blocking display-manager.service appends dm_wait to update=0 pending install remedy.
   printf '[Unit]\nDescription=custom\n' >"$root/dm/display-manager.service"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 once the Display managers check passes"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note once the Display managers check passes"
   doc_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   rm -f -- "$root/dm/display-manager.service"
@@ -1934,7 +1944,7 @@ PY
 
   # 1c. Readable install-choices with no desktop recorded keeps the update=0 text unchanged.
   printf 'no_packages=1\n' >"$state/lightxdm/install-choices"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -1962,7 +1972,7 @@ PY
   chmod 755 "$home/.xinitrc"
   chmod 744 "$home/.gpg-agent-gnome"
   printf 'de=i3\nupdate=0\nstarted=1700000001\n' >"$pending"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -1983,7 +1993,7 @@ PY
 
   # 2b. Blocking display-manager.service places dm_wait after the keep-saved remedy.
   printf '[Unit]\nDescription=custom\n' >"$root/dm/display-manager.service"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages once the Display managers check passes"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages once the Display managers check passes"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -2003,7 +2013,7 @@ PY
 
   # 2c. Pending update=0 naming the same desktop as install-choices keeps today's text unchanged.
   printf 'de=xfce\nupdate=0\nstarted=1700000002\n' >"$pending"
-  want_detail="an install for de=xfce did not finish — re-run: $CMD_INSTALL --de xfce"
+  want_detail="an install for de=xfce did not finish — re-run: $CMD_INSTALL --de xfce $pending_note"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -2023,7 +2033,7 @@ PY
 
   # 2d. Pending custom de=sway (update=0) against built-in saved de=xfce (no_packages=1): finish uses install_de_command for sway, keep preserves xfce's saved flags.
   printf 'de=sway\nupdate=0\nstarted=1700000002\n' >"$pending"
-  want_detail="an install for de=sway did not finish — re-run: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
+  want_detail="an install for de=sway did not finish — re-run: $CMD_INSTALL --no-packages --de sway $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -2044,7 +2054,7 @@ PY
   # 2e. Saved custom de=sway (no_packages=1) against built-in pending de=i3 (update=0) keeps saved_install_args order.
   printf 'de=sway\nno_packages=1\n' >"$state/lightxdm/install-choices"
   printf 'de=i3\nupdate=0\nstarted=1700000002\n' >"$pending"
-  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages"
+  want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
@@ -2068,15 +2078,15 @@ PY
     case "$dip_case" in
       no-keyring)
         dip_choices=$'de=xfce\nno_packages=1\nno_keyring=1\n'
-        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring"
         ;;
       no-flags)
         dip_choices=$'de=xfce\n'
-        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce"
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce"
         ;;
       custom-kwallet)
         dip_choices=$'de=sway\nkeyring=kwallet\n'
-        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
         ;;
     esac
     printf '%s' "$dip_choices" >"$state/lightxdm/install-choices"
@@ -2282,8 +2292,8 @@ EOF
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
   pending_before="$(<"$pending")"
   xinit_before="$(sha256sum <"$home/.xinitrc")"
-  want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
-  want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+  want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+  want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2337,8 +2347,8 @@ EOF
   reset_rip_home 1
   printf 'de=sway\nupdate=0\nstarted=1700000001\n' >"$pending"
   pending_before="$(<"$pending")"
-  want_rec="=> Note: an install for de=sway did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway"
-  want_fix="=> Note: an install for de=sway did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway"
+  want_rec="=> Note: an install for de=sway did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
+  want_fix="=> Note: an install for de=sway did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2401,8 +2411,8 @@ EOF
 
     printf 'de=i3\nupdate=0\nstarted=1700000006\n' >"$pending"
     pending_before="$(<"$pending")"
-    want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
-    want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3"
+    want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+    want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
 
     reset_rip_home 1
     run_rip --recover

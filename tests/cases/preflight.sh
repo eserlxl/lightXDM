@@ -3701,7 +3701,7 @@ PY
 
   # 2. Built-in pending de=i3 (update=0) vs saved de=xfce (no_packages=1) across all three next_step branches, hook_flag, and --guided.
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
   assert_pf_pend "builtin-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
   assert_pf_pend "builtin-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
@@ -3723,7 +3723,7 @@ PY
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
-    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
     "$guided_out" == *"--update"* ]]; then
     echo "guided builtin-pending failed: rc=$grc sudo=$(cat "$preflight_log") out=$guided_out"
     return 1
@@ -3731,7 +3731,7 @@ PY
 
   # 3. Custom pending de=sway (update=0) vs built-in saved de=xfce (no_packages=1): finish uses install_de_command for sway, keep preserves xfce's saved flags.
   printf 'de=sway\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=sway did not finish (saved: de=xfce) — finish: $CMD_INSTALL --no-packages --de sway --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
+  want_existing="an install for de=sway did not finish (saved: de=xfce) — finish: $CMD_INSTALL --no-packages --de sway --dry-run $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
   assert_pf_pend "custom-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --no-packages --de sway --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
   assert_pf_pend "custom-no-detected" "" /bin/bash "" "$want_existing" \
@@ -3739,7 +3739,7 @@ PY
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" || ! -f "$pending" ||
-    "$guided_out" != *"Note: an install for de=sway did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
+    "$guided_out" != *"Note: an install for de=sway did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages."* ||
     "$guided_out" == *"--update"* ]]; then
     echo "guided custom-pending failed: rc=$grc out=$guided_out"
     return 1
@@ -3748,43 +3748,43 @@ PY
   # 4. Built-in pending de=i3 (update=0) vs custom saved de=sway (no_packages=1) keeps saved_install_args order.
   printf 'de=sway\nno_packages=1\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
-  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --de sway --no-packages --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --dry-run"
   assert_pf_pend "custom-saved-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de sway --no-packages --dry-run)" || return 1
 
   # 4b. Saved --no-keyring, no-flags built-in, and custom keyring=kwallet (without no_packages=1) propagate to --preflight and --guided.
   printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$choices"
-  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring --dry-run"
   assert_pf_pend "builtin-saved-no-keyring" "i3-wm" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --no-packages --no-keyring --dry-run)" || return 1
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" ||
-    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring."* ]]; then
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --no-keyring."* ]]; then
     echo "guided no-keyring failed: rc=$grc out=$guided_out"
     return 1
   fi
 
   printf 'de=xfce\n' >"$choices"
-  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --dry-run"
   assert_pf_pend "builtin-saved-no-flags" "i3-wm" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --dry-run)" || return 1
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" ||
-    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=xfce: $CMD_INSTALL --de xfce."* ]]; then
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=xfce); press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce."* ]]; then
     echo "guided no-flags failed: rc=$grc out=$guided_out"
     return 1
   fi
 
   printf 'de=sway\nkeyring=kwallet\n' >"$choices"
-  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet --dry-run"
+  want_existing="an install for de=i3 did not finish (saved: de=sway) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet --dry-run"
   assert_pf_pend "custom-saved-kwallet" "i3-wm" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de sway --no-packages --keyring kwallet --dry-run)" || return 1
   grc=0
   guided_out="$(run_pf_pend guided "xfce4-session" /bin/bash "")" || grc=$?
   if [[ $grc -ne 0 || -s "$preflight_log" ||
-    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=sway); press 'q' to quit and finish: $CMD_INSTALL --de i3, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet."* ]]; then
+    "$guided_out" != *"Note: an install for de=i3 did not finish (saved: de=sway); press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet."* ]]; then
     echo "guided custom-kwallet failed: rc=$grc out=$guided_out"
     return 1
   fi
@@ -3871,23 +3871,23 @@ PY
   # 7. Unfinished first install (update=0) with no install-choices (built-in and custom ids) and with no-de install-choices.
   printf 'de=i3\nupdate=0\nstarted=1700000010\n' >"$pending"
   assert_pf_first_pend "first-builtin" \
-    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run" \
-    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3." || return 1
+    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run $pending_note" \
+    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note." || return 1
 
   printf 'de=sway\nupdate=0\nstarted=1700000011\n' >"$pending"
   assert_pf_first_pend "first-custom" \
-    "an install for de=sway did not finish — finish: $CMD_INSTALL --no-packages --de sway --dry-run" \
-    "an install for de=sway did not finish; press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway." || return 1
+    "an install for de=sway did not finish — finish: $CMD_INSTALL --no-packages --de sway --dry-run $pending_note" \
+    "an install for de=sway did not finish; press 'q' to quit and finish: $CMD_INSTALL --no-packages --de sway $pending_note." || return 1
 
   printf 'no_packages=1\n' >"$choices"
   printf 'de=i3\nupdate=0\nstarted=1700000012\n' >"$pending"
   assert_pf_first_pend "first-no-de-choices" \
-    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run" \
-    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3." || return 1
+    "an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run $pending_note" \
+    "an install for de=i3 did not finish; press 'q' to quit and finish: $CMD_INSTALL --de i3 $pending_note." || return 1
   rm -f -- "$choices"
 
   # 8. Unsafe HOME appends home_wait; unwritable state dir (choices_path_ok=0) suppresses the Existing setup row.
-  want_existing="an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run once the Home directory check passes"
+  want_existing="an install for de=i3 did not finish — finish: $CMD_INSTALL --de i3 --dry-run $pending_note once the Home directory check passes"
   rc=0 jrc=0
   out="$(run_pf_pend prose "xfce4-session" /bin/bash "" HOME="$root/missing_home")" || rc=$?
   js="$(run_pf_pend json "xfce4-session" /bin/bash "" HOME="$root/missing_home")" || jrc=$?

@@ -845,6 +845,8 @@ ln -s "$REPO_ROOT/lib" "$tty1_bin/lib"
 
 recovery_hint="After fixing the error, running the same command again is safe; uninstall.sh reverts configuration changes (installed packages stay)."
 
+pending_note="(names only the desktop: add that run's other options again)"
+
 sudo_fail_dir="$TMP_DIR/sudo_fail"
 mkdir -p "$sudo_fail_dir"
 cat >"$sudo_fail_dir/sudo" <<'EOF'

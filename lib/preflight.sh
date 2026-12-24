@@ -315,8 +315,8 @@ run_preflight_checks() {
   esac
 
   if [[ -n "$pending_other_de" ]]; then
-    printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run, or keep de=%s: %s --dry-run%s' \
-      "$pending_other_de" "$existing_de" "$pending_cmd" "$existing_de" "$saved_cmd" "$home_wait"
+    printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run %s, or keep de=%s: %s --dry-run%s' \
+      "$pending_other_de" "$existing_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$existing_de" "$saved_cmd" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -n "$existing_de" ]]; then
     printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
@@ -324,8 +324,8 @@ run_preflight_checks() {
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ $choices_path_ok -eq 1 && -n "$pending_first_de" &&
     ( $choices_readable -eq 1 || ( $choices_parent_rc -ne 1 && ! -L "$choices_file" && ! -e "$choices_file" ) ) ]]; then
-    printf -v diag_msg 'an install for de=%s did not finish — finish: %s --dry-run%s' \
-      "$pending_first_de" "$pending_cmd" "$home_wait"
+    printf -v diag_msg 'an install for de=%s did not finish — finish: %s --dry-run %s%s' \
+      "$pending_first_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ $choices_readable -eq 1 ]]; then
     printf -v diag_msg 'choices file present at %s — inspect with: %s --status' "$choices_file" "$install_cmd"

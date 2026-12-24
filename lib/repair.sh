@@ -14,7 +14,7 @@ validate_repair_target_de() {
       [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$target_de" ]]; then
       local pending_cmd=""
       pending_cmd="$(install_de_command "$(script_cmd install.sh)" "$INSTALL_PENDING_DE")"
-      log "Note: an install for de=$INSTALL_PENDING_DE did not finish; $caller_flag restores the saved de=$target_de. To finish the switch instead: $pending_cmd"
+      log "Note: an install for de=$INSTALL_PENDING_DE did not finish; $caller_flag restores the saved de=$target_de. To finish the switch instead: $pending_cmd $PENDING_OPTIONS_NOTE"
     fi
   fi
   if is_builtin_de_id "$target_de"; then
