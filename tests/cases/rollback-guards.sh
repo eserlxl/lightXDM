@@ -1714,6 +1714,48 @@ for seam in configure_gnome_session_type enable_autologin save_install_choices; 
   rm -rf -- "$TMP_DIR/apply-seam-$seam" "$TMP_DIR/apply-seam-$seam.copy"
 done
 
+# A run stopped by a signal names the step it was in, although bash hands the EXIT trap the status 0 then, and a failed
+# --update does not send the user to a plain install. A finished install prints neither line.
+apply_install_stop_case() (
+  local root="$TMP_DIR/apply-stop-$1" out rc=0 want_rc=143 want_stopped="configure_pam; already done: copy_dotfiles" seam_env=()
+  # The pre-flight check calls configure_pam with 1 first.
+  # shellcheck disable=SC2016 # inner shell expands variables
+  local args="--de i3 --no-packages" fault='configure_pam() { [[ "$2" != 0 ]] || kill -TERM "$$"; }'
+  seam_root "$root" || return 1
+  rm -- "$root/etc/systemd/system/display-manager.service"
+  stop_run() {
+    seam_paths "$root"
+    env -u SHELLOPTS -u SUDO_USER "${seam_env[@]}" USER=testuser PATH="$sudo_pw_dir:$STUB_BIN:$PATH" bash -c '
+      source "$1/install.sh"; check_root() { :; }; check_tty1_getty() { :; }; copy_dotfiles() { :; }
+      disable_display_managers() { :; }; eval "$2"
+      main $3' _ "$REPO_ROOT" "$1" "$2" 2>&1
+  }
+  if [[ "$1" == update ]]; then
+    out="$(stop_run "" "$args")" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"lightXDM install complete!"* || "$out" == *"Install stopped during"* || "$out" == *"$recovery_hint"* ]]; then
+      echo "finished install: rc=$rc out=$out"
+      return 1
+    fi
+    args=--update fault="disable_display_managers() { return 1; }" want_rc=1
+    want_stopped="disable_display_managers; already done: copy_dotfiles refresh_shell_hooks configure_pam configure_gnome_session_type"
+  fi
+  rc=0
+  out="$(stop_run "$fault" "$args")" || rc=$?
+  if [[ $rc -ne $want_rc || "$out" == *"install.sh is safe"* || "$out" == *"lightXDM install complete!"* ]] ||
+    ! grep -Fxq "=> Install stopped during $want_stopped" <<<"$out" || ! grep -Fxq "=> $recovery_hint" <<<"$out"; then
+    echo "stopped run: rc=$rc (want $want_rc) out=$out"
+    return 1
+  fi
+)
+for seam in signal update; do
+  if out="$(apply_install_stop_case "$seam" 2>&1)"; then
+    pass "apply_install stopped by a failing step or a signal names the step and a way on that fits the run ($seam)"
+  else
+    fail "apply_install stopped ($seam): $out"
+  fi
+  rm -rf -- "$TMP_DIR/apply-stop-$seam"
+done
+
 # (b) uninstall.sh stopped by a failed autologin reload, Polkit restore or home cleanup keeps owner-uid and the records
 # it still needs, and a second run completes.
 uninstall_seam_case() (

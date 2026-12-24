@@ -283,7 +283,7 @@ status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
 if [[ $status -eq 0 && "$log_content" == *"sudo -v"* && "$log_content" == *"install_packages i3"* &&
-  "$output" != *"Install stopped during"* && "$output" != *"rerunning install.sh is safe"* ]]; then
+  "$output" != *"Install stopped during"* && "$output" != *"$recovery_hint"* ]]; then
   pass "main succeeds when sudo requires a password (-n fails, -v succeeds)"
 else
   fail "main with password sudo (status=$status, log=$log_content, output=$output)"
@@ -2920,7 +2920,7 @@ for flag in --help -h; do
     [[ "$output" == *"$help_word"*"$help_word"* || ( "$help_word" != --* && "$output" == *"$help_word"* ) ]] || help_options_ok=0
   done
   if [[ $status -eq 0 && "$output" == *"Usage:"* && $help_options_ok -eq 1 && -z "$log_content" &&
-    "$output" != *"Install stopped during"* && "$output" != *"rerunning install.sh is safe"* ]] &&
+    "$output" != *"Install stopped during"* && "$output" != *"$recovery_hint"* ]] &&
     [[ "$(cat "$help_home/.bash_profile")" == "# untouched bash_profile" ]] &&
     [[ "$(cat "$LOGIN_FILE")" == "# untouched login" ]]; then
     pass "install.sh $flag prints usage and the effect of every option, exits 0, and changes nothing"

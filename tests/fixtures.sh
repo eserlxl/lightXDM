@@ -843,7 +843,7 @@ sim_autologin="$tty1_bin/enable-autologin.sh"
 sed 's/EUID -ne 0/EUID -lt 0/g' "$REPO_ROOT/enable-autologin.sh" >"$sim_autologin"
 ln -s "$REPO_ROOT/lib" "$tty1_bin/lib"
 
-recovery_hint="After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
+recovery_hint="After fixing the error, running the same command again is safe; uninstall.sh reverts configuration changes (installed packages stay)."
 
 sudo_fail_dir="$TMP_DIR/sudo_fail"
 mkdir -p "$sudo_fail_dir"

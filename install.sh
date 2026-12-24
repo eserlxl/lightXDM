@@ -1475,12 +1475,14 @@ apply_install() {
   # Globals, not locals: the EXIT trap runs after main's locals are gone.
   install_step=""
   completed_steps=()
+  # No test of the status: after SIGINT, SIGTERM or SIGHUP bash hands this trap the status 0. A finished run removes
+  # the trap, so a step that is still set means that the run stopped.
   # shellcheck disable=SC2154  # install_status is assigned inside the trap string
   trap '
     install_status=$?
-    if [[ $install_status -ne 0 && -n "${install_step:-}" ]]; then
+    if [[ -n "${install_step:-}" ]]; then
       log "Install stopped during $install_step; already done: ${completed_steps[*]:-none}"
-      log "After fixing the error, rerunning install.sh is safe; uninstall.sh reverts configuration changes (installed packages stay)."
+      log "After fixing the error, running the same command again is safe; uninstall.sh reverts configuration changes (installed packages stay)."
     fi
     exit "$install_status"
   ' EXIT
