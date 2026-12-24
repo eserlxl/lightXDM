@@ -953,7 +953,8 @@ Options:
                     ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
   --resume-autostart check the active TTY1 launcher and, if it passes, clear ~/.config/lightxdm/no-autostart
                     and crash-loop attempt counters without sudo or rewriting home dotfiles (optional --dry-run)
-  --fix             automatically diagnose and repair broken/paused home dotfiles, missing non-bash shell hooks,
+  --fix             automatically diagnose and repair broken home dotfiles, a paused TTY1 auto-start (lifted without
+                    rewriting dotfiles that pass their checks), missing non-bash shell hooks,
                     missing/partial PAM keyring or GNOME rules (and remove a stale-non-gnome current-user GNOME block left
                     on a non-GNOME desktop), masked/disabled getty@tty1.service, and re-enabled display
                     managers; preserves valid user-edited templates, elevates with sudo only when system

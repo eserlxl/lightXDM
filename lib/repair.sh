@@ -65,8 +65,8 @@ pause_marker_remedy() {
   fi
 }
 
-# Refuse a pause marker run_recover could not delete before --recover or --fix changes anything, naming the remedy
-# --doctor gives. run_recover leaves a marker in a symlinked config directory alone, so that one passes.
+# Refuse a pause marker clear_autostart_pause could not delete before its caller changes anything, naming the remedy
+# --doctor gives. clear_autostart_pause leaves a marker in a symlinked config directory alone, so that one passes.
 check_pause_marker_removable() {
   # shellcheck disable=SC2034  # scoped for pause_marker_remedy (PAUSE_FIRST read by doctor/install_main)
   local marker="$HOME/.config/lightxdm/no-autostart" PAUSE_RESUME="" PAUSE_FIRST=""
@@ -102,6 +102,23 @@ clear_launch_attempt_counters() {
       rm -f -- "$runtime_file" || log "WARNING: could not clear the crash-loop attempt counter $runtime_file; remove it by hand."
     fi
   fi
+}
+
+# Preview ($1=1) or lift ($1=0) a TTY1 auto-start pause: remove its marker, unless that lies in a symlinked config
+# directory, and clear the attempt counters.
+clear_autostart_pause() {
+  local preview="$1" marker="$HOME/.config/lightxdm/no-autostart"
+  if [[ -e "$marker" || -L "$marker" ]]; then
+    if [[ -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ]]; then
+      log "WARNING: Refusing to modify $marker inside a symlinked config directory."
+    elif [[ $preview -eq 1 ]]; then
+      printf 'Remove auto-start pause marker: %s\n' "$marker"
+    else
+      rm -f -- "$marker" || return 1
+      log "Removed auto-start pause marker $marker"
+    fi
+  fi
+  clear_launch_attempt_counters "$preview"
 }
 
 # Recover user session dotfiles and clear boot-loop pauses cleanly without sudo or package changes.
@@ -153,19 +170,7 @@ run_recover() {
     fi
   done
 
-  local pause_marker="$HOME/.config/lightxdm/no-autostart"
-  if [[ -e "$pause_marker" || -L "$pause_marker" ]]; then
-    if [[ -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ]]; then
-      log "WARNING: Refusing to modify $pause_marker inside a symlinked config directory."
-    elif [[ $preview -eq 1 ]]; then
-      printf 'Remove auto-start pause marker: %s\n' "$pause_marker"
-    else
-      rm -f -- "$pause_marker" || return 1
-      log "Removed auto-start pause marker $pause_marker"
-    fi
-  fi
-
-  clear_launch_attempt_counters "$preview"
+  clear_autostart_pause "$preview" || return 1
 
   if [[ -n "$setup_shell" ]]; then
     apply_shell_hook "$setup_shell" "$preview" || return 1
@@ -263,14 +268,9 @@ run_resume_autostart() {
   elif [[ -L "$pause_marker" ]]; then
     log "ERROR: Refusing to remove symlinked auto-start pause marker $pause_marker; remove it by hand."
     return 1
-  elif [[ $preview -eq 1 ]]; then
-    printf 'Remove auto-start pause marker: %s\n' "$pause_marker"
-  else
-    rm -f -- "$pause_marker" || return 1
-    log "Removed auto-start pause marker $pause_marker"
   fi
 
-  clear_launch_attempt_counters "$preview"
+  clear_autostart_pause "$preview" || return 1
 
   if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
     -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" &&
@@ -581,11 +581,6 @@ fix_inspect_launch_triggers() {
       ;;
   esac
 
-  # A dangling marker link pauses nothing (the gates test -e), so it starts no recovery; --recover still removes it.
-  if [[ -e "$HOME/.config/lightxdm/no-autostart" ]]; then
-    need_home_recover=1
-  fi
-
   if [[ -n "$need_shell_hook" ]]; then
     if ! validate_setup_shell "$need_shell_hook" "$preview"; then
       local link_remedy=""
@@ -639,16 +634,18 @@ fix_inspect_home_dotfiles() {
       need_home_recover=1
     fi
   done
-  # run_recover stops at a pause marker it cannot delete: refuse it here, before sudo and the Xauthority repairs.
-  if [[ $need_home_recover -eq 1 ]]; then
-    check_pause_marker_removable || return 1
-  fi
+  # The pause alone rewrites no dotfile: the launcher passed its checks and may hold the user's own edits. A dangling
+  # marker link pauses nothing (the gates test -e), so it needs no repair; --recover still removes it.
   local fix_recent_attempts=0
   if [[ $need_home_recover -eq 0 ]]; then
     fix_recent_attempts="$(recent_launch_attempts_count)"
-    if [[ $fix_recent_attempts -gt 0 ]]; then
+    if [[ $fix_recent_attempts -gt 0 || -e "$HOME/.config/lightxdm/no-autostart" ]]; then
       need_clear_attempts=1
     fi
+  fi
+  # Either repair stops at a pause marker it cannot delete: refuse it here, before sudo and the Xauthority repairs.
+  if [[ $need_home_recover -eq 1 || $need_clear_attempts -eq 1 ]]; then
+    check_pause_marker_removable || return 1
   fi
 }
 
@@ -701,7 +698,7 @@ fix_apply_home() {
       fi
     done
     if [[ $need_clear_attempts -eq 1 ]]; then
-      clear_launch_attempt_counters 0
+      clear_autostart_pause 0 || return 1
     fi
     if [[ -n "$need_shell_hook" ]]; then
       apply_shell_hook "$need_shell_hook" 0 || return 1
@@ -798,7 +795,7 @@ fix_print_plan() {
   else
     copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
     if [[ $need_clear_attempts -eq 1 ]]; then
-      clear_launch_attempt_counters 1
+      clear_autostart_pause 1
     fi
     if [[ -n "$need_shell_hook" ]]; then
       apply_shell_hook "$need_shell_hook" 1 || return 1

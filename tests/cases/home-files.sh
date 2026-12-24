@@ -4021,6 +4021,51 @@ if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" ||
   fix_report+=" home-live rc=$fx_rc sudo=$(wc -l <"$fix_sudo_log") out=[$fx_out];"
 fi
 
+# 2a. A pause whose launcher passes its checks: --fix lifts it and rewrites no home file, neither an edited one nor a
+# waiting update. Another home repair beside the pause touches only what it repairs.
+fix_home_sums() { (cd "$fix_home" && find . -type f ! -name no-autostart -print0 | sort -z | xargs -0 sha256sum); }
+for fx_case in pause pause-and-missing-helper; do
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  printf '# my own line\n' | tee -a "$fix_home/.xinitrc" "$fix_home/.bash_profile" >"$fix_home/.xinitrc.lightxdm-new"
+  fx_sums="$(fix_home_sums)"
+  [[ "$fx_case" == pause ]] || rm -- "$fix_home/.gpg-agent-gnome"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  printf '1700000000\n' >"$fix_state/lightxdm/startx-attempts"
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Fix plan for de=i3"* ||
+    "$fx_out" != *"Remove auto-start pause marker: $fix_home/.config/lightxdm/no-autostart"* ||
+    "$fx_out" != *"Clear crash-loop attempt counter: $fix_state/lightxdm/startx-attempts"* ||
+    "$fx_out" == *"$fix_home/.xinitrc"* || "$fx_out" == *"$fix_home/.bash_profile"* ||
+    ! -e "$fix_home/.config/lightxdm/no-autostart" || ! -e "$fix_state/lightxdm/startx-attempts" ]]; then
+    fix_ok=0
+    fix_report+=" $fx_case-dry rc=$fx_rc out=[$fx_out];"
+  fi
+  fx_rc=0
+  fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$(fix_home_sums)" != "$fx_sums" ||
+    -e "$fix_home/.config/lightxdm/no-autostart" || -e "$fix_state/lightxdm/startx-attempts" ||
+    "$fx_out" != *"Removed auto-start pause marker"* || "$fx_out" != *"Doctor: PASS"* ]]; then
+    fix_ok=0
+    fix_report+=" $fx_case-live rc=$fx_rc sums=[$(diff <(printf '%s\n' "$fx_sums") <(fix_home_sums) || true)] out=[$fx_out];"
+  fi
+done
+
+# --recover leaves a pause marker behind a linked ~/.config/lightxdm alone and says so.
+reset_fix_fixture i3
+mkdir -p "$fix_dir/linked-config"
+: >"$fix_dir/linked-config/no-autostart"
+rm -rf "$fix_home/.config/lightxdm"
+ln -s "$fix_dir/linked-config" "$fix_home/.config/lightxdm"
+fx_rc=0
+fx_out="$(run_fix_cmd --recover 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || ! -e "$fix_dir/linked-config/no-autostart" ||
+  "$fx_out" != *"Refusing to modify $fix_home/.config/lightxdm/no-autostart inside a symlinked config directory."* ]]; then
+  fix_ok=0
+  fix_report+=" recover-linked-config rc=$fx_rc out=[$fx_out];"
+fi
+
 # 2b. Zsh user with missing template and no hook previews hook once without manual --shell-snippet note
 reset_fix_fixture i3
 rm -f "$fix_home/.xinitrc" "$fix_home/.zprofile"
@@ -5013,6 +5058,7 @@ fi
 reset_fix_fixture i3
 mkdir -p "$fix_home/.config/lightxdm" "$fix_home/.xinitrc.lightxdm-new"
 : >"$fix_home/.config/lightxdm/no-autostart"
+printf '#!/usr/bin/env bash\nif broken; then\n' >"$fix_home/.xinitrc"
 fx_rm_dir_rc=0
 fx_rm_dir_out="$(run_fix_cmd --fix 2>&1)" || fx_rm_dir_rc=$?
 rmdir "$fix_home/.xinitrc.lightxdm-new"
@@ -5025,8 +5071,7 @@ fi
 # previews name each copy once; one that holds a lightXDM script goes without a copy
 for fx_mode in --recover --fix; do
   reset_fix_fixture i3
-  mkdir -p "$fix_home/.config/lightxdm"
-  : >"$fix_home/.config/lightxdm/no-autostart"
+  printf '#!/usr/bin/env bash\nif broken; then\n' >"$fix_home/.xinitrc"
   # The install itself handles the first file, only the cleanup after it the second one.
   fx_own=("$fix_home/.bash_profile.lightxdm-new" "$fix_home/.gpg-agent-kwallet.lightxdm-new")
   for fx_new in "${fx_own[@]}"; do
