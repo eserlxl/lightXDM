@@ -209,8 +209,9 @@ PY
   fi
 
   # Case A: install neither backs up nor saves as edited an unedited older template
+  # (nor one the record names)
   past_install_ok=1
-  for past_marker in "" .lightxdm.absent; do
+  for past_marker in "" .lightxdm.absent .recorded; do
     past_home="$past_dir/install_home${past_marker}"
     mkdir -p "$past_home"
     cp -- "$past_dir/old_bash_profile" "$past_home/.bash_profile"
@@ -219,6 +220,8 @@ PY
       export HOME="$past_home"
       # shellcheck disable=SC2034  # copy_dotfiles uses SCRIPT_DIR from the sourced installer
       SCRIPT_DIR="$past_repo"
+      unset XDG_STATE_HOME
+      [[ "$past_marker" != .recorded ]] || record_dotfile "$HOME/.bash_profile"
       copy_dotfiles "plasma" 2>/dev/null
     )
     if [[ -e "$past_home/.bash_profile.lightxdm.bak" ]] || compgen -G "$past_home/.bash_profile.lightxdm-edited*" >/dev/null ||
@@ -232,21 +235,32 @@ PY
     fail "copy_dotfiles older lightXDM template ($(ls -A "$past_dir"/install_home*))"
   fi
 
-  # Unlike there, the record of the newer launcher shows that the user put this older one back.
-  past_home="$past_dir/restored_home"
-  mkdir -p "$past_home"
-  past_out="$(
-    export HOME="$past_home"
-    unset XDG_STATE_HOME
-    SCRIPT_DIR="$past_repo"
-    { copy_dotfiles i3 && cp -- "$past_dir/old_bash_profile" "$HOME/.bash_profile" && run_recover i3; } 2>&1
-  )" || past_out+=" [failed]"
-  if [[ "$past_out" != *"[failed]" ]] && cmp -s "$past_home/.bash_profile.lightxdm-edited" "$past_dir/old_bash_profile" &&
-    cmp -s "$past_home/.bash_profile" "$past_repo/dotfiles/.bash_profile"; then
-    pass "--recover keeps a copy of an older lightXDM launcher that the user put back over the recorded one"
-  else
-    fail "--recover over a restored older launcher ($(ls -A "$past_home"), output=$past_out)"
-  fi
+  # Unlike there, the record of the newer launcher shows that the user put this older one back, also when the marker of
+  # the first install is gone: the copy then takes the place of the backup.
+  for past_copy in .lightxdm-edited .lightxdm.bak; do
+    past_name="--recover keeps a copy of an older lightXDM launcher that the user put back over the recorded one"
+    past_home="$past_dir/restored_home"
+    if [[ $past_copy == .lightxdm.bak ]]; then
+      past_name+=" without its .lightxdm.absent marker"
+      past_home+="_no_marker"
+    fi
+    mkdir -p "$past_home"
+    past_out="$(
+      export HOME="$past_home"
+      unset XDG_STATE_HOME
+      SCRIPT_DIR="$past_repo"
+      {
+        copy_dotfiles i3 && cp -- "$past_dir/old_bash_profile" "$HOME/.bash_profile" &&
+          { [[ $past_copy != .lightxdm.bak ]] || rm -- "$HOME/.bash_profile.lightxdm.absent"; } && run_recover i3
+      } 2>&1
+    )" || past_out+=" [failed]"
+    if [[ "$past_out" != *"[failed]" ]] && cmp -s "$past_home/.bash_profile$past_copy" "$past_dir/old_bash_profile" &&
+      cmp -s "$past_home/.bash_profile" "$past_repo/dotfiles/.bash_profile"; then
+      pass "$past_name"
+    else
+      fail "$past_name ($(ls -A "$past_home"), output=$past_out)"
+    fi
+  done
 
   if [[ $can_unshare -eq 0 ]]; then
     skip "uninstall.sh removes dotfiles and backups from older lightXDM templates (unshare -r unavailable)"

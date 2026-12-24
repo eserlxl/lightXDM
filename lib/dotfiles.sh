@@ -46,14 +46,15 @@ preserve_dotfile() {
         return 0
       fi
     done
+    recorded_sum="$(recorded_dotfile_sum "$target")"
     if [[ -e "$backup" || -L "$backup" || -e "$absent" || -L "$absent" ]]; then
-      recorded_sum="$(recorded_dotfile_sum "$target")"
       if [[ -n "$recorded_sum" && "${target_sum%% *}" == "$recorded_sum" ]]; then
         return 0
       fi
     fi
     # As in dotfile_match_state, a record wins: an older launcher put back over a newer one is the user's choice.
-    if [[ -z "$recorded_sum" ]] && is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
+    if [[ -z "$recorded_sum" || "${target_sum%% *}" == "$recorded_sum" ]] &&
+      is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
       return 0
     fi
   fi
