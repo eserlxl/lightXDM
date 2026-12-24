@@ -4690,7 +4690,7 @@ reset_fix_fixture gnome
 mkdir "$fix_home/.xinitrc"
 fx_rc=0
 fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
-if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ]]; then
+if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *$'\n'"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor" ]]; then
   fix_ok=0
   fix_report+=" wayland-xinitrc-dir rc=$fx_rc out=[$fx_out];"
 fi
@@ -4702,7 +4702,7 @@ if [[ $EUID -ne 0 ]]; then
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   fx_live_rc=0
   fx_live_out="$(run_fix_cmd --fix 2>&1)" || fx_live_rc=$?
-  if [[ $fx_rc -ne 0 || "$fx_out" != *$'\nNothing to fix for de=gnome (dry run; system is healthy)' ||
+  if [[ $fx_rc -ne 0 || "$fx_out" != *$'\n'"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor" ||
     $fx_live_rc -ne 0 || "$fx_live_out" != *"Doctor: PASS"* || -s "$fix_sudo_log" ]]; then
     fix_ok=0
     fix_report+=" wayland-xinitrc-unreadable rc=$fx_rc live_rc=$fx_live_rc out=[$fx_out] live=[$fx_live_out];"

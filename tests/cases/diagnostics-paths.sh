@@ -4166,7 +4166,7 @@ check_rt_diag_unsafe() {
     -e "$doctor_dir/sudo.log" ||
     "$doc_out" != *"Auto-start status: ok (not paused)"* || "$doc_out" != *"Doctor: PASS" ||
     "$rec_dry_out" == *"Clear crash-loop attempt counter:"* ||
-    "$fix_dry_out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ||
+    "$fix_dry_out" != *"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor"* ||
     "$fix_out" != *"Auto-start status: ok (not paused)"* || "$fix_out" != *"Doctor: PASS" ]] ||
     ! JSON_OUT="$doc_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os

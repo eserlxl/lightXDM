@@ -480,7 +480,7 @@ EOF
   for dry_spec in \
     "--no-packages --de xfce --dry-run|Desktop: xfce" \
     "--recover --de xfce --dry-run|Recovering lightXDM home session for de=xfce (dry run; no files changed)" \
-    "--fix --de xfce --dry-run|Nothing to fix for de=xfce (dry run; system is healthy)"; do
+    "--fix --de xfce --dry-run|Nothing to fix for de=xfce (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor"; do
     dry_args="${dry_spec%%|*}"
     dry_expect="${dry_spec#*|}"
     dry_rc=0
@@ -3217,7 +3217,7 @@ PY
       return 1
     fi
     out="$(run_doctor_cmd --fix --dry-run 2>&1)" || :
-    if [[ "$out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ]]; then
+    if [[ "$out" != *"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor"* ]]; then
       echo "[$state] --fix --dry-run: out=[$out]"
       return 1
     fi

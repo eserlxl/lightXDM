@@ -662,7 +662,7 @@ fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
-  "$doc_out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ]]; then
+  "$doc_out" != *"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor"* ]]; then
   doctor_ok=0
   doctor_report+=" pause-marker-dangling-link-fix rc=$doc_rc out=[$doc_out];"
 fi

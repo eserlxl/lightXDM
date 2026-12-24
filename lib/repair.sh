@@ -764,7 +764,7 @@ fix_apply_system() {
 fix_print_plan() {
   if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
     $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
-    printf 'Nothing to fix for de=%s (dry run; system is healthy)\n' "$target_de"
+    printf 'Nothing to fix for de=%s (dry run); what --fix does not repair is listed by: %s --doctor\n' "$target_de" "$(script_cmd install.sh)"
     return 0
   fi
   printf 'Fix plan for de=%s (dry run; no files changed):\n' "$target_de"
