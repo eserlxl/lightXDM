@@ -1100,11 +1100,12 @@ if [[ "$pf_zdot_miss" != *"--shell-snippet zsh >> ~/.config/zsh/.zprofile"* ]]; 
 fi
 
 printf '# keep zsh user line\n' >"$xdg_ss_home/.config/zsh/.zprofile"
-ss_zdot_dry="$(ZDOTDIR="$xdg_ss_home/.config/zsh/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh --dry-run 2>&1)" || ss_rc=$?
-if [[ "$ss_zdot_dry" != *"would append managed block to $xdg_ss_home/.config/zsh/.zprofile"* ]] ||
+ss_zdot_rc=0
+ss_zdot_dry="$(ZDOTDIR="$xdg_ss_home/.config/zsh/" run_xdg_ss_cmd bash "$REPO_ROOT/install.sh" --setup-shell zsh --dry-run 2>&1)" || ss_zdot_rc=$?
+if [[ $ss_zdot_rc -ne 0 || "$ss_zdot_dry" != *"would append managed block to $xdg_ss_home/.config/zsh/.zprofile"* ]] ||
   grep -Fq "lightXDM TTY1 auto-start" "$xdg_ss_home/.config/zsh/.zprofile"; then
   xdg_ss_ok=0
-  xdg_ss_report+=" zdotdir-dry=[$ss_zdot_dry];"
+  xdg_ss_report+=" zdotdir-dry rc=$ss_zdot_rc out=[$ss_zdot_dry];"
 fi
 
 ss_zdot_rc=0
@@ -5658,6 +5659,7 @@ if (
     record_shell_hook "custom/.zprofile" >/dev/null 2>&1 || true
     record_dotfile "$unsafe_home/.bash_profile" >/dev/null 2>&1 || true
     save_install_choices i3 1 >/dev/null 2>&1 || true
+    write_install_pending i3 0 >/dev/null 2>&1 || true
     if [[ -e "$unsafe_home/.lightxdm-state-home" || -L "$unsafe_home/.lightxdm-state-home" ]]; then
       printf 'unsafe %s was recorded in .lightxdm-state-home (%s)\n' \
         "$unsafe_kind" "$(cat "$unsafe_home/.lightxdm-state-home" 2>/dev/null || true)" >"$state_umask_report"
@@ -5665,7 +5667,8 @@ if (
     fi
   done
   if [[ -e "$state_umask_dir/unsafe/target/lightxdm" || -e "$state_umask_dir/unsafe/target/installed-shell-hooks" ||
-    -e "$state_umask_dir/unsafe/target/installed-dotfiles" || -e "$state_umask_dir/unsafe/target/install-choices" ]]; then
+    -e "$state_umask_dir/unsafe/target/installed-dotfiles" || -e "$state_umask_dir/unsafe/target/install-choices" ||
+    -e "$state_umask_dir/unsafe/target/install-pending" ]]; then
     printf 'unsafe symlink target was written to\n' >"$state_umask_report"
     exit 1
   fi
