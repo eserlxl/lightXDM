@@ -2837,16 +2837,19 @@ for gpg_location in home external; do
     install -Dm644 "$REPO_ROOT/dotfiles/${key##*/}" "$HOME/$gpg_tty_entry"
     cp "$HOME/$gpg_tty_entry" "$HOME/$gpg_tty_entry.lightxdm-new"
     pending="$(run_dotfile_updates diff)" || exit 1
+    merged=0
     [[ "$pending" == *"$entry.lightxdm-new"* && "$pending" == *"$HOME/$gpg_tty_entry.lightxdm-new"* ]] || exit 1
     if [[ "$gpg_location" == external && $EUID -ne 0 ]]; then
-      # Uninstall must also recognize an accepted version by its recorded hash.
+      # Uninstall must also find an accepted version with own lines through the older record, and save it.
+      merged=1
       printf '# accepted template version\n' >>"$entry.lightxdm-new"
       run_dotfile_updates accept >/dev/null 2>&1 && grep -Fxq '# accepted template version' "$entry" || exit 1
     fi
     unset XDG_CONFIG_HOME
     TARGET_HOME="$HOME" bash -c 'source "$1/uninstall.sh"; target_uid=$EUID; target_gid=$(id -g); uninstall_home' _ "$REPO_ROOT" >/dev/null || exit 1
     [[ "$(cat "$entry")" == '# original' && ! -e "$entry.lightxdm-new" && ! -e "$entry.lightxdm.bak" &&
-      ! -e "$entry.lightxdm-edited.1" && ! -e "$HOME/$gpg_tty_entry" && ! -e "$HOME/$gpg_tty_entry.lightxdm-new" ]] &&
+      ! -e "$HOME/$gpg_tty_entry" && ! -e "$HOME/$gpg_tty_entry.lightxdm-new" ]] &&
+      { [[ $merged -eq 0 && ! -e "$entry.lightxdm-edited.1" ]] || grep -Fxq '# accepted template version' "$entry.lightxdm-edited.1"; } &&
       grep -Fxq '# user edit' "$entry.lightxdm-edited"
   ); then
     pass "GPG autostart installs and queues updates in a custom $gpg_location config directory and uninstalls from its record"

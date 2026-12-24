@@ -3366,7 +3366,9 @@ fi
 rm -f "$du_case/home/.bash_profile.lightxdm-new"
 
 # Live accept preserves .lightxdm-edited, sets exact modes (755/744/644), updates installed-dotfiles, and removes .lightxdm-new
-printf '#!/bin/bash\n# new xinitrc template\nexec i3\n' >"$du_case/home/.xinitrc.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$du_case/home/.xinitrc.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$du_case/home/.gpg-agent-gnome.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$du_case/home/$gpg_tty_entry.lightxdm-new"
 set +e
 du_acc_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
 du_acc_rc=$?
@@ -3376,7 +3378,7 @@ if [[ $du_acc_rc -ne 0 ||
   -e "$du_case/home/.xinitrc.lightxdm-new" ||
   -e "$du_case/home/.gpg-agent-gnome.lightxdm-new" ||
   -e "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ||
-  "$(cat "$du_case/home/.xinitrc")" != *"# new xinitrc template"* ||
+  "$(cat "$du_case/home/.xinitrc")" != "$(cat "$REPO_ROOT/dotfiles/.xinitrc-i3")" ||
   "$(cat "$du_case/home/.xinitrc.lightxdm-edited")" != *"# user edited xinitrc"* ||
   "$(stat -c %a "$du_case/home/.xinitrc")" != "755" ||
   "$(stat -c %a "$du_case/home/.gpg-agent-gnome")" != "744" ||
@@ -3591,7 +3593,7 @@ if [[ $du_empty_hdr_rc -eq 0 || "$du_empty_hdr_out" == *"Dotfile updates (accept
   du_report+=" [empty-dry-header rc=$du_empty_hdr_rc out=$du_empty_hdr_out]"
 fi
 
-printf '#!/bin/bash\nexec xfce4-session\n' >"$du_case/home/.xinitrc.lightxdm-new"
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$du_case/home/.xinitrc.lightxdm-new"
 cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$du_case/home/$gpg_tty_entry.lightxdm-new"
 : >"$du_rec_file"
 set +e

@@ -784,6 +784,98 @@ if [[ -z "$upd_report" ]]; then
 else
   fail "own text in a waiting *.lightxdm-new:$upd_report"
 fi
+# An accepted waiting file with the user's own merged lines is an edited file to every later command, whether installed-dotfiles
+# had a line for it or not: --update leaves it, an install and --recover save it first, and the uninstall keeps its lines.
+upd_accept() {
+  if [[ "$1" == adopt ]]; then
+    HOME="$upd_home" bash "$REPO_ROOT/install.sh" --dotfile-updates interactive 2>&1 <<<a
+  else
+    HOME="$upd_home" bash "$REPO_ROOT/install.sh" --dotfile-updates accept 2>&1
+  fi
+}
+upd_merge_case() {
+  local accept="$1" earlier="$2" next="$3" merged="$TMP_DIR/update_merged_profile" log record before copy
+  upd_home="$TMP_DIR/update_merge_${accept}_${earlier}_$next"
+  local target="$upd_home/.bash_profile"
+  record="$upd_home/.local/state/lightxdm/installed-dotfiles"
+  mkdir -p "$upd_home"
+  log="$(upd_dotfiles install)" || { echo "install: $log"; return 1; }
+  printf '# my edit\n' >>"$target"
+  log="$(upd_dotfiles update)" || { echo "first update: $log"; return 1; }
+  [[ "$earlier" == recorded ]] || sed -i '/  \.bash_profile$/d' "$record"
+  before="$(cat "$record")"
+  [[ "$earlier $before" == recorded*"  .bash_profile"* || "$earlier $before" == unrecorded*"  .xinitrc"* ]] ||
+    { echo "record before: $before"; return 1; }
+  printf '# my merge\n' >>"$target.lightxdm-new"
+  cp -- "$target.lightxdm-new" "$merged"
+  log="$(upd_accept "$accept")" || { echo "$accept: $log"; return 1; }
+  if ! cmp -s "$target" "$merged" || [[ -e "$target.lightxdm-new" || "$(cat "$record")" != "$before" ]]; then
+    echo "after $accept: record=[$(cat "$record")] before=[$before] log=[$log]"
+    return 1
+  fi
+  copy="$target.lightxdm-edited.1"
+  # shellcheck disable=SC2016  # expand inside the child shell
+  case "$next" in
+    update) log="$(upd_dotfiles update)" ;;
+    install) log="$(upd_dotfiles install)" ;;
+    recover) log="$(HOME="$upd_home" bash "$REPO_ROOT/install.sh" --recover --de xfce 2>&1)" ;;
+    uninstall) log="$(TARGET_HOME="$upd_home" bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)" ;;
+  esac || { echo "$next: $log"; return 1; }
+  case "$next" in
+    update) cmp -s "$target" "$merged" && cmp -s "$target.lightxdm-new" "$REPO_ROOT/dotfiles/.bash_profile" && [[ ! -e "$copy" ]] ;;
+    uninstall) grep -rqFx '# my merge' "$upd_home" ;;
+    *) cmp -s "$target" "$REPO_ROOT/dotfiles/.bash_profile" && cmp -s "$copy" "$merged" ;;
+  esac || { echo "$next lost or moved the merged file: $(ls -A "$upd_home") log=[$log]"; return 1; }
+}
+upd_report=""
+while read -r upd_how upd_earlier upd_next; do
+  upd_log="$(upd_merge_case "$upd_how" "$upd_earlier" "$upd_next" 2>&1)" || upd_report+=" [$upd_how $upd_earlier $upd_next: $upd_log]"
+done <<'EOF'
+accept recorded update
+accept recorded install
+accept recorded recover
+accept recorded uninstall
+accept unrecorded update
+accept unrecorded install
+accept unrecorded recover
+accept unrecorded uninstall
+adopt recorded update
+EOF
+if [[ -z "$upd_report" ]]; then
+  pass "an accepted *.lightxdm-new with the user's own merged lines stays the user's file for --update, an install, --recover and the uninstall"
+else
+  fail "own lines in an accepted *.lightxdm-new:$upd_report"
+fi
+# An unchanged waiting file is lightXDM's own again once accepted, so the next --update replaces it without a copy. Another
+# desktop's script stands in for an older version, as above.
+upd_report=""
+upd_n=0
+for upd_known in "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$REPO_ROOT/dotfiles/.xinitrc-i3" own-template; do
+  upd_n=$((upd_n + 1))
+  upd_home="$TMP_DIR/update_accept_known_$upd_n"
+  mkdir -p "$upd_home/.config/lightxdm"
+  if [[ "$upd_known" == own-template ]]; then
+    upd_known="$upd_home/.config/lightxdm/.xinitrc-mine"
+    printf '%s\n' '#!/bin/sh' 'exec my-session' >"$upd_known"
+  fi
+  upd_log="$(upd_dotfiles install)" || upd_report+=" [install: $upd_log]"
+  printf '# my edit\n' >>"$upd_home/.xinitrc"
+  cp -- "$upd_known" "$upd_home/.xinitrc.lightxdm-new"
+  upd_log="$(upd_accept accept)" || upd_report+=" [accept ${upd_known##*/}: $upd_log]"
+  upd_sum="$(sha256sum <"$upd_known")"
+  cmp -s "$upd_home/.xinitrc" "$upd_known" &&
+    grep -Fqx -- "${upd_sum%% *}  .xinitrc" "$upd_home/.local/state/lightxdm/installed-dotfiles" ||
+    upd_report+=" [${upd_known##*/} not adopted or not recorded: $upd_log]"
+  upd_log="$(upd_dotfiles update)" || upd_report+=" [update after ${upd_known##*/}: $upd_log]"
+  cmp -s "$upd_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce" && [[ ! -e "$upd_home/.xinitrc.lightxdm-new" &&
+    -e "$upd_home/.xinitrc.lightxdm-edited" && ! -e "$upd_home/.xinitrc.lightxdm-edited.1" ]] ||
+    upd_report+=" [${upd_known##*/} not replaced by the next --update: $upd_log]"
+done
+if [[ -z "$upd_report" ]]; then
+  pass "an accepted unchanged *.lightxdm-new (current, older or the user's own template) is recorded and the next --update replaces it"
+else
+  fail "accepted unchanged *.lightxdm-new:$upd_report"
+fi
 # A session template under ~/.config/lightxdm that changed since the last install still reaches
 # ~/.xinitrc through --update, because the old copy is the one lightXDM recorded.
 cus_home="$TMP_DIR/update_custom_home"
