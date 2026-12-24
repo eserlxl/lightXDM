@@ -1819,6 +1819,37 @@ else
   fail "PAM and login modes with a linked home (output=$output)"
 fi
 
+# The user's own keyring lines, in the backup too, stay: the switch says so and does not advise the removal it has just
+# run, while a plain enable still names it.
+autologin_own_lines_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/autologin-own-lines" out
+  local login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log" advice="To remove the keyring lines lightXDM added"
+  mkdir -p "${login%/*}" "$lm_case/home/.local/state/lightxdm" "$lm_case/etc/lightxdm" "$lm_case/getty.d" "$lm_case/systemd_run"
+  ln -s "$original/bin" "$lm_case/bin"
+  ln -s "$original/sim" "$lm_case/sim"
+  printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+  cp "$TMP_DIR/gnome-original" "$login"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$login"
+  cp "$login" "$login.lightxdm.bak"
+  cp "$login" "$lm_case/login.before"
+  if ! out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" ||
+    [[ "$out" != *"lines lightXDM did not add"* || "$out" == *"$advice"* ]] || ! cmp -s "$login" "$lm_case/login.before"; then
+    echo "switch: $out"
+    return 1
+  fi
+  if ! out="$(env -u SUDO_USER HOME="$lm_case/home" PATH="$lm_case/bin:$PATH" LM_SUDO_LOG="$lm_sudo_log" LOGIN_FILE="$login" \
+    OVERRIDE_DIR="$lm_case/getty.d" SYSTEMD_RUN_DIR="$lm_case/systemd_run" bash "$lm_case/sim/enable-autologin.sh" testuser 2>&1)" ||
+    [[ "$out" != *"$advice"* ]]; then
+    echo "plain enable: $out"
+    return 1
+  fi
+)
+if output="$(autologin_own_lines_case 2>&1)"; then
+  pass "the switch to autologin keeps the user's own keyring lines without advising the removal it has just run"
+else
+  fail "autologin with the user's own keyring lines (output=$output)"
+fi
+
 # Fail real switch operations in the simulated-root fixture, including cleanup after
 # PAM was published and its original backup consumed. Compare the entire prior setup.
 autologin_switch_failure_case() (

@@ -602,7 +602,10 @@ change_autologin() {
   else
     echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
   fi
-  warn_keyring_unlock
+  # publish_autologin has just removed lightXDM's keyring lines and warned about any other.
+  if [[ "${2:-}" != --remove-keyring ]]; then
+    warn_keyring_unlock
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
