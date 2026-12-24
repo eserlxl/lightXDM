@@ -3715,6 +3715,28 @@ if [[ "$doc_resolved_sway" != "$REPO_ROOT/dotfiles/.wayland-session-sway" ||
   doc_user_tmpl_report+=" custom-wayland-no-user-tmpl resolved=$doc_resolved_sway rc=$doc_rc out=[$doc_out];"
 fi
 
+# 7b) Beside the ~/.xinitrc of an earlier desktop the template's name is a guess (X11), but sway's session entry is a Wayland
+# one: its executable ~/.wayland-session is the launcher, not a shadow. One that is not executable starts nothing.
+cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$doctor_home/.xinitrc"
+mkdir -p "$doctor_root/usr/share/wayland-sessions"
+printf '%s\n' '[Desktop Entry]' 'Name=Sway' 'Exec=sway' 'Type=Application' >"$doctor_root/usr/share/wayland-sessions/sway.desktop"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ "$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template sway)" != "$REPO_ROOT/dotfiles/.xinitrc-sway" ||
+  $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-sway for de=sway — run: $CMD_INSTALL --init-template --wayland --de sway)"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland for de=sway)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* || "$doc_out" == *"chmod -x ~/.wayland-session"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-wayland-no-user-tmpl-old-xinitrc rc=$doc_rc out=[$doc_out];"
+fi
+chmod 644 "$doctor_home/.wayland-session"
+doc_out="$(run_doctor_cmd --doctor 2>&1 || true)"
+if [[ "$doc_out" != *"--init-template --wayland --de sway"* || "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx for de=sway)"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-wayland-no-user-tmpl-old-xinitrc-disabled-launcher out=[$doc_out];"
+fi
+rm -f -- "$doctor_root/usr/share/wayland-sessions/sway.desktop"
+
 # 8) Custom X11 install without its user template stays X11 (hint omits --wayland, shadow FAIL preserved when ~/.wayland-session is executable)
 rm -f "$doctor_home/.wayland-session" "$doctor_home/.config/lightxdm/.wayland-session-dwm" "$doctor_home/.config/lightxdm/.xinitrc-dwm"
 printf 'de=dwm\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
