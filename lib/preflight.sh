@@ -295,7 +295,7 @@ run_preflight_checks() {
           warnings=$((warnings + 1))
           ;;
         ambiguous)
-          printf -v diag_msg '%s — ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, then run: %s --setup-shell %s%s' \
+          printf -v diag_msg '%s — ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run: %s --setup-shell %s%s' \
             "$login_shell" "$hook_display" "$install_cmd" "$hook_kind" "$home_wait"
           diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
           warnings=$((warnings + 1))

@@ -295,7 +295,7 @@ for ss_ambiguous in 'eval "exec startx"' \
   ss_rc=0
   ss_status="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --status)" || ss_ok=0
   ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
-  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"remove your own TTY1 start block"* ||
+  if [[ $ss_rc -eq 0 || "$ss_status" != *"Login shell: /usr/bin/zsh — ambiguous"* || "$ss_out" != *"remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file"* ||
     "$(cat "$setup_shell_home/.zprofile")" != "$ss_ambiguous" ]]; then
     ss_ok=0
     ss_report+=" zsh-ambiguous ($ss_ambiguous) rc=$ss_rc out=[$ss_out];"
@@ -387,7 +387,7 @@ fi
 for ss_flag in --dry-run ""; do
   ss_rc=0
   ss_out="$(SETUP_SHELL_PATH="$no_cmp_ss_bin" FAKE_SHELL=/usr/bin/fish run_setup_shell_cmd --setup-shell fish ${ss_flag:+"$ss_flag"} 2>&1)" || ss_rc=$?
-  if [[ $ss_rc -ne 1 || "$ss_out" != *"Ambiguous TTY1 trigger in $ss_fish_config. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."* ]] ||
+  if [[ $ss_rc -ne 1 || "$ss_out" != *"Ambiguous TTY1 trigger in $ss_fish_config. To let lightXDM start the desktop, remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run --setup-shell again."* ]] ||
     ! cmp -s -- "$ss_fish_config" "$setup_shell_dir/v110.fish"; then
     ss_ok=0
     ss_report+=" fish-v110-block ($ss_flag) rc=$ss_rc out=[$ss_out];"
@@ -1790,7 +1790,7 @@ cp -p -- "$upd_ss_home/.zprofile" "$upd_ss_dir/zprofile.stale"
 printf 'eval "exec startx"\n' >"$upd_ss_home/.zprofile"
 upd_g_rc=0
 upd_g_out="$(printf '9\n1\n' | FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --guided --dry-run 2>&1)" || upd_g_rc=$?
-if [[ "$upd_g_out" != *"Ambiguous TTY1 trigger in $upd_ss_home/.zprofile. "*"remove your own TTY1 start block there, then run --setup-shell again."* ||
+if [[ "$upd_g_out" != *"Ambiguous TTY1 trigger in $upd_ss_home/.zprofile. "*"remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run --setup-shell again."* ||
   "$upd_g_out" == *"cannot auto-configure"* || "$upd_g_out" == *"--shell-snippet"* ]]; then
   upd_ss_ok=0
   upd_ss_report+=" guided-ambiguous rc=$upd_g_rc out=[$upd_g_out];"

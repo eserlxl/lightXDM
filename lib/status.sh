@@ -213,6 +213,7 @@ autologin_note_needs_root() {
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
   local file="$1" profile own bundled="" named=0 begin end rest block old_begin="" old_end="fi" old_sum="" parse=()
+  local launch=$'\nstartx # lightXDM\n' # the comment tells it from a startx line of the user's
   profile=$'\n'"$(<"$file")"$'\n' || return 2
   own="$profile"
   # The shipped hooks dispatch through a variable (an array or list since the session wrapper). Treat a complete
@@ -246,7 +247,7 @@ shell_file_has_trigger() {
     command -v "${parse[0]:-}" >/dev/null 2>&1 || old_begin="" parse=()
     if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
       own="${profile//$'\n'"$bundled"$'\n'/$'\n'}"
-      profile="${profile//$'\n'"$bundled"$'\n'/$'\n'startx$'\n'}"
+      profile="${profile//$'\n'"$bundled"$'\n'/$launch}"
     elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
       return 0
     fi
@@ -259,7 +260,7 @@ shell_file_has_trigger() {
       block="${rest%%$'\n'"$old_end"$'\n'*}"$'\n'"$old_end"
       [[ "$(sha256sum <<<"$block")" == "$old_sum"* ]] || continue
       own="${own//$'\n'"$block"$'\n'/$'\n'}"
-      profile="${profile//$'\n'"$block"$'\n'/$'\n'startx$'\n'}"
+      profile="${profile//$'\n'"$block"$'\n'/$launch}"
       break
     done
     # fish runs nothing of a file with a syntax error (status 127), wherever the error stands.
@@ -278,12 +279,19 @@ shell_file_has_trigger() {
     [[ "$line" =~ ^[[:space:]]*# || ! "$line" =~ $mention ]] || named=1
   done <<<"$own"
   [[ $named -eq 1 || "$own" != "$profile" ]] || return 1
-  # Then lightXDM's block alone decides, and it runs at the top level: where the text before it parses as a whole, has no open
-  # here-document (zsh reports none, but then takes a stray ) too), and does not go on in the block (zsh reports none of these).
+  # lightXDM's block decides alone, whatever the user's lines name, when it runs at the top level: where the text before it
+  # parses as a whole, has no open here-document (zsh reports none, but then takes a stray ) too), and does not go on in the
+  # block (zsh reports none of these).
   local goes_on=$'(\\\\|&&|[|][|]|\nfunction[[:blank:]]+[^[:space:](){}]+)[[:blank:]]*\n$'
-  if [[ $named -eq 0 && ${#parse[@]} -gt 0 ]]; then
-    rest="${profile%%$'\n'startx$'\n'*}"$'\n'
-    if [[ ! "$rest" =~ $goes_on && -z "$("${parse[@]}" <<<"$rest" 2>&1)" && -n "$("${parse[@]}" <<<"$rest)" 2>&1)" ]]; then
+  # A file whose own lines name a launcher needs a closer look when one of them may end the login before the block (a return
+  # inside an indented function body does not, nor does the shipped one without a HOME) or, in zsh alone, defines the
+  # function that "exec startx" then runs.
+  local leaves=$'\n(([^[:blank:]#\n][^\n]*[;&|[:blank:]])?(return|exit|exec)|[[:blank:]]+(exit|exec))[;&|[:blank:]\n]'
+  [[ "${parse[0]:-}" != zsh ]] || leaves+=$'|startx[^\n;&|(]*\\([[:blank:]]*\\)|function[[:blank:]][^\n;{(]*startx'
+  if [[ "$own" != "$profile" && ${#parse[@]} -gt 0 ]]; then
+    rest="${profile%%"$launch"*}"$'\n'
+    if [[ ! "$rest" =~ $goes_on && ( $named -eq 0 || ! "${rest/'[[ -n ${HOME:-} ]] || return 0'/}" =~ $leaves ) &&
+      -z "$("${parse[@]}" <<<"$rest" 2>&1)" && -n "$("${parse[@]}" <<<"$rest)" 2>&1)" ]]; then
       return 0
     fi
   fi
@@ -380,7 +388,7 @@ shell_hook_file_state() {
     0) [[ "$kind" == bash ]] && echo configured || echo custom ;;
     1) echo missing-trigger ;;
     *)
-      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."
+      [[ $quiet -eq 1 ]] || log "Ambiguous TTY1 trigger in $file. To let lightXDM start the desktop, remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run --setup-shell again."
       echo ambiguous
       ;;
   esac

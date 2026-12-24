@@ -33,6 +33,8 @@ mkdir -p ~/.config/fish && bash install.sh --shell-snippet fish >> ~/.config/fis
 ```
 A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninstall.sh` neither refresh nor remove it. After an update that changes the block, `--doctor` fails its `Login shell auto-start` check: delete the old block, then run `bash install.sh --setup-shell auto` or add the new one. Delete it by hand when you uninstall.
 
+Your own lines may stand around the whole block, also ones that name `startx`, such as an alias or a function. In a file without the block, `--doctor` and `--setup-shell` call the TTY1 trigger ambiguous when they cannot tell whether your code starts the desktop: remove your own start block, or move a function that names `startx` to another file (`~/.zshrc`, or `~/.config/fish/functions/<name>.fish`), then run `bash install.sh --setup-shell auto`.
+
 zsh, in `~/.zprofile`:
 ```zsh
 if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && ! -e $HOME/.config/lightxdm/no-autostart ]]; then

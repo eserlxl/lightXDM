@@ -3040,20 +3040,22 @@ EOF
 # Lines that name no launcher start no desktop, whatever they evaluate; a complete shipped copy beside them still does.
 for js_own_lines in $'missing-trigger|  # startx runs from the menu\neval "$(ssh-agent -s)"' \
   $'configured|eval "$(ssh-agent -s)"\n"$HOME/bin/setup-monitors" &\n'"$(<"$REPO_ROOT/dotfiles/.bash_profile")" \
-  $'ambiguous|eval "exec startx"\n'"$(<"$REPO_ROOT/dotfiles/.bash_profile")"; do
+  $'ambiguous|sx() {\n  startx\n}' $'ambiguous|eval "exec startx"' \
+  $'configured|eval "exec startx"\n'"$(<"$REPO_ROOT/dotfiles/.bash_profile")"; do
   printf '%s\n' "${js_own_lines#*|}" >"$js_dir/sh_bash_home/.bash_profile"
   js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
   check_js_shell "bash-own-lines-${js_own_lines:0:60}" $? "$js_sh_out" "$js_dir/sh_bash.err" \
     "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "${js_own_lines%%|*}"
 done
 
-# The start block of v1.1.0, like the current one, still starts the desktop with the user's own lines around it, but not
-# with a changed line inside or from within a function or here-document.
+# The start block of v1.1.0, like the current one, still starts the desktop with the user's own lines around it, whatever they
+# name, but not with a changed line inside, behind a return, or from within a function or here-document.
 write_v110_bash_profile "$js_dir/v110_profile"
 js_v110="$(<"$js_dir/v110_profile")"
 js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
 # shellcheck disable=SC2016  # the login file holds a literal $HOME
 js_own_path='export PATH="$HOME/go/bin:$HOME/.local/bin:$PATH"'
+js_named=$'alias sx=startx\nexport EDITOR=vim # not for startx\ncommand -v startx >/dev/null\nll() {\nstartx\n  return\n}\n'
 for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110" \
   "v110-line-after|configured|$js_v110"$'\nexport EDITOR=vim' \
   "v110-path|configured|${js_v110/export PATH=*:\$PATH\"/"$js_own_path"}" \
@@ -3063,6 +3065,9 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   $'current-extglob-unset|ambiguous|case $TERM in\n  @(linux|xterm)) export EDITOR=vim ;;\nesac\n'"$js_current" \
   $'current-function|configured|editor() {\n  export EDITOR=vim\n}\n'"$js_current" \
   $'current-here-document|configured|cat <<EOF\nEDITOR=vim\nEOF\n'"$js_current" \
+  "v110-named|configured|$js_named$js_v110" "current-named|configured|$js_named$js_current"$'\n'"$js_named" \
+  "current-named-return|ambiguous|$js_named"$'return 0\n'"$js_current" \
+  "current-named-in-function|ambiguous|$js_named"$'editor() {\n'"$js_current"$'\n}' \
   $'current-in-function|ambiguous|editor() {\nexport EDITOR=vim\n'"$js_current"$'\n}' \
   $'v110-in-here-document|ambiguous|cat <<\'EOT\'\nEDITOR=vim\n'"$js_v110"$'\nEOT' \
   "v110-changed|ambiguous|${js_v110/exec systemd-cat -t lightxdm/exec systemd-cat -t mine}" \
@@ -3070,7 +3075,6 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   IFS='|' read -r js_label js_trigger_state _ <<<"$js_own_lines"
   [[ "$js_own_lines" == *@(EDITOR=vim|go/bin|"-t mine")* ]] || js_report+=" [bash-$js_label: the file was not edited]"
   for js_own_start in "" $'\neval "exec startx"'; do
-    [[ -z "$js_own_start" ]] || js_trigger_state=ambiguous
     printf '%s\n' "${js_own_lines#*|*|}$js_own_start" >"$js_dir/sh_bash_home/.bash_profile"
     js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
     check_js_shell "bash-$js_label$js_own_start" $? "$js_sh_out" "$js_dir/sh_bash.err" \
@@ -3103,6 +3107,7 @@ js_zsh_function=$'ll() {\n  ls -l\n}\n'
 js_fish_function=$'function ll\n  ls -l\nend\n'
 # shellcheck disable=SC2016  # The profiles hold literal shell text.
 js_zsh_own=$'eval "$(ssh-agent -s)"\n'"$js_zsh_function"$'case $TERM in\n  linux) export EDITOR=vim ;;\nesac\n'
+js_fish_named=$'abbr -a sx startx\nalias sy startx\nset -gx EDITOR vim # not for startx\ncommand -q startx\nfunction ll\nstartx\n  return\nend\n'
 js_fish_own=$'eval (ssh-agent -c)\n'"$js_fish_function"$'switch $TERM\n  case linux\n    set -gx EDITOR vim\nend\n'
 for js_shell in zsh fish; do
   if ! command -v "$js_shell" >/dev/null 2>&1; then
@@ -3116,6 +3121,8 @@ for js_shell in zsh fish; do
     js_rows=("now-function|custom|$js_zsh_function$js_new" "now-own-lines|custom|$js_zsh_own$js_new"
       "v110|custom|$js_old" "v110-own-lines|custom|$js_zsh_own$js_old"$'\n'"$js_zsh_own"
       $'v110-agent|custom|eval "$(ssh-agent -s)"\n'"$js_old" "v110-function|custom|$js_zsh_function$js_old"
+      "v110-named|custom|$js_named$js_old" "now-named|custom|$js_named$js_new"$'\n'"$js_named" "named-alone|ambiguous|$js_named"
+      "named-return|ambiguous|$js_named"$'[[ -o interactive ]] && return\n'"$js_new" $'startx-function|ambiguous|startx() {\n  :\n}\n'"$js_new"
       "v110-changed|ambiguous|$js_zsh_function${js_old/exec startx/exec  startx}"
       "v110-operator|ambiguous|$js_zsh_function"$'true && \n'"$js_old" "v110-continued|missing-trigger|$js_zsh_function"$'export A=1 \\\n'"$js_old")
     for js_block in "$js_old" "$js_new"; do
@@ -3127,6 +3134,8 @@ for js_shell in zsh fish; do
     js_rows=("now-function|custom|$js_fish_function$js_new" "now-own-lines|custom|$js_fish_own$js_new"
       "v110|custom|$js_old" "v110-own-lines|custom|$js_fish_own$js_old"$'\n'"$js_fish_own"
       $'v110-agent|custom|eval (ssh-agent -c)\n'"$js_old" "v110-function|custom|$js_fish_function$js_old"
+      "v110-named|custom|$js_fish_named$js_old" "now-named|custom|$js_fish_named$js_new"$'\n'"$js_fish_named"
+      "named-alone|ambiguous|$js_fish_named" "named-exec|ambiguous|$js_fish_named"$'if status is-interactive\n  exec bash\nend\n'"$js_new"
       "v110-changed|ambiguous|${js_old/exec startx/exec  startx}")
     # A syntax error anywhere in the file keeps fish from running any of it.
     for js_block in "$js_old" "$js_new"; do

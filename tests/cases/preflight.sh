@@ -396,7 +396,7 @@ pf_ambiguous="$(env -i HOME="$pf_ambiguous_home" USER=testuser PATH="$preflight_
   "${preflight_env[@]}" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_ambiguous_rc=$?
 if [[ $pf_ambiguous_rc -ne 0 || "$pf_ambiguous" == *"--shell-snippet"* ||
-  "$pf_ambiguous" != *"Login shell: WARN (/usr/bin/zsh — ambiguous TTY1 trigger in ~/.zprofile — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell zsh)"* ]]; then
+  "$pf_ambiguous" != *"Login shell: WARN (/usr/bin/zsh — ambiguous TTY1 trigger in ~/.zprofile — remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run: $CMD_INSTALL --setup-shell zsh)"* ]]; then
   preflight_ok=0
   preflight_report+=" [ambiguous zsh rc=$pf_ambiguous_rc out=$pf_ambiguous]"
 fi

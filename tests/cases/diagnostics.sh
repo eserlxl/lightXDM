@@ -496,8 +496,8 @@ fi
 # A start block of the user's own is not cleared by a second one: the advice names the file and what to remove first. For
 # bash nothing has to go first, as --recover replaces the whole file and keeps the present one.
 printf 'eval "exec startx"\n' | tee "$doctor_home/.zprofile" "$doctor_home/.config/fish/config.fish" >"$doctor_home/.bash_profile"
-for doc_ambiguous in "zsh|~/.zprofile — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell zsh)" \
-  "fish|~/.config/fish/config.fish — remove your own TTY1 start block there, then run: $CMD_INSTALL --setup-shell fish)" \
+for doc_ambiguous in "zsh|~/.zprofile — remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run: $CMD_INSTALL --setup-shell zsh)" \
+  "fish|~/.config/fish/config.fish — remove your own TTY1 start block there, or move your own code that names startx (such as a function) to another file, then run: $CMD_INSTALL --setup-shell fish)" \
   "bash|~/.bash_profile — it holds a start block of your own, code of your own that lightXDM cannot follow (such as a function), or a changed line inside lightXDM's block; restore with: $CMD_INSTALL --recover (it keeps the present file beside the new one, so you can copy your own lines back))"; do
   doc_rc=0
   doc_out="$(FAKE_SHELL="/usr/bin/${doc_ambiguous%%|*}" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -507,9 +507,9 @@ for doc_ambiguous in "zsh|~/.zprofile — remove your own TTY1 start block there
     doctor_report+=" ambiguous-${doc_ambiguous%%|*} rc=$doc_rc out=[$doc_out];"
   fi
 done
-# The start block of v1.1.0 with a line of the user's own after it still starts the desktop: --doctor passes it and --fix goes on.
+# The start block of v1.1.0 with lines of the user's own after it, also ones that name startx, still starts the desktop: --doctor passes it and --fix goes on.
 write_v110_bash_profile "$doctor_home/.bash_profile"
-printf 'export EDITOR=vim\n' >>"$doctor_home/.bash_profile"
+printf 'export EDITOR=vim\nalias sx=startx\nll() {\n  ls -l\n}\n' >>"$doctor_home/.bash_profile"
 doc_rc=0
 doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 doc_fix_rc=0
