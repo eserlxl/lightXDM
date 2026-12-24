@@ -2175,7 +2175,6 @@ PY
   mkdir -p "$home"
   printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
   dip_case="first install, programs missing"
-  # shellcheck disable=SC2088 # literal home-relative display path in the doctor's row
   want_rows=("Session launcher: FAIL (missing $home/.wayland-session or $home/.xinitrc — re-run $rerun)"
     "Login shell auto-start: FAIL (~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: $rerun)"
     "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $rerun)"
@@ -2216,7 +2215,6 @@ PY
   fi
   rm -- "$etc/pam.d/login.pacnew" "$etc/lightxdm/pam-keyring"
   dip_case="first install, programs present"
-  # shellcheck disable=SC2088 # literal home-relative display path in the doctor's row
   want_rows=("Login shell auto-start: FAIL (~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: $CMD_INSTALL --recover --de i3)"
     "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $CMD_INSTALL --fix --de i3)")
   check_dip_rows "${want_rows[@]}" || return 1
