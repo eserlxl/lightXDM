@@ -2272,7 +2272,7 @@ PY
     : >"$home/.Xauthority-c"
     age_xauthority_lock "$home/.Xauthority-c"
     for dip_shell in "/bin/bash" "/usr/bin/zsh" "/usr/bin/zsh old-block"; do
-      want_rows=("Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $rerun)"
+      want_rows=("Outdated dotfiles: WARN ($home/.bash_profile $home/.xinitrc — refresh with: $rerun)"
         "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $rerun)"
         "Display managers: FAIL (sddm enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh)"
         "Xauthority: WARN (possibly stale xauth lock $home/.Xauthority-c — finish the install that Install state says to re-run, then run $CMD_INSTALL --doctor again to recheck before removal)")
@@ -2299,6 +2299,86 @@ PY
     check_dip_rows "Install choices: ok (de=i3, --no-packages)" "Session launcher: ok ($home/.xinitrc via startx for de=i3)" || return 1
     if [[ "$doc_out" == *"Outdated dotfiles:"* || "$doc_out" == *"Helper dotfiles:"* || "$doc_out" == *"Install state:"* ]]; then
       echo "$dip_case: rows stay after the install: out=[$doc_out]"
+      return 1
+    fi
+
+    # 8b. Once the files or the PAM lines of the new desktop are in place, the rows judge that one: nothing asks for the
+    #     removal of its launcher or lines, and only the Install rows still name the desktop that is gone ($1).
+    switch_rows() {
+      local gone="$1" other_rows=""
+      shift
+      check_dip_rows "$@" || return 1
+      other_rows="$(grep -v '^Install ' <<<"$doc_out")"
+      if [[ "$other_rows" == *"--de $gone"* || "$other_rows" == *"de=$gone"* || "$doc_out$doc_js" == *"--resume-autostart"* ||
+        "$doc_out" != *"Install choices: ok (de=$gone"*"Install state: FAIL ("*", or keep de=$gone: "* ]]; then
+        echo "$dip_case: a row for the desktop that is gone, or no Install rows: out=[$doc_out]"
+        return 1
+      fi
+    }
+    dip_case="stopped switch to Wayland, saved desktop gone, paused"
+    cp "$bin/i3" "$bin/startplasma-wayland"
+    cp "$bin/i3" "$bin/dbus-run-session"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+    cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$home/.wayland-session"
+    chmod 755 "$home/.wayland-session"
+    : >"$home/.config/lightxdm/no-autostart"
+    rm -f -- "$etc/lightxdm/gnome-session-type.conf"
+    printf 'kwallet\n' >"$etc/lightxdm/pam-keyring"
+    cp "$etc/pam.d/login" "$root/login.plain"
+    printf '%s\n' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$etc/pam.d/login"
+    cp "$root/login.plain" "$etc/pam.d/login.pacnew"
+    printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+    printf 'de=plasma\nupdate=0\nstarted=1700000005\n' >"$pending"
+    want_row="PAM .pacnew: WARN ($etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --de plasma --dry-run)"
+    want_rows=("Session launcher: ok ($home/.wayland-session, Wayland for de=plasma)" "$want_row")
+    switch_rows xfce "${want_rows[@]}" || return 1
+    if [[ "$doc_out" != *"Auto-start pause: FAIL ("*", then resume: rm ~/.config/lightxdm/no-autostart)"* || "$doc_js" != *'"de": "plasma"'* ||
+      "$doc_out" == *"PAM keyring state:"* || "$doc_out" == *"PAM keyring: FAIL"* ]]; then
+      echo "$dip_case: out=[$doc_out] json=[$doc_js]"
+      return 1
+    fi
+    # The saved --no-keyring says nothing about lines that the new install added: they are completed, not removed.
+    dip_case="stopped switch, saved desktop gone, saved --no-keyring"
+    printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$state/lightxdm/install-choices"
+    { cat "$root/login.plain"; printf '%s\n' "$PAM_KWALLET_AUTH"; } >"$etc/pam.d/login"
+    switch_rows xfce "${want_rows[@]}" \
+      "PAM keyring: FAIL (partial keyring PAM lines in $etc/pam.d/login — missing auth or session line; restore with: $CMD_INSTALL --pam-only --de plasma)" || return 1
+    rm -f -- "$etc/pam.d/login.pacnew" "$home/.config/lightxdm/no-autostart" "$home/.wayland-session"
+
+    # GNOME needs a session type in the login file; the desktop that follows it does not. An empty SESSION_ROOT hides a
+    # GNOME of the host.
+    dip_case="stopped switch from GNOME, GNOME gone"
+    cp "$bin/i3" "$bin/startxfce4"
+    printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+    { cat "$root/login.plain"; printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION"; } >"$etc/pam.d/login"
+    printf 'de=gnome\nno_packages=0\n' >"$state/lightxdm/install-choices"
+    printf 'de=xfce\nupdate=0\nstarted=1700000005\n' >"$pending"
+    SESSION_ROOT="$root/empty" switch_rows gnome "Session launcher: ok ($home/.xinitrc via startx for de=xfce)" "Auto-start status: ok (not paused)" || return 1
+    # The keyring saved for a custom desktop is not the one of the desktop that follows it.
+    dip_case="stopped switch from a custom desktop with KWallet, its template gone"
+    rm -- "$etc/lightxdm/pam-keyring"
+    mkdir -p "$home/.local/share/keyrings"
+    echo other >"$home/.local/share/keyrings/default"
+    printf 'de=customwm\nno_packages=1\nkeyring=kwallet\n' >"$state/lightxdm/install-choices"
+    switch_rows customwm "Default keyring: WARN (default keyring is \"other\" (PAM unlocks login) — make login the default (seahorse, or echo login > $home/.local/share/keyrings/default))" || return 1
+    printf 'de=gnome\nno_packages=0\n' >"$state/lightxdm/install-choices"
+    dip_case="stopped switch from GNOME before its files, GNOME gone"
+    cp "$root/login.plain" "$etc/pam.d/login"
+    rm -- "$home/.xinitrc"
+    SESSION_ROOT="$root/empty" switch_rows gnome "Session launcher: FAIL (missing $home/.xinitrc for de=xfce — restore with: $CMD_INSTALL --de xfce $pending_note)" || return 1
+
+    # With the saved desktop still there, --recover brings it back and the rows stay about it.
+    dip_case="stopped switch to Wayland, saved desktop present, paused"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+    cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$home/.wayland-session"
+    chmod 755 "$home/.wayland-session"
+    : >"$home/.config/lightxdm/no-autostart"
+    printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+    printf 'de=plasma\nupdate=0\nstarted=1700000005\n' >"$pending"
+    check_dip_rows "Session launcher: ok ($home/.xinitrc via startx for de=xfce)" \
+      "Wayland launcher shadow: FAIL ($home/.wayland-session is executable and shadows X11 $home/.xinitrc for de=xfce — remove $home/.wayland-session or run: chmod -x ~/.wayland-session)" || return 1
+    if [[ "$doc_out" != *"(or: $CMD_INSTALL --resume-autostart, which checks the launcher first)"* ]]; then
+      echo "$dip_case: no --resume-autostart: out=[$doc_out]"
       return 1
     fi
   fi

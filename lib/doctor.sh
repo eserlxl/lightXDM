@@ -1541,8 +1541,9 @@ doctor_check_pam() {
   local pam_record="" pam_mismatch=0 builtin_backend=""
   # The owner decides about the lines in the shared login file: a second account's own --no-keyring still says that it misses
   # none and which keyring of its own to check, but a row about lines that are there names their repair, not their removal.
+  # So does the row in an unfinished switch that run_doctor judges by its new desktop: that install added the lines.
   local lines_no_keyring="${choices_no_keyring:-0}" lines_expected=""
-  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary ]] || lines_no_keyring=0
+  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary && ( -n "$saved_de" || -z "$DIAG_UNFINISHED_DE" ) ]] || lines_no_keyring=0
   builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
@@ -2102,6 +2103,12 @@ run_doctor() {
     # package step or once they were removed in a switch; the unfinished install works in both.
     if ! (validate_repair_target_de --recover "${de:-$DIAG_UNFINISHED_DE}") >/dev/null 2>&1; then
       recover_cmd="$install_cmd --de <id>${dm_wait:-$home_wait}"
+      # The rows below are about the desktop that install brings, as nothing starts the saved one any more. While none is
+      # saved, they have forms of their own.
+      if [[ -n "$saved_de" ]]; then
+        de="$DIAG_UNFINISHED_DE" saved_de="" saved_keyring=""
+        fix_de_arg=" --de $de"
+      fi
     fi
     refresh_cmd="$recover_cmd"
   fi
