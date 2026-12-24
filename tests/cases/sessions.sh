@@ -2179,10 +2179,10 @@ else
   fail ".bash_profile autostart-delay timeout (status=$status, log=$actual_log, output=$output, elapsed_us=$profile_delay_elapsed, start_s=$profile_delay_start_s, end_s=$profile_delay_end_s, recorded=${recorded_lines[*]:-}, stderr=$(cat "$profile_home/profile.err"))"
 fi
 
-# On a real terminal Ctrl-C, Ctrl-Z, Ctrl-\ and an arrow key are key presses too: they open the shell with its rc file
-# loaded, nothing left on the command line and the terminal's own keys working again.
+# On a real terminal Ctrl-C, Ctrl-Z, Ctrl-\, Ctrl-S, Ctrl-Q and an arrow key are key presses too: they open the shell with
+# its rc file loaded, nothing left on the command line and the terminal's own keys working again.
 for delay_keys_shell in bash zsh fish; do
-  delay_keys_name="$delay_keys_shell TTY1 hook takes Ctrl-C, Ctrl-Z, Ctrl-\\ and Up as the autostart-delay key on a terminal"
+  delay_keys_name="$delay_keys_shell TTY1 hook takes Ctrl-C, Ctrl-Z, Ctrl-\\, Ctrl-S, Ctrl-Q and Up as the autostart-delay key on a terminal"
   if ! command -v python3 >/dev/null 2>&1 || ! command -v "$delay_keys_shell" >/dev/null 2>&1; then
     skip "$delay_keys_name (python3 or $delay_keys_shell missing)"
     continue
@@ -2273,7 +2273,7 @@ def login(key, delay):
         os.waitpid(pid, 0)
 
 
-for key in b"\x03", b"\x1a", b"\x1c", b"\x1b[A":
+for key in b"\x03", b"\x1a", b"\x1c", b"\x13", b"\x11", b"\x1b[A":
     login(key, 10)
 login(b"", 1)
 PY

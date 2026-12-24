@@ -34,8 +34,8 @@ _lightxdm_record_attempt() (
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
             fi
             if [[ -n $delay && ${#delay} -le 2 && $delay != *[!0123456789]* ]] && (( 10#$delay >= 1 && 10#$delay <= 30 )); then
-                # Ctrl-C, Ctrl-Z and Ctrl-\ count as keys here, not as signals that end the login files.
-                saved=$(stty -g 2>/dev/null) && stty intr undef quit undef susp undef 2>/dev/null || :
+                # Ctrl-C, Ctrl-Z, Ctrl-\, Ctrl-S and Ctrl-Q count as keys here; none of them ends the login files or stops the output.
+                saved=$(stty -g 2>/dev/null) && stty intr undef quit undef susp undef -ixon 2>/dev/null || :
                 printf "Starting the desktop in %d s; press any key for a shell.\n" "$((10#$delay))"
                 if read -rsn1 -t "$((10#$delay))"; then
                     # An arrow or function key sends several bytes; keep the rest off the command line.
