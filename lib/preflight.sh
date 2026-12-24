@@ -127,6 +127,7 @@ run_preflight_checks() {
     blockers=$((blockers + 1))
   fi
 
+  local _CUSTOM_SESSION_NO_STARTX=""
   collect_ready_custom_sessions
 
   local enabled_dms=()
@@ -430,6 +431,10 @@ run_preflight_checks() {
   else
     [[ -n "$custom_summary" ]] && diag_record_check "$json_mode" "Detected custom session(s)" "info" "$custom_summary" "$custom_summary"
     diag_record_check "$json_mode" "Detected desktop(s)" "skipped" "pacman unavailable"
+  fi
+  if [[ -n "$_CUSTOM_SESSION_NO_STARTX" ]]; then
+    diag_msg="$_CUSTOM_SESSION_NO_STARTX installed, but startx needs xorg-xinit and xorg-server first — run: sudo pacman -S --needed xorg-xinit xorg-server"
+    diag_record_check "$json_mode" "X11 session(s) not ready" "info" "$diag_msg" "$diag_msg"
   fi
 
   if [[ $dm_session_matched -eq 1 ]]; then

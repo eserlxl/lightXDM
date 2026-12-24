@@ -1414,7 +1414,8 @@ check_session_commands() {
   return 1
 }
 
-# Collect ready non-builtin custom .desktop sessions into _CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}.
+# Collect ready non-builtin custom .desktop sessions into _CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}, and the labels
+# of those that lack only startx or an X server into the string _CUSTOM_SESSION_NO_STARTX. The caller declares them all.
 collect_ready_custom_sessions() {
   local LC_ALL=C
   local _SESSION_XSESSIONS_DIR="" _SESSION_WAYLAND_DIR="" _SESSION_USER_XSESSIONS_DIR="" _SESSION_USER_WAYLAND_DIR=""
@@ -1429,6 +1430,7 @@ collect_ready_custom_sessions() {
   _CUSTOM_SESSION_TYPES=()
   _CUSTOM_SESSION_NAMES=()
   _CUSTOM_SESSION_LABELS=()
+  _CUSTOM_SESSION_NO_STARTX=""
 
   resolve_session_scan_dirs
   for ((s_idx = 0; s_idx < ${#_SESSION_SCAN_DIRS[@]}; s_idx++)); do
@@ -1458,8 +1460,13 @@ collect_ready_custom_sessions() {
         fi
         # A custom id uses one session template, so --install-session refuses an entry whose other-type one exists.
         [[ -e "$s_other" || -L "$s_other" ]] && continue
-        desktop_session_missing_reason "$s_type" "$s_tmpl" "$s_entry" || continue
         s_label="${SESSION_ENTRY_NAME:-${s_entry##*/}}"
+        if ! desktop_session_missing_reason "$s_type" "$s_tmpl" "$s_entry"; then
+          if [[ "$_SESSION_MISSING_CMD" == startx || "$_SESSION_MISSING_CMD" == X ]]; then
+            _CUSTOM_SESSION_NO_STARTX+="${_CUSTOM_SESSION_NO_STARTX:+, }$s_label ($s_entry)"
+          fi
+          continue
+        fi
         _CUSTOM_SESSION_ENTRIES+=("$s_entry")
         _CUSTOM_SESSION_TYPES+=("$s_type")
         _CUSTOM_SESSION_NAMES+=("$s_label")

@@ -2366,10 +2366,24 @@ pf_decoy_nostartx_js="$(env -i HOME="$preflight_decoy_tmpl_home" USER=testuser P
   SESSION_ROOT="$preflight_decoy_root" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_decoy_nostartx.err")"
 pf_decoy_nostartx_js_rc=$?
+pf_decoy_nostartx="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SESSION_ROOT="$preflight_decoy_root" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_decoy_nostartx_rc=$?
 set -e
 # X11 entries count as ready only with startx and an X server on PATH.
 printf '#!/bin/sh\nexit 0\n' >"$preflight_bin/startx"
 chmod +x "$preflight_bin/startx"
+set +e
+pf_decoy_nox="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  SESSION_ROOT="$preflight_decoy_root" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_decoy_nox_rc=$?
+set -e
 cp "$STUB_BIN/X" "$preflight_bin/"
 
 set +e
@@ -2397,6 +2411,17 @@ pf_decoy_active_js="$(env -i HOME="$preflight_decoy_home" USER=testuser PATH="$p
 pf_decoy_active_js_rc=$?
 set -e
 rm -f "$preflight_bin/"{startx,X}
+# Without startx, or with it but no X server, an info row names the installed X11 session and the packages; the Wayland
+# entry, which lacks its own command, is not in it.
+pf_decoy_nostartx_want="X11 session(s) not ready: Decoy WM ($preflight_decoy_root/usr/share/xsessions/decoy-wm.desktop) installed, but startx needs xorg-xinit and xorg-server first — run: sudo pacman -S --needed xorg-xinit xorg-server"
+if [[ $pf_decoy_nostartx_rc -ne 0 || $pf_decoy_nox_rc -ne 0 ||
+  "$(grep -F 'not ready' <<<"$pf_decoy_nostartx")" != "$pf_decoy_nostartx_want" ||
+  "$(grep -F 'not ready' <<<"$pf_decoy_nox")" != "$pf_decoy_nostartx_want" ||
+  "$pf_decoy_nostartx" != *"Detected desktop(s): none installed"* || "$pf_decoy_nostartx" != *"Preflight: PASS"* ||
+  "$pf_decoy_active" == *"not ready"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [X11 session without startx rc=$pf_decoy_nostartx_rc/$pf_decoy_nox_rc no startx=$pf_decoy_nostartx no X=$pf_decoy_nox both=$pf_decoy_active]"
+fi
 if [[ $pf_decoy_ignored_rc -ne 0 || "$pf_decoy_ignored" != *"Detected desktop(s): none installed"* ||
   "$pf_decoy_ignored" == *"Detected custom session(s)"* ||
   "$pf_decoy_ignored" == *"Decoy WM"* || "$pf_decoy_ignored" == *"Decoy User WM"* ||
@@ -2418,12 +2443,16 @@ active = json.loads(os.environ["ACTIVE_JSON"])
 nostartx = json.loads(os.environ["NOSTARTX_JSON"])
 decoy_entry = os.environ["DECOY_ENTRY"]
 assert nostartx["detected_custom_sessions"] == [os.environ["DECOY_WL_ENTRY"]], nostartx
+nostartx_row = {c["name"]: c for c in nostartx["checks"]}["X11 session(s) not ready"]
+assert nostartx["ready"] is True and nostartx_row["status"] == "info", nostartx
+assert nostartx_row["detail"].startswith(f"Decoy WM ({decoy_entry}) installed, ") and "xorg-xinit" in nostartx_row["detail"], nostartx
 assert ignored["ready"] is True and ignored["detected_custom_sessions"] == [], ignored
 ignored_checks = {c["name"]: c for c in ignored["checks"]}
 assert "Detected custom session(s)" not in ignored_checks, ignored_checks
 assert active["ready"] is True and active["detected_custom_sessions"] == [decoy_entry], active
 active_checks = {c["name"]: c for c in active["checks"]}
 assert active_checks["Detected custom session(s)"]["status"] == "info", active_checks
+assert "X11 session(s) not ready" not in active_checks, active_checks
 assert f"Decoy WM ({decoy_entry})" in active_checks["Detected custom session(s)"]["detail"], active_checks
 PY
 then
