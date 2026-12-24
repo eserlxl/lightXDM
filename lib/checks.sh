@@ -198,7 +198,7 @@ check_console_keymap() {
     plasma) sources=(Plasma) ;;
     gnome | budgie) sources=(GNOME) ;;
     sway) sources=(Sway) ;;
-    hyprland) sources=(Hyprland) ;;
+    hyprland | hyprland-uwsm) sources=(Hyprland) ;;
     cinnamon) sources=(Cinnamon X11) ;;
     mate) sources=(MATE X11) ;;
     xfce) sources=(XFCE X11) ;;

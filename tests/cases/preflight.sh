@@ -1433,6 +1433,25 @@ if [[ $pf_km_hypr_de_rc -ne 0 || "$pf_km_hypr_de" != *"Console keymap: WARN"* ||
   preflight_report+=" [hyprland de preflight rc=$pf_km_hypr_de_rc out=$pf_km_hypr_de]"
 fi
 
+# The hyprland package's second session entry, saved by --install-session, starts the same compositor.
+mkdir -p "$pf_hypr_home/.local/state/lightxdm"
+printf 'de=hyprland-uwsm\nno_packages=1\n' >"$pf_hypr_home/.local/state/lightxdm/install-choices"
+set +e
+pf_km_hypr_uwsm="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG="" PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  HYPRLAND_CONF="" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_km_hypr_uwsm_rc=$?
+set -e
+rm -- "$pf_hypr_home/.local/state/lightxdm/install-choices"
+if [[ $pf_km_hypr_uwsm_rc -ne 0 || "$pf_km_hypr_uwsm" != *"recorded for hyprland-uwsm"* ||
+  "$pf_km_hypr_uwsm" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudo localectl --no-convert set-keymap de"* ||
+  "$pf_km_hypr_uwsm" != *"Preflight: PASS"* ]]; then
+  preflight_ok=0
+  preflight_report+=" [hyprland-uwsm de preflight rc=$pf_km_hypr_uwsm_rc out=$pf_km_hypr_uwsm]"
+fi
+
 cat >"$pf_hypr_home/.config/hypr/hyprland.conf" <<'EOF'
 input {
     kb_layout = us,de
