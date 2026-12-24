@@ -3229,7 +3229,8 @@ rm -rf "$TMP_DIR/diag_json_write_errors"
 
 # --- A keyring auth line of an older release in the login file ---
 doctor_old_keyring_case() {
-  local login="$doctor_etc/pam.d/login" now="$PAM_GNOME_KEYRING_AUTH" old out rc want
+  local login="$doctor_etc/pam.d/login" now="$PAM_GNOME_KEYRING_AUTH" old out rc want other
+  local module="$doctor_root/usr/lib/security/pam_gnome_keyring.so"
   local -a hint=()
   mkdir -p "$doctor_dir/old_keyring_bin"
   cat >"$doctor_dir/old_keyring_bin/sudo" <<'EOF'
@@ -3272,6 +3273,39 @@ PY
       echo "[$old] after ${hint[*]}: out=[$out]"
       return 1
     fi
+  done
+
+  # Another keyring row beside it, for a missing session line or module file, does not hide the warning.
+  old="auth       optional   pam_gnome_keyring.so"
+  for other in "PAM keyring: FAIL (recorded gnome keyring lines missing from $login — restore with: $CMD_INSTALL --pam-only --de gnome)" \
+    "PAM keyring module: FAIL ($module missing — install gnome-keyring)"; do
+    reset_doctor_gnome_fixture
+    out="$(<"$login")"
+    out="${out/"$now"/"$old"}"
+    if [[ "$other" == "PAM keyring module:"* ]]; then
+      rm -- "$module"
+    else
+      out="$(grep -Fvx -- "$PAM_GNOME_KEYRING_SESSION" <<<"$out")"
+    fi
+    printf '%s\n' "$out" >"$login"
+    want="$other"$'\n'"PAM keyring: WARN ($login has a keyring line of an older lightXDM ($old), which accepts a wrong password when no other rule decides — replace it with: $CMD_INSTALL --pam-only --de gnome)"
+    rc=0
+    out="$(run_doctor_cmd --doctor 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$(grep '^PAM keyring' <<<"$out")" != "$want" || "$out" != *"Doctor: FAIL (1 issue(s), 1 warning(s) found above)"* ]]; then
+      echo "beside [$other] rc=$rc out=[$out]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --doctor --json 2>&1)" || :
+    if ! JSON_OUT="$out" WANT="$want" python3 -B - 2>&1 <<'PY'; then
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+rows = [f'{c["name"]}: {c["status"].upper()} ({c["detail"]})' for c in d["checks"] if c["name"].startswith("PAM keyring")]
+assert "\n".join(rows) == os.environ["WANT"] and (d["issues"], d["warnings"]) == (1, 1), d
+PY
+      echo "beside [$other] json=[$out]"
+      return 1
+    fi
+    : >"$module"
   done
 
   # No warning: the older KWallet line, which never accepts a wrong password, and a line of the user's own.
@@ -3329,10 +3363,12 @@ rm -rf -- "$doctor_dir/old_keyring_bin"
 # --- no_keyring=1 with the keyring record and lines that an earlier install left behind ---
 doctor_keyring_off_case() {
   local login="$doctor_etc/pam.d/login" kw_module="$doctor_root/usr/lib/security/pam_kwallet5.so"
+  local gnome_module="$doctor_root/usr/lib/security/pam_gnome_keyring.so" old_row
   local choices=$'de=gnome\nno_packages=1\nno_keyring=1' off="keyring unlock is off (--no-keyring), so remove the"
   local by_command="with: sudo $CMD_UNINSTALL --keyring-only" state record lines active want out
   local -a remedy=()
-  for state in none unreadable whole other half foreign-half old no-module own-half own-kwallet; do
+  old_row="PAM keyring: WARN ($login has a keyring line of an older lightXDM (auth       optional   pam_gnome_keyring.so), which accepts a wrong password when no other rule decides — $off pam_gnome_keyring.so lines $by_command)"
+  for state in none unreadable whole other half foreign-half old old-foreign-half old-half old-no-module no-module own-half own-kwallet; do
     [[ $EUID -ne 0 || "$state" != unreadable ]] || continue
     reset_doctor_gnome_fixture
     printf '%s\n' "$choices" >"$doctor_state/lightxdm/install-choices"
@@ -3340,6 +3376,7 @@ doctor_keyring_off_case() {
     printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
     printf '[Wallet]\nDefault Wallet=other\n' >"$doctor_home/.config/kwalletrc"
     : >"$kw_module"
+    : >"$gnome_module"
     # $active: what the recorded lines still unlock, so that its default keyring is checked.
     record=gnome lines="" active="" want=""
     case "$state" in
@@ -3364,9 +3401,20 @@ doctor_keyring_off_case() {
         record=kwallet lines="$PAM_KWALLET_AUTH"
         want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_kwallet5.so lines $by_command)"
         ;;
-      old)
+      old | old-foreign-half | old-no-module)
         lines="auth       optional   pam_gnome_keyring.so"$'\n'"$PAM_GNOME_KEYRING_SESSION" active='default keyring is "other"'
-        want="PAM keyring: WARN ($login has a keyring line of an older lightXDM (${lines%%$'\n'*}), which accepts a wrong password when no other rule decides — $off pam_gnome_keyring.so lines $by_command)"
+        want="$old_row"
+        if [[ "$state" == old-foreign-half ]]; then
+          lines+=$'\n'"$PAM_KWALLET_AUTH"
+          want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_kwallet5.so lines $by_command)"$'\n'"$old_row"
+        elif [[ "$state" == old-no-module ]]; then
+          rm -- "$gnome_module"
+          want="PAM keyring module: FAIL ($gnome_module missing — $off pam_gnome_keyring.so lines $by_command)"$'\n'"$old_row"
+        fi
+        ;;
+      old-half)
+        lines="auth       optional   pam_gnome_keyring.so"
+        want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_gnome_keyring.so lines $by_command)"$'\n'"$old_row"
         ;;
       own-half)
         lines="auth optional pam_gnome_keyring.so"

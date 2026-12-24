@@ -1762,7 +1762,7 @@ doctor_check_pam() {
         break
       fi
     done
-    if [[ $keyring_issue -eq 0 && -n "$old_auth" ]]; then
+    if [[ -n "$old_auth" ]]; then
       printf -v diag_msg '%s has a keyring line of an older lightXDM (%s), which accepts a wrong password when no other rule decides' \
         "$LOGIN_FILE" "$old_auth"
       if [[ $lines_no_keyring -eq 1 ]]; then
