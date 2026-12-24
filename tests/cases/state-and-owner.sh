@@ -492,8 +492,8 @@ fi
 
 # --update and --dotfile-updates accept put other text over the last copy of a deleted template, too. The text goes into one
 # copy, or into none while the backup of the user's original or an earlier copy holds it. The template of the saved desktop
-# says nothing about a script that names another desktop, as after --recover --de dwm.
-for rec_way in update accept backed-up copied other-desktop; do
+# says nothing about a script that names another desktop, as after --recover --de dwm, and a link to the script holds no text.
+for rec_way in update accept backed-up copied other-desktop linked; do
   rec_home="$rec_dir/home_last_$rec_way"
   mkdir -p "$rec_home/.config/lightxdm"
   printf '#!/bin/sh\nexec startxfce4 # mine\n' >"$rec_home/.config/lightxdm/.xinitrc-xfce"
@@ -506,6 +506,8 @@ for rec_way in update accept backed-up copied other-desktop; do
     copy_dotfiles xfce && save_install_choices xfce 1 && mv "$HOME/.config/lightxdm/.xinitrc-xfce" "$HOME/mine" || exit 1
     if [[ "$rec_way" == copied ]]; then
       cp "$HOME/mine" "$HOME/.xinitrc.lightxdm-edited"
+    elif [[ "$rec_way" == linked ]]; then
+      ln -s ../../.xinitrc "$HOME/.config/lightxdm/.xinitrc-dwm" && ln -s .xinitrc "$HOME/.xinitrc.lightxdm-edited" || exit 1
     elif [[ "$rec_way" == other-desktop ]]; then
       tee "$HOME/.xinitrc" <"$REPO_ROOT/dotfiles/.xinitrc-xfce" >"$HOME/.config/lightxdm/.xinitrc-xfce"
       printf '#!/bin/sh\nexport DESKTOP_SESSION=dwm\nexec dwm # mine\n' >"$HOME/.config/lightxdm/.xinitrc-dwm"
@@ -523,6 +525,10 @@ for rec_way in update accept backed-up copied other-desktop; do
       rec_want="Save edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited
       ;;
     copied) rec_want="" rec_copy=.xinitrc.lightxdm-edited ;;
+    linked)
+      rec_want="Save edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited.1" rec_copy=.xinitrc.lightxdm-edited.1
+      rm -f "$rec_home/.xinitrc.lightxdm-edited"
+      ;;
     accept) rec_want="preserving existing file before replacing" rec_copy=.xinitrc.lightxdm-edited ;;
     backed-up) rec_want="" rec_copy=.xinitrc.lightxdm.bak ;;
   esac

@@ -228,7 +228,8 @@ holds_template_text() {
   local tmpl
   ! is_past_lightxdm_template "$1" "$2" || return 0
   for tmpl in "$HOME"/.config/lightxdm/.{xinitrc,wayland-session}-*; do
-    [[ ! -f "$tmpl" ]] || ! cmp -s -- "$1" "$tmpl" || return 0
+    # A link to the file itself is no second copy.
+    [[ ! -f "$tmpl" || "$tmpl" -ef "$1" ]] || ! cmp -s -- "$1" "$tmpl" || return 0
   done
   return 1
 }
@@ -247,7 +248,7 @@ is_last_start_script() {
   sum="$(recorded_dotfile_sum "$1")"
   [[ -n "$sum" && "$(sha256sum <"$1")" == "$sum  -" ]] && ! holds_template_text "$1" "$rel" || return 1
   for file in "$1.lightxdm.bak" "$1.lightxdm-edited"*; do
-    ! cmp -s -- "$1" "$file" || return 1
+    [[ "$file" -ef "$1" ]] || ! cmp -s -- "$1" "$file" || return 1
   done
   saved_de="$(saved_install_de 2>/dev/null)" || return 0
   file="$HOME/.config/lightxdm/$rel-$saved_de"
