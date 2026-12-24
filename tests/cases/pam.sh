@@ -2234,6 +2234,47 @@ else
   fail "--pam-only --take-pacnew failed-step rollback ($pam_tp_o_report)"
 fi
 
+# (o2) The command a stopped takeover names has --no-keyring whenever the stopped run had it, and ends well as printed.
+pam_tp_o2_report=""
+for pam_tp_o2_case in "saved no-keyring" "unsaved no-keyring" "unsaved keyring"; do
+  reset_pam_tp_fixture
+  mkdir -p "$pam_tp_state/lightxdm"
+  pam_tp_o2_choices=$'de=i3\nno_packages=1'
+  [[ "$pam_tp_o2_case" != saved* ]] || pam_tp_o2_choices+=$'\nno_keyring=1'
+  printf '%s\n' "$pam_tp_o2_choices" >"$pam_tp_state/lightxdm/install-choices"
+  pam_tp_o2_args=(--pam-only --take-pacnew)
+  [[ "$pam_tp_o2_case" != *no-keyring ]] || pam_tp_o2_args+=(--no-keyring)
+  rm -f -- "$pam_tp_dir/o2_mark"
+  pam_tp_o2_rc=0
+  # shellcheck disable=SC2016  # the bash -c body expands in the child shell
+  pam_tp_o2_out="$(run_pam_tp_env env PAM_TP_FAIL=one-signal PAM_TP_MARK="$pam_tp_dir/o2_mark" bash -c '
+    export PAM_TP_INSTALLER=$$
+    exec bash "$@"
+  ' _ "$REPO_ROOT/install.sh" "${pam_tp_o2_args[@]}" </dev/null 2>&1)" || pam_tp_o2_rc=$?
+  if [[ $pam_tp_o2_rc -ne 1 || "$pam_tp_o2_out" != *"Fix the error above, then run $CMD_INSTALL ${pam_tp_o2_args[*]} again."* ]]; then
+    pam_tp_o2_report+=" [$pam_tp_o2_case: rc=$pam_tp_o2_rc out=$pam_tp_o2_out]"
+    continue
+  fi
+  pam_tp_o2_cmd="${pam_tp_o2_out##*"then run $CMD_INSTALL "}"
+  read -r -a pam_tp_o2_args <<<"${pam_tp_o2_cmd%% again.*}"
+  pam_tp_o2_rc=0
+  pam_tp_o2_out="$(run_pam_tp_install "${pam_tp_o2_args[@]}" </dev/null 2>&1)" || pam_tp_o2_rc=$?
+  pam_tp_o2_lines="$(grep pam_gnome_keyring "$pam_tp_etc/pam.d/login")" || true
+  pam_tp_o2_want="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION"
+  if [[ "$pam_tp_o2_case" == *no-keyring ]]; then
+    pam_tp_o2_want=""
+    [[ "$(<"$pam_tp_state/lightxdm/install-choices")" == "$pam_tp_o2_choices" ]] || pam_tp_o2_rc="$pam_tp_o2_rc, choices changed"
+  fi
+  if [[ "$pam_tp_o2_rc" != 0 || "$pam_tp_o2_lines" != "$pam_tp_o2_want" || -e "$pam_tp_etc/pam.d/login.pacnew" ]]; then
+    pam_tp_o2_report+=" [$pam_tp_o2_case, ${pam_tp_o2_args[*]}: rc=$pam_tp_o2_rc lines=$pam_tp_o2_lines out=$pam_tp_o2_out]"
+  fi
+done
+if [[ -z "$pam_tp_o2_report" ]]; then
+  pass "a stopped --pam-only --take-pacnew names the command that finishes it, with --no-keyring when the stopped run had it"
+else
+  fail "--pam-only --take-pacnew command named by a stopped run:$pam_tp_o2_report"
+fi
+
 # (p) A failed read, hash, record or copy stops the takeover before the login file changes: exit 1 with its own message,
 # and the login file, .pacnew, PAM records and an earlier rollback copy stay as they were with no new file beside them.
 {

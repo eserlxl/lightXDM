@@ -1779,7 +1779,7 @@ already take the markers as arguments.
 | --- | --- |
 | `check_pacnew_rollback_copy` | Shared `--take-pacnew` rollback-copy symlink/type check called by `preview_pam_only` (read-only) and `install_main` (with `sudo` probes) |
 | `take_pacnew_restore` | `--take-pacnew` undo called by `take_pacnew_exit` and `install_main`'s post-write check: puts back the login file (stage 2), the PAM records and the earlier rollback copy; reads the `TAKE_PACNEW_*` globals |
-| `take_pacnew_exit` | EXIT hook `install_main` sets for a live `--take-pacnew` run: undoes an unfinished takeover, cleans up and keeps the exit status |
+| `take_pacnew_exit` | EXIT hook `install_main` sets for a live `--take-pacnew` run: undoes an unfinished takeover, names the command to run again (with the run's own `--no-keyring` from `TAKE_PACNEW_KEYRING`), cleans up and keeps the exit status |
 | `take_pacnew_cleanup` | Removes the kept-aside earlier rollback copy and the private `TAKE_PACNEW_TMP` directory (callers: `take_pacnew_exit`, `install_main`) |
 | `take_pacnew_keep_prev` | After a failed login restore, keeps the kept-aside earlier rollback copy, names it, and clears `TAKE_PACNEW_PREV` so `take_pacnew_cleanup` leaves it (callers: `take_pacnew_exit`, `install_main`) |
 | `preview_pam_only` | Preview collector called only by `install_main` (reads `OWNER_NOTE` and its arguments). Previews stay with `main` |
