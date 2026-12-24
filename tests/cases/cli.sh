@@ -1231,7 +1231,7 @@ set -e
 cli_ref_help_opts=()
 declare -A cli_ref_help_seen=()
 cli_ref_in_options=0
-cli_ref_re_opt='^  (--[A-Za-z0-9][A-Za-z0-9-]*)([[:space:]]|$)'
+cli_ref_re_opt='^  (--[[:alnum:]][[:alnum:]-]*)([[:space:]]|$)'
 if [[ $cli_ref_help_rc -ne 0 ]]; then
   cli_ref_report+=" [install.sh --help rc=$cli_ref_help_rc]"
 else
@@ -1273,7 +1273,7 @@ else
       IFS=$' \t' read -r -a cli_ref_tokens <<<"$cli_ref_span" || true
       if (( ${#cli_ref_tokens[@]} > 0 )); then
         for cli_ref_tok in "${cli_ref_tokens[@]}"; do
-          if [[ "$cli_ref_tok" =~ ^--[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+          if [[ "$cli_ref_tok" =~ ^--[[:alnum:]][[:alnum:]-]*$ ]]; then
             cli_ref_doc_opts["$cli_ref_tok"]=1
           fi
         done
@@ -1302,7 +1302,7 @@ fi
 
 # docs/installation.md promises every option too, each named inside a code span.
 # shellcheck disable=SC2016  # the backticks are Markdown code-span delimiters
-inst_guide_opts="$(grep -o '`[^`]*`' "$REPO_ROOT/docs/installation.md" | grep -oE -- '--[A-Za-z0-9][A-Za-z0-9-]*')" || true
+inst_guide_opts="$(grep -o '`[^`]*`' "$REPO_ROOT/docs/installation.md" | grep -oE -- '--[[:alnum:]][[:alnum:]-]*')" || true
 inst_guide_missing=()
 for cli_ref_opt in "${cli_ref_help_opts[@]}"; do
   grep -Fxq -- "$cli_ref_opt" <<<"$inst_guide_opts" || inst_guide_missing+=("$cli_ref_opt")
