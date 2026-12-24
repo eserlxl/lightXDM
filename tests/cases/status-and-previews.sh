@@ -500,6 +500,69 @@ PY
 done
 rm -f "$status_cmd_dir/pacnew_login.pacnew"
 
+# --update refuses without a saved desktop and while an install for another desktop is unfinished, so each PAM pacnew text
+# then names the --pam-only repair, with the recorded keyring of a custom session, and that command runs. An interrupted
+# --update is no obstacle. oldwm has no template: --recover stops for it, as for a desktop that was removed.
+mkdir -p "$status_cmd_dir/refuse_home/.config/lightxdm" "$status_cmd_dir/refuse_state/lightxdm" "$status_cmd_dir/refuse_bin"
+printf '#!/bin/sh\nexec true\n' >"$status_cmd_dir/refuse_home/.config/lightxdm/.xinitrc-mywm"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$status_cmd_dir/refuse_bin/startxfce4"
+chmod +x "$status_cmd_dir/refuse_bin/startxfce4"
+status_refuse_run() {
+  env -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/refuse_home" \
+    XDG_STATE_HOME="$status_cmd_dir/refuse_state" \
+    USER=statususer \
+    PATH="$status_cmd_dir/refuse_bin:$status_cmd_dir/update_bin:$status_no_update_path" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/pacnew_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
+    STUB_PACMAN_OWNER=util-linux \
+    STUB_PACMAN_BACKUP="$status_cmd_dir/pacnew_login [$status_refuse_backup]" \
+    bash "$REPO_ROOT/install.sh" "$@" 2>&1
+}
+for status_refuse_case in \
+  "first install||de=i3 update=0|--pam-only --de i3" \
+  "first install, custom desktop||de=mywm update=0|--pam-only --de mywm --keyring gnome" \
+  "no desktop known|||--pam-only --de <id>" \
+  "switch|de=xfce|de=i3 update=0|--pam-only --de xfce" \
+  "switch, keyring off|de=xfce no_keyring=1|de=i3 update=0|--pam-only --de xfce --no-keyring" \
+  "switch, saved desktop gone|de=oldwm no_packages=1|de=i3 update=0|--pam-only --de i3" \
+  "interrupted --update|de=i3|de=xfce update=1|" \
+  "same desktop unfinished|de=i3|de=i3 update=0|" \
+  "unfinished install without a desktop|de=i3|update=0|" \
+  "normal install|de=i3||"; do
+  IFS='|' read -r status_refuse_name status_refuse_saved status_refuse_pending status_refuse_args <<<"$status_refuse_case"
+  rm -f "$status_cmd_dir/refuse_state/lightxdm"/install-*
+  [[ -z "$status_refuse_saved" ]] || printf '%s\n' "${status_refuse_saved// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-choices"
+  [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
+  status_refuse_cmd="${status_refuse_args:+$CMD_INSTALL $status_refuse_args}"
+  status_refuse_cmd="${status_refuse_cmd:-lightxdm-update}"
+  for status_refuse_text in "waiting; $status_cmd_dir/pacnew_login looks package-replaced (run $status_refuse_cmd)" \
+    "looks package-replaced (run $status_refuse_cmd)" "waiting (run $status_refuse_cmd after merging if needed, or preview "; do
+    # With keyring unlock off, --status reports a replaced file only while the .pacnew is there.
+    [[ "$status_refuse_name" != "switch, keyring off" || "$status_refuse_text" != looks* ]] || continue
+    status_refuse_file="$status_cmd_dir/pacnew_login.pacnew" status_refuse_backup="unmodified"
+    printf '# packaged login.pacnew\n' >"$status_refuse_file"
+    case "$status_refuse_text" in
+      looks*) rm -f "$status_refuse_file"; status_refuse_file="$status_cmd_dir/pacnew_login" ;;
+      "waiting ("*) status_refuse_backup="modified" ;;
+    esac
+    status_refuse_out="$(status_refuse_run --status)" || true
+    [[ "$status_refuse_out" == *$'\n'"PAM pacnew: $status_refuse_file $status_refuse_text"* ]] ||
+      status_cmd_report+=" [pacnew command, $status_refuse_name: no [$status_refuse_text] in out=$status_refuse_out]"
+  done
+  if [[ -n "$status_refuse_args" && "$status_refuse_args" != *"<id>"* ]]; then
+    read -r -a status_refuse_argv <<<"$status_refuse_args"
+    status_refuse_out="$(status_refuse_run "${status_refuse_argv[@]}" --dry-run)" ||
+      status_cmd_report+=" [pacnew command, $status_refuse_name: $status_refuse_args stops: out=$status_refuse_out]"
+  fi
+done
+rm -f "$status_cmd_dir/pacnew_login.pacnew"
+
 # A kept .lightxdm.bak with no keyring record (after uninstall or on a --no-keyring install) and a
 # healthy install with lightXDM's keyring lines in place never report a package-replaced login or
 # call pacman when no .pacnew is waiting.

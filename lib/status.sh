@@ -1161,8 +1161,16 @@ status_print_prose() {
   printf 'PAM GNOME session type: %s\n' "$gnome_status"
   if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
     # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
-    local pacnew_update_cmd
-    if command -v lightxdm-update >/dev/null 2>&1; then
+    local pacnew_update_cmd pacnew_de="$de" pacnew_backend=""
+    if [[ -z "$de" || ( "$pending_update" == 0 && -n "$pending_de" && "$pending_de" != "$de" ) ]]; then
+      # --update refuses here, so name the repair that --doctor names, for the unfinished desktop once --recover stops
+      # for the saved one.
+      if [[ -z "$de" ]] || ! (validate_repair_target_de --recover "$de") >/dev/null 2>&1; then
+        pacnew_de="$pending_de"
+      fi
+      [[ "$pam_record_kind" != @(gnome|kwallet) || -n "$(keyring_off_opt)" ]] || pacnew_backend="$pam_record_kind"
+      pacnew_update_cmd="$(script_cmd install.sh) $(pam_restore_hint "$pacnew_de" "$pacnew_backend")"
+    elif command -v lightxdm-update >/dev/null 2>&1; then
       pacnew_update_cmd="lightxdm-update"
     else
       pacnew_update_cmd="$(script_cmd install.sh) --update"
