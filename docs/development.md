@@ -1856,7 +1856,7 @@ already take the markers as arguments.
   `validate_missing_login_pam_backup` writes `pam_backup_issue`; `restore_login_pam_backup` (preview)
   writes `preview_uninstall`'s `pam_status` and `pam_keep_backup`.
 - **Use from `enable-autologin.sh`:** `publish_autologin` calls `login_pam_backup`,
-  `uninstall_login_pam` and `warn_remaining_keyring_pam` in the shell where `run_login_mode` sourced
+  `unproven_keyring_lines_warning`, `uninstall_login_pam` and `warn_remaining_keyring_pam` in the shell where `run_login_mode` sourced
   `uninstall.sh` first. The module's source line in `uninstall.sh` is what defines them there.
 - **Before restoring login,** `plan_pam_cleanup` checks `pam-keyring` for both full and
   `--keyring-only` rollback, `pam-login-base` for full rollback only, and the GNOME config only when
@@ -1886,7 +1886,7 @@ already take the markers as arguments.
 | `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
 | `plan_pam_cleanup` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$3=1`), `check_login_pam_before_polkit_error` (`uninstall.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`. Sets caller-local `pam_cleanup_issue` on failure and `pam_cleanup_targets` on live success. Calls `path_needs_sudo` in preview. |
 | `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `keyring_pam_sed`, `keyring_hits`, `keyring_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue` locally. Calls `plan_gnome_pam_removal`, `plan_keyring_pam_removal`, `plan_pam_cleanup`, `restore_login_pam`. |
-| `unproven_keyring_lines_warning` | `main` (`uninstall.sh`, before `uninstall_login_pam` can remove a restored backup), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; replaces the `warn_remaining_keyring_pam` sentence where it prints |
+| `unproven_keyring_lines_warning` | `main` (`uninstall.sh`, before `uninstall_login_pam` can remove a restored backup), `publish_autologin` (`enable-autologin.sh`, likewise), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; replaces the `warn_remaining_keyring_pam` sentence where it prints |
 | `kept_login_backup_hint` | `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE` |
 | `warn_remaining_keyring_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | Reads `LOGIN_FILE`; calls `pam_has_keyring_rule` (`lib/common.sh`) |
 

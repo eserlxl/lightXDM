@@ -1850,6 +1850,39 @@ else
   fail "autologin with the user's own keyring lines (output=$output)"
 fi
 
+# Without a backup nothing tells whose lightXDM's exact lines are: the switch says that, as its preview does. A line in
+# other words is the user's own.
+autologin_unproven_lines_case() (
+  local original="$lm_case" lm_case="$TMP_DIR/autologin-unproven-lines" lines verb want not out mode
+  local login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log"
+  mkdir -p "${login%/*}" "$lm_case/home/.local/state/lightxdm" "$lm_case/etc/lightxdm" "$lm_case/getty.d" "$lm_case/systemd_run"
+  ln -s "$original/bin" "$lm_case/bin"
+  ln -s "$original/sim" "$lm_case/sim"
+  printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+  for lines in "$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION" $'auth optional pam_gnome_keyring.so\nsession optional pam_gnome_keyring.so'; do
+    { cat "$TMP_DIR/gnome-original"; printf '%s\n' "$lines"; } >"$login"
+    cp "$login" "$lm_case/login.before"
+    for mode in --dry-run --non-interactive; do
+      verb=keeps want="(lines lightXDM did not add)" not="without a backup lightXDM cannot tell"
+      [[ "$mode" != --dry-run ]] || verb="would keep"
+      if [[ "$lines" == "$PAM_GNOME_KEYRING_AUTH"* ]]; then
+        not="lightXDM did not add"
+        want="Warning: $login $verb the keyring lines '$PAM_GNOME_KEYRING_AUTH', '$PAM_GNOME_KEYRING_SESSION': without a backup lightXDM cannot tell whether they were there before"
+      fi
+      if ! out="$(run_lm_sim_cmd --login-mode autologin "$mode" 2>&1)" || [[ "$out" != *"$want"* || "$out" == *"$not"* ]] ||
+        ! cmp -s "$login" "$lm_case/login.before"; then
+        echo "$mode [$lines]: $out"
+        return 1
+      fi
+    done
+  done
+)
+if output="$(autologin_unproven_lines_case 2>&1)"; then
+  pass "without a backup, the switch to autologin and its preview give the same reason for the keyring lines that stay"
+else
+  fail "autologin with keyring lines and no backup (output=$output)"
+fi
+
 # Fail real switch operations in the simulated-root fixture, including cleanup after
 # PAM was published and its original backup consumed. Compare the entire prior setup.
 autologin_switch_failure_case() (

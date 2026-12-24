@@ -420,7 +420,7 @@ finish_autologin_switch() {
 
 publish_autologin() (
   local user="$1" cleanup="${2:-}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
-  local remove_legacy=0 restore_count=0 created_dir=0
+  local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines=""
   local paths=("$OVERRIDE_FILE") snapshots=()
   umask 022
   trap 'finish_autologin_switch "$?"' EXIT
@@ -474,6 +474,8 @@ publish_autologin() (
   fi
   if [[ "$cleanup" == --remove-keyring ]]; then
     restore_count=${#paths[@]}
+    # Judged first, as in uninstall.sh: uninstall_login_pam removes a backup it has restored.
+    unproven_lines="$(unproven_keyring_lines_warning "$pam_backup" keeps)"
     uninstall_login_pam 1 "$pam_backup" || return 1
   fi
   if ! reload_autologin "$cleanup"; then
@@ -483,7 +485,9 @@ publish_autologin() (
   if ! autologin_is_offline "$cleanup"; then
     verify_tty1_login "$user" || return 1
   fi
-  if [[ "$cleanup" == --remove-keyring ]]; then
+  if [[ -n "$unproven_lines" ]]; then
+    echo "$unproven_lines" >&2
+  elif [[ "$cleanup" == --remove-keyring ]]; then
     warn_remaining_keyring_pam
   fi
 )
