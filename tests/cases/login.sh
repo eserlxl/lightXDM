@@ -1311,6 +1311,10 @@ fi
 if [[ "$1" == daemon-reload ]]; then
   exit "${LM_GETTY_RELOAD_RC:-0}"
 fi
+if [[ "$*" == "show --property=NeedDaemonReload getty@tty1.service" ]]; then
+  echo "NeedDaemonReload=${LM_GETTY_NEED_RELOAD:-no}"
+  exit 0
+fi
 if [[ "$1" == show && " $* " == *" getty@tty1.service "* ]]; then
   if [[ -n "${LM_GETTY_SHOW_RAW+x}" ]]; then
     printf '%s' "$LM_GETTY_SHOW_RAW"
@@ -2900,6 +2904,59 @@ if [[ $lm_foreign_only_rc -ne 0 || -s "$lm_sudo_log" ||
   lm_report+=" [foreign-only-dry rc=$lm_foreign_only_rc out=$lm_foreign_only_out]"
 fi
 
+# An own drop-in that the live run's getty check refuses: both previews name it and say that the live run would stop.
+# A drop-in that the check accepts and a command that systemd has yet to reload leave the preview as it is without one.
+lm_own_dropin="$lm_case/getty.d/own.conf"
+lm_own_state() { find "$lm_case/home" "$lm_case/etc" "$lm_case/getty.d" -type f -exec sha256sum {} + | sort; }
+rm -f "$lm_case/getty.d/override.conf"
+for lm_own_args in '--login-mode password --dry-run' '--de xfce --password-login --dry-run'; do
+  read -ra lm_own_argv <<<"$lm_own_args"
+  : >"$lm_sudo_log"
+  set +e
+  lm_own_stock_out="$(run_lm_cmd "${lm_own_argv[@]}" 2>&1)"
+  lm_own_stock_rc=$?
+  set -e
+  if [[ $lm_own_stock_rc -ne 0 || "$lm_own_stock_out" != *"TTY1 autologin: already disabled (no lightXDM drop-in)"* ||
+    "$lm_own_stock_out" == *"would stop"* ]]; then
+    lm_ok=0
+    lm_report+=" [own-dropin-dry stock $lm_own_args rc=$lm_own_stock_rc out=$lm_own_stock_out]"
+  fi
+  for lm_own_check in preset noclear reload managed; do
+    lm_own_exec="/usr/bin/agetty --skip-login -o '-p -- testuser' --noclear tty1 linux"
+    lm_own_reload=no
+    lm_own_want="$lm_own_stock_out"
+    case "$lm_own_check" in
+      preset)
+        lm_own_line='TTY1 autologin: already disabled (no lightXDM drop-in)'
+        lm_own_want="${lm_own_stock_out/"$lm_own_line"/"$lm_own_line
+TTY1 password login: the live run would stop here
+Error: Cannot verify TTY1 password login from the effective ExecStart of getty@tty1.service.
+ExecStart is set in $lm_own_dropin"}"
+        ;;
+      noclear) lm_own_exec='/usr/bin/agetty --noclear tty1 linux' ;;
+      reload) lm_own_reload=yes ;;
+      managed)
+        printf '%s' "$lm_active_dropin_body" >"$lm_case/getty.d/lightxdm-autologin.conf"
+        lm_own_want="${lm_own_stock_out/"already disabled (no lightXDM drop-in)"/"disable ($lm_case/getty.d/lightxdm-autologin.conf)"}"
+        ;;
+    esac
+    printf '[Service]\nExecStart=\nExecStart=-%s\n' "$lm_own_exec" >"$lm_own_dropin"
+    printf '# %s\n' "$lm_own_dropin" | cat - "$lm_own_dropin" >"$lm_case/getty.cat"
+    lm_own_before="$(lm_own_state)"
+    set +e
+    lm_own_out="$(LM_GETTY_EXEC="$lm_own_exec" LM_GETTY_DROPINS="$lm_own_dropin" LM_GETTY_CAT="$lm_case/getty.cat" \
+      LM_GETTY_NEED_RELOAD="$lm_own_reload" run_lm_cmd "${lm_own_argv[@]}" 2>&1)"
+    lm_own_rc=$?
+    set -e
+    if [[ $lm_own_rc -ne 0 || -s "$lm_sudo_log" || "$lm_own_out" != "$lm_own_want" || "$(lm_own_state)" != "$lm_own_before" ]]; then
+      lm_ok=0
+      lm_report+=" [own-dropin-dry $lm_own_check $lm_own_args rc=$lm_own_rc out=$lm_own_out]"
+    fi
+    rm -f "$lm_own_dropin" "$lm_case/getty.d/lightxdm-autologin.conf" "$lm_case/getty.cat"
+  done
+done
+printf '%s' "$lm_foreign_override_body" >"$lm_case/getty.d/override.conf"
+
 # Unreadable override.conf alone (non-root) retains the pinned unknown-needs-root message
 if [[ $EUID -ne 0 ]]; then
   chmod 000 "$lm_case/getty.d/override.conf"
@@ -3282,11 +3339,25 @@ cp "$lm_login" "$lm_case/login.before"
 guided_pw_rc=0
 guided_pw_out="$(printf '4\n1\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
   STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
-if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
+# The preview names the same command, so the refusal of the install itself is looked for after it.
+if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"=> Running: "*"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
   cmp -s "$lm_choices" "$lm_case/choices.before" && cmp -s "$lm_login" "$lm_case/login.before"; then
   pass "guided password login checks the effective getty before changing PAM or saving choices"
 else
   fail "guided password login with effective autologin (rc=$guided_pw_rc, output=$guided_pw_out)"
+fi
+
+# The wizard's own preview says so before it asks, with the default login choice.
+: >"$lm_sudo_log"
+guided_pw_rc=0
+guided_pw_out="$(printf '4\n\n' | LM_GETTY_EXEC="/usr/bin/agetty --skip-login -o '-p -- testuser' --noclear tty1 linux" \
+  LM_GETTY_DROPINS="$lm_case/getty.d/own.conf" STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" \
+  run_lm_sim_cmd --guided --dry-run 2>&1)" || guided_pw_rc=$?
+if [[ $guided_pw_rc -eq 0 && ! -s "$lm_sudo_log" && "$guided_pw_out" == *"--password-login"* &&
+  "$guided_pw_out" == *$'\nTTY1 password login: the live run would stop here\nError: Cannot verify TTY1 password login '*"$lm_case/getty.d/own.conf"* ]]; then
+  pass "guided password login preview names a getty drop-in that would stop the install"
+else
+  fail "guided password login preview with an own getty drop-in (rc=$guided_pw_rc, sudo=$(cat "$lm_sudo_log"), output=$guided_pw_out)"
 fi
 
 # --dotfile-updates <diff|accept|dismiss|interactive>: option validation, diff, dry-run, accept, dismiss, interactive, and safety checks

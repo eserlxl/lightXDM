@@ -235,6 +235,38 @@ _resolve_password_keyring_backend() {
   printf 'gnome\n'
 }
 
+# Name the drop-ins that the switch to autologin would remove, cannot read or would lose to.
+preview_autologin_dropins() {
+  local LC_ALL=C
+  if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
+    printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
+  else
+    local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in="" remove_legacy=0
+    if [[ -f "$legacy_override" && ! -L "$legacy_override" ]]; then
+      if [[ ! -r "$legacy_override" ]]; then
+        printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$legacy_override"
+      elif is_legacy_autologin_override "$legacy_override"; then
+        printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
+        remove_legacy=1
+      fi
+    fi
+    for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
+      # enable-autologin.sh removes the legacy file before it scans for later ExecStart= drop-ins.
+      [[ $remove_legacy -eq 1 && "$drop_in" == "$legacy_override" ]] && continue
+      if [[ -f "$drop_in" ]]; then
+        if [[ ! -r "$drop_in" ]]; then
+          if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
+            printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$drop_in"
+          fi
+        elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
+          grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
+          printf 'Warning: %s overrides autologin with a later ExecStart= setting.\n' "$drop_in"
+        fi
+      fi
+    done
+  fi
+}
+
 # Switch an existing lightXDM setup between password+PAM keyring unlock and passwordless TTY1 autologin
 # without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
@@ -281,33 +313,7 @@ run_login_mode() {
       _login_mode_print_keyring_only_preview "$ko_preview_out"
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
-      if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
-        printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
-      else
-        local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in="" remove_legacy=0
-        if [[ -f "$legacy_override" && ! -L "$legacy_override" ]]; then
-          if [[ ! -r "$legacy_override" ]]; then
-            printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$legacy_override"
-          elif is_legacy_autologin_override "$legacy_override"; then
-            printf 'Would remove legacy autologin override: %s\n' "$legacy_override"
-            remove_legacy=1
-          fi
-        fi
-        for drop_in in "$AUTOLOGIN_DROPIN_DIR"/*.conf; do
-          # enable-autologin.sh removes the legacy file before it scans for later ExecStart= drop-ins.
-          [[ $remove_legacy -eq 1 && "$drop_in" == "$legacy_override" ]] && continue
-          if [[ -f "$drop_in" ]]; then
-            if [[ ! -r "$drop_in" ]]; then
-              if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
-                printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$drop_in"
-              fi
-            elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
-              grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
-              printf 'Warning: %s overrides autologin with a later ExecStart= setting.\n' "$drop_in"
-            fi
-          fi
-        done
-      fi
+      preview_autologin_dropins
       return 0
     fi
 
@@ -490,6 +496,15 @@ configure_password_login() {
       printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"
     else
       printf 'TTY1 autologin: already disabled (no lightXDM drop-in)\n'
+      # The live run reloads systemd before this check, so a command that waits for a reload says nothing about it.
+      if [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]]; then
+        local login_check_out=""
+        # shellcheck disable=SC2016  # Expand the argument in the child shell.
+        login_check_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash -c '
+          source "$1/enable-autologin.sh" && verify_tty1_login
+        ' bash "$SCRIPT_DIR" 2>&1)" ||
+          printf 'TTY1 password login: the live run would stop here\n%s\n' "$login_check_out"
+      fi
     fi
     local note_item=""
     for note_item in "${auto_notes[@]}"; do

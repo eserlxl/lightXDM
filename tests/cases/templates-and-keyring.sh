@@ -4027,6 +4027,24 @@ EOF
     return 1
   fi
 
+  # Both previews name a legacy override.conf that would be removed and an own drop-in that replaces the autologin command.
+  local legacy_file="$dropins/override.conf" own_file="$dropins/zz-own.conf" ag_args=""
+  local -a ag_argv=()
+  # shellcheck disable=SC2016  # the drop-ins hold a literal $TERM
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin alice --noclear %%I $TERM\n' >"$legacy_file" || return 1
+  # shellcheck disable=SC2016  # the drop-ins hold a literal $TERM
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --noclear %%I $TERM\n' >"$own_file" || return 1
+  for ag_args in '--login-mode autologin --dry-run' '--de xfce --no-packages --no-keyring --autologin --dry-run'; do
+    read -ra ag_argv <<<"$ag_args"
+    run_lm_ag alice "${ag_argv[@]}"
+    if [[ $rc -ne 0 || -n "$sudo_lines" || ! -f "$legacy_file" || ! -f "$own_file" || -e "$dropins/lightxdm-autologin.conf" ||
+      "$out" != *$'\n'"Would remove legacy autologin override: $legacy_file"$'\n'"Warning: $own_file overrides autologin with a later ExecStart= setting."* ]]; then
+      echo "own drop-ins ($ag_args): rc=$rc out=$out err=$err sudo=$sudo_lines"
+      return 1
+    fi
+  done
+  rm -f -- "$legacy_file" "$own_file"
+
   if [[ $EUID -ne 0 ]]; then
     LM_AG_ENV_USER=wronguid run_lm_ag alice --de xfce --no-packages --no-keyring --autologin --dry-run
     if [[ $rc -ne 0 || -n "$sudo_lines" ||

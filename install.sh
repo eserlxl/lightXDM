@@ -256,6 +256,7 @@ preview_install() {
   if [[ "$install_login" == --autologin ]]; then
     _login_mode_check_dropin_paths 0 1 || return 1
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
+    preview_autologin_dropins
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
