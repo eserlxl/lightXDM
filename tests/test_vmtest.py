@@ -6,6 +6,7 @@
 import errno
 import hashlib
 import io
+import itertools
 import json
 import multiprocessing
 import os
@@ -213,6 +214,22 @@ class _LaneGuest:
                         raise reply
                     return reply(cmd, stdin) if callable(reply) else reply
         raise AssertionError(f"unexpected guest cmd: {cmd}")
+
+
+def _change_answer(guest, key, change, *turns):
+    """Let guest do what it does for a command with key, but pass its (rc, out, err) through change.
+
+    turns counts the commands with key and names the changed ones; without turns all are.
+    """
+    calls = itertools.count(1)
+
+    def answer(cmd, stdin):
+        reply = next(reply for part, reply in guest.replies.items() if part in cmd)
+        reply = reply(cmd, stdin) if callable(reply) else reply
+        return change(*reply) if next(calls) in turns or not turns else reply
+
+    guest.answers[key] = answer
+    return guest
 
 
 def _recovery_guest(answers=None):
@@ -1059,6 +1076,26 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
                         "DONE pass=0 fail=2",
                     ])
 
+    def test_main_sends_no_command_when_qemu_exited_and_another_vm_answers(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        with mock.patch("vmtest.boot", return_value=mock.Mock(**{"poll.return_value": 1})), mock.patch("vmtest.Qmp"), \
+                mock.patch("vmtest.wait_ssh", return_value=True), mock.patch("vmtest.copy_working_tree") as copy_mock, \
+                mock.patch("vmtest.ssh") as ssh_mock:
+            vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
+        self.assertEqual(vmtest.results[0], "FAIL: xfce: VM boots and answers SSH")
+        copy_mock.assert_not_called()
+        ssh_mock.assert_not_called()
+
+    def test_main_writes_done_when_qemu_cannot_start(self):
+        with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAATESTKEY\n")
+        with mock.patch("vmtest.boot", side_effect=OSError("no qemu")):
+            vmtest.main(["xfce", self.repo_dir, self.vm_dir, self.port])
+        with open(vmtest.RESULT, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), [
+                "FAIL: xfce: driver ran without errors (OSError('no qemu'))", "DONE pass=0 fail=1"])
+
     def test_main_stops_before_touching_a_vm_kept_on_its_port(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
@@ -1210,7 +1247,8 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
 
     def test_main_copies_no_vm_dir_inside_the_checkout(self):
         # git lists the files of a VM dir inside the checkout that it does not ignore; the VM dir or the checkout
-        # may be named through a symlink, and a sibling whose name starts like it is still copied.
+        # may be named through a symlink, and a sibling whose name starts like it is still copied. git also lists a
+        # deleted file, and a VM dir that is a submodule by its bare name.
         vm_inside = os.path.join(self.repo_dir, "vm")
         vm_link = os.path.join(self.tmpdir.name, "vm-link")
         repo_link = os.path.join(self.tmpdir.name, "repo-link")
@@ -1221,7 +1259,8 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
             f.write("ssh-ed25519 AAAATESTKEY\n")
         # The tar stub sends its pipe identity ahead of the file list. SSH must read that same pipe.
         bin_dir = self._stub_bin({
-            "git": r"printf '%s\0' install.sh vm/root.img vm/id_vm vm/id_vm.pub vm/host_key.pub vm/run-xfce/driver.log vmx/a.sh",
+            "git": r"printf '%s\0' install.sh gone.sh vm vm/root.img vm/id_vm vm/id_vm.pub "
+                   "vm/host_key.pub vm/run-xfce/driver.log vmx/a.sh",
             "tar": 'readlink /proc/self/fd/1\ncat\nexit "$VMTEST_TAR_RC"',
             "ssh": '''[[ "${!#}" == *"tar -x"* ]] || exit 0
 read -r pipe && [[ -p /dev/stdin && "$pipe" == "$(readlink /proc/self/fd/0)" ]] || exit 99
@@ -1237,7 +1276,7 @@ exit "$VMTEST_SSH_RC"''',
                 with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
                         mock.patch("vmtest.Qmp"), \
                         mock.patch("vmtest.wait_ssh", return_value=True), \
-                        mock.patch("vmtest.os.path.lexists", return_value=True), \
+                        mock.patch("vmtest.os.path.lexists", side_effect=lambda path: not path.endswith(b"/gone.sh")), \
                         mock.patch("vmtest.install_as_user", return_value=False) as install, \
                         mock.patch.dict(os.environ, env):
                     vmtest.main(["xfce", repo, vm_dir, self.port])
@@ -1568,16 +1607,23 @@ class VmPhaseHelpersTests(unittest.TestCase):
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
         qmp.type.assert_not_called()
 
-    def test_reboot_and_login_fails_when_the_boot_id_stays(self):
-        self._use_spec("xfce")
-        qmp = mock.Mock()
-        # Any later command ends the test: the next wait would run on the real clock.
-        guest = _LaneGuest({"/random/boot_id": (0, "boot-1\n", ""), "systemctl reboot": (0, "", "")})
-        with mock.patch("vmtest.ssh", guest), mock.patch("vmtest.time.sleep"), \
-                mock.patch("vmtest.time.time", side_effect=range(0, 1000, 100)):
-            self.assertFalse(vmtest.reboot_and_login(qmp, "login1"))
-        self.assertEqual(vmtest.results, ["FAIL: xfce: login1: VM back after reboot (boot id did not change)"])
-        qmp.type.assert_not_called()
+    def test_reboot_and_login_fails_without_a_new_boot_id(self):
+        for reply, detail in (((0, "boot-1\n", ""), "boot id did not change"),
+                              ((0, "\n", ""), "empty boot id"),
+                              ((255, "boot-1\n", "connection closed\n"), "connection closed"),
+                              ((255, "boot-2\n", "connection closed\n"), "connection closed")):
+            with self.subTest(reply=reply):
+                self._use_spec("xfce")
+                qmp = mock.Mock()
+                before = iter([(0, "boot-1\n", "")])
+                # Any later command ends the test: the next wait would run on the real clock.
+                guest = _LaneGuest({"/random/boot_id": lambda cmd, stdin: next(before, reply),
+                                    "systemctl reboot": (0, "", "")})
+                with mock.patch("vmtest.ssh", guest), mock.patch("vmtest.time.sleep"), \
+                        mock.patch("vmtest.time.time", side_effect=range(0, 1000, 100)):
+                    self.assertFalse(vmtest.reboot_and_login(qmp, "login1"))
+                self.assertEqual(vmtest.results, [f"FAIL: xfce: login1: VM back after reboot ({detail})"])
+                qmp.type.assert_not_called()
 
     def test_reboot_and_login_stops_when_tty1_getty_stays_inactive(self):
         for spec, autologin in (("xfce", False), ("xfce+autologin", True)):
@@ -1626,6 +1672,17 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 self.assertEqual(vmtest.results[-1], f"FAIL: plasma+relogin: relogin: {fail}")
                 self.assertEqual(clock.now, 120)
                 qmp.type.assert_not_called()
+
+    def test_relogin_types_nothing_while_the_compositor_still_runs(self):
+        self._use_spec("plasma+relogin")
+        qmp = mock.Mock()
+        guest = _LaneGuest({"pgrep -u tester -x kwin_wayland": (0, "99\n", ""),
+                            "pgrep -x -t tty1 agetty": (0, "812\n", ""), "": (0, "", "")})
+        with mock.patch("vmtest.ssh", guest), _stub_clock():
+            self.assertFalse(vmtest.relogin(qmp, "relogin"))
+        self.assertEqual(vmtest.results, ["FAIL: plasma+relogin: relogin: logged out through the desktop and the login "
+                                          "prompt is back (kwin_wayland: running; agetty on tty1: waiting)"])
+        qmp.type.assert_not_called()
 
     def test_relogin_uses_dbus_or_loginctl_and_checks_display_exit(self):
         self._use_spec("plasma+relogin")
@@ -1860,6 +1917,11 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return reply
             return wrong
 
+        def launcher_gone(guest):
+            del guest.state[".wayland-session"]
+            return (1, "", "=> restore it: install.sh --recover\n")
+
+        getty = "getty@tty1 remains active after the crash loop"
         doctor_prose = "--doctor fails and names the auto-start pause"
         doctor_json = "--doctor --json reports the auto-start pause as failed"
         session_log = "--session-log prints the crash line from the journal"
@@ -1867,6 +1929,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
         resume_dry = "--resume-autostart --dry-run changes nothing"
         resume_live = "--resume-autostart removes the auto-start pause"
         rows = (
+            ("getty@tty1 is not active", "systemctl is-active getty@tty1", (0, "inactive\n", ""), getty, False),
+            ("systemctl is-active exits 3", "systemctl is-active getty@tty1", (3, "active\n", ""), getty, False),
             ("--doctor exits 0", _as_user("--doctor"),
              (0, "Auto-start pause: FAIL (paused)\nDoctor: FAIL (1 issue(s) found above)\n", ""), doctor_prose, True),
             ("--doctor ends with PASS", _as_user("--doctor"),
@@ -1886,6 +1950,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
              nth(resume, 1, lambda guest: (1, "", "=> Active launcher fails its check\n")), refusal, True),
             ("refusal removes the marker", resume,
              nth(resume, 1, unpaused((1, "", "=> restore it: install.sh --recover\n"))), refusal, True),
+            ("no launcher before --recover --dry-run", resume, nth(resume, 1, launcher_gone),
+             "--recover --dry-run changes nothing", True),
             ("--recover --dry-run exits 1", _as_user("--recover --dry-run"), (1, "", "=> failed\n"),
              "--recover --dry-run changes nothing", True),
             ("--resume-autostart --dry-run exits 1", _as_user("--resume-autostart --dry-run"), (1, "", "=> failed\n"),
@@ -1901,6 +1967,20 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 self._use_spec("gnome+recovery")
                 guest = _recovery_guest({key: answer})
                 self._recovery_fail_path(guest, name, reached=reached)
+
+    def test_recovery_fail_path_no_launcher_before_resume(self):
+        self._use_spec("gnome+recovery")
+
+        def pause(cmd, stdin):
+            guest.state["marker"] = True
+            del guest.state[".wayland-session"]
+            return (0, "", "")
+
+        guest = _recovery_guest({"su - tester -s /bin/bash -c ': > ": pause})
+        self._run_recovery(guest)
+        self.assertEqual([line.partition(" (")[0] for line in vmtest.results if line.startswith("FAIL:")], [
+            "FAIL: gnome+recovery: recovery: --resume-autostart --dry-run changes nothing",
+            "FAIL: gnome+recovery: recovery: --resume-autostart removes the auto-start pause"])
 
     def test_recovery_fail_path_resume_dry_run_changes_the_launcher(self):
         self._use_spec("gnome+recovery")
@@ -2528,6 +2608,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ("plasma", "gpg-connect-agent", (0, "DISPLAY=:1\n", ""),
              "gpg-agent startup env has the session WAYLAND_DISPLAY"),
             ("plasma", "ksecretd --pam-login", (1, "", ""), "ksecretd was started by PAM"),
+            ("lxqt", "/.config/lxqt/session.conf", (0, "[General]\n", ""),
+             "LXQt window manager (none saved) runs for tester"),
         ):
             with self.subTest(spec=spec, key=key, reply=reply):
                 fails = self._login2_fails(spec, {key: reply})
@@ -2546,6 +2628,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         missing = "cat: /home/tester/.local/state/lightxdm/startx-attempts: No such file or directory"
         for reply, detail in (((0, "1766500000\n1766500002\n", ""), "rc=0, 1766500000 1766500002"),
                               ((0, "", ""), "rc=0, "),
+                              ((1, "1766500000\n", "cat: read error\n"), "rc=1, 1766500000 cat: read error"),
                               ((1, "", f"{missing}\n"), f"rc=1, {missing}")):
             with self.subTest(reply=reply):
                 self.assertEqual(self._login2_fails("xfce", {"/lightxdm/startx-attempts": reply}),
@@ -2735,6 +2818,31 @@ class VmPhaseHelpersTests(unittest.TestCase):
         ])
         qmp.type.assert_not_called()
 
+    def test_loginmode_fail_path_one_wrong_answer(self):
+        status, getty, pam = "enable-autologin.sh --status", "systemctl show -p ExecStart", "cat /etc/pam.d/login"
+        lines = "auth [default=ignore] pam_gnome_keyring.so\nsession optional pam_gnome_keyring.so auto_start\n"
+        replies = {"--login-mode password": (0, "", ""), "cmp - /etc/lightxdm/owner-uid": (0, "", ""),
+                   status: (0, "disabled\n", ""), getty: (0, "/usr/bin/agetty tty1\n", ""), pam: (0, lines, "")}
+        disabled = "enable-autologin.sh --status reports disabled"
+        exec_start = "loaded getty@tty1.service ExecStart has no --autologin"
+        pam_lines = "/etc/pam.d/login has the pam_gnome_keyring.so auth and session lines"
+        for answers, names, login in (
+            ({}, [], True),
+            ({status: (1, "disabled\n", "")}, [disabled], False),
+            ({status: (0, "enabled for tester\n", "")}, [disabled], False),
+            ({getty: (1, "/usr/bin/agetty tty1\n", "")}, [exec_start], False),
+            ({getty: (0, "\n", "")}, [exec_start], False),
+            ({pam: (1, lines, "")}, [pam_lines], True),
+        ):
+            with self.subTest(answers=answers):
+                self._use_spec("xfce+loginmode")
+                with mock.patch("vmtest.ssh", _LaneGuest(replies, answers)), \
+                        mock.patch("vmtest.reboot_and_login", return_value=False) as login_mock:
+                    vmtest.loginmode_checks(mock.Mock())
+                self.assertEqual([line.partition(" (")[0] for line in vmtest.results if line.startswith("FAIL:")],
+                                 [f"FAIL: xfce+loginmode: password: {name}" for name in names])
+                self.assertEqual(login_mock.called, login)
+
 
 class MainModeOrchestrationTests(unittest.TestCase):
     def setUp(self):
@@ -2800,6 +2908,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         healthy = ("/dev/tty1", "socket:[1]")
         for answers, stdout, name in (
             ({"enable-autologin.sh --status": (0, "disabled\n", "")}, healthy,
+             "enable-autologin.sh --status reports enabled for tester"),
+            ({"enable-autologin.sh --status": (1, "enabled for tester\n", "")}, healthy,
              "enable-autologin.sh --status reports enabled for tester"),
             ({"-t lightxdm -o cat": (0, "a line\n", "")}, healthy, "login1: default session has no lightxdm journal entries"),
             ({}, ("socket:[1]", "socket:[1]"), "login1: the default session launcher writes to /dev/tty1"),
@@ -3005,6 +3115,138 @@ class MainModeOrchestrationTests(unittest.TestCase):
             with self.subTest(spec=spec):
                 self._assert_every_check_can_fail(spec, make_guest, *others)
 
+    def test_lane_checks_fail_path_one_wrong_detail(self):
+        # One detail of an answer is wrong; the check that reads it must be the only one to fail (a failed edit of the
+        # template fails both checks that compare with it).
+        self._seed_packages()
+
+        def failed(_rc, out, err):
+            return (1, out, err)
+
+        def accepted(_rc, out, err):
+            return (0, out, err)
+
+        def says(out):
+            return lambda *_: (0, out, "")
+
+        def without(text):
+            return lambda rc, out, err: (rc, out.replace(text, ""), err.replace(text, ""))
+
+        def session(**changes):
+            def change(rc, out, err):
+                report = json.loads(out)
+                report["sessions"][-1].update(changes)
+                return (rc, json.dumps(report), err)
+            return change
+
+        def listed_twice(rc, out, err):
+            report = json.loads(out)
+            return (rc, json.dumps({"sessions": report["sessions"] * 2}), err)
+
+        guests = {"gnome+package": lambda: _package_guest("gnome"), "xfce+custom": lambda: _custom_guest("custom"),
+                  "budgie+uwsm": lambda: _custom_guest("uwsm"), "xfce+multiuser": _multiuser_guest}
+
+        package, util_linux = (f"pacman -U --noconfirm /root/{name}.pkg.tar.zst" for name in ("lightxdm", "util-linux"))
+        # The turns of lightxdm-update: the user's changes, the hand edit, the merge, the hand edit after it. The PAM
+        # greps follow the last three, then --pam-only; the first sum of the session file is the hand edit's own.
+        update, pam_only = "'lightxdm-update'", "'lightxdm-install --pam-only --de gnome'"
+        lines, blocks = "grep -cE ", "grep -c 'lightXDM: GNOME on TTY1'"
+        session_sum = "sha256sum < /home/tester/.wayland-session"
+        choices_sum = "sha256sum < /home/tester/.local/state/lightxdm/install-choices"
+        post_install = "pacman -U installs lightxdm and prints the post_install note"
+        post_upgrade = "reinstalling lightxdm prints the post_upgrade note"
+        quiet_hook = "reinstalling util-linux runs the lightXDM hook, quiet without login.pacnew"
+        reminder = "with /etc/pam.d/login.pacnew waiting, the hook reminds to run lightxdm-update"
+        own_edits = "lightxdm-update leaves the edited ~/.wayland-session alone and puts the template beside it"
+        own_dm = "lightxdm-update leaves the re-enabled display manager enabled and names the command"
+        no_lines = "hand-edit: lightxdm-update leaves out the keyring lines removed by hand and names --pam-only"
+        no_block = "hand-edit: lightxdm-update leaves out the GNOME block removed by hand and names --pam-only"
+        put_back = "lightxdm-install --pam-only puts lightXDM's PAM lines back and changes nothing else"
+        rerun = "lightxdm-update reruns the saved choices"
+        removal = "pacman -R removes lightxdm and prints the pre_remove note"
+
+        template = "/home/tester/.config/lightxdm/.xinitrc-openbox"
+        source = "# lightXDM source entry: /usr/share/xsessions/openbox.desktop\n"
+        install, sums = "--keyring gnome --non-interactive'", "sha256sum /home/tester/"
+        listed = "--list-sessions names /usr/share/xsessions/openbox.desktop"
+        ready = "--list-sessions --json reports openbox as ready"
+        preview = "--install-session --dry-run previews the new template and writes nothing"
+        starts = "the template names its session entry and starts the session"
+        kept = "a second --install-session keeps the edited template"
+        equal = "the launcher equals the template after the second install"
+        refused = "--uwsm on an existing template is refused and changes nothing"
+
+        no_rights = "tester2 has neither wheel nor sudo rights"
+        uninstalled = "tester2's uninstall.sh ends with Home uninstall complete"
+        for spec, key, change, turns, *names in (
+            ("gnome+package", package, failed, [1], post_install),
+            ("gnome+package", package, without("run: lightxdm-install"), [1], post_install),
+            ("gnome+package", package, failed, [2], post_upgrade),
+            ("gnome+package", package, without("--set-owner <user>"), [2], post_upgrade),
+            ("gnome+package", package, without("run lightxdm-update"), [2], post_upgrade),
+            ("gnome+package", util_linux, failed, [1], quiet_hook),
+            ("gnome+package", util_linux, without("(lightXDM)"), [1], quiet_hook),
+            ("gnome+package", util_linux, says("(lightXDM)\nlogin.pacnew is waiting; run lightxdm-update\n"), [1], quiet_hook),
+            ("gnome+package", util_linux, without("login.pacnew is waiting"), [2], reminder),
+            ("gnome+package", util_linux, without("run lightxdm-update"), [2], reminder),
+            ("gnome+package", update, failed, [1], own_edits),
+            ("gnome+package", update, without("has your own edits, so --update leaves it alone"), [1], own_edits),
+            ("gnome+package", session_sum, says("changed  -\n"), [2], own_edits),
+            ("gnome+package", "cmp -s /home/tester/.wayland-session.lightxdm-new ", failed, [], own_edits),
+            ("gnome+package", update, without("sudo systemctl disable lxdm.service"), [1], own_dm),
+            ("gnome+package", "systemctl is-enabled lxdm.service", says("disabled\n"), [], own_dm),
+            ("gnome+package", update, failed, [2], no_lines),
+            ("gnome+package", update, without("which has your own edits"), [2], no_lines),
+            ("gnome+package", update, without("--pam-only --de gnome,"), [2], no_lines),
+            ("gnome+package", lines, says("2\n"), [1], no_lines),
+            ("gnome+package", update, without("GNOME session-type block is not in"), [2], no_block),
+            ("gnome+package", update, without("--pam-only --de gnome --no-keyring"), [2], no_block),
+            ("gnome+package", blocks, says("1\n"), [1], no_block),
+            ("gnome+package", update, failed, [3], rerun),
+            ("gnome+package", update, without("Updating with the saved choices: --de gnome"), [3], rerun),
+            ("gnome+package", pam_only, failed, [], put_back),
+            ("gnome+package", lines, says("1\n"), [4], put_back),
+            ("gnome+package", blocks, says("0\n"), [4], put_back),
+            ("gnome+package", choices_sum, says("changed  -\n"), [2], put_back),
+            ("gnome+package", session_sum, says("changed  -\n"), [3], put_back),
+            ("gnome+package", "pacman -R ", failed, [], removal),
+            ("gnome+package", "pacman -R ", without("run sudo lightxdm-uninstall"), [], removal),
+            ("xfce+custom", "--list-sessions'", failed, [], listed),
+            ("xfce+custom", "--list-sessions --json'", failed, [], ready),
+            ("xfce+custom", "--list-sessions --json'", session(ready=False), [], ready),
+            ("xfce+custom", "--list-sessions --json'", session(suggested_id="openbox-2"), [], ready),
+            ("xfce+custom", "--list-sessions --json'", listed_twice, [], ready),
+            ("xfce+custom", "--keyring gnome --dry-run'", failed, [], preview),
+            ("xfce+custom", "--keyring gnome --dry-run'", without("template=create"), [], preview),
+            ("xfce+custom", sums, says(""), [1, 2], preview),
+            ("xfce+custom", sums, says("changed\n"), [2], preview),
+            ("xfce+custom", f"test ! -e {template}", failed, [], preview),
+            ("xfce+custom", f"cat {template}", without(source), [1], starts),
+            ("xfce+custom", f"cat {template}", says(f"{source}exec /usr/bin/xterm\n"), [1], starts),
+            ("xfce+custom", f"cat {template}", says(f"{source}# exec /usr/bin/openbox-session\n"), [1], starts),
+            ("xfce+custom", install, failed, [2], kept),
+            ("xfce+custom", install, without("Using existing session template"), [2], kept),
+            ("xfce+custom", f"cmp {template} ", failed, [], equal),
+            ("xfce+custom", f"cat {template}", says(source), [2], equal),
+            ("budgie+uwsm", f"--uwsm {install}", accepted, [2], refused),
+            ("budgie+uwsm", f"--uwsm {install}", without("--uwsm only shapes a new template"), [2], refused),
+            ("budgie+uwsm", sums, says("changed\n"), [5], refused),
+            ("budgie+uwsm", "echo '# a line the user wrote' >> ", failed, [], kept, refused),
+            ("xfce+multiuser", "sha256sum /etc/pam.d/login ", failed, [2],
+             "tester2's install leaves the shared login files unchanged"),
+            ("xfce+multiuser", "id -nG tester2", failed, [], no_rights),
+            ("xfce+multiuser", "id -nG tester2", says("tester2 wheel\n"), [], no_rights),
+            ("xfce+multiuser", "su - tester2 -s /bin/bash -c 'sudo -n true'", accepted, [], no_rights),
+            ("xfce+multiuser", "su - tester -s /bin/bash -c 'sudo -n true'", failed, [], no_rights),
+            ("xfce+multiuser", "--pam-only --de xfce --non-interactive'", accepted, [],
+             "tester2's --pam-only is refused with the owner message"),
+            ("xfce+multiuser", "~/lightXDM/uninstall.sh'", failed, [], uninstalled),
+            ("xfce+multiuser", "~/lightXDM/uninstall.sh'", without("Home uninstall complete."), [], uninstalled),
+        ):
+            with self.subTest(spec=spec, key=key, change=change.__qualname__.split(".")[-1], turns=turns, names=names):
+                _, fails = self._run_lane(spec, _change_answer(guests[spec](), key, change, *turns))
+                self.assertEqual([line.partition(" (")[0] for line in fails], [f"FAIL: {spec}: {name}" for name in names])
+
     def test_lane_checks_reject_wrong_guest_answers(self):
         seed = "export LIGHTXDM_VM_LOGIN_SHELL=zsh\n"
         block = "# >>> lightXDM TTY1 auto-start >>>\nexec launcher\n# <<< lightXDM TTY1 auto-start <<<\n"
@@ -3015,6 +3257,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         for spec, answers, name in (
             ("xfce+zsh", {"getent passwd tester": (0, "tester:x:1000:1000::/home/tester:/usr/bin/bash\n", "")},
              "zsh is the login shell of tester"),
+            ("xfce+zsh", {"getent passwd tester": (1, "tester:x:1000:1000::/home/tester:/usr/bin/zsh\n", "")},
+             "zsh is the login shell of tester"),
             ("xfce+zsh", {"cat > ~/.zprofile'": (1, "", "Permission denied\n")}, "~/.zprofile seeded as the user"),
             ("xfce+zsh", {"cat /home/tester/.zprofile": (0, seed + "echo between\n" + block, "")}, hook),
             ("xfce+zsh", {"cat /home/tester/.zprofile": (0, seed + block + block, "")}, hook),
@@ -3022,6 +3266,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("xfce+zsh", {_as_user("--doctor"): (0, "Login shell auto-start: FAIL (zsh hook missing)\nDoctor: FAIL\n", "")},
              "--doctor reports the zsh hook as ok"),
             ("xfce+zsh", {_as_user("--status"): (0, "Login shell: /usr/bin/zsh — missing TTY1 trigger (~/.zprofile)\n", "")},
+             "--status reports the zsh hook as managed"),
+            ("xfce+zsh", {_as_user("--status"): (0, "Login shell: /usr/bin/bash — managed (~/.zprofile)\n", "")},
              "--status reports the zsh hook as managed"),
             ("xfce+gpg", {"--gpg-replace-pinentry --dry-run'": (0, "GPG configuration (gnome): existing unmanaged "
                                                                    "pinentry-program found (leaving untouched)\n", "")}, plan),
