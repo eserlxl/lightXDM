@@ -3543,6 +3543,64 @@ fi
 reset_doctor_gnome_fixture
 rm -f -- "$doctor_dir/residue.err"
 
+# --- --fix --de with saved choices that cannot be read, which could hold no_keyring=1 ---
+# The fixture's sudo notes the call and fails, so a live run that would write the login file leaves sudo.log.
+fix_unreadable_choices_case() {
+  local login="$doctor_etc/pam.d/login" choices="$doctor_state/lightxdm/install-choices" state mode want out rc
+  for state in unreadable not-a-file unreadable-in-readonly readable missing linked; do
+    for mode in --non-interactive --dry-run; do
+      [[ $EUID -ne 0 || "$state" != unreadable* ]] || continue
+      reset_doctor_gnome_fixture
+      out="$(grep -v pam_gnome_keyring "$login")"
+      printf '%s\n' "$out" >"$login"
+      cp -- "$login" "$doctor_dir/fix_choices_login"
+      printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$choices"
+      want=""
+      case "$state" in
+        unreadable)
+          chmod 000 "$choices"
+          printf -v want '=> Cannot read %s; fix permissions on %s (chmod u+r -- %q) and re-run.' "$choices" "$choices" "$choices"
+          ;;
+        not-a-file)
+          rm -- "$choices"
+          mkdir "$choices"
+          want="=> $choices is not a regular file; remove it, then re-run."
+          ;;
+        unreadable-in-readonly) # the state folder comes first, in the words --fix has for it, and alone
+          chmod 000 "$choices"
+          chmod 555 "${choices%/*}"
+          printf -v want '=> ERROR: Cannot search or write %s for %s/installed-dotfiles; fix permissions on %s (chmod u+rwx -- %q) and re-run.' \
+            "${choices%/*}" "${choices%/*}" "${choices%/*}" "${choices%/*}"
+          ;;
+        missing) rm -- "$choices" ;;
+        linked)
+          mv -- "$choices" "$doctor_dir/fix_choices_target"
+          ln -s -- "$doctor_dir/fix_choices_target" "$choices"
+          ;;
+      esac
+      rc=0
+      out="$(run_doctor_cmd --fix --de gnome "$mode" </dev/null 2>&1)" || rc=$?
+      chmod 755 "${choices%/*}"
+      [[ ! -f "$choices" || -L "$choices" ]] || chmod 644 "$choices"
+      case "$state$mode" in
+        readable*) [[ $rc -eq 0 && "$out" == *"Nothing to fix for "* && ! -e "$doctor_dir/sudo.log" ]] ;;
+        # Without a saved --no-keyring that --fix reads, it plans the missing keyring lines.
+        missing--dry-run | linked--dry-run) [[ $rc -eq 0 && "$out" == *"PAM keyring"* && "$out" != *"Cannot read"* ]] ;;
+        missing* | linked*) [[ -e "$doctor_dir/sudo.log" && "$out" != *"Cannot read"* ]] ;;
+        *) [[ $rc -eq 1 && "$(grep -E 'ERROR|Cannot|regular file' <<<"$out")" == "$want" && ! -e "$doctor_dir/sudo.log" ]] ;;
+      esac && cmp -s -- "$login" "$doctor_dir/fix_choices_login" && continue
+      echo "[$state $mode] rc=$rc out=[$out] login=[$(<"$login")]"
+      return 1
+    done
+  done
+}
+if fix_choices_out="$(fix_unreadable_choices_case)"; then
+  pass "install.sh --fix --de [--dry-run] stops at saved choices it cannot read, names the repair once and leaves the login file alone"
+else
+  fail "install.sh --fix --de with saved choices that cannot be read: $fix_choices_out"
+fi
+rm -f -- "$doctor_dir/fix_choices_login" "$doctor_dir/fix_choices_target"
+
 # ---------------------------------------------------------------------------
 # Machine login owner state and caller role in --status [--json] and --doctor [--json]
 # ---------------------------------------------------------------------------

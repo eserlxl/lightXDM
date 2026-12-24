@@ -853,6 +853,9 @@ run_fix() {
 
   local gpg_entry=""
   fix_inspect_home_paths || return $?
+  # With --de nothing has read the saved choices yet, and unreadable ones would pass for "keyring unlock is on". The state folder
+  # itself was checked just above, so its faults keep their one message.
+  check_install_choices_path "$(install_choices_file)" || return 1
 
   local missing_gpg=() need_clear_attempts=0
   fix_inspect_home_dotfiles || return $?
