@@ -1054,7 +1054,7 @@ for old_block_case in "note|$bash_stub_dir|v110" "quiet|$bash_stub_dir|current" 
         [[ "$(cat "$old_block_home/.config/lightxdm/$old_block_name")" == "$old_block_value" ]] || old_block_rc="unset"
       fi
       if [[ $old_block_rc != 0 || $old_block_got != "$old_block_expect" ]] ||
-        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$REPO_ROOT/install.sh --update ("*"--dotfile-updates accept;"*"--recover)"* ) ]]; then
+        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$CMD_INSTALL --update ("*"--dotfile-updates accept;"*"--recover)"* ) ]]; then
         old_block_report+=" [$old_block_case --$old_block_name $old_block_args: rc=$old_block_rc out=$old_block_out]"
       fi
     done
@@ -1148,7 +1148,7 @@ for old_hook_shell in zsh fish; do
     fi
     for old_hook_row in "autostart-delay|5" "crash-window|60" "session-journal|on|--dry-run" "session-journal|on" "session-journal|off"; do
       IFS='|' read -r old_hook_name old_hook_value old_hook_preview <<<"$old_hook_row"
-      old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove the start block there, then run: bash $REPO_ROOT/install.sh --setup-shell $old_hook_shell"
+      old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove the start block there, then run: $CMD_INSTALL --setup-shell $old_hook_shell"
       old_hook_rc=0
       old_hook_out="$(old_hook_run "--$old_hook_name" "$old_hook_value" ${old_hook_preview:+"$old_hook_preview"})" || old_hook_rc=$?
       case "$old_hook_case-$old_hook_value" in
