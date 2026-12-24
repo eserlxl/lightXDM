@@ -3885,7 +3885,7 @@ rt_env_rc=0
 # shellcheck disable=SC2016 # LIGHTXDM_FIXTURES and XDG_RUNTIME_DIR expand inside the child shell
 rt_env_out="$(
   env XDG_RUNTIME_DIR="$TMP_DIR/rt_canary" LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
-    bash -c 'source "$LIGHTXDM_FIXTURES"; printf "%s" "${XDG_RUNTIME_DIR-unset}"' 2>&1
+    bash -c 'source "$LIGHTXDM_FIXTURES"; printf "%s" "${XDG_RUNTIME_DIR-unset}"; harness_finished=1' 2>&1
 )" || rt_env_rc=$?
 if [[ $rt_env_rc -eq 0 && "$rt_env_out" == "unset" ]]; then
   pass "tests/fixtures.sh unsets inherited XDG_RUNTIME_DIR"
@@ -3915,6 +3915,7 @@ ov_env_out="$(
         "${WAYLAND_SESSIONS_DIR-unset}" \
         "${USER_XSESSIONS_DIR-unset}" \
         "${USER_WAYLAND_SESSIONS_DIR-unset}"
+      harness_finished=1
     ' 2>&1
 )" || ov_env_rc=$?
 if [[ $ov_env_rc -eq 0 && "$ov_env_out" == "unset|unset|unset|unset|unset" ]]; then
@@ -3922,6 +3923,25 @@ if [[ $ov_env_rc -eq 0 && "$ov_env_out" == "unset|unset|unset|unset|unset" ]]; t
 else
   fail "tests/fixtures.sh unsets inherited recovery and session-directory overrides (rc=$ov_env_rc out=$ov_env_out)"
 fi
+
+# ---------------------------------------------------------------------------
+# tests/fixtures.sh fails a run that ends before finish_harness, whatever status it ended with
+# ---------------------------------------------------------------------------
+for early_exit in 0 3; do
+  early_rc=0
+  # shellcheck disable=SC2016 # LIGHTXDM_FIXTURES, TMP_DIR and EARLY_EXIT expand inside the child shell
+  early_out="$(
+    env EARLY_EXIT="$early_exit" LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
+      bash -c 'source "$LIGHTXDM_FIXTURES"; printf "%s\n" "$TMP_DIR"; exit "$EARLY_EXIT"' 2>&1
+  )" || early_rc=$?
+  early_tmp="${early_out%%$'\n'*}"
+  if [[ $early_rc -eq $((early_exit == 0 ? 1 : early_exit)) && "$early_tmp" == /* && ! -e "$early_tmp" &&
+    "$early_out" == *$'\n'"The test run ended before its summary (exit status $early_exit)" ]]; then
+    pass "tests/fixtures.sh fails a run that ends with exit $early_exit before its summary"
+  else
+    fail "tests/fixtures.sh fails a run that ends with exit $early_exit before its summary (rc=$early_rc out=$early_out)"
+  fi
+done
 
 # ---------------------------------------------------------------------------
 # Runtime launch counter ($XDG_RUNTIME_DIR/lightxdm-startx-attempts) in --doctor, --recover, and --fix

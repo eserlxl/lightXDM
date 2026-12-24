@@ -475,6 +475,7 @@ git_env_out="$(
         "${GIT_CONFIG_NOSYSTEM-unset}" \
         "${GIT_CONFIG_GLOBAL-unset}" \
         "$git_probe_repo"
+      harness_finished=1
     ' 2>&1
 )" || git_env_rc=$?
 if [[ $git_env_rc -eq 0 && "$git_env_out" == "unset|unset|unset|unset|unset|unset|1|/dev/null|$git_env_expect_repo" &&
@@ -506,6 +507,7 @@ gpg_stub_out="$(
       gpg-connect-agent updatestartuptty /bye >/dev/null
       printf "log:%s\n" "$(tr "\n" ";" <"$GPG_STUB_LOG")"
     fi
+    harness_finished=1
   ' 2>&1
 )" || true
 gpg_stub_ok=0

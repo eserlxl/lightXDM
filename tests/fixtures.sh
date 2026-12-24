@@ -53,6 +53,7 @@ parse_harness_args() {
 passes=0
 skips=0
 failures=0
+harness_finished=0
 
 pass() {
   echo "PASS: $1"
@@ -71,10 +72,22 @@ fail() {
 
 finish_harness() {
   echo "SUMMARY: PASS=$passes SKIP=$skips FAIL=$failures"
+  harness_finished=1
   if [[ $failures -gt 0 || ( $strict_mode -eq 1 && $skips -gt 0 ) ]]; then
     exit 1
   fi
   exit 0
+}
+
+# EXIT trap: an exit 0 in a case file or a product function would otherwise skip the remaining cases and end green.
+end_harness() {
+  local rc=$?
+  if [[ $harness_finished -eq 0 ]]; then
+    echo "The test run ended before its summary (exit status $rc)" >&2
+    [[ $rc -ne 0 ]] || rc=1
+  fi
+  rm -rf "$TMP_DIR"
+  exit "$rc"
 }
 
 parse_harness_args "$@"
@@ -92,7 +105,7 @@ TMP_DIR="$(mktemp -d)"
 # directories built from TMP_DIR, and refuses state paths with a symlinked component. set -e stops here, before the
 # trap, should cd fail.
 TMP_DIR="$(CDPATH='' cd -P -- "$TMP_DIR" && pwd)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap end_harness EXIT
 
 # LIGHTXDM_TRUSTED_ROOT is set only by the home-symlink cases that need it.
 unset SUDO_USER SUDO_UID LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME XDG_RUNTIME_DIR
